@@ -204,7 +204,13 @@ fn fetch_archive(
     resume_at: Option<u64>,
 ) -> Result<process::Output> {
     let length = size.to_string();
-    let seconds = if size > 64 * 1024 * 1024 { 120 } else { 55 };
+    let per_transfer = if size > 64 * 1024 * 1024 { 120 } else { 55 };
+    let seconds = deadline
+        .saturating_duration_since(Instant::now())
+        .as_secs()
+        .saturating_sub(2)
+        .min(per_transfer);
+    ensure!(seconds > 0, "Locked archive staging deadline exhausted");
     let transfer_seconds = seconds.to_string();
     let mut command = process::command("/usr/bin/curl");
     command.args([
@@ -214,6 +220,12 @@ fn fetch_archive(
         "--fail",
         "--proto",
         "=https",
+        "--connect-timeout",
+        "8",
+        "--speed-limit",
+        "8192",
+        "--speed-time",
+        "12",
         "--max-time",
         &transfer_seconds,
         "--max-filesize",
@@ -226,7 +238,7 @@ fn fetch_archive(
         command.args(["--range", &format!("{offset}-")]);
     }
     command.args(["--", url]);
-    process::run(&mut command, deadline, seconds + 5, Some(output))
+    process::run(&mut command, deadline, seconds + 2, Some(output))
 }
 
 fn recover_archive(
@@ -268,17 +280,53 @@ fn recover_archive(
     Ok(())
 }
 
-fn snapshot_transport_unavailable(response: &process::Output) -> bool {
-    response.failure.is_none()
-        && response.status.code() == Some(22)
-        && String::from_utf8_lossy(&response.stderr)
+fn retryable_transfer(response: &process::Output) -> bool {
+    // Reader errors are returned as Err by the supervisor before it produces
+    // an Output. The elapsed-time case can leave a safely bounded partial.
+    if let Some(failure) = &response.failure {
+        return failure == "native output failure or deadline exceeded; no truncation accepted";
+    }
+    match response.status.code() {
+        Some(5 | 6 | 7 | 18 | 28 | 52 | 55 | 56) => true,
+        Some(22) => String::from_utf8_lossy(&response.stderr)
             .lines()
             .any(|line| {
                 matches!(
                     line.strip_prefix("curl: (22) The requested URL returned error: "),
                     Some("404" | "408" | "410" | "429" | "500" | "502" | "503" | "504")
                 )
-            })
+            }),
+        _ => false,
+    }
+}
+
+fn archive_transports(url: &str, redirects: bool) -> Result<Vec<(String, bool)>> {
+    let Some(pool) = url
+        .strip_prefix(metadata::SNAPSHOT)
+        .and_then(|path| path.strip_prefix("/pool/"))
+    else {
+        return Ok(vec![(url.to_owned(), redirects)]);
+    };
+
+    let filename = pool
+        .rsplit('/')
+        .next()
+        .context("Missing Ubuntu package filename")?;
+    let nonce = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
+    // The signed frozen lock determines the path, byte count and digest.
+    // These are alternate transports for those exact bytes, not APT sources.
+    Ok(vec![
+        (
+            format!("https://archive.ubuntu.com/ubuntu/pool/{pool}"),
+            false,
+        ),
+        (
+            format!("https://launchpad.net/ubuntu/+archive/primary/+files/{filename}"),
+            true,
+        ),
+        (url.to_owned(), false),
+        (format!("{url}?numera-ci-retry={nonce}"), false),
+    ])
 }
 
 pub(super) fn download(
@@ -295,57 +343,42 @@ pub(super) fn download(
         .to_owned();
     partial_name.push(".partial");
     let partial = output.with_file_name(partial_name);
-    let mut transport = url.to_owned();
-    let mut redirects = allow_https_redirect;
-    let mut response = fetch_archive(url, &partial, size, deadline, allow_https_redirect, None)?;
-    if let Some(pool) = url
-        .strip_prefix(metadata::SNAPSHOT)
-        .and_then(|path| path.strip_prefix("/pool/"))
-        && snapshot_transport_unavailable(&response)
-    {
-        tracing::warn!(archive = ?output.file_name(), "Retrying the unavailable Ubuntu snapshot transport");
-        fs::remove_file(&partial)?;
-        let nonce = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
-        transport = format!("{url}?numera-ci-retry={nonce}");
-        redirects = false;
-        response = fetch_archive(&transport, &partial, size, deadline, redirects, None)?;
-        if snapshot_transport_unavailable(&response) {
-            tracing::warn!(archive = ?output.file_name(), "Trying the official Ubuntu pool for the same locked archive");
-            fs::remove_file(&partial)?;
-            transport = format!("https://archive.ubuntu.com/ubuntu/pool/{pool}");
-            response = fetch_archive(&transport, &partial, size, deadline, redirects, None)?;
+    let transports = archive_transports(url, allow_https_redirect)?;
+    for (index, (transport, redirects)) in transports.iter().enumerate() {
+        let response = fetch_archive(transport, &partial, size, deadline, *redirects, None)?;
+        let last = index + 1 == transports.len();
+        let mut transfer = response.success();
+        if response.failure.is_none() && response.status.code() == Some(28) {
+            let offset = fs::metadata(&partial)?.len();
+            if last || (offset > 0 && offset < size) {
+                tracing::warn!(
+                    archive = ?output.file_name(),
+                    staged_bytes = offset,
+                    "Locked archive transfer timed out, recovering once"
+                );
+                transfer = recover_archive(transport, &partial, size, offset, deadline, *redirects);
+            }
         }
-        if snapshot_transport_unavailable(&response) {
-            let filename = pool
-                .rsplit('/')
-                .next()
-                .context("Missing Ubuntu package filename")?;
-            tracing::warn!(archive = ?output.file_name(), "Trying the Ubuntu primary publisher archive for the same locked archive");
-            fs::remove_file(&partial)?;
-            transport = format!("https://launchpad.net/ubuntu/+archive/primary/+files/{filename}");
-            redirects = true;
-            response = fetch_archive(&transport, &partial, size, deadline, redirects, None)?;
+        if transfer.is_ok() {
+            verify(&partial, size, expected_sha256)?;
+            fs::rename(&partial, output)?;
+            return Ok(());
         }
-    }
-    if response.failure.is_none() && response.status.code() == Some(28) {
-        let initial = response.success().expect_err("curl transfer timed out");
-        let offset = fs::metadata(&partial)?.len();
+        if last || !retryable_transfer(&response) {
+            return transfer.with_context(|| format!("Fetch {}", output.display()));
+        }
         tracing::warn!(
             archive = ?output.file_name(),
-            staged_bytes = offset,
-            "Locked archive transfer timed out, recovering once"
+            transport_attempt = index + 1,
+            "Locked archive transport failed, trying another exact-byte source"
         );
-        recover_archive(&transport, &partial, size, offset, deadline, redirects).with_context(
-            || format!("Recover {}; initial transfer: {initial}", output.display()),
-        )?;
-    } else {
-        response
-            .success()
-            .with_context(|| format!("Fetch {}", output.display()))?;
+        fs::remove_file(&partial)?;
+        let tail = partial.with_extension("remaining");
+        if tail.exists() {
+            fs::remove_file(tail)?;
+        }
     }
-    verify(&partial, size, expected_sha256)?;
-    fs::rename(&partial, output)?;
-    Ok(())
+    bail!("No transport for locked archive {}", output.display())
 }
 
 fn inventory(deadline: Instant) -> Result<(String, usize)> {
@@ -945,7 +978,7 @@ fn run_inner(root: &Path) -> Result<()> {
     let directory = parent.join(format!("packages-{}", std::process::id()));
     fs::create_dir(&directory)?;
     let snapshot = text(&lock, "snapshot")?;
-    let deadline = Instant::now() + Duration::from_secs(300);
+    let deadline = Instant::now() + Duration::from_secs(720);
     let result = std::thread::scope(|scope| -> Result<()> {
         let handles: Vec<_> = packages
             .chunks(packages.len().div_ceil(4))

@@ -75,7 +75,7 @@ fn adjacent_edit(
     }
     let mut target: Option<Rational> = None;
     for clip in &viewport.items {
-        if clip.track_id != track_id || clip.duration <= Rational::ZERO {
+        if clip.track_id.as_str() != track_id || clip.duration <= Rational::ZERO {
             return Err("Refresh the timeline before navigating edit points.");
         }
         let end = clip
