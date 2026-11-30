@@ -5,12 +5,12 @@ use eframe::egui;
 use nw_domain::commands::{
     self, Descriptor, MAX_COMMAND_BYTES, ProjectContextRule, ProjectRef, Request, StateClass,
 };
+use nw_domain::download::inline_document;
 use serde_json::{Value, json};
 use std::sync::{Arc, Mutex};
 
 #[cfg(test)]
 mod controller_tests;
-mod inline;
 
 struct CommandRow {
     id: String,
@@ -89,9 +89,9 @@ impl CommandWorkspace {
     }
 
     pub(super) fn accept_result(&mut self, command: &str, result: Value, receipt: Option<&str>) {
-        match inline::document(command, &result) {
+        match inline_document(command, &result) {
             Ok(document) => self.document = document,
-            Err(error) => self.document_notice = Some(error),
+            Err(error) => self.document_notice = Some(error.to_string()),
         }
         let message = json!({"result": result, "receipt_id": receipt});
         self.result = serde_json::to_string_pretty(&message).expect("JSON value serializes");
@@ -372,10 +372,20 @@ impl WizApp {
 }
 
 #[cfg(test)]
+pub(super) fn controller_cases() {
+    tests::cases();
+    controller_tests::commands_from_projects_review_and_retry_canonical_requests();
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
-    #[test]
+    pub(super) fn cases() {
+        active_registry_media_and_project_commands_are_reachable();
+        request_parameters_keep_context_outside_the_strict_json_object();
+    }
+
     fn active_registry_media_and_project_commands_are_reachable() {
         let descriptors = commands::active_registry();
         let rows: Vec<_> = descriptors.iter().map(Descriptor::catalog_entry).collect();
@@ -393,7 +403,6 @@ mod tests {
         }
     }
 
-    #[test]
     fn request_parameters_keep_context_outside_the_strict_json_object() {
         let mut workspace = CommandWorkspace {
             params: r#"{"sequence_id":"target","clips":["clip"]}"#.into(),

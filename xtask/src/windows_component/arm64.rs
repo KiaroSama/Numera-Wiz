@@ -5,13 +5,15 @@ use super::{
 use crate::package::{digest, retain_failure, source};
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeSet,
     env,
     fs::{self, File},
-    io::{Read, Seek, SeekFrom},
+    io::{self, Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
     process::{Command, Stdio},
+    thread,
 };
 
 pub(super) const TARGET: &str = "aarch64-pc-windows-msvc";
@@ -23,6 +25,11 @@ const TRIPLET_TEMPLATE: &str = "triplets/arm64-windows-numera.cmake.in";
 const PORT_PATCHES: [&str; 2] = ["offline-ffmpeg.patch", "dav1d-1.5.5.patch"];
 const OVERLAY_PORTS: [&str; 2] = ["ffmpeg", "dav1d"];
 const DONOR: &str = "https://github.com/KiaroSama/Numera-Video-Sub-Finder/tree/4f96ee7fc53c391c9209a7c23d8842a5478598df";
+const X264_RETRY_MESSAGES: [&[u8]; 3] = [
+    b"--exists x264 failed with error code: 1",
+    b"Package 'x264' not found",
+    b"error: building x264:arm64-windows-numera failed with: BUILD_FAILED",
+];
 
 pub(super) fn require_arm64_image(path: &Path) -> Result<()> {
     let mut file = File::open(path)?;
@@ -69,6 +76,110 @@ pub(crate) fn build(root: &Path) -> Result<()> {
         retain_failure(&artifact.join("failure.json"), error);
     }
     result
+}
+
+fn relay_vcpkg(mut input: impl Read, mut log: impl Write) -> io::Result<[bool; 3]> {
+    let mut buffer = [0; 8192];
+    let mut observed = [false; 3];
+    let overlap = X264_RETRY_MESSAGES
+        .iter()
+        .map(|message| message.len())
+        .max()
+        .unwrap_or_default();
+    let mut window = Vec::with_capacity(buffer.len() + overlap);
+    loop {
+        let count = input.read(&mut buffer)?;
+        if count == 0 {
+            return Ok(observed);
+        }
+        let bytes = &buffer[..count];
+        log.write_all(bytes)?;
+        log.flush()?;
+        window.extend_from_slice(bytes);
+        for (matched, message) in observed.iter_mut().zip(X264_RETRY_MESSAGES) {
+            *matched |= window.windows(message.len()).any(|part| part == message);
+        }
+        let prefix = window.len().saturating_sub(overlap);
+        drop(window.drain(..prefix));
+    }
+}
+
+fn run_vcpkg(mut command: Command) -> Result<(bool, bool)> {
+    let mut child = command
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    let stdout = child.stdout.take().context("vcpkg stdout")?;
+    let stderr = child.stderr.take().context("vcpkg stderr")?;
+    thread::scope(|scope| {
+        let output = scope.spawn(move || relay_vcpkg(stdout, io::stdout().lock()));
+        let errors = scope.spawn(move || relay_vcpkg(stderr, io::stderr().lock()));
+        let status = child.wait()?;
+        let output = output
+            .join()
+            .map_err(|_| anyhow::anyhow!("vcpkg stdout relay stopped"))??;
+        let errors = errors
+            .join()
+            .map_err(|_| anyhow::anyhow!("vcpkg stderr relay stopped"))??;
+        let x264_missing = output.into_iter().zip(errors).all(|(out, err)| out || err);
+        Ok((status.success(), x264_missing))
+    })
+}
+
+fn x264_pc_metadata(path: &Path) -> Value {
+    const MAX_BYTES: u64 = 8192;
+    let Ok(metadata) = fs::symlink_metadata(path) else {
+        return json!({"state": "unavailable"});
+    };
+    if !metadata.is_file() || metadata.len() > MAX_BYTES {
+        return json!({"state": "outside_regular_file_limit"});
+    }
+    let mut bytes = Vec::new();
+    let read = File::open(path).and_then(|file| file.take(MAX_BYTES + 1).read_to_end(&mut bytes));
+    if read.is_err() || bytes.len() as u64 > MAX_BYTES {
+        return json!({"state": "read_failed"});
+    }
+    let text = std::str::from_utf8(&bytes);
+    let field = |prefix: &str| {
+        text.as_ref().ok().and_then(|text| {
+            text.lines()
+                .find_map(|line| line.strip_prefix(prefix))
+                .map(str::trim)
+        })
+    };
+    let link_flags = field("Libs:").unwrap_or_default();
+    json!({
+        "state": "read",
+        "bytes": bytes.len(),
+        "sha256": hex::encode(Sha256::digest(&bytes)),
+        "utf8": text.is_ok(),
+        "name_is_x264": field("Name:") == Some("x264"),
+        "has_version": field("Version:").is_some_and(|value| !value.is_empty()),
+        "has_description": field("Description:").is_some_and(|value| !value.is_empty()),
+        "has_x264_link_flag": link_flags.split_ascii_whitespace().any(|flag| flag == "-lx264"),
+        "has_msvc_x264_link_flag": link_flags.split_ascii_whitespace().any(|flag| flag == "-llibx264"),
+    })
+}
+
+fn report_x264_metadata(work: &Path, attempt: u8) {
+    let checkout = work.join("vcpkg");
+    let package = checkout
+        .join(format!("packages/x264_{TRIPLET}"))
+        .join("lib/pkgconfig/x264.pc");
+    let build = checkout
+        .join(format!("buildtrees/x264/{TRIPLET}-rel"))
+        .join("x264.pc");
+    let installed = work
+        .join("installed")
+        .join(TRIPLET)
+        .join("lib/pkgconfig/x264.pc");
+    tracing::info!(
+        attempt,
+        package = %x264_pc_metadata(&package),
+        build = %x264_pc_metadata(&build),
+        installed = %x264_pc_metadata(&installed),
+        "Windows ARM64 x264 package metadata",
+    );
 }
 
 fn vcpkg(root: &Path, work: &Path, baseline: &str) -> Result<PathBuf> {
@@ -145,8 +256,9 @@ fn vcpkg(root: &Path, work: &Path, baseline: &str) -> Result<PathBuf> {
         "Bootstrap the pinned vcpkg tool"
     );
     let install = work.join("installed");
-    ensure!(
-        owned_command(checkout.join("vcpkg.exe"))
+    let install_ports = || {
+        let mut command = owned_command(checkout.join("vcpkg.exe"));
+        command
             .args(["install", "--disable-metrics"])
             .arg(format!("--triplet={TRIPLET}"))
             .arg(format!("--host-triplet={TRIPLET}"))
@@ -158,11 +270,23 @@ fn vcpkg(root: &Path, work: &Path, baseline: &str) -> Result<PathBuf> {
                 )
             }))
             .arg(format!("--x-manifest-root={}", manifest.display()))
-            .arg(format!("--x-install-root={}", install.display()))
-            .status()?
-            .success(),
-        "Build the pinned Windows ARM64 FFmpeg ports"
-    );
+            .arg(format!("--x-install-root={}", install.display()));
+        command
+    };
+    let (installed, x264_missing) = run_vcpkg(install_ports())?;
+    if !installed {
+        ensure!(x264_missing, "Build the pinned Windows ARM64 FFmpeg ports");
+        report_x264_metadata(work, 1);
+        tracing::warn!(
+            "Retrying the pinned Windows ARM64 ports after x264 pkg-config discovery failed"
+        );
+        let recovered = run_vcpkg(install_ports());
+        report_x264_metadata(work, 2);
+        ensure!(
+            recovered?.0,
+            "Build the pinned Windows ARM64 FFmpeg ports after retrying x264"
+        );
+    }
     Ok(install)
 }
 

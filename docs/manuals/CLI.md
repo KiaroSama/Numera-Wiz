@@ -246,6 +246,11 @@ registered PCM s16le source. The requested rate and mono or stereo layout
 must match the original. Sample indices refer to the decoded track, with the
 end index excluded. Inline WAVE delivery is limited to 96 KiB.
 
+Add `--out PATH` to any of these observation commands or to `chapters export`
+to save the original PNG, WAVE or FFmetadata bytes to a new absolute path.
+The CLI and [GUI Commands workspace](GUI.md#shared-commands) validate the same
+byte count and SHA-256 before saving. The CLI still prints the result JSON.
+
 `disposition patch` addresses an original global stream index. Repeat `--add`
 and `--remove` for individual FFmpeg flags such as `comment`, `original` or
 `forced`. `--clear-all` clears flags on the selected stream before any additions.

@@ -1,11 +1,6 @@
 //! Presentation depends on this client port, never on the engine or store.
 use nw_domain::commands::{Request, Response};
-#[derive(Clone)]
-pub struct InlineDocument {
-    pub filename: String,
-    pub bytes: Vec<u8>,
-    pub sha256: String,
-}
+pub use nw_domain::download::InlineDocument;
 
 pub type DocumentReply = Box<dyn FnOnce(Result<String, String>) + Send>;
 pub type SaveReply = Box<dyn FnOnce(Result<nw_domain::download::SaveReceipt, String>) + Send>;

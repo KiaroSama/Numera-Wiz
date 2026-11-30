@@ -432,7 +432,8 @@ jobs:
         run: |
           set -euo pipefail
           lock=components/linux-toolchain-package-lock.json
-          report=target/toolchain-capture/report/report.json
+          capture_dir=target/toolchain-capture
+          report="$capture_dir/report/report.json"
           snapshot=$(jq -er '.snapshot' "$lock")
           jq -e --arg sha "$NW_SOURCE_SHA" --arg snapshot "$snapshot" '
             .source_head == $sha and .snapshot == $snapshot and .complete_snapshot_lock == false
@@ -442,20 +443,66 @@ jobs:
             and (.metadata_capture.unresolved_reasons | length) == 1
             and (.metadata_capture.unresolved_reasons[0] | startswith("strict APT update failed"))
             and .metadata_capture.apt_update_status == "signal: 9 (SIGKILL)"
-            and (.metadata_capture.apt_update_supervision_failure | contains("deadline exceeded"))
+            and .metadata_capture.apt_update_supervision_failure == "native output failure or deadline exceeded; no truncation accepted"
           ' "$report" >/dev/null
-          manifest=target/toolchain-capture/report/raw-manifest.json
-          output=$(jq -er '
-            [.files[] | select(.logical_path == "commands/strict-update.stdout"
-              and .capture_status == "complete") | .chunks[] | .path] |
-            select(length == 1) | .[0] | select(test("^raw/chunk-[0-9]{4}$"))
-          ' "$manifest")
-          awk -v snapshot="$snapshot" '
-            /^Err:/ { matches_snapshot = index($0, snapshot " ") != 0; next }
+          # The supervisor only reports this status when it obtained both complete pipes.
+          manifest="$capture_dir/report/raw-manifest.json"
+          manifest_sha=$(jq -er '.raw_manifest.sha256 | select(test("^[0-9a-f]{64}$"))' "$report")
+          printf '%s  %s\n' "$manifest_sha" "$manifest" | sha256sum --check --strict >/dev/null
+          apt_evidence() {
+            local row path digest
+            row=$(jq -er --arg name "commands/strict-update.$1" '
+              [.files[] | select(.logical_path == $name and .capture_status == "complete"
+                and .expected_bytes == .bytes and .expected_sha256 == .sha256 and .bytes <= 262144)] |
+              select(length == 1) | .[0] |
+              if .bytes == 0 and (.chunks | length) == 0
+                and .sha256 == "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855" then
+                ["/dev/null", .sha256]
+              else
+                select((.chunks | length) == 1 and .chunks[0].sha256 == .sha256 and .chunks[0].bytes == .bytes) |
+                [(.chunks[0].path | select(test("^raw/chunk-[0-9]{4}$"))), (.sha256 | select(test("^[0-9a-f]{64}$")))] |
+                select(length == 2)
+              end | @tsv
+            ' "$manifest") || return 1
+            IFS=$'\t' read -r path digest <<< "$row" || return 1
+            if [[ "$path" != /dev/null ]]; then path="$capture_dir/$path"; fi
+            printf '%s  %s\n' "$digest" "$path" | sha256sum --check --strict >/dev/null || return 1
+            printf '%s\n' "$path"
+          }
+          update_out=$(apt_evidence stdout)
+          update_err=$(apt_evidence stderr)
+          update_status=$(apt_evidence status)
+          [[ $(<"$update_status") == 'signal: 9 (SIGKILL)' ]]
+          if LC_ALL=C grep -Eiq '^(E|W):|BADSIG|ERRSIG|NO_PUBKEY|REVKEYSIG|EXPKEYSIG|EXPSIG|KEYEXPIRED|NODATA: yes|hash sum mismatch|unexpected size|certificate.*(failed|invalid|expired|not trusted)|could not handshake|(TLS|SSL).*(error|failed)|not signed|authentication required|unauthori[sz]ed|^[[:space:]]+(401|403)[[:space:]]|gpgv exited with status [1-9]' "$update_out" "$update_err"; then
+            printf '%s\n' 'APT diagnostics contain an integrity, signing or authorization failure.' >&2
+            exit 1
+          else
+            [[ $? -eq 1 ]]
+          fi
+          verified_releases=0
+          if ! awk -v snapshot="$snapshot" '
+            $1 ~ /^(Get|Ign|Err):[0-9]+$/ && $2 != snapshot { unexpected = 1 }
+            /^Err:[0-9]+ / { matches_snapshot = ($2 == snapshot); next }
             matches_snapshot && /^[[:space:]]+(408|429|500|502|503|504)[[:space:]]/ { found = 1 }
             { matches_snapshot = 0 }
-            END { exit !found }
-          ' "target/toolchain-capture/$output"
+            END { exit !(found && !unexpected) }
+          ' "$update_out"; then
+            # A hung transfer can be stopped before APT emits an HTTP error.
+            awk -v snapshot="$snapshot" '
+              $1 ~ /^Get:[0-9]+$/ && $2 == snapshot && $4 == "InRelease" && $3 ~ /^noble(-updates|-security|-backports)?$/ { releases[$3] = 1; next }
+              $1 ~ /^Get:[0-9]+$/ && $2 == snapshot && $4 == "amd64" && $5 == "Packages" { packages++; next }
+              NF { unexpected = 1 }
+              END { exit !(length(releases) == 4 && packages > 0 && !unexpected) }
+            ' "$update_out"
+            verified_releases=4
+          fi
+          signers=$(jq -er '.source.archive_signers | select(length > 0 and all(.[]; test("^[0-9A-F]{40}$"))) | join(" ")' "$lock")
+          awk -v signers="$signers" -v required="$verified_releases" '
+            BEGIN { n = split(signers, keys, " "); for (i = 1; i <= n; i++) allowed[keys[i]] = 1 }
+            $1 == "Read:" && $2 == "[GNUPG:]" && $3 == "VALIDSIG" { signatures++; if (!($4 in allowed)) bad = 1 }
+            $1 == "gpgv" && $2 == "exited" && $3 == "with" && $4 == "status" { checks++; if ($5 != "0") bad = 1 }
+            END { exit !(!bad && (required == 0 || (signatures == required && checks == required))) }
+          ' "$update_err"
           run=$(jq -er '.source.run_id | numbers' "$lock")
           archive=$(jq -er '.source.raw_artifact_id | numbers' "$lock")
           capture=$(jq -er '.source.report_artifact_id | numbers' "$lock")

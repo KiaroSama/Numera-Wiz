@@ -1898,6 +1898,7 @@ mod tests {
         assert_eq!(app.output, "/controller-unit/manually-selected.mkv");
         assert!(app.plan.is_none());
         crate::projects::tests::controller_cases();
+        crate::command_workspace::controller_cases();
         crate::jobs::exercise();
     }
 }

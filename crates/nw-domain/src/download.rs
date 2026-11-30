@@ -1,4 +1,7 @@
 //! Bounded client-side verification and cancellation for an authorized artifact copy.
+mod inline;
+pub use inline::{InlineDocument, inline_document};
+
 use crate::{
     DomainError, Result,
     artifacts::{ARTIFACT_CHUNK_BYTES, ArtifactManifest, decimal},
@@ -224,6 +227,7 @@ mod tests {
     }
     #[test]
     fn selected_identity_rejects_changed_truncated_excess_and_foreign_route_bytes() {
+        super::inline::inline_exports_preserve_utf8_bytes_and_reject_changed_digests();
         let m = manifest();
         assert_eq!(m.suggested_file_name(), "test-copy.mkv");
         let mut legacy = serde_json::to_value(&m).unwrap();

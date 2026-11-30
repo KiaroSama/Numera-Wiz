@@ -1483,7 +1483,6 @@ impl WizApp {
                         }
                         if let Some(asset)=self.projects.asset.clone() {
                             ui.label(format!("Source: {}",asset.display_name)); ui.small(&asset.id);
-                            ui.push_id("project-source-monitor", |ui| self.preview_source_panel(ui, &asset));
                             ui.label("Physical source stream");
                             for stream in &asset.probe.streams {
                                 if matches!(stream.kind,nw_domain::mux::StreamKind::Video|nw_domain::mux::StreamKind::Audio) && !stream.attached_picture() {
@@ -1507,6 +1506,9 @@ impl WizApp {
                     match params { Ok(params)=>self.mutate_project("clips.place",params,ui.ctx()), Err(error)=>self.error=Some(error) }
                 }
                 self.project_status(ui);
+                if self.projects.forms.registered && let Some(asset) = self.projects.asset.clone() {
+                    ui.push_id("project-source-monitor", |ui| self.preview_source_panel(ui, &asset));
+                }
             });
         });
         if !open {

@@ -233,6 +233,9 @@ pub enum Previews {
         stream: u32,
         #[arg(long, default_value_t = 0, value_parser = clap::value_parser!(u32).range(0..=1_000_000))]
         frame: u32,
+        /// Save the verified PNG to a new client-side file.
+        #[arg(long)]
+        out: Option<PathBuf>,
     },
     /// Observe the selected grid frame from an exact committed sequence revision.
     ObserveTimeline {
@@ -244,6 +247,9 @@ pub enum Previews {
         revision: String,
         #[arg(long)]
         at: String,
+        /// Save the verified PNG to a new client-side file.
+        #[arg(long)]
+        out: Option<PathBuf>,
     },
     /// Observe a half-open interval of the selected registered PCM track.
     ObserveAudio {
@@ -259,6 +265,9 @@ pub enum Previews {
         sample_rate: u32,
         #[arg(long, value_parser = ["mono", "stereo"])]
         channel_layout: String,
+        /// Save the verified WAVE document to a new client-side file.
+        #[arg(long)]
+        out: Option<PathBuf>,
     },
 }
 #[derive(Clone, Copy, clap::ValueEnum)]
@@ -303,6 +312,9 @@ pub enum Chapters {
         asset: String,
         #[arg(long)]
         include_global_metadata: bool,
+        /// Save the verified FFmetadata document to a new client-side file.
+        #[arg(long)]
+        out: Option<PathBuf>,
     },
     /// Review chapter replacement from a UTF-8 FFmetadata document.
     Import {
@@ -638,6 +650,7 @@ pub fn prepare(command: Command) -> Result<Request> {
         Command::Chapters(Chapters::Export {
             asset,
             include_global_metadata,
+            ..
         }) => query(
             "chapters.export",
             json!({"asset_id":asset,"include_global_metadata":include_global_metadata}),
@@ -789,6 +802,7 @@ pub fn prepare(command: Command) -> Result<Request> {
             asset,
             stream,
             frame,
+            ..
         }) => query(
             nw_domain::preview::OBSERVE_COMMAND,
             serde_json::to_value(nw_domain::preview::ObserveInput::source(
@@ -800,6 +814,7 @@ pub fn prepare(command: Command) -> Result<Request> {
             sequence,
             revision,
             at,
+            ..
         }) => {
             let input = nw_domain::preview::ObserveInput::timeline(
                 nw_domain::projects::ProjectId::parse(project)?,
@@ -819,6 +834,7 @@ pub fn prepare(command: Command) -> Result<Request> {
             end_sample,
             sample_rate,
             channel_layout,
+            ..
         }) => {
             use nw_domain::{
                 media::AudioLayout,
@@ -1168,6 +1184,48 @@ pub fn prepare(command: Command) -> Result<Request> {
     // Validate the same strict envelope and aggregate request budget before transport.
     Ok(commands::decode_request(&serde_json::to_vec(&request)?)?)
 }
+
+fn inline_destination(command: &Command) -> Option<&Path> {
+    match command {
+        Command::Timeline(
+            Timeline::ExportEdl(args)
+            | Timeline::ExportOtio(args)
+            | Timeline::ExportFcp7(args)
+            | Timeline::ExportFcpxml(args)
+            | Timeline::ExportAaf(args)
+            | Timeline::ExportOmf(args),
+        ) => args.out.as_deref(),
+        Command::Interchange(Interchange::ExportAle { out, .. })
+        | Command::Chapters(Chapters::Export { out, .. })
+        | Command::Previews(
+            Previews::Observe { out, .. }
+            | Previews::ObserveTimeline { out, .. }
+            | Previews::ObserveAudio { out, .. },
+        ) => out.as_deref(),
+        _ => None,
+    }
+}
+
+async fn save_inline_response(client: &NativeClient, request: Request, path: &Path) -> Result<()> {
+    let response = client.request(&request).await?;
+    if response.ok {
+        let saved = (|| {
+            let value = response.result.as_ref().ok_or_else(|| {
+                DomainError::new("INVALID_RESPONSE", "Inline document result is missing")
+            })?;
+            let document = nw_domain::download::inline_document(&request.command.id, value)?
+                .ok_or_else(|| {
+                    DomainError::new("INVALID_RESPONSE", "The response has no inline document")
+                })?;
+            nw_platform::download::save_verified_document(path, &document.bytes, &document.sha256)
+        })();
+        if let Err(error) = saved {
+            return crate::print_response_value(Response::error(&request.request_id, error));
+        }
+    }
+    crate::print_response_value(response)
+}
+
 pub async fn run(client: &NativeClient, command: Command) -> Result<()> {
     if let Command::Jobs(Jobs::Wait {
         id,
@@ -1179,22 +1237,11 @@ pub async fn run(client: &NativeClient, command: Command) -> Result<()> {
     if let Command::Batches(Batches::Wait { id }) = &command {
         return wait_batch(client, id).await;
     }
-    let interchange_destination = match &command {
-        Command::Timeline(
-            Timeline::ExportEdl(args)
-            | Timeline::ExportOtio(args)
-            | Timeline::ExportFcp7(args)
-            | Timeline::ExportFcpxml(args)
-            | Timeline::ExportAaf(args)
-            | Timeline::ExportOmf(args),
-        ) => args.out.clone(),
-        Command::Interchange(Interchange::ExportAle { out, .. }) => out.clone(),
-        _ => None,
-    };
+    let destination = inline_destination(&command).map(Path::to_path_buf);
     match prepare(command) {
         Ok(request) => {
-            if let Some(path) = interchange_destination {
-                return timeline::save_interchange(client, request, &path).await;
+            if let Some(path) = destination {
+                return save_inline_response(client, request, &path).await;
             }
             print_response(client, request).await
         }
@@ -1659,5 +1706,87 @@ mod tests {
             ])
             .is_err()
         );
+        verify_inline_destinations(id);
+    }
+
+    fn verify_inline_destinations(id: &str) {
+        use clap::Parser;
+        let parse =
+            |arguments: Vec<&str>| match crate::Args::try_parse_from(arguments).unwrap().command {
+                Some(crate::Mode::Previews { command }) => Command::Previews(command),
+                Some(crate::Mode::Chapters { command }) => Command::Chapters(command),
+                Some(crate::Mode::Interchange { command }) => Command::Interchange(command),
+                _ => panic!("Expected an inline document command"),
+            };
+        let cases: &[(&[&str], &str, &str)] = &[
+            (
+                &[
+                    "test", "previews", "observe", "--asset", id, "--stream", "0",
+                ],
+                nw_domain::preview::OBSERVE_COMMAND,
+                "source.png",
+            ),
+            (
+                &[
+                    "test",
+                    "previews",
+                    "observe-timeline",
+                    "--project",
+                    id,
+                    "--sequence",
+                    id,
+                    "--revision",
+                    "4",
+                    "--at",
+                    "1/4",
+                ],
+                nw_domain::preview::OBSERVE_COMMAND,
+                "timeline.png",
+            ),
+            (
+                &[
+                    "test",
+                    "previews",
+                    "observe-audio",
+                    "--asset",
+                    id,
+                    "--stream",
+                    "1",
+                    "--start-sample",
+                    "0",
+                    "--end-sample",
+                    "20",
+                    "--sample-rate",
+                    "48000",
+                    "--channel-layout",
+                    "mono",
+                ],
+                nw_domain::preview::OBSERVE_COMMAND,
+                "audio.wav",
+            ),
+            (
+                &["test", "chapters", "export", "--asset", id],
+                "chapters.export",
+                "chapters.ffmetadata",
+            ),
+            (
+                &["test", "interchange", "export-ale", "--asset", id],
+                "interchange.ale.export",
+                "interchange.ale",
+            ),
+        ];
+        for &(arguments, id, filename) in cases {
+            let ordinary = parse(arguments.to_vec());
+            let destination = parse([arguments, &["--out", filename]].concat());
+            assert!(inline_destination(&ordinary).is_none());
+            assert_eq!(inline_destination(&destination), Some(Path::new(filename)));
+            let ordinary = prepare(ordinary).unwrap();
+            let destination = prepare(destination).unwrap();
+            assert_eq!(destination.command.id, id);
+            assert_eq!(
+                destination.structural_digest(),
+                ordinary.structural_digest()
+            );
+        }
     }
 }

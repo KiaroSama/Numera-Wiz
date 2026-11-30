@@ -61,8 +61,7 @@ fn empty_page(projection: &str) -> Value {
     })
 }
 
-#[test]
-fn commands_from_projects_review_and_retry_canonical_requests() {
+pub(super) fn commands_from_projects_review_and_retry_canonical_requests() {
     let ctx = egui::Context::default();
     let port = Arc::new(Capture::default());
     let mut app = WizApp::with_context(&ctx, port.clone(), "commands-controller".into());
