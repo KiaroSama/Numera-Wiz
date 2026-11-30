@@ -1,4 +1,5 @@
 //! Plain cases within the original shared UI controller test; no actual GUI claims.
+mod editor_parity;
 use super::*;
 use crate::{CommandClient, Preservation, Reply, Response, SaveReply};
 use std::{collections::VecDeque, sync::Mutex};
@@ -133,6 +134,7 @@ pub(crate) fn controller_cases() {
     sequence_history_and_external_removal_recover();
     selection_recovery_rejects_other_failures();
     clip_group_selection_and_requests();
+    editor_parity::cases();
 }
 fn filtered_bin_pages_keep_the_captured_query() {
     let (mut app, port, ctx) = ready();

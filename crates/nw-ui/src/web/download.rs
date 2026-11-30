@@ -19,17 +19,24 @@ fn call(this: &JsValue, name: &str, argument: Option<&JsValue>) -> Result<js_sys
 }
 pub(super) fn select_destination(manifest: &ArtifactManifest) -> Result<js_sys::Promise, String> {
     DownloadVerifier::new(manifest).map_err(|error| error.to_string())?;
+    show_save_picker(
+        &manifest.suggested_file_name(),
+        "This browser lacks streamed file saving. Use a browser with the File System Access save picker, or the desktop/CLI artifact save command.",
+    )
+}
+
+fn show_save_picker(suggested_name: &str, unavailable: &str) -> Result<js_sys::Promise, String> {
     let window = web_sys::window().ok_or("Browser window unavailable")?;
     let picker = js_sys::Reflect::get(window.as_ref(), &JsValue::from_str("showSaveFilePicker"))
         .map_err(js_error)?;
     if !picker.is_function() {
-        return Err("This browser lacks streamed file saving. Use a browser with the File System Access save picker, or the desktop/CLI artifact save command.".into());
+        return Err(unavailable.into());
     }
     let options = js_sys::Object::new();
     js_sys::Reflect::set(
         &options,
         &JsValue::from_str("suggestedName"),
-        &JsValue::from_str(&manifest.suggested_file_name()),
+        &JsValue::from_str(suggested_name),
     )
     .map_err(js_error)?;
     call(
@@ -123,11 +130,24 @@ pub(super) async fn save(
     // Do not report cancellation while the OS picker still owns a pending selection.
     let handle = JsFuture::from(picker).await.map_err(js_error)?;
     control.check().map_err(|error| error.to_string())?;
-    let name = js_sys::Reflect::get(&handle, &JsValue::from_str("name"))
+    let name = selected_file_name(&handle)?;
+    let writer = create_writer(&handle).await?;
+    let result = copy(origin, bearer, &manifest, &writer, &name, control).await;
+    if result.is_err() {
+        abort_writer(&writer).await?;
+    }
+    result
+}
+
+fn selected_file_name(handle: &JsValue) -> Result<String, String> {
+    js_sys::Reflect::get(handle, &JsValue::from_str("name"))
         .map_err(js_error)?
         .as_string()
         .filter(|name| name.len() <= 1024)
-        .ok_or("Browser file name unavailable")?;
+        .ok_or_else(|| "Browser file name unavailable".into())
+}
+
+async fn create_writer(handle: &JsValue) -> Result<JsValue, String> {
     let options = js_sys::Object::new();
     js_sys::Reflect::set(
         &options,
@@ -141,25 +161,101 @@ pub(super) async fn save(
         &JsValue::from_str("exclusive"),
     )
     .map_err(js_error)?;
-    let writer = JsFuture::from(call(&handle, "createWritable", Some(options.as_ref()))?)
+    JsFuture::from(call(handle, "createWritable", Some(options.as_ref()))?)
         .await
-        .map_err(js_error)?;
-    let result = copy(origin, bearer, &manifest, &writer, &name, control).await;
-    if result.is_err() {
-        // An in-flight write has already drained. Await abort before reporting completion.
-        match call(&writer, "abort", None) {
-            Ok(abort) => {
-                if JsFuture::from(abort).await.is_err() {
-                    return Err("Browser save failed and abort could not be confirmed; inspect the selected client file".into());
-                }
-            }
-            Err(_) => return Err(
-                "Browser save failed and abort was unavailable; inspect the selected client file"
-                    .into(),
-            ),
-        }
+        .map_err(js_error)
+}
+
+async fn abort_writer(writer: &JsValue) -> Result<(), String> {
+    // An in-flight write has already drained. Await abort before reporting completion.
+    let abort = call(writer, "abort", None).map_err(
+        |_| "Browser save failed and abort was unavailable. Inspect the selected client file.",
+    )?;
+    JsFuture::from(abort).await.map_err(|_| {
+        "Browser save failed and abort could not be confirmed. Inspect the selected client file."
+    })?;
+    Ok(())
+}
+
+fn safe_document_name(name: &str) -> bool {
+    !name.is_empty()
+        && !matches!(name, "." | "..")
+        && !name.contains(['/', '\\'])
+        && !name.chars().any(char::is_control)
+}
+
+pub(super) fn select_document_destination(
+    document: &InlineDocument,
+) -> Result<js_sys::Promise, String> {
+    if document.bytes.is_empty()
+        || document.bytes.len() > commands::MAX_RESULT_BYTES
+        || nw_domain::projects::hash(&document.bytes) != document.sha256
+    {
+        return Err("Client document differs from its accepted digest or byte limit".into());
     }
-    result
+    if document.filename.len() > 240 || !safe_document_name(&document.filename) {
+        return Err("Document name must be a single file name of at most 240 bytes".into());
+    }
+    show_save_picker(
+        &document.filename,
+        "This browser lacks the File System Access save picker. Save the document from desktop or CLI.",
+    )
+}
+
+pub(super) async fn save_inline_document(
+    document: InlineDocument,
+    picker: js_sys::Promise,
+) -> Result<String, String> {
+    let handle = JsFuture::from(picker).await.map_err(js_error)?;
+    let name = selected_file_name(&handle)?;
+    if !safe_document_name(&name) {
+        return Err("The browser did not return a safe file name".into());
+    }
+    let writer = create_writer(&handle).await?;
+    let write_result = async {
+        let bytes = js_sys::Uint8Array::from(document.bytes.as_slice());
+        JsFuture::from(call(&writer, "write", Some(bytes.as_ref()))?)
+            .await
+            .map_err(js_error)?;
+        JsFuture::from(call(&writer, "close", None)?)
+            .await
+            .map_err(js_error)?;
+        Ok::<(), String>(())
+    }
+    .await;
+    if let Err(error) = write_result {
+        abort_writer(&writer).await?;
+        return Err(error);
+    }
+
+    let verified = async {
+        let file = JsFuture::from(call(&handle, "getFile", None)?)
+            .await
+            .map_err(js_error)?
+            .dyn_into::<web_sys::File>()
+            .map_err(js_error)?;
+        if file.size() != document.bytes.len() as f64 {
+            return Ok(false);
+        }
+        let contents = JsFuture::from(file.array_buffer())
+            .await
+            .map_err(js_error)?;
+        let bytes = js_sys::Uint8Array::new(&contents);
+        Ok::<bool, String>(
+            bytes.length() as usize == document.bytes.len() && bytes.to_vec() == document.bytes,
+        )
+    }
+    .await;
+    match verified {
+        Ok(true) => Ok(name),
+        Ok(false) => Err(
+            "Saved document did not match the verified bytes. Inspect the selected client file."
+                .into(),
+        ),
+        Err(error) => Err(format!(
+            "The selected client file was saved, but could not be verified. {error}"
+        )),
+    }
 }
 async fn copy(
     origin: &str,

@@ -1,6 +1,7 @@
 //! Single-threaded browser presentation. Credentials are sent only to the paired origin.
 mod download;
 pub(super) mod source_segment;
+use crate::client::{DocumentReply, InlineDocument};
 use crate::{CommandClient, Reply, SaveReply};
 use nw_domain::commands::{self, Request};
 use std::{cell::RefCell, sync::Arc};
@@ -72,6 +73,17 @@ impl CommandClient for BrowserClient {
             let _session = nw_domain::download::SaveSession(control.clone());
             let result = match picker {
                 Ok(picker) => download::save(&origin, &bearer, manifest, picker, &control).await,
+                Err(error) => Err(error),
+            };
+            reply(result);
+        });
+    }
+    fn save_inline_document(&self, document: InlineDocument, reply: DocumentReply) {
+        // The save picker must start before the browser's user activation expires.
+        let picker = download::select_document_destination(&document);
+        wasm_bindgen_futures::spawn_local(async move {
+            let result = match picker {
+                Ok(picker) => download::save_inline_document(document, picker).await,
                 Err(error) => Err(error),
             };
             reply(result);

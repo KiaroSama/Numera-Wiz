@@ -1,13 +1,18 @@
 //! Shared project presentation and bounded immutable projection controller.
+mod clip_selection;
+mod export;
 mod forms;
 #[cfg(test)]
 pub(super) mod tests;
 mod widgets;
 use crate::{Action, Asset, AssetSummary, Request, SnapshotPage, WizApp, egui};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
+use clip_selection::ClipEdit;
+use export::TimelineExportMode;
 use forms::Forms;
 use nw_domain::{
     commands::ProjectRef,
+    media_execution::ReviewedMediaPlan,
     projects::{
         Clip, Revision, Sequence, Track, TrackKind,
         views::{ClipSummary, MarkerSummary, ProjectItemSummary, ProjectSummary, TrackSummary},
@@ -26,6 +31,11 @@ const PAGE: usize = 128;
 const GROUP_BYTES: usize = 2 * 1024 * 1024;
 const TRACKED_HANDLES: usize = 4;
 const BINDINGS: usize = 8;
+
+fn exact(value: Rational) -> String {
+    format!("{}/{}", value.numerator(), value.denominator())
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum TrackExchange {
     Otio,
@@ -68,8 +78,8 @@ pub(super) enum Phase {
     ProgramSegment,
     EdlExport,
     TrackExport(TrackExchange),
-    MixedReview,
-    MixedSubmit,
+    ExportReview,
+    ExportSubmit,
     Markers,
     WaveProjection,
     Create,
@@ -253,7 +263,8 @@ pub(super) struct ProjectsUi {
     native_picture: Option<NativePictureView>,
     edl: Option<nw_domain::interchange::EdlExport>,
     track_documents: BTreeMap<TrackExchange, TrackDocument>,
-    mixed_review: Option<nw_domain::media::MediaPlanV2>,
+    export_mode: TimelineExportMode,
+    export_review: Option<ReviewedMediaPlan>,
     marker_page: Option<Page<MarkerSummary>>,
     wave_projection: Option<nw_domain::projects::wave_projection::Projection>,
 }
@@ -278,7 +289,7 @@ impl ProjectsUi {
         self.forms.edl_reels.clear();
         self.track_documents.clear();
         self.forms.track_imports.clear();
-        self.mixed_review = None;
+        self.export_review = None;
         self.marker_page = None;
         self.wave_projection = None;
         self.generation = self
@@ -544,81 +555,37 @@ impl WizApp {
             && !self.projects.stale
             && self.projects.group.is_some()
     }
-    fn project_toggle_clip_seed(&mut self, id: &str) {
-        if !self.project_ready() {
-            return;
+    pub(super) fn stop_project_playback(&mut self) {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.projects.native_picture = None;
         }
-        let group = self.projects.group.as_ref().expect("Ready group");
-        let Some(sequence) = &group.view.sequence else {
-            return;
-        };
-        if !group.viewport.items.iter().any(|row| row.id.as_str() == id) {
-            return;
+        #[cfg(target_arch = "wasm32")]
+        self.client.close_browser_playback();
+    }
+    pub(super) fn project_monitor_asset(&self) -> Option<&Asset> {
+        if self.projects.source_form && self.projects.forms.registered {
+            self.projects.asset.as_deref()
+        } else {
+            None
         }
+    }
+    pub(super) fn refresh_project_catalog_if_open(&mut self, ctx: &egui::Context) {
+        if self.projects.active && self.projects.group.is_none() {
+            self.project_navigate(Navigation::Catalog, ctx);
+        }
+    }
+    pub(super) fn mark_project_command_stale(&mut self, project_id: &str) {
         if self
             .projects
-            .clip_selection
+            .group
             .as_ref()
-            .is_none_or(|selection| !selection.matches(group))
+            .is_some_and(|group| group.key.project == project_id)
         {
-            self.projects.clip_selection = Some(ClipSelection {
-                project: group.key.project.clone(),
-                sequence: sequence.clone(),
-                revision: group.key.revision.clone(),
-                seeds: BTreeSet::new(),
-            });
-        }
-        let selection = self
-            .projects
-            .clip_selection
-            .as_mut()
-            .expect("Captured selection");
-        if selection.seeds.remove(id) {
-            return;
-        }
-        if selection.seeds.len() >= PAGE {
-            self.error = Some("Select at most 128 clips; clear or deselect a clip first.".into());
-            return;
-        }
-        selection.seeds.insert(id.into());
-    }
-    fn project_link_params(&self, unlink: bool) -> Option<Value> {
-        if !self.project_ready() {
-            return None;
-        }
-        let group = self.projects.group.as_ref()?;
-        let mut seeds: Vec<String> = match &self.projects.clip_selection {
-            Some(selection) if !selection.matches(group) => return None,
-            Some(selection) => selection.seeds.iter().cloned().collect(),
-            None => Vec::new(),
-        };
-        if unlink && seeds.is_empty() {
-            let clip = group.clip.as_ref()?;
-            if clip.link_group_id.is_none()
-                || Some(clip.sequence_id.as_str()) != group.view.sequence.as_deref()
-                || Some(clip.track_id.as_str()) != group.view.track.as_deref()
-            {
-                return None;
-            }
-            // The canonical entity read correlated this captured ID with the
-            // inspected payload. Clip itself has no entity identity field.
-            let id = group.view.clip.as_deref()?;
-            nw_domain::projects::validate_id(id).ok()?;
-            seeds.push(id.to_owned());
-        }
-        let minimum = if unlink { 1 } else { 2 };
-        if seeds.len() < minimum || seeds.len() > PAGE {
-            return None;
-        }
-        Some(json!({"clip_ids":seeds,"link_policy":"expand"}))
-    }
-    fn project_link_selection(&mut self, unlink: bool, ctx: &egui::Context) {
-        if let Some(params) = self.project_link_params(unlink) {
-            self.mutate_project(
-                if unlink { "clips.unlink" } else { "clips.link" },
-                params,
-                ctx,
-            );
+            self.projects.stale = true;
+            self.projects.preview_frame = None;
+            self.projects.export_review = None;
+            self.stop_project_playback();
         }
     }
     fn mutate_project(&mut self, command: &str, params: Value, ctx: &egui::Context) {
@@ -748,8 +715,8 @@ impl WizApp {
                 phase: Phase::PreviewFrame
                     | Phase::EdlExport
                     | Phase::TrackExport(_)
-                    | Phase::MixedReview
-                    | Phase::MixedSubmit
+                    | Phase::ExportReview
+                    | Phase::ExportSubmit
                     | Phase::Markers
                     | Phase::WaveProjection,
                 ..
@@ -1016,7 +983,14 @@ impl WizApp {
                     nw_domain::projects::validate_id(clip).map_err(|e| e.message)?;
                     view.clip = Some(clip.into());
                 }
-                if request.command.id == "clips.remove" {
+                if request.command.id == "clips.remove"
+                    && let Some(clip) = view.clip.as_deref()
+                    && [&result["changed_ids"], &request.params["clip_ids"]]
+                        .iter()
+                        .filter_map(|ids| ids.as_array())
+                        .flatten()
+                        .any(|id| id.as_str() == Some(clip))
+                {
                     view.clip = None;
                 }
                 if request.command.id == "sequences.create" {
@@ -1215,33 +1189,13 @@ impl WizApp {
                 self.projects.track_documents.insert(format, document);
                 return Ok(());
             }
-            Phase::MixedReview => {
-                let plan: nw_domain::media::MediaPlanV2 =
-                    serde_json::from_value(result).map_err(|error| error.to_string())?;
-                plan.validate_hash().map_err(|error| error.message)?;
-                let group = self
-                    .projects
-                    .group
-                    .as_ref()
-                    .ok_or("No displayed project to export")?;
-                let capture = &plan.payload.capture;
-                if capture.project_id.as_str() != group.key.project
-                    || group.view.sequence.as_deref() != Some(capture.sequence_id.as_str())
-                    || capture.project_revision.to_string() != group.key.revision
-                    || request.params["range"] != json!(capture.range)
-                    || capture.range != group.view.range
-                {
-                    return Err("Export plan differs from the displayed sequence and range".into());
-                }
-                self.projects.mixed_review = Some(plan);
-                return Ok(());
-            }
-            Phase::MixedSubmit => {
+            Phase::ExportReview => return self.accept_timeline_export(result, request),
+            Phase::ExportSubmit => {
                 let id = result["job_id"]
                     .as_str()
                     .ok_or("Accepted export job identity is missing")?;
                 nw_domain::projects::validate_id(id).map_err(|error| error.message)?;
-                self.projects.mixed_review = None;
+                self.projects.export_review = None;
                 self.status = format!("Export queued: {id}");
                 self.last_jobs = Instant::now() - Duration::from_secs(2);
                 return Ok(());

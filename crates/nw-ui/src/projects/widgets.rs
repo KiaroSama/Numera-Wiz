@@ -1,10 +1,8 @@
 //! Native and browser share these controls; projections, never optimistic edits, draw the view.
+mod edit;
 use super::forms::ExactForm;
 use super::*;
 
-fn exact(value: Rational) -> String {
-    format!("{}/{}", value.numerator(), value.denominator())
-}
 fn number(ui: &mut egui::Ui, label: &str, value: &mut String, width: f32) {
     ui.label(label);
     let response = ui.add(
@@ -104,6 +102,9 @@ impl WizApp {
             .input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
         if escape {
             if self.projects.sequence_form || self.projects.source_form {
+                if self.projects.source_form {
+                    self.stop_project_playback();
+                }
                 self.projects.sequence_form = false;
                 self.projects.source_form = false;
             } else if !ui.ctx().text_edit_focused() && self.request_idle() {
@@ -176,17 +177,14 @@ impl WizApp {
         {
             return;
         }
-        if let (Some(id), Some(clip)) = (&group.view.clip, &group.clip)
-            && !clip.locked
-            && group.track.as_ref().is_some_and(|track| !track.locked)
+        let can_lift = self.has_project_clip_selection(group)
+            || (group.clip.as_ref().is_some_and(|clip| !clip.locked)
+                && group.track.as_ref().is_some_and(|track| !track.locked));
+        if can_lift
             && (shortcut(ctx, egui::Modifiers::NONE, egui::Key::Backspace)
                 || shortcut(ctx, egui::Modifiers::NONE, egui::Key::Delete))
         {
-            self.mutate_project(
-                "clips.remove",
-                json!({"clip_ids":[id],"mode":"lift","link_policy":"expand"}),
-                ctx,
-            );
+            self.project_edit_clips(ClipEdit::Lift, ctx);
             return;
         }
         let Ok(at) = self.projects.forms.preview_at.value() else {
@@ -817,198 +815,6 @@ impl WizApp {
             self.project_next_page(Phase::NextViewport, ui.ctx());
         }
     }
-    fn project_details(&mut self, ui: &mut egui::Ui) {
-        let Some(group) = self.projects.group.clone() else {
-            return;
-        };
-        let ready = self.project_ready();
-        ui.heading("Selected detail");
-        ui.label(format!("Project revision {}", group.key.revision));
-        ui.small(format!(
-            "Schema: {}",
-            group.summary["compatibility"].as_str().unwrap_or("unknown")
-        ));
-        ui.small(format!(
-            "Writer: {}",
-            group.summary["writer_status"].as_str().unwrap_or("unknown")
-        ));
-        ui.small("Each command is checked against your current access profile.");
-        ui.separator();
-        let Some(clip) = &group.clip else {
-            ui.label("Select a visible clip to inspect exact time and source details.");
-            self.project_link_controls(ui, &group);
-            self.timeline_preview(ui, &group);
-            return;
-        };
-        ui.monospace(group.view.clip.as_deref().unwrap_or(""));
-        if !group
-            .viewport
-            .items
-            .iter()
-            .any(|row| Some(row.id.as_str()) == group.view.clip.as_deref())
-        {
-            ui.small("Selected clip is outside the current viewport page; these controls retain its exact ID.");
-        }
-        ui.label(format!("Sequence start: {} s", exact(clip.sequence_start)));
-        ui.label(format!("Duration: {} s", exact(clip.duration)));
-        ui.label(format!(
-            "Source range: [{}, {}) s",
-            exact(clip.source_range.start),
-            exact(clip.source_range.end)
-        ));
-        if let Some(source) = &group.source {
-            ui.label(format!(
-                "Source: {}",
-                source["source_kind"].as_str().unwrap_or("opaque")
-            ));
-            ui.small(source["id"].as_str().unwrap_or(""));
-            if let Some(asset) = source["asset_id"].as_str() {
-                ui.label(format!("Registered asset: {asset}"));
-                ui.label(format!("Physical stream: {}", source["stream_index"]));
-            }
-        }
-        ui.separator();
-        let ready_on_track = ready
-            && group.track.as_ref().is_some_and(|track| !track.locked)
-            && group
-                .sequence
-                .as_ref()
-                .is_some_and(|sequence| !sequence.locked);
-        let edit_ready = ready_on_track && !clip.locked;
-        ui.add_enabled_ui(edit_ready,|ui| {
-            rational(ui,"Move by (seconds)",&mut self.projects.forms.delta);
-            if ui.button("Move selected clip").clicked() {
-                match self.projects.forms.delta.value() {
-                    Ok(delta)=>self.mutate_project("clips.move",json!({"clip_ids":[group.view.clip],"delta":delta,"collision":"reject","link_policy":"expand"}),ui.ctx()),
-                    Err(error)=>self.error=Some(error),
-                }
-            }
-            rational(ui,"Split at (sequence seconds)",&mut self.projects.forms.split);
-            if ui.button("Split selected clip").clicked() {
-                match self.projects.forms.split.value() {
-                    Ok(at)=>self.mutate_project("clips.split",json!({"clip_id":group.view.clip,"at_sequence":at,"link_policy":"expand"}),ui.ctx()),
-                    Err(error)=>self.error=Some(error),
-                }
-            }
-            if ui.button("Lift selected clip").clicked() { self.mutate_project("clips.remove",json!({"clip_ids":[group.view.clip],"mode":"lift","link_policy":"expand"}),ui.ctx()); }
-        });
-        self.project_link_controls(ui, &group);
-        let lock_label = if clip.locked {
-            "Unlock clip"
-        } else {
-            "Lock clip"
-        };
-        if ui
-            .add_enabled(ready_on_track, egui::Button::new(lock_label))
-            .clicked()
-        {
-            self.mutate_project(
-                "clips.set_locked",
-                json!({"clip_ids":[group.view.clip],"locked":!clip.locked,"link_policy":"expand"}),
-                ui.ctx(),
-            );
-        }
-        self.timeline_preview(ui, &group);
-        self.timeline_markers(ui, &group);
-        ui.add_enabled_ui(edit_ready, |ui| {
-            ui.collapsing("Trim linked clips", |ui| {
-                rational(ui, "Trim from beginning (seconds)", &mut self.projects.forms.trim_head);
-                rational(ui, "Trim from end (seconds)", &mut self.projects.forms.trim_tail);
-                if let (Some(left_id), Some(left)) = (&group.view.clip, &group.clip)
-                    && let Ok(boundary) = left.end()
-                    && let Some(right) = group.viewport.items.iter().find(|candidate| {
-                        candidate.track_id == left.track_id && candidate.source_id == left.source_id
-                            && candidate.sequence_start == boundary
-                    })
-                    && ui.button("Join with next through edit").clicked()
-                {
-                    self.mutate_project("clips.join_through_edit", json!({"left_id":left_id,"right_id":right.id}), ui.ctx());
-                }
-                if ui.button("Apply trim").clicked() {
-                    match (self.projects.forms.trim_head.value(), self.projects.forms.trim_tail.value()) {
-                        (Ok(head), Ok(tail)) => self.mutate_project("clips.trim", json!({
-                            "clip_ids":[group.view.clip],"head":head,"tail":tail,"link_policy":"expand"
-                        }), ui.ctx()),
-                        (Err(error), _) | (_, Err(error)) => self.error = Some(error),
-                    }
-                }
-            });
-            ui.collapsing("Slip linked clips", |ui| {
-                rational(ui, "Source offset (seconds)", &mut self.projects.forms.slip_delta);
-                if ui.button("Apply slip").clicked() {
-                    match self.projects.forms.slip_delta.value() {
-                        Ok(delta) => self.mutate_project("clips.slip", json!({
-                            "clip_ids":[group.view.clip],"delta":delta,"link_policy":"expand"
-                        }), ui.ctx()),
-                        Err(error) => self.error = Some(error),
-                    }
-                }
-            });
-            if let (Some(left_id), Some(left)) = (&group.view.clip, &group.clip)
-                && !left.locked
-                && let Ok(boundary) = left.end()
-                && let Some(right) = group.viewport.items.iter().find(|clip| {
-                    clip.track_id == left.track_id && clip.sequence_start == boundary
-                })
-            {
-                ui.collapsing("Roll cut to next clip", |ui| {
-                    rational(ui, "Move the cut by (seconds)", &mut self.projects.forms.roll_delta);
-                    if ui.button("Apply roll").clicked() {
-                        match self.projects.forms.roll_delta.value() {
-                            Ok(delta) => self.mutate_project("clips.roll", json!({
-                                "left_id":left_id,"right_id":right.id,"delta":delta,"link_policy":"expand"
-                            }), ui.ctx()),
-                            Err(error) => self.error = Some(error),
-                        }
-                    }
-                });
-            }
-            self.project_slide_controls(ui, &group);
-        });
-    }
-
-    fn project_slide_controls(&mut self, ui: &mut egui::Ui, group: &Group) {
-        let (Some(clip_id), Some(clip)) = (&group.view.clip, &group.clip) else {
-            return;
-        };
-        if clip.locked {
-            return;
-        }
-        let Ok(end) = clip.end() else { return };
-        let left = group.viewport.items.iter().find(|neighbor| {
-            neighbor.track_id == clip.track_id
-                && neighbor.sequence_start.checked_add(neighbor.duration).ok()
-                    == Some(clip.sequence_start)
-        });
-        let right =
-            group.viewport.items.iter().find(|neighbor| {
-                neighbor.track_id == clip.track_id && neighbor.sequence_start == end
-            });
-        let (Some(left), Some(right)) = (left, right) else {
-            return;
-        };
-        ui.collapsing("Slide clip between neighbors", |ui| {
-            rational(
-                ui,
-                "Shift clip by (seconds)",
-                &mut self.projects.forms.slide_delta,
-            );
-            if ui.button("Apply slide").clicked() {
-                match self.projects.forms.slide_delta.value() {
-                    Ok(delta) => self.mutate_project(
-                        "clips.slide",
-                        json!({
-                            "left_id":left.id,"clip_id":clip_id,"right_id":right.id,
-                            "delta":delta,"link_policy":"expand"
-                        }),
-                        ui.ctx(),
-                    ),
-                    Err(error) => self.error = Some(error),
-                }
-            }
-        });
-    }
-
     fn close_timeline_gap(&mut self, sequence: &str, tracks: &[&str], ctx: &egui::Context) {
         match self.projects.forms.range() {
             Ok(range) => self.mutate_project(
@@ -1513,37 +1319,7 @@ impl WizApp {
                 });
             }
         }
-        ui.collapsing("Export timeline range", |ui| {
-            let idle = self.request_idle() && !self.projects.stale && !self.projects.source_form;
-            ui.label(format!("{}–{} seconds · FFV1 / PCM", exact(group.view.range.start), exact(group.view.range.end)));
-            if ui.add_enabled(idle, egui::Button::new("Review export")).clicked() {
-                self.projects.mixed_review = None;
-                self.query_with_project(
-                    "timeline.render_mixed",
-                    json!({"contract_kind":"media_v2","sequence_id":sequence,
-                        "revision":group.key.revision,"range":group.view.range,
-                        "output":{"container":"matroska","video_codec":"ffv1","audio_codec":"pcm_s16le",
-                            "destination":{"kind":"download"}}}),
-                    Some(ProjectRef { id: group.key.project.clone(), expected_revision: None }),
-                    self.project_action(Phase::MixedReview),
-                    ui.ctx(),
-                );
-            }
-            if let Some(plan) = &self.projects.mixed_review {
-                ui.label(format!("{} registered streams", plan.payload.sources.len()));
-                if ui.add_enabled(idle, egui::Button::new("Queue reviewed export")).clicked() {
-                    match serde_json::to_string(plan) {
-                        Ok(raw) => self.mutate(
-                            "jobs.submit",
-                            json!({"media_plan_json":raw}),
-                            self.project_action(Phase::MixedSubmit),
-                            ui.ctx(),
-                        ),
-                        Err(error) => self.error = Some(error.to_string()),
-                    }
-                }
-            }
-        });
+        self.timeline_export_controls(ui, group);
     }
 
     fn project_link_controls(&mut self, ui: &mut egui::Ui, group: &Group) {
@@ -1689,6 +1465,9 @@ impl WizApp {
                         ui.selectable_value(&mut self.projects.forms.registered,true,"Registered media");
                         clicked
                     }).inner;
+                    if focus_solid {
+                        self.stop_project_playback();
+                    }
                     if self.projects.forms.registered {
                         ui.label("Use a source already registered in Cleanup under this session.");
                         if ui.button("Refresh registered sources").clicked() {
@@ -1704,6 +1483,7 @@ impl WizApp {
                         }
                         if let Some(asset)=self.projects.asset.clone() {
                             ui.label(format!("Source: {}",asset.display_name)); ui.small(&asset.id);
+                            ui.push_id("project-source-monitor", |ui| self.preview_source_panel(ui, &asset));
                             ui.label("Physical source stream");
                             for stream in &asset.probe.streams {
                                 if matches!(stream.kind,nw_domain::mux::StreamKind::Video|nw_domain::mux::StreamKind::Audio) && !stream.attached_picture() {
@@ -1729,6 +1509,9 @@ impl WizApp {
                 self.project_status(ui);
             });
         });
+        if !open {
+            self.stop_project_playback();
+        }
         self.projects.source_form = open;
     }
 }

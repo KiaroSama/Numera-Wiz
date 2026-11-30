@@ -5,6 +5,7 @@ mod batches;
 mod capabilities;
 mod cleanup;
 pub mod client;
+mod command_workspace;
 mod config_import;
 mod folders;
 mod jobs;
@@ -44,6 +45,9 @@ use web_time::Instant;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Action {
     Project(projects::ProjectAction),
+    CommandCatalog,
+    CommandSchema,
+    CommandOutput,
     Assets,
     Asset,
     Register,
@@ -68,6 +72,7 @@ enum Action {
     WaveCues,
     AleDocument,
     ClearCapabilities,
+    ProbePath,
     ArtifactManifest,
     SelectionReport(u64),
     BatchOutput(u64, usize),
@@ -94,6 +99,10 @@ struct Received {
     request_id: Option<String>,
     action: Action,
     response: Result<Response, String>,
+}
+struct SourceProbe {
+    path: String,
+    report: String,
 }
 fn valid_scope(result: &Value) -> Option<String> {
     let token = result["replay_scope"].as_str()?;
@@ -137,6 +146,7 @@ pub struct WizApp {
     assets_snapshot: Option<String>,
     selected: Option<String>,
     source: String,
+    source_probe: Option<SourceProbe>,
     output: String,
     output_needed: bool,
     intent: CleanIntent,
@@ -194,6 +204,7 @@ pub struct WizApp {
     batch: batches::BatchUi,
     folder: folders::FolderUi,
     projects: projects::ProjectsUi,
+    command_workspace: command_workspace::CommandWorkspace,
 }
 impl WizApp {
     fn intake_allowed(&self, ctx: &egui::Context) -> bool {
@@ -307,6 +318,7 @@ impl WizApp {
         let mut app = Self {
             client,
             session,
+            command_workspace: command_workspace::CommandWorkspace::default(),
             sequence: 0,
             inbox: Arc::new(Mutex::new(None)),
             pending: None,
@@ -321,6 +333,7 @@ impl WizApp {
             assets_snapshot: None,
             selected: None,
             source: String::new(),
+            source_probe: None,
             output: String::new(),
             output_needed: false,
             file_times: nw_domain::file_times::FileTimeRequest::default(),
@@ -492,6 +505,13 @@ impl WizApp {
         {
             return;
         }
+        if matches!(action, Action::CommandOutput)
+            && serde_json::to_vec(&request)
+                .is_ok_and(|bytes| bytes.len() > nw_domain::commands::MAX_COMMAND_BYTES)
+        {
+            self.error = Some("RESOURCE_LIMIT: Request exceeds 1 MiB".into());
+            return;
+        }
         self.error = None;
         self.waiting = true;
         self.pending = Some(Pending {
@@ -530,12 +550,22 @@ impl WizApp {
             && self.save_control.is_none()
     }
     fn cleanup_actions_allowed(&self, ctx: &egui::Context) -> bool {
-        !self.projects.active && self.request_idle() && !ctx.text_edit_focused()
+        !self.projects.active
+            && !self.command_workspace.open
+            && self.request_idle()
+            && !ctx.text_edit_focused()
     }
     fn action_allowed(&self, action: Action, ctx: &egui::Context) -> bool {
         match action {
-            Action::Project(_) => self.projects.active,
+            Action::CommandCatalog | Action::CommandSchema | Action::CommandOutput => {
+                self.command_workspace.open
+            }
             Action::Scope => self.deferred.is_some(),
+            _ if self.command_workspace.open => false,
+            Action::Project(_) => self.projects.active,
+            Action::SourcePreview if self.projects.active => self.project_monitor_asset().is_some(),
+            #[cfg(target_arch = "wasm32")]
+            Action::SourceSegment if self.projects.active => self.project_monitor_asset().is_some(),
             _ if self.projects.active => false,
             Action::Plan(_)
             | Action::Submit
@@ -604,9 +634,17 @@ impl WizApp {
         if !self.request_idle() || !self.action_allowed(action, ctx) {
             return false;
         }
-        let Some(mut request) = self.new_request(id, params, project) else {
+        let Some(request) = self.new_request(id, params, project) else {
             return false;
         };
+        self.dispatch_mutation(request, action, ctx)
+    }
+    fn dispatch_mutation(
+        &mut self,
+        mut request: Request,
+        action: Action,
+        ctx: &egui::Context,
+    ) -> bool {
         // Allocate the complete intent identity before scope bootstrap; no continuation
         // rereads a selected project, form, expected revision or idempotency key.
         request.idempotency_key = Some(request.request_id.clone());
@@ -759,6 +797,38 @@ impl WizApp {
                         .ok_or("Project response has no captured request")?
                         .request;
                     self.receive_project(action, result, request, receipt.as_deref(), ctx)?;
+                }
+                Action::CommandCatalog => self.command_workspace.accept_catalog(result)?,
+                Action::CommandSchema => self.command_workspace.accept_schema(result)?,
+                Action::CommandOutput => {
+                    let request = &completed
+                        .as_ref()
+                        .ok_or("Command response has no captured request")?
+                        .request;
+                    if request.idempotency_key.is_some() && receipt.is_none() {
+                        return Err("Command write acknowledgement is missing its receipt".into());
+                    }
+                    if let Some(project) = request.project.as_ref()
+                        && project.expected_revision.is_some()
+                    {
+                        self.mark_project_command_stale(&project.id);
+                    }
+                    self.command_workspace.accept_result(
+                        &request.command.id,
+                        result,
+                        receipt.as_deref(),
+                    );
+                }
+                Action::ProbePath => {
+                    let path = completed
+                        .as_ref()
+                        .and_then(|pending| pending.request.params["path"].as_str())
+                        .ok_or("Probe response has no captured input path")?;
+                    self.source_probe = Some(SourceProbe {
+                        path: path.into(),
+                        report: serde_json::to_string_pretty(&result)
+                            .map_err(|error| error.to_string())?,
+                    });
                 }
                 Action::Assets => {
                     let page: SnapshotPage<AssetSummary> =
@@ -973,6 +1043,12 @@ impl WizApp {
                 self.pending = completed;
                 self.projects.terminal_failure = false;
                 self.status="Mutation acknowledgement is incomplete. Retry the exact captured intent before navigating.".into();
+            } else if matches!(received.action, Action::CommandOutput)
+                && completed
+                    .as_ref()
+                    .is_some_and(|pending| pending.request.idempotency_key.is_some())
+            {
+                self.pending = completed;
             }
             return;
         }
@@ -1463,10 +1539,14 @@ impl eframe::App for WizApp {
             };
         }
         self.receive(ctx);
-        self.schedule_projects(ctx);
-        self.schedule_output(ctx);
-        self.schedule_batch(ctx);
+        self.command_workspace.receive_save();
+        if !self.command_workspace.open {
+            self.schedule_projects(ctx);
+            self.schedule_output(ctx);
+            self.schedule_batch(ctx);
+        }
         if !self.projects.active
+            && !self.command_workspace.open
             && !self.waiting
             && self.pending.is_none()
             && self.jobs.iter().any(|job| !job.state.terminal())
@@ -1534,8 +1614,10 @@ impl eframe::App for WizApp {
     }
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         // Consume keyboard input in the input-bearing UI pass, never in timer-only logic ticks.
-        let cleanup_shortcuts =
-            !self.projects.active && !ui.ctx().text_edit_focused() && !self.folder.open;
+        let cleanup_shortcuts = !self.projects.active
+            && !self.command_workspace.open
+            && !ui.ctx().text_edit_focused()
+            && !self.folder.open;
         if cleanup_shortcuts
             && ui.ctx().input_mut(|input| {
                 input.consume_shortcut(&egui::KeyboardShortcut::new(
@@ -1586,6 +1668,19 @@ impl eframe::App for WizApp {
             ui.horizontal(|ui| {
                 ui.heading("Numera Wiz");
                 ui.separator();
+                if self.command_workspace.open {
+                    ui.strong("Commands");
+                    if ui
+                        .add_enabled(
+                            self.request_idle() && !self.command_workspace.saving(),
+                            egui::Button::new("Return to workspace"),
+                        )
+                        .clicked()
+                    {
+                        self.close_commands(ui.ctx());
+                    }
+                    return;
+                }
                 ui.strong("Media tools");
                 ui.separator();
                 ui.label("Stream Cleanup");
@@ -1608,8 +1703,21 @@ impl eframe::App for WizApp {
                     self.enter_projects(ui.ctx());
                 }
                 self.folder_controls(ui);
+                if ui
+                    .add_enabled(
+                        self.workspace_switch_allowed(),
+                        egui::Button::new("Commands"),
+                    )
+                    .clicked()
+                {
+                    self.open_commands(ui.ctx());
+                }
             });
         });
+        if self.command_workspace.open {
+            self.command_workspace_ui(ui);
+            return;
+        }
         if self.projects.active {
             self.project_workspace(ui);
             return;
@@ -1633,7 +1741,26 @@ impl eframe::App for WizApp {
             if ui.add_enabled(!self.waiting && self.pending.is_none(),egui::Button::new("Choose media…")).clicked(){
                 self.choose_media(ui.ctx());
             }
-            ui.horizontal(|ui| { ui.label("Input"); ui.add(egui::TextEdit::singleline(&mut self.source).hint_text("Absolute path granted to this session").desired_width((ui.available_width()-150.0).max(80.0))); if ui.add_enabled(!self.waiting && self.pending.is_none() && !self.source.trim().is_empty(),egui::Button::new("Add media")).clicked() { self.mutate("assets.register",json!({"path":self.source}),Action::Register,ui.ctx()); } });
+            ui.horizontal(|ui| {
+                ui.label("Input");
+                ui.add(egui::TextEdit::singleline(&mut self.source).hint_text("Absolute path granted to this session").desired_width((ui.available_width()-150.0).max(80.0)));
+                let path_ready = self.request_idle() && !self.source.trim().is_empty();
+                if ui.add_enabled(path_ready, egui::Button::new("Add media")).clicked() {
+                    self.mutate("assets.register", json!({"path": self.source}), Action::Register, ui.ctx());
+                }
+                if ui.add_enabled(path_ready, egui::Button::new("Probe")).clicked() {
+                    self.source_probe = None;
+                    self.query("media.probe", json!({"path": self.source}), Action::ProbePath, ui.ctx());
+                }
+            });
+            if let Some(probe) = &self.source_probe {
+                ui.collapsing("Probe report", |ui| {
+                    ui.label(&probe.path);
+                    egui::ScrollArea::both().id_salt("source-probe").max_height(220.0).show(ui, |ui| {
+                        ui.add(egui::Label::new(egui::RichText::new(&probe.report).monospace()).selectable(true));
+                    });
+                });
+            }
             if let Some(asset) = self.selected_asset() { self.cleanup(ui,&asset); }
             else { ui.add_space(30.0); ui.label("Choose a file, drop media here, or enter an authorized engine path."); }
             ui.separator();

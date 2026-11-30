@@ -84,6 +84,9 @@ export and continuous preview remain in development.
   execution, cancellation, recovery and verified no-replace output publication.
 - CLI, shared Rust native/WASM controls, stdio and loopback HTTP MCP, scoped
   operator profiles, bounded artifact transfer and verified client Save As.
+- [Commands workspace](docs/manuals/GUI.md#shared-commands) for reviewing and
+  running registered media and project operations from the same owner catalog
+  used by CLI discovery.
 - [Track and asset exchange](docs/manuals/PROJECTS.md#exchange-a-track-with-opentimelineio)
   includes selected-track CMX 3600, OpenTimelineIO, Final Cut Pro 7 XML,
   Final Cut Pro XML, linked AAF picture or audio, linked OMF 2 audio, and

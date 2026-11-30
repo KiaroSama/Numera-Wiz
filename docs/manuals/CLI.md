@@ -319,7 +319,9 @@ cleanup planning/inspection and job
 submit/inspect/list/cancel, artifact list/manifest/chunk retrieval and owner log
 status. `commands list` returns all active command IDs, metadata and the registry
 fingerprint in one bounded response. Run `commands schema <id>` for the current
-parameter schema and any published result schema.
+parameter schema and any published result schema. The [shared GUI command
+workspace](GUI.md#shared-commands) uses the same catalog and envelope for
+media and project operations.
 
 A query has the following envelope:
 

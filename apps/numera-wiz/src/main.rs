@@ -656,6 +656,31 @@ impl nw_ui::CommandClient for NativeUiClient {
             );
         });
     }
+    fn save_inline_document(
+        &self,
+        document: nw_ui::client::InlineDocument,
+        reply: nw_ui::client::DocumentReply,
+    ) {
+        let Some(output) = rfd::FileDialog::new()
+            .set_title("Save verified document")
+            .set_file_name(&document.filename)
+            .save_file()
+        else {
+            reply(Err("Save cancelled".into()));
+            return;
+        };
+        self.runtime.spawn_blocking(move || {
+            let saved = nw_platform::files::path_text(&output).and_then(|path| {
+                nw_platform::download::save_verified_document(
+                    &output,
+                    &document.bytes,
+                    &document.sha256,
+                )
+                .map(|()| path)
+            });
+            reply(saved.map_err(|error| error.to_string()));
+        });
+    }
     fn send(&self, request: Request, reply: nw_ui::Reply) {
         let client = self.client.clone();
         self.runtime.spawn(async move {

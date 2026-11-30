@@ -24,6 +24,28 @@ file to private managed storage, verifies the declared length and seals the
 object before registration. Inspect the original stream inventory, including the
 absolute source indices; index 0 is valid. The media catalog retains the original
 display name even when managed storage uses a content digest.
+Use **Probe** beside the input path for the read-only report from the same
+`media.probe` command as the CLI. The report identifies the path it inspected.
+
+## Shared commands
+
+Open **Commands** from Stream Cleanup or Projects to use the registered media
+and project operations in the native or browser workspace. Filter by name or
+command ID. Select the operation to see its input schema and current limits.
+Use the explicit project ID and expected revision for project writes. Enter
+the parameters, then select **Review request** and **Send reviewed request**.
+For example, select `projects.list`, leave the parameters as `{}`, and review
+the authorized project list. The CLI uses the same operation and responds with
+the same project state under equivalent rights.
+
+The command workspace displays the result and the receipt, when one is issued.
+**Save verified file** saves the original bytes of an interchange or chapter
+document, or an exact PNG or audio observation. The workspace checks the
+returned SHA-256 before opening the file picker.
+If the connection fails, **Retry captured request** resends the same request
+identity. The workspace obtains its replay scope during submission. Follow the
+[CLI command and profile guide](CLI.md) for protected credential delivery.
+Use the editor for bins, the timeline, preview and reviewed export.
 
 ## Review cleanup
 

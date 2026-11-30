@@ -7,6 +7,7 @@ use serde_json::{Value, json};
 
 #[derive(Default)]
 pub(super) struct SourcePreview {
+    asset_id: Option<String>,
     stream: Option<u32>,
     frame: u32,
     texture: Option<egui::TextureHandle>,
@@ -16,6 +17,14 @@ pub(super) struct SourcePreview {
 
 impl WizApp {
     pub(super) fn preview_source_panel(&mut self, ui: &mut egui::Ui, asset: &Asset) {
+        if self.source_preview.asset_id.as_deref() != Some(asset.id.as_str()) {
+            self.source_preview = SourcePreview {
+                asset_id: Some(asset.id.clone()),
+                ..Default::default()
+            };
+            #[cfg(target_arch = "wasm32")]
+            self.client.close_browser_playback();
+        }
         let mut videos = asset
             .probe
             .streams
@@ -136,7 +145,9 @@ impl WizApp {
     ) -> Result<(), String> {
         let reply: preview::SourceSegment =
             serde_json::from_value(result).map_err(|error| error.to_string())?;
-        let selected = self.selected_asset().ok_or("Select a source to play")?;
+        let selected = self
+            .source_preview_asset()
+            .ok_or("Select a source to play")?;
         let expected: preview::SourceSegmentInput = serde_json::from_value(request.params.clone())
             .map_err(|error| format!("Invalid source preview request: {error}"))?;
         if reply.selection != expected
@@ -160,7 +171,7 @@ impl WizApp {
         let reply: preview::Frame =
             serde_json::from_value(result).map_err(|error| error.to_string())?;
         let asset = self
-            .selected_asset()
+            .source_preview_asset()
             .ok_or("No source selected for preview")?;
         if reply.asset_id != asset.id
             || reply.source_sha256 != asset.identity.sha256
@@ -182,5 +193,15 @@ impl WizApp {
         self.source_preview.texture =
             Some(ctx.load_texture("source-frame-preview", image, egui::TextureOptions::LINEAR));
         Ok(())
+    }
+
+    fn source_preview_asset(&self) -> Option<&Asset> {
+        if self.projects.active {
+            self.project_monitor_asset()
+        } else {
+            self.asset_detail
+                .as_deref()
+                .filter(|asset| self.selected.as_ref() == Some(&asset.id))
+        }
     }
 }

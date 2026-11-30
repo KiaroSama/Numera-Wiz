@@ -111,12 +111,12 @@ entity bytes, history or redo. Locks, grids and compatibility still apply.
 ## Link and unlink topology
 
 The native and browser workspaces share the same Rust Link/Unlink controls.
-Use Select beside visible clip rows to build a separate group selection, up to
-128 distinct clips. Inspecting a clip still opens its own details and Move/Split/
-Lift controls. The group-selection count, Clear selection, Link and Unlink follow
-those controls. Link needs at least two selected clips. Unlink uses the selected
-clips, or the inspected clip when it has a recorded group. The inspected group's
-actual identity is displayed; the current page does not establish its membership.
+Use Select beside visible clip rows to capture up to 128 distinct clips. Move,
+Trim, Lift, Lock and Unlock use that selection across pages and tracks. Clear
+the selection to use the inspected clip. Split still uses the inspected clip
+and its linked companions. Link needs at least two selected clips. Unlink uses
+the selected clips, or the inspected clip when it has a recorded group. The
+inspector displays that clip's link group identity.
 
 Selections belong to one captured project, sequence and revision. Same-revision
 paging and track changes retain captured selections; changing context or revision,
@@ -555,6 +555,25 @@ and revision. The same principal fetches the short-lived bytes from
 `/api/v1/previews/{segment_id}/mp4` with its HTTP bearer. The owner checks
 project revision and source authority again at delivery. An existing access
 profile needs an explicit grant for the new command.
+
+## Inspect a source before placement
+
+Open **Place source**, choose **Registered media**, then select **Inspect
+source** for the asset. Open **Source frame preview** to decode a frame before
+setting the source in/out and placement time. This uses the same registered
+source and `media.preview_frame` request as the CLI and the cleanup workspace.
+
+## Export an exact timeline range
+
+Set **Visible sequence range** with an exact start and exclusive end, then
+open **Export timeline range**. Choose **Mixed picture and sound** for
+`timeline.render_mixed` or **Solid color with silence** for `timeline.render`.
+Both modes produce Matroska with FFV1 and PCM. Review the range and plan, queue
+the reviewed export, and save the verified result from its job.
+
+The typed CLI uses `timeline render --start NUM/DEN --end NUM/DEN`. Add
+`--mixed` for the mixed mode. Equivalent settings produce the same reviewed
+media contract through the GUI and CLI.
 
 ## Timeline markers
 

@@ -294,6 +294,45 @@ fn corresponding_sources(
     ))
 }
 
+fn verify_media_configuration(executable: &str, version: &str) -> Result<()> {
+    let identity = version
+        .lines()
+        .next()
+        .and_then(|line| line.split_ascii_whitespace().nth(2));
+    ensure!(
+        identity == Some(FFMPEG_VERSION),
+        "The relocated {executable} does not report FFmpeg {FFMPEG_VERSION}"
+    );
+    let flags = version
+        .lines()
+        .find_map(|line| line.strip_prefix("configuration: "))
+        .context("The relocated FFmpeg helper did not report its build configuration")?;
+    let arguments = || flags.split_ascii_whitespace();
+    for flag in [
+        "--enable-libx264",
+        "--enable-libdav1d",
+        "--enable-gpl",
+        "--enable-version3",
+        "--disable-network",
+        "--disable-protocols",
+    ] {
+        ensure!(
+            arguments().any(|argument| argument == flag),
+            "The relocated {executable} is missing the required build option {flag}"
+        );
+    }
+    ensure!(
+        !arguments().any(|argument| argument == "--enable-nonfree"),
+        "The relocated {executable} enables non-free components"
+    );
+    let protocols = arguments().find_map(|argument| argument.strip_prefix("--enable-protocol="));
+    ensure!(
+        protocols.map(|value| value.trim_matches('\'')) == Some("file,pipe,fd"),
+        "The relocated {executable} does not restrict protocols to file, pipe and fd"
+    );
+    Ok(())
+}
+
 fn assemble(root: &Path, work: &Path, system32: &Path, app_source: &str) -> Result<()> {
     let recipe: Value = serde_json::from_slice(&fs::read(root.join(MANIFEST).join("vcpkg.json"))?)?;
     let baseline = field(&recipe, "builtin-baseline")?;
@@ -323,19 +362,7 @@ fn assemble(root: &Path, work: &Path, system32: &Path, app_source: &str) -> Resu
                 )
                 .arg("-version"),
         )?;
-        let version = std::str::from_utf8(&runtime.stdout)?;
-        ensure!(
-            version.contains(FFMPEG_VERSION)
-                && version.contains("--enable-libx264")
-                && version.contains("--enable-libdav1d")
-                && version.contains("--enable-gpl")
-                && version.contains("--enable-version3")
-                && version.contains("--disable-network")
-                && version.contains("--disable-protocols")
-                && version.contains("--enable-protocol=file,pipe,fd")
-                && !version.contains("--enable-nonfree"),
-            "Unexpected relocated Windows ARM64 media configuration"
-        );
+        verify_media_configuration(executable, std::str::from_utf8(&runtime.stdout)?)?;
         let mut record = digest(&binary)?;
         record["path"] = json!(format!("bin/{executable}"));
         records.push(record);
