@@ -1759,8 +1759,56 @@ fn group_selection_ready(count: usize) -> (WizApp, Arc<MockJsonClient>, egui::Co
     selected_detail(&mut app, &port, &ctx, SELECT_TICKET, "1", 0);
     (app, port, ctx)
 }
+
+fn targeted_edit_point_keys() {
+    let (mut app, port, ctx) = group_selection_ready(2);
+    let group = app.projects.group.as_ref().unwrap().clone();
+    let press = |app: &mut WizApp, key, expected| {
+        widget_frame(&ctx, key_events(key), |ui| app.timeline_keys(ui, &group));
+        assert_eq!(app.projects.forms.preview_at.value().unwrap(), expected);
+        assert!(
+            port.empty(),
+            "A playhead move does not submit a project edit"
+        );
+    };
+    let down = egui::Key::ArrowDown;
+    let up = egui::Key::ArrowUp;
+    let cut = Rational::new(1, 25).unwrap();
+    let end = Rational::new(2, 25).unwrap();
+    press(&mut app, down, Rational::ZERO);
+    app.projects.timeline_key_scope = true;
+    app.projects.forms.preview_at = forms::ExactForm::new("1", "50");
+    press(&mut app, down, cut);
+    press(&mut app, down, end);
+    press(&mut app, down, end);
+    press(&mut app, up, cut);
+    press(&mut app, up, Rational::ZERO);
+    press(&mut app, up, Rational::ZERO);
+
+    let mut text = "Keep the edit-field focus".to_owned();
+    text_frame(&ctx, &mut text, Vec::new(), true);
+    assert!(ctx.text_edit_focused());
+    press(&mut app, down, Rational::ZERO);
+}
+
 fn clip_group_selection_and_requests() {
+    targeted_edit_point_keys();
     let (mut app, port, ctx) = group_selection_ready(129);
+    let group = app.projects.group.as_ref().unwrap().clone();
+    app.projects.timeline_key_scope = true;
+    widget_frame(&ctx, key_events(egui::Key::ArrowDown), |ui| {
+        app.timeline_keys(ui, &group);
+    });
+    assert_eq!(
+        app.projects.forms.preview_at.value().unwrap(),
+        Rational::ZERO
+    );
+    assert_eq!(
+        app.status,
+        "Apply a smaller visible range to navigate edit points."
+    );
+    assert!(port.empty(), "A partial viewport cannot drive navigation");
+
     app.project_toggle_clip_seed(BIN);
     assert!(app.projects.clip_selection.is_none());
     app.project_toggle_clip_seed(&selected_clip_id(0));

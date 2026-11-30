@@ -1,21 +1,31 @@
-<p align="center">
-  <img src="assets/branding/numera-wiz.png" width="160" height="160" alt="Numera Wiz official logo">
-</p>
+<div align="center">
+
+<img src="assets/branding/numera-wiz.png" width="160" height="160" alt="Numera Wiz logo">
 
 # Numera Wiz
 
-[![Rust CI](https://img.shields.io/github/actions/workflow/status/KiaroSama/Numera-Wiz/ci.yml?branch=main&style=flat-square&label=Rust%20CI&color=247c56)](https://github.com/KiaroSama/Numera-Wiz/actions/workflows/ci.yml)
-[![Gitleaks](https://img.shields.io/github/actions/workflow/status/KiaroSama/Numera-Wiz/gitleaks.yml?branch=main&style=flat-square&label=Gitleaks&color=8a3a41)](https://github.com/KiaroSama/Numera-Wiz/actions/workflows/gitleaks.yml)
-[![Rust](https://img.shields.io/badge/Rust-1.100.1-DEA584?logo=rust&style=flat-square)](rust-toolchain.toml)
-[![Platforms](https://img.shields.io/badge/Platforms-Windows%20%7C%20Linux-2868a9?style=flat-square)](#human-setup-and-builds)
-[![Architectures](https://img.shields.io/badge/64--bit-x64%20%7C%20ARM64-427580?style=flat-square)](#human-setup-and-builds)
-[![Release tags](https://img.shields.io/github/v/tag/KiaroSama/Numera-Wiz?include_prereleases&sort=semver&style=flat-square&color=825eb0)](https://github.com/KiaroSama/Numera-Wiz/tags)
-[![FFmpeg](https://img.shields.io/badge/Media-FFmpeg-426538?logo=ffmpeg&style=flat-square)](docs/manuals/CLI.md)
-[![MCP](https://img.shields.io/badge/MCP-stdio%20%2B%20HTTP-6853a3?style=flat-square)](docs/agents/README.md)
-[![Plugins](https://img.shields.io/badge/Agent%20plugins-5%20clients-306879?style=flat-square)](#skills-plugins-and-mcp)
-[![License](https://img.shields.io/badge/License-GPL--3.0--or--later-31643b?style=flat-square)](LICENSE)
-[![Repository size](https://img.shields.io/github/repo-size/KiaroSama/Numera-Wiz?style=flat-square&color=64748b)](https://github.com/KiaroSama/Numera-Wiz)
-[![Donations](https://img.shields.io/badge/Support-donations-d04a9a?style=flat-square)](#donate)
+Edit projects, inspect streams, remux and encode media with a local FFmpeg engine.
+
+[![CI status](https://img.shields.io/github/actions/workflow/status/KiaroSama/Numera-Wiz/ci.yml?branch=main&style=flat-square&color=16a34a)](.github/workflows/ci.yml)
+[![Gitleaks push](https://img.shields.io/github/actions/workflow/status/KiaroSama/Numera-Wiz/gitleaks.yml?branch=main&event=push&style=flat-square&color=8a3a41)](.github/workflows/gitleaks.yml)
+[![License](https://img.shields.io/github/license/KiaroSama/Numera-Wiz?style=flat-square&color=2563eb)](LICENSE)
+[![Latest tag](https://img.shields.io/github/v/tag/KiaroSama/Numera-Wiz?filter=v%2A&include_prereleases&sort=semver&style=flat-square&color=ea580c&label=tag)](https://github.com/KiaroSama/Numera-Wiz/tags)
+[![Latest release](https://img.shields.io/github/v/release/KiaroSama/Numera-Wiz?include_prereleases&style=flat-square&color=dc2626&label=release)](https://github.com/KiaroSama/Numera-Wiz/releases)
+[![Cargo workspace tests](https://img.shields.io/badge/tests-Cargo%20workspace-0d9488?style=flat-square)](#testing-and-verification)
+[![Pinned Rust toolchain](https://img.shields.io/badge/dynamic/toml?url=https%3A%2F%2Fraw.githubusercontent.com%2FKiaroSama%2FNumera-Wiz%2Fmain%2Frust-toolchain.toml&query=%24.toolchain.channel&label=Rust&style=flat-square&color=8b5cf6)](rust-toolchain.toml)
+[![Linux and Windows, x64 and ARM64](https://img.shields.io/badge/platform-Linux%20%7C%20Windows%20%28x64%20%7C%20ARM64%29-0891b2?style=flat-square)](#install)
+[![Five plugin formats and portable CLI](https://img.shields.io/badge/install-5%20plugin%20formats%20%7C%20portable%20CLI-4f46e5?style=flat-square)](#install)
+[![English documentation](https://img.shields.io/badge/docs-English-0284c7?style=flat-square)](#usage)
+[![Repository size](https://img.shields.io/github/repo-size/KiaroSama/Numera-Wiz?style=flat-square&color=ca8a04)](#workspace-layout)
+[![Rust and FFmpeg runtime](https://img.shields.io/badge/runtime-Rust%20%7C%20FFmpeg-059669?style=flat-square)](#architecture)
+[![Media editing and utilities](https://img.shields.io/badge/scope-editing%20%7C%20remux%20%7C%20encoding-e11d48?style=flat-square)](#implemented-workflows)
+[![MCP stdio and HTTP](https://img.shields.io/badge/MCP-stdio%20%7C%20HTTP-7c3aed?style=flat-square)](#skills-plugins-and-mcp)
+[![Unsigned preview packages](https://img.shields.io/badge/releases-unsigned%20preview-b45309?style=flat-square)](#releases-and-tags)
+[![Support donations](https://img.shields.io/badge/Support-donations-d04a9a?style=flat-square)](#donate)
+
+</div>
+
+## Overview
 
 A **Pure Rust** media application with a local **FFmpeg/ffprobe** engine, shared
 native/browser workspace, CLI and official MCP transports. FFmWiz and MuxCls
@@ -116,33 +126,61 @@ export and continuous preview remain in development.
 - Rust repository automation; no first-party Python, shell, C, Go or JavaScript
   source. Browser glue is generated during the hosted WASM build.
 
-## Human setup and builds
+## Install
 
-The initial distribution targets are Linux x64, Linux ARM64, Windows x64 and
-Windows ARM64. [GitHub Actions](https://github.com/KiaroSama/Numera-Wiz/actions/workflows/ci.yml)
-builds and tests the exact source commit. Download qualified packages from
-[Releases](https://github.com/KiaroSama/Numera-Wiz/releases). The first release
-is unsigned and includes the executable, FFmpeg/ffprobe, source and license
-records, and checksums. Owner GPU qualification requires the prebuilt Windows
-package and the owner's hardware.
+Download the matching archive from [Releases](https://github.com/KiaroSama/Numera-Wiz/releases).
+Verify its SHA-256 before extracting it. The app uses ext4 for protected Linux
+state and NTFS for protected Windows state. Pass `--data-dir` to choose a
+writable local directory on one of those filesystems.
 
-On Linux, put the executable on your PATH to use the included
-`share/applications/numera-wiz.desktop` launcher. Copy the launcher under
-`share/applications` and its icon under `share/icons` in your user data directory
-(`~/.local/share` by default).
+| Platform | Archive suffix | Executable |
+| --- | --- | --- |
+| Windows x64 | `windows-x64.zip` | `numera-wiz.exe` |
+| Windows ARM64 | `windows-arm64.zip` | `numera-wiz.exe` |
+| Linux x64 | `linux-x64.tar.gz` | `./numera-wiz` |
+| Linux ARM64 | `linux-arm64.tar.gz` | `./numera-wiz` |
 
-Run the [first export walkthrough](docs/manuals/QUICKSTART.md) with the bundled
-one-second sample, then see the [GUI guide](docs/manuals/GUI.md), [CLI manual](docs/manuals/CLI.md),
-[MCP manual](docs/manuals/MCP.md) and [agent setup](docs/agents/README.md).
-The CLI exposes `commands list`, `commands schema <id>`, `media probe`, `media capabilities`,
-`assets register-folder`, `streams clean`, `jobs submit`, `jobs wait`,
-`jobs cancel`, batch controls and `artifacts save`. Parameters, access grants
-and durable retry identities are documented in those manuals.
+The executable embeds its validated FFmpeg, ffprobe, and browser assets. The
+Linux and Windows guides use the unpacked package and its sample. Install the
+desktop launcher on Linux by placing `numera-wiz` on PATH and copying the
+package's `share/applications` and `share/icons` entries into your user data
+directory (`~/.local/share` by default).
+
+| Plugin format | Manifest |
+| --- | --- |
+| Agent Plugins | [plugin.json](plugin.json) |
+| Claude Code | [.claude-plugin/plugin.json](.claude-plugin/plugin.json) |
+| Codex | [.codex-plugin/plugin.json](.codex-plugin/plugin.json) |
+| Cursor | [.cursor-plugin/plugin.json](.cursor-plugin/plugin.json) |
+| Antigravity | [.antigravity-plugin/plugin.json](.antigravity-plugin/plugin.json) |
+
+## Usage
+
+Start the executable without a subcommand to open the editor. For CLI automation,
+list the active commands and query their schemas before submitting a job.
+
+```sh
+numera-wiz commands list
+numera-wiz commands schema media.encode
+numera-wiz media capabilities
+```
+
+On Windows PowerShell 7, use the extracted executable directly:
+
+```powershell
+& '.\numera-wiz.exe' --data-dir 'C:\Media\NumeraData' commands list
+```
+
+Use the [first export walkthrough](docs/manuals/QUICKSTART.md) to register the
+bundled clip, inspect the H.264 plan, wait for completion and retrieve the
+verified result. Use [GUI](docs/manuals/GUI.md), [CLI](docs/manuals/CLI.md),
+[MCP](docs/manuals/MCP.md), [project commands](docs/manuals/PROJECTS.md) and
+[MuxCls cleanup](docs/manuals/MuxCls.md) for task-specific examples.
 
 ## Skills, plugins and MCP
 
-The [Numera Wiz skill](skills/numera-wiz/SKILL.md) explains how to use the
-GUI, CLI and MCP from a media task through verified output. The root includes
+The [Numera Wiz skill](skills/numera-wiz/SKILL.md) covers CLI and MCP discovery,
+plan review, job observation and verified output. The root includes
 manifests for Claude Code, Codex, Cursor, Antigravity and Agent Plugins clients.
 Install the application first and put `numera-wiz` on PATH. Follow the
 [agent setup instructions](docs/agents/README.md) for your client.
@@ -164,7 +202,66 @@ uses the same owner authority as the native CLI; shipped client defaults stay sc
 passed protected credential-file delivery, actual authentication/revocation and
 known pre-issuance cancellation. The [later four-native evidence](docs/development/evidence/media-origin-packages-ci277.json)
 retains the same actual 65-tool discovery frame with SDK3.10 and qualifies the
-specified package-origin journeys. Named-client loading remains unfinished.
+specified package-origin journeys. Claude Code and Codex connected to the
+CI-built Linux bridge. See the [client verification](docs/agents/README.md) for
+the platforms and loaders covered.
+
+## Architecture
+
+Native and browser views send the same typed commands as the CLI and MCP bridge.
+The local owner manages access, project revisions, reviewable plans and job
+publication. The planner chooses a bounded FFmpeg operation and returns the
+stream decisions before the job starts. FFmpeg and ffprobe run as separate
+processes with an admitted component profile.
+
+## Workspace layout
+
+| Path | Responsibility |
+| --- | --- |
+| [apps/numera-wiz](apps/numera-wiz) | Desktop entry point, CLI, HTTP and MCP |
+| [crates/nw-domain](crates/nw-domain) | Data, command contracts and validation |
+| [crates/nw-engine](crates/nw-engine) | FFmpeg inspection, planning and execution |
+| [crates/nw-service](crates/nw-service) | Local ownership, access and jobs |
+| [crates/nw-store](crates/nw-store) | Durable project state and transaction records |
+| [crates/nw-platform](crates/nw-platform) | Operating system, file and process boundaries |
+| [crates/nw-ui](crates/nw-ui) | Shared native and browser interface |
+| [xtask](xtask) | Hosted build, package and evidence tooling |
+| [skills/numera-wiz](skills/numera-wiz) | Agent usage skill and examples |
+
+## Logging
+
+Use `numera-wiz logs status` to inspect owner logging. The owner writes bounded
+JSON Lines under the data directory's `logs/` folder. CLI diagnostics use
+stderr, leaving stdout for command results. See the
+[CLI logging guide](docs/manuals/CLI.md#authority-and-errors).
+
+## Testing and verification
+
+[GitHub Actions](https://github.com/KiaroSama/Numera-Wiz/actions/workflows/ci.yml)
+records the exact source commit, native build, test inventory, media checks,
+browser tests and packaged first export. Match the package verification
+manifest to the release commit before comparing results. The
+[completion ledger](docs/development/completion.json) records evidence per
+requirement and identifies work still pending.
+
+## Releases and tags
+
+[Tags](https://github.com/KiaroSama/Numera-Wiz/tags) are source snapshots.
+[Releases](https://github.com/KiaroSama/Numera-Wiz/releases) attach the four
+portable packages, verification manifests, corresponding sources and
+`SHA256SUMS.txt`. The first preview is unsigned.
+
+Verify the specific asset on Linux with `sha256sum <archive>` or on Windows
+with `Get-FileHash -Algorithm SHA256 <archive>`. Compare the result with
+the line for that filename in `SHA256SUMS.txt`.
+
+## Current limits
+
+The initial preview covers the workflows listed above. Full editing, the
+rest of the FFmWiz utility baseline and full MuxCls migration remain in
+development. Available codecs and filters vary by package. See
+`media capabilities` for your installed profile. GPU qualification
+requires a supported physical device and matching artifact.
 
 ## Source policy and contributing
 
@@ -175,6 +272,7 @@ under [research provenance](docs/research/README.md); the original supplied
 research companion is kept outside this repository. Offline FFmpeg manuals and
 licenses remain in `docs/vendor/ffmpeg/n9.0.2`.
 
+The [reference implementation map](docs/research/reference-implementations.md) traces each donor to working code or a concrete remaining task.
 The [upstream review](docs/research/upstream-review-2026-11-11.md) identifies
 actual source changes and compatibility gates. The [November13 follow-up](docs/research/upstream-semantic-status-2026-11-13.md)
 separates source reading, selected releases and pending hosted qualification.

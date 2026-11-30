@@ -234,7 +234,7 @@ fn corresponding_sources(
         font_archive,
         reproducible.join(font_archive.file_name().context("Font archive filename")?),
     )?;
-    fs::write(reproducible.join("vcpkg-status.txt"), status)?;
+    fs::write(reproducible.join("vcpkg-status.txt"), status.as_bytes())?;
     let notices = reproducible.join("notices");
     fs::create_dir(&notices)?;
     for port in &ports {

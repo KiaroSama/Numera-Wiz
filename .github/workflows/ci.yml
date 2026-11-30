@@ -421,7 +421,89 @@ jobs:
       - name: Capture authenticated frozen Linux toolchain metadata without installation
         id: linux-toolchain-capture
         if: ${{ !cancelled() && runner.os == 'Linux' && steps.linux-toolchain-self-check.outcome == 'success' }}
+        continue-on-error: true
         run: cargo run --locked -p xtask -- capture-linux-toolchain
+      - name: Identify the reviewed capture after a snapshot transport interruption
+        id: linux-frozen-reference
+        if: ${{ !cancelled() && steps.linux-toolchain-capture.outcome == 'failure' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          lock=components/linux-toolchain-package-lock.json
+          report=target/toolchain-capture/report/report.json
+          snapshot=$(jq -er '.snapshot' "$lock")
+          jq -e --arg sha "$NW_SOURCE_SHA" --arg snapshot "$snapshot" '
+            .source_head == $sha and .snapshot == $snapshot and .complete_snapshot_lock == false
+            and .cleanup.status == "exact_private_container_removed_and_absence_observed"
+            and (.metadata_capture.releases | length) == 0
+            and (.metadata_capture.indices | length) == 0
+            and (.metadata_capture.unresolved_reasons | length) == 1
+            and (.metadata_capture.unresolved_reasons[0] | startswith("strict APT update failed"))
+            and .metadata_capture.apt_update_status == "signal: 9 (SIGKILL)"
+            and (.metadata_capture.apt_update_supervision_failure | contains("deadline exceeded"))
+          ' "$report" >/dev/null
+          manifest=target/toolchain-capture/report/raw-manifest.json
+          output=$(jq -er '
+            [.files[] | select(.logical_path == "commands/strict-update.stdout"
+              and .capture_status == "complete") | .chunks[] | .path] |
+            select(length == 1) | .[0] | select(test("^raw/chunk-[0-9]{4}$"))
+          ' "$manifest")
+          awk -v snapshot="$snapshot" '
+            /^Err:/ { matches_snapshot = index($0, snapshot " ") != 0; next }
+            matches_snapshot && /^[[:space:]]+(408|429|500|502|503|504)[[:space:]]/ { found = 1 }
+            { matches_snapshot = 0 }
+            END { exit !found }
+          ' "target/toolchain-capture/$output"
+          run=$(jq -er '.source.run_id | numbers' "$lock")
+          archive=$(jq -er '.source.raw_artifact_id | numbers' "$lock")
+          capture=$(jq -er '.source.report_artifact_id | numbers' "$lock")
+          commit=$(jq -er '.source.commit | strings' "$lock")
+          digest=$(jq -er '.source.raw_archive_sha256 | strings' "$lock")
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$archive" |
+            jq -e --arg sha "$commit" --arg digest "sha256:$digest" --arg run "$run" '
+              .name == "linux-toolchain-capture-raw" and .expired == false and .digest == $digest
+              and .workflow_run.head_sha == $sha and (.workflow_run.id | tostring) == $run
+            ' >/dev/null
+          printf 'run_id=%s\nartifact_id=%s\n' "$run" "$capture" >> "$GITHUB_OUTPUT"
+      - name: Download the exact reviewed capture report for the frozen Ubuntu snapshot
+        if: ${{ !cancelled() && steps.linux-frozen-reference.outcome == 'success' }}
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ steps.linux-frozen-reference.outputs.artifact_id }}
+          run-id: ${{ steps.linux-frozen-reference.outputs.run_id }}
+          github-token: ${{ github.token }}
+          digest-mismatch: error
+          path: target/toolchain-capture/report/reviewed-snapshot
+      - name: Verify the reviewed snapshot reference and retain its provenance
+        if: ${{ !cancelled() && steps.linux-frozen-reference.outcome == 'success' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          lock=components/linux-toolchain-package-lock.json
+          dir=target/toolchain-capture/report/reviewed-snapshot
+          report="$dir/report.json"
+          raw="$dir/raw-manifest.json"
+          expected=$(jq -er '.source.report_sha256 | strings' "$lock")
+          printf '%s  %s\n' "$expected" "$report" | sha256sum --check --strict
+          raw_digest=$(jq -er '.raw_manifest.sha256 | strings' "$report")
+          printf '%s  %s\n' "$raw_digest" "$raw" | sha256sum --check --strict
+          jq -e --slurpfile locks "$lock" '
+            $locks[0] as $lock |
+            .source_head == $lock.source.commit and .snapshot == $lock.snapshot and .base == $lock.base
+            and .complete_snapshot_lock == true and (.unresolved_reasons | length) == 0
+            and .metadata_capture.complete_snapshot_lock == true
+            and .metadata_capture.trust.signer_fingerprints == $lock.source.archive_signers
+            and (.metadata_capture.releases | length) == 4
+            and all(.metadata_capture.releases[]; .signature_verified == true)
+            and (.metadata_capture.indices | length) == 16
+          ' "$report" >/dev/null
+          jq -n --arg current "$NW_SOURCE_SHA" --slurpfile locks "$lock" '
+            {scope:"same frozen Ubuntu snapshot; live transport interrupted",
+             current_source:$current, snapshot:$locks[0].snapshot, original_capture:$locks[0].source}
+          ' > "$dir/reference-provenance.json"
+          printf '%s\n' 'Reused reviewed frozen metadata after a snapshot transport deadline. The current failed live capture and pinned prior evidence are both retained.' >> "$GITHUB_STEP_SUMMARY"
       - name: Save the bounded Linux metadata report and digest manifests
         if: ${{ !cancelled() && runner.os == 'Linux' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

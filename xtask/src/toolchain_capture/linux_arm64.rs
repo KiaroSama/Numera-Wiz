@@ -23,7 +23,7 @@ fn text<'a>(value: &'a Value, field: &str) -> Result<&'a str> {
         .with_context(|| format!("Missing ARM64 component field {field}"))
 }
 
-fn signed_source_indexes(directory: &Path) -> Result<Command> {
+fn signed_source_command(directory: &Path, executable: &str) -> Result<Command> {
     let list = directory.join("sources.list");
     let indexes = directory.join("lists");
     fs::create_dir_all(indexes.join("partial"))?;
@@ -35,7 +35,7 @@ fn signed_source_indexes(directory: &Path) -> Result<Command> {
         })
         .concat();
     fs::write(&list, sources)?;
-    let mut apt = process::command("/usr/bin/apt-get");
+    let mut apt = process::command(executable);
     apt.arg("-o")
         .arg(format!("Dir::Etc::sourcelist={}", list.display()))
         .args(["-o", "Dir::Etc::sourceparts=-"])
@@ -54,6 +54,86 @@ fn signed_source_indexes(directory: &Path) -> Result<Command> {
             "APT::Update::Error-Mode=any",
         ]);
     Ok(apt)
+}
+
+fn installed_source_indexes(
+    indexes: &Path,
+    packages: &BTreeSet<String>,
+    deadline: Instant,
+) -> Result<BTreeSet<String>> {
+    let mut apt = signed_source_command(indexes, "/usr/bin/apt-get")?;
+    bootstrap::run_tool(apt.arg("update"), deadline, 180)
+        .context("Authenticate Ubuntu ARM64 source indexes")?;
+    let names = packages
+        .iter()
+        .map(|package| package.split_once('=').expect("Source package identity").0)
+        .collect::<BTreeSet<_>>();
+    let mut cache = signed_source_command(indexes, "/usr/bin/apt-cache")?;
+    let result = bootstrap::run_tool(
+        cache.args(["showsrc", "--only-source"]).args(names),
+        deadline,
+        60,
+    )
+    .context("Read the signed index of exact Ubuntu source versions")?;
+    Ok(result
+        .text()?
+        .split("\n\n")
+        .filter_map(|record| {
+            let package = record
+                .lines()
+                .find_map(|line| line.strip_prefix("Package: "))?;
+            let version = record
+                .lines()
+                .find_map(|line| line.strip_prefix("Version: "))?;
+            Some(format!("{package}={version}"))
+        })
+        .collect())
+}
+
+fn archived_sources(packages: &[&String], directory: &Path, deadline: Instant) -> Result<()> {
+    let lock: Value = serde_json::from_str(bootstrap::SOURCE_LOCK)?;
+    let snapshot = text(&lock, "snapshot")?;
+    let rows = lock["source_packages"]
+        .as_array()
+        .context("Signed Ubuntu source lock")?;
+    for identity in packages {
+        let (name, version) = identity.split_once('=').expect("Source package identity");
+        let row = rows
+            .iter()
+            .find(|row| row["name"] == name && row["version"] == version)
+            .with_context(|| {
+                format!("No signed archive entry for installed Ubuntu source {identity}")
+            })?;
+        let pool = text(row, "directory")?;
+        for file in row["files"]
+            .as_array()
+            .context("Signed Ubuntu source archive files")?
+        {
+            let filename = text(file, "filename")?;
+            let sha256 = text(file, "sha256")?;
+            let size = file["bytes"]
+                .as_u64()
+                .context("Signed Ubuntu source archive size")?;
+            let local = directory.join(filename);
+            let url = format!("{snapshot}/{pool}/{filename}");
+            if bootstrap::download(&url, &local, size, sha256, deadline, false).is_err() {
+                let alternate_path = directory.join(format!(".archive-{filename}"));
+                let launchpad = format!(
+                    "https://launchpad.net/ubuntu/+archive/primary/+sourcefiles/{name}/{version}/{filename}"
+                );
+                bootstrap::download(&launchpad, &alternate_path, size, sha256, deadline, true)
+                    .with_context(|| {
+                        format!("Recover signed Ubuntu source file {filename} from Launchpad")
+                    })?;
+                fs::rename(alternate_path, local)?;
+                let partial = directory.join(format!("{filename}.partial"));
+                if partial.is_file() {
+                    fs::remove_file(partial)?;
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 fn source_archive(
@@ -93,18 +173,22 @@ fn source_archive(
 
     let directory = inputs.join("corresponding-source");
     fs::create_dir(&directory)?;
-    let mut apt = signed_source_indexes(&inputs.join("ubuntu-source-indexes"))?;
-    bootstrap::run_tool(apt.arg("update"), deadline, 180)
-        .context("Authenticate Ubuntu ARM64 source indexes")?;
-    let mut apt = signed_source_indexes(&inputs.join("ubuntu-source-indexes"))?;
-    bootstrap::run_tool(
-        apt.current_dir(&directory)
-            .args(["--download-only", "source"])
-            .args(&packages),
-        deadline,
-        420,
-    )
-    .context("Download the exact corresponding Ubuntu source packages")?;
+    let indexes = inputs.join("ubuntu-source-indexes");
+    let available = installed_source_indexes(&indexes, &packages, deadline)?;
+    let current = packages.intersection(&available).collect::<Vec<_>>();
+    let archived = packages.difference(&available).collect::<Vec<_>>();
+    if !current.is_empty() {
+        let mut apt = signed_source_command(&indexes, "/usr/bin/apt-get")?;
+        bootstrap::run_tool(
+            apt.current_dir(&directory)
+                .args(["--download-only", "source"])
+                .args(current),
+            deadline,
+            420,
+        )
+        .context("Download the exact corresponding Ubuntu source packages")?;
+    }
+    archived_sources(&archived, &directory, deadline)?;
     let ffmpeg_name = text(ffmpeg, "filename")?;
     fs::copy(inputs.join(ffmpeg_name), directory.join(ffmpeg_name))?;
 
@@ -131,6 +215,7 @@ fn source_archive(
     let manifest = json!({
         "ubuntu_archive": "https://ports.ubuntu.com/ubuntu-ports/",
         "packages": packages,
+        "archived_packages": archived,
         "ffmpeg": ffmpeg,
         "files": files,
     });

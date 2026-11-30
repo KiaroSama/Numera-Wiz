@@ -9,11 +9,12 @@ use std::{
     io::{Read, Write},
     path::Path,
     process::Command,
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 pub(super) const LOCK: &str = include_str!("../../../components/linux-toolchain-package-lock.json");
-const SOURCE_LOCK: &str = include_str!("../../../components/linux-standard-source-lock.json");
+pub(super) const SOURCE_LOCK: &str =
+    include_str!("../../../components/linux-standard-source-lock.json");
 const PACKAGE_LIMIT: u64 = 32 * 1024 * 1024;
 const CLOSURE_LIMIT: u64 = 192 * 1024 * 1024;
 const GUEST_PACKAGES: &str = "/verified-packages";
@@ -267,6 +268,19 @@ fn recover_archive(
     Ok(())
 }
 
+fn snapshot_service_unavailable(response: &process::Output) -> bool {
+    response.failure.is_none()
+        && response.status.code() == Some(22)
+        && String::from_utf8_lossy(&response.stderr)
+            .lines()
+            .any(|line| {
+                matches!(
+                    line.strip_prefix("curl: (22) The requested URL returned error: "),
+                    Some("408" | "429" | "500" | "502" | "503" | "504")
+                )
+            })
+}
+
 pub(super) fn download(
     url: &str,
     output: &Path,
@@ -281,7 +295,25 @@ pub(super) fn download(
         .to_owned();
     partial_name.push(".partial");
     let partial = output.with_file_name(partial_name);
-    let response = fetch_archive(url, &partial, size, deadline, allow_https_redirect, None)?;
+    let mut transport = url.to_owned();
+    let mut response = fetch_archive(url, &partial, size, deadline, allow_https_redirect, None)?;
+    if let Some(pool) = url
+        .strip_prefix(metadata::SNAPSHOT)
+        .and_then(|path| path.strip_prefix("/pool/"))
+        && snapshot_service_unavailable(&response)
+    {
+        tracing::warn!(archive = ?output.file_name(), "Retrying the unavailable Ubuntu snapshot transport");
+        fs::remove_file(&partial)?;
+        let nonce = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
+        transport = format!("{url}?numera-ci-retry={nonce}");
+        response = fetch_archive(&transport, &partial, size, deadline, false, None)?;
+        if snapshot_service_unavailable(&response) {
+            tracing::warn!(archive = ?output.file_name(), "Trying the official Ubuntu pool for the same locked archive");
+            fs::remove_file(&partial)?;
+            transport = format!("https://archive.ubuntu.com/ubuntu/pool/{pool}");
+            response = fetch_archive(&transport, &partial, size, deadline, false, None)?;
+        }
+    }
     if response.failure.is_none() && response.status.code() == Some(28) {
         let initial = response.success().expect_err("curl transfer timed out");
         let offset = fs::metadata(&partial)?.len();
@@ -290,9 +322,15 @@ pub(super) fn download(
             staged_bytes = offset,
             "Locked archive transfer timed out, recovering once"
         );
-        recover_archive(url, &partial, size, offset, deadline, allow_https_redirect).with_context(
-            || format!("Recover {}; initial transfer: {initial}", output.display()),
-        )?;
+        recover_archive(
+            &transport,
+            &partial,
+            size,
+            offset,
+            deadline,
+            allow_https_redirect,
+        )
+        .with_context(|| format!("Recover {}; initial transfer: {initial}", output.display()))?;
     } else {
         response
             .success()

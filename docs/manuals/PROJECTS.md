@@ -312,11 +312,17 @@ Use Command on macOS and Ctrl on Windows or Linux. Command/Ctrl+Z undoes
 the current project edit and Command/Ctrl+Shift+Z redoes it. Both follow the
 same revision and access checks as the buttons.
 
-Click the timeline to activate its shortcuts. `D` selects the clip under the
-exact time shown in **Timeline frame**. Command/Ctrl+K splits there when the
-position is inside an editable clip. Backspace or Delete lifts the selected
-clip. Edit fields retain their keyboard input. If the browser captures the
-split shortcut, **Split selected clip** accepts the same exact time.
+Click the timeline to activate its shortcuts. Down and Up move the playhead
+to the next and previous clip boundary on the selected track within the
+captured range. Apply a smaller range if the viewport has another page. The
+new position appears in **Timeline frame** and the status bar. To see that
+frame, choose **Decode timeline frame**. [FilmCraft Default bindings](https://github.com/storytold/filmcraft/blob/d643a886650bfbf16f24762274054575aa1e8f20/crates/engine/src/shortcut_presets.rs#L158)
+
+`D` selects the clip under the exact time shown in **Timeline frame**.
+Command/Ctrl+K splits there when the position is inside an editable clip.
+Backspace or Delete lifts the selected clip. Edit fields retain their
+keyboard input. If the browser captures the split shortcut, **Split selected clip**
+accepts the same exact time.
 
 ## Play a continuous range
 

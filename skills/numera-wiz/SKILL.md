@@ -32,6 +32,14 @@ client cannot resolve the executable in its PATH, see [Access setup](references/
 for generating a config with an absolute path. Start with discovery before
 proposing a media plan.
 
+## Navigate the editor
+
+Click the timeline to activate its shortcuts. Down and Up move the playhead
+between clip boundaries on the selected track within the captured range. For
+a paginated range, apply a smaller range first. Select **Decode timeline
+frame** to view the new position. Use the CLI or MCP discovery below when an
+agent needs duties that the current editor surface does not expose.
+
 ## Discover the current contract
 
 1. Connect to the configured `numera-wiz` MCP server, or identify the exact

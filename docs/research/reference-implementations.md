@@ -1,0 +1,36 @@
+# Reference implementations
+
+Numera Wiz uses one Rust application, one local owner and one FFmpeg media
+engine. The implementation mandate assigns the first five projects below as
+behavioral references. Additional projects inform specific decisions and
+libraries provide runtime functionality. Each row names what the current
+implementation uses and where the remaining work lives.
+
+| Reference | Used by Numera Wiz | Remaining work |
+| --- | --- | --- |
+| [FFmWiz](https://github.com/KiaroSama/FFmWiz/tree/661a0d240ee29ca7cda496b635ae8c50e43d916b) | The [settings importer](../../crates/nw-domain/src/config_import.rs) and [CLI workflows](../manuals/CLI.md) cover registered inputs, stream selection, media probes, packet cuts, remux and encoding. The original GPL-3.0 source supplies the acceptance behavior. | Validate every utility family and the unfinished analysis and reporting operations against Annex A. |
+| [MuxCls](https://github.com/KiaroSama/MuxCls/tree/0cf9596f7510f894babf36595efbc827fbbfaf04) | The [selector and remux planner](../../crates/nw-domain/src/mux.rs) and [batch runtime](../../crates/nw-service/src/runtime/batches.rs) adapt the standalone MIT and embedded FFmWiz cleanup behavior to shared Rust operations. | Record and gate the original units. Complete validated destination replacement, remaining media categories and the all-interface Annex D journeys. |
+| [FilmCraft](https://github.com/storytold/filmcraft/tree/d643a886650bfbf16f24762274054575aa1e8f20) | The [workspace](../../crates/nw-ui/src/projects.rs) and [timeline widgets](../../crates/nw-ui/src/projects/widgets.rs) adapt the pane and interaction model, including Down/Up edit-point navigation on the selected track. The [service](../../crates/nw-service/Cargo.toml) pins `craft-aaf`, `craft-cfb` and `craft-timeline` from the same upstream ecosystem for actual interchange. | Complete the documented shortcuts, editing journeys and interchange acceptance matrix. |
+| [EffectCraft](https://github.com/storytold/effectcraft/tree/9db7f3b21700fd821f215782ed1c82afe077880f) | The [capability decisions](../research-pack/handoff/13-annex-b-donor-capability-decisions.md) map the upstream effects to Numera's FFmpeg scope. Standalone encoding exposes picture looks through the [encode contract](../manuals/CLI.md#encode-h264-hevc-av1-vp9-or-mpeg-4-with-optional-aac). | Connect admitted effects to the versioned clip registry, then verify matching preview and export behavior. |
+| [Vidonex](https://github.com/farshidrezaei/vidonex/tree/ae04a3a4e7e455dd3f5f8a954fd2ff0c668fa4c6) | Separates typed [timeline graph validation](../../crates/nw-domain/src/media/mixed_graph.rs) from [FFmpeg argument lowering](../../crates/nw-engine/src/media/mixed_ffmpeg.rs). The MIT Go project supplies the graph design and reference cases. | Extend the validated graph with qualified transitions, effect families and mixed-format tests. |
+| [FFmpeg](https://github.com/FFmpeg/FFmpeg/tree/n9.0.2) | Actual hosted component builds provide execution and probing. [Native packaging](../../xtask/src/main.rs) builds and qualifies the selected GPL-compatible configurations. | Expand platform profiles and confirm feature and hardware parity. |
+| [Numera Video Sub Finder](https://github.com/KiaroSama/Numera-Video-Sub-Finder/tree/4f96ee7fc53c391c9209a7c23d8842a5478598df) | The [Windows ARM64 component](../../xtask/src/windows_component/arm64.rs) reuses the donor's GPL-3.0 native vcpkg approach and exact vcpkg baseline. The [ARM64 manifest](../../components/windows-arm64/vcpkg.json) selects the Wiz FFmpeg profile. The donor also provided the pattern for root plugin distribution and four-target release checks. | Complete hosted package evidence for the selected release commit. |
+
+## Supporting sources
+
+| Reference | Adaptation |
+| --- | --- |
+| [ffmpeg-sidecar](https://github.com/nathanbabcock/ffmpeg-sidecar/tree/958985bfd064a671d15f547e768f61ce1610861b) | Bounded subprocess progress inspired the [media executor](../../crates/nw-engine/src/media/execution.rs). Numera controls process ownership and cancellation. |
+| [Shotcut](https://github.com/mltframework/shotcut/tree/2b943b01b5b5ed0754a94b5f26ba0581b17d4035) | Proxy ownership and filter descriptor models inform the design. Complete proxy cache and filter qualification remain open. |
+| [Av1an](https://github.com/rust-av/Av1an/tree/50f9ea6b6867288c1c287ec9a6787ec708fb8fb2) | Immutable segment descriptions and independently verified recovery are useful for admitted segmented jobs. General chunk recovery remains open. |
+| [LosslessCut](https://github.com/mifi/lossless-cut/tree/9a38272d36b249df2ffcdb65b4b4d42101953735) | The [packet-copy cut guide](../manuals/CLI.md#cut-by-original-packet-boundaries) exposes actual packet boundaries and the limits of stream copy. |
+| [egui and eframe](https://github.com/emilk/egui) | The shared native and browser UI uses the eframe dependency pinned in [Cargo.toml](../../Cargo.toml). |
+| [Official Rust MCP SDK](https://github.com/modelcontextprotocol/rust-sdk) | The pinned `rmcp` dependency supplies actual stdio and Streamable HTTP transports. [MCP manual](../manuals/MCP.md) |
+
+On 2026-11-30 the FFmWiz and MuxCls default branches had advanced to
+`b4968cafb3dc` and `1269bd717124`. Both changes concern Gitleaks. Vidonex
+remained at the mandate's source commit. FilmCraft and EffectCraft were at
+`431d5df1b1d0` and `3e98b2377c86`. Their recent commits concern nightly
+startup and CI. The upstream licence and attribution terms for dependencies
+are recorded in [third-party notices](../../THIRD-PARTY-NOTICES.md). The
+[completion ledger](../development/completion.json) tracks runtime evidence.

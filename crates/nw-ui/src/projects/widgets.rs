@@ -51,6 +51,46 @@ fn shortcut(ctx: &egui::Context, modifiers: egui::Modifiers, key: egui::Key) -> 
     })
 }
 
+fn adjacent_edit(
+    group: &Group,
+    at: Rational,
+    forward: bool,
+) -> Result<Option<Rational>, &'static str> {
+    let track = group.track.as_ref().ok_or("Select a timeline track.")?;
+    let range = group.view.range;
+    let viewport = &group.viewport;
+    if viewport.next.is_some()
+        || viewport.accuracy != "exact"
+        || viewport.items.len() != viewport.total
+    {
+        return Err("Apply a smaller visible range to navigate edit points.");
+    }
+    if at < range.start || at >= range.end {
+        return Err("Set the playhead inside the captured range to navigate edit points.");
+    }
+    let mut target: Option<Rational> = None;
+    for clip in &viewport.items {
+        if clip.track_id != track.id || clip.duration <= Rational::ZERO {
+            return Err("Refresh the timeline before navigating edit points.");
+        }
+        let end = clip
+            .sequence_start
+            .checked_add(clip.duration)
+            .map_err(|_| "Refresh the timeline before navigating edit points.")?;
+        for edge in [clip.sequence_start, end] {
+            if edge < range.start || edge >= range.end {
+                continue;
+            }
+            if forward && edge > at {
+                target = Some(target.map_or(edge, |current| current.min(edge)));
+            } else if !forward && edge < at {
+                target = Some(target.map_or(edge, |current| current.max(edge)));
+            }
+        }
+    }
+    Ok(target)
+}
+
 impl WizApp {
     pub(crate) fn project_workspace(&mut self, ui: &mut egui::Ui) {
         self.project_history_keys(ui.ctx());
@@ -112,7 +152,7 @@ impl WizApp {
         }
     }
 
-    fn timeline_keys(&mut self, ui: &egui::Ui, group: &Group) {
+    pub(super) fn timeline_keys(&mut self, ui: &egui::Ui, group: &Group) {
         let ctx = ui.ctx();
         if let Some(position) = ui.input(|input| {
             input
@@ -147,6 +187,12 @@ impl WizApp {
         let Ok(at) = self.projects.forms.preview_at.value() else {
             return;
         };
+        for (key, forward) in [(egui::Key::ArrowDown, true), (egui::Key::ArrowUp, false)] {
+            if shortcut(ctx, egui::Modifiers::NONE, key) {
+                self.seek_timeline_edit(group, at, forward);
+                return;
+            }
+        }
         let Some(clip) = group.viewport.items.iter().find(|clip| {
             clip.sequence_start <= at
                 && clip
@@ -173,6 +219,35 @@ impl WizApp {
             );
         }
     }
+
+    fn seek_timeline_edit(&mut self, group: &Group, at: Rational, forward: bool) {
+        match adjacent_edit(group, at, forward) {
+            Ok(Some(point)) => {
+                self.projects.forms.preview_at = ExactForm::new(
+                    &point.numerator().to_string(),
+                    &point.denominator().to_string(),
+                );
+                self.projects.preview_frame = None;
+                #[cfg(not(target_arch = "wasm32"))]
+                {
+                    self.projects.native_picture = None;
+                }
+                #[cfg(target_arch = "wasm32")]
+                self.client.close_browser_playback();
+                self.status = format!("Playhead at {} seconds.", exact(point));
+            }
+            Ok(None) => {
+                self.status = if forward {
+                    "No later edit point in the captured range."
+                } else {
+                    "No earlier edit point in the captured range."
+                }
+                .into();
+            }
+            Err(message) => self.status = message.into(),
+        }
+    }
+
     fn project_status(&mut self, ui: &mut egui::Ui) {
         ui.label(if self.waiting {
             "Working with the project owner…"

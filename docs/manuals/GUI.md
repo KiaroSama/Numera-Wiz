@@ -1,18 +1,21 @@
 # Shared media workspace
 
-This guide covers the implemented development Stream Cleanup workspace. Project
-editing, preview/playback, complete folder/companion workflows and portable
-release packaging are still tracked in the task ledger. Use the matching hosted
-CI desktop executable and its identified component profile when reviewing it.
-The small Linux fixture profile is a test component, not the standard distribution.
+The shared workspace supports media registration, stream cleanup, selected
+project edits and preview. The initial portable packages include the local
+browser assets and CPU media component.
 
 ## Open and import
 
-Start the desktop executable with its explicit data and component directories.
-No subcommand opens the native workspace. The browser uses the same Rust UI,
-served by the local owner; use `serve --open-browser` with a named profile whose
-command, object and filesystem rights match the intended work. See the CLI guide
-for the current launch arguments. A browser session never interprets an uploaded
+Start the extracted executable without a subcommand. On Linux use
+`./numera-wiz`. On Windows open `numera-wiz.exe` or run it from PowerShell 7.
+Use `--data-dir` to choose writable local ext4 or NTFS storage. The portable
+package supplies FFmpeg and ffprobe. A development build can use an explicit
+`--components-dir` with the matching component bundle.
+
+To launch the browser workspace, run `numera-wiz serve --open-browser` with a
+named profile whose command, object and filesystem rights match the intended
+work. The local owner serves the same Rust interface. See the
+[CLI launch guide](CLI.md#start-and-attach). A browser session never interprets an uploaded
 file's name as an authorized native filesystem path.
 
 Choose media, drop a file, or enter a granted engine path and select Add media.
@@ -51,7 +54,8 @@ pages of 32 rows. Per-file details show original retained indices, matches,
 warnings and errors. Escape closes the report. Changing the form invalidates
 it. This is registered metadata, not a fresh media probe or a produced output.
 The current human form selects one asset; the canonical report also accepts a
-bounded explicit set. Folder discovery and batch execution remain required.
+bounded explicit set. For an authorized folder, use the [CLI folder workflow](CLI.md#folder-intake)
+or its [MCP counterpart](MCP.md#typed-calls-and-retries).
 
 File timestamps has three policies. Preserve timestamps is the default and
 records a warning if exact access/modification values cannot be retained.

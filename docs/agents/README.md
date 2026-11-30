@@ -14,10 +14,9 @@ so your client can launch the Rust bridge.
 | `skills/numera-wiz/` | Shared usage instructions, references and examples. |
 | `integrations/templates/` | Standalone MCP configs for clients outside the plugin. |
 
-Portable builds carry the plugin manifests, skill, and integration guide under
-their resource root. On macOS that root is `Numera Wiz.app/Contents/Resources`.
-
-Use an identified GitHub Actions executable for Windows, Linux or macOS. Set
+The portable Windows and Linux packages carry the plugin manifests, skill and
+integration guide in their extracted root. Choose the package that matches
+your x64 or ARM64 system. Set
 the executable's actual absolute path, or make `numera-wiz` available in the
 client's launch PATH (`numera-wiz.exe` on Windows). GUI clients can have a
 different PATH from a terminal. No package-manager runner such as `npx`, `uvx`,
@@ -39,9 +38,10 @@ use the same admitted `--components-dir` where required. Both options precede
 
 Do not commit machine paths or credentials to the distributed package. On
 Windows, JSON backslashes need escaping, or use accepted slash-separated native
-paths. The selected component directory needs both FFmpeg and ffprobe. Missing
-components do not prevent discovery but block media work with a typed error.
-This is not evidence that the required standard offline payload is delivered.
+paths. The portable package uses its embedded media component by default. For a
+development executable, the selected component directory needs both FFmpeg
+and ffprobe. Missing components allow discovery and return a typed error for
+media work.
 
 ## Generate a local MCP configuration
 

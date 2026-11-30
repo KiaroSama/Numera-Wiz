@@ -1,7 +1,7 @@
 {
   "name": "numera-wiz",
   "version": "0.1.0",
-  "description": "Inspect, edit, and export local media through the Numera Wiz CLI or MCP.",
+  "description": "Inspect and edit local media, review FFmpeg plans, and save verified output with Numera Wiz.",
   "author": {
     "name": "Numera Wiz contributors"
   },
