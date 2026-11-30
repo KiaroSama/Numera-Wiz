@@ -268,7 +268,7 @@ fn recover_archive(
     Ok(())
 }
 
-fn snapshot_service_unavailable(response: &process::Output) -> bool {
+fn snapshot_transport_unavailable(response: &process::Output) -> bool {
     response.failure.is_none()
         && response.status.code() == Some(22)
         && String::from_utf8_lossy(&response.stderr)
@@ -276,7 +276,7 @@ fn snapshot_service_unavailable(response: &process::Output) -> bool {
             .any(|line| {
                 matches!(
                     line.strip_prefix("curl: (22) The requested URL returned error: "),
-                    Some("408" | "429" | "500" | "502" | "503" | "504")
+                    Some("404" | "408" | "410" | "429" | "500" | "502" | "503" | "504")
                 )
             })
 }
@@ -296,22 +296,35 @@ pub(super) fn download(
     partial_name.push(".partial");
     let partial = output.with_file_name(partial_name);
     let mut transport = url.to_owned();
+    let mut redirects = allow_https_redirect;
     let mut response = fetch_archive(url, &partial, size, deadline, allow_https_redirect, None)?;
     if let Some(pool) = url
         .strip_prefix(metadata::SNAPSHOT)
         .and_then(|path| path.strip_prefix("/pool/"))
-        && snapshot_service_unavailable(&response)
+        && snapshot_transport_unavailable(&response)
     {
         tracing::warn!(archive = ?output.file_name(), "Retrying the unavailable Ubuntu snapshot transport");
         fs::remove_file(&partial)?;
         let nonce = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
         transport = format!("{url}?numera-ci-retry={nonce}");
-        response = fetch_archive(&transport, &partial, size, deadline, false, None)?;
-        if snapshot_service_unavailable(&response) {
+        redirects = false;
+        response = fetch_archive(&transport, &partial, size, deadline, redirects, None)?;
+        if snapshot_transport_unavailable(&response) {
             tracing::warn!(archive = ?output.file_name(), "Trying the official Ubuntu pool for the same locked archive");
             fs::remove_file(&partial)?;
             transport = format!("https://archive.ubuntu.com/ubuntu/pool/{pool}");
-            response = fetch_archive(&transport, &partial, size, deadline, false, None)?;
+            response = fetch_archive(&transport, &partial, size, deadline, redirects, None)?;
+        }
+        if snapshot_transport_unavailable(&response) {
+            let filename = pool
+                .rsplit('/')
+                .next()
+                .context("Missing Ubuntu package filename")?;
+            tracing::warn!(archive = ?output.file_name(), "Trying the Ubuntu primary publisher archive for the same locked archive");
+            fs::remove_file(&partial)?;
+            transport = format!("https://launchpad.net/ubuntu/+archive/primary/+files/{filename}");
+            redirects = true;
+            response = fetch_archive(&transport, &partial, size, deadline, redirects, None)?;
         }
     }
     if response.failure.is_none() && response.status.code() == Some(28) {
@@ -322,15 +335,9 @@ pub(super) fn download(
             staged_bytes = offset,
             "Locked archive transfer timed out, recovering once"
         );
-        recover_archive(
-            &transport,
-            &partial,
-            size,
-            offset,
-            deadline,
-            allow_https_redirect,
-        )
-        .with_context(|| format!("Recover {}; initial transfer: {initial}", output.display()))?;
+        recover_archive(&transport, &partial, size, offset, deadline, redirects).with_context(
+            || format!("Recover {}; initial transfer: {initial}", output.display()),
+        )?;
     } else {
         response
             .success()

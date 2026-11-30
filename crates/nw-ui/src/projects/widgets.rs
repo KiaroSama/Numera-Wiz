@@ -56,7 +56,12 @@ fn adjacent_edit(
     at: Rational,
     forward: bool,
 ) -> Result<Option<Rational>, &'static str> {
-    let track = group.track.as_ref().ok_or("Select a timeline track.")?;
+    let track_id = group
+        .view
+        .track
+        .as_deref()
+        .filter(|_| group.track.is_some())
+        .ok_or("Select a timeline track.")?;
     let range = group.view.range;
     let viewport = &group.viewport;
     if viewport.next.is_some()
@@ -70,7 +75,7 @@ fn adjacent_edit(
     }
     let mut target: Option<Rational> = None;
     for clip in &viewport.items {
-        if clip.track_id != track.id || clip.duration <= Rational::ZERO {
+        if clip.track_id != track_id || clip.duration <= Rational::ZERO {
             return Err("Refresh the timeline before navigating edit points.");
         }
         let end = clip
