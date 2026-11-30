@@ -20,6 +20,8 @@ const SOURCE_ARCHIVE: &str = "windows-arm64-corresponding-source.tar";
 const FFMPEG_VERSION: &str = "9.0.2";
 const MANIFEST: &str = "components/windows-arm64";
 const TRIPLET_TEMPLATE: &str = "triplets/arm64-windows-numera.cmake.in";
+const PORT_PATCHES: [&str; 2] = ["offline-ffmpeg.patch", "dav1d-1.5.5.patch"];
+const OVERLAY_PORTS: [&str; 2] = ["ffmpeg", "dav1d"];
 const DONOR: &str = "https://github.com/KiaroSama/Numera-Video-Sub-Finder/tree/4f96ee7fc53c391c9209a7c23d8842a5478598df";
 
 pub(super) fn require_arm64_image(path: &Path) -> Result<()> {
@@ -101,12 +103,14 @@ fn vcpkg(root: &Path, work: &Path, baseline: &str) -> Result<PathBuf> {
         "The vcpkg checkout differs from the native manifest"
     );
     let recipe = root.join(MANIFEST);
-    execute(
-        Command::new("git")
-            .current_dir(&checkout)
-            .args(["apply", "--unidiff-zero"])
-            .arg(recipe.join("offline-ffmpeg.patch")),
-    )?;
+    for patch in PORT_PATCHES {
+        execute(
+            Command::new("git")
+                .current_dir(&checkout)
+                .args(["apply", "--unidiff-zero"])
+                .arg(recipe.join(patch)),
+        )?;
+    }
     let temp = work.join("temp");
     let downloads = work.join("downloads");
     let manifest = work.join("manifest");
@@ -147,10 +151,12 @@ fn vcpkg(root: &Path, work: &Path, baseline: &str) -> Result<PathBuf> {
             .arg(format!("--triplet={TRIPLET}"))
             .arg(format!("--host-triplet={TRIPLET}"))
             .arg(format!("--overlay-triplets={}", triplets.display()))
-            .arg(format!(
-                "--overlay-ports={}",
-                checkout.join("ports/ffmpeg").display()
-            ))
+            .args(OVERLAY_PORTS.map(|port| {
+                format!(
+                    "--overlay-ports={}",
+                    checkout.join("ports").join(port).display()
+                )
+            }))
             .arg(format!("--x-manifest-root={}", manifest.display()))
             .arg(format!("--x-install-root={}", install.display()))
             .status()?
@@ -222,10 +228,9 @@ fn corresponding_sources(
         root.join(MANIFEST).join("vcpkg.json"),
         reproducible.join("vcpkg.json"),
     )?;
-    fs::copy(
-        root.join(MANIFEST).join("offline-ffmpeg.patch"),
-        reproducible.join("offline-ffmpeg.patch"),
-    )?;
+    for patch in PORT_PATCHES {
+        fs::copy(root.join(MANIFEST).join(patch), reproducible.join(patch))?;
+    }
     fs::copy(
         root.join(MANIFEST).join(TRIPLET_TEMPLATE),
         reproducible.join(format!("{TRIPLET}.cmake")),
@@ -252,10 +257,10 @@ fn corresponding_sources(
         format!(
             "Windows ARM64 CPU profile\nDonor ARM64 recipe: {DONOR}\nvcpkg: {baseline}\n\
              Bootstrap vcpkg at that commit, put the included triplet and manifest in\n\
-             the selected manifest directory. At the vcpkg checkout, apply the included patch\n\
-             using git apply --unidiff-zero <path-to-offline-ffmpeg.patch>.\n\
+             the selected manifest directory. At the vcpkg checkout, apply both included patches\n\
+             using git apply --unidiff-zero <patch-file>.\n\
              Run a native release-only build from the manifest directory:\n\
-             vcpkg install --triplet={TRIPLET} --host-triplet={TRIPLET} --overlay-triplets=. --overlay-ports=<vcpkg-checkout>/ports/ffmpeg\n\
+             vcpkg install --triplet={TRIPLET} --host-triplet={TRIPLET} --overlay-triplets=. --overlay-ports=<vcpkg-checkout>/ports/ffmpeg --overlay-ports=<vcpkg-checkout>/ports/dav1d\n\
              The vcpkg snapshot contains the matching recipes, patches and upstream digests.\n\
              Extracted source trees include the applied port patches.\n"
         ),
@@ -322,6 +327,7 @@ fn assemble(root: &Path, work: &Path, system32: &Path, app_source: &str) -> Resu
         ensure!(
             version.contains(FFMPEG_VERSION)
                 && version.contains("--enable-libx264")
+                && version.contains("--enable-libdav1d")
                 && version.contains("--enable-gpl")
                 && version.contains("--enable-version3")
                 && version.contains("--disable-network")
