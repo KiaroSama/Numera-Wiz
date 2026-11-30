@@ -23,7 +23,7 @@ jobs:
           ref: ${{ env.NW_SOURCE_SHA }}
           persist-credentials: false
       - name: Install selected resolver
-        run: rustup toolchain install 1.99.1 --profile minimal
+        run: rustup toolchain install 1.100.1 --profile minimal
       - name: Resolve workspace edges without upgrading unrelated packages
         run: cargo update --workspace
       - name: Save the exact resolved closure
@@ -68,7 +68,7 @@ jobs:
           ref: ${{ env.NW_SOURCE_SHA }}
           persist-credentials: false
       - name: Install formatter
-        run: rustup toolchain install 1.99.1 --profile minimal --component rustfmt
+        run: rustup toolchain install 1.100.1 --profile minimal --component rustfmt
       - name: Enforce source formatting
         run: cargo fmt --all -- --check
       - name: Enforce isolated security candidate formatting
@@ -110,10 +110,10 @@ jobs:
             ~/.cargo/git
             target/debug
             target/wasm32-unknown-unknown
-          key: web-1.99.1-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('crates/**/*.rs', 'xtask/**/*.rs') }}
-          restore-keys: web-1.99.1-${{ hashFiles('Cargo.lock') }}-
+          key: web-1.100.1-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('crates/**/*.rs', 'xtask/**/*.rs') }}
+          restore-keys: web-1.100.1-${{ hashFiles('Cargo.lock') }}-
       - name: Install native automation and WASM toolchains
-        run: rustup toolchain install 1.99.1 --profile minimal --target wasm32-unknown-unknown
+        run: rustup toolchain install 1.100.1 --profile minimal --target wasm32-unknown-unknown
       - name: Build same-source shared browser application
         run: cargo run --locked -p xtask -- build-web
       - name: Save immutable web namespace and provenance
@@ -151,7 +151,7 @@ jobs:
       - name: Restore executable component permissions
         run: chmod +x target/fixture-components/bin/ffmpeg target/fixture-components/bin/ffprobe
       - name: Install selected Rust toolchain
-        run: rustup toolchain install 1.99.1 --profile minimal
+        run: rustup toolchain install 1.100.1 --profile minimal
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: linux-x64-ffmpeg-component
@@ -208,10 +208,10 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             target/debug
-          key: native-harness-1.99.1-${{ hashFiles('Cargo.lock') }}-${{ env.NW_SOURCE_SHA }}
-          restore-keys: checks-1.99.1-Linux-X64-${{ hashFiles('Cargo.lock') }}-
+          key: native-harness-1.100.1-${{ hashFiles('Cargo.lock') }}-${{ env.NW_SOURCE_SHA }}
+          restore-keys: checks-1.100.1-Linux-X64-${{ hashFiles('Cargo.lock') }}-
       - name: Install the selected Rust harness toolchain
-        run: rustup toolchain install 1.99.1 --profile minimal
+        run: rustup toolchain install 1.100.1 --profile minimal
       - name: Install native input and display tools
         run: cargo run --locked -p xtask -- ci-linux-dependencies native
       - name: Exercise the real native workspace and file controls
@@ -234,7 +234,7 @@ jobs:
       NW_SCHEMA_VALIDATOR_EXE: ${{ github.workspace }}/target/schema-validator/debug/${{ matrix.os == 'windows-2025' && 'nw-schema-validator.exe' || 'nw-schema-validator' }}
       NW_SCHEMA_VALIDATOR_EVIDENCE_DIR: ${{ github.workspace }}/target/interface-evidence/schema-validator
       NW_SCHEMA_VALIDATOR_SOURCE: ${{ github.event.pull_request.head.sha || github.sha }}
-      NW_SCHEMA_VALIDATOR_TARGET: ${{ matrix.os == 'ubuntu-24.04' && 'x86_64-unknown-linux-gnu' || matrix.os == 'windows-2025' && 'x86_64-pc-windows-msvc' || matrix.os == 'macos-15' && 'aarch64-apple-darwin' || 'x86_64-apple-darwin' }}
+      NW_SCHEMA_VALIDATOR_TARGET: ${{ matrix.os == 'windows-2025' && 'x86_64-pc-windows-msvc' || 'x86_64-unknown-linux-gnu' }}
       NW_COMPAT_REQUIRED: '1'
       NW_COMPAT_PREVIOUS_EXE: ${{ github.workspace }}/target/project-compatibility/previous/${{ matrix.os == 'windows-2025' && 'numera-wiz.exe' || 'numera-wiz' }}
       NW_COMPAT_MEDIA_V1_EXE: ${{ github.workspace }}/target/project-compatibility/media-v1/${{ matrix.os == 'windows-2025' && 'numera-wiz.exe' || 'numera-wiz' }}
@@ -244,11 +244,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, windows-2025, macos-15, macos-15-intel]
-    # Preserve the Apple Silicon lane and previous-package artifact key.
-    runs-on: ${{ matrix.os == 'macos-15' && 'macos-26' || matrix.os }}
-    # Allow for the native regressions and the separate macOS and Windows media builds.
-    timeout-minutes: ${{ startsWith(matrix.os, 'macos-') && 60 || matrix.os == 'windows-2025' && 45 || 30 }}
+        os: [ubuntu-24.04, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: ${{ matrix.os == 'windows-2025' && 70 || 45 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -265,12 +263,12 @@ jobs:
             target/schema-validator
             target/release
             target/wasm32-unknown-unknown
-          key: checks-1.99.1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock', 'xtask/schema-validator/Cargo.toml', 'xtask/schema-validator/Cargo.lock') }}-${{ hashFiles('crates/**/*.rs', 'apps/**/*.rs', 'xtask/**/*.rs', 'test-support/**/*.rs') }}
+          key: checks-1.100.1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock', 'xtask/schema-validator/Cargo.toml', 'xtask/schema-validator/Cargo.lock') }}-${{ hashFiles('crates/**/*.rs', 'apps/**/*.rs', 'xtask/**/*.rs', 'test-support/**/*.rs') }}
           restore-keys: |
-            checks-1.99.1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock', 'xtask/schema-validator/Cargo.toml', 'xtask/schema-validator/Cargo.lock') }}-
-            checks-1.99.1-${{ runner.os }}-${{ runner.arch }}-
+            checks-1.100.1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock', 'xtask/schema-validator/Cargo.toml', 'xtask/schema-validator/Cargo.lock') }}-
+            checks-1.100.1-${{ runner.os }}-${{ runner.arch }}-
       - name: Install the selected toolchain
-        run: rustup toolchain install 1.99.1 --profile minimal --component rustfmt,clippy
+        run: rustup toolchain install 1.100.1 --profile minimal --component rustfmt,clippy
       - name: Install Linux GUI build dependencies
         if: runner.os == 'Linux'
         run: cargo run --locked -p xtask -- ci-linux-dependencies desktop
@@ -497,32 +495,8 @@ jobs:
           # The staging directory contains the packaged Claude, Codex and Cursor manifests.
           include-hidden-files: true
           compression-level: 1
-      - name: Build and exercise the macOS app with embedded CPU media
-        id: macos-portable
-        if: ${{ !cancelled() && runner.os == 'macOS' && steps.native-build.outcome == 'success' && steps.web-assets.outcome == 'success' }}
-        env:
-          NW_EMBED_WEB_DIR: ${{ github.workspace }}/target/web-ui
-        run: cargo run --locked -p xtask -- build-standard-macos-profile
-      - name: Retain bounded macOS component failure evidence
-        if: ${{ !cancelled() && steps.macos-portable.outcome == 'failure' }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: macos-component-failure-${{ matrix.os }}
-          path: target/macos-component/build-*/failure.json
-          if-no-files-found: warn
-      - name: Retain the macOS app with corresponding sources
-        if: ${{ !cancelled() && steps.macos-portable.outcome == 'success' }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: numera-wiz-portable-${{ matrix.os == 'macos-15' && 'macos-arm64' || 'macos-x64' }}
-          path: |
-            target/macos-component/build-*/delivery/*.tar.gz
-            target/macos-component/build-*/delivery/macos-portable-package.json
-          if-no-files-found: error
-          compression-level: 0
       - name: Save reusable compiler outputs even after a test failure
-        # Archive compression exhausted the macOS Intel job budget after verification passed.
-        if: always() && !cancelled() && runner.os != 'macOS' && steps.rust-cache.outputs.cache-hit != 'true'
+        if: always() && !cancelled() && steps.rust-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -534,11 +508,157 @@ jobs:
             target/wasm32-unknown-unknown
           key: ${{ steps.rust-cache.outputs.cache-primary-key }}
 
+  arm64:
+    name: arm64 (${{ matrix.os }})
+    needs: web
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 100
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+          - os: windows-11-arm
+            target: aarch64-pc-windows-msvc
+    env:
+      NW_EMBED_WEB_DIR: ${{ github.workspace }}/target/web-ui
+      NW_SCHEMA_VALIDATOR_REQUIRED: '1'
+      NW_SCHEMA_VALIDATOR_EXE: ${{ github.workspace }}/target/schema-validator/debug/${{ matrix.os == 'windows-11-arm' && 'nw-schema-validator.exe' || 'nw-schema-validator' }}
+      NW_SCHEMA_VALIDATOR_EVIDENCE_DIR: ${{ github.workspace }}/target/interface-evidence/schema-validator
+      NW_SCHEMA_VALIDATOR_SOURCE: ${{ github.event.pull_request.head.sha || github.sha }}
+      NW_SCHEMA_VALIDATOR_TARGET: ${{ matrix.target }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.NW_SOURCE_SHA }}
+          persist-credentials: false
+      - name: Verify the native ARM64 runner
+        shell: bash
+        run: |
+          if [[ "$RUNNER_ARCH" != ARM64 ]]; then
+            printf '%s\n' '::error::The release build requires a native ARM64 runner.'
+            exit 1
+          fi
+      - name: Install the selected native compiler
+        run: |
+          rustup set default-host ${{ matrix.target }}
+          rustup toolchain install 1.100.1 --profile minimal --component rustfmt,clippy
+      - name: Restore verified-toolchain compilation cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target/debug
+            target/release
+            target/schema-validator
+          key: arm64-1.100.1-${{ matrix.target }}-${{ hashFiles('Cargo.lock', 'xtask/schema-validator/Cargo.lock') }}-${{ hashFiles('crates/**/*.rs', 'apps/**/*.rs', 'xtask/**/*.rs', 'test-support/**/*.rs') }}
+          restore-keys: arm64-1.100.1-${{ matrix.target }}-${{ hashFiles('Cargo.lock', 'xtask/schema-validator/Cargo.lock') }}-
+      - name: Install the Linux ARM64 desktop and media development dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libxkbcommon-dev libwayland-dev libegl1-mesa-dev libgl1-mesa-dev libasound2-dev \
+            build-essential gcc-13 g++-13 pkgconf patchelf fonts-dejavu-core \
+            zlib1g-dev libx264-dev libx265-dev libdav1d-dev libsvtav1-dev libsvtav1enc-dev \
+            libvpx-dev libmp3lame-dev libopus-dev libass-dev libfreetype-dev libharfbuzz-dev \
+            libfribidi-dev libfontconfig-dev libzimg-dev librubberband-dev libvidstab-dev libcairo2-dev
+      - name: Load the same-source browser assets
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: embedded-web
+          path: target/web-ui
+      - name: Build the native ARM64 desktop application
+        id: arm64-build
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          set -o pipefail
+          mkdir -p target
+          rustc -vV | tee target/arm64-compiler.log
+          grep -Fx 'host: ${{ matrix.target }}' target/arm64-compiler.log
+          cargo rustc --locked -p numera-wiz --bin numera-wiz --features desktop,embedded-web -- -C strip=debuginfo 2>&1 | tee target/arm64-build.log
+      - name: Test the ARM64 platform boundaries
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          set -o pipefail
+          cargo test --locked -p nw-platform --all-targets 2>&1 | tee target/arm64-platform.log
+      - name: Build the independent validator for the native ARM64 target
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          export NW_SCHEMA_VALIDATOR_LOCK_SHA256="$(openssl dgst -sha256 -r xtask/schema-validator/Cargo.lock | cut -d ' ' -f 1)"
+          test "${#NW_SCHEMA_VALIDATOR_LOCK_SHA256}" -eq 64
+          printf 'NW_SCHEMA_VALIDATOR_LOCK_SHA256=%s\n' "$NW_SCHEMA_VALIDATOR_LOCK_SHA256" >> "$GITHUB_ENV"
+          cargo build --locked --manifest-path xtask/schema-validator/Cargo.toml --target-dir target/schema-validator
+      - name: Test the ARM64 workspace
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          set -o pipefail
+          cargo test --locked --workspace --exclude nw-platform --all-targets --no-fail-fast 2>&1 | tee target/arm64-workspace.log
+      - name: Lint implementation on ARM64
+        if: ${{ !cancelled() }}
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      - name: Build and verify the offline Linux ARM64 media component
+        if: ${{ !cancelled() && runner.os == 'Linux' && steps.arm64-build.outcome == 'success' }}
+        run: cargo run --locked -p xtask -- build-standard-linux-arm64-profile
+      - name: Stage the verified Linux ARM64 profile for portable assembly
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p target/qualified-linux-component
+          profiles=(target/toolchain-bootstrap/profile-*)
+          test "${#profiles[@]}" -eq 1
+          test -f "${profiles[0]}/verified-build.json"
+          cp -r -- "${profiles[0]}" target/qualified-linux-component/
+      - name: Build the offline Linux ARM64 package and run its first export
+        id: linux-arm64-portable
+        if: runner.os == 'Linux'
+        run: cargo run --locked -p xtask -- package-standard-linux-application
+      - name: Retain the Linux ARM64 package with corresponding sources
+        if: ${{ !cancelled() && steps.linux-arm64-portable.outcome == 'success' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: numera-wiz-portable-linux-arm64
+          path: target/linux-portable/build-*/delivery/
+          if-no-files-found: error
+          compression-level: 0
+      - name: Build the offline Windows ARM64 package and run its first export
+        id: windows-arm64-portable
+        if: ${{ !cancelled() && runner.os == 'Windows' && steps.arm64-build.outcome == 'success' }}
+        run: cargo run --locked -p xtask -- build-standard-windows-arm64-profile
+      - name: Retain the Windows ARM64 package with corresponding sources
+        if: ${{ !cancelled() && steps.windows-arm64-portable.outcome == 'success' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: numera-wiz-portable-windows-arm64
+          path: target/windows-component/build-*/delivery/
+          if-no-files-found: error
+          include-hidden-files: true
+          compression-level: 1
+      - name: Retain ARM64 build and test evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: native-proof-${{ matrix.target }}
+          path: |
+            target/arm64-*.log
+            target/toolchain-bootstrap/*-failure.json
+            target/linux-portable/build-*/failure.json
+            target/windows-component/build-*/failure.json
+            target/interface-evidence/
+          if-no-files-found: warn
+
   media:
     needs: [web]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 45
     outputs:
       fixture_ready: ${{ steps.fixture-build.outcome == 'success' && steps.fixture-retain.outcome == 'success' }}
     steps:
@@ -561,11 +681,11 @@ jobs:
             target/debug
             target/release
             target/wasm32-unknown-unknown
-          key: media-1.99.1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('crates/**/*.rs', 'apps/**/*.rs', 'xtask/**/*.rs', 'test-support/**/*.rs') }}
+          key: media-1.100.1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('crates/**/*.rs', 'apps/**/*.rs', 'xtask/**/*.rs', 'test-support/**/*.rs') }}
           restore-keys: |
-            media-1.99.1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock') }}-
+            media-1.100.1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock') }}-
       - name: Install toolchain
-        run: rustup toolchain install 1.99.1 --profile minimal
+        run: rustup toolchain install 1.100.1 --profile minimal
       - name: Build the identified CPU fixture component profile
         id: fixture-build
         run: cargo run --locked -p xtask -- build-fixture-profile
@@ -600,9 +720,9 @@ jobs:
           CARGO_TARGET_DIR: ${{ runner.temp }}/security-candidate-target-${{ github.run_id }}-${{ github.run_attempt }}
         run: |
           /usr/bin/install --mode=0600 --no-target-directory -- /proc/uptime "${RUNNER_TEMP}/nw-security-bootstrap-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}.stamp"
-          rustup component add clippy --toolchain 1.99.1
-          cargo +1.99.1 build --locked --manifest-path Cargo.toml --bins
-          cargo +1.99.1 clippy --locked --manifest-path Cargo.toml --all-targets -- -D warnings
+          rustup component add clippy --toolchain 1.100.1
+          cargo +1.100.1 build --locked --manifest-path Cargo.toml --bins
+          cargo +1.100.1 clippy --locked --manifest-path Cargo.toml --all-targets -- -D warnings
           "${CARGO_TARGET_DIR}/debug/nw-security-scan" budget-from-marker
 
       - name: Qualify the bounded security candidate on synthetic repositories
@@ -712,11 +832,11 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             target/debug
-          key: media-1.99.1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('crates/**/*.rs', 'apps/**/*.rs', 'xtask/**/*.rs', 'test-support/**/*.rs') }}
+          key: media-1.100.1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('crates/**/*.rs', 'apps/**/*.rs', 'xtask/**/*.rs', 'test-support/**/*.rs') }}
           restore-keys: |
-            media-1.99.1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock') }}-
+            media-1.100.1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock') }}-
       - name: Install matching hosted toolchain
-        run: rustup toolchain install 1.99.1 --profile minimal
+        run: rustup toolchain install 1.100.1 --profile minimal
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: linux-x64-ffmpeg-component
@@ -764,11 +884,11 @@ jobs:
             ~/.cargo/git
             target/debug
             target/schema-validator
-          key: media-1.99.1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('crates/**/*.rs', 'apps/**/*.rs', 'xtask/**/*.rs', 'test-support/**/*.rs') }}-schema-${{ hashFiles('xtask/schema-validator/Cargo.toml', 'xtask/schema-validator/Cargo.lock') }}
+          key: media-1.100.1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('crates/**/*.rs', 'apps/**/*.rs', 'xtask/**/*.rs', 'test-support/**/*.rs') }}-schema-${{ hashFiles('xtask/schema-validator/Cargo.toml', 'xtask/schema-validator/Cargo.lock') }}
           restore-keys: |
-            media-1.99.1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock') }}-
+            media-1.100.1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock') }}-
       - name: Install matching hosted toolchain
-        run: rustup toolchain install 1.99.1 --profile minimal
+        run: rustup toolchain install 1.100.1 --profile minimal
       - name: Build the locked independent schema validator and retain provenance
         if: ${{ !cancelled() }}
         shell: bash
@@ -794,7 +914,7 @@ jobs:
 
   artifact-http:
     # Reuse the existing final suite for the run inventory; keep 13 expanded jobs.
-    needs: [dependency-lock, formatting, web, browser, native-ui, checks, media, owner-batch, owner-transports]
+    needs: [dependency-lock, formatting, web, browser, native-ui, checks, arm64, media, owner-batch, owner-transports]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 35
@@ -818,11 +938,11 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             target/debug
-          key: media-1.99.1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('crates/**/*.rs', 'apps/**/*.rs', 'xtask/**/*.rs', 'test-support/**/*.rs') }}
+          key: media-1.100.1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('crates/**/*.rs', 'apps/**/*.rs', 'xtask/**/*.rs', 'test-support/**/*.rs') }}
           restore-keys: |
-            media-1.99.1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock') }}-
+            media-1.100.1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock') }}-
       - name: Install matching hosted toolchain
-        run: rustup toolchain install 1.99.1 --profile minimal
+        run: rustup toolchain install 1.100.1 --profile minimal
       - name: Exercise actual larger-than-memory HTTP publication, cancellation and revocation
         run: cargo test --locked -p numera-wiz --test artifact_http -- --ignored --nocapture
       - name: Retain actual owner diagnostics

@@ -1,0 +1,34 @@
+{
+  "name": "numera-wiz-windows-arm64-media",
+  "version-string": "1",
+  "builtin-baseline": "e456309491fd875487bf02b8a0dca76c1b1b00cc",
+  "dependencies": [
+    {
+      "name": "ffmpeg",
+      "default-features": false,
+      "version>=": "9.0.2",
+      "features": [
+        "ass",
+        "avcodec",
+        "avdevice",
+        "avfilter",
+        "avformat",
+        "dav1d",
+        "drawtext",
+        "ffmpeg",
+        "ffprobe",
+        "fontconfig",
+        "fribidi",
+        "gpl",
+        "mp3lame",
+        "opus",
+        "swresample",
+        "swscale",
+        "version3",
+        "vpx",
+        "x264",
+        "zlib"
+      ]
+    }
+  ]
+}

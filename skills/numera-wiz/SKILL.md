@@ -1,14 +1,36 @@
 ---
 name: numera-wiz
-description: Use to inspect registered media or folders, edit project clips, cut and join media, manage tracks and subtitles, review conversions and batches, control jobs, retrieve verified files, or explicitly administer Numera Wiz access through the local Rust CLI or MCP registry.
+description: Use Numera Wiz to inspect local media and folders, edit project clips, cut or join media, manage tracks and subtitles, review conversions or batches, and retrieve verified output through the CLI or MCP.
+license: GPL-3.0-or-later
+compatibility: Requires a Numera Wiz executable on the same machine. MCP use requires a client that can launch local stdio servers or connect to a configured local HTTP bridge.
+metadata:
+  version: "0.1.0"
 ---
 
 # Numera Wiz
 
-Use the installed Numera Wiz Rust executable and its shared owner service.
-FFmpeg/ffprobe perform admitted media operations. FFmWiz and MuxCls describe
-required behavior; their original programs are not runtime dependencies.
-This package adds instructions and client metadata, not another media engine.
+Use the installed Numera Wiz executable. The CLI and MCP bridge use the same
+command registry. FFmpeg and ffprobe handle supported media operations.
+
+## First session
+
+For an MCP client, check that the `numera-wiz` server is connected. Start with
+`commands.list` and inspect the schema for the command you need. The bundled
+server uses the discovery-only `agent` profile.
+
+If the user prefers the CLI, launch it with the same data directory and access
+profile the client uses. For a discovery-only check:
+
+```text
+numera-wiz --version
+numera-wiz --data-dir "/absolute/numera-data" --access-profile agent commands list
+numera-wiz --data-dir "/absolute/numera-data" --access-profile agent commands schema media.probe
+```
+
+On Windows use `numera-wiz.exe` and the user's actual state directory. If the
+client cannot resolve the executable in its PATH, see [Access setup](references/access.md)
+for generating a config with an absolute path. Start with discovery before
+proposing a media plan.
 
 ## Discover the current contract
 

@@ -1,3 +1,15 @@
+# Initial preview direction · 2026-11-30
+
+Prepare Linux and Windows portable packages for x64 and ARM64. Qualify all
+four before publishing the unsigned initial preview from `main`. The
+[completion ledger](completion.json) tracks the rest of the Version 1
+mandate. The review branch remains the source of the current implementation.
+
+The work includes root plugin packaging, native build recipes and a fix for
+observing MediaV2 jobs in the CLI. The native ARM64 recipes require hosted
+first-launch and first-export evidence. Earlier entries below record their
+own source commits and platform scope.
+
 # Current owner direction — 2026-11-18
 
 The active task is the complete attached version 1 mandate, Pure Rust with

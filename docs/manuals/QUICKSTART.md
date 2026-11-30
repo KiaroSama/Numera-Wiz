@@ -1,19 +1,16 @@
 # Your first export
 
-Download the standalone CPU package for your platform. Extract it to a folder you can write to. The development builds are unsigned or ad-hoc signed. Use a state directory on ext4 (Linux), APFS (macOS) or NTFS (Windows). [Build artifacts](https://github.com/KiaroSama/Numera-Wiz/actions/workflows/ci.yml)
+Download the standalone CPU package for your platform. Extract it to a folder you can write to. Use a state directory on ext4 (Linux) or NTFS (Windows). The initial unsigned packages target x64 and ARM64 on both systems. [Releases](https://github.com/KiaroSama/Numera-Wiz/releases)
 
 The sample is a one-second synthetic video with four frames. The walkthrough registers the input, reviews the exact H.264 plan, submits that plan and saves a second copy using the artifact's verified SHA-256. Keep the returned IDs if you want to inspect or retry the job later. For an older package without `examples/quickstart`, save the sample to that path under the package's resources directory. [Sample video](../../examples/quickstart/clip.mkv)
 
-## Linux and macOS
+## Linux
 
-Run these commands from the extracted package directory. The examples use Bash and `jq`. On macOS use the application bundle path in the second pair of assignments.
+Run these commands from the extracted package directory with Bash and `jq`.
 
 ```bash
 app="$PWD/numera-wiz"
 resources="$PWD"
-# macOS
-# app="$PWD/Numera Wiz.app/Contents/MacOS/numera-wiz"
-# resources="$PWD/Numera Wiz.app/Contents/Resources"
 
 work=$(mktemp -d "$PWD/first-export.XXXXXX")
 nw() { "$app" --data-dir "$work/state" "$@"; }
@@ -80,6 +77,6 @@ $digest = (nw artifacts manifest --artifact-id $artifact).result.sha256
 nw artifacts save --artifact-id $artifact --expected-sha256 $digest --out (Join-Path $work 'verified.mp4')
 ```
 
-Open `verified.mp4` in a video player. If the submit response was lost, reuse the same plan ID, hash, replay scope and idempotency key.
+Open `verified.mp4` in a video player. Compute its SHA-256 and compare it with the digest returned by the artifact manifest. On Linux use `sha256sum`. On Windows use `Get-FileHash -Algorithm SHA256`. If the submit response was lost, reuse the same plan ID, hash, replay scope and idempotency key.
 
 For the same workflow in an agent, follow [agent setup](../agents/README.md) to connect through stdio or loopback HTTP. Read the selected tool schema first. Grant read access to the sample and write access to the new output directory before registering or submitting media.

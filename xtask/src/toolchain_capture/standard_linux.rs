@@ -19,8 +19,16 @@ const PLATFORM_LIBRARIES: [&str; 8] = [
     "libresolv.so.2",
     "librt.so.1",
     "libutil.so.1",
-    "ld-linux-x86-64.so.2",
+    NATIVE_LOADER,
 ];
+#[cfg(target_arch = "aarch64")]
+const NATIVE_LOADER: &str = "ld-linux-aarch64.so.1";
+#[cfg(not(target_arch = "aarch64"))]
+const NATIVE_LOADER: &str = "ld-linux-x86-64.so.2";
+#[cfg(target_arch = "aarch64")]
+const NATIVE_LIBRARIES: [&str; 2] = ["/lib/aarch64-linux-gnu", "/usr/lib/aarch64-linux-gnu"];
+#[cfg(not(target_arch = "aarch64"))]
+const NATIVE_LIBRARIES: [&str; 2] = ["/lib/x86_64-linux-gnu", "/usr/lib/x86_64-linux-gnu"];
 const CONFIGURE: &[&str] = &[
     "--disable-ffplay",
     "--disable-doc",
@@ -52,7 +60,6 @@ const CONFIGURE: &[&str] = &[
     "--pkg-config=/usr/bin/pkgconf",
     "--cc=/usr/bin/gcc-13",
     "--cxx=/usr/bin/g++-13",
-    "--x86asmexe=/compiler-tools/nasm/install/bin/nasm",
 ];
 
 fn imports(executable: &Path, deadline: Instant) -> Result<BTreeMap<String, PathBuf>> {
@@ -63,7 +70,12 @@ fn imports(executable: &Path, deadline: Instant) -> Result<BTreeMap<String, Path
     )?;
     let mut native = BTreeMap::new();
     for row in output.text()?.lines().map(str::trim) {
-        if row.starts_with("linux-vdso.so.1 ") || row.starts_with("/lib64/ld-linux-x86-64.so.2 ") {
+        let loader = row.split_once(' ').map(|(name, _)| Path::new(name));
+        if row.starts_with("linux-vdso.so.1 ")
+            || loader.is_some_and(|path| {
+                path.is_absolute() && path.file_name().is_some_and(|name| name == NATIVE_LOADER)
+            })
+        {
             continue;
         }
         let (name, target) = row
@@ -185,8 +197,9 @@ fn relocate(source: &Path, binary_dir: &Path, notices: &Path, deadline: Instant)
     for imported in imports_by_executable {
         for (name, path) in imported? {
             ensure!(
-                path.starts_with("/lib/x86_64-linux-gnu")
-                    || path.starts_with("/usr/lib/x86_64-linux-gnu"),
+                NATIVE_LIBRARIES
+                    .iter()
+                    .any(|directory| path.starts_with(directory)),
                 "ELF import falls outside the locked system library directory"
             );
             ensure!(
@@ -348,6 +361,24 @@ fn check_runtime(binary_dir: &Path, delivery: &Path, deadline: Instant) -> Resul
 }
 
 pub(super) fn build(inputs: &Path, locked: &Value, deadline: Instant) -> Result<Value> {
+    build_in(
+        inputs,
+        locked,
+        Path::new("/build-standard-ffmpeg"),
+        Path::new(DELIVERY),
+        &["--x86asmexe=/compiler-tools/nasm/install/bin/nasm"],
+        deadline,
+    )
+}
+
+pub(super) fn build_in(
+    inputs: &Path,
+    locked: &Value,
+    source: &Path,
+    delivery: &Path,
+    platform_options: &[&str],
+    deadline: Instant,
+) -> Result<Value> {
     let archive = inputs.join(locked["filename"].as_str().context("FFmpeg archive name")?);
     bootstrap::verify(
         &archive,
@@ -356,8 +387,11 @@ pub(super) fn build(inputs: &Path, locked: &Value, deadline: Instant) -> Result<
             .as_str()
             .context("FFmpeg archive SHA-256")?,
     )?;
-    let source = Path::new("/build-standard-ffmpeg");
-    let delivery = Path::new(DELIVERY);
+    let configure = CONFIGURE
+        .iter()
+        .chain(platform_options)
+        .copied()
+        .collect::<Vec<_>>();
     let binary_dir = delivery.join("bin");
     let notices = delivery.join("notices");
     let fonts = delivery.join("fonts");
@@ -383,7 +417,7 @@ pub(super) fn build(inputs: &Path, locked: &Value, deadline: Instant) -> Result<
         process::command("/bin/sh")
             .current_dir(source)
             .arg("./configure")
-            .args(CONFIGURE),
+            .args(&configure),
         deadline,
         180,
     )
@@ -454,7 +488,7 @@ pub(super) fn build(inputs: &Path, locked: &Value, deadline: Instant) -> Result<
     Ok(json!({
         "status": "linux_cpu_component_build_candidate",
         "source": locked,
-        "configure": CONFIGURE,
+        "configure": configure,
         "runtime": runtime,
         "actual_features": facts,
         "cpu_round_trips": qualifications,

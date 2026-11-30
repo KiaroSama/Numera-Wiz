@@ -2,7 +2,10 @@
 use anyhow::{Context, Result, bail};
 mod ci_host;
 mod hygiene;
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(all(
+    target_os = "linux",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
 mod linux_portable;
 #[cfg(target_os = "macos")]
 mod macos_component;
@@ -49,23 +52,40 @@ fn run() -> Result<()> {
         "ci-linux-dependencies" => ci_host::linux_dependencies(),
         "capture-linux-toolchain" => toolchain_capture::run(root),
         "build-standard-linux-profile" => toolchain_capture::bootstrap(root),
-        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+        #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+        "build-standard-linux-arm64-profile" => toolchain_capture::bootstrap_arm64(root),
+        #[cfg(all(
+            target_os = "linux",
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        ))]
         "package-standard-linux-application" => linux_portable::build(root),
-        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+        #[cfg(all(
+            target_os = "linux",
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        ))]
         "prepare-browser-preview-components" => linux_portable::prepare_browser_preview(root),
         #[cfg(target_os = "macos")]
         "build-standard-macos-profile" => macos_component::build(root),
         #[cfg(windows)]
         "build-standard-windows-profile" => windows_component::build(root),
+        #[cfg(all(windows, target_arch = "aarch64"))]
+        "build-standard-windows-arm64-profile" => windows_component::arm64::build(root),
         "help" => {
             println!(
                 "xtask verify-research | schemas | release-gate | build-fixture-profile | build-web | package-development | prepare-project-compatibility | record-ci-evidence | ci-linux-dependencies <desktop|browser|native> | capture-linux-toolchain [--self-check] | build-standard-linux-profile"
             );
             #[cfg(windows)]
             println!("xtask build-standard-windows-profile");
+            #[cfg(all(windows, target_arch = "aarch64"))]
+            println!("xtask build-standard-windows-arm64-profile");
             #[cfg(target_os = "macos")]
             println!("xtask build-standard-macos-profile");
-            #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+            #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+            println!("xtask build-standard-linux-arm64-profile");
+            #[cfg(all(
+                target_os = "linux",
+                any(target_arch = "x86_64", target_arch = "aarch64")
+            ))]
             println!(
                 "xtask package-standard-linux-application | prepare-browser-preview-components"
             );

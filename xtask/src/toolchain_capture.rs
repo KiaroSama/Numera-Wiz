@@ -3,6 +3,8 @@ mod bootstrap;
 mod cases;
 mod evidence;
 mod inner;
+#[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+mod linux_arm64;
 mod metadata;
 mod process;
 mod standard_linux;
@@ -72,6 +74,11 @@ pub fn run(root: &Path) -> Result<()> {
 
 pub fn bootstrap(root: &Path) -> Result<()> {
     bootstrap::run(root)
+}
+
+#[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+pub fn bootstrap_arm64(root: &Path) -> Result<()> {
+    linux_arm64::build(root)
 }
 
 fn supervise_inner(seconds: u64) -> Result<()> {

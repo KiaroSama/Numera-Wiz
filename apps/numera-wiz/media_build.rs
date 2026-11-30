@@ -24,13 +24,13 @@ fn admitted(target: &str, group: &str, name: &str) -> bool {
     }
     match group {
         "bin" => match target {
-            "x86_64-pc-windows-msvc" => {
+            "x86_64-pc-windows-msvc" | "aarch64-pc-windows-msvc" => {
                 matches!(name, "ffmpeg.exe" | "ffprobe.exe") || extension == "dll"
             }
             "aarch64-apple-darwin" | "x86_64-apple-darwin" => {
                 matches!(name, "ffmpeg" | "ffprobe") || extension == "dylib"
             }
-            "x86_64-unknown-linux-gnu" => {
+            "x86_64-unknown-linux-gnu" | "aarch64-unknown-linux-gnu" => {
                 matches!(name, "ffmpeg" | "ffprobe")
                     || name.ends_with(".so")
                     || name.contains(".so.")
@@ -106,7 +106,7 @@ pub fn generate() {
             "EmbeddedFile {{ group: {group:?}, name: {name:?}, sha256: {sha:?}, bytes: include_bytes!({file:?}) }},\n"
         ));
     }
-    let suffix = if target == "x86_64-pc-windows-msvc" {
+    let suffix = if target.ends_with("-pc-windows-msvc") {
         ".exe"
     } else {
         ""

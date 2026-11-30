@@ -57,11 +57,7 @@ pub(crate) fn digest(path: &Path) -> Result<Value> {
     Ok(json!({"bytes": bytes, "sha256": hex::encode(hash.finalize())}))
 }
 
-#[cfg(any(
-    windows,
-    target_os = "macos",
-    all(target_os = "linux", target_arch = "x86_64")
-))]
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 pub(crate) fn build_portable_executable(root: &Path, profile: &Path) -> Result<std::path::PathBuf> {
     let cargo = std::env::var_os("CARGO").context("Exact Rust build executable")?;
     let target = root.join("target");
@@ -90,11 +86,7 @@ pub(crate) fn build_portable_executable(root: &Path, profile: &Path) -> Result<s
     Ok(target.join("debug").join(format!("numera-wiz{suffix}")))
 }
 
-#[cfg(any(
-    windows,
-    target_os = "macos",
-    all(target_os = "linux", target_arch = "x86_64")
-))]
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 pub(crate) fn qualify_portable_application(command: &mut Command, work: &Path) -> Result<Value> {
     use std::io::{Seek, SeekFrom};
 
@@ -161,23 +153,37 @@ pub(crate) fn qualify_portable_application(command: &mut Command, work: &Path) -
     );
 }
 
-#[cfg(any(
-    windows,
-    target_os = "macos",
-    all(target_os = "linux", target_arch = "x86_64")
-))]
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 pub(crate) fn install_portable_guides(root: &Path, resources: &Path) -> Result<()> {
     for directory in ["docs/manuals", "docs/agents", "integrations", "examples"] {
         copy_tree(&root.join(directory), &resources.join(directory))?;
     }
+    install_agent_plugin(root, resources)
+}
+
+fn install_agent_plugin(root: &Path, resources: &Path) -> Result<()> {
+    for path in [
+        ".agents/plugins/marketplace.json",
+        ".antigravity-plugin/plugin.json",
+        ".claude-plugin/marketplace.json",
+        ".claude-plugin/plugin.json",
+        ".codex-plugin/plugin.json",
+        ".cursor-plugin/plugin.json",
+        ".mcp.json",
+        "assets/branding/numera-wiz.png",
+        "mcp.json",
+        "mcp_config.json",
+        "plugin.json",
+        "skills/numera-wiz",
+    ] {
+        let destination = resources.join(path);
+        fs::create_dir_all(destination.parent().context("Plugin destination parent")?)?;
+        copy_tree(&root.join(path), &destination)?;
+    }
     Ok(())
 }
 
-#[cfg(any(
-    windows,
-    target_os = "macos",
-    all(target_os = "linux", target_arch = "x86_64")
-))]
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 pub(crate) fn qualify_portable_export(
     resources: &Path,
     work: &Path,
@@ -363,7 +369,7 @@ fn write_json(path: &Path, value: &Value) -> Result<()> {
     Ok(())
 }
 
-fn copy_tree(source: &Path, destination: &Path) -> Result<()> {
+pub(crate) fn copy_tree(source: &Path, destination: &Path) -> Result<()> {
     let metadata = fs::symlink_metadata(source)?;
     if metadata.is_dir() {
         fs::create_dir_all(destination)?;
@@ -444,7 +450,9 @@ pub fn development(root: &Path) -> Result<()> {
     let source = source(root)?;
     let label = match (std::env::consts::OS, std::env::consts::ARCH) {
         ("linux", "x86_64") => "linux-x64",
+        ("linux", "aarch64") => "linux-arm64",
         ("windows", "x86_64") => "windows-x64",
+        ("windows", "aarch64") => "windows-arm64",
         ("macos", "x86_64") => "macos-x64",
         ("macos", "aarch64") => "macos-arm64",
         _ => bail!("No development package layout for this host"),
@@ -491,6 +499,7 @@ pub fn development(root: &Path) -> Result<()> {
     if branding.exists() {
         copy_tree(&branding, &resources.join("assets/branding"))?;
     }
+    install_agent_plugin(root, &resources)?;
     let web_path = root.join("target/web-ui/manifest.json");
     let web: Value = serde_json::from_slice(&fs::read(&web_path)?)?;
     if web["source"].as_str() != Some(source.as_str()) {
@@ -609,7 +618,7 @@ pub fn evidence(root: &Path) -> Result<()> {
         "job_id": std::env::var("GITHUB_JOB")?, "runner_os": std::env::var("RUNNER_OS")?, "runner_arch": std::env::var("RUNNER_ARCH")?,
         "current_job_status_before_evidence_upload": status,
         "dependencies_from_this_attempt": dependencies,
-        "required_expanded_jobs": ["dependency-lock", "formatting", "web", "browser", "native-ui", "checks (ubuntu-24.04)", "checks (windows-2025)", "checks (macos-15)", "checks (macos-15-intel)", "media", "owner-batch", "owner-transports", "artifact-http"],
+        "required_expanded_jobs": ["dependency-lock", "formatting", "web", "browser", "native-ui", "checks (ubuntu-24.04)", "checks (windows-2025)", "arm64 (ubuntu-24.04-arm)", "arm64 (windows-11-arm)", "media", "owner-batch", "owner-transports", "artifact-http"],
         "complete_workflow_conclusion": "pending; inspect all 13 final jobs for this exact run attempt and source SHA",
         "release_ready": false
     });

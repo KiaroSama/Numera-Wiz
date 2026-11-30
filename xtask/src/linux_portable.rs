@@ -4,14 +4,37 @@ use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 use std::{
     fs,
+    io::Read,
     path::{Path, PathBuf},
     process::Command,
 };
 
+#[cfg(target_arch = "aarch64")]
+const TARGET: &str = "aarch64-unknown-linux-gnu";
+#[cfg(target_arch = "x86_64")]
 const TARGET: &str = "x86_64-unknown-linux-gnu";
-const COMPONENT: &str = "linux-x64-ffmpeg-component.tar.gz";
+#[cfg(target_arch = "aarch64")]
+const LABEL: &str = "linux-arm64";
+#[cfg(target_arch = "x86_64")]
+const LABEL: &str = "linux-x64";
 const CORRESPONDING: &str = "corresponding-source.tar";
 const TOOLS: [&str; 2] = ["ffmpeg", "ffprobe"];
+#[cfg(target_arch = "aarch64")]
+const ELF_MACHINE: u16 = 183;
+#[cfg(target_arch = "x86_64")]
+const ELF_MACHINE: u16 = 62;
+
+fn native_executable(path: &Path) -> Result<()> {
+    let mut header = [0_u8; 20];
+    fs::File::open(path)?.read_exact(&mut header)?;
+    ensure!(
+        &header[..6] == b"\x7fELF\x02\x01"
+            && u16::from_le_bytes([header[18], header[19]]) == ELF_MACHINE,
+        "Executable does not match the Linux release target: {}",
+        path.display()
+    );
+    Ok(())
+}
 
 fn input_name(name: &str) -> bool {
     !name.is_empty()
@@ -48,7 +71,7 @@ fn extract_component(archive: &Path, profile: &Path) -> Result<()> {
 
 fn files(proof: &Value, profile: &Path) -> Result<Vec<Value>> {
     let mut files = Vec::new();
-    let runtime = proof["offline_install"]["ffmpeg"]["runtime"]["files"]
+    let runtime = media_build(proof)["runtime"]["files"]
         .as_object()
         .context("Qualified Linux runtime closure")?;
     ensure!(
@@ -63,12 +86,15 @@ fn files(proof: &Value, profile: &Path) -> Result<Vec<Value>> {
             fs::symlink_metadata(&path)?.is_file() && digest(&path)? == *expected,
             "Qualified Linux media bytes differ: {name}"
         );
+        if TOOLS.contains(&name.as_str()) {
+            native_executable(&path)?;
+        }
         let mut entry = expected.clone();
         entry["path"] = json!(relative);
         files.push(entry);
     }
     let font_path = "fonts/DejaVuSans.ttf";
-    let mut font = proof["offline_install"]["ffmpeg"]["font"]["file"].clone();
+    let mut font = media_build(proof)["font"]["file"].clone();
     let installed_font = profile.join(font_path);
     ensure!(
         fs::symlink_metadata(&installed_font)?.is_file() && digest(&installed_font)? == font,
@@ -77,6 +103,14 @@ fn files(proof: &Value, profile: &Path) -> Result<Vec<Value>> {
     font["path"] = json!(font_path);
     files.push(font);
     Ok(files)
+}
+
+fn media_build(proof: &Value) -> &Value {
+    #[cfg(target_arch = "aarch64")]
+    let key = "component_build";
+    #[cfg(target_arch = "x86_64")]
+    let key = "offline_install";
+    &proof[key]["ffmpeg"]
 }
 
 pub fn build(root: &Path) -> Result<()> {
@@ -108,18 +142,19 @@ fn verified_profile(root: &Path, profile: &Path, app_source: &str) -> Result<(Pa
     ensure!(
         proof["schema_version"] == 1
             && proof["app_source"] == app_source
-            && proof["target"] == "linux-x64"
+            && proof["target"] == LABEL
             && proof["offline_relocation"]["network"] == "none",
         "Linux component provenance differs from the requested app source"
     );
-    for archive in [COMPONENT, CORRESPONDING] {
+    let component = format!("{LABEL}-ffmpeg-component.tar.gz");
+    for archive in [component.as_str(), CORRESPONDING] {
         ensure!(
             digest(&input.join(archive))? == proof["archives"][archive],
             "Linux component archive identity differs"
         );
     }
     fs::create_dir(profile)?;
-    extract_component(&input.join(COMPONENT), profile)?;
+    extract_component(&input.join(component), profile)?;
     let identity = json!({"target":TARGET,"schema_version":1,"app_source":app_source,"files":files(&proof, profile)?});
     fs::write(
         profile.join("embed-profile.json"),
@@ -144,6 +179,7 @@ fn assemble(root: &Path, work: &Path, app_source: &str) -> Result<()> {
     fs::create_dir(&delivery)?;
     let executable = bundle.join("numera-wiz");
     fs::copy(binary, &executable)?;
+    native_executable(&executable)?;
     fs::rename(profile.join("notices"), bundle.join("notices"))?;
     fs::copy(root.join("LICENSE"), bundle.join("LICENSE"))?;
     fs::copy(
@@ -151,6 +187,18 @@ fn assemble(root: &Path, work: &Path, app_source: &str) -> Result<()> {
         bundle.join("THIRD-PARTY-NOTICES.md"),
     )?;
     crate::package::install_portable_guides(root, &bundle)?;
+    let desktop = bundle.join("share/applications");
+    let icons = bundle.join("share/icons/hicolor/256x256/apps");
+    fs::create_dir_all(&desktop)?;
+    fs::create_dir_all(&icons)?;
+    fs::copy(
+        root.join("assets/branding/numera-wiz.desktop"),
+        desktop.join("numera-wiz.desktop"),
+    )?;
+    fs::copy(
+        root.join("assets/branding/numera-wiz-256.png"),
+        icons.join("numera-wiz.png"),
+    )?;
     let state = nw_platform::security::private_directory(&work.join("first-launch-state"))?;
     let command = || {
         let mut command = Command::new(&executable);
@@ -170,12 +218,12 @@ fn assemble(root: &Path, work: &Path, app_source: &str) -> Result<()> {
     for name in TOOLS {
         ensure!(
             first_launch["result"][name]["sha256"]
-                == proof["offline_install"]["ffmpeg"]["runtime"]["files"][name]["sha256"],
+                == media_build(&proof)["runtime"]["files"][name]["sha256"],
             "The application used a different Linux media helper"
         );
     }
     let first_export = crate::package::qualify_portable_export(&bundle, work, command)?;
-    let archive = delivery.join("numera-wiz-linux-x64.tar.gz");
+    let archive = delivery.join(format!("numera-wiz-{LABEL}.tar.gz"));
     output(
         Command::new("/usr/bin/tar")
             .current_dir(bundle)

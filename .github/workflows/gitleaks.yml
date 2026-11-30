@@ -3,7 +3,6 @@ name: Gitleaks
 on:
   push:
   pull_request:
-    types: [opened, synchronize, reopened, edited]
   workflow_dispatch:
   schedule:
     - cron: '23 4 * * 2'
@@ -11,105 +10,96 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: gitleaks-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
-
 jobs:
   gitleaks:
-    name: Gitleaks secret scan
-    if: github.event_name != 'push' || github.ref_name == github.event.repository.default_branch
+    name: Gitleaks secret scan (${{ github.event_name }})
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
-      - name: Disable Actions step debug logging before security bootstrap
-        if: ${{ runner.debug == '1' }}
-        shell: bash
-        run: exit 1
-
-      - name: Record the original security bootstrap budget
-        shell: bash
-        run: |
-          /usr/bin/install --mode=0600 --no-target-directory -- /proc/uptime "${RUNNER_TEMP}/nw-security-bootstrap-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}.stamp"
-
-      - name: Create private compiler and build directories
-        env: &security_build_env
-          RUSTUP_HOME: ${{ runner.temp }}/security-active-rustup-${{ github.run_id }}-${{ github.run_attempt }}
-          CARGO_HOME: ${{ runner.temp }}/security-active-cargo-${{ github.run_id }}-${{ github.run_attempt }}
-          CARGO_TARGET_DIR: ${{ runner.temp }}/security-active-target-${{ github.run_id }}-${{ github.run_attempt }}
-        working-directory: ${{ runner.temp }}
-        shell: bash
-        run: |
-          /usr/bin/install --directory --mode=0700 -- "${RUSTUP_HOME}" "${CARGO_HOME}" "${CARGO_TARGET_DIR}"
-
-      - name: Install the pinned Rust toolchain
-        env: *security_build_env
-        working-directory: ${{ runner.temp }}
-        shell: bash
-        run: rustup toolchain install 1.99.1 --profile minimal
-
-      - name: Record compiler and Cargo release provenance
-        env: *security_build_env
-        working-directory: ${{ runner.temp }}
-        shell: bash
-        run: |
-          rustc +1.99.1 --version --verbose
-          cargo +1.99.1 --version --verbose
-
-      - name: Record the compiler executable SHA256
-        env: *security_build_env
-        working-directory: ${{ runner.temp }}
-        shell: bash
-        run: |
-          /usr/bin/sha256sum < "${RUSTUP_HOME}/toolchains/1.99.1-x86_64-unknown-linux-gnu/bin/rustc"
-
-      - name: Check out the qualified immutable security tool source
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          repository: ${{ github.repository }}
-          ref: 0113d09d089b7c94d87e91cb55b9cf69377cdf19
-          path: security-tool-source
-          fetch-depth: 1
-          persist-credentials: false
-
-      - name: Record the qualified tool manifest SHA256
-        working-directory: security-tool-source/xtask/security-scan
-        shell: bash
-        run: /usr/bin/sha256sum < Cargo.toml
-
-      - name: Record the qualified tool lock SHA256
-        working-directory: security-tool-source/xtask/security-scan
-        shell: bash
-        run: /usr/bin/sha256sum < Cargo.lock
-
-      - name: Build the isolated security executable with its qualified lock
-        env: *security_build_env
-        working-directory: security-tool-source/xtask/security-scan
-        shell: bash
-        run: cargo +1.99.1 build --locked --manifest-path Cargo.toml --bin nw-security-scan
-
-      - name: Record the built security executable SHA256
-        env: *security_build_env
-        working-directory: security-tool-source/xtask/security-scan
-        shell: bash
-        run: |
-          /usr/bin/sha256sum < "${CARGO_TARGET_DIR}/debug/nw-security-scan"
-
-      - name: Export the original immutable bootstrap deadline
-        env: *security_build_env
-        working-directory: security-tool-source/xtask/security-scan
-        shell: bash
-        run: '"${CARGO_TARGET_DIR}/debug/nw-security-scan" budget-from-marker'
-
-      - name: Check out the complete Git history as separate scan input
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          path: security-scan-input
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Scan full Git history with the qualified Rust security tool
-        env: *security_build_env
-        working-directory: security-tool-source/xtask/security-scan
+      - name: Verify the upstream Gitleaks executable archive
         shell: bash
-        run: '"${CARGO_TARGET_DIR}/debug/nw-security-scan" scan "${GITHUB_WORKSPACE}/security-scan-input"'
+        env:
+          GITLEAKS_SHA256: 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
+        run: |
+          set -euo pipefail
+          umask 077
+          install -d -m 700 "$RUNNER_TEMP/numera-gitleaks"
+          cd "$RUNNER_TEMP/numera-gitleaks"
+          curl --fail --silent --show-error --location --max-time 180 \
+            --proto '=https' --proto-redir '=https' \
+            https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz \
+            --output gitleaks.tar.gz
+          printf '%s  gitleaks.tar.gz\n' "$GITLEAKS_SHA256" | sha256sum --check --strict
+          tar --extract --gzip --file gitleaks.tar.gz --no-same-owner -- gitleaks
+          test "$(./gitleaks version)" = '8.30.1'
+
+      - name: Scan Git history and review exact public evidence matches
+        shell: bash
+        env:
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          umask 077
+          scan="$RUNNER_TEMP/numera-gitleaks"
+          trap 'rm -f -- "$scan/findings.json" "$scan/scanner.log" "$scan/rows.tsv"' EXIT
+          scope=--all
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            [[ "$PR_BASE" =~ ^[0-9a-f]{40}$ && "$PR_HEAD" =~ ^[0-9a-f]{40}$ ]]
+            scope="$PR_BASE..$PR_HEAD"
+          fi
+          printf '[extend]\nuseDefault = true\n' > "$scan/scanner.toml"
+          code=0
+          "$scan/gitleaks" git "$GITHUB_WORKSPACE" \
+            --config "$scan/scanner.toml" --gitleaks-ignore-path "$scan" --ignore-gitleaks-allow \
+            --log-opts="--full-history --diff-filter=uxdb --no-ext-diff --no-textconv --ignore-submodules=all -m $scope" \
+            --no-banner --no-color --redact=100 --exit-code=2 \
+            --report-format=json --report-path="$scan/findings.json" > "$scan/scanner.log" 2>&1 || code=$?
+          if [[ "$code" == 0 ]]; then
+            printf '%s\n' 'Gitleaks found no secrets.'
+            exit 0
+          fi
+          if [[ "$code" != 2 ]]; then
+            printf '%s\n' '::error::Gitleaks did not complete successfully.'
+            exit 1
+          fi
+
+          # Publish no scanner output. The reviewed exceptions match rule, line, path and the complete historical blob.
+          jq -er '
+            if type == "array" and length > 0 then .[] |
+              select(.Commit | test("^[0-9a-f]{40}$")) |
+              [.Commit, .RuleID, (.StartLine | tostring), .File] | @tsv
+            else error("invalid report") end
+          ' "$scan/findings.json" > "$scan/rows.tsv"
+          total=$(jq -er 'length' "$scan/findings.json")
+          reviewed=0
+          while IFS=$'\t' read -r commit rule line file; do
+            case "$rule:$line:$file" in
+              generic-api-key:111:docs/research-pack/handoff/02-2-functional-scope-and-migration.md)
+                expected=02a9a4eb5a09d04d089dfbf25728af963772af8016a6cc62495c5358ec1d4bed ;;
+              generic-api-key:254:docs/research-pack/handoff/05-5-domain-model-and-interface-contracts.md)
+                expected=01c780f92cebe1e2f50c2b880a76cfd658c6bc1613804533f0884adf912b00f4 ;;
+              generic-api-key:301:docs/research-pack/Numera-Wiz-Implementation-Mandate-EN.md|generic-api-key:1070:docs/research-pack/Numera-Wiz-Implementation-Mandate-EN.md)
+                expected=126c8aa8aa7f874802a09600040a1986cff650ad70b70f58f30a441d87fbef06 ;;
+              sourcegraph-access-token:2:docs/research-pack/research_v7/filmcraft-source-commands.json)
+                expected=dc79337d44c786b037dabe5c18ecfac9cfeb3ea6912f761d3dc0d189590f1ed5 ;;
+              generic-api-key:6:components/macos-x64-standard-input-lock.json|generic-api-key:7:components/macos-x64-standard-input-lock.json)
+                expected=81190602c798d0c0157bd5de4722a7b5308b948a2fa171916879d567a8470267 ;;
+              *) continue ;;
+            esac
+            observed=$(git --no-replace-objects cat-file blob "$commit:$file" | sha256sum)
+            if [[ "${observed%% *}" == "$expected" ]]; then
+              reviewed=$((reviewed + 1))
+            fi
+          done < "$scan/rows.tsv"
+          if [[ "$reviewed" != "$total" ]]; then
+            printf '::error::Gitleaks found %s unreviewed matches.\n' "$((total - reviewed))"
+            exit 1
+          fi
+          printf 'Gitleaks verified %s previously reviewed public matches.\n' "$reviewed"

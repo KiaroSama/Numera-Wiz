@@ -1800,8 +1800,14 @@ async fn accepted_mixed_timeline(
     let (accepted, code) = cli.human(&submit).await;
     assert_eq!(code, 0, "{}", accepted["error"]);
     let id = accepted["result"]["job_id"].as_str().unwrap();
-    let job = cli.completed(id).await;
+    let (waited, code) = cli
+        .human(&["jobs", "wait", id, "--timeout-seconds", "30"])
+        .await;
+    assert_eq!(code, 0, "{}", waited["error"]);
+    let job = &waited["result"];
+    assert_eq!(job["id"], id);
     assert_eq!(job["state"], "succeeded", "{}", job["error"]);
+    assert_eq!(job["envelope_version"], 2);
     assert_eq!(job["payload_kind"], "media_job_v2");
     assert_eq!(
         job["payload_sha256"],

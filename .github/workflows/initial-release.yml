@@ -1,0 +1,243 @@
+name: Numera Wiz initial preview
+
+on:
+  workflow_dispatch:
+    inputs:
+      ci_run_id:
+        description: Successful Rust CI push run ID for this exact main commit
+        type: string
+        required: true
+      publish:
+        description: Publish the verified unsigned preview
+        type: boolean
+        default: false
+
+permissions:
+  actions: read
+  contents: write
+
+concurrency:
+  group: numera-wiz-initial-preview
+  cancel-in-progress: false
+
+env:
+  RELEASE_TAG: v0.1.0
+  CI_RUN_ID: ${{ inputs.ci_run_id }}
+
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Verify main and identify exact-run release artifacts
+        id: evidence
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = KiaroSama/Numera-Wiz
+          test "$GITHUB_REF" = refs/heads/main
+          [[ "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ && "$CI_RUN_ID" =~ ^[1-9][0-9]{0,19}$ ]]
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq '.object.sha')" = "$GITHUB_SHA"
+
+          run=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$CI_RUN_ID")
+          attempt=$(jq -er --arg sha "$GITHUB_SHA" --arg repo "$GITHUB_REPOSITORY" '
+            select(.status == "completed" and .conclusion == "success" and .event == "push"
+              and .head_sha == $sha and .head_branch == "main" and .path == ".github/workflows/ci.yml"
+              and .repository.full_name == $repo and .head_repository.full_name == $repo)
+            | .run_attempt | numbers
+          ' <<< "$run")
+          started=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$CI_RUN_ID/attempts/$attempt" --jq '.run_started_at')
+          [[ "$started" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T ]]
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$CI_RUN_ID/attempts/$attempt/jobs?per_page=100" |
+            jq -e '
+              .total_count == 13 and ([.jobs[] | .name] | sort) == ([
+                "dependency-lock", "formatting", "web", "browser", "native-ui",
+                "checks (ubuntu-24.04)", "checks (windows-2025)",
+                "arm64 (ubuntu-24.04-arm)", "arm64 (windows-11-arm)",
+                "media", "owner-batch", "owner-transports", "artifact-http"
+              ] | sort) and all(.jobs[]; .status == "completed" and .conclusion == "success")
+            ' >/dev/null
+
+          scan=$(gh api -X GET "repos/$GITHUB_REPOSITORY/actions/workflows/gitleaks.yml/runs" \
+            -f branch=main -f event=push -f head_sha="$GITHUB_SHA" -f per_page=1 |
+            jq -ec --arg sha "$GITHUB_SHA" '
+              .workflow_runs[0] | select(.status == "completed" and .conclusion == "success"
+                and .event == "push" and .head_sha == $sha and .head_branch == "main"
+                and .path == ".github/workflows/gitleaks.yml")
+            ')
+          scan_id=$(jq -er '.id | numbers' <<< "$scan")
+          scan_attempt=$(jq -er '.run_attempt | numbers' <<< "$scan")
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$scan_id/attempts/$scan_attempt/jobs?per_page=100" |
+            jq -e '
+              [.jobs[] | select(.name == "Gitleaks secret scan (push)")] |
+              length == 1 and all(.[]; .status == "completed" and .conclusion == "success")
+            ' >/dev/null
+
+          artifact_ids=()
+          for name in linux-x64 linux-arm64 windows-x64 windows-arm64; do
+            id=$(gh api -X GET "repos/$GITHUB_REPOSITORY/actions/runs/$CI_RUN_ID/artifacts" \
+              -f name="numera-wiz-portable-$name" -f per_page=100 |
+              jq -er --arg sha "$GITHUB_SHA" --arg since "$started" \
+                --arg name "numera-wiz-portable-$name" --arg run "$CI_RUN_ID" '
+                  [.artifacts[] | select(.name == $name and .expired == false and .size_in_bytes > 0
+                    and .created_at >= $since and (.digest | test("^sha256:[0-9a-f]{64}$"))
+                    and .workflow_run.head_sha == $sha and .workflow_run.head_branch == "main"
+                    and (.workflow_run.id | tostring) == $run)] |
+                  if length == 1 then .[0].id else error("missing or ambiguous portable artifact") end
+                ')
+            [[ "$id" =~ ^[1-9][0-9]{0,19}$ ]]
+            artifact_ids+=("$id")
+          done
+          printf 'artifact_ids=%s\n' "$(IFS=,; printf '%s' "${artifact_ids[*]}")" >> "$GITHUB_OUTPUT"
+          printf 'scan_run_id=%s\n' "$scan_id" >> "$GITHUB_OUTPUT"
+          printf 'Verified Rust CI run %s, attempt %s, and push secret scan %s.\n'             "$CI_RUN_ID" "$attempt" "$scan_id"
+
+      - name: Download the four verified portable artifacts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ steps.evidence.outputs.artifact_ids }}
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.ci_run_id }}
+          path: ${{ runner.temp }}/numera-initial-release/downloads
+          digest-mismatch: error
+
+      - name: Verify native applications and prepare the release checksums
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          export LC_ALL=C
+          work="$RUNNER_TEMP/numera-initial-release"
+          assets="$work/assets"
+          mkdir -p "$assets"
+
+          verify_file() {
+            local path=$1 identity=$2 expected_digest expected_size actual_digest
+            test -f "$path"
+            test ! -L "$path"
+            expected_digest=$(jq -er '.sha256 | strings | select(test("^[0-9a-f]{64}$"))' <<< "$identity")
+            expected_size=$(jq -er '.bytes | numbers | select(. > 0)' <<< "$identity")
+            test "$(stat -c '%s' "$path")" = "$expected_size"
+            actual_digest=$(sha256sum < "$path")
+            test "${actual_digest%% *}" = "$expected_digest"
+          }
+
+          for label in linux-x64 linux-arm64 windows-x64 windows-arm64; do
+            location="$work/downloads/numera-wiz-portable-$label"
+            short="numera-wiz-${RELEASE_TAG#v}-$label"
+            case "$label" in
+              linux-x64) target=x86_64-unknown-linux-gnu; machine='Advanced Micro Devices X86-64' ;;
+              linux-arm64) target=aarch64-unknown-linux-gnu; machine=AArch64 ;;
+              windows-x64) target=x86_64-pc-windows-msvc; pe_machine=504500006486 ;;
+              windows-arm64) target=aarch64-pc-windows-msvc; pe_machine=5045000064aa ;;
+            esac
+
+            test -d "$location"
+            entry=$(find "$location" -mindepth 1 ! -type d ! -type f -print -quit)
+            if [[ -n "$entry" ]]; then
+              printf 'Unexpected artifact entry type for %s.\n' "$label"
+              exit 1
+            fi
+            manifest_name=portable-package.json
+            if [[ "$label" == linux-* ]]; then
+              manifest_name=linux-portable-package.json
+            fi
+            find "$location" -type f -name "$manifest_name" -print0 > "$work/manifest-paths"
+            mapfile -d '' -t manifests < "$work/manifest-paths"
+            test "${#manifests[@]}" -eq 1
+            manifest=${manifests[0]}
+            location=$(dirname -- "$manifest")
+
+            if [[ "$label" == linux-* ]]; then
+              bundle="$location/numera-wiz-$label.tar.gz"
+              source="$location/corresponding-source.tar"
+              verify_file "$bundle" "$(jq -ec '.application_archive' "$manifest")"
+              verify_file "$source" "$(jq -ec '.component.archives["corresponding-source.tar"]' "$manifest")"
+              member=$(tar -tzf "$bundle" | awk '
+                $0 == "./numera-wiz" || $0 == "numera-wiz" { name = $0; count++ }
+                END { if (count != 1) exit 1; print name }
+              ')
+              executable="$work/$label-numera-wiz"
+              tar -xOzf "$bundle" -- "$member" > "$executable"
+              verify_file "$executable" "$(jq -ec '.executable' "$manifest")"
+              readelf -h "$executable" > "$work/elf-header"
+              test "$(awk -F': *' '/^ *Machine:/ { print $2 }' "$work/elf-header")" = "$machine"
+              test "$(awk -F': *' '/^ *Class:/ { print $2 }' "$work/elf-header")" = ELF64
+              rm -- "$executable"
+              jq -e '.first_launch.result.cpu_round_trip == "exercised"' "$manifest" >/dev/null
+              mv -- "$bundle" "$assets/$short.tar.gz"
+            else
+              source="$location/$label-corresponding-source.tar"
+              executable="$location/numera-wiz.exe"
+              verify_file "$source" "$(jq -ec '.source_archive' "$manifest")"
+              verify_file "$executable" "$(jq -ec '.executable' "$manifest")"
+              dos_magic=$(od -An -tx1 -N2 "$executable" | tr -d '[:space:]')
+              pe_offset=$(od -An -tu4 -j60 -N4 "$executable" | tr -d '[:space:]')
+              test "$dos_magic" = 4d5a
+              [[ "$pe_offset" =~ ^[0-9]{1,10}$ ]]
+              machine=$(od -An -tx1 -j"$pe_offset" -N6 "$executable" | tr -d '[:space:]')
+              optional_header=$(od -An -tx1 -j"$((pe_offset + 24))" -N2 "$executable" | tr -d '[:space:]')
+              test "$machine" = "$pe_machine"
+              test "$optional_header" = 0b02
+              signature=$(od -An -tx1 -j"$((pe_offset + 24 + 112 + 8 * 4))" -N8 "$executable" | tr -d '[:space:]')
+              test "$signature" = 0000000000000000
+              jq -e '.cpu_first_launch == "exercised"' "$manifest" >/dev/null
+              (cd "$location" && zip -q -r -1 "$assets/$short.zip" . -x "$label-corresponding-source.tar")
+              unzip -tq "$assets/$short.zip"
+            fi
+
+            jq -e --arg source "$GITHUB_SHA" --arg target "$target" '
+              .source == $source and .target == $target and .first_export.job_state == "succeeded"
+              and (.first_export.output.bytes | type == "number" and . > 0)
+              and (.first_export.output.sha256 | test("^[0-9a-f]{64}$"))
+            ' "$manifest" >/dev/null
+            cp -- "$manifest" "$assets/$short-verification.json"
+            mv -- "$source" "$assets/$short-ffmpeg-source.tar"
+          done
+
+          cd "$assets"
+          files=(*)
+          test "${#files[@]}" -eq 12
+          for file in "${files[@]}"; do
+            test -s "$file"
+          done
+          sha256sum -- "${files[@]}" > SHA256SUMS.txt
+          sha256sum --check --strict SHA256SUMS.txt
+          printf 'Verified 4 native packages, 4 corresponding-source archives and 4 evidence manifests.\n' >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Publish the unsigned initial preview
+        if: inputs.publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SCAN_RUN_ID: ${{ steps.evidence.outputs.scan_run_id }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = KiaroSama/Numera-Wiz
+          test "$GITHUB_REF" = refs/heads/main
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq '.object.sha')" = "$GITHUB_SHA"
+          count=$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/$RELEASE_TAG" |
+            jq -er --arg tag "refs/tags/$RELEASE_TAG" '[.[] | select(.ref == $tag)] | length')
+          test "$count" -eq 0
+          count=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" |
+            jq -ser --arg tag "$RELEASE_TAG" '[.[][] | select(.tag_name == $tag)] | length')
+          test "$count" -eq 0
+
+          work="$RUNNER_TEMP/numera-initial-release"
+          cat > "$work/release-notes.md" <<NOTES
+          This unsigned initial preview contains portable Windows and Linux builds for x64 and ARM64.
+
+          Hosted tests used each packaged executable and its embedded FFmpeg to open the bundled sample and export it to H.264. The preview provides the development workflows listed in the README. Full editing, the remaining media workflows and GPU acceptance are tracked in the completion ledger and remain in development.
+
+          Verify the downloads against SHA256SUMS.txt. The separate source archives contain the corresponding sources for the bundled FFmpeg components.
+
+          Source commit $GITHUB_SHA
+
+          [Rust CI](https://github.com/$GITHUB_REPOSITORY/actions/runs/$CI_RUN_ID) · [Push secret scan](https://github.com/$GITHUB_REPOSITORY/actions/runs/$SCAN_RUN_ID)
+          NOTES
+
+          gh release create "$RELEASE_TAG" "$work"/assets/* --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" --prerelease --title 'Numera Wiz 0.1.0 Preview' \
+            --notes-file "$work/release-notes.md"

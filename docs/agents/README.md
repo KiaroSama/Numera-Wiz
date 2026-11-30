@@ -1,28 +1,21 @@
 # Agent integrations
 
-Numera Wiz owns the [local plugin package](../../integrations/numera-wiz/)
-and its [workflow skill](../../integrations/numera-wiz/skills/numera-wiz/SKILL.md).
-Agents operate the implemented Rust owner through the same command registry as
-CLI/UI. FFmpeg/ffprobe own admitted media work. The package does not run FFmWiz
-or MuxCls source programs, download runtimes, or replace the Rust MCP adapter.
-
-## Package and prerequisite
+The repository root is the Numera Wiz plugin. Its [usage skill](../../skills/numera-wiz/SKILL.md)
+covers CLI discovery and scoped MCP workflows. Install Numera Wiz separately
+so your client can launch the Rust bridge.
 
 | Location | Purpose |
 | --- | --- |
-| `integrations/numera-wiz/plugin.json` | Portable Agent Plugins 1.0 identity and OpenAI presentation. |
-| `integrations/numera-wiz/mcp.json` | Portable stdio server; explicitly selects discovery-only `agent`. |
-| `integrations/numera-wiz/.claude-plugin/plugin.json`, `.mcp.json` | Native Claude Code manifest and compatible MCP config. |
-| `integrations/numera-wiz/.codex-plugin/plugin.json` | Codex compatibility metadata, synchronized with the portable identity/presentation. |
-| `integrations/numera-wiz/.cursor-plugin/plugin.json` | Native Cursor component paths. |
-| `integrations/numera-wiz/skills/numera-wiz/` | Self-contained skill, examples and workflows. |
-| `integrations/.agents/plugins/marketplace.json` | Explicit local Codex catalogue; root is `integrations/`. |
-| `integrations/.claude-plugin/marketplace.json` | Local Claude-compatible catalogue with the same package. |
-| `integrations/templates/` | Standalone MCP configurations for clients without the plugin format. |
+| `plugin.json`, `mcp.json` | Agent Plugins 1.0 package and discovery-only stdio server. |
+| `.claude-plugin/`, `.mcp.json` | Claude Code plugin and marketplace. |
+| `.codex-plugin/`, `.agents/plugins/marketplace.json` | Codex metadata and marketplace. |
+| `.cursor-plugin/plugin.json` | Cursor manifest and component paths. |
+| `.antigravity-plugin/plugin.json`, `mcp_config.json` | Antigravity manifest and stdio server. |
+| `skills/numera-wiz/` | Shared usage instructions, references and examples. |
+| `integrations/templates/` | Standalone MCP configs for clients outside the plugin. |
 
-Development archives include the same `integrations/` tree and this guide under
-their resource root (on macOS, `Numera Wiz.app/Contents/Resources`). The source
-archive is available separately. Neither archive installs personal client config.
+Portable builds carry the plugin manifests, skill, and integration guide under
+their resource root. On macOS that root is `Numera Wiz.app/Contents/Resources`.
 
 Use an identified GitHub Actions executable for Windows, Linux or macOS. Set
 the executable's actual absolute path, or make `numera-wiz` available in the
@@ -70,69 +63,59 @@ opening any data root and requires only the installed Rust executable.
 
 ## Claude Code
 
-From the repository root, validate and load for one session:
+To try the plugin from a local checkout, run these commands from its root.
 
 ```text
-claude plugin validate ./integrations/numera-wiz --strict
-claude --plugin-dir ./integrations/numera-wiz
+claude plugin validate . --strict
+claude --plugin-dir .
 ```
 
-Invoke `/numera-wiz:numera-wiz`. Check `/mcp` for the actual connected server
-and run `commands.list` through it. The native manifest lives inside the plugin,
-while `skills/` and `.mcp.json` are at its root. Claude's validator is the
-authoritative native manifest check; current docs specify v2.1.281 or later for
-its MCP-entry checks. Older clients may need the MCP-only fallback.
+For a persistent install from GitHub, add the repository as a marketplace.
 
-For a later requested persistent local install, `integrations/` is also a
-Claude-compatible marketplace root. This change does not register it or modify
-user settings. Loading the whole repository with `--plugin-dir .` is not the
-same as loading this package; pass the exact path above.
+```text
+claude plugin marketplace add KiaroSama/Numera-Wiz
+claude plugin install numera-wiz@numera-wiz
+```
+
+Open a fresh session, invoke `/numera-wiz:numera-wiz`, and check `/mcp` for
+the connected server. Use `commands.list` to confirm discovery.
 
 ## Codex
 
-The portable package has the required root schema declaration and fixed
-`skills/`/`mcp.json` locations. `.codex-plugin/plugin.json` is a compatibility
-overlay; inline `extensions.com.openai` takes precedence as a complete OpenAI
-settings object. Root identity and portable components stay canonical.
-
-For a requested local install on a client with these commands:
+Register the repository marketplace from a local checkout on a client that
+supports the plugin CLI.
 
 ```text
-codex plugin marketplace add /ABSOLUTE/Numera-Wiz/integrations
-codex plugin add numera-wiz@numera-wiz-local
+codex plugin marketplace add /ABSOLUTE/Numera-Wiz
+codex plugin add numera-wiz@numera-wiz
 ```
 
-Check `codex plugin --help` and `codex plugin marketplace add --help` for the
-installed version first. These exact command shapes were confirmed from the
-available CLI's help; they were not executed to install a plugin. Start a new
-session, inspect `/plugins` or the desktop plugin browser, enable the package
-and verify its skill plus MCP connection. Source paths resolve relative to
-`integrations/`, not its `.agents/plugins/` subdirectory. Register that root,
-not the repository root, which has no integration marketplace at that path.
-
-Current OpenAI documentation separates plugin availability by host surface;
-the IDE extension does not provide the plugin browser. Use the MCP template
-and supplied skill instructions there when native plugin installation is not
-available. A local process package is not made accessible to web/mobile by
-saving or syncing its metadata.
+Start a new session and confirm the Numera Wiz skill and its MCP connection.
+If your host offers MCP configuration without a plugin browser, use the Codex
+template and load the skill through that host's supported method.
 
 ## Cursor
 
-Current official docs support root Agent Plugins 1.0 and native Cursor manifests.
-This package includes both layouts with equivalent skills/MCP behavior. Import
-the package directory from disk through Customize when that action is available,
-or use the documented local development location:
+Use Customize to import the package from disk when available. For a local
+development install, copy the portable package's plugin files to
+`~/.cursor/plugins/local/numera-wiz`, including the hidden manifest, skill,
+MCP configs, and icon. Reload the window and check the skill and connection in
+Customize. An enterprise policy may restrict local imports.
 
-1. Copy the whole `integrations/numera-wiz/` directory, including hidden files,
-   to `~/.cursor/plugins/local/numera-wiz` only when installation is requested.
-2. Restart Cursor or run **Developer: Reload Window**.
-3. In **Customize**, verify the `numera-wiz` skill and MCP server, then discover
-   the actual tools. A same-named marketplace install can take precedence.
+## Antigravity
 
-Local plugin imports must be allowed by the host/admin. Current docs state
-that Enterprise disables local imports by default; respect that policy. A
-symlink pointing outside `~/.cursor/plugins/local` is skipped, so use a real
-copy for that flow. No Cursor files were installed by this repository change.
+Run these commands with the local Antigravity CLI from the plugin root.
+
+```text
+agy plugin validate .
+agy plugin install .
+agy plugin list
+```
+
+Antigravity reads `.antigravity-plugin/plugin.json` and `mcp_config.json`.
+Its validator can report that adjacent manifests belong to other clients.
+After installing, open a new session and verify the local `numera-wiz` process
+is available before invoking a media workflow.
 
 ## Standalone MCP and other agents
 
@@ -181,7 +164,7 @@ shared active registry. Clients enumerate every `tools/list` page by following
 `nextCursor` until the last page. An owner must
 create an operating profile, inspect its complete grants and explicitly select
 it in the local client. See the packaged
-[access workflow](../../integrations/numera-wiz/skills/numera-wiz/references/access.md).
+[access workflow](../../skills/numera-wiz/references/access.md).
 Command rights, plan/job actions, creator ownership and independent read/write
 roots all remain enforced. New command registration never expands an existing
 profile's frozen grants. An agent must not remove `--access-profile`, copy
@@ -198,14 +181,14 @@ shorthand use canonical `request --file`; live discovery is authoritative.
 The packaged route map now covers reviewed cuts and joins, sample edits and
 picture retiming, subtitles, CPU encoding, folder exports and linked project
 trim. Inspect live tool schemas for the media and project contract.
-[Packaged route map](../../integrations/numera-wiz/skills/numera-wiz/references/operations.md)
+[Packaged route map](../../skills/numera-wiz/references/operations.md)
 
 Bounded folder intake uses durable `assets.register_folder` and immutable
 `assets.folder_inspect`. It retains per-file failures and inventoried companion
 identities within a 32-entry manifest. The cleanup review can preserve the
 relative paths and include the inventoried companions as verified byte copies.
 Read the retained snapshot and the exclusions before submitting its plan.
-[Folder workflow](../../integrations/numera-wiz/skills/numera-wiz/references/folders.md)
+[Folder workflow](../../skills/numera-wiz/references/folders.md)
 
 Durable calls retain command, params, scope, key and request ID across uncertain
 responses. Observe accepted work through jobs/batches; cancelling the MCP call
@@ -218,7 +201,7 @@ Use the generated `examples/quickstart/clip.mkv` from the standalone package.
 Use the selected client's stdio or loopback HTTP setup above. The owner grants
 read access to the sample directory and write access to a separate output
 directory. Grant the required command and object actions to the same profile.
-[Human walkthrough](../manuals/QUICKSTART.md) · [Access grants](../../integrations/numera-wiz/skills/numera-wiz/references/access.md)
+[Human walkthrough](../manuals/QUICKSTART.md) · [Access grants](../../skills/numera-wiz/references/access.md)
 
 1. Enumerate `tools/list`. Read the `media.encode` schema with `commands.schema`.
 2. Call `access.replay_scope.create`. Register the sample with `assets.register`
@@ -248,21 +231,17 @@ directory. Grant the required command and object actions to the same profile.
    interrupted job, report its retained error.
 
 Retain the exact original submit request if its response is lost. The same
-scope, key and parameters recover the accepted job. [Call envelopes](../../integrations/numera-wiz/skills/numera-wiz/references/calls.md)
+scope, key and parameters recover the accepted job. [Call envelopes](../../skills/numera-wiz/references/calls.md)
 
 ## Validation and remaining qualification
 
-Claude Code 2.1.327 passed strict validation and reported the `numera-wiz`
-stdio server and `numera-wiz:numera-wiz` skill. `claude mcp list` loaded the local
-plugin and reported its server connected to the CI-built Linux executable from
-source `2013c3e`. [CI executable provenance](https://github.com/KiaroSama/Numera-Wiz/actions/runs/44316223601)
-
-Codex CLI 0.167.0-alpha.4 listed
-`numera-wiz@numera-wiz-local` version 0.1.0 from the repository's marketplace
-using temporary config overrides. The app-server connection test in this
-environment stopped at its read-only Codex installation state. The package
-includes the official PNG at `assets/icon.png`. Rust builds, media and adapter
-tests run in GitHub Actions.
+Claude Code 2.1.332 passed strict validation, installed the root marketplace
+package in an isolated profile, and reported the stdio server connected. Codex
+CLI 0.172.0-alpha.2 installed the same package, discovered the skill, and listed
+136 tools through the CI-built Linux executable at `a086926`. The cloud
+checkout uses overlay storage, so the executable returned
+`RESTORATION_UNAVAILABLE` when asked to start its durable owner. Use a supported
+local volume for media commands. [CI executable provenance](https://github.com/KiaroSama/Numera-Wiz/actions/runs/44646711701)
 
 Validate the root portable manifest and MCP config against the published
 [plugin schema](https://agent-plugins.org/schemas/1.0.0/plugin.schema.json) and
@@ -290,15 +269,13 @@ For each actual target client/version and OS, the qualification run must:
    malformed envelopes, denied paths, stale plans and resource limits. Record
    transport/client/package evidence rather than inferring parity from schemas.
 
-Live skill invocation and MCP calls in Claude Code, Codex, and Cursor remain
-pending. Full FFmWiz F01-F15, standalone and embedded MuxCls, editor and preview,
-standard offline packages and hardware qualification remain completion
-requirements.
+The connection checks above cover installation, skill discovery and protocol
+startup. Named-client media runs and live Cursor and Antigravity loads still
+need verification.
 
 ## Official format evidence
 
-Sources retrieved live on 2026-11-11; docs can evolve. These support the config
-and install shapes above, not a claim that every client/version was run:
+The client references document manifest formats and installation commands.
 
 - [Agent Plugins manifest schema](https://agent-plugins.org/schemas/1.0.0/plugin.schema.json)
   and [MCP schema](https://agent-plugins.org/schemas/1.0.0/mcp.schema.json): root
@@ -315,6 +292,8 @@ and install shapes above, not a claim that every client/version was run:
 - [Claude plugin manifest reference](https://code.claude.com/docs/en/plugins-reference)
   and [creation/loading guide](https://code.claude.com/docs/en/plugins/create):
   native layout, validator, one-session `--plugin-dir` and root skill/MCP paths.
+- [Antigravity plugin authoring](https://antigravity.google/docs/build-plugins)
+  and [manifest schema](https://antigravity.google/schemas/v1/plugin.json).
 - [Cursor plugins](https://cursor.com/docs/plugins),
   [plugin reference](https://cursor.com/docs/reference/plugins) and
   [MCP reference](https://cursor.com/docs/mcp): both plugin formats, local copy

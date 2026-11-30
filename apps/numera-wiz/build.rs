@@ -4,6 +4,8 @@ use std::{env, fs, path::PathBuf};
 mod media_build;
 
 fn main() {
+    #[cfg(windows)]
+    embed_windows_icon();
     media_build::generate();
     println!("cargo:rerun-if-env-changed=NW_EMBED_WEB_DIR");
     let destination =
@@ -81,4 +83,31 @@ fn main() {
     }
     code.push_str("];\n");
     fs::write(destination, code).expect("embedded namespace");
+}
+
+#[cfg(windows)]
+fn embed_windows_icon() {
+    let target = env::var("TARGET").expect("Cargo target");
+    if !target.ends_with("-pc-windows-msvc") {
+        return;
+    }
+    const ICON: &str = "../../assets/branding/numera-wiz.ico";
+    println!("cargo:rerun-if-changed={ICON}");
+    let out = PathBuf::from(env::var_os("OUT_DIR").expect("OUT_DIR"));
+    fs::copy(ICON, out.join("numera-wiz.ico")).expect("Approved Windows icon");
+    fs::write(out.join("numera-wiz.rc"), "1 ICON \"numera-wiz.ico\"\n")
+        .expect("Windows icon resource script");
+    let compiler =
+        cc::windows_registry::find_tool(&target, "rc.exe").expect("Windows SDK resource compiler");
+    let status = compiler
+        .to_command()
+        .current_dir(&out)
+        .args(["/nologo", "/fo", "numera-wiz.res", "numera-wiz.rc"])
+        .status()
+        .expect("Start Windows resource compiler");
+    assert!(status.success(), "Windows icon resource compiler failed");
+    println!(
+        "cargo:rustc-link-arg-bin=numera-wiz={}",
+        out.join("numera-wiz.res").display()
+    );
 }

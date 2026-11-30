@@ -1,0 +1,25 @@
+{
+  "name": "numera-wiz",
+  "version": "0.1.0",
+  "description": "Inspect, edit, and export local media through the Numera Wiz CLI or MCP.",
+  "author": {
+    "name": "Numera Wiz contributors"
+  },
+  "homepage": "https://github.com/KiaroSama/Numera-Wiz",
+  "repository": "https://github.com/KiaroSama/Numera-Wiz",
+  "license": "GPL-3.0-or-later",
+  "interface": {
+    "displayName": "Numera Wiz",
+    "shortDescription": "Local media editing",
+    "longDescription": "Inspect local media, review export plans, and retrieve verified output. The default MCP profile exposes discovery. Media work needs an operating profile with access to the files and commands involved.",
+    "developerName": "Numera Wiz contributors",
+    "category": "Productivity",
+    "logo": "./assets/branding/numera-wiz.png",
+    "composerIcon": "./assets/branding/numera-wiz.png",
+    "capabilities": [
+      "Read",
+      "Write"
+    ],
+    "defaultPrompt": "Show me the Numera Wiz commands this installation supports."
+  }
+}

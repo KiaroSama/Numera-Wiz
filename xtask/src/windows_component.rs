@@ -8,6 +8,8 @@ use std::{
     path::{Component, Path, PathBuf},
     process::{Command, Output, Stdio},
 };
+#[cfg(target_arch = "aarch64")]
+pub(crate) mod arm64;
 
 const LOCK: &str = include_str!("../../components/windows-standard-input-lock.json");
 const SOURCE_LOCK: &str = include_str!("../../components/windows-standard-source-lock.json");
@@ -431,12 +433,28 @@ fn corresponding_sources(
     Ok(json!({"archive":digest(&output)?,"native_packages":observed.len()}))
 }
 
-fn bundle_app(root: &Path, work: &Path, profile: &Path, system32: &Path) -> Result<()> {
+struct Delivery<'a> {
+    target: &'a str,
+    source_archive: &'a str,
+    ffmpeg_license: &'a Path,
+}
+
+fn bundle_app(
+    root: &Path,
+    work: &Path,
+    profile: &Path,
+    system32: &Path,
+    package: Delivery<'_>,
+) -> Result<()> {
     let binary = crate::package::build_portable_executable(root, profile)?;
     let delivery = work.join("delivery");
     fs::create_dir(&delivery)?;
     let executable = delivery.join("numera-wiz.exe");
     fs::copy(binary, &executable)?;
+    #[cfg(target_arch = "aarch64")]
+    if package.target == arm64::TARGET {
+        arm64::require_arm64_image(&executable)?;
+    }
     crate::package::install_portable_guides(root, &delivery)?;
     let isolated_state = work.join("first-launch-state");
     let command = || {
@@ -473,14 +491,11 @@ fn bundle_app(root: &Path, work: &Path, profile: &Path, system32: &Path) -> Resu
         delivery.join("portable-first-launch.json"),
         serde_json::to_vec_pretty(&smoke)?,
     )?;
-    let archive = "windows-x64-corresponding-source.tar";
+    let archive = package.source_archive;
     fs::rename(work.join(archive), delivery.join(archive))?;
     let notice = delivery.join("notices");
     fs::create_dir(&notice)?;
-    fs::copy(
-        work.join("ffmpeg-9.0.2/COPYING.GPLv3"),
-        notice.join("FFmpeg.GPLv3.txt"),
-    )?;
+    fs::copy(package.ffmpeg_license, notice.join("FFmpeg.GPLv3.txt"))?;
     fs::copy(
         work.join("dejavu-sans-ttf-2.37/LICENSE"),
         notice.join("DejaVuSans.LICENSE.txt"),
@@ -490,7 +505,7 @@ fn bundle_app(root: &Path, work: &Path, profile: &Path, system32: &Path) -> Resu
         root.join("THIRD-PARTY-NOTICES.md"),
         notice.join("THIRD-PARTY-NOTICES.md"),
     )?;
-    let manifest = json!({"source":profile_manifest["app_source"], "target":TARGET,
+    let manifest = json!({"source":profile_manifest["app_source"], "target":package.target,
         "executable":digest(&executable)?,"source_archive":digest(&delivery.join(archive))?,
         "component":profile_manifest,"cpu_first_launch":smoke["result"]["cpu_round_trip"],
         "first_export":first_export});
@@ -633,8 +648,18 @@ fn assemble(root: &Path, work: &Path, lock: &Value, app_source: &str) -> Result<
             "status":"native_build_candidate",
         }))?,
     )?;
-    bundle_app(root, work, &output, &system32)
-        .context("Embed and verify the Windows desktop application")?;
+    bundle_app(
+        root,
+        work,
+        &output,
+        &system32,
+        Delivery {
+            target: TARGET,
+            source_archive: "windows-x64-corresponding-source.tar",
+            ffmpeg_license: &source_dir.join("COPYING.GPLv3"),
+        },
+    )
+    .context("Embed and verify the Windows desktop application")?;
     tracing::info!(profile=%output.display(), "Staged the identified Windows component profile");
     Ok(())
 }

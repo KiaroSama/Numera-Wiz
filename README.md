@@ -4,14 +4,18 @@
 
 # Numera Wiz
 
-[![Rust CI](https://github.com/KiaroSama/Numera-Wiz/actions/workflows/ci.yml/badge.svg?branch=rewrite%2Frust-completion)](https://github.com/KiaroSama/Numera-Wiz/actions/workflows/ci.yml?query=branch%3Arewrite%2Frust-completion)
-[![Gitleaks](https://github.com/KiaroSama/Numera-Wiz/actions/workflows/gitleaks.yml/badge.svg?branch=rewrite%2Frust-completion)](https://github.com/KiaroSama/Numera-Wiz/actions/workflows/gitleaks.yml?query=branch%3Arewrite%2Frust-completion)
-[![Rust](https://img.shields.io/badge/Rust-1.99.1-DEA584?logo=rust&style=flat-square)](rust-toolchain.toml)
-[![Platforms](https://img.shields.io/badge/builds-Windows%20%7C%20Linux%20%7C%20macOS-2868a9?style=flat-square)](.github/workflows/ci.yml)
+[![Rust CI](https://img.shields.io/github/actions/workflow/status/KiaroSama/Numera-Wiz/ci.yml?branch=main&style=flat-square&label=Rust%20CI&color=247c56)](https://github.com/KiaroSama/Numera-Wiz/actions/workflows/ci.yml)
+[![Gitleaks](https://img.shields.io/github/actions/workflow/status/KiaroSama/Numera-Wiz/gitleaks.yml?branch=main&style=flat-square&label=Gitleaks&color=8a3a41)](https://github.com/KiaroSama/Numera-Wiz/actions/workflows/gitleaks.yml)
+[![Rust](https://img.shields.io/badge/Rust-1.100.1-DEA584?logo=rust&style=flat-square)](rust-toolchain.toml)
+[![Platforms](https://img.shields.io/badge/Platforms-Windows%20%7C%20Linux-2868a9?style=flat-square)](#human-setup-and-builds)
+[![Architectures](https://img.shields.io/badge/64--bit-x64%20%7C%20ARM64-427580?style=flat-square)](#human-setup-and-builds)
+[![Release tags](https://img.shields.io/github/v/tag/KiaroSama/Numera-Wiz?include_prereleases&sort=semver&style=flat-square&color=825eb0)](https://github.com/KiaroSama/Numera-Wiz/tags)
+[![FFmpeg](https://img.shields.io/badge/Media-FFmpeg-426538?logo=ffmpeg&style=flat-square)](docs/manuals/CLI.md)
 [![MCP](https://img.shields.io/badge/MCP-stdio%20%2B%20HTTP-6853a3?style=flat-square)](docs/agents/README.md)
-[![License](https://img.shields.io/badge/license-GPL--3.0--or--later-31643b?style=flat-square)](LICENSE)
+[![Plugins](https://img.shields.io/badge/Agent%20plugins-5%20clients-306879?style=flat-square)](#skills-plugins-and-mcp)
+[![License](https://img.shields.io/badge/License-GPL--3.0--or--later-31643b?style=flat-square)](LICENSE)
 [![Repository size](https://img.shields.io/github/repo-size/KiaroSama/Numera-Wiz?style=flat-square&color=64748b)](https://github.com/KiaroSama/Numera-Wiz)
-[![Donations](https://img.shields.io/badge/Support-donations-d04a9a?style=flat-square)](https://github.com/KiaroSama/FFmWiz#donate)
+[![Donations](https://img.shields.io/badge/Support-donations-d04a9a?style=flat-square)](#donate)
 
 A **Pure Rust** media application with a local **FFmpeg/ffprobe** engine, shared
 native/browser workspace, CLI and official MCP transports. FFmWiz and MuxCls
@@ -114,35 +118,18 @@ export and continuous preview remain in development.
 
 ## Human setup and builds
 
-[GitHub Actions](https://github.com/KiaroSama/Numera-Wiz/actions/workflows/ci.yml)
-checks out the exact source HEAD and builds Windows x64, Linux x64, macOS ARM64
-and macOS Intel artifacts with matching embedded browser assets. Native builds
-run before ordinary regression/lint checks; a failed prerequisite build remains
-a failure. [The review PR checks](https://github.com/KiaroSama/Numera-Wiz/pull/2/checks)
-show each check for the latest review commit.
+The initial distribution targets are Linux x64, Linux ARM64, Windows x64 and
+Windows ARM64. [GitHub Actions](https://github.com/KiaroSama/Numera-Wiz/actions/workflows/ci.yml)
+builds and tests the exact source commit. Download qualified packages from
+[Releases](https://github.com/KiaroSama/Numera-Wiz/releases). The first release
+is unsigned and includes the executable, FFmpeg/ffprobe, source and license
+records, and checksums. Owner GPU qualification requires the prebuilt Windows
+package and the owner's hardware.
 
-Development packages include the executable, manuals, source/dependency records
-and SHA-256 manifests. Ordinary compilation and media tests run in hosted CI.
-Owner hardware qualification uses matching prebuilt artifacts.
-
-The [Linux x64 CPU component build](docs/development/linux-cpu-component.md)
-produces a separate relocatable FFmpeg/ffprobe package with private libraries,
-offline fonts, matching source archives and executable qualification evidence.
-The standalone development packages from `bf775d6` passed the first-launch
-FFV1 round trip and the documented H.264 export. Each downloaded archive
-matched its recorded application, FFmpeg and ffprobe digests, corresponding
-sources and six agent configuration manifests.
-
-| Target | Standalone CI artifact |
-| --- | --- |
-| Linux x64 | [Linux package](https://github.com/KiaroSama/Numera-Wiz/actions/runs/44539126206/artifacts/14538652390) |
-| Windows x64 | [Windows package](https://github.com/KiaroSama/Numera-Wiz/actions/runs/44539126206/artifacts/14539936743) |
-| macOS Apple Silicon | [Apple Silicon package](https://github.com/KiaroSama/Numera-Wiz/actions/runs/44539126206/artifacts/14539209573) |
-| macOS Intel | [Intel package](https://github.com/KiaroSama/Numera-Wiz/actions/runs/44539126206/artifacts/14543050027) |
-
-The macOS app bundle stores application state in
-`~/Library/Application Support/Numera Wiz`. Pass `--data-dir` to select another
-writable location for the native GUI, CLI or MCP bridge.
+On Linux, put the executable on your PATH to use the included
+`share/applications/numera-wiz.desktop` launcher. Copy the launcher under
+`share/applications` and its icon under `share/icons` in your user data directory
+(`~/.local/share` by default).
 
 Run the [first export walkthrough](docs/manuals/QUICKSTART.md) with the bundled
 one-second sample, then see the [GUI guide](docs/manuals/GUI.md), [CLI manual](docs/manuals/CLI.md),
@@ -154,11 +141,17 @@ and durable retry identities are documented in those manuals.
 
 ## Skills, plugins and MCP
 
-The [Numera Wiz plugin](integrations/numera-wiz/README.md) contains the project's
-own skill, native Claude Code/Codex/Cursor packaging and portable MCP client
-configurations. It calls the same Rust `numera-wiz bridge` executable. No Node
-or Python service is introduced. Native client loading/qualification is reported
-separately from manifest validation and the official-SDK hosted tests.
+The [Numera Wiz skill](skills/numera-wiz/SKILL.md) explains how to use the
+GUI, CLI and MCP from a media task through verified output. The root includes
+manifests for Claude Code, Codex, Cursor, Antigravity and Agent Plugins clients.
+Install the application first and put `numera-wiz` on PATH. Follow the
+[agent setup instructions](docs/agents/README.md) for your client.
+
+For Claude Code, run:
+
+```text
+/plugin install numera-wiz --marketplace KiaroSama/Numera-Wiz
+```
 
 MCP uses stdio or direct loopback HTTP on configurable port `1578`. Discovery
 comes from actual shared command descriptors. The default `agent` profile can
@@ -170,7 +163,7 @@ uses the same owner authority as the native CLI; shipped client defaults stay sc
 [Four-native MCP checks](docs/development/evidence/native-owner-mcp-ci269.json)
 passed protected credential-file delivery, actual authentication/revocation and
 known pre-issuance cancellation. The [later four-native evidence](docs/development/evidence/media-origin-packages-ci277.json)
-retains the same actual65-tool discovery frame with SDK3.10 and qualifies the
+retains the same actual 65-tool discovery frame with SDK3.10 and qualifies the
 specified package-origin journeys. Named-client loading remains unfinished.
 
 ## Source policy and contributing
@@ -189,8 +182,16 @@ separates source reading, selected releases and pending hosted qualification.
 retained document hashes, the tracked Pure Rust boundary and the original Rust
 test inventory. [Contributing](CONTRIBUTING.md) describes review and validation.
 
+## Author
+
+[KiaroSama](https://github.com/KiaroSama) maintains Numera Wiz.
+
 ## License
 
 First-party code: **GPL-3.0-or-later**. See [LICENSE](LICENSE) and
 [third-party notices](THIRD-PARTY-NOTICES.md). The official owner-supplied logo
 is preserved byte for byte; its hash is recorded in [branding](assets/branding/README.md).
+
+## Donate
+
+[Support development](https://github.com/KiaroSama/FFmWiz#donate).

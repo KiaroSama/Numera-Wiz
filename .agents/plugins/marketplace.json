@@ -1,0 +1,22 @@
+{
+  "name": "numera-wiz",
+  "interface": {
+    "displayName": "Numera Wiz"
+  },
+  "plugins": [
+    {
+      "name": "numera-wiz",
+      "version": "0.1.0",
+      "description": "Inspect, edit, and export local media through the Numera Wiz CLI or MCP.",
+      "source": {
+        "source": "local",
+        "path": "./"
+      },
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_USE"
+      },
+      "category": "Productivity"
+    }
+  ]
+}

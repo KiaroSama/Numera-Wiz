@@ -12,7 +12,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-const LOCK: &str = include_str!("../../../components/linux-toolchain-package-lock.json");
+pub(super) const LOCK: &str = include_str!("../../../components/linux-toolchain-package-lock.json");
 const SOURCE_LOCK: &str = include_str!("../../../components/linux-standard-source-lock.json");
 const PACKAGE_LIMIT: u64 = 32 * 1024 * 1024;
 const CLOSURE_LIMIT: u64 = 192 * 1024 * 1024;
@@ -267,7 +267,7 @@ fn recover_archive(
     Ok(())
 }
 
-fn download(
+pub(super) fn download(
     url: &str,
     output: &Path,
     size: u64,
@@ -596,7 +596,7 @@ fn offline_install(directory: &Path, delivery: &Path, lock: &Value) -> Result<Va
     result
 }
 
-fn qualify_relocated(delivery: &Path, image: &str) -> Result<Value> {
+pub(super) fn qualify_relocated(delivery: &Path, image: &str, platform: &str) -> Result<Value> {
     let mount = format!(
         "type=bind,src={},dst=/relocated/media,readonly",
         delivery.display()
@@ -611,7 +611,7 @@ fn qualify_relocated(delivery: &Path, image: &str) -> Result<Value> {
                     "--pull",
                     "never",
                     "--platform",
-                    "linux/amd64",
+                    platform,
                     "--network",
                     "none",
                     "--memory",
@@ -969,7 +969,7 @@ fn run_inner(root: &Path) -> Result<()> {
     let delivery = parent.join(format!("profile-{}", std::process::id()));
     let installed = offline_install(&directory, &delivery, &lock)?;
     tracing::info!("Built and qualified the Linux codec runtime in the locked worker");
-    let relocated = qualify_relocated(&delivery, text(&lock, "base")?)
+    let relocated = qualify_relocated(&delivery, text(&lock, "base")?, "linux/amd64")
         .context("Qualify the relocated runtime in a fresh offline OCI container")?;
     let corresponding = source_closure(&installed["ffmpeg"], snapshot)
         .context("Match actual native imports to their corresponding source records")?;

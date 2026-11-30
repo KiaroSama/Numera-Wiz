@@ -1233,12 +1233,20 @@ async fn wait_job(client: &NativeClient, id: &str, timeout_seconds: u32) -> Resu
                 response.error = Some(error);
                 return Ok::<_, anyhow::Error>(response);
             }
-            if let Some(media) = response
-                .result
-                .as_ref()
-                .filter(|result| result["payload_kind"] == "media_job_v1")
+            let observation = response.result.as_ref().ok_or_else(|| {
+                DomainError::new("INVALID_RECORD", "Job observation omitted its result")
+            })?;
+            if observation.get("envelope_version").is_some()
+                || observation.get("payload_kind").is_some()
             {
-                if media["envelope_version"] != 1 || media["id"] != id {
+                if !matches!(
+                    (
+                        observation["envelope_version"].as_u64(),
+                        observation["payload_kind"].as_str()
+                    ),
+                    (Some(1), Some("media_job_v1")) | (Some(2), Some("media_job_v2"))
+                ) || observation["id"] != id
+                {
                     return Err(DomainError::new(
                         "INVALID_RECORD",
                         "Media job observation identity differs",
@@ -1246,7 +1254,7 @@ async fn wait_job(client: &NativeClient, id: &str, timeout_seconds: u32) -> Resu
                     .into());
                 }
                 let state: nw_domain::media_execution::MediaJobState =
-                    commands::parse(media["state"].clone())?;
+                    commands::parse(observation["state"].clone())?;
                 if state.terminal() {
                     let error = match state {
                         nw_domain::media_execution::MediaJobState::Succeeded => None,
@@ -1254,7 +1262,9 @@ async fn wait_job(client: &NativeClient, id: &str, timeout_seconds: u32) -> Resu
                             DomainError::new("CANCELLED", "Accepted media job was cancelled"),
                         ),
                         _ => Some(DomainError::new(
-                            media["error"]["code"].as_str().unwrap_or("JOB_FAILED"),
+                            observation["error"]["code"]
+                                .as_str()
+                                .unwrap_or("JOB_FAILED"),
                             "Accepted media job did not succeed",
                         )),
                     };
@@ -1266,10 +1276,7 @@ async fn wait_job(client: &NativeClient, id: &str, timeout_seconds: u32) -> Resu
                 tokio::time::sleep(std::time::Duration::from_millis(500)).await;
                 continue;
             }
-            let job: nw_domain::views::JobView =
-                commands::parse(response.result.clone().ok_or_else(|| {
-                    DomainError::new("INVALID_RECORD", "Job observation omitted its result")
-                })?)?;
+            let job: nw_domain::views::JobView = commands::parse(observation.clone())?;
             if job.state.terminal() {
                 let error = match job.state {
                     JobState::Succeeded => None,
