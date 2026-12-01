@@ -76,12 +76,10 @@ impl NvidiaDeviceId {
     }
 
     fn validate(&self) -> Result<()> {
-        if self
-            .as_str()
-            .strip_prefix("GPU-")
-            .and_then(|text| uuid::Uuid::parse_str(text).ok())
-            .is_some_and(|uuid| !uuid.is_nil() && format!("GPU-{uuid}") == self.0)
-        {
+        if self.as_str().strip_prefix("GPU-").is_some_and(|uuid| {
+            uuid != "00000000-0000-0000-0000-000000000000"
+                && crate::projects::validate_id(uuid).is_ok()
+        }) {
             return Ok(());
         }
         Err(DomainError::new(
