@@ -1,0 +1,186 @@
+//! Hosted checks of reviewed encode plans without GPU execution.
+use super::{Cli, accepted};
+use nw_domain::{
+    commands::Request,
+    records::{Job, JobState, Plan},
+};
+use nw_service::Service;
+use serde_json::{Value, json};
+use std::{path::Path, time::Duration};
+use tokio_util::sync::CancellationToken;
+
+pub(super) async fn strict_nvenc_plan(cli: &Cli, scope: &str, directory: &Path) {
+    let path = directory.join("nvenc-planner-source.mkv");
+    let ffmpeg = cli.components.join("ffmpeg");
+    let generate = [
+        "-v",
+        "error",
+        "-f",
+        "lavfi",
+        "-i",
+        "testsrc2=size=256x256:rate=25",
+        "-frames:v",
+        "6",
+        "-c:v",
+        "libx264",
+        "-threads",
+        "1",
+        "-pix_fmt",
+        "yuv420p",
+        "-color_range",
+        "tv",
+        "-colorspace",
+        "bt709",
+        "-color_trc",
+        "bt709",
+        "-color_primaries",
+        "bt709",
+        path.to_str().unwrap(),
+    ]
+    .map(str::to_owned);
+    let token = CancellationToken::new();
+    nw_platform::process::run(
+        &ffmpeg,
+        &generate,
+        Duration::from_secs(30),
+        4096,
+        token.clone(),
+    )
+    .await
+    .unwrap();
+    let original = accepted(
+        cli,
+        scope,
+        "register-nvenc-planner",
+        "assets.register",
+        json!({"path":path}),
+    )
+    .await;
+    let destination = directory.join("required-device.mkv");
+    let request = json!({"asset_id":original["id"],"output":destination,"settings":{
+        "video_stream":0,"container":"matroska","preset":"balanced","audio":{"kind":"drop"},
+        "picture":{"flip_horizontal":true},
+        "compute":{"mode":"gpu_required","device":"GPU-8932f937-d72c-4106-c12f-20bd9faed9f6",
+            "stages":["encode"],"profile":"h264_nvenc_cqp18"}
+    }});
+    let denied = cli
+        .raw(&Request::query("media.encode", request.clone()))
+        .await;
+    assert_eq!(denied["error"]["code"], "GPU_ROUTE_UNAVAILABLE", "{denied}");
+    let document = directory.join("required-device.json");
+    std::fs::write(&document, serde_json::to_vec(&request).unwrap()).unwrap();
+    let (typed_denied, code) = cli
+        .human(&["media", "encode", "--file", document.to_str().unwrap()])
+        .await;
+    assert_ne!(code, 0);
+    assert_eq!(typed_denied["error"], denied["error"]);
+
+    let settings = serde_json::from_value::<nw_domain::avc_export::EncodeInput>(request)
+        .unwrap()
+        .settings;
+    let engine = nw_engine::Engine::new(ffmpeg, cli.components.join("ffprobe"))
+        .await
+        .unwrap();
+    let asset = engine
+        .register(path, "owner".into(), token.clone())
+        .await
+        .unwrap();
+    let plan = engine
+        .avc_plan_at(
+            asset,
+            &destination,
+            settings,
+            "owner",
+            nw_platform::epoch_seconds(),
+        )
+        .unwrap();
+    for pair in [
+        ["-init_hw_device", "cuda=qualified:0"],
+        ["-filter_hw_device", "qualified"],
+        ["-hwaccel", "none"],
+        ["-c:0", "h264"],
+        ["-c:v", "h264_nvenc"],
+        ["-pix_fmt", "cuda"],
+        ["-rc", "constqp"],
+        ["-qp", "18"],
+        ["-filter:v", "hflip,format=nv12,hwupload"],
+        ["-enc_time_base:v", "1/1000"],
+    ] {
+        assert!(
+            plan.argv_template.windows(2).any(|args| args == pair),
+            "{pair:?}"
+        );
+    }
+    let mut tampered = plan.clone();
+    let encoder = tampered
+        .argv_template
+        .iter_mut()
+        .find(|arg| arg.as_str() == "h264_nvenc")
+        .unwrap();
+    *encoder = "libx264".into();
+    tampered.hash = nw_engine::plan_digest(&tampered).unwrap();
+    assert_eq!(
+        engine.validate_plan(&tampered).unwrap_err().code,
+        "INVALID_PLAN"
+    );
+    assert_eq!(
+        engine.execute(&plan, token).await.unwrap_err().code,
+        "GPU_ROUTE_UNAVAILABLE"
+    );
+    assert!(!destination.exists());
+    reopened_owner_retains_gpu_charge(directory, plan).await;
+}
+
+async fn reopened_owner_retains_gpu_charge(directory: &Path, mut plan: Plan) {
+    let root = directory.join("retained-gpu-state");
+    let first = Service::open(root.clone(), None).await.unwrap();
+    plan.required_rights.as_mut().unwrap().data_root = first.store.root_id().to_owned();
+    plan.hash = nw_engine::plan_digest(&plan).unwrap();
+    let job = Job {
+        remux_progress: None,
+        progress: None,
+        file_times: None,
+        id: uuid::Uuid::new_v4().to_string(),
+        creator: first.owner().principal,
+        plan,
+        state: JobState::Running,
+        prepared_argv: None,
+        prepared_stages: Vec::new(),
+        owned_staging: None,
+        artifact: None,
+        verification: None,
+        error: None,
+    };
+    first.store.put(&format!("job/{}", job.id), &job).unwrap();
+    drop(first);
+
+    let recovered = Service::open(root, None).await.unwrap();
+    let owner = recovered.owner();
+    let scope = recovered
+        .store
+        .issue_scope(&owner.principal, nw_platform::epoch_seconds())
+        .unwrap();
+    let mut request = Request::query(
+        "jobs.submit",
+        json!({"plan_id":job.plan.id,"plan_hash":job.plan.hash}),
+    );
+    request.replay_scope = Some(scope);
+    request.idempotency_key = Some("while-gpu-reserved".into());
+    let rejected = recovered.dispatch(owner, request).await;
+    assert_eq!(rejected.error.unwrap().code, "RESOURCE_LIMIT");
+    let retained = recovered.store.inspect_job(&job.id).unwrap();
+    assert_eq!(retained.state, JobState::Running);
+    assert!(retained.artifact.is_none());
+}
+
+pub(super) async fn legacy_cpu_plan(cli: &Cli, input: &Value, plan: &Value) {
+    assert!(plan["avc_export"].get("compute").is_none());
+    for mode in ["auto", "cpu_only"] {
+        let mut explicit = input.clone();
+        explicit["settings"]["compute"] = json!({"mode":mode});
+        let explicit = cli.query("media.encode", explicit).await;
+        assert_eq!(explicit["avc_export"]["compute"]["mode"], mode);
+        assert_eq!(explicit["argv_template"], plan["argv_template"]);
+        assert_ne!(explicit["hash"], plan["hash"]);
+    }
+}

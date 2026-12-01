@@ -43,6 +43,10 @@ pub enum Selector {
     Languages {
         values: Vec<String>,
     },
+    /// Match exact normalized MuxCls language tags and its unknown aliases.
+    ExactLanguages {
+        values: Vec<String>,
+    },
     TitleContainsAny {
         values: Vec<String>,
     },
@@ -55,7 +59,17 @@ enum SelectorWire {
     SourceIndices { values: Vec<u32> },
     ExcludeTypeOrdinals { values: Vec<u32> },
     Languages { values: Vec<String> },
+    ExactLanguages { values: Vec<String> },
     TitleContainsAny { values: Vec<String> },
+}
+impl Selector {
+    pub(crate) fn normalized_language(&self, value: &str) -> String {
+        if matches!(self, Self::ExactLanguages { .. }) {
+            normalize_donor_language(value)
+        } else {
+            normalize_language(value)
+        }
+    }
 }
 impl<'de> Deserialize<'de> for Selector {
     fn deserialize<D: serde::Deserializer<'de>>(
@@ -67,6 +81,7 @@ impl<'de> Deserialize<'de> for Selector {
             SelectorWire::SourceIndices { values } => Self::SourceIndices { values },
             SelectorWire::ExcludeTypeOrdinals { values } => Self::ExcludeTypeOrdinals { values },
             SelectorWire::Languages { values } => Self::Languages { values },
+            SelectorWire::ExactLanguages { values } => Self::ExactLanguages { values },
             SelectorWire::TitleContainsAny { values } => Self::TitleContainsAny { values },
         })
     }
@@ -227,6 +242,21 @@ pub fn normalize_language(value: &str) -> String {
         _ => text,
     }
 }
+// MuxCls uses Python's whitespace boundaries, including these four separators.
+fn trim_donor_language(value: &str) -> &str {
+    value.trim_matches(|character: char| {
+        character.is_whitespace() || matches!(character, '\u{1c}'..='\u{1f}')
+    })
+}
+
+fn normalize_donor_language(value: &str) -> String {
+    let normalized = trim_donor_language(value).to_lowercase();
+    match normalized.as_str() {
+        "" | "und" | "unk" | "unknown" | "undefined" | "uknown" | "*uknown" => "und".into(),
+        _ => normalized,
+    }
+}
+
 fn validate_selector(selector: &Selector) -> Result<()> {
     let valid = match selector {
         Selector::Languages { values } | Selector::TitleContainsAny { values } => {
@@ -235,6 +265,13 @@ fn validate_selector(selector: &Selector) -> Result<()> {
                 && values
                     .iter()
                     .all(|v| !v.trim().is_empty() && v.len() <= 1024)
+        }
+        Selector::ExactLanguages { values } => {
+            !values.is_empty()
+                && values.len() <= 256
+                && values
+                    .iter()
+                    .all(|v| !trim_donor_language(v).is_empty() && v.len() <= 1024)
         }
         Selector::SourceIndices { values } => !values.is_empty() && values.len() <= 256,
         Selector::ExcludeTypeOrdinals { values } => {
@@ -260,10 +297,13 @@ fn matches(selector: &Selector, stream: &Stream) -> bool {
         Selector::None => false,
         Selector::SourceIndices { values } => values.contains(&stream.index),
         Selector::ExcludeTypeOrdinals { .. } => true,
-        Selector::Languages { values } => values.iter().any(|v| {
-            normalize_language(v)
-                == normalize_language(stream.tags.get("language").map_or("und", String::as_str))
-        }),
+        Selector::Languages { values } | Selector::ExactLanguages { values } => {
+            let original = selector
+                .normalized_language(stream.tags.get("language").map_or("und", String::as_str));
+            values
+                .iter()
+                .any(|value| selector.normalized_language(value) == original)
+        }
         Selector::TitleContainsAny { values } => {
             let title = stream
                 .tags
@@ -873,6 +913,39 @@ mod tests {
             vec![0, 1, 2]
         );
         assert_eq!(result.streams[1].tags["language"], " *UkNoWn ");
+
+        let mut source = source;
+        source.push(stream(3, StreamKind::Audio, " NULL "));
+        source.push(stream(4, StreamKind::Audio, "\u{1c}*UKNOWN\u{1f}"));
+        source.push(stream(5, StreamKind::Audio, "eng"));
+        source.push(stream(6, StreamKind::Audio, "en"));
+        let selector = serde_json::json!({"mode": "exact_languages", "values": ["und", "en"]});
+        rules.audio_selection.selector = serde_json::from_value(selector.clone()).unwrap();
+        assert_eq!(
+            serde_json::to_value(&rules.audio_selection.selector).unwrap(),
+            selector
+        );
+        assert_eq!(
+            resolve(&source, &rules)
+                .unwrap()
+                .streams
+                .iter()
+                .map(|s| s.index)
+                .collect::<Vec<_>>(),
+            vec![0, 1, 2, 4, 6]
+        );
+        rules.audio_selection.selector = Selector::Languages {
+            values: vec!["und".into(), "en".into()],
+        };
+        assert_eq!(
+            resolve(&source, &rules)
+                .unwrap()
+                .streams
+                .iter()
+                .map(|s| s.index)
+                .collect::<Vec<_>>(),
+            vec![0, 1, 2, 3, 6]
+        );
     }
     #[test]
     fn no_op_copy_and_metadata_only_remux_are_distinct() {

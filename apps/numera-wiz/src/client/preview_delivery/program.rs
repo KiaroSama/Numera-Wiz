@@ -194,7 +194,9 @@ pub(super) mod tests {
 
     pub(in crate::client::preview_delivery) fn verify_program_manifest() {
         use nw_domain::{
-            preview::program_delivery::validate_native_monitor_timing,
+            preview::program_delivery::{
+                PROGRAM_AUDIO_RATE, program_audio_boundary, validate_native_monitor_timing,
+            },
             time::{Rational, TimeRange},
         };
         let project = "10000000-0000-4000-8000-000000000001";
@@ -223,13 +225,30 @@ pub(super) mod tests {
             start: t(1, 7),
             end: t(2, 7),
         };
-        assert!(validate_native_monitor_timing(range, t(7, 1), false).is_ok());
-        assert!(validate_native_monitor_timing(range, t(7, 1), true).is_err());
+        assert!(validate_native_monitor_timing(range, t(7, 1)).is_ok());
         let full = TimeRange {
             start: t(0, 1),
             end: t(600, 1),
         };
-        assert!(validate_native_monitor_timing(full, t(60, 1), true).is_ok());
-        assert!(validate_native_monitor_timing(full, t(61, 1), true).is_err());
+        assert!(validate_native_monitor_timing(full, t(60, 1)).is_ok());
+        assert!(validate_native_monitor_timing(full, t(61, 1)).is_err());
+        assert_eq!(
+            program_audio_boundary(full).unwrap().sample_frames,
+            28_800_000
+        );
+        let ntsc = TimeRange {
+            start: t(1001, 30000),
+            end: t(38038, 30000),
+        };
+        assert!(validate_native_monitor_timing(ntsc, t(30000, 1001)).is_ok());
+        let audio = program_audio_boundary(ntsc).unwrap();
+        assert_eq!(audio.sample_frames, 59_259);
+        assert_eq!(
+            audio.end,
+            ntsc.start
+                .checked_add(t(59_259, PROGRAM_AUDIO_RATE))
+                .unwrap()
+        );
+        assert_eq!(ntsc.end.checked_sub(audio.end).unwrap(), t(1, 240_000));
     }
 }

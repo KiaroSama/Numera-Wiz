@@ -8,7 +8,7 @@ pub struct ReadContext {
     pub project: String,
     #[arg(long)]
     pub revision: Option<String>,
-    #[arg(long)]
+    #[arg(long, conflicts_with = "cursor")]
     pub replace_snapshot: Option<String>,
 }
 #[derive(Args)]
@@ -37,7 +37,7 @@ pub(super) fn rational(value: &str) -> Result<Rational> {
     let (num, den) = value.split_once('/').unwrap_or((value, "1"));
     Ok(Rational::new(num.parse::<i64>()?, den.parse::<i64>()?)?)
 }
-fn read_request(context: ReadContext, id: &str, mut params: Value) -> Result<Request> {
+pub(super) fn read_request(context: ReadContext, id: &str, mut params: Value) -> Result<Request> {
     model::validate_id(&context.project)?;
     if let Some(revision) = context.revision {
         model::Revision::parse(&revision)?;
@@ -159,6 +159,15 @@ pub enum Bins {
         #[arg(long)]
         name: String,
     },
+    /// Rename an existing bin as an undoable project edit.
+    Rename {
+        #[command(flatten)]
+        context: WriteContext,
+        #[arg(long)]
+        bin: String,
+        #[arg(long)]
+        name: String,
+    },
 }
 impl Bins {
     pub(super) fn prepare(self) -> Result<Request> {
@@ -174,6 +183,14 @@ impl Bins {
                     name,
                 };
                 context.request("bins.add", serde_json::to_value(input)?)
+            }
+            Self::Rename { context, bin, name } => {
+                model::label(&name)?;
+                let input = model::RenameBinInput {
+                    bin_id: model::EntityId::parse(bin)?,
+                    name,
+                };
+                context.request(model::BIN_UPDATE, serde_json::to_value(input)?)
             }
         }
     }
@@ -301,6 +318,26 @@ pub enum Markers {
         #[arg(long, default_value = "blue", value_parser = ["blue", "green", "orange", "red", "violet"])]
         color: String,
     },
+    /// Update an existing sequence marker without changing its ID.
+    Update {
+        #[command(flatten)]
+        context: WriteContext,
+        #[arg(long)]
+        sequence: String,
+        #[arg(long)]
+        marker: String,
+        #[arg(long)]
+        name: String,
+        #[arg(long)]
+        at: String,
+        #[arg(long)]
+        length: String,
+        #[arg(long, value_parser = ["blue", "green", "orange", "red", "violet"])]
+        color: String,
+        /// A UTF-8 comment. Omit it to clear the current comment.
+        #[arg(long)]
+        comment: Option<String>,
+    },
     Remove {
         #[command(flatten)]
         context: WriteContext,
@@ -337,6 +374,27 @@ impl Markers {
                     "at":rational(&at)?,"length":rational(&length)?,"color":color}),
                 )
             }
+            Self::Update {
+                context,
+                sequence,
+                marker,
+                name,
+                at,
+                length,
+                color,
+                comment,
+            } => {
+                model::label(&name)?;
+                context.request(
+                    model::MARKER_UPDATE,
+                    json!({
+                        "sequence_id":model::EntityId::parse(sequence)?,
+                        "marker_id":model::EntityId::parse(marker)?,
+                        "name":name,"at":rational(&at)?,"length":rational(&length)?,
+                        "color":color,"comment":comment
+                    }),
+                )
+            }
             Self::Remove {
                 context,
                 sequence,
@@ -371,6 +429,75 @@ impl Markers {
 
 #[derive(Subcommand)]
 pub enum Clips {
+    /// Capture selected clips and their links at the specified committed revision.
+    Copy {
+        #[arg(long)]
+        project: String,
+        #[arg(long)]
+        sequence: String,
+        #[arg(long)]
+        revision: String,
+        #[arg(long = "clip", required = true)]
+        clips: Vec<String>,
+    },
+    /// Clone selected clips at an exact sequence position on their existing tracks.
+    Duplicate {
+        #[command(flatten)]
+        context: WriteContext,
+        #[arg(long)]
+        sequence: String,
+        #[arg(long = "clip", required = true)]
+        clips: Vec<String>,
+        #[arg(long)]
+        at: String,
+    },
+    /// Paste the selected clips saved by clips copy if the captured sources still match.
+    Paste {
+        #[command(flatten)]
+        context: WriteContext,
+        #[arg(long)]
+        clipboard: PathBuf,
+        #[arg(long)]
+        at: String,
+    },
+    /// Add a crop that masks the canvas edges with opaque black.
+    AddCrop {
+        #[command(flatten)]
+        context: WriteContext,
+        #[arg(long)]
+        clip: String,
+        #[arg(long, default_value_t = 0, value_parser = clap::value_parser!(u16).range(0..=9999))]
+        left_basis_points: u16,
+        #[arg(long, default_value_t = 0, value_parser = clap::value_parser!(u16).range(0..=9999))]
+        top_basis_points: u16,
+        #[arg(long, default_value_t = 0, value_parser = clap::value_parser!(u16).range(0..=9999))]
+        right_basis_points: u16,
+        #[arg(long, default_value_t = 0, value_parser = clap::value_parser!(u16).range(0..=9999))]
+        bottom_basis_points: u16,
+        #[arg(long)]
+        bypass: bool,
+        /// Repeat with one canonical enable-key JSON object per option.
+        #[arg(long = "enable-key")]
+        enable_keys: Vec<String>,
+    },
+    /// Add position and right-angle rotation on the same picture canvas.
+    AddTransform {
+        #[command(flatten)]
+        context: WriteContext,
+        #[arg(long)]
+        clip: String,
+        #[arg(long, default_value = "none", value_parser = ["none", "clockwise-90", "counterclockwise-90", "half-turn"])]
+        rotation: String,
+        #[arg(long, default_value_t = 0, allow_negative_numbers = true, value_parser = clap::value_parser!(i16).range(-10000..=10000))]
+        horizontal_basis_points: i16,
+        #[arg(long, default_value_t = 0, allow_negative_numbers = true, value_parser = clap::value_parser!(i16).range(-10000..=10000))]
+        vertical_basis_points: i16,
+        #[arg(long)]
+        bypass: bool,
+        /// Repeat with one canonical enable-key JSON object per option.
+        #[arg(long = "enable-key")]
+        enable_keys: Vec<String>,
+    },
     Link {
         #[command(flatten)]
         context: WriteContext,
@@ -520,6 +647,62 @@ pub enum Clips {
 impl Clips {
     pub(super) fn prepare(self) -> Result<Request> {
         match self {
+            Self::Copy { project, sequence, revision, clips } => {
+                let input = model::clipboard::CopyInput {
+                    sequence_id: model::EntityId::parse(sequence)?, revision: model::Revision::parse(&revision)?,
+                    clip_ids: clips.into_iter().map(model::EntityId::parse).collect::<nw_domain::Result<_>>()?, link_policy: model::LinkPolicy::Expand,
+                };
+                input.validate()?;
+                read_request(ReadContext { project, revision:None, replace_snapshot:None }, model::clipboard::COPY, serde_json::to_value(input)?)
+            }
+            Self::Duplicate { context, sequence, clips, at } => {
+                let input = model::clipboard::DuplicateInput {
+                    sequence_id: model::EntityId::parse(sequence)?, sequence_start:rational(&at)?,
+                    clip_ids: clips.into_iter().map(model::EntityId::parse).collect::<nw_domain::Result<_>>()?, link_policy: model::LinkPolicy::Expand,
+                    collision:"reject".into(), clipboard_digest:None,
+                };
+                input.validate()?;
+                context.request(model::clipboard::DUPLICATE,serde_json::to_value(input)?)
+            }
+            Self::Paste { context, clipboard, at } => {
+                let capture = open_clipboard(&clipboard)?;
+                let input = capture.paste(&context.project, rational(&at)?)?;
+                context.request(model::clipboard::DUPLICATE, serde_json::to_value(input)?)
+            }
+            Self::AddCrop { context, clip, left_basis_points, top_basis_points,
+                right_basis_points, bottom_basis_points, bypass, enable_keys } => {
+                let effect = model::effects::PictureEffect::CropMask {
+                    margins: model::effects::CropMargins {
+                        left_basis_points, top_basis_points, right_basis_points, bottom_basis_points,
+                    },
+                    bypass,
+                    enable_keys: enable_keys.iter().map(|key| serde_json::from_str(key))
+                        .collect::<std::result::Result<Vec<_>, _>>()?,
+                };
+                effect.validate()?;
+                let input = model::effects::AddInput { clip_id: model::EntityId::parse(clip)?, effect };
+                context.request("effects.add", serde_json::to_value(input)?)
+            }
+            Self::AddTransform { context, clip, rotation, horizontal_basis_points,
+                vertical_basis_points, bypass, enable_keys } => {
+                use model::effects::{AddInput, AffinePlacement, PictureEffect, QuarterTurn};
+                let rotation = match rotation.as_str() {
+                    "none" => QuarterTurn::None,
+                    "clockwise-90" => QuarterTurn::Clockwise90,
+                    "counterclockwise-90" => QuarterTurn::Counterclockwise90,
+                    "half-turn" => QuarterTurn::HalfTurn,
+                    _ => return Err(model::invalid("Choose a supported right-angle rotation").into()),
+                };
+                let effect = PictureEffect::Transform {
+                    placement: AffinePlacement { rotation, horizontal_basis_points, vertical_basis_points },
+                    bypass,
+                    enable_keys: enable_keys.iter().map(|key| serde_json::from_str(key))
+                        .collect::<std::result::Result<Vec<_>, _>>()?,
+                };
+                effect.validate()?;
+                let input = AddInput { clip_id: model::EntityId::parse(clip)?, effect };
+                context.request("effects.add", serde_json::to_value(input)?)
+            }
             Self::Place { context, sequence, track, asset, stream_index, asset_relative, rgba, source_duration, source_start, source_end, sequence_start } => {
                 let source = match (asset, stream_index, rgba, source_duration) {
                     (Some(asset_id), Some(stream_index), None, None) => model::PlaceSource::Registered { asset_id, stream_index },
@@ -663,6 +846,22 @@ impl History {
     }
 }
 
+fn open_clipboard(path: &Path) -> Result<model::clipboard::Capture> {
+    let value = document(path)?;
+    let capture = if value.get("ok").is_some() {
+        let response: Response = commands::parse(value)?;
+        if !response.ok || response.error.is_some() || response.receipt_id.is_some() {
+            return Err(model::invalid("Paste requires a successful clips copy result").into());
+        }
+        response
+            .result
+            .ok_or_else(|| model::invalid("Copied response contains no clipboard"))?
+    } else {
+        value
+    };
+    Ok(commands::parse(capture)?)
+}
+
 #[cfg(test)]
 pub(super) fn verify_move_destination() {
     #[derive(clap::Parser)]
@@ -784,4 +983,66 @@ pub(super) fn verify_move_destination() {
     assert_eq!(patched.command.id, "clips.place_patched");
     assert_eq!(patched.params["patches"], json!([first]));
     assert_eq!(patched.params["sync_track_ids"], json!([source]));
+    let copied = ClipCommand::try_parse_from([
+        "numera-wiz",
+        "copy",
+        "--project",
+        source,
+        "--sequence",
+        source,
+        "--clip",
+        target,
+        "--revision",
+        "4",
+    ])
+    .unwrap()
+    .edit
+    .prepare()
+    .unwrap();
+    assert_eq!(copied.command.id, model::clipboard::COPY);
+    assert_eq!(
+        copied.params,
+        json!({"sequence_id":source,"clip_ids":[target],"link_policy":"expand","revision":"4"})
+    );
+    let directory = tempfile::tempdir().unwrap();
+    let clipboard = directory.path().join("copied-clips.json");
+    let digest = "ab".repeat(32);
+    let capture = json!({"schema_version":1,"project_id":source,"sequence_id":source,
+        "source_revision":"4","clip_ids":[target],"linked_clip_ids":[target],"clipboard_digest":digest,
+        "timeline_span":{"start":{"num":"0","den":"1"},"end":{"num":"1","den":"1"}}});
+    std::fs::write(
+        &clipboard,
+        serde_json::to_vec(&Response::success(&copied.request_id, capture)).unwrap(),
+    )
+    .unwrap();
+    let pasted = ClipCommand::try_parse_from([
+        "numera-wiz",
+        "paste",
+        "--project",
+        source,
+        "--expected-revision",
+        "5",
+        "--replay-scope",
+        "retained-scope",
+        "--idempotency-key",
+        "paste-clip",
+        "--clipboard",
+        clipboard.to_str().unwrap(),
+        "--at",
+        "3/2",
+    ])
+    .unwrap()
+    .edit
+    .prepare()
+    .unwrap();
+    assert_eq!(pasted.command.id, model::clipboard::DUPLICATE);
+    assert_eq!(
+        pasted.params,
+        json!({"sequence_id":source,"clip_ids":[target],"sequence_start":{"num":"3","den":"2"},
+        "clipboard_digest":digest,"link_policy":"expand","collision":"reject"})
+    );
+    assert_eq!(
+        pasted.project.unwrap().expected_revision.as_deref(),
+        Some("5")
+    );
 }

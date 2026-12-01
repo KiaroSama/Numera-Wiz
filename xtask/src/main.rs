@@ -1,6 +1,7 @@
 //! Repository automation. Ordinary validation is executed by hosted CI.
 use anyhow::{Context, Result, bail};
 mod ci_host;
+mod hosted_fixture_receipts;
 mod hygiene;
 #[cfg(all(
     target_os = "linux",
@@ -9,7 +10,9 @@ mod hygiene;
 mod linux_portable;
 #[cfg(target_os = "macos")]
 mod macos_component;
+mod owner_preflight;
 mod package;
+mod preflight_contract;
 mod project_compatibility;
 mod release_evidence;
 mod toolchain_capture;
@@ -46,11 +49,14 @@ fn run() -> Result<()> {
         "schemas" => schemas(root),
         "release-gate" => release_gate(root),
         "release-source-obligations" => release_evidence::write_source_obligations(root),
+        "release-candidate-coverage" => release_evidence::write_candidate_coverage(root),
+        "collect-hosted-fixture-receipts" => hosted_fixture_receipts::collect(root),
         "build-fixture-profile" => build_fixture_profile(root),
         "build-web" => web::build(root),
         "package-development" => package::development(root),
         "record-ci-evidence" => package::evidence(root),
         "prepare-project-compatibility" => project_compatibility::prepare(root),
+        "import-owner-preflight" => owner_preflight::import(),
         "ci-linux-dependencies" => ci_host::linux_dependencies(),
         "capture-linux-toolchain" => toolchain_capture::run(root),
         "build-standard-linux-profile" => toolchain_capture::bootstrap(root),
@@ -74,7 +80,7 @@ fn run() -> Result<()> {
         "build-standard-windows-arm64-profile" => windows_component::arm64::build(root),
         "help" => {
             println!(
-                "xtask verify-research | schemas | release-gate | release-source-obligations | build-fixture-profile | build-web | package-development | prepare-project-compatibility | record-ci-evidence | ci-linux-dependencies <desktop|browser|native> | capture-linux-toolchain [--self-check] | build-standard-linux-profile"
+                "xtask verify-research | schemas | release-gate | release-source-obligations | release-candidate-coverage | collect-hosted-fixture-receipts | build-fixture-profile | build-web | package-development | prepare-project-compatibility | record-ci-evidence | ci-linux-dependencies <desktop|browser|native> | capture-linux-toolchain [--self-check] | build-standard-linux-profile"
             );
             #[cfg(windows)]
             println!("xtask build-standard-windows-profile");
@@ -99,10 +105,12 @@ fn run() -> Result<()> {
 fn verify_research(root: &Path) -> Result<()> {
     hygiene::verify(root)?;
     release_evidence::self_check()?;
+    hosted_fixture_receipts::self_check()?;
     let pack = root.join("docs/research-pack");
     let manifest: serde_json::Value =
         serde_json::from_slice(&fs::read(pack.join("research-pack-manifest.json"))?)?;
     let rows = manifest["files"].as_array().context("manifest files")?;
+    owner_preflight::self_check()?;
     for row in rows {
         let name = row["path"].as_str().context("manifest path")?;
         let relative = PathBuf::from(name);
@@ -245,13 +253,13 @@ fn build_fixture_profile(root: &Path) -> Result<()> {
         "--enable-protocol=file,pipe,fd",
         "--enable-zlib",
         "--enable-demuxer=matroska,mov,wav,srt,nut,rawvideo,ffmetadata,image_png_pipe,image_jpeg_pipe",
-        "--enable-muxer=matroska,mov,mp4,null,rawvideo,pcm_s16le,nut,wav,streamhash,image2pipe",
+        "--enable-muxer=matroska,mov,mp4,null,rawvideo,pcm_s16le,nut,wav,streamhash,image2pipe,srt",
         "--enable-encoder=ffv1,mpeg4,pcm_s16le,pcm_f32le,pcm_f64le,rawvideo,png,mjpeg",
         "--enable-decoder=ffv1,mpeg4,pcm_s16le,pcm_f32le,subrip,wrapped_avframe,rawvideo,png,mjpeg",
         "--enable-bsf=pcm_rechunk",
         "--enable-parser=png,mjpeg",
         "--enable-indev=lavfi",
-        "--enable-filter=testsrc2,sine,anull,null,aformat,format,aresample,scale,pad,setsar,select,color,trim,setpts,settb,concat,anullsrc,atrim,asettb,asetpts,setparams,adelay,amix,fps,astats,loudnorm,volume,split,psnr,ssim,showinfo,sidedata,metadata,scdet,lutrgb,hflip,vflip,histogram,waveform,vectorscope,signalstats",
+        "--enable-filter=testsrc2,sine,anull,null,aformat,format,aresample,scale,pad,setsar,select,color,trim,setpts,settb,concat,anullsrc,atrim,asettb,asetpts,setparams,adelay,amix,fps,astats,loudnorm,volume,split,psnr,ssim,showinfo,sidedata,metadata,scdet,lutrgb,hflip,vflip,histogram,waveform,vectorscope,signalstats,geq,drawbox",
         "--enable-swscale",
         "--enable-swresample",
     ];

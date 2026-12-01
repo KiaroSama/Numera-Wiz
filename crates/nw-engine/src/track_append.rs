@@ -1,4 +1,6 @@
 //! Frozen strict-copy layouts and privately staged extra inputs.
+mod donor_preflight;
+
 use super::{
     Engine, Result, blocking, io_error, lower_with_additions, plan_digest, registered_object,
 };
@@ -67,14 +69,11 @@ impl Engine {
             },
         )?;
         plan.added_tracks = additions;
-        validate_sources(&plan.source, &plan.added_tracks, &plan.output)?;
-        validate_track_additions(&plan, OutputProfile::Matroska)?;
-        plan.argv_template = lower_with_additions(
-            &plan.source,
-            &plan.resolution,
-            OutputProfile::Matroska,
-            &plan.added_tracks,
-        )?;
+        let profile = OutputProfile::from_output(Path::new(&plan.output))?;
+        validate_track_additions(&plan, profile)?;
+        plan.verification_scope = scope(profile, true).into();
+        plan.argv_template =
+            lower_with_additions(&plan.source, &plan.resolution, profile, &plan.added_tracks)?;
         plan.hash = plan_digest(&plan)?;
         self.validate_plan(&plan)?;
         Ok(plan)
@@ -86,9 +85,7 @@ pub(super) fn validate_track_additions(plan: &Plan, profile: OutputProfile) -> R
         return Ok(());
     }
     validate_sources(&plan.source, &plan.added_tracks, &plan.output)?;
-    if profile != OutputProfile::Matroska
-        || crate::admission::frozen_demuxer(&plan.source.probe.format)? != "matroska"
-        || plan.resolution.action != CleanAction::Remux
+    if plan.resolution.action != CleanAction::Remux
         || plan.resolution.chapter_import.is_some()
         || plan.resolution.streams.iter().any(|selected| {
             !plan.source.probe.streams.iter().any(|source| {
@@ -98,19 +95,132 @@ pub(super) fn validate_track_additions(plan: &Plan, profile: OutputProfile) -> R
             })
         })
     {
-        return Err(DomainError::new(
-            "INCOMPATIBLE_PRESERVATION",
-            "Strict track replacement requires original Matroska stream codecs and a new .mkv destination",
+        return Err(incompatible(
+            "Strict track addition requires the reviewed original stream codecs",
         ));
+    }
+    let primary_demuxer = crate::admission::frozen_demuxer(&plan.source.probe.format)?;
+    match profile {
+        OutputProfile::Matroska if primary_demuxer == "matroska" => {
+            for input in &plan.added_tracks {
+                crate::admit_matroska(Path::new(&plan.output), &input.tracks)?;
+            }
+        }
+        OutputProfile::IsoMp4Mpeg4 if primary_demuxer == "mov" => {
+            admit_iso_aac(plan, &plan.added_tracks)?;
+        }
+        _ => {
+            return Err(incompatible(
+                "Strict track addition requires an original Matroska output or a qualified MP4 AAC addition",
+            ));
+        }
     }
     for input in &plan.added_tracks {
         crate::admission::frozen_demuxer(&input.source.probe.format)?;
-        crate::admit_matroska(Path::new(&plan.output), &input.tracks)?;
         let object = registered_object(&input.source)?;
         let stamp = files::SourceStamp::capture_resolved(Path::new(&input.source.identity.path))?;
         stamp.require_object(object)?;
     }
     Ok(())
+}
+
+pub(super) fn scope(profile: OutputProfile, has_additions: bool) -> &'static str {
+    if profile == OutputProfile::IsoMp4Mpeg4 && has_additions {
+        "Same-family MP4 MPEG-4 Part 2 video and one reviewed AAC-LC input. Original packet payloads, clock, flags, codec parameters and exposed side data must match. Frozen stream and primary container tags and dispositions must match before publishing."
+    } else {
+        profile.scope()
+    }
+}
+
+fn admit_iso_aac(plan: &Plan, additions: &[AddedInput]) -> Result<()> {
+    use nw_domain::mux::StreamKind;
+
+    let [external] = additions else {
+        return Err(incompatible(
+            "The MP4 profile admits one external .m4a input",
+        ));
+    };
+    let [track] = external.tracks.as_slice() else {
+        return Err(incompatible(
+            "The MP4 profile admits one appended audio track",
+        ));
+    };
+    let extension = Path::new(&plan.output)
+        .extension()
+        .and_then(|value| value.to_str())
+        .unwrap_or_default();
+    let external_codec = vec![track.codec.clone()];
+    let (audio, subtitles) = match track.kind {
+        StreamKind::Audio => (external_codec, Vec::new()),
+        StreamKind::Subtitle => (Vec::new(), external_codec),
+        _ => {
+            return Err(incompatible(
+                "Only external audio or subtitle tracks are eligible",
+            ));
+        }
+    };
+    let errors = donor_preflight::preflight_track_additions(
+        extension.to_owned(),
+        audio,
+        subtitles,
+        Vec::new(),
+        Vec::new(),
+    )
+    .map_err(|error| incompatible(&error))?;
+    if !errors.is_empty() {
+        return Err(incompatible(
+            "The external track codec is incompatible with MP4 packet copy",
+        ));
+    }
+
+    let external_path = Path::new(&external.source.identity.path);
+    let probe = &external.source.probe;
+    let details = probe.stream_details.get(&track.index).ok_or_else(|| {
+        incompatible("The external audio needs a registered AAC codec descriptor")
+    })?;
+    if !external_path
+        .extension()
+        .and_then(|value| value.to_str())
+        .is_some_and(|value| value.eq_ignore_ascii_case("m4a"))
+        || crate::admission::frozen_demuxer(&probe.format)? != "mov"
+        || probe.streams.len() != 1
+        || track.kind != StreamKind::Audio
+        || track.codec != "aac"
+        || details["codec_tag_string"] != "mp4a"
+        || details["profile"] != "LC"
+        || crate::preservation::integer(&details["start_pts"])? != Some(0)
+        || !matches!(details["sample_rate"].as_str(), Some("44100" | "48000"))
+        || !matches!(details["channels"].as_u64(), Some(1 | 2))
+    {
+        return Err(incompatible(
+            "The MP4 profile requires a single compatible AAC-LC track from a self-contained .m4a file",
+        ));
+    }
+    let tags = &track.tags;
+    if !tags.get("language").is_some_and(|language| {
+        language.len() == 3 && language.bytes().all(|byte| byte.is_ascii_lowercase())
+    }) || tags
+        .keys()
+        .any(|key| !["language", "title", "handler_name", "vendor_id"].contains(&key.as_str()))
+        || tags.get("title").is_some_and(String::is_empty)
+        || tags
+            .get("handler_name")
+            .is_some_and(|value| value.len() > 255)
+        || tags
+            .get("vendor_id")
+            .is_some_and(|value| value != "[0][0][0][0]")
+        || track.dispositions.len() != 1
+        || !track.dispositions.contains("default")
+    {
+        return Err(incompatible(
+            "The external AAC track needs a reproducible MP4 language, labels and default disposition",
+        ));
+    }
+    Ok(())
+}
+
+fn incompatible(message: &str) -> DomainError {
+    DomainError::new("INCOMPATIBLE_PRESERVATION", message)
 }
 
 pub(super) struct StagedInput {

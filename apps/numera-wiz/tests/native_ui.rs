@@ -8,113 +8,26 @@ mod evidence;
 )]
 #[path = "../../../test-support/media.rs"]
 mod fixture;
+#[path = "support/native_project_driver.rs"]
+mod native_project_driver;
+#[path = "support/native_window.rs"]
+mod native_window;
 #[path = "support/project_workbench.rs"]
 mod project_workbench;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use evidence::RetainLogs;
-use nw_domain::commands::Request;
+use native_project_driver::NativeProjects;
+use native_window::{
+    click, desktop_command, first_window, input, query, query_params, screenshot, ui_event,
+    window_manager, xdo,
+};
 use serde_json::{Value, json};
 use std::{
     path::{Path, PathBuf},
-    process::Stdio,
     time::{Duration, Instant},
 };
 use tokio_util::sync::CancellationToken;
-async fn xdo(args: &[&str]) -> std::process::Output {
-    tokio::time::timeout(
-        Duration::from_secs(5),
-        tokio::process::Command::new("/usr/bin/xdotool")
-            .args(args)
-            .kill_on_drop(true)
-            .output(),
-    )
-    .await
-    .expect("X11 input deadline")
-    .expect("X11 input command")
-}
-async fn input(args: &[&str]) {
-    assert!(
-        xdo(args).await.status.success(),
-        "X11 input operation failed"
-    );
-}
-async fn click(window: &str, x: &str, y: &str) {
-    input(&["mousemove", "--window", window, x, y]).await;
-    tokio::time::sleep(Duration::from_millis(80)).await;
-    input(&["mousedown", "1"]).await;
-    tokio::time::sleep(Duration::from_millis(100)).await;
-    input(&["mouseup", "1"]).await;
-}
-async fn screenshot(window: &str, path: &Path) {
-    let status = tokio::time::timeout(
-        Duration::from_secs(5),
-        tokio::process::Command::new("/usr/bin/import")
-            .args(["-window", window])
-            .arg(path)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .kill_on_drop(true)
-            .status(),
-    )
-    .await
-    .unwrap()
-    .unwrap();
-    assert!(status.success(), "Native screenshot failed");
-}
-async fn query(root: &Path, id: &str) -> Option<Value> {
-    query_params(root, id, json!({})).await
-}
-async fn query_params(root: &Path, id: &str, params: Value) -> Option<Value> {
-    let bytes =
-        nw_platform::security::read_private(&root.join("runtime/owner.json"), 16384).ok()?;
-    let record: Value = serde_json::from_slice(&bytes).ok()?;
-    let port = record["port"].as_u64()?;
-    let bearer = record["bearer"].as_str()?;
-    let response = reqwest::Client::builder()
-        .no_proxy()
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(Duration::from_secs(10))
-        .build()
-        .ok()?
-        .post(format!("http://127.0.0.1:{port}/api/v1/commands"))
-        .bearer_auth(bearer)
-        .json(&Request::query(id, params))
-        .send()
-        .await
-        .ok()?;
-    let value: Value = response.json().await.ok()?;
-    if value["ok"] == true {
-        Some(value["result"].clone())
-    } else {
-        None
-    }
-}
-async fn ui_event(root: &Path, message: &str, command: Option<&str>, after: usize) -> Value {
-    let started = Instant::now();
-    loop {
-        let log = std::fs::read_to_string(root.join("logs/owner.jsonl")).unwrap();
-        if let Some(event) = log
-            .lines()
-            .skip(after)
-            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
-            .find(|event| {
-                event["fields"]["message"] == message
-                    && event["fields"]["request_id"] != "local"
-                    && command.is_none_or(|id| {
-                        event["fields"]["command"] == id && event["fields"]["ok"] == true
-                    })
-            })
-        {
-            return event;
-        }
-        assert!(
-            started.elapsed() < Duration::from_secs(10),
-            "Actual folder controls did not complete the expected UI event: {message}"
-        );
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
-}
+
 #[tokio::test]
 #[ignore = "Actual desktop input runs only with the hosted matching executable and Xvfb"]
 async fn native_window_imports_real_media_through_the_human_controls() {
@@ -129,16 +42,12 @@ async fn journey() {
         std::env::var_os("NW_DESKTOP_EXE").expect("Matching CI-built desktop executable"),
     );
     assert_eq!(std::env::var("GITHUB_ACTIONS").as_deref(), Ok("true"));
-    let evidence = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/native-evidence");
+    let evidence = std::env::var_os("NW_NATIVE_EVIDENCE_DIR").map_or_else(
+        || Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/native-evidence"),
+        PathBuf::from,
+    );
     std::fs::create_dir_all(&evidence).unwrap();
-    let mut wm = tokio::process::Command::new("/usr/bin/openbox")
-        .arg("--sm-disable")
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .kill_on_drop(true)
-        .spawn()
-        .expect("Hosted X11 window manager");
+    let mut wm = window_manager();
     let media = fixture::generate().await;
     let root = media.directory.path().join("native-data");
     let _owner_logs = RetainLogs {
@@ -148,41 +57,28 @@ async fn journey() {
     let identity =
         nw_platform::files::identity(&executable, &tokio_util::sync::CancellationToken::new())
             .unwrap();
+    let portable_digest = std::env::var("NW_DESKTOP_PORTABLE_SHA256").ok();
+    if let Some(expected) = &portable_digest {
+        assert_eq!(&identity.sha256, expected, "Portable executable SHA-256");
+    }
+    let components = portable_digest.is_none().then_some(media.bin.as_path());
     let log = std::fs::File::create(evidence.join("native-stderr.log")).unwrap();
-    let mut app = tokio::process::Command::new(&executable)
-        .arg("--data-dir")
-        .arg(&root)
-        .arg("--components-dir")
-        .arg(&media.bin)
-        .env("LIBGL_ALWAYS_SOFTWARE", "1")
-        .env("WINIT_X11_SCALE_FACTOR", "1")
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(log)
-        .kill_on_drop(true)
+    let mut app = desktop_command(&executable, &root, components, log)
         .spawn()
         .unwrap();
     let start = Instant::now();
-    let mut window = loop {
-        let output = xdo(&["search", "--onlyvisible", "--name", "^Numera Wiz$"]).await;
-        let text = String::from_utf8(output.stdout).unwrap();
-        if output.status.success()
-            && let Some(window) = text.lines().next()
-            && !window.is_empty()
-            && window.bytes().all(|byte| byte.is_ascii_digit())
-        {
-            break window.to_owned();
-        }
-        if let Some(status) = app.try_wait().unwrap() {
-            panic!("Native application exited before showing its workspace: {status}");
-        }
-        assert!(
-            start.elapsed() < Duration::from_secs(60),
-            "Native workspace did not open within the functional CI deadline; inspect retained startup timings"
-        );
-        tokio::time::sleep(Duration::from_millis(200)).await;
-    };
-    std::fs::write(evidence.join("native-startup.json"), serde_json::to_vec_pretty(&json!({"visible_window_ms":start.elapsed().as_millis().to_string(),"functional_deadline_seconds":60,"scope":"Unoptimized development executable under hosted X11/software GL; not packaged startup or memory qualification"})).unwrap()).unwrap();
+    let mut window = first_window(&mut app, start).await;
+    std::fs::write(
+        evidence.join("native-startup.json"),
+        serde_json::to_vec_pretty(&json!({
+            "visible_window_ms":start.elapsed().as_millis().to_string(),
+            "functional_deadline_seconds":60,
+            "portable_executable_sha256":portable_digest,
+            "scope":"Functional window startup under hosted X11 and software GL"
+        }))
+        .unwrap(),
+    )
+    .unwrap();
     input(&["windowsize", &window, "1440", "861"]).await;
     input(&["windowactivate", "--sync", &window]).await;
     tokio::time::sleep(Duration::from_millis(700)).await;
@@ -869,7 +765,7 @@ async fn journey() {
             window: &mut window,
             app: &mut app,
             executable: &executable,
-            components: &media.bin,
+            components,
             identity: json!(identity),
             watermark: 0,
         },
@@ -894,396 +790,4 @@ async fn journey() {
     );
     let _ = wm.kill().await;
     let _ = wm.wait().await;
-}
-
-struct NativeProjects<'a> {
-    root: &'a Path,
-    evidence: &'a Path,
-    window: &'a mut String,
-    app: &'a mut tokio::process::Child,
-    executable: &'a Path,
-    components: &'a Path,
-    identity: Value,
-    watermark: u64,
-}
-impl NativeProjects<'_> {
-    fn owner(&self) -> Value {
-        serde_json::from_slice(
-            &nw_platform::security::read_private(&self.root.join("runtime/owner.json"), 16384)
-                .unwrap(),
-        )
-        .unwrap()
-    }
-    fn events(&self) -> Vec<Value> {
-        use std::io::{Read as _, Seek as _};
-        let mut file = std::fs::File::open(self.root.join("logs/owner.jsonl")).unwrap();
-        assert!(
-            file.metadata().unwrap().len() >= self.watermark,
-            "Owner log changed during the input action"
-        );
-        file.seek(std::io::SeekFrom::Start(self.watermark)).unwrap();
-        let mut bytes = Vec::new();
-        file.take(256 * 1024 + 1).read_to_end(&mut bytes).unwrap();
-        assert!(
-            bytes.len() <= 256 * 1024,
-            "One project input exceeded the bounded audit suffix"
-        );
-        String::from_utf8(bytes)
-            .unwrap()
-            .lines()
-            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
-            .filter(|event| {
-                event["fields"]["request_id"].as_str().is_some_and(|id| {
-                    id != "local" && !id.starts_with(project_workbench::OBSERVER_PREFIX)
-                })
-            })
-            .collect()
-    }
-    async fn timeout_image(&self) {
-        screenshot(
-            self.window,
-            &self.evidence.join("native-project-input-timeout.png"),
-        )
-        .await;
-    }
-}
-impl project_workbench::Driver for NativeProjects<'_> {
-    fn browser(&self) -> bool {
-        false
-    }
-    fn metadata(&self) -> Value {
-        let owner = self.owner();
-        json!({"source":std::env::var("NW_SOURCE_SHA").or_else(|_|std::env::var("GITHUB_SHA")).ok(),"executable":self.identity,"root_id":owner["root_id"],"registry":owner["registry"],"viewport":[1440,861],"combined_journey_deadline_seconds":240,"input_deadline_seconds":5,"command_deadline_seconds":10,"scenario_commands":project_workbench::project_commands()})
-    }
-    async fn mark(&mut self) {
-        self.watermark = std::fs::metadata(self.root.join("logs/owner.jsonl"))
-            .unwrap()
-            .len();
-    }
-    async fn click(&mut self, x: u32, y: u32) {
-        click(self.window, &x.to_string(), &y.to_string()).await;
-    }
-    async fn drag(&mut self, from: (u32, u32), to: (u32, u32)) {
-        input(&[
-            "mousemove",
-            "--window",
-            self.window,
-            &from.0.to_string(),
-            &from.1.to_string(),
-        ])
-        .await;
-        tokio::time::sleep(Duration::from_millis(80)).await;
-        input(&["mousedown", "1"]).await;
-        tokio::time::sleep(Duration::from_millis(100)).await;
-        input(&[
-            "mousemove",
-            "--window",
-            self.window,
-            &to.0.to_string(),
-            &to.1.to_string(),
-        ])
-        .await;
-        tokio::time::sleep(Duration::from_millis(160)).await;
-        input(&["mouseup", "1"]).await;
-    }
-    async fn key(&mut self, key: project_workbench::Key) {
-        let key = match key {
-            project_workbench::Key::Tab => "Tab",
-            project_workbench::Key::Space => "space",
-            project_workbench::Key::Escape => "Escape",
-            project_workbench::Key::CtrlEnter => "ctrl+Return",
-            project_workbench::Key::CtrlShiftEnter => "ctrl+shift+Return",
-            project_workbench::Key::CtrlZ => "ctrl+z",
-            project_workbench::Key::CtrlShiftZ => "ctrl+shift+z",
-        };
-        input(&["key", "--clearmodifiers", key]).await;
-    }
-    async fn replace(&mut self, text: &str) {
-        input(&["key", "--clearmodifiers", "ctrl+a"]).await;
-        for (index, segment) in text.split('\n').enumerate() {
-            if index != 0 {
-                input(&["key", "--clearmodifiers", "Return"]).await;
-            }
-            input(&["type", "--clearmodifiers", "--delay", "2", segment]).await;
-        }
-    }
-    async fn screenshot(&mut self, name: &str) {
-        screenshot(
-            self.window,
-            &self.evidence.join(format!("native-project-{name}.png")),
-        )
-        .await;
-    }
-    async fn observed(&mut self, command: &str) -> project_workbench::Observation {
-        let started = Instant::now();
-        loop {
-            let events = self.events();
-            let mutations: Vec<_> = events
-                .iter()
-                .filter(|event| {
-                    event["fields"]["message"] == "command.completed"
-                        && event["fields"]["command"]
-                            .as_str()
-                            .is_some_and(project_workbench::project_mutation)
-                })
-                .take(9)
-                .collect();
-            let overflow = mutations.len() > 8;
-            if overflow
-                || mutations
-                    .iter()
-                    .any(|event| event["fields"]["command"] != command)
-            {
-                let completions: Vec<Value> = if overflow {
-                    Vec::new()
-                } else {
-                    mutations
-                        .iter()
-                        .map(|event| {
-                            let fields = &event["fields"];
-                            let audit = events.iter().find(|audit| {
-                                audit["fields"]["request_id"] == fields["request_id"]
-                                    && matches!(
-                                        audit["fields"]["event"].as_str(),
-                                        Some("project.created" | "project.edit.accepted")
-                                    )
-                            });
-                            let code = fields["code"].as_str();
-                            json!({
-                                "command":fields["command"].as_str(),
-                                "request_id":fields["request_id"].as_str(),
-                                "project":audit.and_then(|audit|audit["fields"]["project_id"].as_str()),
-                                "expected_revision":audit.and_then(|audit|audit["fields"]["base_revision"].as_str()),
-                                "code":code,
-                                "outcome":match code { Some("OK")=>"accepted",Some(_)=>"rejected",None=>"unknown" },
-                                "accepted_revision":if code==Some("OK") { audit.and_then(|audit|audit["fields"]["revision"].as_str()) } else { None },
-                                "receipt":fields["receipt_id"].as_str().filter(|id|!id.is_empty()),
-                            })
-                        })
-                        .collect()
-                };
-                self.write(
-                    "unexpected-project-mutation",
-                    &json!({
-                        "expected_command":command,"completion_limit":8,
-                        "overflow":overflow,"completions":completions,
-                    }),
-                );
-                self.screenshot("unexpected-project-mutation").await;
-                panic!(
-                    "Native input completed an unexpected project mutation or exceeded eight completions while awaiting {command}; inspect the bounded diagnostic JSON and PNG"
-                );
-            }
-            if let Some(completed) = events.iter().find(|event| {
-                event["fields"]["message"] == "command.completed"
-                    && event["fields"]["command"] == command
-            }) {
-                let fields = &completed["fields"];
-                let request_id = fields["request_id"].as_str().unwrap().to_owned();
-                let audit = events.iter().find(|event| {
-                    event["fields"]["request_id"] == request_id
-                        && matches!(
-                            event["fields"]["event"].as_str(),
-                            Some("project.created" | "project.edit.accepted")
-                        )
-                });
-                let code = fields["code"].as_str().unwrap().to_owned();
-                if code == "OK"
-                    && matches!(
-                        command,
-                        "projects.create"
-                            | "sequences.create"
-                            | "clips.place"
-                            | "clips.move"
-                            | "clips.split"
-                            | "clips.remove"
-                            | "clips.link"
-                            | "clips.unlink"
-                            | "history.undo"
-                            | "history.redo"
-                    )
-                {
-                    assert!(
-                        audit.is_some(),
-                        "UI mutation has no correlated committed project audit event"
-                    );
-                }
-                if code != "OK" {
-                    assert!(
-                        audit.is_none(),
-                        "Rejected UI request must not have an accepted edit"
-                    );
-                }
-                return project_workbench::Observation {
-                    request_id,
-                    project: audit
-                        .and_then(|event| event["fields"]["project_id"].as_str())
-                        .map(str::to_owned),
-                    revision: audit
-                        .and_then(|event| event["fields"]["revision"].as_str())
-                        .map(str::to_owned),
-                    expected_revision: audit
-                        .and_then(|event| event["fields"]["base_revision"].as_str())
-                        .map(str::to_owned),
-                    code,
-                    receipt: fields["receipt_id"]
-                        .as_str()
-                        .filter(|id| !id.is_empty())
-                        .map(str::to_owned),
-                    inspected_asset: None,
-                };
-            }
-            if started.elapsed() >= Duration::from_secs(10) {
-                self.timeout_image().await;
-                panic!("Native project input did not complete {command}");
-            }
-            tokio::time::sleep(Duration::from_millis(100)).await;
-        }
-    }
-    async fn loaded(&mut self, reads: usize) {
-        let started = Instant::now();
-        loop {
-            let completed: std::collections::BTreeSet<_> = self
-                .events()
-                .into_iter()
-                .filter(|event| {
-                    event["fields"]["message"] == "command.completed"
-                        && matches!(
-                            event["fields"]["command"].as_str(),
-                            Some("projects.inspect" | "sequences.inspect")
-                        )
-                })
-                .map(|event| event["fields"]["request_id"].as_str().unwrap().to_owned())
-                .collect();
-            if completed.len() >= reads {
-                assert_eq!(
-                    completed.len(),
-                    reads,
-                    "Unexpected extra UI projection request"
-                );
-                return;
-            }
-            if started.elapsed() >= Duration::from_secs(10) {
-                self.timeout_image().await;
-                panic!(
-                    "Native project load completed {} of {reads} canonical reads",
-                    completed.len()
-                );
-            }
-            tokio::time::sleep(Duration::from_millis(100)).await;
-        }
-    }
-    async fn no_cleanup_submission(&mut self) {
-        assert!(
-            !self
-                .events()
-                .iter()
-                .any(|event| event["fields"]["message"] == "command.completed"
-                    && matches!(
-                        event["fields"]["command"].as_str(),
-                        Some("jobs.submit" | "batches.submit")
-                    )),
-            "Projects input dispatched a hidden Cleanup submission"
-        );
-    }
-    async fn request(
-        &mut self,
-        request: Request,
-        _external: bool,
-    ) -> nw_domain::commands::Response {
-        let owner = self.owner();
-        let response = reqwest::Client::builder()
-            .no_proxy()
-            .redirect(reqwest::redirect::Policy::none())
-            .timeout(Duration::from_secs(10))
-            .build()
-            .unwrap()
-            .post(format!(
-                "http://127.0.0.1:{}/api/v1/commands",
-                owner["port"].as_u64().unwrap()
-            ))
-            .bearer_auth(owner["bearer"].as_str().unwrap())
-            .json(&request)
-            .send()
-            .await
-            .unwrap();
-        assert!(response.status().is_success());
-        let response: nw_domain::commands::Response = response.json().await.unwrap();
-        assert_eq!(response.request_id, request.request_id);
-        response
-    }
-    async fn policy(&mut self, _phase: project_workbench::Policy, _project: Option<&str>) -> Value {
-        panic!("Native owner journey must not use browser policy fixtures")
-    }
-    async fn reopen(&mut self) -> Value {
-        let before = self.owner();
-        let stderr_path = self.evidence.join("native-project-reopen-stderr.log");
-        let stderr_path = if stderr_path.exists() {
-            self.evidence.join("native-project-group-reopen-stderr.log")
-        } else {
-            stderr_path
-        };
-        input(&["windowactivate", "--sync", self.window]).await;
-        input(&["key", "--clearmodifiers", "alt+F4"]).await;
-        assert!(
-            tokio::time::timeout(Duration::from_secs(10), self.app.wait())
-                .await
-                .expect("Project frontend close deadline")
-                .unwrap()
-                .success()
-        );
-        self.watermark = std::fs::metadata(self.root.join("logs/owner.jsonl"))
-            .unwrap()
-            .len();
-        *self.app = tokio::process::Command::new(self.executable)
-            .arg("--data-dir")
-            .arg(self.root)
-            .arg("--components-dir")
-            .arg(self.components)
-            .env("LIBGL_ALWAYS_SOFTWARE", "1")
-            .env("WINIT_X11_SCALE_FACTOR", "1")
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(std::fs::File::create(stderr_path).unwrap())
-            .kill_on_drop(true)
-            .spawn()
-            .unwrap();
-        let started = Instant::now();
-        loop {
-            let output = xdo(&["search", "--onlyvisible", "--name", "^Numera Wiz$"]).await;
-            if output.status.success()
-                && let Some(window) = String::from_utf8(output.stdout)
-                    .unwrap()
-                    .lines()
-                    .find(|line| !line.is_empty() && line.bytes().all(|c| c.is_ascii_digit()))
-            {
-                *self.window = window.into();
-                break;
-            }
-            assert!(
-                self.app.try_wait().unwrap().is_none(),
-                "Reopened frontend exited before its window"
-            );
-            assert!(
-                started.elapsed() < Duration::from_secs(10),
-                "Reopened native window deadline"
-            );
-            tokio::time::sleep(Duration::from_millis(100)).await;
-        }
-        input(&["windowsize", self.window, "1440", "861"]).await;
-        input(&["windowactivate", "--sync", self.window]).await;
-        self.observed("jobs.list").await;
-        let after = self.owner();
-        assert_eq!(after["root_id"], before["root_id"]);
-        assert_eq!(after["canonical_root"], before["canonical_root"]);
-        assert_eq!(after["build"], self.identity["sha256"]);
-        json!({"reopen":"actual native frontend process","root_id":after["root_id"],"build":after["build"],"elapsed_ms":started.elapsed().as_millis().to_string(),"owner_restart_claimed":false})
-    }
-    fn write(&self, name: &str, value: &Value) {
-        std::fs::write(
-            self.evidence.join(format!("native-project-{name}.json")),
-            serde_json::to_vec_pretty(value).unwrap(),
-        )
-        .unwrap();
-    }
 }

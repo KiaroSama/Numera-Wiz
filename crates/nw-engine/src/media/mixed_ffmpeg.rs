@@ -1,4 +1,6 @@
 //! Closed FFmpeg composition for reviewed opaque video and mixed PCM windows.
+mod caption_mux;
+mod frame_export;
 use super::{
     BrowserSegment, Listing,
     browser_preview::{append_browser_audio, append_browser_output},
@@ -107,6 +109,7 @@ pub struct MixedSignalProof {
     pub audio_samples: u64,
     pub video_sha256: String,
     pub pcm_sha256: String,
+    pub captions: Option<(usize, String)>,
 }
 
 impl VerifiedMixedCandidate {
@@ -274,7 +277,7 @@ fn browser_program_invocation(
     workspace: &DirectoryStamp,
     staged: &[StagedMixedInput],
     mut script: String,
-    streaming: bool,
+    continuous_samples: Option<u64>,
 ) -> Result<(tempfile::NamedTempFile, Vec<String>)> {
     script.push_str(concat!(
         ";\n[outv]scale=320:180:force_original_aspect_ratio=decrease:force_divisible_by=2:",
@@ -282,10 +285,17 @@ fn browser_program_invocation(
         "pad=320:180:(ow-iw)/2:(oh-ih)/2:black,setsar=1,",
         "setparams=range=limited:color_primaries=bt709:color_trc=bt709:colorspace=bt709[viewv]",
     ));
+    let audio = if let Some(samples) = continuous_samples {
+        let sample_rate = nw_domain::preview::program_delivery::PROGRAM_AUDIO_RATE;
+        script.push_str(&format!(";\n[outa]aresample={sample_rate}:out_sample_fmt=fltp:out_chlayout=stereo,atrim=end_sample={samples},asetpts=N/SR/TB[viewa]"));
+        "[viewa]"
+    } else {
+        "[outa]"
+    };
     let (sidecar, mut args) = composition_invocation(workspace, staged, &script)?;
-    args.extend(["-map", "[viewv]", "-map", "[outa]"].map(str::to_owned));
+    args.extend(["-map", "[viewv]", "-map", audio].map(str::to_owned));
     append_browser_audio(&mut args);
-    if streaming {
+    if continuous_samples.is_some() {
         args.extend(["-maxrate:v", "2M", "-bufsize:v", "2M"].map(str::to_owned));
     }
     append_browser_output(&mut args);
@@ -522,7 +532,7 @@ impl Engine {
         } = compose_filtergraph(capture, &graph, sources, assets)?;
         self.verify_mixed_extents(&staged, audio_extents, remaining, &cancel)
             .await?;
-        let (sidecar, args) = browser_program_invocation(workspace, &staged, script, false)?;
+        let (sidecar, args) = browser_program_invocation(workspace, &staged, script, None)?;
         workspace.revalidate()?;
         identities(self, cancel.clone()).await?;
         let ticket = self.process_budget.acquire(&cancel).await?;
@@ -604,7 +614,9 @@ impl Engine {
         } = compose_filtergraph(capture, &graph, sources, assets)?;
         self.verify_mixed_extents(&staged, audio_extents, remaining, &cancel)
             .await?;
-        let (sidecar, args) = browser_program_invocation(workspace, &staged, script, true)?;
+        let samples = nw_domain::preview::program_delivery::program_audio_boundary(capture.range)?;
+        let (sidecar, args) =
+            browser_program_invocation(workspace, &staged, script, Some(samples.sample_frames))?;
         workspace.revalidate()?;
         identities(self, cancel.clone()).await?;
         let ticket = self.process_budget.acquire(&cancel).await?;
@@ -831,6 +843,12 @@ impl Engine {
         let current = self
             .qualify_mixed_compiler(gain_required, &plan.payload.capture, cancel.clone())
             .await?;
+        let captions = plan.payload.captions.as_ref();
+        let current = if captions.is_some() {
+            self.qualify_subrip_mux(current, cancel.clone()).await?
+        } else {
+            current
+        };
         if current != plan.payload.tools
             || max_bytes == 0
             || current.ffmpeg.sha256 != self.ffmpeg.sha256
@@ -854,6 +872,9 @@ impl Engine {
             .tempfile_in(workspace.path())
             .map_err(files::io_error)?;
         let (graph, mut args) = composition_invocation(workspace, staged, &script)?;
+        let staged_captions = captions
+            .map(|captions| caption_mux::stage(workspace, captions, &mut args))
+            .transpose()?;
         args.extend(
             [
                 "-map",
@@ -874,12 +895,13 @@ impl Engine {
                 "-1",
                 "-map_chapters",
                 "-1",
-                "-f",
-                "matroska",
-                "-fs",
             ]
             .map(String::from),
         );
+        if let Some(captions) = captions {
+            caption_mux::map(&mut args, staged.len(), captions);
+        }
+        args.extend(["-f", "matroska", "-fs"].map(String::from));
         args.extend([max_bytes.to_string(), files::path_text(file.path())?]);
         let deadline = remaining()?;
         let ticket = self.process_budget.acquire(&cancel).await?;
@@ -901,6 +923,13 @@ impl Engine {
                 if graph.keep().is_err() {
                     tracing::error!(
                         "Could not retain the mixed render graph after uncertain process settlement"
+                    );
+                }
+                if let Some(captions) = staged_captions
+                    && captions.keep().is_err()
+                {
+                    tracing::error!(
+                        "Could not retain the reviewed SubRip input after uncertain process settlement"
                     );
                 }
             }
@@ -953,7 +982,13 @@ impl Engine {
             .ne([
                 (0, &StreamKind::Video, "ffv1"),
                 (1, &StreamKind::Audio, "pcm_s16le"),
-            ])
+            ]
+            .into_iter()
+            .chain(
+                captions
+                    .is_some()
+                    .then_some((2, &StreamKind::Subtitle, "subrip")),
+            ))
             || probe.format != "matroska,webm"
             || video["time_base"] != "1/1000"
             || audio["time_base"] != "1/1000"
@@ -970,11 +1005,22 @@ impl Engine {
                 "Mixed output stream declarations differ from the reviewed profile",
             ));
         }
+        let (captions_proof, file) = if let Some(captions) = captions {
+            caption_mux::verify_declaration(&probe, captions)?;
+            let recovered = self
+                .verify_muxed_captions(&candidate, captions, remaining()?, &cancel)
+                .await;
+            let (digest, file) = retain_candidate_on_error(recovered, file)?;
+            (Some((captions.cue_count, digest)), file)
+        } else {
+            (None, file)
+        };
         let clocks = self
             .verify_mixed_clocks(
                 &candidate,
                 settings,
                 [video_frames, audio_samples],
+                captions.is_some(),
                 remaining()?,
                 &cancel,
             )
@@ -1016,6 +1062,7 @@ impl Engine {
                 audio_samples,
                 video_sha256,
                 pcm_sha256,
+                captions: captions_proof,
             },
         })
     }
@@ -1057,10 +1104,16 @@ impl Engine {
         source: &SourceStamp,
         settings: &nw_domain::media::MediaSettings,
         [frames, samples]: [u64; 2],
+        has_captions: bool,
         deadline: Duration,
         cancel: &CancellationToken,
     ) -> Result<()> {
         let input = admission::from_file(source.try_clone_file()?, cancel)?;
+        let entries = if has_captions {
+            "frame=stream_index,pts,nb_samples:subtitle="
+        } else {
+            "frame=stream_index,pts,nb_samples"
+        };
         let mut args = [
             "-v",
             "error",
@@ -1070,7 +1123,7 @@ impl Engine {
             "1",
             "-show_frames",
             "-show_entries",
-            "frame=stream_index,pts,nb_samples",
+            entries,
             "-of",
             "compact=p=0:nk=0",
         ]
@@ -1078,7 +1131,10 @@ impl Engine {
         .to_vec();
         args.extend(input.options());
         args.extend(["-i", "fd:"].map(String::from));
-        let received = Arc::new(Mutex::new(ClockFacts::default()));
+        let received = Arc::new(Mutex::new(ClockFacts {
+            allow_empty_rows: has_captions,
+            ..Default::default()
+        }));
         let consumer = Arc::clone(&received);
         let rate = settings.frame_rate;
         let video_clock = (1000 * rate.denominator() as u128, rate.numerator() as u128);
@@ -1139,6 +1195,7 @@ impl Engine {
             audio_samples,
             video_sha256,
             pcm_sha256,
+            captions,
         } = proof;
         nw_domain::projects::validate_id(job_id)?;
         let output_path = output
@@ -1165,9 +1222,12 @@ impl Engine {
         })
         .await?;
         identities(self, cancel.clone()).await?;
-        let verification = format!(
+        let mut verification = format!(
             "FFV1/BGRA {video_frames} decoded frames ({video_sha256}); PCM {audio_samples} decoded samples ({pcm_sha256})"
         );
+        if let Some((count, sha256)) = captions {
+            verification.push_str(&format!("; SubRip {count} verified cues ({sha256})"));
+        }
         let mut sources: Vec<_> = originals.into_iter().map(|input| input.original).collect();
         sources.push(source);
         publish_output(
@@ -1286,6 +1346,7 @@ struct ClockFacts {
     row: Vec<u8>,
     frames: u64,
     samples: u64,
+    allow_empty_rows: bool,
 }
 
 impl ClockFacts {
@@ -1317,6 +1378,7 @@ impl ClockFacts {
                     .ok_or_else(|| invalid("Mixed clock row lacks a valid counter"))
             };
             match fields.as_slice() {
+                [""] if self.allow_empty_rows => {}
                 ["stream_index=0", pts]
                     if u128::from(value(pts, "pts=")?) == rounded(self.frames, video_clock) =>
                 {
@@ -1455,23 +1517,18 @@ fn mixed_filtergraph(plan: &MediaPlanV2, assets: &[&Asset]) -> Result<MixedFilte
     )
 }
 
-fn compose_filtergraph(
+fn compose_picture_chains(
     capture: &MixedCapture,
-    graph: &MixedGraph,
-    sources: &[BoundSource],
-    assets: &[&Asset],
-) -> Result<MixedFiltergraph> {
-    let inputs = Inputs::new(capture, sources, assets)?;
+    video: &[nw_domain::media::VideoSpan],
+    inputs: &Inputs<'_>,
+) -> Result<Vec<String>> {
     let (width, height) = (capture.settings.width, capture.settings.height);
     let rate = capture.settings.frame_rate;
     let fps = format!("{}/{}", rate.numerator(), rate.denominator());
     let clock = format!("{}/{}", rate.denominator(), rate.numerator());
-    let sample_rate = capture.settings.sample_rate;
-    let layout = capture.settings.audio_layout.name();
-    let output_samples = &graph.output_samples;
     let mut chains = Vec::new();
     let mut video_labels = String::new();
-    for (ordinal, span) in graph.video.iter().enumerate() {
+    for (ordinal, span) in video.iter().enumerate() {
         let count = &span.frame_count;
         let label = format!("[v{ordinal}]");
         let color = |rgb: &[u8; 3]| {
@@ -1492,6 +1549,7 @@ fn compose_filtergraph(
                     window.range.start,
                     source_step,
                     nw_domain::media_execution::exact(count)?,
+                    (capture.settings.width, capture.settings.height),
                 )?;
             }
             match &clip.source {
@@ -1519,8 +1577,23 @@ fn compose_filtergraph(
     }
     chains.push(format!(
         "{video_labels}concat=n={}:v=1:a=0,settb={clock},setpts=N[outv]",
-        graph.video.len()
+        video.len()
     ));
+
+    Ok(chains)
+}
+
+fn compose_filtergraph(
+    capture: &MixedCapture,
+    graph: &MixedGraph,
+    sources: &[BoundSource],
+    assets: &[&Asset],
+) -> Result<MixedFiltergraph> {
+    let inputs = Inputs::new(capture, sources, assets)?;
+    let sample_rate = capture.settings.sample_rate;
+    let layout = capture.settings.audio_layout.name();
+    let output_samples = &graph.output_samples;
+    let mut chains = compose_picture_chains(capture, &graph.video, &inputs)?;
 
     chains.push(format!("anullsrc=r={sample_rate}:cl={layout},atrim=end_sample={output_samples},asetpts=N/SR/TB[abase]"));
     let mut audio_labels = String::from("[abase]");

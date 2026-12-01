@@ -187,6 +187,44 @@ fn chapters(ui: &mut egui::Ui, asset: &Asset) {
                 }
             }
         }
+        let ranges_id = ui.make_persistent_id("chapter-retime-ranges");
+        let mut ranges = ui
+            .data_mut(|data| data.get_temp::<(String, String)>(ranges_id))
+            .filter(|(previous, _)| previous == &asset.id)
+            .map_or_else(String::new, |(_, ranges)| ranges);
+        egui::CollapsingHeader::new("Retime chapter document").show(ui, |ui| {
+            ui.label("Retained source ranges (JSON)");
+            if ui
+                .add(
+                    egui::TextEdit::multiline(&mut ranges)
+                        .desired_rows(3)
+                        .char_limit(16_384),
+                )
+                .changed()
+            {
+                ui.data_mut(|data| data.insert_temp(ranges_id, (asset.id.clone(), ranges.clone())));
+            }
+            if ui
+                .add_enabled(
+                    !ranges.trim().is_empty(),
+                    egui::Button::new("Copy retimed FFmetadata"),
+                )
+                .clicked()
+            {
+                let result = serde_json::from_str::<Vec<nw_domain::time::TimeRange>>(&ranges)
+                    .map_err(|error| error.to_string())
+                    .and_then(|ranges| {
+                        nw_domain::chapters::export_with_ranges(asset, false, Some(&ranges))
+                            .map_err(|error| error.message)
+                    });
+                match result {
+                    Ok(export) => ui.ctx().copy_text(export.ffmetadata),
+                    Err(error) => {
+                        ui.label(error);
+                    }
+                }
+            }
+        });
         egui::ScrollArea::vertical()
             .id_salt("chapter-inventory")
             .max_height(200.0)
@@ -307,6 +345,9 @@ fn selector(mode: usize, text: &str) -> Result<Selector, String> {
         5 => Selector::ExcludeTypeOrdinals {
             values: indices(text)?,
         },
+        6 => Selector::ExactLanguages {
+            values: values(text),
+        },
         _ => Selector::TitleContainsAny {
             values: text
                 .lines()
@@ -328,10 +369,11 @@ fn selection(
     let choices = [
         "All tracks",
         "No tracks",
-        "Exact language codes",
+        "Language codes",
         "Original stream indices",
         "Title contains",
         "Remove by track position",
+        "Exact MuxCls language codes",
     ];
     ui.horizontal(|ui| {
         egui::ComboBox::from_id_salt(id)
@@ -347,7 +389,7 @@ fn selection(
                     egui::TextEdit::singleline(text)
                         .char_limit(4096)
                         .hint_text(match *mode {
-                            2 => "Codes: eng, fas, und",
+                            2 | 6 => "Codes: eng, fas, und",
                             3 => "Indices: 0, 2, 5",
                             5 => "Zero-based positions, such as 0, 2",
                             _ => "Original title contains",

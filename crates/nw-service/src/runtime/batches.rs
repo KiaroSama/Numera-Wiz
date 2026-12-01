@@ -2,9 +2,9 @@
 use super::*;
 use nw_domain::batches::{
     Batch, BatchPlan, BatchPlanReview, BatchResult, CleanBatchInput, CleanFolderBatchInput,
-    ExtractBatchInput, ExtractFolderBatchInput, ExtractSelector, FailurePolicy,
-    FolderBatchExclusion, FolderBatchReview, FolderOutputLayout, ItemInput, ItemResult,
-    PlanReference, PlannedItem, PlannedItemView, ReviewedExtraction, UnresolvedIndex,
+    CleanupOutcome, ExtractBatchInput, ExtractFolderBatchInput, ExtractSelector, FailurePolicy,
+    FolderBatchExclusion, FolderBatchReview, FolderIntakeFailures, FolderOutputLayout, ItemInput,
+    ItemResult, PlanReference, PlannedItem, PlannedItemView, ReviewedExtraction, UnresolvedIndex,
     UnresolvedPolicy,
 };
 use nw_domain::ingest::{
@@ -59,11 +59,13 @@ struct CleanupFolderContext<'a> {
     output: &'a files::DirectoryStamp,
     policy_revision: u64,
     companions: &'a BTreeMap<String, CompanionAsset>,
+    intake_failures: Option<FolderIntakeFailures>,
 }
 
 struct ReviewedBatchItems {
     items: Vec<PlannedItem>,
     children: Vec<Plan>,
+    folder_intake: Option<FolderIntakeFailures>,
 }
 
 fn contains_directory(
@@ -292,16 +294,10 @@ impl Service {
                 "Register the input folder with companion inventory before reviewing a companion copy",
             ));
         }
-        let failed = snapshot
-            .entries
-            .iter()
-            .filter(|entry| {
-                matches!(
-                    entry.outcome,
-                    FolderEntryOutcome::ProbeFailed | FolderEntryOutcome::Rejected
-                )
-            })
-            .count();
+        let intake_failures = FolderIntakeFailures::from_snapshot(&snapshot)?;
+        let failed = intake_failures
+            .as_ref()
+            .map_or(0, |intake| intake.failures.len());
         if failed != 0 && input.failure_policy == FailurePolicy::RejectAll {
             return Err(DomainError::new(
                 "FOLDER_INTAKE_FAILED",
@@ -364,6 +360,7 @@ impl Service {
                 output: &output,
                 policy_revision: revision,
                 companions: &companions,
+                intake_failures,
             }),
         )?;
         let plan = self.batch_review(context, &plan)?;
@@ -542,7 +539,7 @@ impl Service {
         now: u64,
         cancel: &CancellationToken,
     ) -> Result<FolderBatchReview> {
-        use nw_domain::{avc_export::Container, batches::validate_folder_reference};
+        use nw_domain::batches::validate_folder_reference;
         const COMMAND: &str = "media.encode_folder_plan";
         validate_folder_reference(&input.snapshot_id, &input.snapshot_hash, &input.output_root)?;
         self.batch_child_command(context, "assets.folder_inspect")?;
@@ -571,10 +568,7 @@ impl Service {
             .map_err(|_| {
                 DomainError::new("RESOURCE_LIMIT", "Folder encode review capacity is full")
             })?;
-        let extension = match input.container {
-            Container::Matroska => "mkv",
-            Container::Mp4 => "mp4",
-        };
+        let extension = input.container.fixed_extension();
         let FolderTargets {
             source,
             output,
@@ -586,7 +580,7 @@ impl Service {
             &snapshot,
             &input.output_root,
             FolderTargetPolicy {
-                extension: Some(extension),
+                extension,
                 ..Default::default()
             },
             cancel,
@@ -628,7 +622,7 @@ impl Service {
                     &item.output,
                     Default::default(),
                     |engine, source, path| {
-                        let settings = input.settings_for(&source.probe.streams)?;
+                        let settings = input.settings_for(&source)?;
                         engine.avc_plan_at(source, path, settings, &context.principal, now)
                     },
                 )?;
@@ -713,7 +707,7 @@ impl Service {
                 }
             }
         }
-        let items = self.review_batch_items(
+        let mut items = self.review_batch_items(
             context,
             input.items.iter().map(|item| (item, None)),
             cancel,
@@ -752,6 +746,7 @@ impl Service {
             folder.output.revalidate()?;
             self.root_authority(context, folder.source.path(), false)?;
             self.root_authority(context, folder.output.path(), true)?;
+            items.folder_intake = folder.intake_failures;
         }
         self.confirm_batch_policy(context, revision, command)?;
         self.retain_batch_plan(
@@ -942,7 +937,7 @@ impl Service {
         cancel: &CancellationToken,
         runtime: &tokio::runtime::Handle,
     ) -> Result<BatchPlanReview> {
-        input.validate()?;
+        let input = input.resolve()?;
         self.batch_child_command(context, "media.cut")?;
         let initial_revision = self
             .policy(context)?
@@ -1108,7 +1103,11 @@ impl Service {
             }
             items.push(candidate);
         }
-        Ok(ReviewedBatchItems { items, children })
+        Ok(ReviewedBatchItems {
+            items,
+            children,
+            folder_intake: None,
+        })
     }
 
     fn confirm_batch_policy(&self, context: &Context, revision: u64, command: &str) -> Result<()> {
@@ -1150,6 +1149,7 @@ impl Service {
             unresolved_policy,
             unresolved,
             items: reviewed.items,
+            folder_intake: reviewed.folder_intake,
         };
         plan.hash = plan.digest()?;
         self.store
@@ -1246,6 +1246,7 @@ impl Service {
             unresolved_policy: plan.unresolved_policy,
             unresolved: plan.unresolved.clone(),
             items,
+            folder_intake: plan.folder_intake.clone(),
         })
     }
     pub(super) fn read_batch(
@@ -1277,6 +1278,51 @@ impl Service {
         }
         Ok((batch, plan))
     }
+    fn recorded_cleanup_outcome(
+        item: &PlannedItem,
+        job: &Job,
+        state: &JobState,
+    ) -> Option<CleanupOutcome> {
+        use nw_domain::mux::{CleanAction, StreamKind};
+
+        let plan = &job.plan;
+        if item.companion.is_some()
+            || item.extraction.is_some()
+            || item.packet_cut.is_some()
+            || plan.packet_cut.is_some()
+            || plan.avc_export.is_some()
+            || plan.video_retime.is_some()
+            || plan.media_join.is_some()
+            || plan.audio_edit.is_some()
+            || plan.subtitle_burn.is_some()
+            || !plan.audio_normalization.is_empty()
+            || !plan
+                .source
+                .probe
+                .streams
+                .iter()
+                .any(|stream| stream.kind == StreamKind::Video && !stream.attached_picture())
+        {
+            return None;
+        }
+        match (state, &plan.resolution.action) {
+            (JobState::Succeeded, CleanAction::CopyUnchanged) => {
+                Some(CleanupOutcome::CopiedUnchanged)
+            }
+            (JobState::Succeeded, CleanAction::Remux) => Some(CleanupOutcome::Remuxed),
+            (JobState::Skipped, CleanAction::Skip)
+                if plan
+                    .resolution
+                    .warnings
+                    .iter()
+                    .any(|warning| warning == "NO_AUDIO_MATCH") =>
+            {
+                Some(CleanupOutcome::SkippedNoAudioMatch)
+            }
+            _ => None,
+        }
+    }
+
     pub(super) fn inspect_batch(&self, context: &Context, id: &str) -> Result<BatchResult> {
         let (batch, plan) = self.read_batch(context, id, ObjectAction::Read)?;
         let policy = self.policy(context)?;
@@ -1295,6 +1341,7 @@ impl Service {
                 artifact_id: None,
                 source_bytes: item.source_bytes.clone(),
                 output_bytes: None,
+                cleanup_outcome: None,
                 error: item
                     .error
                     .as_ref()
@@ -1324,6 +1371,7 @@ impl Service {
                     ));
                 }
                 let view = self.job_view(context, &job)?;
+                result.cleanup_outcome = Self::recorded_cleanup_outcome(item, &job, &view.state);
                 result.state = Some(view.state);
                 result.output_bytes = view
                     .artifact
@@ -1339,12 +1387,16 @@ impl Service {
             }
             items.push(result);
         }
+        let intake_failures = plan
+            .folder_intake
+            .as_ref()
+            .map_or(0, |intake| intake.failures.len());
         let mut result = BatchResult {
             schema_version: 1,
             id: batch.id,
             plan_id: batch.plan_id,
             plan_hash: batch.plan_hash,
-            total: items.len(),
+            total: items.len() + intake_failures,
             finished: 0,
             succeeded: 0,
             skipped: 0,
@@ -1356,7 +1408,10 @@ impl Service {
             successful_video_input_bytes: String::new(),
             successful_video_output_bytes: String::new(),
             successful_video_size_delta_bytes: String::new(),
+            media: Default::default(),
+            companions: Default::default(),
             items,
+            folder_intake: plan.folder_intake,
         };
         result.finish_counts()?;
         if self

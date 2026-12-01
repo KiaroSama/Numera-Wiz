@@ -318,6 +318,15 @@ impl Service {
         ))
     }
     pub(super) fn resolve_upload(&self, context: &Context, id: &str) -> Result<(PathBuf, String)> {
+        let (identity, display_name) = self.resolve_upload_reference(context, id)?;
+        files::revalidate(&identity, &CancellationToken::new())?;
+        Ok((PathBuf::from(identity.path), display_name))
+    }
+    pub(super) fn resolve_upload_reference(
+        &self,
+        context: &Context,
+        id: &str,
+    ) -> Result<(nw_domain::records::FileIdentity, String)> {
         self.upload_allowed(context)?;
         let upload: Upload = self
             .store
@@ -335,8 +344,7 @@ impl Service {
         let identity = upload
             .sealed
             .ok_or_else(|| DomainError::new("INGEST_NOT_READY", "Intake is not sealed"))?;
-        files::revalidate(&identity, &CancellationToken::new())?;
-        Ok((PathBuf::from(identity.path), upload.display_name))
+        Ok((identity, upload.display_name))
     }
     pub(super) fn recover_uploads(&self) -> Result<()> {
         for (key, mut upload) in self.store.rows::<Upload>("upload/", 10000)? {

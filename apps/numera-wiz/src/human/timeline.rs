@@ -23,6 +23,32 @@ pub struct TrackExport {
     pub(super) out: Option<PathBuf>,
 }
 
+#[derive(Args)]
+pub struct CaptionCue {
+    #[arg(long)]
+    sequence: String,
+    /// One-based cue number from the captured SubRip sidecar.
+    #[arg(long)]
+    cue_number: u16,
+    #[arg(long)]
+    cue_start_ms: u32,
+    #[arg(long)]
+    cue_end_ms: u32,
+}
+
+impl CaptionCue {
+    fn target(self) -> Result<(model::EntityId, model::captions::CueTarget)> {
+        Ok((
+            model::EntityId::parse(self.sequence)?,
+            model::captions::CueTarget {
+                number: self.cue_number,
+                start_ms: self.cue_start_ms,
+                end_ms: self.cue_end_ms,
+            },
+        ))
+    }
+}
+
 impl TrackExport {
     fn prepare(self, command: &str) -> Result<Request> {
         model::validate_id(&self.project)?;
@@ -47,6 +73,90 @@ impl TrackExport {
 
 #[derive(Subcommand)]
 pub enum Timeline {
+    /// Blend two adjacent video clips through an opaque black cut.
+    AddDipToBlack {
+        #[command(flatten)]
+        context: super::projects::WriteContext,
+        #[arg(long)]
+        outgoing_clip: String,
+        #[arg(long)]
+        incoming_clip: String,
+        #[arg(long, value_parser = clap::value_parser!(u16).range(1..=120))]
+        frames_per_side: u16,
+    },
+    /// Remove the complete dip selected from either of its clips.
+    RemoveDipToBlack {
+        #[command(flatten)]
+        context: super::projects::WriteContext,
+        #[arg(long)]
+        clip: String,
+        #[arg(long)]
+        transition: String,
+    },
+    /// Inspect or move a named live timeline viewport.
+    Viewport {
+        #[command(subcommand)]
+        command: super::viewport::Command,
+    },
+    /// Find joinable cuts on one track at a captured revision.
+    ListThroughEdits {
+        #[arg(long)]
+        project: String,
+        #[arg(long)]
+        revision: String,
+        #[arg(long)]
+        sequence: String,
+        #[arg(long)]
+        track: String,
+        #[arg(long, default_value = "0")]
+        start: String,
+        #[arg(long)]
+        end: String,
+    },
+    /// Replace one sequence caption set from a UTF-8 SubRip file.
+    UpdateCaptions {
+        #[command(flatten)]
+        context: super::projects::WriteContext,
+        #[arg(long)]
+        sequence: String,
+        #[arg(long, default_value = "und")]
+        language: String,
+        #[arg(long)]
+        file: PathBuf,
+    },
+    /// Split one captured cue at a millisecond and keep its text on both parts.
+    SplitCaption {
+        #[command(flatten)]
+        context: super::projects::WriteContext,
+        #[command(flatten)]
+        target: CaptionCue,
+        #[arg(long)]
+        at_ms: u32,
+        #[arg(long, value_parser = ["duplicate"])]
+        text_split_policy: String,
+    },
+    /// Replace a captured cue's interval and preserve its text.
+    RetimeCaption {
+        #[command(flatten)]
+        context: super::projects::WriteContext,
+        #[command(flatten)]
+        target: CaptionCue,
+        #[arg(long)]
+        start_ms: u32,
+        #[arg(long)]
+        end_ms: u32,
+    },
+    /// Read or save the captured sequence's SubRip sidecar.
+    ExportCaptions {
+        #[arg(long)]
+        project: String,
+        #[arg(long)]
+        revision: String,
+        #[arg(long)]
+        sequence: String,
+        #[arg(long)]
+        out: Option<PathBuf>,
+    },
     /// Apply selected original source ticks from a reviewed scene scan.
     ApplyScenes {
         #[command(flatten)]
@@ -135,6 +245,19 @@ pub enum Timeline {
         #[arg(long)]
         at: String,
     },
+    /// Save a full sequence-resolution PNG at one exact timeline frame.
+    ExportFrame {
+        #[arg(long)]
+        project: String,
+        #[arg(long)]
+        revision: String,
+        #[arg(long)]
+        sequence: String,
+        #[arg(long)]
+        at: String,
+        #[arg(long)]
+        out: Option<PathBuf>,
+    },
     /// Prepare a short, authenticated program preview manifest.
     PreviewSegment {
         #[arg(long)]
@@ -171,12 +294,159 @@ pub enum Timeline {
         /// Include registered video and overlapping audio from a mixed-media generation.
         #[arg(long)]
         mixed: bool,
+        /// Embed the sequence's SubRip cues as a selectable Matroska track.
+        #[arg(long, requires = "mixed")]
+        mux_captions: bool,
     },
 }
 
 impl Timeline {
     pub(super) fn prepare(self) -> Result<Request> {
         match self {
+            Self::AddDipToBlack {
+                context,
+                outgoing_clip,
+                incoming_clip,
+                frames_per_side,
+            } => {
+                let input = model::transitions::AddDip {
+                    outgoing_clip: model::EntityId::parse(outgoing_clip)?,
+                    incoming_clip: model::EntityId::parse(incoming_clip)?,
+                    frames_per_side,
+                };
+                context.request(model::transitions::ADD, serde_json::to_value(input)?)
+            }
+            Self::RemoveDipToBlack {
+                context,
+                clip,
+                transition,
+            } => {
+                let input = model::transitions::RemoveDip {
+                    clip_id: model::EntityId::parse(clip)?,
+                    transition_id: model::EntityId::parse(transition)?,
+                };
+                context.request(model::transitions::REMOVE, serde_json::to_value(input)?)
+            }
+            Self::ExportFrame {
+                project,
+                revision,
+                sequence,
+                at,
+                ..
+            } => {
+                let sequence_id = model::EntityId::parse(sequence)?;
+                let revision = model::Revision::parse(&revision)?;
+                let at = super::projects::rational(&at)?;
+                let mut request = query(
+                    nw_domain::preview::FRAME_EXPORT_COMMAND,
+                    json!({
+                        "sequence_id":sequence_id,"revision":revision,"at":at,
+                    }),
+                );
+                request.project = Some(commands::ProjectRef {
+                    id: model::ProjectId::parse(project)?.to_string(),
+                    expected_revision: None,
+                });
+                Ok(request)
+            }
+            Self::ListThroughEdits {
+                project,
+                revision,
+                sequence,
+                track,
+                start,
+                end,
+            } => {
+                model::validate_id(&project)?;
+                let input = model::through_edits::Input {
+                    sequence_id: model::EntityId::parse(sequence)?,
+                    track_id: model::EntityId::parse(track)?,
+                    revision: model::Revision::parse(&revision)?,
+                    range: TimeRange {
+                        start: super::projects::rational(&start)?,
+                        end: super::projects::rational(&end)?,
+                    },
+                };
+                input.range.validate()?;
+                let mut request =
+                    query(model::through_edits::COMMAND, serde_json::to_value(input)?);
+                request.project = Some(commands::ProjectRef {
+                    id: project,
+                    expected_revision: None,
+                });
+                Ok(request)
+            }
+            Self::Viewport { command } => command.prepare(),
+            Self::UpdateCaptions {
+                context,
+                sequence,
+                language,
+                file,
+            } => {
+                use model::captions;
+                let bytes =
+                    read_cut_file(file, captions::MAX_BYTES, "SubRip document exceeds 12 KiB")?;
+                let document = String::from_utf8(bytes)
+                    .map_err(|_| model::invalid("SubRip document must use UTF-8"))?;
+                captions::parse_srt(&language, &document)?;
+                let input = captions::UpdateInput {
+                    sequence_id: model::EntityId::parse(sequence)?,
+                    language,
+                    document,
+                };
+                context.request(captions::UPDATE, serde_json::to_value(input)?)
+            }
+            Self::SplitCaption {
+                context,
+                target,
+                at_ms,
+                text_split_policy,
+            } => {
+                use model::captions;
+                let (sequence_id, cue) = target.target()?;
+                let input = captions::SplitInput {
+                    sequence_id,
+                    cue,
+                    at_ms,
+                    text_split_policy: commands::parse(json!(text_split_policy))?,
+                };
+                context.request(captions::SPLIT, serde_json::to_value(input)?)
+            }
+            Self::RetimeCaption {
+                context,
+                target,
+                start_ms,
+                end_ms,
+            } => {
+                use model::captions;
+                let (sequence_id, cue) = target.target()?;
+                let input = captions::RetimeInput {
+                    sequence_id,
+                    cue,
+                    start_ms,
+                    end_ms,
+                };
+                context.request(captions::RETIME, serde_json::to_value(input)?)
+            }
+            Self::ExportCaptions {
+                project,
+                revision,
+                sequence,
+                out: _,
+            } => {
+                use model::captions;
+                model::validate_id(&project)?;
+                let input = captions::ExportInput {
+                    sequence_id: model::EntityId::parse(sequence)?,
+                    revision: model::Revision::parse(&revision)?,
+                };
+                let mut request = query(captions::EXPORT, serde_json::to_value(input)?);
+                request.project = Some(commands::ProjectRef {
+                    id: project,
+                    expected_revision: None,
+                });
+                Ok(request)
+            }
             Self::PlaceSceneSubclip {
                 context,
                 subclip,
@@ -329,6 +599,7 @@ impl Timeline {
                 start,
                 end,
                 mixed,
+                mux_captions,
             } => {
                 model::validate_id(&project)?;
                 model::validate_id(&sequence)?;
@@ -343,6 +614,9 @@ impl Timeline {
                         "destination":{"kind":"download"}}});
                 let mut request = if mixed {
                     params["contract_kind"] = json!("media_v2");
+                    if mux_captions {
+                        params["output"]["captions"] = json!(nw_domain::media::CaptionMux::Subrip);
+                    }
                     let input: nw_domain::media::RenderContractV2 = commands::parse(params)?;
                     query("timeline.render_mixed", serde_json::to_value(input)?)
                 } else {

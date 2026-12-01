@@ -15,6 +15,7 @@ pub const HEIGHT: usize = 90;
 pub const RGBA_BYTES: usize = WIDTH * HEIGHT * 4;
 pub const MAX_FRAME: u32 = 1_000_000;
 pub const OBSERVE_COMMAND: &str = "previews.observe";
+pub const FRAME_EXPORT_COMMAND: &str = "media.frame.export";
 pub const MAX_INLINE_PNG_BYTES: usize = 96 * 1024;
 pub const MAX_INLINE_WAVE_BYTES: usize = 96 * 1024;
 pub const MAX_OBSERVATION_METADATA_BYTES: usize = 64 * 1024;
@@ -241,6 +242,7 @@ pub enum SourcePolicy {
 pub enum DisplayProfile {
     SourceMonitorRgba8,
     TimelineMonitorRgba8,
+    TimelineExportRgba8,
 }
 
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
@@ -275,6 +277,10 @@ pub struct TimelineObservation {
     pub interval: TimeRange,
     pub origin: FrameOrigin,
     pub original_source_pts: Option<Rational>,
+    /// Source clock before an output cadence transform. This does not claim
+    /// that a physical source frame exists at that clock position.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mapped_source_pts: Option<Rational>,
 }
 
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]

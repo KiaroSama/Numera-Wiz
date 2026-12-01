@@ -381,7 +381,8 @@ fn entity_definitions(defs: &mut Map<String, Value>) {
         ),
     );
     use super::effects::{
-        MAX_BRIGHTNESS_STEPS, MAX_CONTRAST_BASIS_POINTS, MAX_EFFECTS, MAX_ENABLE_KEYS,
+        MAX_BRIGHTNESS_STEPS, MAX_CONTRAST_BASIS_POINTS, MAX_CROP_BASIS_POINTS, MAX_EFFECTS,
+        MAX_ENABLE_KEYS, MAX_POSITION_BASIS_POINTS,
     };
     let enable_keys = array(
         object([
@@ -414,6 +415,25 @@ fn entity_definitions(defs: &mut Map<String, Value>) {
         ]),
         variant("nw.video.geometry.flip_horizontal", vec![]),
         variant("nw.video.geometry.flip_vertical", vec![]),
+        variant("nw.video.geometry.transform", vec![("placement", object([
+            ("rotation", enumeration(&["none","clockwise_90","counterclockwise_90","half_turn"])),
+            ("horizontal_basis_points", json!({"type":"integer","minimum":-MAX_POSITION_BASIS_POINTS,"maximum":MAX_POSITION_BASIS_POINTS})),
+            ("vertical_basis_points", json!({"type":"integer","minimum":-MAX_POSITION_BASIS_POINTS,"maximum":MAX_POSITION_BASIS_POINTS})),
+        ]))]),
+        variant("nw.video.mask.crop", vec![("margins", object(
+            ["left_basis_points", "top_basis_points", "right_basis_points", "bottom_basis_points"]
+                .map(|edge| (edge, json!({"type":"integer","minimum":0,"maximum":MAX_CROP_BASIS_POINTS})))
+        ))]),
+        object([
+            ("capability_id", json!({"const":super::transitions::CAPABILITY})),
+            ("arm", object([
+                ("side", enumeration(&["outgoing", "incoming"])),
+                ("peer_clip", reference("Id")),
+                ("source_anchor", reference("Rational")),
+                ("source_frame_step", reference("Rational")),
+                ("frames_per_side", json!({"type":"integer","minimum":1,"maximum":120})),
+            ])),
+        ]),
     ]}));
     let mut effected_clip = extend(
         defs["ClipEntity"].clone(),
@@ -456,20 +476,19 @@ fn entity_definitions(defs: &mut Map<String, Value>) {
     registered["properties"]["scene_range"] = reference("SourceSpan");
     defs.insert("RegisteredSourceEntity".into(), registered);
     defs.insert("OpaqueEntity".into(), opaque_entity(false));
-    defs.insert(
-        "SequenceMarkerEntity".into(),
-        extend(
-            entity_common(json!({"const":"sequence_marker"}), true),
-            [
-                ("at", reference("Rational")),
-                ("length", reference("Rational")),
-                (
-                    "color",
-                    enumeration(&["blue", "green", "orange", "red", "violet"]),
-                ),
-            ],
-        ),
+    let mut marker = extend(
+        entity_common(json!({"const":"sequence_marker"}), true),
+        [
+            ("at", reference("Rational")),
+            ("length", reference("Rational")),
+            (
+                "color",
+                enumeration(&["blue", "green", "orange", "red", "violet"]),
+            ),
+        ],
     );
+    marker["properties"]["comment"] = marker_comment();
+    defs.insert("SequenceMarkerEntity".into(), marker);
     defs.insert("OpaqueSequenceEntity".into(), opaque_entity(true));
     defs.insert(
         "Entity".into(),
@@ -507,6 +526,35 @@ fn collection(projection: &str, item: &str, accuracy: Value) -> Value {
     )
 }
 
+fn bin_collection(defs: &mut Map<String, Value>) -> Value {
+    let mut bin_item = object([
+        ("id", reference("Id")),
+        ("kind", string()),
+        ("name", string()),
+    ]);
+    bin_item["properties"]["scene_range"] = reference("SourceSpan");
+    defs.insert("ProjectItemSummary".into(), bin_item);
+    collection(
+        super::asset_query::PROJECTION,
+        "ProjectItemSummary",
+        enumeration(&["exact", "lower_bound"]),
+    )
+}
+
+pub fn bin_page() -> Value {
+    let mut defs = query_definitions();
+    entity_definitions(&mut defs);
+    document(bin_collection(&mut defs), defs)
+}
+
+fn marker_comment() -> Value {
+    json!({
+        "type":"string",
+        "maxLength":super::MAX_MARKER_COMMENT_BYTES,
+        "description":"Marker comment; limit applies to UTF-8 bytes at runtime."
+    })
+}
+
 pub fn inspect(sequence_only: bool) -> Value {
     let mut defs = query_definitions();
     entity_definitions(&mut defs);
@@ -523,19 +571,18 @@ pub fn inspect(sequence_only: bool) -> Value {
         )],
     );
     let branches = if sequence_only {
-        defs.insert(
-            "MarkerSummary".into(),
-            object([
-                ("id", reference("Id")),
-                ("name", string()),
-                ("at", reference("Rational")),
-                ("length", reference("Rational")),
-                (
-                    "color",
-                    enumeration(&["blue", "green", "orange", "red", "violet"]),
-                ),
-            ]),
-        );
+        let mut marker = object([
+            ("id", reference("Id")),
+            ("name", string()),
+            ("at", reference("Rational")),
+            ("length", reference("Rational")),
+            (
+                "color",
+                enumeration(&["blue", "green", "orange", "red", "violet"]),
+            ),
+        ]);
+        marker["properties"]["comment"] = marker_comment();
+        defs.insert("MarkerSummary".into(), marker);
         let mut track = object([
             ("id", reference("Id")),
             ("kind", enumeration(&["video", "audio"])),
@@ -573,13 +620,6 @@ pub fn inspect(sequence_only: bool) -> Value {
             ),
         ]
     } else {
-        let mut bin_item = object([
-            ("id", reference("Id")),
-            ("kind", string()),
-            ("name", string()),
-        ]);
-        bin_item["properties"]["scene_range"] = reference("SourceSpan");
-        defs.insert("ProjectItemSummary".into(), bin_item);
         let summary = extend(
             detail("summary"),
             [
@@ -607,15 +647,7 @@ pub fn inspect(sequence_only: bool) -> Value {
                 ("read_only", boolean()),
             ],
         );
-        vec![
-            summary,
-            entity,
-            collection(
-                "bin_page",
-                "ProjectItemSummary",
-                enumeration(&["exact", "lower_bound"]),
-            ),
-        ]
+        vec![summary, entity, bin_collection(&mut defs)]
     };
     document(json!({"oneOf":branches}), defs)
 }
@@ -626,9 +658,14 @@ pub enum EditResult {
     Bin,
     Sequence,
     Marker,
+    MarkerUpdate,
     Effect,
+    Transition,
     Place,
     PlacePatched,
+    Duplicate,
+    Relink,
+    ImportPlace,
     ImportCuts,
     Move,
     Link,
@@ -654,9 +691,18 @@ pub fn edit(kind: EditResult) -> Value {
             ),
         ]),
         EditResult::Bin => object([("bin_id", reference("Id"))]),
-        EditResult::Marker => object([("marker_id", reference("Id"))]),
+        EditResult::Marker | EditResult::MarkerUpdate => object([("marker_id", reference("Id"))]),
         EditResult::Effect => object([("effect_id", reference("Id"))]),
+        EditResult::Transition => object([("transition_id", reference("Id"))]),
         EditResult::Place => object([
+            ("source_id", reference("Id")),
+            (
+                "clip_ids",
+                json!({"type":"array","items":reference("Id"),"minItems":1,"maxItems":1}),
+            ),
+        ]),
+        EditResult::ImportPlace => object([
+            ("asset_id", reference("Id")),
             ("source_id", reference("Id")),
             (
                 "clip_ids",
@@ -674,6 +720,21 @@ pub fn edit(kind: EditResult) -> Value {
                 ),
             ])
         }
+        EditResult::Duplicate => object([
+            (
+                "clip_ids",
+                json!({"type":"array","items":reference("Id"),"minItems":1,"maxItems":64,"uniqueItems":true}),
+            ),
+            ("primary_track_id", reference("Id")),
+        ]),
+        EditResult::Relink => object([
+            ("source_id", reference("Id")),
+            ("asset_id", reference("Id")),
+            (
+                "affected_clip_ids",
+                json!({"type":"array","items":reference("Id"),"maxItems":128,"uniqueItems":true}),
+            ),
+        ]),
         EditResult::ImportCuts => object([
             (
                 "document_sha256",
@@ -732,7 +793,11 @@ pub fn edit(kind: EditResult) -> Value {
     ]);
     let can_noop = matches!(
         kind,
-        EditResult::Move | EditResult::Link | EditResult::Unlink | EditResult::Split
+        EditResult::Move
+            | EditResult::Link
+            | EditResult::Unlink
+            | EditResult::Split
+            | EditResult::MarkerUpdate
     );
     let mut changed = common.clone();
     changed["properties"]["changed_ids"]["minItems"] = json!(1);

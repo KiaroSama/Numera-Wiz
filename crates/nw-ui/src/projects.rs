@@ -1,11 +1,18 @@
 //! Shared project presentation and bounded immutable projection controller.
 mod asset_log;
+mod asset_search;
+mod bin_rename;
+mod captions;
 mod clip_selection;
+mod clipboard;
 mod export;
 mod forms;
+mod frame_export;
+mod import_place;
 mod lanes;
 mod notes;
 mod program_save;
+mod relink;
 mod scenes;
 mod shortcuts;
 mod signal_scopes;
@@ -13,6 +20,8 @@ mod source_marks;
 mod source_patch;
 #[cfg(test)]
 pub(super) mod tests;
+mod through_edits;
+mod viewport;
 mod widgets;
 use crate::{Action, Asset, AssetSummary, Request, SnapshotPage, WizApp, egui};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
@@ -23,7 +32,7 @@ use nw_domain::{
     commands::ProjectRef,
     media_execution::ReviewedMediaPlan,
     projects::{
-        Clip, Revision, Sequence, Track, TrackKind,
+        Clip, Revision, Sequence, Track, TrackKind, asset_query,
         effects::{ClipEffect, validate_stack},
         views::{ClipSummary, MarkerSummary, ProjectItemSummary, ProjectSummary, TrackSummary},
     },
@@ -90,7 +99,10 @@ pub(super) enum Phase {
     Assets,
     Asset,
     PreviewFrame,
+    FrameExport,
     SourceMark(SourceMark),
+    CopyClips,
+    RelinkReview,
     ScopeImage,
     ScopeStatistics,
     #[cfg(target_arch = "wasm32")]
@@ -101,6 +113,8 @@ pub(super) enum Phase {
     ExportSubmit,
     Markers,
     WaveProjection,
+    ThroughEdits,
+    Captions,
     Create,
     Mutation,
 }
@@ -115,6 +129,8 @@ struct View {
     revision: Option<String>,
     bin: Option<String>,
     bin_query: Option<String>,
+    asset_filter: Option<asset_query::Filter>,
+    filter_all_bins: bool,
     sequence: Option<String>,
     track: Option<String>,
     clip: Option<String>,
@@ -128,6 +144,8 @@ impl View {
             revision: None,
             bin: None,
             bin_query: None,
+            asset_filter: None,
+            filter_all_bins: false,
             sequence: None,
             track: None,
             clip: None,
@@ -138,12 +156,19 @@ impl View {
             show_lanes: false,
         }
     }
-    fn bin_page_params(&self) -> Value {
+    fn bin_page_request(&self) -> (&'static str, Value) {
+        if let Some(filter) = &self.asset_filter {
+            return (
+                asset_query::COMMAND,
+                json!({"bin_id":if self.filter_all_bins { None } else { self.bin.as_deref() },
+                    "filter":filter,"limit":PAGE}),
+            );
+        }
         let mut params = json!({"projection":"bin_page","bin_id":self.bin,"limit":PAGE});
         if let Some(query) = &self.bin_query {
             params["query"] = json!(query);
         }
-        params
+        ("projects.inspect", params)
     }
 }
 #[derive(Clone)]
@@ -258,6 +283,7 @@ impl Drop for NativePictureView {
 #[derive(Default)]
 pub(super) struct ProjectsUi {
     pub(super) active: bool,
+    viewport_session: viewport::LiveViewport,
     generation: u64,
     catalog: Vec<ProjectSummary>,
     navigation: Option<Navigation>,
@@ -269,6 +295,7 @@ pub(super) struct ProjectsUi {
     handles: Vec<Handle>,
     forms: Forms,
     bin_query_input: String,
+    asset_filter_draft: asset_search::Draft,
     assets: Vec<AssetSummary>,
     assets_cursor: Option<String>,
     assets_snapshot: Option<String>,
@@ -280,11 +307,14 @@ pub(super) struct ProjectsUi {
     acceptance: Option<String>,
     focus_catalog: bool,
     clip_selection: Option<ClipSelection>,
+    clipboard: Option<nw_domain::projects::clipboard::Capture>,
     armed_source: Option<lanes::ArmedSource>,
     source_patch: source_patch::Draft,
+    import_place: import_place::Draft,
     timeline_key_scope: bool,
     pub(super) shortcuts: shortcuts::ProjectShortcuts,
     preview_frame: Option<(Rational, egui::TextureHandle)>,
+    frame_export: frame_export::FrameExport,
     scope_generation: u32,
     scope_image: Option<signal_scopes::ScopeImage>,
     scope_statistics: Option<nw_domain::scopes::StatisticsResult>,
@@ -296,13 +326,26 @@ pub(super) struct ProjectsUi {
     export_mode: TimelineExportMode,
     export_review: Option<ReviewedMediaPlan>,
     marker_page: Option<Page<MarkerSummary>>,
+    marker_edit: Option<nw_domain::projects::EntityId>,
     wave_projection: Option<nw_domain::projects::wave_projection::Projection>,
+    through_edits: Option<nw_domain::projects::through_edits::Matches>,
     effect_draft: Option<widgets::effects::EffectDraft>,
     scene_edit: scenes::State,
     note: Option<notes::Draft>,
+    captions: Option<captions::Draft>,
     asset_log: Option<asset_log::Draft>,
+    relink: relink::Draft,
 }
 impl ProjectsUi {
+    fn clear_marker_edit(&mut self) {
+        if self.marker_edit.take().is_some() {
+            self.forms.marker_name.clear();
+            self.forms.marker_comment.clear();
+            self.forms.marker_at = forms::ExactForm::new("0", "1");
+            self.forms.marker_length = forms::ExactForm::new("0", "1");
+            self.forms.marker_color = "blue".into();
+        }
+    }
     fn restored_view(&self, group: &Group) -> View {
         self.restoration
             .as_ref()
@@ -314,6 +357,7 @@ impl ProjectsUi {
     }
     fn advance(&mut self) -> Result<u64, String> {
         self.preview_frame = None;
+        self.frame_export = frame_export::FrameExport::default();
         self.scope_image = None;
         self.scope_statistics = None;
         #[cfg(not(target_arch = "wasm32"))]
@@ -328,8 +372,13 @@ impl ProjectsUi {
         self.export_review = None;
         self.armed_source = None;
         self.source_patch = source_patch::Draft::default();
+        self.import_place = import_place::Draft::default();
         self.marker_page = None;
+        self.clear_marker_edit();
         self.wave_projection = None;
+        self.relink = relink::Draft::default();
+        self.through_edits = None;
+        self.captions = None;
         self.generation = self
             .generation
             .checked_add(1)
@@ -436,12 +485,17 @@ fn result_bytes(value: &Value) -> Result<usize, String> {
     Ok(bytes)
 }
 fn verify(group: &Group, request: &Request, result: &Value) -> Result<(), String> {
+    let expected_projection = if request.command.id == asset_query::COMMAND {
+        json!(asset_query::PROJECTION)
+    } else {
+        request.params["projection"].clone()
+    };
     if request.project.as_ref().map(|project| project.id.as_str())
         != Some(group.key.project.as_str())
         || request.params["revision"] != group.key.revision
         || result["project_revision"] != group.key.revision
         || result["snapshot_id"] != group.key.snapshot
-        || result["projection"] != request.params["projection"]
+        || result["projection"] != expected_projection
         || result["schema_version"] != 1
     {
         return Err("Project, revision, ticket or projection changed during the captured load; explicitly Refresh".into());
@@ -481,6 +535,9 @@ impl WizApp {
         }
         #[cfg(target_arch = "wasm32")]
         self.client.close_browser_playback();
+        if matches!(&target, Navigation::Catalog | Navigation::Cleanup) {
+            self.stop_live_viewport();
+        }
         self.projects.prune_handles();
         let retain_seeds = match (&target, &self.projects.clip_selection) {
             (Navigation::Open(view), Some(selection)) => {
@@ -511,6 +568,11 @@ impl WizApp {
         self.projects.bin_query_input = match &target {
             Navigation::Open(view) => view.bin_query.clone().unwrap_or_default(),
             _ => String::new(),
+        };
+        self.projects.forms.bin_rename.clear();
+        self.projects.asset_filter_draft = match &target {
+            Navigation::Open(view) => asset_search::Draft::for_view(view),
+            _ => asset_search::Draft::default(),
         };
         if matches!(target, Navigation::Catalog | Navigation::Cleanup) {
             self.projects.sequence_form = false;
@@ -578,8 +640,10 @@ impl WizApp {
             .expect("Ready group")
             .view
             .clone();
-        if view.bin_query != query {
+        if view.bin_query != query || view.asset_filter.is_some() {
             view.bin_query = query;
+            view.asset_filter = None;
+            view.filter_all_bins = false;
             self.project_reselect(view, ctx);
         } else if query.is_none() {
             self.projects.bin_query_input.clear();
@@ -752,6 +816,7 @@ impl WizApp {
             action,
             Action::Project(ProjectAction {
                 phase: Phase::PreviewFrame
+                    | Phase::FrameExport
                     | Phase::ScopeImage
                     | Phase::ScopeStatistics
                     | Phase::EdlExport
@@ -760,7 +825,9 @@ impl WizApp {
                     | Phase::ExportReview
                     | Phase::ExportSubmit
                     | Phase::Markers
-                    | Phase::WaveProjection,
+                    | Phase::WaveProjection
+                    | Phase::ThroughEdits
+                    | Phase::Captions,
                 ..
             })
         ) {
@@ -986,8 +1053,13 @@ impl WizApp {
                 let receipt = receipt
                     .filter(|id| !id.is_empty() && id.len() <= 128)
                     .ok_or("Accepted project mutation has no bounded receipt")?;
-                self.projects.acceptance =
-                    Some(format!("Accepted revision {revision} · receipt {receipt}"));
+                let acceptance = if request.command.id == nw_domain::projects::BIN_UPDATE {
+                    let name = bin_rename::accepted_name(request, &result)?;
+                    format!("Bin name {name} · revision {revision} · receipt {receipt}")
+                } else {
+                    format!("Accepted revision {revision} · receipt {receipt}")
+                };
+                self.projects.acceptance = Some(acceptance);
                 let mut view = if action.phase == Phase::Create {
                     View::new(project.clone())
                 } else {
@@ -1040,7 +1112,9 @@ impl WizApp {
                 }
                 if matches!(
                     request.command.id.as_str(),
-                    "clips.place" | nw_domain::scene_analysis::PLACE_COMMAND
+                    "clips.place"
+                        | nw_domain::scene_analysis::PLACE_COMMAND
+                        | nw_domain::projects::import_place::COMMAND
                 ) {
                     view.track = Some(identifier(&request.params, "track_id")?);
                     self.projects.source_form = false;
@@ -1048,6 +1122,9 @@ impl WizApp {
                 if request.command.id == "clips.place_patched" {
                     view.track = Some(identifier(&request.params["patches"][0], "track_id")?);
                     self.projects.source_form = false;
+                }
+                if request.command.id == nw_domain::projects::clipboard::DUPLICATE {
+                    view.track = Some(identifier(&result["created"], "primary_track_id")?);
                 }
                 if request.command.id == "clips.move"
                     && request.params["target_track_id"].is_string()
@@ -1062,6 +1139,7 @@ impl WizApp {
                 self.project_navigate(Navigation::Open(Box::new(view)), ctx);
                 return Ok(());
             }
+            Phase::CopyClips => return self.accept_project_clipboard(result, request, receipt),
             Phase::Assets => {
                 let page: SnapshotPage<AssetSummary> =
                     serde_json::from_value(result).map_err(|error| error.to_string())?;
@@ -1138,7 +1216,9 @@ impl WizApp {
                 self.projects.preview_frame = Some((frame.at, texture));
                 return Ok(());
             }
+            Phase::RelinkReview => return self.accept_project_relink(result, request, receipt),
             Phase::ScopeImage => return self.accept_timeline_scope(request, result, ctx),
+            Phase::FrameExport => return self.accept_project_frame_export(request, result),
             Phase::ScopeStatistics => return self.accept_signal_statistics(request, result),
             #[cfg(target_arch = "wasm32")]
             Phase::ProgramSegment => {
@@ -1286,6 +1366,12 @@ impl WizApp {
                 self.projects.marker_page = Some(Page::parse(page)?);
                 return Ok(());
             }
+            Phase::ThroughEdits => {
+                return self.accept_project_through_edits(result, request, receipt);
+            }
+            Phase::Captions => {
+                return self.accept_project_captions(result, request, receipt);
+            }
             Phase::WaveProjection => {
                 let group = self
                     .projects
@@ -1357,7 +1443,7 @@ impl WizApp {
             if view.bin.is_none() {
                 view.bin = Some(root);
             }
-            let bin_params = view.bin_page_params();
+            let (bin_command, bin_params) = view.bin_page_request();
             let first_seen = self
                 .projects
                 .handles
@@ -1392,7 +1478,7 @@ impl WizApp {
                 .as_mut()
                 .expect("Staging retained")
                 .group = Some(group);
-            return self.project_query(Phase::Bin, "projects.inspect", bin_params, ctx);
+            return self.project_query(Phase::Bin, bin_command, bin_params, ctx);
         }
         let group = self
             .projects
@@ -1589,10 +1675,10 @@ impl WizApp {
         let group = self.projects.group.as_ref().expect("Ready group");
         let (command, params) = match phase {
             Phase::NextBin => {
-                let mut params = group.view.bin_page_params();
+                let (command, mut params) = group.view.bin_page_request();
                 params["cursor"] = json!(group.bins.next);
                 params["revision"] = json!(group.key.revision);
-                ("projects.inspect", params)
+                (command, params)
             }
             Phase::NextTracks => (
                 "sequences.inspect",

@@ -1,18 +1,20 @@
 //! Review and queue the same timeline export contracts as the typed CLI.
 use super::*;
+use nw_domain::media::CaptionMux;
 use nw_domain::media_execution::decode_reviewed_media_plan;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) enum TimelineExportMode {
     #[default]
     Mixed,
+    MixedWithCaptions,
     Finite,
 }
 
 impl TimelineExportMode {
     fn command(self) -> &'static str {
         match self {
-            Self::Mixed => "timeline.render_mixed",
+            Self::Mixed | Self::MixedWithCaptions => "timeline.render_mixed",
             Self::Finite => "timeline.render",
         }
     }
@@ -33,6 +35,10 @@ impl WizApp {
                 "audio_codec":"pcm_s16le","destination":{"kind":"download"}}});
         match mode {
             TimelineExportMode::Mixed => params["contract_kind"] = json!("media_v2"),
+            TimelineExportMode::MixedWithCaptions => {
+                params["contract_kind"] = json!("media_v2");
+                params["output"]["captions"] = json!(CaptionMux::Subrip);
+            }
             TimelineExportMode::Finite => params["output"]["audio"] = json!("silence"),
         }
         let project = ProjectRef {
@@ -73,8 +79,16 @@ impl WizApp {
             }
             ReviewedMediaPlan::V2(plan) => {
                 let capture = &plan.payload.capture;
+                let expected = serde_json::to_value(&plan.payload.output)
+                    .map_err(|error| error.to_string())?;
+                if request.params["output"] != expected {
+                    return Err("Export plan differs from the requested output settings".into());
+                }
                 (
-                    TimelineExportMode::Mixed,
+                    match plan.payload.output.captions {
+                        Some(CaptionMux::Subrip) => TimelineExportMode::MixedWithCaptions,
+                        None => TimelineExportMode::Mixed,
+                    },
                     &capture.project_id,
                     &capture.sequence_id,
                     &capture.project_revision,
@@ -117,7 +131,14 @@ impl WizApp {
                         plan.payload.output.video_frames
                     ),
                     ReviewedMediaPlan::V2(plan) => {
-                        format!("{} registered streams", plan.payload.sources.len())
+                        let sources = plan.payload.sources.len();
+                        match &plan.payload.captions {
+                            Some(captions) => format!(
+                                "{sources} registered streams · {} SubRip cues ({})",
+                                captions.cue_count, captions.matroska_language
+                            ),
+                            None => format!("{sources} registered streams"),
+                        }
                     }
                 });
                 if ui
@@ -147,6 +168,11 @@ impl WizApp {
                         &mut self.projects.export_mode,
                         TimelineExportMode::Mixed,
                         "Mixed picture and sound",
+                    );
+                    ui.selectable_value(
+                        &mut self.projects.export_mode,
+                        TimelineExportMode::MixedWithCaptions,
+                        "Mixed with SubRip captions",
                     );
                     ui.selectable_value(
                         &mut self.projects.export_mode,

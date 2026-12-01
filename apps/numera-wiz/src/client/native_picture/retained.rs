@@ -4,8 +4,10 @@ use crate::client::preview_delivery::ProgramMonitorConnection;
 use nw_domain::{
     commands,
     download::{SaveControl, SaveSession},
-    preview::ProgramSegmentInput,
-    projects::grid_tick,
+    preview::{
+        ProgramSegmentInput,
+        program_delivery::{PROGRAM_AUDIO_RATE, program_audio_boundary},
+    },
 };
 use nw_engine::{Engine, NativePreviewPipe, NativePreviewProfile};
 use nw_platform::download::VerifiedProgramInput;
@@ -136,10 +138,13 @@ async fn present(
     ctx: &eframe::egui::Context,
     cancel: &CancellationToken,
 ) -> Result<()> {
+    let sample_frames = if profile.audio {
+        program_audio_boundary(profile.range)?.sample_frames
+    } else {
+        0
+    };
     let mut device = if profile.audio {
-        let duration = profile.range.end.checked_sub(profile.range.start)?;
-        let samples = grid_tick(duration, Rational::new(48_000, 1)?)?;
-        Some(AudioPlayout::open_retained(samples).await?)
+        Some(AudioPlayout::open_retained(sample_frames).await?)
     } else {
         None
     };
@@ -213,7 +218,16 @@ async fn present(
             start = origin => start?,
         };
         let clock = sound_clock.map_or(PlaybackClock::Monotonic(origin), PlaybackClock::Device);
-        let result = advance(profile, &control, clock, &sender, &done, &decode_cancel).await;
+        let result = advance(
+            profile,
+            &control,
+            clock,
+            sample_frames,
+            &sender,
+            &done,
+            &decode_cancel,
+        )
+        .await;
         if result.is_err() {
             decode_cancel.cancel();
         }
@@ -245,6 +259,7 @@ async fn advance(
     profile: NativePreviewProfile,
     control: &nw_engine::NativePreviewControl,
     mut clock: PlaybackClock<'_>,
+    sample_frames: u64,
     position: &watch::Sender<Rational>,
     done: &CancellationToken,
     cancel: &CancellationToken,
@@ -260,20 +275,29 @@ async fn advance(
             _ = cancel.cancelled() => return Ok(()),
             _ = tick.tick() => {},
         }
-        let elapsed = match &mut clock {
-            PlaybackClock::Monotonic(origin) => Rational::new(
-                origin.elapsed().as_nanos().min(i64::MAX as u128) as i64,
-                1_000_000_000,
-            )?,
+        let at = match &mut clock {
+            PlaybackClock::Monotonic(origin) => profile
+                .range
+                .start
+                .checked_add(Rational::new(
+                    origin.elapsed().as_nanos().min(i64::MAX as u128) as i64,
+                    1_000_000_000,
+                )?)?
+                .min(profile.range.end),
             PlaybackClock::Device(clock) => {
-                Rational::new(i64::try_from(clock.position()?)?, 48_000)?
+                let played = clock.position()?;
+                if played >= sample_frames {
+                    // The audio device has played the last complete sample.
+                    // Resolve the final fraction on the unchanged video clock.
+                    profile.range.end
+                } else {
+                    profile
+                        .range
+                        .start
+                        .checked_add(Rational::new(i64::try_from(played)?, PROGRAM_AUDIO_RATE)?)?
+                }
             }
         };
-        let at = profile
-            .range
-            .start
-            .checked_add(elapsed)?
-            .min(profile.range.end);
         if last == at && at != profile.range.end {
             ensure!(
                 progress.elapsed() < Duration::from_secs(2),

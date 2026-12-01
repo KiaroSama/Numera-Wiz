@@ -17,6 +17,8 @@ pub const UPDATE: &str = "shortcuts.update";
 pub enum Action {
     Undo,
     Redo,
+    CopyClips,
+    PasteClips,
     Lift,
     LiftDelete,
     SelectAtPlayhead,
@@ -156,21 +158,25 @@ pub struct Override {
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Keymap {
-    #[schemars(length(max = 30))]
+    #[schemars(length(max = 32))]
     pub overrides: Vec<Override>,
 }
 impl Keymap {
     pub fn binding(&self, action: Action) -> (Option<Chord>, Option<Chord>) {
-        let default = DEFAULTS
-            .iter()
-            .find(|entry| entry.action == action)
-            .expect("Every action has a binding");
-        self.overrides
-            .iter()
-            .find(|row| row.action == action)
-            .map_or((Some(default.chord), default.browser_alternative), |row| {
-                (row.chord, None)
+        if let Some(row) = self.overrides.iter().find(|row| row.action == action) {
+            return (row.chord, None);
+        }
+        let default = default_binding(action);
+        // Keep explicit settings saved before the clipboard defaults existed.
+        if matches!(action, Action::CopyClips | Action::PasteClips)
+            && self.overrides.iter().any(|row| {
+                row.chord == Some(default.chord)
+                    && default_binding(row.action).scope != Scope::Source
             })
+        {
+            return (None, None);
+        }
+        (Some(default.chord), default.browser_alternative)
     }
 
     pub fn validate(&self) -> Result<()> {
@@ -215,6 +221,13 @@ impl Keymap {
     }
 }
 
+fn default_binding(action: Action) -> &'static DefaultBinding {
+    DEFAULTS
+        .iter()
+        .find(|entry| entry.action == action)
+        .expect("Every action has a binding")
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Update {
@@ -227,7 +240,7 @@ pub struct Update {
 pub struct View {
     pub revision: Revision,
     pub keymap: Keymap,
-    #[schemars(length(max = 30))]
+    #[schemars(length(max = 32))]
     pub effective: Vec<Binding>,
 }
 impl View {

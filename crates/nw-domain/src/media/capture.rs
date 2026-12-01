@@ -358,6 +358,7 @@ struct CaptureSequence<'a, R> {
 #[derive(Clone, Copy)]
 enum CaptureRange {
     Interval(TimeRange),
+    VideoInterval(TimeRange),
     VideoFrame(Rational),
 }
 
@@ -410,7 +411,7 @@ fn capture_sequence<'a, R: RenderRead>(
     settings.validate()?;
     let audio_grid = Rational::new(i64::from(settings.sample_rate), 1)?;
     let range = match selection {
-        CaptureRange::Interval(range) => range,
+        CaptureRange::Interval(range) | CaptureRange::VideoInterval(range) => range,
         CaptureRange::VideoFrame(start) => TimeRange {
             start,
             end: start.checked_add(Rational::new(

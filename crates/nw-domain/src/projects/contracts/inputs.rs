@@ -96,11 +96,24 @@ pub fn refine(command: &str, mut schema: Value) -> Value {
             command,
             "projects.create"
                 | "bins.add"
+                | super::super::BIN_UPDATE
                 | "projects.list"
+                | super::super::asset_query::COMMAND
                 | "markers.place"
+                | super::super::MARKER_UPDATE
                 | "markers.remove"
                 | "markers.wave_projection"
+                | crate::projects::relink::REVIEW
+                | crate::projects::relink::APPLY
+                | crate::projects::import_place::COMMAND
+                | crate::projects::through_edits::COMMAND
+                | crate::projects::captions::EXPORT
+                | crate::projects::captions::UPDATE
+                | crate::projects::captions::SPLIT
+                | crate::projects::captions::RETIME
                 | "clips.place_patched"
+                | crate::projects::clipboard::COPY
+                | crate::projects::clipboard::DUPLICATE
                 | "clips.slip"
                 | "clips.roll"
                 | "clips.slide"
@@ -138,12 +151,30 @@ pub fn refine(command: &str, mut schema: Value) -> Value {
         }
     }
     match command {
-        "projects.create" | "bins.add" => label(field(&mut schema, "name")),
+        "projects.create" | "bins.add" | super::super::BIN_UPDATE => {
+            label(field(&mut schema, "name"))
+        }
         "projects.list" => page(&mut schema, false),
         "projects.inspect" => inspect(&mut schema, false),
+        super::super::asset_query::COMMAND => {
+            page(&mut schema, true);
+            label(&mut schema["$defs"]["Condition"]["properties"]["text"]);
+        }
         "sequences.inspect" => inspect(&mut schema, true),
-        "markers.place" => label(field(&mut schema, "name")),
-        "markers.remove" | "markers.wave_projection" => {}
+        "markers.place" | super::super::MARKER_UPDATE => label(field(&mut schema, "name")),
+        "markers.remove"
+        | "markers.wave_projection"
+        | crate::projects::through_edits::COMMAND
+        | crate::projects::captions::EXPORT
+        | crate::projects::captions::UPDATE
+        | crate::projects::captions::SPLIT
+        | crate::projects::captions::RETIME => {}
+        crate::projects::relink::REVIEW | crate::projects::relink::APPLY => {
+            field(&mut schema, "candidate_asset_id")["pattern"] = json!(UUID);
+            if command == crate::projects::relink::APPLY {
+                field(&mut schema, "review_sha256")["pattern"] = json!("^[a-f0-9]{64}$");
+            }
+        }
         "sequences.create" => {
             label(field(&mut schema, "name"));
             bounded_array(&mut schema, "tracks", 1, 64);
@@ -188,12 +219,30 @@ pub fn refine(command: &str, mut schema: Value) -> Value {
                 }
             }
         }
+        crate::projects::import_place::COMMAND => {
+            schema["$defs"]["RegisterInput"]["oneOf"] = json!([
+                {"required":["path"],"properties":{
+                    "path":{"type":"string","minLength":1,"maxLength":4096},
+                    "upload_id":{"type":"null"}
+                }},
+                {"required":["upload_id"],"properties":{
+                    "path":{"type":"null"},
+                    "upload_id":{"type":"string","pattern":UUID}
+                }}
+            ]);
+            field(&mut schema, "stream_index")["maximum"] = json!(u32::MAX);
+        }
         "clips.move" => {
             bounded_array(&mut schema, "clip_ids", 1, 128);
             enumeration(&mut schema, "collision", &["reject"]);
             enumeration(&mut schema, "link_policy", &["expand"]);
             schema["if"] = json!({"required":["target_track_id"],"properties":{"target_track_id":{"type":"string"}}});
             schema["then"] = json!({"properties":{"clip_ids":{"maxItems":1}}});
+        }
+        crate::projects::clipboard::COPY => {}
+        crate::projects::clipboard::DUPLICATE => {
+            enumeration(&mut schema, "collision", &["reject"]);
+            field(&mut schema, "clipboard_digest")["pattern"] = json!("^[a-f0-9]{64}$");
         }
         "clips.place_patched" => {
             field(&mut schema, "asset_id")["pattern"] = json!(UUID);

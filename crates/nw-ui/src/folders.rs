@@ -2,7 +2,7 @@
 use crate::{Action, WizApp, batches::FolderBatchKind};
 use eframe::egui;
 use nw_domain::{
-    avc_export::{Container, FolderAudio, FolderEncodeInput, Preset, VideoCodec},
+    avc_export::{FolderAudio, FolderContainer, FolderEncodeInput, Preset, VideoCodec},
     batches::{
         CleanFolderBatchInput, ExtractFolderBatchInput, ExtractKind, ExtractSelector,
         FolderBatchReview, FolderOutputLayout,
@@ -28,7 +28,7 @@ pub(super) struct FolderUi {
     batch_output_root: String,
     cleanup_output_layout: FolderOutputLayout,
     cleanup_copy_companions: bool,
-    encode_container: Container,
+    encode_container: FolderContainer,
     encode_codec: VideoCodec,
     encode_crf: u8,
     encode_quantizer: u8,
@@ -65,7 +65,7 @@ impl Default for FolderUi {
             batch_output_root: String::new(),
             cleanup_output_layout: FolderOutputLayout::Indexed,
             cleanup_copy_companions: false,
-            encode_container: Container::Mp4,
+            encode_container: FolderContainer::Mp4,
             encode_codec: VideoCodec::H264,
             encode_crf: 18,
             encode_quantizer: 4,
@@ -717,11 +717,20 @@ impl WizApp {
                     ui.radio_value(&mut self.folder.encode_codec, VideoCodec::Av1, "AV1");
                     ui.radio_value(&mut self.folder.encode_codec, VideoCodec::Vp9, "VP9");
                     ui.radio_value(&mut self.folder.encode_codec, VideoCodec::Mpeg4, "MPEG-4");
-                    ui.radio_value(&mut self.folder.encode_container, Container::Mp4, "MP4");
                     ui.radio_value(
                         &mut self.folder.encode_container,
-                        Container::Matroska,
+                        FolderContainer::Mp4,
+                        "MP4",
+                    );
+                    ui.radio_value(
+                        &mut self.folder.encode_container,
+                        FolderContainer::Matroska,
                         "Matroska",
+                    );
+                    ui.radio_value(
+                        &mut self.folder.encode_container,
+                        FolderContainer::Source,
+                        "Match source MP4 or Matroska",
                     );
                     if self.folder.encode_codec == VideoCodec::Mpeg4 {
                         ui.label("Quantizer");

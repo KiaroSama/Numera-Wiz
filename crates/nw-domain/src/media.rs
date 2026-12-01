@@ -1,5 +1,6 @@
 //! Finite, authoritative project capture and a separately framed media review contract.
 mod capture;
+mod mixed_captions;
 mod mixed_graph;
 mod mixed_plan;
 mod mixed_source;
@@ -11,10 +12,14 @@ use crate::{
 };
 pub use capture::capture;
 pub use capture::mixed::{
-    CapturedOccurrence, CapturedTrack, MixedCapture, OccurrenceSource, capture_mixed,
-    capture_mixed_frame, visible_occurrence,
+    CapturedOccurrence, CapturedTrack, MixedCapture, OccurrenceSource, StillCapture, capture_mixed,
+    capture_mixed_frame, capture_still_with_cadence, visible_occurrence,
 };
-pub use mixed_graph::{AudioSpan, MixedGraph, OriginalWindow, VideoSpan, compile_mixed_graph};
+pub use mixed_captions::{CaptionMux, MuxedCaptions};
+pub use mixed_graph::{
+    AudioSpan, MixedGraph, OriginalWindow, VideoSpan, compile_mixed_graph, compile_mixed_picture,
+    compile_mixed_still,
+};
 pub use mixed_plan::{MediaPlanV2, MixedReview, MixedTools, RenderContractV2};
 pub use mixed_source::{
     BoundSource, asset_relative_source_time, bind_mixed_source, declared_relative_stream_window,

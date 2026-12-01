@@ -225,6 +225,101 @@ pub fn capture_mixed_frame<R: RenderRead>(
     capture_mixed_range(read, sequence_id, revision, CaptureRange::VideoFrame(at))
 }
 
+#[derive(Serialize)]
+pub struct StillCapture {
+    pub frame: MixedCapture,
+    pub picture: MixedCapture,
+    pub output_frame: u64,
+}
+
+/// Retain the visible span before applying the output cadence. Trimming to a
+/// single input-frame interval first can discard the source of a duplicate.
+pub fn capture_still_with_cadence<R: RenderRead>(
+    read: &R,
+    sequence_id: &EntityId,
+    revision: Revision,
+    at: Rational,
+) -> Result<StillCapture> {
+    let frame = capture_mixed_frame(read, sequence_id, revision, at)?;
+    let Some(occurrence) = visible_occurrence(&frame, at)
+        .filter(|clip| matches!(&clip.source, OccurrenceSource::Registered { .. }))
+    else {
+        return Ok(StillCapture {
+            picture: frame.clone(),
+            frame,
+            output_frame: 0,
+        });
+    };
+    let raw = read
+        .render_raw_entity(&occurrence.id, MAX_RAW_BYTES)?
+        .ok_or_else(DomainError::object_not_found)?;
+    let original: EntityEnvelope = serde_json::from_str(&raw)
+        .map_err(|_| corrupt("Still cadence clip envelope is invalid"))?;
+    let clip: Clip = original.payload("clip")?;
+    if clip.duration
+        > Rational::new(
+            i64::from(crate::media_execution::MEDIA_RENDER_TIMEOUT_SECONDS),
+            1,
+        )?
+    {
+        return Err(DomainError::new(
+            "STILL_CADENCE_CONTEXT_EXCEEDS_PROFILE",
+            "The registered clip exceeds the 600-second still cadence context",
+        ));
+    }
+    let read_picture = |range| {
+        capture_mixed_range(
+            read,
+            sequence_id,
+            revision,
+            CaptureRange::VideoInterval(range),
+        )
+    };
+    let context = read_picture(TimeRange {
+        start: clip.sequence_start,
+        end: clip.end()?,
+    })?;
+    let rate = context.settings.frame_rate;
+    let output_frame = projects::grid_tick(at.checked_sub(context.range.start)?, rate)?;
+    for span in crate::media::compile_mixed_picture(&context)? {
+        let start = crate::media_execution::exact(&span.start_frame)?;
+        let end = start + crate::media_execution::exact(&span.frame_count)?;
+        if !(start..end).contains(&output_frame) {
+            continue;
+        }
+        if span
+            .window
+            .as_ref()
+            .is_none_or(|window| window.occurrence_id != occurrence.occurrence_id)
+        {
+            return Err(corrupt(
+                "Still cadence selected a different visible occurrence",
+            ));
+        }
+        let tick = Rational::new(rate.denominator(), rate.numerator())?;
+        let position = |index| -> Result<Rational> {
+            let index = i64::try_from(index)
+                .map_err(|_| projects::limit("Still frame exceeds its grid budget"))?;
+            context
+                .range
+                .start
+                .checked_add(tick.checked_mul(Rational::new(index, 1)?)?)
+        };
+        let picture = read_picture(TimeRange {
+            start: position(start)?,
+            end: position(end)?,
+        })?;
+        return Ok(StillCapture {
+            frame,
+            picture,
+            output_frame: output_frame - start,
+        });
+    }
+    Err(corrupt(
+        "Still cadence has no visible span at the selected time",
+    ))
+}
+
 fn capture_mixed_range<R: RenderRead>(
     read: &R,
     sequence_id: &EntityId,
@@ -272,7 +367,7 @@ fn capture_mixed_range<R: RenderRead>(
         }
         if !entity.enabled
             || entity.semantic_scope == "annotation"
-            || (matches!(selection, CaptureRange::VideoFrame(_)) && track.kind != TrackKind::Video)
+            || (!matches!(selection, CaptureRange::Interval(_)) && track.kind != TrackKind::Video)
         {
             continue;
         }

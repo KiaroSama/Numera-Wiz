@@ -1,0 +1,103 @@
+name: Correlate Windows ARM64 startup faults
+description: Retain path-free Application Error and native PE evidence
+runs:
+  using: composite
+  steps:
+    - shell: pwsh
+      run: |
+        function Get-FaultWord($Probe, [string] $ModulePath, [string] $Offset) {
+          if ($Probe.image.pe_machine -cne '0xaa64' -or !$Probe.image.identity.sha256 -or
+              $ModulePath -notmatch '^[a-zA-Z]:\\' -or $ModulePath.Substring(2).Contains(':')) { return }
+          try {
+            $path = [IO.Path]::GetFullPath($ModulePath)
+            $owner = [IO.Path]::GetFullPath($env:USERPROFILE).TrimEnd('\') + '\'
+            if (!$path.StartsWith($owner, [StringComparison]::OrdinalIgnoreCase) -or
+                $path.Substring($owner.Length) -notmatch '^nw-a64-[0-9]+\\' -or
+                [IO.Path]::GetFileName($path) -ine $Probe.executable) { return }
+            $disk = Get-Item -LiteralPath $path -ErrorAction Stop
+            if ($disk.PSIsContainer -or ($disk.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0 -or
+                $disk.Length -ne $Probe.image.identity.bytes -or $disk.Length -gt 256MB -or
+                (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash -ine $Probe.image.identity.sha256) { return }
+            $rva = [Convert]::ToUInt64(($Offset -replace '^0x', ''), 16)
+            if ($rva -gt [uint32]::MaxValue -or $rva % 4 -ne 0) { return }
+            $regions = @($Probe.image.executable_file_regions | Where-Object {
+              $rva -ge $_.rva -and $rva + 4 -le ([uint64]$_.rva + $_.raw_bytes)
+            })
+            if ($regions.Count -ne 1) { return }
+            $position = [uint64]$regions[0].file_offset + ($rva - $regions[0].rva)
+            if ($position + 4 -gt $disk.Length) { return }
+            $stream = [IO.File]::OpenRead($path)
+            try {
+              $word = [byte[]]::new(4)
+              $stream.Position = $position
+              if ($stream.Read($word, 0, 4) -eq 4) {
+                '0x' + [BitConverter]::ToUInt32($word, 0).ToString('x8')
+              }
+            } finally { $stream.Dispose() }
+          } catch {
+            # The event may outlive its exact image bytes. Keep the event alone.
+            return
+          }
+        }
+
+        $reports = @(Get-ChildItem -Path 'target/windows-component/build-*/arm64-*-startup.json' -ErrorAction SilentlyContinue)
+        $probes = @(foreach ($report in $reports) {
+          $data = Get-Content -LiteralPath $report.FullName -Raw -Encoding utf8 | ConvertFrom-Json
+          foreach ($probe in $data.probes) {
+            if ($probe.status.completion -eq 'exited' -and $probe.status.exit_status -ne '0x00000000') {
+              [pscustomobject]@{
+                attempt = $data.attempt; image = $data.image; role = $probe.role
+                executable = $probe.executable; process_id = $probe.process_id
+                started_epoch_seconds = $probe.started_epoch_seconds; elapsed_ms = $probe.elapsed_ms
+                exit_status = $probe.status.exit_status
+              }
+            }
+          }
+        })
+        $rows = @(Get-WinEvent -FilterHashtable @{
+          LogName = 'Application'; ProviderName = 'Application Error'
+          Id = 1000; StartTime = (Get-Date).AddMinutes(-10)
+        } -MaxEvents 32 -ErrorAction SilentlyContinue | ForEach-Object {
+          $event = $_
+          $xml = [xml]$event.ToXml()
+          $values = @{}
+          foreach ($datum in $xml.Event.EventData.Data) {
+            if ($datum.Name) { $values[$datum.Name] = [string]$datum.'#text' }
+          }
+          $application = $values.AppName
+          if ($application -notin @('ffmpeg.exe', 'ffprobe.exe', 'ffmpeg_g.exe', 'ffprobe_g.exe', 'numera-wiz.exe') -or
+              $values.ModuleName -notmatch '^[a-zA-Z0-9_.-]{1,120}$' -or
+              $values.ExceptionCode -notmatch '^(?:0x)?[0-9a-f]{8}$' -or
+              $values.FaultingOffset -notmatch '^(?:0x)?[0-9a-f]{1,16}$') { return }
+
+          $processText = $values.ProcessId
+          $faultProcess = if ($processText -match '^0x[0-9a-f]{1,8}$') {
+            [Convert]::ToUInt32($processText.Substring(2), 16)
+          } elseif ($processText -match '^[0-9]{1,10}$') {
+            $decimal = [uint64]$processText
+            if ($decimal -le [uint32]::MaxValue) { [uint32]$decimal }
+          }
+          $eventTime = ([DateTimeOffset]$event.TimeCreated).ToUnixTimeSeconds()
+          $exception = '0x' + ($values.ExceptionCode -replace '^0x', '').ToLowerInvariant()
+          $matched = @($probes | Where-Object {
+            $_.process_id -eq $faultProcess -and $_.executable -ieq $application -and
+            $eventTime -ge ($_.started_epoch_seconds - 2) -and
+            $eventTime -le ($_.started_epoch_seconds + [Math]::Ceiling($_.elapsed_ms / 1000) + 30) -and
+            $_.exit_status -ieq $exception
+          })
+          if ($probes.Count -gt 0 -and $matched.Count -ne 1) { return }
+          $word = if ($matched.Count -eq 1 -and $values.ModuleName -ieq $application -and
+              $values.AppPath -ieq $values.ModulePath) {
+            Get-FaultWord $matched[0] $values.ModulePath $values.FaultingOffset
+          }
+          [ordered]@{
+            application = $application; module = $values.ModuleName
+            exception = $exception; offset = '0x' + ($values.FaultingOffset -replace '^0x', '')
+            correlation = if ($matched.Count -eq 1) { 'process_id_and_time' } else { 'basename_only' }
+            attempt = if ($matched.Count -eq 1) { $matched[0].attempt }
+            probe_role = if ($matched.Count -eq 1) { $matched[0].role }
+            process_id = if ($matched.Count -eq 1) { $faultProcess }
+            matching_arm64_image_word = $word
+          }
+        })
+        ConvertTo-Json -InputObject $rows -Depth 3 | Set-Content target/arm64-faults.json -Encoding utf8

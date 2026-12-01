@@ -1,6 +1,10 @@
 //! Bounded leaf execution; arguments are never executed as shell text.
+mod gpu_device;
 mod input_relay;
 mod media_session;
+pub use gpu_device::{NvidiaDeviceObservation, observe_nvidia_device};
+#[cfg(windows)]
+pub use media_session::SeekableInvocationSpec;
 pub use media_session::{
     AsyncChunkSink, ByteInput, ClosedSession, InvocationSpec, MediaProcessSession, PreparedRelays,
     PumpReceipt, RegistryStatus, RelayInputId, SessionArg, SessionCharge, SessionFailure,
@@ -141,7 +145,7 @@ pub async fn run(
         args,
         Some(deadline),
         CaptureLimits::standard(stdout_limit),
-        Stdio::null(),
+        Stdio::null().into(),
         None,
         cancel,
     )
@@ -166,7 +170,7 @@ pub async fn run_with_output_limits(
             stdout: stdout_limit,
             stderr: stderr_limit,
         },
-        Stdio::null(),
+        Stdio::null().into(),
         None,
         cancel,
     )
@@ -193,7 +197,7 @@ pub async fn run_readonly(
         args,
         Some(deadline),
         CaptureLimits::standard(stdout_limit),
-        Stdio::from(input),
+        Stdio::from(input).into(),
         None,
         cancel,
     )
@@ -220,11 +224,58 @@ pub async fn run_readonly_with_policy(
         args,
         deadline.duration()?,
         CaptureLimits::standard(stdout_limit),
-        Stdio::from(input),
+        Stdio::from(input).into(),
         None,
         cancel,
     )
     .await
+}
+
+/// A narrow child process visibility setting. The owner must authorize the
+/// selected device separately before staging this option.
+pub struct ComputeEnvironment {
+    nvidia_device: String,
+}
+
+impl ComputeEnvironment {
+    pub fn nvidia(device: &str) -> Result<Self> {
+        validate_gpu_uuid(device)?;
+        if !cfg!(all(windows, target_arch = "x86_64")) {
+            return Err(DomainError::new(
+                "COMPUTE_UNAVAILABLE",
+                "This runtime has no qualified Windows x64 NVIDIA launch route",
+            ));
+        }
+        Ok(Self {
+            nvidia_device: device.to_owned(),
+        })
+    }
+}
+
+fn validate_gpu_uuid(device: &str) -> Result<()> {
+    let uuid = device.strip_prefix("GPU-").ok_or_else(invalid_gpu_uuid)?;
+    nw_domain::projects::validate_id(uuid).map_err(|_| invalid_gpu_uuid())
+}
+
+fn invalid_gpu_uuid() -> DomainError {
+    DomainError::new(
+        "VALIDATION_ERROR",
+        "Choose a complete lowercase NVIDIA GPU UUID beginning with GPU-",
+    )
+}
+
+struct ProcessInput<'a> {
+    stdin: Stdio,
+    compute: Option<&'a ComputeEnvironment>,
+}
+
+impl From<Stdio> for ProcessInput<'_> {
+    fn from(stdin: Stdio) -> Self {
+        Self {
+            stdin,
+            compute: None,
+        }
+    }
 }
 
 pub type ChunkConsumer = Box<dyn FnMut(&[u8]) -> Result<()> + Send>;
@@ -268,7 +319,7 @@ pub async fn stream_with_output_limits(
             stdout: 0,
             stderr: stderr_limit,
         },
-        Stdio::null(),
+        Stdio::null().into(),
         Some(StreamedOutput::legacy(consumer)),
         cancel,
     )
@@ -338,7 +389,7 @@ async fn stream_input_to_sink(
             stdout: 0,
             stderr: limits.stderr_bytes,
         },
-        input,
+        input.into(),
         Some(StreamedOutput {
             max_bytes: limits.stdout_bytes,
             consumer: StreamConsumer::Asynchronous(sink),
@@ -408,7 +459,7 @@ pub async fn stream_verified_readonly(
             stdout: 0,
             stderr: limits.stderr_bytes,
         },
-        Stdio::from(input),
+        Stdio::from(input).into(),
         Some(StreamedOutput {
             max_bytes: limits.stdout_bytes,
             consumer: StreamConsumer::Synchronous(consumer),
@@ -438,7 +489,7 @@ pub async fn stream_readonly(
         args,
         Some(deadline),
         CaptureLimits::standard(0),
-        Stdio::from(input),
+        Stdio::from(input).into(),
         Some(StreamedOutput::legacy(consumer)),
         cancel,
     )
@@ -454,6 +505,25 @@ pub async fn stream_readonly_with_policy(
     consumer: ChunkConsumer,
     cancel: CancellationToken,
 ) -> Result<RunOutput> {
+    stream_readonly_with_compute(program, args, deadline, input, None, consumer, cancel).await
+}
+
+/// Run a held-file stage with an already approved optional device visibility.
+pub async fn stream_readonly_with_compute(
+    program: &Path,
+    args: &[String],
+    deadline: nw_domain::execution::DeadlinePolicy,
+    input: std::fs::File,
+    compute: Option<&ComputeEnvironment>,
+    consumer: ChunkConsumer,
+    cancel: CancellationToken,
+) -> Result<RunOutput> {
+    if compute.is_some() {
+        return Err(DomainError::new(
+            "COMPUTE_UNAVAILABLE",
+            "A device-scoped stage must use the native owned process session",
+        ));
+    }
     if !input.metadata().map_err(crate::files::io_error)?.is_file() {
         return Err(DomainError::new(
             "INPUT_DENIED",
@@ -465,7 +535,10 @@ pub async fn stream_readonly_with_policy(
         args,
         deadline.duration()?,
         CaptureLimits::standard(0),
-        Stdio::from(input),
+        ProcessInput {
+            stdin: Stdio::from(input),
+            compute,
+        },
         Some(StreamedOutput::legacy(consumer)),
         cancel,
     )
@@ -522,7 +595,7 @@ async fn run_with_stdin(
     args: &[String],
     deadline: Option<Duration>,
     limits: CaptureLimits,
-    input: Stdio,
+    input: ProcessInput<'_>,
     consumer: Option<StreamedOutput>,
     cancel: CancellationToken,
 ) -> Result<RunOutput> {
@@ -667,7 +740,23 @@ async fn terminate(child: &mut Box<dyn ChildWrapper>) -> Result<()> {
     Ok(())
 }
 
-fn spawn_owned(program: &Path, args: &[String], input: Stdio) -> Result<Box<dyn ChildWrapper>> {
+fn child_environment(command: &mut Command, compute: Option<&ComputeEnvironment>) {
+    command.env_clear();
+    for key in ["SystemRoot", "WINDIR", "TEMP", "TMP", "LANG"] {
+        if let Some(value) = std::env::var_os(key) {
+            command.env(key, value);
+        }
+    }
+    if let Some(compute) = compute {
+        command.env("CUDA_VISIBLE_DEVICES", &compute.nvidia_device);
+    }
+}
+
+fn spawn_owned(
+    program: &Path,
+    args: &[String],
+    input: ProcessInput<'_>,
+) -> Result<Box<dyn ChildWrapper>> {
     let cwd = program.parent().ok_or_else(|| {
         DomainError::new(
             "COMPONENT_UNAVAILABLE",
@@ -679,16 +768,11 @@ fn spawn_owned(program: &Path, args: &[String], input: Stdio) -> Result<Box<dyn 
     command
         .current_dir(cwd)
         .args(args)
-        .stdin(input)
+        .stdin(input.stdin)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .kill_on_drop(true)
-        .env_clear();
-    for key in ["SystemRoot", "WINDIR", "TEMP", "TMP", "LANG"] {
-        if let Some(value) = std::env::var_os(key) {
-            command.env(key, value);
-        }
-    }
+        .kill_on_drop(true);
+    child_environment(&mut command, input.compute);
     let mut owned = CommandWrap::from(command);
     #[cfg(unix)]
     owned.wrap(ProcessGroup::leader());
@@ -697,4 +781,44 @@ fn spawn_owned(program: &Path, args: &[String], input: Stdio) -> Result<Box<dyn 
     owned.wrap(KillOnDrop);
     let result = with_process_launch(|| owned.spawn());
     result.map_err(|e| DomainError::new("PROCESS_LAUNCH_FAILED", e.to_string()))
+}
+
+#[cfg(test)]
+pub(crate) fn compute_environment_cases() {
+    const GPU: &str = "GPU-174da9ba-1922-dc19-0997-122f7926f184";
+    gpu_device::observation_cases(GPU);
+    for invalid in [
+        "0",
+        "GPU-",
+        "GPU-174DA9BA-1922-DC19-0997-122F7926F184",
+        "GPU-174da9ba-1922-dc19-0997-122f7926f184,1",
+        "MIG-GPU-174da9ba-1922-dc19-0997-122f7926f184/1/0",
+    ] {
+        assert_eq!(
+            ComputeEnvironment::nvidia(invalid).err().unwrap().code,
+            "VALIDATION_ERROR"
+        );
+    }
+    let mut command = Command::new("mock");
+    command.env("CUDA_VISIBLE_DEVICES", "untrusted");
+    command.env("PATH", "untrusted");
+    child_environment(&mut command, None);
+    assert!(
+        command
+            .as_std()
+            .get_envs()
+            .all(|(name, _)| { name != "CUDA_VISIBLE_DEVICES" && name != "PATH" })
+    );
+    if cfg!(all(windows, target_arch = "x86_64")) {
+        let context = ComputeEnvironment::nvidia(GPU).unwrap();
+        child_environment(&mut command, Some(&context));
+        assert!(command.as_std().get_envs().any(|(name, value)| {
+            name == "CUDA_VISIBLE_DEVICES" && value.is_some_and(|value| value == GPU)
+        }));
+    } else {
+        assert_eq!(
+            ComputeEnvironment::nvidia(GPU).err().unwrap().code,
+            "COMPUTE_UNAVAILABLE"
+        );
+    }
 }

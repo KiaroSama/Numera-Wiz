@@ -1,4 +1,5 @@
 //! Versioned clip effect values and source-clock hold lanes.
+use super::transitions::DipArm;
 use super::{EntityId, Rational, Result, invalid, limit};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -9,6 +10,8 @@ pub const MAX_EFFECTS: usize = 4;
 pub const MAX_ENABLE_KEYS: usize = 16;
 pub const MAX_BRIGHTNESS_STEPS: i16 = 255;
 pub const MAX_CONTRAST_BASIS_POINTS: u16 = 40_000;
+pub const MAX_CROP_BASIS_POINTS: u16 = 9_999;
+pub const MAX_POSITION_BASIS_POINTS: i16 = 10_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -23,6 +26,70 @@ pub enum InvertChannels {
 #[serde(rename_all = "snake_case")]
 pub enum SignalDomain {
     Rgb8,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema, Default)]
+#[serde(deny_unknown_fields)]
+pub struct CropMargins {
+    #[schemars(range(max = 9999))]
+    pub left_basis_points: u16,
+    #[schemars(range(max = 9999))]
+    pub top_basis_points: u16,
+    #[schemars(range(max = 9999))]
+    pub right_basis_points: u16,
+    #[schemars(range(max = 9999))]
+    pub bottom_basis_points: u16,
+}
+
+impl CropMargins {
+    pub fn validate(self) -> Result<()> {
+        let horizontal = u32::from(self.left_basis_points) + u32::from(self.right_basis_points);
+        let vertical = u32::from(self.top_basis_points) + u32::from(self.bottom_basis_points);
+        if horizontal > u32::from(MAX_CROP_BASIS_POINTS)
+            || vertical > u32::from(MAX_CROP_BASIS_POINTS)
+        {
+            return Err(invalid(
+                "Opposite crop margins must total less than 10000 basis points",
+            ));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum QuarterTurn {
+    #[default]
+    None,
+    #[serde(rename = "clockwise_90")]
+    Clockwise90,
+    #[serde(rename = "counterclockwise_90")]
+    Counterclockwise90,
+    HalfTurn,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema, Default)]
+#[serde(deny_unknown_fields)]
+pub struct AffinePlacement {
+    pub rotation: QuarterTurn,
+    #[schemars(range(min = -10000, max = 10000))]
+    pub horizontal_basis_points: i16,
+    #[schemars(range(min = -10000, max = 10000))]
+    pub vertical_basis_points: i16,
+}
+
+impl AffinePlacement {
+    pub fn validate(self) -> Result<()> {
+        let accepted = -MAX_POSITION_BASIS_POINTS..=MAX_POSITION_BASIS_POINTS;
+        if !accepted.contains(&self.horizontal_basis_points)
+            || !accepted.contains(&self.vertical_basis_points)
+        {
+            return Err(invalid(
+                "Picture position must be within one canvas dimension per axis",
+            ));
+        }
+        Ok(())
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -72,6 +139,24 @@ pub enum PictureEffect {
         #[schemars(length(max = 16))]
         enable_keys: Vec<EnableKeyframe>,
     },
+    #[serde(rename = "nw.video.mask.crop")]
+    CropMask {
+        margins: CropMargins,
+        bypass: bool,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        #[schemars(length(max = 16))]
+        enable_keys: Vec<EnableKeyframe>,
+    },
+    #[serde(rename = "nw.video.geometry.transform")]
+    Transform {
+        placement: AffinePlacement,
+        bypass: bool,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        #[schemars(length(max = 16))]
+        enable_keys: Vec<EnableKeyframe>,
+    },
+    #[serde(rename = "nw.transition.dip.black")]
+    DipToBlack { arm: DipArm },
 }
 
 impl PictureEffect {
@@ -81,6 +166,9 @@ impl PictureEffect {
             Self::BrightnessContrast { .. } => "nw.video.color.brightness_contrast",
             Self::FlipHorizontal { .. } => "nw.video.geometry.flip_horizontal",
             Self::FlipVertical { .. } => "nw.video.geometry.flip_vertical",
+            Self::Transform { .. } => "nw.video.geometry.transform",
+            Self::CropMask { .. } => "nw.video.mask.crop",
+            Self::DipToBlack { .. } => super::transitions::CAPABILITY,
         }
     }
 
@@ -89,7 +177,10 @@ impl PictureEffect {
             Self::Invert { bypass, .. }
             | Self::BrightnessContrast { bypass, .. }
             | Self::FlipHorizontal { bypass, .. }
-            | Self::FlipVertical { bypass, .. } => *bypass,
+            | Self::FlipVertical { bypass, .. }
+            | Self::Transform { bypass, .. }
+            | Self::CropMask { bypass, .. } => *bypass,
+            Self::DipToBlack { .. } => false,
         }
     }
 
@@ -98,12 +189,18 @@ impl PictureEffect {
             Self::Invert { enable_keys, .. }
             | Self::BrightnessContrast { enable_keys, .. }
             | Self::FlipHorizontal { enable_keys, .. }
-            | Self::FlipVertical { enable_keys, .. } => enable_keys,
+            | Self::FlipVertical { enable_keys, .. }
+            | Self::Transform { enable_keys, .. }
+            | Self::CropMask { enable_keys, .. } => enable_keys,
+            Self::DipToBlack { .. } => &[],
         }
     }
 
     pub fn validate(&self) -> Result<()> {
         match self {
+            Self::Transform { placement, .. } => placement.validate()?,
+            Self::CropMask { margins, .. } => margins.validate()?,
+            Self::DipToBlack { arm } => return arm.validate(),
             Self::Invert {
                 mix_basis_points, ..
             } if *mix_basis_points > 10_000 => {
@@ -168,9 +265,12 @@ pub fn validate_stack(stack: &[ClipEffect]) -> Result<()> {
         return Err(limit("A clip admits at most four picture effects"));
     }
     let mut ids = BTreeSet::new();
-    for item in stack {
+    for (index, item) in stack.iter().enumerate() {
         if !ids.insert(&item.id) {
             return Err(invalid("Clip effect IDs must be distinct"));
+        }
+        if matches!(item.effect, PictureEffect::DipToBlack { .. }) && index + 1 != stack.len() {
+            return Err(invalid("A clip transition must follow all picture effects"));
         }
         item.effect.validate()?;
     }

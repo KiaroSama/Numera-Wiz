@@ -11,6 +11,8 @@ mod output_profile;
 mod packet_cut;
 mod preservation;
 mod progress;
+#[cfg(all(windows, target_arch = "x86_64"))]
+mod strict_gpu;
 mod subtitle_burn;
 mod track_append;
 mod video_retime;
@@ -63,6 +65,12 @@ pub enum ExecutionEvent {
 }
 pub type Observer =
     Arc<dyn Fn(ExecutionEvent) -> Pin<Box<dyn Future<Output = Result<()>> + Send>> + Send + Sync>;
+
+enum RemuxExecutor {
+    Software,
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    Nvidia(strict_gpu::AuthorizedProcess),
+}
 
 #[derive(Clone)]
 pub struct Engine {
@@ -495,6 +503,7 @@ impl Engine {
             media_join: None,
             video_retime: None,
             avc_export: None,
+            nvidia_binding: None,
             added_tracks: Vec::new(),
             execution_limits: Some(nw_domain::execution::CleanupLimits::default()),
             file_times,
@@ -565,7 +574,7 @@ impl Engine {
         } else if plan.audio_edit.is_some() {
             audio_edit::scope(Path::new(&plan.output))
         } else if plan.audio_normalization.is_empty() {
-            profile.scope()
+            track_append::scope(profile, !plan.added_tracks.is_empty())
         } else {
             audio_normalization::SCOPE
         };
@@ -657,6 +666,26 @@ impl Engine {
         observer: Observer,
     ) -> Result<(Option<FileIdentity>, String, Option<Vec<String>>)> {
         self.validate_plan(plan)?;
+        if plan
+            .avc_export
+            .as_ref()
+            .and_then(nw_domain::avc_export::Encode::required_gpu)
+            .is_some()
+        {
+            return Err(nw_domain::avc_export::unavailable_gpu_route());
+        }
+        self.execute_validated(plan, cancel, job_id, observer, RemuxExecutor::Software)
+            .await
+    }
+
+    async fn execute_validated(
+        &self,
+        plan: &Plan,
+        cancel: CancellationToken,
+        job_id: &str,
+        observer: Observer,
+        executor: RemuxExecutor,
+    ) -> Result<(Option<FileIdentity>, String, Option<Vec<String>>)> {
         let output_parent = output_parent_stamp(plan)?;
         let source = plan.source.identity.clone();
         let object = registered_object(&plan.source)?.clone();
@@ -739,7 +768,7 @@ impl Engine {
                 .await?;
                 Ok((Some(artifact), verification, None))
             }
-            CleanAction::Remux => self.remux(plan, cancel, job_id, observer).await,
+            CleanAction::Remux => self.remux(plan, cancel, job_id, observer, executor).await,
         }
     }
     async fn remux(
@@ -748,6 +777,7 @@ impl Engine {
         cancel: CancellationToken,
         job_id: &str,
         observer: Observer,
+        executor: RemuxExecutor,
     ) -> Result<(Option<FileIdentity>, String, Option<Vec<String>>)> {
         let source = plan.source.identity.clone();
         let token = cancel.clone();
@@ -773,6 +803,8 @@ impl Engine {
         })
         .await?;
         let staging = prepare_staging(plan, job_id, &observer).await?;
+        #[cfg(all(windows, target_arch = "x86_64"))]
+        let mut staging = staging;
         let staging_name = files::path_text(staging.path())?;
         let additions = track_append::stage(
             &plan.added_tracks,
@@ -864,19 +896,53 @@ impl Engine {
         }) {
             return ticket.finish(Err(error));
         }
-        let process = progress::run(
-            Path::new(&self.ffmpeg.path),
-            &args,
-            plan.execution_limits.clone().unwrap_or_default().operation,
-            input.file,
-            cancel.clone(),
-            &observer,
-        )
-        .await;
-        if let Err(error) = ticket.finish(process) {
-            let (_, retained) = staging.keep().map_err(|e| io_error(e.error))?;
-            tracing::warn!(staging=%retained.display(),"Owned staging retained after process failure; no output was published");
-            return Err(error);
+        let deadline = plan.execution_limits.clone().unwrap_or_default().operation;
+        match executor {
+            RemuxExecutor::Software => {
+                let process = progress::run(
+                    Path::new(&self.ffmpeg.path),
+                    &args,
+                    deadline,
+                    input.file,
+                    cancel.clone(),
+                    &observer,
+                )
+                .await;
+                if let Err(error) = ticket.finish(process) {
+                    let (_, retained) = staging.keep().map_err(|e| io_error(e.error))?;
+                    tracing::warn!(staging=%retained.display(),"Owned staging retained after process failure; no output was published");
+                    return Err(error);
+                }
+            }
+            #[cfg(all(windows, target_arch = "x86_64"))]
+            RemuxExecutor::Nvidia(process) => {
+                let invocation = match process
+                    .invocation(&plan.ffmpeg, &args, cancel.clone())
+                    .await
+                {
+                    Ok(invocation) => invocation,
+                    Err(error) => return ticket.finish(Err(error)),
+                };
+                if let Err(error) = source_stamp.revalidate() {
+                    return ticket.finish(Err(error));
+                }
+                // A dropped request may outlive this future in the native
+                // registry. Keep the journaled payload until receipt or recovery.
+                staging.disable_cleanup(true);
+                progress::run_seekable(
+                    invocation,
+                    input.file,
+                    deadline,
+                    ticket,
+                    cancel.clone(),
+                    &observer,
+                )
+                .await
+                .inspect_err(|error| {
+                    tracing::warn!(code=%error.code, staging=%staging.path().display(), "Owned NVIDIA staging retained for recovery");
+                })?;
+                staging.disable_cleanup(false);
+            }
         }
         source_stamp.revalidate()?;
         if let Some(sidecar) = sidecar {

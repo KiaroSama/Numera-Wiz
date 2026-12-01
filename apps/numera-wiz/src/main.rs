@@ -96,6 +96,10 @@ enum Mode {
         #[command(subcommand)]
         command: human::Shortcuts,
     },
+    Events {
+        #[command(subcommand)]
+        command: human::Events,
+    },
     Media {
         #[command(subcommand)]
         command: human::Media,
@@ -396,6 +400,7 @@ async fn run() -> Result<()> {
                 Some(Mode::Shortcuts { command }) => {
                     human::run(&client, human::Command::Shortcuts(command)).await
                 }
+                Some(Mode::Events { command }) => human::run(&client, human::Command::Events(command)).await,
                 Some(Mode::Media { command }) => human::run(&client, human::Command::Media(command)).await,
                 Some(Mode::Previews { command }) => human::run(&client, human::Command::Previews(command)).await,
                 Some(Mode::Chapters { command }) => {
@@ -654,6 +659,31 @@ impl nw_ui::CommandClient for NativeUiClient {
             ),
             None => reply(Err("File selection cancelled".into())),
         }
+    }
+    fn choose_caption_file(&self, reply: nw_ui::DocumentReply) {
+        use std::io::Read;
+        let Some(path) = rfd::FileDialog::new()
+            .set_title("Open a SubRip caption file")
+            .add_filter("SubRip", &["srt"])
+            .pick_file()
+        else {
+            reply(Err("File selection cancelled".into()));
+            return;
+        };
+        let limit = nw_domain::projects::captions::MAX_BYTES;
+        let result = (|| {
+            let mut bytes = Vec::new();
+            std::fs::File::open(path)
+                .map_err(|error| error.to_string())?
+                .take((limit + 1) as u64)
+                .read_to_end(&mut bytes)
+                .map_err(|error| error.to_string())?;
+            if bytes.len() > limit {
+                return Err("SubRip document exceeds 12 KiB".into());
+            }
+            String::from_utf8(bytes).map_err(|_| "SubRip document must use UTF-8".into())
+        })();
+        reply(result);
     }
     fn save_artifact(
         &self,

@@ -2,16 +2,19 @@
 
 Numera Wiz uses one Rust engine for the cleanup adapted from standalone MuxCls
 and the copy embedded in FFmWiz. The research inventory records the reviewed
-revisions, source comparison and licenses. [Source inventory](../research-pack/research_v7/muxcls-sources) · [Standalone MuxCls](https://github.com/KiaroSama/MuxCls/tree/1269bd71712466469d539fbf279432659ccaa6a2)
+revisions, source comparison and licenses. [Source inventory](../research-pack/research_v7/muxcls-sources) · [Standalone MuxCls](https://github.com/KiaroSama/MuxCls/tree/0cf9596f7510f894babf36595efbc827fbbfaf04)
 
 ## Current implemented internals
 
 The common Rust resolver accepts explicit all/none/source-index/language/title
 selectors, no-match policy, separate partial audio/subtitle orders, ordered
 keep/set/clear tag patches and independent preservation categories. It retains
-valid source index 0. Exact language matching trims/lowercases and maps unknown
-values to `und`; `en` and `eng` remain different. Title matching is substring OR,
-without regex. Original-source predicates do not begin matching a language that
+valid source index 0. Select **Exact MuxCls language codes** in the cleanup
+workspace or send `{"mode":"exact_languages","values":["und","eng"]}`. It trims
+and lowercases tags, treats `en` and `eng` as distinct codes, and maps the six
+MuxCls unknown markers and missing tags to `und`. The existing `languages`
+selector also groups `none`, `null`, and `n/a` with `und`. Title matching uses
+plain substrings and accepts a match on any of them. Original-source predicates do not begin matching a language that
 an earlier patch merely wrote. The last explicit patch wins per field.
 
 Partial ordering deduplicates named retained streams and appends unlisted retained

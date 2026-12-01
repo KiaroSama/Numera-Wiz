@@ -1,6 +1,7 @@
 //! A fixed CPU-filter/CUDA-transfer/NVENC profile for owner qualification.
 use crate::{
     decode::{HEIGHT, WIDTH, h264_fixture, h264_pixels, h264_stream},
+    preflight_contract::{COMPONENT_ENCODE, MAX_FRAME_MSE, MAX_SAMPLE_ERROR},
     windows::{hash_bytes, hash_file, run},
 };
 use anyhow::{Context, Result, ensure};
@@ -13,8 +14,6 @@ use tokio_util::sync::CancellationToken;
 
 // Sample-domain oracle for this one CQP profile. A passing frame is at least
 // 32.1 dB PSNR over all YUV samples, with independent per-sample error bounded.
-const MAX_FRAME_MSE: u64 = 40;
-const MAX_SAMPLE_ERROR: u8 = 54;
 const LUMA: usize = WIDTH * HEIGHT;
 const CHROMA: usize = LUMA / 4;
 const FRAME_BYTES: usize = LUMA + CHROMA * 2;
@@ -24,78 +23,29 @@ fn args(input: &Path, output: &Path, cuda: &str) -> Result<Vec<String>> {
     let output = output
         .to_str()
         .context("NVENC output path must use UTF-8")?;
-    let sequence = [
-        "-hide_banner",
-        "-nostdin",
-        "-v",
-        "error",
-        "-xerror",
-        "-n",
-        "-init_hw_device",
-        cuda,
-        "-filter_hw_device",
-        "qualified",
-        "-hwaccel",
-        "none",
-        "-c:v",
-        "h264",
-        "-threads",
-        "2",
-        "-i",
-        input,
-        "-map",
-        "0:v:0",
-        "-an",
-        "-filter_threads",
-        "1",
-        "-vf",
-        "hflip,format=nv12,hwupload",
-        "-frames:v",
-        "6",
-        "-fps_mode",
-        "passthrough",
-        "-c:v",
-        "h264_nvenc",
-        "-pix_fmt",
-        "cuda",
-        "-profile:v",
-        "high",
-        "-preset",
-        "p4",
-        "-tune",
-        "hq",
-        "-rc",
-        "constqp",
-        "-qp",
-        "18",
-        "-g",
-        "12",
-        "-bf",
-        "0",
-        "-colorspace",
-        "bt709",
-        "-color_trc",
-        "bt709",
-        "-color_primaries",
-        "bt709",
-        "-color_range",
-        "tv",
-        "-f",
-        "matroska",
-        output,
-    ];
-    Ok(sequence.into_iter().map(String::from).collect())
+    Ok(crate::preflight_contract::component_encode_args(
+        input, output, cuda,
+    ))
 }
 
-fn measure_mirror(source: &[u8], actual: &[u8]) -> Result<Value> {
+pub(super) fn paced_args(output: &Path) -> Result<Vec<String>> {
+    let output = output
+        .to_str()
+        .context("NVENC output path must use UTF-8")?;
+    Ok(crate::preflight_contract::overlap_encode_args(output))
+}
+
+pub(super) fn measure_mirror(source: &[u8], actual: &[u8]) -> Result<Value> {
     ensure!(
         source.len() == actual.len() && source.len() == FRAME_BYTES * 6,
         "NVENC verification requires the complete six decoded 4:2:0 frames"
     );
     let mut frame_errors = Vec::with_capacity(6);
     for (source, actual) in source
-        .chunks_exact(FRAME_BYTES)
-        .zip(actual.chunks_exact(FRAME_BYTES))
+        .as_chunks::<FRAME_BYTES>()
+        .0
+        .iter()
+        .zip(actual.as_chunks::<FRAME_BYTES>().0)
     {
         let mut sum = 0u64;
         let mut max = 0u8;
@@ -160,7 +110,7 @@ pub(super) async fn exercise(
     let reference = h264_pixels(ffmpeg, &fixture).await?;
     let command = args(&fixture, &emitted, "cuda=qualified:0")?;
     run(ffmpeg, &command, 45, 8192).await?;
-    let observed = h264_stream(ffprobe, &emitted).await?;
+    let observed = h264_stream(ffprobe, &emitted, 6).await?;
     let pixels = h264_pixels(ffmpeg, &emitted).await?;
     let errors = measure_mirror(&reference, &pixels)?;
     reject_missing_device(ffmpeg, &fixture, &absent).await?;
@@ -172,7 +122,7 @@ pub(super) async fn exercise(
     let (bytes, digest) = hash_file(&emitted)?;
     let (_, fixture_digest) = hash_file(&fixture)?;
     Ok(json!({
-        "id":"component_h264_cpu_filter_cuda_nvenc_cqp18",
+        "id":COMPONENT_ENCODE,
         "status":"supported_and_passed",
         "scope":"embedded_ffmpeg_component",
         "fixture_sha256":fixture_digest,

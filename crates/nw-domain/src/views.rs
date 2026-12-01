@@ -68,6 +68,8 @@ pub struct PlanReview {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub avc_export: Option<crate::avc_export::Encode>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nvidia_binding: Option<crate::avc_export::NvidiaBinding>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub video_retime: Option<crate::video_retime::Retime>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub media_join: Vec<crate::media_join::SegmentReview>,
@@ -143,7 +145,16 @@ impl PlanReview {
         Self {
             packet_cut: plan.packet_cut,
             subtitle_burn: None,
-            avc_export: plan.avc_export.as_ref().filter(|_| source_visible).cloned(),
+            avc_export: plan
+                .avc_export
+                .as_ref()
+                .filter(|encode| source_visible && (owner || encode.required_gpu().is_none()))
+                .cloned(),
+            nvidia_binding: if owner {
+                plan.nvidia_binding.clone()
+            } else {
+                None
+            },
             media_join: Vec::new(),
             video_retime: plan
                 .video_retime

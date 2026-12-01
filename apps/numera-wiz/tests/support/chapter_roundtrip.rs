@@ -319,6 +319,90 @@ pub(super) async fn import(cli: &Cli, media: &fixture::Media, scope: &str, expor
         tag(&original["format"], "title")
     );
 
+    let kept = json!([
+        {"start":{"num":"0","den":"1"}, "end":{"num":"3","den":"10"}},
+        {"start":{"num":"3","den":"5"}, "end":{"num":"7","den":"8"}}
+    ]);
+    let retimed = cli
+        .query(
+            "chapters.export",
+            json!({
+                "asset_id":export["asset_id"],"keep_ranges":kept
+            }),
+        )
+        .await;
+    assert_eq!(retimed["source_sha256"], export["source_sha256"]);
+    let ranges_file = directory.join("retimed-chapter-ranges.json");
+    std::fs::write(&ranges_file, serde_json::to_vec(&kept).unwrap()).unwrap();
+    let retimed_sidecar = directory.join("retimed-chapters.ffmetadata");
+    let (typed, status) = cli
+        .human(&[
+            "chapters",
+            "export",
+            "--asset",
+            export["asset_id"].as_str().unwrap(),
+            "--keep-ranges",
+            ranges_file.to_str().unwrap(),
+            "--out",
+            retimed_sidecar.to_str().unwrap(),
+        ])
+        .await;
+    assert_eq!(status, 0, "{typed}");
+    assert_eq!(typed["result"]["sha256"], retimed["sha256"]);
+    assert_eq!(
+        std::fs::read_to_string(&retimed_sidecar).unwrap(),
+        retimed["ffmetadata"].as_str().unwrap()
+    );
+
+    let retimed_output = directory.join("chapters-retimed.mkv");
+    let plan = cli
+        .query(
+            "chapters.import",
+            json!({
+                "asset_id":asset,"output":retimed_output,"ffmetadata":retimed["ffmetadata"]
+            }),
+        )
+        .await;
+    submit(cli, scope, "import-retimed-chapters", &plan).await;
+    let retimed_container = observe(media, &retimed_output).await;
+    assert_eq!(retimed_container["chapters"].as_array().unwrap().len(), 1);
+    assert_eq!(retimed_container["chapters"][0]["start"], 125_000_000);
+    assert_eq!(retimed_container["chapters"][0]["end"], 575_000_000);
+    assert_eq!(
+        retimed_container["chapters"][0]["tags"],
+        original["chapters"][0]["tags"]
+    );
+    assert_eq!(artist(&retimed_container), "Fixture artist");
+    let source_packets = packet_ledger(media, &directory.join("no-chapters.mkv")).await;
+    assert_eq!(packet_ledger(media, &retimed_output).await, source_packets);
+
+    let registered_retimed = cli
+        .mutation(
+            scope,
+            "retimed-chapter-restore-source",
+            "assets.register",
+            json!({
+                "path":retimed_output
+            }),
+        )
+        .await;
+    assert_eq!(registered_retimed["ok"], true, "{registered_retimed}");
+    let restored_path = directory.join("chapters-restored-after-retime.mkv");
+    let restore = cli.query("chapters.import", json!({
+        "asset_id":registered_retimed["result"]["id"],"output":restored_path,"ffmetadata":export["ffmetadata"]
+    })).await;
+    submit(cli, scope, "restore-chapters-after-retime", &restore).await;
+    assert_eq!(
+        observe(media, &restored_path).await["chapters"],
+        original["chapters"]
+    );
+    assert_eq!(packet_ledger(media, &restored_path).await, source_packets);
+
+    let outside = cli.raw(&nw_domain::commands::Request::query("chapters.export", json!({
+        "asset_id":export["asset_id"],"keep_ranges":[{"start":{"num":"0","den":"1"},"end":{"num":"1","den":"10"}}]
+    }))).await;
+    assert_eq!(outside["error"]["code"], "NO_RETAINED_CHAPTERS");
+
     for document in [
         ";FFMETADATA1\n[CHAPTER]\nTIMEBASE=1/1000\nSTART=0\nEND=99999\n",
         ";FFMETADATA1\n[CHAPTER]\nTIMEBASE=1/3\nSTART=1\nEND=2\n",
@@ -491,6 +575,34 @@ async fn observe(media: &fixture::Media, input: &Path) -> Value {
     .await
     .unwrap();
     serde_json::from_slice(&observed.stdout).unwrap()
+}
+
+async fn packet_ledger(media: &fixture::Media, input: &Path) -> Value {
+    let args = [
+        "-v",
+        "error",
+        "-show_packets",
+        "-show_data_hash",
+        "sha256",
+        "-show_entries",
+        "packet=stream_index,pts,dts,duration,flags,data_hash",
+        "-of",
+        "json",
+        input.to_str().unwrap(),
+    ]
+    .map(str::to_owned);
+    let observed = nw_platform::process::run(
+        &media.bin.join("ffprobe"),
+        &args,
+        Duration::from_secs(10),
+        1024 * 1024,
+        CancellationToken::new(),
+    )
+    .await
+    .unwrap();
+    let value: Value = serde_json::from_slice(&observed.stdout).unwrap();
+    assert!(!value["packets"].as_array().unwrap().is_empty());
+    value["packets"].clone()
 }
 
 fn artist(observed: &Value) -> &Value {

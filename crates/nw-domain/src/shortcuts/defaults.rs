@@ -31,6 +31,22 @@ use super::{Action::*, Key::*, Scope::*, *};
 // ensure a usable input when the page or OS reserves a canonical combination.
 pub const DEFAULTS: &[DefaultBinding] = &[
     binding(
+        CopyClips,
+        "Copy selected clips",
+        Timeline,
+        chord(C, true, false, false),
+        None,
+        Some(crate::projects::clipboard::COPY),
+    ),
+    binding(
+        PasteClips,
+        "Paste copied clips at playhead",
+        Timeline,
+        chord(V, true, false, false),
+        None,
+        Some(crate::projects::clipboard::DUPLICATE),
+    ),
+    binding(
         Undo,
         "Undo",
         Project,

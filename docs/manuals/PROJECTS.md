@@ -17,8 +17,11 @@ continuous playback, general export and the complete editor remain required work
 | `projects.create` | `projects create` | Create a project and root bin at revision `0`. |
 | `projects.inspect` | `projects inspect` | Read summary, one entity or a bin page. |
 | `bins.add` | `bins add` | Create a child bin in the current project. |
+| `bins.update` | `bins rename` | Rename a bin without changing its identity or contents. |
+| `assets.query` | `assets query` | Filter a captured project or one bin by display name and item kind. |
 | `sequences.create` | `sequences create` | Create explicit sequence settings and video/audio tracks. |
 | `sequences.inspect` | `sequences inspect` | Read sequence detail, tracks or a bounded clip viewport. |
+| `markers.update` | `markers update` | Edit a sequence marker and preserve its ID. |
 | `tracks.set_enabled` | `tracks set-enabled` | Include or exclude one track from preview and render at the expected revision. |
 | `tracks.set_locked` | `tracks set-locked` | Prevent track and clip edits until the track is unlocked. |
 | `clips.place` | `clips place` | Place a registered physical stream or finite solid-color source. |
@@ -108,6 +111,16 @@ projection for its exact source range. A zero-delta move or supported boundary
 split returns an accepted `no_change:true` receipt without changing revision,
 entity bytes, history or redo. Locks, grids and compatibility still apply.
 
+## Rename a bin
+
+Open the bin in the project sidebar, choose **Rename current bin**, and enter
+its new display name. The parent bin and search results show the new name after
+the edit is accepted. **Undo** restores the old name and ordering.
+
+```text
+numera-wiz bins rename --project PROJECT --expected-revision REVISION --bin BIN --name "Édit selects" --replay-scope SCOPE --idempotency-key rename-bin-1
+```
+
 ## Project notes
 
 Open **Project notes** in the project panel and select **Load project note**.
@@ -138,6 +151,25 @@ numera-wiz assets update-metadata --project PROJECT --expected-revision REVISION
 The JSON document contains `description`, `tape`, `scene`, `take`, and
 `comment`. Use empty strings to clear fields. The owner verifies current access
 to the registered asset and preserves the original media bytes.
+
+## Recent command events
+
+Open **Events** in the workspace toolbar and choose **Refresh events**. Filter
+by completed or failed outcome and by a command prefix such as `clips.`. The
+view shows up to 64 matching operations from the current owner session.
+
+**Clear matching events** clears that view through its captured cursor. Newer
+events and the durable project, job, and receipt history remain available.
+
+```sh
+numera-wiz events list --outcome failed --command-prefix clips.
+numera-wiz events clear --owner-epoch EPOCH --through SEQUENCE \
+  --outcome failed --command-prefix clips.
+```
+
+Use the `owner_epoch` and `through` returned by the list command. The CLI, both
+GUIs and MCP use the same principal-bound `ui.events.list` and `ui.events.clear`
+operations.
 
 ## Link and unlink topology
 
@@ -208,19 +240,29 @@ including for no-change; it is different from the fresh second Link above.
 
 ## Rejoin a through edit
 
-Inspect the left clip and open **Trim linked clips**. Choose **Join with next
-through edit** when the adjacent right clip is visible and shares the source.
-Both timeline and source boundaries must meet exactly on every linked track.
-The join keeps each left clip and its group identity. Undo restores both halves
-and their original link groups.
+Select a track and set the viewport range. In **Selected detail**, expand
+**Through edits** and choose **Find through edits in view**. Choose **Join
+through edit** beside a returned cut. Both timeline and source boundaries
+must meet exactly on every linked track, and the editor checks locks and
+dependencies. The join keeps each left clip and its group identity. Undo
+restores both halves and their original link groups.
+
+The search includes cuts at the range start and excludes cuts at the end.
+Narrow the range if it contains more than 64 clips. The search includes the
+neighbor needed to qualify a cut at the range start. The result belongs to
+the selected track and revision, so search again after changing either.
+
+```text
+numera-wiz timeline list-through-edits --project PROJECT --revision REVISION --sequence SEQUENCE --track TRACK --start 0 --end 10
+```
 
 ```text
 numera-wiz clips join-through-edit --project PROJECT --expected-revision REVISION --left LEFT --right RIGHT --replay-scope SCOPE --idempotency-key join-through-edit
 ```
 
-MCP uses `clips.join_through_edit` with `left_id` and `right_id`. The current
-route accepts unchanged clip semantics and opaque link groups. Effects,
-unmatched linked tracks and discontinuous source windows refuse the edit.
+MCP uses `timeline.through_edits.list` to search and `clips.join_through_edit`
+with `left_id` and `right_id` to join. Differing effect stacks, unmatched
+linked tracks and discontinuous source windows prevent a match.
 
 ## Slip a source window
 
@@ -366,6 +408,38 @@ until the owner accepts the exact `clips.place` request. The command-line
 equivalents are `clips move` and `clips place` with the same project revision,
 track, timing and source range. [Command definitions](#commands-and-identity)
 
+## Page a live timeline
+
+Open **Visible sequence range → Live viewport session** and select **Open live
+viewport**. **Previous screen** and **Next screen** move by one visible time span.
+The first screen starts at zero. Paging uses the existing viewport projection and
+preserves the project revision and edits.
+
+Copy the session ID and use the same access profile for the CLI. Attach once per
+controller. Take the generation, session revision, sequence, next control sequence,
+width and exact seconds-per-point scale from the attachment. The GUI follows
+acknowledged changes to its named session.
+
+To follow a session opened by the CLI or another editor window, open the same
+project and sequence, paste its ID in **Live viewport session**, and select
+**Follow viewport**. Use the same owner or access profile and project revision
+as the session.
+
+```text
+numera-wiz timeline viewport attach --session SESSION
+numera-wiz timeline viewport page --session SESSION --generation GENERATION --session-revision SESSION_REVISION --control-stream STREAM --control-sequence SEQUENCE_NUMBER --sequence SEQUENCE --direction next --viewport-width WIDTH --time-scale NUM/DEN
+numera-wiz timeline viewport inspect --session SESSION
+numera-wiz timeline viewport detach --session SESSION --generation GENERATION --control-stream STREAM --sequence SEQUENCE
+```
+
+For an interrupted command, retry with the same fields. Refresh the session
+state before choosing a new control sequence. A project edit requires a new
+viewport session. **Stop following viewport** and applying an explicit visible
+range release this editor's attachment. Other attached clients can continue
+paging. The CLI detach uses the controller identity from its attachment and
+reports whether it released that slot. If access is lost, the GUI still stops
+following locally. Unused sessions expire after 30 seconds.
+
 ## Project keyboard shortcuts
 
 Use Command on macOS and Ctrl on Windows or Linux. Command/Ctrl+Z undoes
@@ -399,13 +473,18 @@ inserts patched streams at the playhead and period overwrites there. The
 corresponding commands are `previews observe` for verified timing and
 `clips place-patched` with `insert` or `overwrite` and the same source marks.
 
-Open **Keyboard shortcuts** in the project status pane to see effective bindings
-and browser alternatives. Saved overrides load when the editor opens a project.
-Reload them before editing their JSON if another client has changed the keymap.
-A repeated key in an overlapping context causes the
-whole save to fail. Independent contexts may reuse a key. Use a null chord to
-unassign a binding or remove the override to restore its default. Text fields,
-active input composition and other dialogs retain keyboard input.
+Open **Keyboard shortcuts** in the project status pane. Search by action,
+command or key, then select an action to assign a new key and modifiers.
+**Unassign** removes its active binding. **Restore this default** also restores
+its browser alternative, when it has one. **Save shortcut overrides** applies
+the draft to the current profile. Use **Keymap JSON** to edit or copy the same
+override document for use with the CLI. A null chord unassigns a binding, and removing
+the override restores its default.
+
+Saved overrides load when the editor opens a project. Reload them before
+editing if another client has changed the keymap. Overlapping contexts reject
+duplicate chords. Text fields, active input composition and other dialogs
+retain keyboard input.
 
 CLI `shortcuts inspect` and MCP `shortcuts.inspect` return the current
 configuration and effective bindings. CLI `shortcuts update KEYMAP.json
@@ -413,6 +492,27 @@ configuration and effective bindings. CLI `shortcuts update KEYMAP.json
 using an explicit mutation identity. The editor uses the preferences retained
 for the current principal. If it cannot read those settings, the default
 bindings remain available.
+
+## Timeline clipboard and duplicates
+
+Select clips in one sequence and open **Timeline clipboard** in **Selected
+detail**. **Copy clips** captures the selected clips and their linked partners.
+**Paste at playhead** makes new clips on their original tracks, starting the
+earliest copy at the playhead. **Duplicate at playhead** copies the current
+selection directly. The timeline shortcuts are Command/Ctrl+C and
+Command/Ctrl+V. The controls also work when the browser reserves those keys.
+
+Copies keep relative timing, source ranges, labels and effects. They share
+existing source bindings and get new clip and link-group identities. Copy can
+precede unrelated project changes. If a copied clip or source binding changes,
+copy it again. A locked clip, locked track or destination overlap rejects the
+entire edit. Undo removes the whole duplicate, and Redo restores the same IDs.
+
+Use CLI `clips copy --project ID --sequence ID --revision N --clip ID` and save
+its JSON output. `clips paste --clipboard PATH --at TIME` accepts that response
+or its result object. Use `clips duplicate --sequence ID --clip ID --at TIME`
+to duplicate directly. Both writes need `--project`, `--expected-revision` and
+the retained mutation identity. MCP uses `clips.copy` and `clips.duplicate`.
 
 ## Play a continuous range
 
@@ -436,12 +536,13 @@ for the same file. The save requires both playback permissions and verifies the
 written bytes. Choose a new destination on desktop. The browser requires a
 File System Access save picker and asks for consent before replacing a file.
 
-**Play visible range** accepts up to ten minutes in both workspaces. On
-desktop, the selected range must be on a frame grid of no more than 60 fps.
-Sound also needs both endpoints on the 48 kHz sample grid. Turn off **Sound**
-for picture-only playback when the sample grid differs. The portable release
-includes its desktop decoder. Development builds can select one with
-`--components-dir`. **Play timeline window** uses the separate local-owner
+**Play visible range** accepts up to ten minutes at 60 fps or less in both
+workspaces. Choose endpoints on the sequence’s frame and sample grids. The
+picture keeps the exact range and sound plays the complete 48 kHz stereo
+samples that fit within it. This also works on fractional frame rates when
+the range starts or ends between ticks on the playback audio clock.
+The portable release includes its desktop decoder. Development builds can
+select one with `--components-dir`. **Play timeline window** uses the separate local-owner
 monitor for immediate short-range playback.
 
 ## Export a CMX 3600 cut list
@@ -698,6 +799,94 @@ The channel models were reviewed in [FilmCraft](https://github.com/storytold/fil
 [EffectCraft](https://github.com/storytold/effectcraft/blob/9db7f3b21700fd821f215782ed1c82afe077880f/crates/effects/src/channel.rs#L666),
 and the [FFmpeg LUT implementation](https://github.com/FFmpeg/FFmpeg/blob/n9.0.2/libavfilter/vf_lut.c).
 
+### Position and right-angle rotation
+
+Open **Picture effects** and choose **Add position and rotation**. Rotate
+the current picture around its center by 90° in either direction or by
+180°. Horizontal and vertical position move the rotated picture along the
+canvas axes. A position of 1250 basis points moves it 12.5% of that axis.
+The offset rounds to a whole pixel, with half-pixel ties away from zero.
+Positive values move right or down.
+
+The canvas size stays fixed. A quarter turn on a rectangular canvas clips
+pixels outside its bounds and fills exposed space with opaque black. Use
+source-clock hold keys to enable or disable the transform.
+
+```text
+numera-wiz clips add-transform --project PROJECT --expected-revision REVISION --clip CLIP --rotation clockwise-90 --vertical-basis-points -1250 --replay-scope SCOPE --idempotency-key rotate-1
+```
+
+In the canonical request, use `nw.video.geometry.transform` with
+`placement.rotation`, `placement.horizontal_basis_points`, and
+`placement.vertical_basis_points`. The angles are `none`, `clockwise_90`,
+`counterclockwise_90`, and `half_turn`. Set `bypass` and optional
+`enable_keys` as for other clip effects. [Pinned FilmCraft transform definition](https://github.com/storytold/filmcraft/blob/d643a886650bfbf16f24762274054575aa1e8f20/crates/project/src/effect.rs#L609)
+
+### Crop with a black matte
+
+Open **Picture effects** on the video clip and choose **Add crop**. Select
+the new effect and enter the left, top, right, and bottom margins. A margin
+of 2500 basis points masks 25% of that dimension. Opposite margins must
+total less than 10,000. Each margin rounds down to the nearest pixel in the
+preview or export raster. The selected rectangle stays in place and the
+edges become opaque black. Use hold keys to enable or disable the crop at
+exact source times.
+
+```text
+numera-wiz clips add-crop --project PROJECT --expected-revision REVISION --clip CLIP --left-basis-points 2500 --top-basis-points 1250 --replay-scope SCOPE --idempotency-key crop-1
+```
+
+In the canonical request, use `nw.video.mask.crop` with `margins`, `bypass`,
+and optional `enable_keys` in the same effects stack. This profile retains
+the canvas and uses a hard matte edge. [Pinned FilmCraft crop definition](https://github.com/storytold/filmcraft/blob/d643a886650bfbf16f24762274054575aa1e8f20/crates/project/src/effect.rs#L593)
+
+## Dip to black
+
+Select the outgoing clip of a cut with both clips visible. Open **Picture
+transitions**, set **Frames per side**, and choose **Dip to black with next
+clip**. Use **Remove dip to black** on either clip to remove the complete
+transition. Undo and redo apply to the pair.
+
+This transition uses adjacent opaque video clips on one enabled track. The
+outgoing picture fades from full strength to black at the cut. The incoming
+picture starts at black and fades to full strength. Each side uses 1–120
+frames at the sequence frame rate. The incoming clip needs a frame beyond
+the fade for the full-strength endpoint. The original source frames stay on
+their exact source clocks when you seek or export a shorter range. The
+transition uses the clips' existing picture and preserves audio timing.
+Remove the dip before changing either clip's position or source interval.
+
+```text
+numera-wiz timeline add-dip-to-black --project PROJECT --expected-revision REVISION --outgoing-clip OUT --incoming-clip IN --frames-per-side 2 --replay-scope SCOPE --idempotency-key dip-1
+numera-wiz timeline remove-dip-to-black --project PROJECT --expected-revision REVISION --clip CLIP --transition TRANSITION --replay-scope SCOPE --idempotency-key remove-dip-1
+```
+
+The canonical commands are `transitions.add_dip_to_black` and
+`transitions.remove_dip_to_black`. The add command returns
+`created.transition_id`. [Pinned FilmCraft transition definition](https://github.com/storytold/filmcraft/blob/d643a886650bfbf16f24762274054575aa1e8f20/crates/project/src/vtransition.rs#L146)
+
+## Export a sequence frame
+
+Set the exact time under **Timeline frame**. Choose **Prepare frame export**,
+then **Save frame PNG**. The exporter uses the original-media picture graph
+and writes the PNG at the sequence width and height. The monitor's smaller
+preview raster is independent. A frame in a gap renders as opaque black.
+
+```text
+numera-wiz timeline export-frame --project PROJECT --sequence SEQUENCE --revision REVISION --at 1/25 --out /absolute/path/frame.png
+```
+
+The canonical operation is `media.frame.export`. The response records the
+sequence revision, selected time, source identity, dimensions, and PNG hash.
+Use it to save a still or a poster image from the edited sequence. This
+profile delivers an inline PNG up to 96 KiB and retains up to four admitted
+originals for the captured frame.
+Registered clips use the visible span's output cadence before the selected
+frame is taken. This preserves duplicate pictures when the sequence runs
+faster than the original. The registered clip's cadence context is bounded
+to 600 seconds. The source metadata records the mapped original clock
+position, which can fall between physical source frames.
+
 ## Signal scopes
 
 Use **Signal scopes** under **Timeline frame** to render the luma histogram,
@@ -808,6 +997,65 @@ The typed CLI uses `timeline render --start NUM/DEN --end NUM/DEN`. Add
 `--mixed` for the mixed mode. Equivalent settings produce the same reviewed
 media contract through the GUI and CLI.
 
+## Sequence captions and SubRip sidecars
+
+Select a sequence, then open **SubRip captions** in the project panel and
+choose **Load sequence captions**. Set the language and choose **Open SubRip
+file**, paste text, or edit cue numbers, times and text directly. Choose
+**Apply caption edits** to commit one undoable change. An empty document clears
+the current cues. Reload the committed sequence captions to use **Save
+committed sidecar**.
+
+Open **Edit cue timing** on the loaded committed captions and choose a cue.
+**Split and keep text on both cues** creates two cues with the original text
+and a shared boundary at the chosen interior millisecond. **Set cue times**
+changes the start and end while preserving the original text. Both actions
+create undoable project edits. Reload after editing to see the new one-based
+cue numbers. Changing start times can reorder cues. Overlapping cues retain
+their exact intervals.
+
+Use UTF-8 files up to 12 KiB with up to 128 cues in start-time order. Cue times
+have exact milliseconds in `HH:MM:SS,mmm` format. Export preserves cue text and
+times, normalizes line endings to LF, and renumbers cues in order. Language
+is stored with the sequence and returned in JSON. SubRip files carry cue text
+and timing.
+
+```text
+numera-wiz timeline update-captions --project PROJECT --expected-revision REVISION --sequence SEQUENCE --language fa-IR --file input.srt --replay-scope SCOPE --idempotency-key captions-update
+numera-wiz timeline export-captions --project PROJECT --revision ACCEPTED --sequence SEQUENCE --out captions.srt
+numera-wiz timeline split-caption --project PROJECT --expected-revision REVISION --sequence SEQUENCE --cue-number 1 --cue-start-ms 125 --cue-end-ms 625 --at-ms 375 --text-split-policy duplicate --replay-scope SCOPE --idempotency-key cue-split
+numera-wiz timeline retime-caption --project PROJECT --expected-revision REVISION --sequence SEQUENCE --cue-number 2 --cue-start-ms 375 --cue-end-ms 625 --start-ms 900 --end-ms 1375 --replay-scope SCOPE --idempotency-key cue-retime
+```
+
+Use cue numbers and original intervals from the sidecar at the expected
+revision. MCP uses `captions.update_srt`, `captions.export_srt`, `captions.split`
+and `captions.update` with the same captured revision and caption data.
+
+### Embed selectable captions in Matroska
+
+Choose **Mixed with SubRip captions** in **Export timeline range**, review
+the cue count and language code, then queue the reviewed export. This
+mode uses the mixed-media generation and includes one selectable SubRip
+track alongside FFV1 picture and PCM sound. It clips cues at the range
+boundaries and starts their output clock at zero. Choose whole
+millisecond boundaries with at least one overlapping saved cue. If two
+identical cues would share the same output interval, the review asks you
+to resolve the duplicate.
+
+```text
+numera-wiz timeline render --mixed --mux-captions --project PROJECT --revision ACCEPTED --sequence SEQUENCE --start 0 --end 2
+```
+
+In MCP, set `output.captions` to `"subrip"` on `timeline.render_mixed` and
+submit the reviewed plan. The review retains the full saved language
+tag. The Matroska track uses its ISO 639-2 code for Arabic, Chinese,
+English, French, German, Italian, Japanese, Korean, Persian, Portuguese,
+Russian, Spanish, Turkish, or undetermined. Regional and script
+subtags remain in the project and review. For example, `fa-IR` becomes
+`per` in the Matroska track. This mode preserves SubRip text and exact
+timings as selectable cues. Cleanup also offers a separate burn-in
+workflow for a standalone subtitle source.
+
 ## Timeline markers
 
 Select a sequence and open **Timeline markers** in Projects to add or remove
@@ -835,6 +1083,27 @@ project's frame-aligned markers unchanged.
 
 ## Sources, time and authorization
 
+### Recover a moved original
+
+Register the relocated file in Cleanup or upload it through the browser
+and register the managed copy. Select a timeline clip that uses the original
+and open **Relink registered source**. Enter the new asset ID and review the
+candidate. The owner checks its bytes, probe and physical stream against the
+original source binding and lists the clips that share it.
+
+**Apply reviewed relink** updates the binding in one revision. It keeps the
+clip IDs and edits. A different file with the same name fails review. If the
+project or candidate record changes, review again. Undo and Redo restore
+the prior bindings. External files remain at their existing locations.
+
+Use `assets relink-review --project ID --revision N --source BINDING
+--candidate-asset ASSET` to save the reviewed JSON. Apply it with `assets
+relink --review PATH --project ID --expected-revision N` and the retained
+mutation identity. MCP exposes `assets.relink.review` and `assets.relink`.
+This workflow uses a named, already registered exact candidate. [Pinned FilmCraft relink workflow](https://github.com/storytold/filmcraft/blob/d643a886650bfbf16f24762274054575aa1e8f20/crates/engine/src/relink.rs)
+
+### Source timing
+
 Times use exact integer fractions. Video positions must lie on the declared frame
 grid and audio positions on the sample grid. Registered source spans may include
 negative source PTS; timeline positions stay nonnegative. Current mappings are
@@ -859,6 +1128,35 @@ current command permission and Project Edit at acceptance, but do not open sourc
 bytes, add a fresh Asset Read/path-grant check or establish current-byte validity
 or decoded extent. Registered placement and media-consuming operations retain
 their current source rights and held-source preflight requirements.
+
+### Import and place a file
+
+Select a sequence track and open **Place source**. Enter the source start,
+source end and placement time. Expand **Import and place a file** and choose
+one file up to 1 GiB. The browser uses a verified upload and desktop uses the
+native file picker. Enter the original physical audio or video stream index,
+such as 0 for the first stream, then select **Import and place on selected
+track**. Source times count from the asset start.
+
+Use the same operation from the CLI:
+
+```text
+numera-wiz assets import-and-place --project PROJECT --expected-revision REVISION \
+  --path FILE --sequence SEQUENCE --track TRACK --stream-index 0 \
+  --source-start 0 --source-end 1 --at 12 \
+  --replay-scope SCOPE --idempotency-key KEY
+```
+
+Use `--upload-id` with a verified upload owned by the same session. MCP and
+Commands expose `assets.import_and_place` with the same exact times, stream and
+destination. Restricted sessions need both this command and `assets.register`,
+Project Edit and current source access. An existing restricted profile can
+grant the command when its administrator chooses to enable it.
+
+Registration and placement share one receipt. A collision, incompatible
+track or stale project revision leaves the library and timeline unchanged.
+A verified browser upload remains available until it expires. Undo removes
+the timeline placement and keeps the registered asset available for reuse.
 
 ### Source patches, insert and overwrite
 
@@ -1041,6 +1339,21 @@ is for source `438b06c`; the run still failed at the new media-promotion regress
 and formatting. Later source changes require fresh checks, and full v1 remains
 unfinished.
 
+## Edit timeline markers
+
+Open **Timeline markers**, choose **Load markers**, then choose **Edit** on the
+marker. Edit its name, exact position and duration, color, and optional comment.
+The markers land on the sequence frame grid. **Save marker** makes one
+undoable project edit and preserves the marker ID. Omit the comment in a CLI
+update to clear it.
+
+```sh
+numera-wiz markers update --project PROJECT --sequence SEQUENCE --marker MARKER --expected-revision REVISION --name "Dialogue pickup" --at 5/4 --length 1/2 --color violet --comment "Check the cut" --replay-scope SCOPE --idempotency-key marker-edit-1
+```
+
+MCP uses `markers.update` with the same explicit marker and sequence IDs.
+This operation edits markers on the program timeline. [Pinned FilmCraft marker editor](https://github.com/storytold/filmcraft/blob/d643a886650bfbf16f24762274054575aa1e8f20/crates/engine/src/commands.rs#L2464)
+
 ## Bounded reads and history
 
 Project inspection offers `summary`, `entity` and `bin_page`. Sequence inspection
@@ -1069,18 +1382,52 @@ case-insensitive substring and preserves label/ID ordering. The query accepts
 numera-wiz --data-dir DATA projects inspect --project PROJECT --projection bin_page --bin BIN --query "assembly"
 ```
 
+Use **Filter items** in either GUI to combine up to eight conditions. Each
+condition matches the display name or item kind. For a kind, enter `bin`,
+`sequence`, or `source_binding`. **Match all conditions** requires every
+condition to match. Clear that checkbox to match any condition. **Match case**
+uses the original text; otherwise the match uses Unicode lowercase. The
+default scope is the selected bin's direct children. Enable **Search all
+project bins** to include nested items. Project-wide pages follow the bin ID,
+then the display name and item ID in each bin. The filter clears when you open
+a different bin.
+
+Save the criteria as UTF-8 JSON to run the same filter from the CLI.
+
+```json
+{
+  "conditions": [
+    {"field": "name", "operator": "contains", "text": "assembly"},
+    {"field": "kind", "operator": "equals", "text": "sequence"}
+  ],
+  "match_all": true,
+  "case_sensitive": false
+}
+```
+
+```sh
+numera-wiz --data-dir DATA assets query --project PROJECT --bin BIN --filter filter.json
+```
+
+The stdio and HTTP MCP tools use `assets.query` with `bin_id` and `filter`
+under `params` and the project ID under `project`. Omit `bin_id` in MCP or
+`--bin` in the CLI to search all project bins. Pass an unchanged filter
+and limit when requesting a subsequent page.
+
 A filtered page can be empty while a cursor remains. Each request examines at
 most `limit` bin summaries within the existing byte budget, plus one index entry
 to detect the next page. Follow the cursor with the same query and limit until
 `next_cursor` is null. Search totals are cumulative lower bounds until the last
 page reports the exact count.
 
-Use the same captured `--revision` for coherent projections. For project/sequence
-inspection, `--replace-snapshot`
-can retire an owned same-project ticket before a fresh capture. Expired cursors
-require an explicit refresh; a revision without a live ticket is not reconstructed
-from the latest head. Observed file growth and conservative write estimates can
-expire tickets early; they are not hard instantaneous disk or RSS limits.
+Use the same captured `--revision` for coherent projections. Asset queries
+and project or sequence inspections can retire your previous ticket. Pass
+its `snapshot_id` as `--replace-snapshot` to open a fresh capture.
+Use `--cursor` without `--replace-snapshot` to continue the existing capture.
+Expired cursors require an explicit refresh. A revision without a live ticket
+cannot be reconstructed from the latest head. Observed file growth and
+conservative write estimates can expire tickets early; they are not hard
+instantaneous disk or RSS limits.
 
 Edits admit at most 128 entity changes, 512 index/reference writes and a 128 KiB
 original forward/inverse patch pair. History retains at most 256 originals/32 MiB

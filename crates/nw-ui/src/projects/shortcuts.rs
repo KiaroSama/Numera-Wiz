@@ -2,9 +2,11 @@
 use super::*;
 use nw_domain::{
     projects::grid_tick,
-    shortcuts::{self, Action as EditKey, Chord, Key, Keymap, Scope},
+    shortcuts::{self, Action as EditKey, Chord, Key, Keymap},
 };
+mod editor;
 mod retained;
+use editor::ShortcutEditor;
 use retained::RetainedKeymap;
 
 #[derive(Default)]
@@ -12,6 +14,7 @@ pub(crate) struct ProjectShortcuts {
     view: Option<shortcuts::View>,
     pub(super) open: bool,
     draft: String,
+    editor: ShortcutEditor,
     composing: bool,
     retained: RetainedKeymap,
 }
@@ -39,6 +42,7 @@ impl ProjectShortcuts {
         self.draft =
             serde_json::to_string_pretty(&view.keymap).map_err(|error| error.to_string())?;
         self.view = Some(view);
+        self.editor.reset_choice();
         self.retained = RetainedKeymap::Loaded;
         Ok(())
     }
@@ -106,46 +110,56 @@ fn consume(ctx: &egui::Context, chord: Chord) -> bool {
     })
 }
 
-fn physical_key(key: Key) -> egui::Key {
-    match key {
-        Key::Left => egui::Key::ArrowLeft,
-        Key::Right => egui::Key::ArrowRight,
-        Key::Up => egui::Key::ArrowUp,
-        Key::Down => egui::Key::ArrowDown,
-        Key::Home => egui::Key::Home,
-        Key::End => egui::Key::End,
-        Key::Delete => egui::Key::Delete,
-        Key::Backspace => egui::Key::Backspace,
-        Key::Comma => egui::Key::Comma,
-        Key::Period => egui::Key::Period,
-        Key::Semicolon => egui::Key::Semicolon,
-        Key::A => egui::Key::A,
-        Key::B => egui::Key::B,
-        Key::C => egui::Key::C,
-        Key::D => egui::Key::D,
-        Key::E => egui::Key::E,
-        Key::F => egui::Key::F,
-        Key::G => egui::Key::G,
-        Key::H => egui::Key::H,
-        Key::I => egui::Key::I,
-        Key::J => egui::Key::J,
-        Key::K => egui::Key::K,
-        Key::L => egui::Key::L,
-        Key::M => egui::Key::M,
-        Key::N => egui::Key::N,
-        Key::O => egui::Key::O,
-        Key::P => egui::Key::P,
-        Key::Q => egui::Key::Q,
-        Key::R => egui::Key::R,
-        Key::S => egui::Key::S,
-        Key::T => egui::Key::T,
-        Key::U => egui::Key::U,
-        Key::V => egui::Key::V,
-        Key::W => egui::Key::W,
-        Key::X => egui::Key::X,
-        Key::Y => egui::Key::Y,
-        Key::Z => egui::Key::Z,
-    }
+macro_rules! shortcut_keys {
+    ($($key:ident => $physical:ident),+ $(,)?) => {
+        fn physical_key(key: Key) -> egui::Key {
+            match key {
+                $(Key::$key => egui::Key::$physical,)+
+            }
+        }
+
+        const SHORTCUT_KEYS: &[Key] = &[$(Key::$key),+];
+    };
+}
+
+shortcut_keys! {
+    Left => ArrowLeft,
+    Right => ArrowRight,
+    Up => ArrowUp,
+    Down => ArrowDown,
+    Home => Home,
+    End => End,
+    Delete => Delete,
+    Backspace => Backspace,
+    Comma => Comma,
+    Period => Period,
+    Semicolon => Semicolon,
+    A => A,
+    B => B,
+    C => C,
+    D => D,
+    E => E,
+    F => F,
+    G => G,
+    H => H,
+    I => I,
+    J => J,
+    K => K,
+    L => L,
+    M => M,
+    N => N,
+    O => O,
+    P => P,
+    Q => Q,
+    R => R,
+    S => S,
+    T => T,
+    U => U,
+    V => V,
+    W => W,
+    X => X,
+    Y => Y,
+    Z => Z,
 }
 
 impl WizApp {
@@ -156,57 +170,29 @@ impl WizApp {
         let mut open = true;
         egui::Window::new("Keyboard shortcuts")
             .id(egui::Id::unique("project-shortcut-settings"))
-            .collapsible(false).resizable(true).open(&mut open)
+            .collapsible(false)
+            .resizable(true)
+            .open(&mut open)
             .show(ctx, |ui| {
                 let idle = self.request_idle();
                 ui.horizontal(|ui| {
-                    if ui.add_enabled(idle, egui::Button::new("Reload saved shortcuts")).clicked() {
+                    if ui
+                        .add_enabled(idle, egui::Button::new("Reload saved shortcuts"))
+                        .clicked()
+                    {
                         self.query(shortcuts::INSPECT, json!({}), Action::ShortcutMap, ui.ctx());
                     }
-                    if ui.add_enabled(idle && self.projects.shortcuts.view.is_some(), egui::Button::new("Save shortcut overrides")).clicked() {
+                    if ui
+                        .add_enabled(
+                            idle && self.projects.shortcuts.has_draft_changes(),
+                            egui::Button::new("Save shortcut overrides"),
+                        )
+                        .clicked()
+                    {
                         self.save_shortcuts(ui.ctx());
                     }
                 });
-                let settings = &mut self.projects.shortcuts;
-                match &settings.retained {
-                    RetainedKeymap::Reading(_) => { ui.small("Loading saved shortcuts…"); }
-                    RetainedKeymap::Unavailable(message) => { ui.small(message); }
-                    _ => {}
-                }
-                let preview = shortcuts::View::new(
-                    Revision(0),
-                    Keymap::default(),
-                );
-                ui.collapsing("Effective bindings", |ui| {
-                    let view = settings.view.as_ref().unwrap_or(&preview);
-                    egui::ScrollArea::vertical().max_height(240.0).show(ui, |ui| {
-                        for scope in [Scope::Project, Scope::Timeline, Scope::Source] {
-                            ui.heading(format!("{scope:?}"));
-                            for row in view.effective.iter().filter(|row| row.scope == scope) {
-                                let label = row.chord.map_or_else(|| "Unassigned".into(), Chord::label);
-                                ui.horizontal_wrapped(|ui| {
-                                    ui.label(&row.label);
-                                    ui.monospace(label);
-                                    if let Some(alternative) = row.browser_alternative {
-                                        ui.small(format!("Browser alternative {}", alternative.label()));
-                                    }
-                                });
-                            }
-                        }
-                    });
-                });
-                if settings.view.is_some() {
-                    ui.add_enabled(idle, egui::TextEdit::multiline(&mut settings.draft).code_editor().desired_rows(8).char_limit(16 * 1024));
-                    ui.small("Use null to unassign an action. Remove an override to restore its default.");
-                    ui.horizontal(|ui| {
-                        if ui.button("Copy keymap JSON").clicked() {
-                            ui.ctx().copy_text(settings.draft.clone());
-                        }
-                        if ui.add_enabled(idle, egui::Button::new("Restore defaults in draft")).clicked() {
-                            settings.draft = "{\n  \"overrides\": []\n}".into();
-                        }
-                    });
-                }
+                self.projects.shortcuts.show_bindings(ui, idle);
             });
         self.projects.shortcuts.open = open;
     }
@@ -216,17 +202,14 @@ impl WizApp {
         let Some(view) = &settings.view else {
             return;
         };
-        let input = nw_domain::commands::decode_json(settings.draft.as_bytes())
-            .and_then(nw_domain::commands::parse::<Keymap>)
-            .and_then(|keymap| {
-                keymap.validate()?;
-                let input = shortcuts::Update {
-                    expected_revision: view.revision,
-                    keymap,
-                };
-                serde_json::to_value(input)
-                    .map_err(|error| nw_domain::projects::invalid(error.to_string()))
-            });
+        let input = settings.draft_keymap().and_then(|keymap| {
+            let input = shortcuts::Update {
+                expected_revision: view.revision,
+                keymap,
+            };
+            serde_json::to_value(input)
+                .map_err(|error| nw_domain::projects::invalid(error.to_string()))
+        });
         match input {
             Ok(params) => self.mutate(shortcuts::UPDATE, params, Action::ShortcutMap, ctx),
             Err(error) => self.error = Some(error.message),

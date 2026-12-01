@@ -11,6 +11,10 @@ use std::{
 mod source_scope;
 mod tests;
 
+pub(crate) use source_scope::coverage::{
+    write_baseline as write_candidate_coverage, write_observed,
+};
+
 const MAX_DOCUMENT_BYTES: u64 = 64 * 1024 * 1024;
 const RUN_ORIGIN: &str = "https://github.com/KiaroSama/Numera-Wiz/actions/runs/";
 const CASE_FIELDS: [&str; 8] = [

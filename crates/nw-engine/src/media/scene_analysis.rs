@@ -159,6 +159,14 @@ impl Engine {
                 "Identified FFmpeg lacks the scene analysis filters",
             ));
         }
+        let encoders =
+            super::listing(self, "-encoders", super::Listing::Codecs, cancel.clone()).await?;
+        if !encoders.contains("rawvideo") {
+            return Err(DomainError::new(
+                "COMPONENT_UNAVAILABLE",
+                "Identified FFmpeg lacks the raw video sink for scene analysis",
+            ));
+        }
         let admission::RegisteredInput {
             input,
             source,
@@ -214,6 +222,10 @@ impl Engine {
                 "passthrough",
                 "-map_metadata",
                 "-1",
+                "-c:v",
+                "rawvideo",
+                "-threads:v",
+                "1",
                 "-f",
                 "null",
                 "-",

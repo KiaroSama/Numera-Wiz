@@ -72,7 +72,7 @@ strict schemas and typed JSON responses as request/MCP. Run any command with
 | `media capabilities clear --fingerprint SHA` | Clear the matching component report from owner memory. |
 | `chapters inspect --asset ID` | Read exact chapter ticks, time bases and tags from the registered probe. |
 | `chapters wave-cues --asset ID` | Read original RIFF or RF64 cue sample offsets, recorded region lengths and labels. |
-| `chapters export --asset ID` | Return UTF-8 FFmetadata and its SHA-256 digest. |
+| `chapters export --asset ID` | Return original or retimed UTF-8 FFmetadata and its SHA-256 digest. |
 | `interchange export-ale --asset ID [--asset ID] [--frame-rate 24] [--out PATH]` | Export selected registered asset metadata as an Avid Log Exchange document with its digest. |
 | `chapters import --asset ID --out PATH --ffmetadata CHAPTERS.txt` | Review a chapter replacement in a new Matroska file. Add `--include-global-metadata` to apply authored container tags from the document. |
 | `chapters remove --asset ID --out PATH` | Review a stream-copy plan that removes chapters and preserves the retained streams and their metadata. |
@@ -181,6 +181,9 @@ against the configuration file's directory. The report contains the versioned
 settings and any malformed, unknown, duplicate or unresolved assignments with
 their line numbers. The shipped FFmWiz template leaves its two paths blank.
 The `input_valid` field records whether the import has line or path errors.
+The report calls out the effective request for `de` audio selection and whether
+the configuration groups tags, chapters and dispositions for preservation or
+omission. These policy notes apply to the last valid assignment of each field.
 The `--out` option creates a new report file.
 
 The desktop and browser workspaces also have an **Import FFmWiz settings** panel
@@ -189,8 +192,17 @@ engine to review the same settings and line diagnostics.
 
 Register the media source, then use its ID to review an admitted packet-copy
 configuration. The import must name that source and its new output. Set both
-codecs to `copy` and choose the audio and subtitle tracks explicitly. FFmWiz
-numeric track choices start at zero within each stream type.
+codecs to `copy`. FFmWiz numeric track choices start at zero within each
+stream type.
+
+For duplicate-only audio selection, use `audio_tracks=d`. The planner keeps
+the first original track from each group with matching decoded signal, packet
+timing and content, codec, tags and dispositions. It retains small or
+uncertain tracks and tracks labeled for different languages. This review
+requires current audio analysis and Cleanup access and covers at most 16
+original audio streams. Sparse removal settings `e`, `de` and `ed` remain
+available in import reports and receive an unsupported-profile error when
+planned.
 
 ```text
 numera-wiz jobs plan --asset REGISTERED_ID --file imported-job.json
@@ -198,8 +210,8 @@ numera-wiz jobs plan --asset REGISTERED_ID --file imported-job.json
 
 The planner returns the same review and semantic hash as an equivalent
 `streams clean` request. Submit the reviewed ID and hash with `jobs submit`.
-Missing fields and settings that require an encode or analysis profile return
-a field error immediately. Import itself continues to describe all 40 fields.
+Missing fields and unsupported settings return a field error. Import itself
+continues to describe all 40 fields.
 
 ## Canonical operations
 
@@ -327,6 +339,12 @@ Review `added_tracks` for the source digest, original stream indices, and first
 output index of each group. Submit the returned plan ID and hash through
 `jobs submit`. The executor independently compares packet data, timing and codec
 parameters for each retained and appended stream before publishing.
+
+An original MP4/M4V with qualified MPEG-4 Part 2 video can append one AAC-LC
+audio track from a registered self-contained M4A. The track must start at zero,
+carry mono or stereo at 44.1 or 48 kHz, and have a reproducible language and
+default disposition. Keep the output in the original MP4 family. Subtitle
+conversion and other audio profiles require a separate request.
 
 Use `streams replace --file replace.json` with the same `target`, `output` and
 `conversion` fields to combine removals and additions. `remove` accepts
@@ -818,10 +836,15 @@ inspect any retained receipt before changing parameters. Large paged discovery
 and automatic output directory creation remain in development.
 
 Use returned registered asset IDs with `streams report`, `streams clean` and
-explicit batch planning. For a complete snapshot with successful intake, use
+explicit batch planning. For a complete snapshot, use
 `batches plan-folder --file folder-batch.json` to derive a cleanup batch for an
-existing separate output directory. Review the exclusions and submit the
-returned `plan.id` and `plan.hash` through the ordinary batch commands. Set
+existing separate output directory. The default failure policy rejects failed
+intake. Explicit `continue_with_rejected` keeps each failed intake row in the
+frozen plan and final result under `folder_intake`, with its snapshot row and
+typed error. Successfully admitted files can finish independently. `batches
+wait` reports a partial failure if intake included an unsuccessful candidate.
+Review the exclusions and submit the returned `plan.id` and `plan.hash`
+through the ordinary batch commands. Set
 `"output_layout": "preserve_tree"` to mirror the registered source paths under
 precreated output subdirectories. An occupied filename gets an available
 numbered suffix. Set `"copy_companions": true` to include the inventoried
@@ -927,6 +950,40 @@ controls. This evidence does not qualify a rendered output, media job acceptance
 the standard offline profile or all current CI checks.
 
 
+### Cut an exact picture interval
+
+`media cut` defaults to copying from an original keyframe. For a picture
+start between keyframes, choose an original frame timestamp and run
+`media cut --asset ID --start 3/4 --end 5/4 --out /exports/cut.mkv --strategy accurate --video-stream 0 --drop-audio --drop-chapters`.
+The accurate mode decodes a bounded Matroska FFV1 selection, encodes it
+losslessly, and verifies every retained decoded picture and rebased frame
+clock. The source must have at most 64 decoded frames in the admitted
+`yuv420p` millisecond profile. The output contains one video stream, with
+other streams and chapters omitted by this picture-only policy.
+
+The `media.cut` request uses `"strategy":"accurate"` and
+`"picture":{"stream_index":0,"audio":"drop"}`. Review and submit with the
+usual job plan ID and hash. An access profile also needs `media.retime`
+permission because this mode uses the shared native picture retime plan.
+
+### Retime a chapter document
+
+Save the original chapter document with `chapters export --asset ID --out original.ffmetadata`
+if you want to restore the chapter clock later. To work with retained source
+ranges, save a JSON array of time windows such as
+`[{"start":{"num":"0","den":"1"},"end":{"num":"1","den":"2"}},{"start":{"num":"1","den":"1"},"end":{"num":"2","den":"1"}}]`.
+Run `chapters export --asset ID --keep-ranges ranges.json --out retimed.ffmetadata`.
+The shared cleanup workspace also accepts that array. The MCP request uses
+`keep_ranges` with the same array of exact times.
+
+The export clips each chapter to the retained ranges, compresses removed gaps,
+and preserves its title and tags. A chapter spanning a gap remains one chapter
+on the compressed clock. Import the document into a registered output asset
+that uses that clock with `chapters import --asset ID --out /exports/titled.mkv --ffmetadata retimed.ffmetadata`,
+reviewing the unchanged media streams before submission. The original document
+can restore the original chapter times in a new file with the original extent.
+
+
 ### Split a video without re-encoding
 
 Run `numera-wiz media split --file split.json`. Use a registered Matroska
@@ -949,6 +1006,13 @@ A split requires two to sixteen nonoverlapping intervals. The end of each
 interval is exclusive. Each start must already be a keyframe. Inspect the
 result, then use `batches submit` with its plan ID and hash. A rejected
 part blocks submission and each accepted job independently verifies its output.
+
+To enter cuts instead of the intervals to keep, supply `removed_ranges`
+in place of `outputs`. Give it a rational `window` with `start` and `end`
+fields, a list of half-open `ranges` to remove, and one `destinations` path
+per retained interval in source order. The review clips removals to the window
+and combines overlapping removals. A window with no retained intervals has no
+output plan. The same keyframe, Matroska and chapter-drop policies apply.
 
 
 ### Burn SubRip captions into a Matroska video
@@ -1153,6 +1217,11 @@ Capture a folder with `assets register-folder`, then run
   "failure_policy": "reject_all"
 }
 ```
+
+Choose `"container":"source"` to keep MP4 and Matroska together in the same
+batch. Each output matches the admitted container family for its own file.
+Unsupported combinations appear as per-file review errors. A fixed `mp4` or
+`matroska` value uses that container for every output.
 
 The output directory must already exist outside the intake tree. Inspect
 each proposed file and any excluded intake entry. Submit the returned batch

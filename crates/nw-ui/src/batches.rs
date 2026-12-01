@@ -4,8 +4,8 @@ use eframe::egui;
 use nw_domain::{
     batches::{
         BatchPlanReview, BatchResult, BatchSummary, CleanBatchInput, CleanFolderBatchInput,
-        ExtractBatchInput, ExtractBatchItem, ExtractKind, ExtractSelector, FailurePolicy,
-        FolderBatchExclusion, FolderBatchReview, ItemInput, UnresolvedPolicy,
+        CleanupOutcome, ExtractBatchInput, ExtractBatchItem, ExtractKind, ExtractSelector,
+        FailurePolicy, FolderBatchExclusion, FolderBatchReview, ItemInput, UnresolvedPolicy,
     },
     ingest::FolderReview,
     views::{AssetSummary, SnapshotPage},
@@ -712,16 +712,46 @@ impl WizApp {
                     ui.strong(format!("Batch {}: {}/{} finished",result.id,result.finished,result.total));
                     ui.label(format!("{} succeeded | {} skipped | {} failed | {} cancelled | {} interrupted",
                         result.succeeded,result.skipped,result.failed,result.cancelled,result.interrupted));
-                    ui.label(format!("Verified successful inputs: {} bytes | outputs: {} bytes | output minus input: {} bytes",
+                    ui.label(format!("Verified media inputs: {} bytes | outputs: {} bytes | output minus input: {} bytes",
                         result.successful_video_input_bytes,result.successful_video_output_bytes,result.successful_video_size_delta_bytes));
+                    let media = &result.media;
+                    if media.remuxed + media.copied_unchanged + media.skipped_no_audio_match > 0 {
+                        ui.label(format!("{} remuxed | {} copied unchanged | {} skipped with no matching audio",
+                            media.remuxed,media.copied_unchanged,media.skipped_no_audio_match));
+                    }
+                    let companions = &result.companions;
+                    if companions.total > 0 {
+                        ui.label(format!("Companions: {} copied | {} skipped | {} failed | {} cancelled | {} interrupted",
+                            companions.copied,companions.skipped,companions.failed,companions.cancelled,companions.interrupted));
+                        ui.label(format!("Verified companion inputs: {} bytes | outputs: {} bytes",
+                            companions.successful_input_bytes,companions.successful_output_bytes));
+                    }
                     if !result.complete && ui.add_enabled(idle,egui::Button::new("Request batch cancellation")).clicked() {
                         self.mutate("batches.cancel",json!({"id":result.id}),Action::BatchCancel,ui.ctx());
                     }
                     egui::ScrollArea::vertical().id_salt("batch-result").max_height(180.0).show(ui,|ui| {
+                        if let Some(intake) = &result.folder_intake {
+                            ui.collapsing(format!("{} failed folder intake rows", intake.failures.len()), |ui| {
+                                ui.label(format!("Folder snapshot {}", intake.snapshot_id));
+                                for failure in &intake.failures {
+                                    let row = self.batch.folder.as_ref()
+                                        .filter(|folder| folder.snapshot.id == intake.snapshot_id)
+                                        .and_then(|folder| folder.snapshot.entries.get(failure.index as usize))
+                                        .map_or_else(|| format!("Row {}", failure.index + 1), |entry| entry.relative_path.clone());
+                                    ui.label(format!("{row} | {} | {}", crate::folders::outcome_label(failure.outcome), failure.error_code));
+                                }
+                            });
+                        }
                         for item in &result.items {
                             ui.horizontal(|ui| {
                                 let kind = if item.companion.is_some() { " | Companion" } else { "" };
-                                ui.label(format!("{}. {} | {}{kind}",item.index+1,item.output_name,state_label(&item.state)));
+                                let state = match item.cleanup_outcome {
+                                    Some(CleanupOutcome::Remuxed) => "Remuxed",
+                                    Some(CleanupOutcome::CopiedUnchanged) => "Copied unchanged",
+                                    Some(CleanupOutcome::SkippedNoAudioMatch) => "Skipped with no matching audio",
+                                    None => state_label(&item.state),
+                                };
+                                ui.label(format!("{}. {} | {state}{kind}",item.index+1,item.output_name));
                                 if let Some(id) = &item.job_id
                                     && ui.add_enabled(idle,egui::Button::new("Job details")).clicked() {
                                     self.query("jobs.inspect",json!({"id":id}),Action::Inspect,ui.ctx());
@@ -739,7 +769,7 @@ impl WizApp {
                     ui.collapsing("Accepted batch history",|ui| {
                         let mut selected = None;
                         for item in &self.batch.history {
-                            if ui.add_enabled(idle,egui::Button::new(format!("{} | {} candidates",item.id,item.total))).clicked() {
+                            if ui.add_enabled(idle,egui::Button::new(format!("{} | {} reviewed candidates",item.id,item.total))).clicked() {
                                 selected = Some(item.id.clone());
                             }
                         }

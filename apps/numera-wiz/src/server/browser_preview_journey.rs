@@ -1,6 +1,10 @@
 //! Hosted Chrome decodes real source and program windows served by the protected Rust owner.
 #[path = "browser_preview_journey/cli.rs"]
 mod cli;
+#[path = "browser_preview_journey/fractional.rs"]
+mod fractional;
+#[path = "../../../../test-support/hosted_fixture_receipt.rs"]
+mod hosted_fixture_receipt;
 #[path = "browser_preview_journey/native_decode.rs"]
 mod native_decode;
 #[path = "browser_preview_journey/scenes.rs"]
@@ -15,7 +19,7 @@ use tokio_util::sync::CancellationToken;
 
 const COMPONENTS: &str = "NW_BROWSER_PREVIEW_COMPONENTS";
 const CHROME_CONTINUOUS: &str = r#"
-const [bearer, input, finish] = arguments;
+const [bearer, input, position, finish] = arguments;
 function waiting(video, name, start) {
     return new Promise((resolve, reject) => {
         const timer = setTimeout(() => reject(new Error(name + ' deadline')), 4500);
@@ -39,7 +43,7 @@ function waiting(video, name, start) {
     document.body.append(video);
     try {
         await waiting(video, 'loadeddata', () => video.src = url);
-        await waiting(video, 'seeked', () => video.currentTime = 5.5);
+        await waiting(video, 'seeked', () => video.currentTime = position);
         const canvas = document.createElement('canvas');
         canvas.width = 320;
         canvas.height = 180;
@@ -306,6 +310,12 @@ pub(super) async fn run(client: &reqwest::Client, base: &str, route: &str, evide
 
     let selected = program_fixture(service, &browser, &scope, &asset["id"]).await;
     let scene_edits = scenes::verify(service, &program, fixture.root.path()).await;
+    hosted_fixture_receipt::emit(
+        "direct-owner",
+        &program,
+        &Path::new(&components).join("ffprobe"),
+        scene_edits["hosted_fixture_cases"].clone(),
+    );
     let program_report = driver(
         client,
         base,
@@ -471,7 +481,7 @@ pub(super) async fn run(client: &reqwest::Client, base: &str, route: &str, evide
         base,
         reqwest::Method::POST,
         &format!("{route}/execute/async"),
-        json!({"script":CHROME_CONTINUOUS,"args":[bearer,playback_input]}),
+        json!({"script":CHROME_CONTINUOUS,"args":[bearer,playback_input,5.5]}),
     )
     .await;
     assert_eq!(
@@ -575,6 +585,16 @@ pub(super) async fn run(client: &reqwest::Client, base: &str, route: &str, evide
         "STALE_REVISION"
     );
 
+    let fractional = fractional::run(
+        client,
+        (base, route),
+        &fixture,
+        (&browser, &scope, bearer),
+        &asset["id"],
+        Path::new(&components),
+    )
+    .await;
+
     let last = reports.last().unwrap();
     let segment = format!(
         "{}/api/v1/previews/{}/mp4",
@@ -606,7 +626,7 @@ pub(super) async fn run(client: &reqwest::Client, base: &str, route: &str, evide
         evidence.join("source-preview-chrome.json"),
         serde_json::to_vec_pretty(
             &json!({"cases":reports,"missing_bearer_denied":true,"changed_source_denied":true,
-                    "typed_cli":cli_saves,"scene_edits":scene_edits,
+                    "typed_cli":cli_saves,"scene_edits":scene_edits,"fractional_program":fractional,
                     "program":{"chrome":program_report,"decoded_audio_window_peaks":peaks,"stale_revision_denied":true,
                         "continuous":{"bytes":streamed.len(),"verified_frame_index":132,"stale_revision_denied":true,
                             "monitor_bearer_and_revision_checked":true,"chrome":long_browser,"retained_native_decoder":native_stream}}}),

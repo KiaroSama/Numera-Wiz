@@ -9,6 +9,9 @@ pub(super) fn process_lifetime_uncertain(error: &DomainError) -> bool {
             | "PROCESS_WAIT_FAILED"
             | "PROCESS_CAPTURE_FAILED"
             | "PROCESS_LAUNCH_FAILED"
+            | "TREE_SETTLEMENT_UNCERTAIN"
+            | "SESSION_SETTLEMENT_UNCERTAIN"
+            | "RELAY_SETTLEMENT_UNCERTAIN"
     )
 }
 
@@ -215,6 +218,9 @@ pub(super) async fn exercise_uncertain_cancellation() {
         "PROCESS_WAIT_FAILED",
         "PROCESS_CAPTURE_FAILED",
         "PROCESS_LAUNCH_FAILED",
+        "TREE_SETTLEMENT_UNCERTAIN",
+        "SESSION_SETTLEMENT_UNCERTAIN",
+        "RELAY_SETTLEMENT_UNCERTAIN",
     ] {
         let error = DomainError::new(code, "deterministic supervisor lifetime result");
         assert!(process_lifetime_uncertain(&error));
@@ -240,6 +246,7 @@ pub(super) async fn exercise_uncertain_cancellation() {
         .store
         .issue_scope(&service.owner().principal, service.clock.now().unwrap())
         .unwrap();
+    super::nvidia::exercise_admission_boundaries(&service, &scope).await;
     let permit = service.heavy.clone().acquire_owned().await.unwrap();
     service.pending.fetch_add(1, Ordering::AcqRel);
     let running = Pending(service.pending.clone());

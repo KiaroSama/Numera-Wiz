@@ -1,5 +1,10 @@
 //! Suspended launch, private Job and coordinator-owned overlapped output.
-use super::{super::error, OutputReader};
+mod input;
+use super::{
+    super::{error, held},
+    OutputReader,
+};
+use crate::process::ComputeEnvironment;
 use nw_domain::{DomainError, Result};
 use std::{
     os::windows::{ffi::OsStrExt, io::BorrowedHandle, process::ExitStatusExt},
@@ -10,13 +15,13 @@ use std::{
 use windows_sys::Win32::{
     Foundation::{
         CloseHandle, ERROR_BROKEN_PIPE, ERROR_INSUFFICIENT_BUFFER, ERROR_IO_PENDING,
-        ERROR_NOT_FOUND, ERROR_OPERATION_ABORTED, ERROR_PIPE_CONNECTED, GENERIC_READ,
-        GENERIC_WRITE, HANDLE, HANDLE_FLAG_INHERIT, INVALID_HANDLE_VALUE, SetHandleInformation,
-        WAIT_FAILED, WAIT_OBJECT_0, WAIT_TIMEOUT,
+        ERROR_NOT_FOUND, ERROR_OPERATION_ABORTED, ERROR_PIPE_CONNECTED, GENERIC_WRITE, HANDLE,
+        HANDLE_FLAG_INHERIT, INVALID_HANDLE_VALUE, SetHandleInformation, WAIT_FAILED,
+        WAIT_OBJECT_0, WAIT_TIMEOUT,
     },
     Storage::FileSystem::{
-        CreateFileW, FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OVERLAPPED, FILE_SHARE_READ,
-        FILE_SHARE_WRITE, OPEN_EXISTING, PIPE_ACCESS_INBOUND, ReadFile,
+        CreateFileW, FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OVERLAPPED, OPEN_EXISTING,
+        PIPE_ACCESS_INBOUND, ReadFile,
     },
     System::{
         IO::{CancelIoEx, GetOverlappedResultEx, OVERLAPPED},
@@ -479,14 +484,32 @@ impl OwnedChild {
     pub(in crate::process::media_session) fn spawned(&self) -> bool {
         self.spawned
     }
-    #[expect(
-        unsafe_code,
-        reason = "Create a suspended process with explicit argv/environment/stdio whitelist; retain raw process/thread/job before any fallible assignment or resume"
-    )]
     pub(in crate::process::media_session) fn launch(
         &mut self,
         program: &Path,
         args: &[String],
+    ) -> Result<(OutputReader, OutputReader)> {
+        self.launch_with_input(program, args, None)
+    }
+
+    pub(in crate::process::media_session) fn launch_seekable(
+        &mut self,
+        program: &Path,
+        args: &[String],
+        held: &held::Input,
+    ) -> Result<(OutputReader, OutputReader)> {
+        self.launch_with_input(program, args, Some(held))
+    }
+
+    #[expect(
+        unsafe_code,
+        reason = "Create a suspended process with explicit argv/environment/stdio whitelist; retain raw process/thread/job before any fallible assignment or resume"
+    )]
+    fn launch_with_input(
+        &mut self,
+        program: &Path,
+        args: &[String],
+        held: Option<&held::Input>,
     ) -> Result<(OutputReader, OutputReader)> {
         let application = wide(program.as_os_str())?;
         let cwd = wide(
@@ -496,7 +519,7 @@ impl OwnedChild {
                 .as_os_str(),
         )?;
         let mut command_line = command_line(program, args)?;
-        let environment = environment()?;
+        let environment = environment(held.and_then(|held| held.compute.as_ref()))?;
         // SAFETY: unnamed noninherited private job; stored immediately.
         self.job
             .adopt(unsafe { CreateJobObjectW(ptr::null(), ptr::null()) })?;
@@ -517,19 +540,7 @@ impl OwnedChild {
         let nonce = uuid::Uuid::new_v4().simple().to_string();
         let stdout = self.outputs[0].prepare(&nonce, 0)?;
         let stderr = self.outputs[1].prepare(&nonce, 1)?;
-        let nul = [b'N' as u16, b'U' as u16, b'L' as u16, 0];
-        // SAFETY: documented NUL device; synchronous read-only child stdin.
-        self.stdin.adopt(unsafe {
-            CreateFileW(
-                nul.as_ptr(),
-                GENERIC_READ,
-                FILE_SHARE_READ | FILE_SHARE_WRITE,
-                ptr::null(),
-                OPEN_EXISTING,
-                0,
-                ptr::null_mut(),
-            )
-        })?;
+        self.stdin = input::prepare(held.map(|held| &held.file))?;
         let handles = [
             self.stdin.raw()?,
             self.outputs[0].writer.raw()?,
@@ -604,6 +615,9 @@ impl OwnedChild {
             return Err(failure("AssignProcessToJobObject", last_code()));
         }
         self.assigned = true;
+        if let Some(held) = held {
+            held.revalidate_executable()?;
+        }
         // SAFETY: this is the original CREATE_SUSPENDED primary thread. Only a
         // previous count of1 proves our single resume enabled execution.
         let resumed = unsafe { ResumeThread(self.thread.raw()?) };
@@ -783,8 +797,13 @@ fn command_line(program: &Path, args: &[String]) -> Result<Vec<u16>> {
     result.push(0);
     Ok(result)
 }
-fn environment() -> Result<Vec<u16>> {
+fn environment(compute: Option<&ComputeEnvironment>) -> Result<Vec<u16>> {
     let mut result = Vec::new();
+    if let Some(compute) = compute {
+        result.extend("CUDA_VISIBLE_DEVICES=".encode_utf16());
+        result.extend(compute.nvidia_device.encode_utf16());
+        result.push(0);
+    }
     for key in ["LANG", "SystemRoot", "TEMP", "TMP", "WINDIR"] {
         if let Some(value) = std::env::var_os(key) {
             let value = value.encode_wide().collect::<Vec<_>>();

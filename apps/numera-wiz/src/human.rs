@@ -1,11 +1,16 @@
 //! Ordinary composable CLI commands lower to the existing canonical request port.
 use crate::{client::NativeClient, print_response};
+#[cfg(test)]
+mod bin_rename_tests;
 mod maintenance;
 mod preview_export;
 mod projects;
 mod timeline;
+mod viewport;
 use anyhow::Result;
 use clap::{Args, Subcommand};
+mod events;
+pub use events::Events;
 pub use maintenance::Maintenance;
 use nw_domain::{
     DomainError,
@@ -56,7 +61,7 @@ pub struct Page {
     limit: u32,
     #[arg(long)]
     cursor: Option<String>,
-    #[arg(long)]
+    #[arg(long, conflicts_with = "cursor")]
     replace_snapshot: Option<String>,
 }
 impl Page {
@@ -102,7 +107,7 @@ pub enum Media {
         #[command(flatten)]
         probe: ProbePolicy,
     },
-    /// Review an exact original-keyframe Matroska packet cut with chapters dropped.
+    /// Review a Matroska keyframe copy cut or an exact FFV1 picture cut.
     Cut {
         #[arg(long)]
         asset: String,
@@ -114,8 +119,14 @@ pub enum Media {
         out: PathBuf,
         #[arg(long)]
         drop_chapters: bool,
+        #[arg(long, default_value = "copy", value_parser = ["copy", "accurate"])]
+        strategy: String,
+        #[arg(long)]
+        video_stream: Option<u32>,
+        #[arg(long)]
+        drop_audio: bool,
     },
-    /// Review H.264, HEVC or AV1 CPU export with optional AAC.
+    /// Review SDR video export from a typed encode document with CPU or required NVIDIA settings.
     Encode {
         #[arg(long)]
         file: PathBuf,
@@ -352,12 +363,15 @@ pub enum Chapters {
         #[arg(long)]
         asset: String,
     },
-    /// Return an FFmetadata document and its SHA-256 digest.
+    /// Return an original or retimed FFmetadata document and its SHA-256 digest.
     Export {
         #[arg(long)]
         asset: String,
         #[arg(long)]
         include_global_metadata: bool,
+        /// Use a JSON file of retained source ranges to rebase the chapter clock.
+        #[arg(long)]
+        keep_ranges: Option<PathBuf>,
         /// Save the verified FFmetadata document to a new client-side file.
         #[arg(long)]
         out: Option<PathBuf>,
@@ -439,12 +453,53 @@ pub enum Assets {
         #[command(flatten)]
         identity: MutationIdentity,
     },
+    /// Import a file and place one of its physical streams in the same project revision.
+    ImportAndPlace {
+        #[command(flatten)]
+        context: projects::WriteContext,
+        #[arg(
+            long,
+            conflicts_with = "upload_id",
+            required_unless_present = "upload_id"
+        )]
+        path: Option<PathBuf>,
+        #[arg(long)]
+        upload_id: Option<String>,
+        #[arg(long)]
+        sequence: String,
+        #[arg(long)]
+        track: String,
+        #[arg(long)]
+        stream_index: u32,
+        #[arg(long)]
+        source_start: String,
+        #[arg(long)]
+        source_end: String,
+        #[arg(long)]
+        at: String,
+        #[command(flatten)]
+        probe: ProbePolicy,
+    },
     List {
         #[command(flatten)]
         page: Page,
     },
     Inspect {
         id: String,
+    },
+    /// Filter a project's item names or kinds, optionally within one bin.
+    Query {
+        #[command(flatten)]
+        context: projects::ReadContext,
+        #[arg(long)]
+        bin: Option<String>,
+        /// UTF-8 JSON with conditions, match_all and case_sensitive.
+        #[arg(long)]
+        filter: PathBuf,
+        #[arg(long, default_value_t = 128)]
+        limit: usize,
+        #[arg(long)]
+        cursor: Option<String>,
     },
     /// Read authored asset logging fields in a project revision.
     Metadata {
@@ -463,6 +518,24 @@ pub enum Assets {
         asset: String,
         #[arg(long)]
         file: PathBuf,
+    },
+    /// Verify a registered candidate against one retained timeline source.
+    RelinkReview {
+        #[arg(long)]
+        project: String,
+        #[arg(long)]
+        revision: String,
+        #[arg(long)]
+        source: String,
+        #[arg(long)]
+        candidate_asset: String,
+    },
+    /// Apply an exact same-content relink from a reviewed JSON response.
+    Relink {
+        #[command(flatten)]
+        context: projects::WriteContext,
+        #[arg(long)]
+        review: PathBuf,
     },
     /// Suggest a new output without creating it.
     Output {
@@ -667,6 +740,7 @@ pub enum Command {
     Markers(Markers),
     History(History),
     Shortcuts(Shortcuts),
+    Events(Events),
     Media(Media),
     Previews(Previews),
     Chapters(Chapters),
@@ -714,6 +788,7 @@ pub fn prepare(command: Command) -> Result<Request> {
         Command::Tracks(command) => command.prepare()?,
         Command::Markers(command) => command.prepare()?,
         Command::History(command) => command.prepare()?,
+        Command::Events(command) => command.prepare()?,
         Command::Shortcuts(Shortcuts::Inspect) => query(nw_domain::shortcuts::INSPECT, json!({})),
         Command::Shortcuts(Shortcuts::Update {
             keymap,
@@ -745,11 +820,17 @@ pub fn prepare(command: Command) -> Result<Request> {
         Command::Chapters(Chapters::Export {
             asset,
             include_global_metadata,
+            keep_ranges,
             ..
-        }) => query(
-            "chapters.export",
-            json!({"asset_id":asset,"include_global_metadata":include_global_metadata}),
-        ),
+        }) => {
+            let mut params =
+                json!({"asset_id":asset,"include_global_metadata":include_global_metadata});
+            if let Some(path) = keep_ranges {
+                let ranges: Vec<nw_domain::time::TimeRange> = commands::parse(document(&path)?)?;
+                params["keep_ranges"] = json!(ranges);
+            }
+            query("chapters.export", params)
+        }
         Command::Chapters(Chapters::Remove { asset, out }) => query(
             "chapters.remove",
             json!({"asset_id":asset,"output":native_path(&out)?}),
@@ -844,8 +925,8 @@ pub fn prepare(command: Command) -> Result<Request> {
             query("media.join", serde_json::to_value(input)?)
         }
         Command::Media(Media::Split { file }) => {
-            let mut input: nw_domain::packet_cut::SplitInput = commands::parse(document(&file)?)?;
-            input.validate()?;
+            let input: nw_domain::packet_cut::SplitInput = commands::parse(document(&file)?)?;
+            let mut input = input.resolve()?;
             for item in &mut input.outputs {
                 item.output = native_path(Path::new(&item.output))?;
             }
@@ -864,26 +945,46 @@ pub fn prepare(command: Command) -> Result<Request> {
             end,
             out,
             drop_chapters,
+            strategy,
+            video_stream,
+            drop_audio,
         }) => {
+            use nw_domain::packet_cut::{AccuratePicture, ChapterPolicy, CutInput, CutStrategy};
+            use nw_domain::video_retime::AudioPolicy;
             if !drop_chapters {
                 return Err(anyhow::anyhow!(
-                    "Select --drop-chapters for this packet-copy policy"
+                    "Select --drop-chapters for this cut policy"
                 ));
             }
             let range = nw_domain::time::TimeRange {
                 start: projects::rational(&start)?,
                 end: projects::rational(&end)?,
             };
-            nw_domain::packet_cut::validate(range)?;
-            query(
-                "media.cut",
-                json!(nw_domain::packet_cut::CutInput {
-                    asset_id: asset,
-                    range,
-                    output: native_path(&out)?,
-                    chapters: nw_domain::packet_cut::ChapterPolicy::Drop,
-                }),
-            )
+            let (strategy, picture) = match (strategy.as_str(), video_stream, drop_audio) {
+                ("copy", None, false) => (CutStrategy::Copy, None),
+                ("accurate", Some(stream_index), true) => (
+                    CutStrategy::Accurate,
+                    Some(AccuratePicture {
+                        stream_index,
+                        audio: AudioPolicy::Drop,
+                    }),
+                ),
+                _ => {
+                    return Err(anyhow::anyhow!(
+                        "Use --video-stream and --drop-audio with --strategy accurate"
+                    ));
+                }
+            };
+            let cut = CutInput {
+                asset_id: asset,
+                output: native_path(&out)?,
+                range,
+                chapters: ChapterPolicy::Drop,
+                strategy,
+                picture,
+            };
+            cut.picture_retime()?;
+            query("media.cut", json!(cut))
         }
         Command::Media(Media::PreviewFrame {
             asset,
@@ -1115,6 +1216,38 @@ pub fn prepare(command: Command) -> Result<Request> {
             identity.apply(&mut request)?;
             request
         }
+        Command::Assets(Assets::ImportAndPlace {
+            context,
+            path,
+            upload_id,
+            sequence,
+            track,
+            stream_index,
+            source_start,
+            source_end,
+            at,
+            probe,
+        }) => {
+            use nw_domain::projects::import_place as model;
+            let mut media = json!({
+                "path":path.as_deref().map(native_path).transpose()?,
+                "upload_id":upload_id,
+            });
+            probe.apply(&mut media)?;
+            let input = model::Input {
+                media: nw_domain::commands::parse(media)?,
+                sequence_id: nw_domain::projects::EntityId::parse(sequence)?,
+                track_id: nw_domain::projects::EntityId::parse(track)?,
+                stream_index,
+                source_range: nw_domain::projects::SourceSpan {
+                    start: projects::rational(&source_start)?,
+                    end: projects::rational(&source_end)?,
+                },
+                sequence_start: projects::rational(&at)?,
+            };
+            input.validate()?;
+            context.request(model::COMMAND, serde_json::to_value(input)?)?
+        }
         Command::Assets(Assets::RegisterFolder {
             path,
             recursive,
@@ -1136,6 +1269,23 @@ pub fn prepare(command: Command) -> Result<Request> {
         }
         Command::Assets(Assets::List { page }) => query("assets.list", page.params()),
         Command::Assets(Assets::Inspect { id }) => query("assets.inspect", json!({"id":id})),
+        Command::Assets(Assets::Query {
+            context,
+            bin,
+            filter,
+            limit,
+            cursor,
+        }) => {
+            use nw_domain::projects::{EntityId, asset_query};
+            let filter: asset_query::Filter = commands::parse(document(&filter)?)?;
+            filter.validate()?;
+            projects::read_request(
+                context,
+                asset_query::COMMAND,
+                json!({"bin_id":bin.map(EntityId::parse).transpose()?,"filter":filter,
+                    "limit":limit,"cursor":cursor}),
+            )?
+        }
         Command::Assets(Assets::Metadata {
             project,
             revision,
@@ -1169,6 +1319,55 @@ pub fn prepare(command: Command) -> Result<Request> {
                     fields
                 }),
             )?
+        }
+        Command::Assets(Assets::RelinkReview {
+            project,
+            revision,
+            source,
+            candidate_asset,
+        }) => {
+            use nw_domain::projects::{self as model, relink};
+            model::validate_id(&project)?;
+            let input = relink::ReviewInput {
+                source_id: model::EntityId::parse(source)?,
+                candidate_asset_id: candidate_asset,
+                revision: model::Revision::parse(&revision)?,
+            };
+            input.validate()?;
+            let mut request = query(relink::REVIEW, serde_json::to_value(input)?);
+            request.project = Some(commands::ProjectRef {
+                id: project,
+                expected_revision: None,
+            });
+            request
+        }
+        Command::Assets(Assets::Relink { context, review }) => {
+            use nw_domain::projects::{self as model, relink};
+            let raw = document(&review)?;
+            let proof = if raw.get("ok").is_some() {
+                let response: Response = commands::parse(raw)?;
+                if !response.ok || response.error.is_some() || response.receipt_id.is_some() {
+                    return Err(model::invalid("Relink requires a successful review query").into());
+                }
+                response
+                    .result
+                    .ok_or_else(|| model::invalid("Relink response contains no review"))?
+            } else {
+                raw
+            };
+            let review: relink::Review = commands::parse(proof)?;
+            if review.schema_version != 1
+                || review.project_id.as_str() != context.project
+                || review.revision != model::Revision::parse(&context.expected_revision)?
+            {
+                return Err(model::invalid(
+                    "Relink review belongs to another project, revision or schema",
+                )
+                .into());
+            }
+            let input = review.approval();
+            input.validate()?;
+            context.request(relink::APPLY, serde_json::to_value(input)?)?
         }
         Command::Assets(Assets::Output { id }) => query("assets.output_suggest", json!({"id":id})),
         Command::Streams(Streams::Resolve {
@@ -1368,6 +1567,7 @@ pub fn prepare(command: Command) -> Result<Request> {
 
 fn inline_destination(command: &Command) -> Option<&Path> {
     match command {
+        Command::Timeline(Timeline::ExportFrame { out, .. }) => out.as_deref(),
         Command::Timeline(
             Timeline::ExportEdl(args)
             | Timeline::ExportOtio(args)
@@ -1376,7 +1576,8 @@ fn inline_destination(command: &Command) -> Option<&Path> {
             | Timeline::ExportAaf(args)
             | Timeline::ExportOmf(args),
         ) => args.out.as_deref(),
-        Command::Interchange(Interchange::ExportAle { out, .. })
+        Command::Timeline(Timeline::ExportCaptions { out, .. })
+        | Command::Interchange(Interchange::ExportAle { out, .. })
         | Command::Chapters(Chapters::Export { out, .. })
         | Command::Previews(
             Previews::Observe { out, .. }
@@ -1397,7 +1598,14 @@ async fn save_inline_response(client: &NativeClient, request: Request, path: &Pa
             })?;
             let document = nw_domain::download::inline_document(&request.command.id, value)?
                 .ok_or_else(|| {
-                    DomainError::new("INVALID_RESPONSE", "The response has no inline document")
+                    if request.command.id == nw_domain::projects::captions::EXPORT {
+                        DomainError::new(
+                            "CAPTIONS_EMPTY",
+                            "The selected sequence has no cues to save",
+                        )
+                    } else {
+                        DomainError::new("INVALID_RESPONSE", "The response has no inline document")
+                    }
                 })?;
             nw_platform::download::save_verified_document(path, &document.bytes, &document.sha256)
         })();
@@ -1645,9 +1853,156 @@ mod scene_notes_checks;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn verify_asset_query_cli() {
+        use clap::{Parser, error::ErrorKind};
+        let project_id = "11111111-1111-4111-8111-111111111111";
+        let bin = "11111111-1111-4111-8111-111111111112";
+        let root = tempfile::tempdir().unwrap();
+        let file = root.path().join("filter.json");
+        let filter = json!({
+            "conditions":[{"field":"name","operator":"contains","text":"Assembly"}],
+            "match_all":true,"case_sensitive":false
+        });
+        std::fs::write(&file, serde_json::to_vec(&filter).unwrap()).unwrap();
+        let base = [
+            "numera-wiz",
+            "assets",
+            "query",
+            "--project",
+            project_id,
+            "--revision",
+            "4",
+            "--bin",
+            bin,
+            "--filter",
+            file.to_str().unwrap(),
+            "--limit",
+            "1",
+        ];
+        let parse = |tail: &[&str]| {
+            crate::Args::try_parse_from(base.into_iter().chain(tail.iter().copied()))
+        };
+        let request = |args: crate::Args| {
+            let Some(crate::Mode::Assets { command }) = args.command else {
+                panic!("Expected typed asset query");
+            };
+            prepare(Command::Assets(command)).unwrap()
+        };
+        let fresh = request(parse(&["--replace-snapshot", "old-ticket"]).unwrap());
+        assert_eq!(fresh.command.id, nw_domain::projects::asset_query::COMMAND);
+        assert_eq!(
+            fresh.params,
+            json!({"revision":"4","bin_id":bin,"filter":filter,
+                "limit":1,"cursor":null,"replace_snapshot":"old-ticket"})
+        );
+        assert_eq!(fresh.project.as_ref().unwrap().id, project_id);
+        assert!(fresh.project.unwrap().expected_revision.is_none());
+        assert!(fresh.replay_scope.is_none() && fresh.idempotency_key.is_none());
+        let next = request(parse(&["--cursor", "opaque-cursor"]).unwrap());
+        assert_eq!(
+            next.params,
+            json!({"revision":"4","bin_id":bin,"filter":filter,
+                "limit":1,"cursor":"opaque-cursor"})
+        );
+        assert_eq!(
+            parse(&[
+                "--cursor",
+                "opaque-cursor",
+                "--replace-snapshot",
+                "old-ticket"
+            ])
+            .err()
+            .map(|error| error.kind()),
+            Some(ErrorKind::ArgumentConflict)
+        );
+    }
+
+    fn verify_relink_cli() {
+        use clap::Parser;
+        #[derive(Parser)]
+        struct AssetCli {
+            #[command(subcommand)]
+            command: Assets,
+        }
+        use nw_domain::projects::relink as model;
+        let project = "11111111-1111-4111-8111-111111111111";
+        let source = "11111111-1111-4111-8111-111111111112";
+        let original = "11111111-1111-4111-8111-111111111113";
+        let candidate = "11111111-1111-4111-8111-111111111114";
+        let review_request = AssetCli::try_parse_from([
+            "numera-wiz",
+            "relink-review",
+            "--project",
+            project,
+            "--revision",
+            "4",
+            "--source",
+            source,
+            "--candidate-asset",
+            candidate,
+        ])
+        .unwrap();
+        let review_request = prepare(Command::Assets(review_request.command)).unwrap();
+        assert_eq!(review_request.command.id, model::REVIEW);
+        assert_eq!(
+            review_request.params,
+            json!({"source_id":source,"candidate_asset_id":candidate,"revision":"4"})
+        );
+        assert!(
+            review_request
+                .project
+                .as_ref()
+                .unwrap()
+                .expected_revision
+                .is_none()
+        );
+        let root = tempfile::tempdir().unwrap();
+        let file = root.path().join("relink-review.json");
+        let proof = "cd".repeat(32);
+        let report = json!({"schema_version":1,"project_id":project,"revision":"4","source_id":source,
+            "original_asset_id":original,"candidate_asset_id":candidate,"stream_index":7,"media_kind":"video",
+            "content_sha256":"ab".repeat(32),"probe_sha256":"ef".repeat(32),"affected_clip_ids":[],"review_sha256":proof});
+        std::fs::write(
+            &file,
+            serde_json::to_vec(&Response::success(&review_request.request_id, report)).unwrap(),
+        )
+        .unwrap();
+        let request = |revision| {
+            AssetCli::try_parse_from([
+                "numera-wiz",
+                "relink",
+                "--project",
+                project,
+                "--expected-revision",
+                revision,
+                "--review",
+                file.to_str().unwrap(),
+                "--replay-scope",
+                "retained-scope",
+                "--idempotency-key",
+                "relink-once",
+            ])
+            .unwrap()
+        };
+        assert!(prepare(Command::Assets(request("5").command)).is_err());
+        let accepted = prepare(Command::Assets(request("4").command)).unwrap();
+        assert_eq!(accepted.command.id, model::APPLY);
+        assert_eq!(
+            accepted.params,
+            json!({"source_id":source,"candidate_asset_id":candidate,"review_sha256":proof})
+        );
+        assert_eq!(
+            accepted.project.unwrap().expected_revision.as_deref(),
+            Some("4")
+        );
+    }
     #[test]
     fn durable_cli_retry_keeps_identity_and_never_allocates_a_fresh_scope() {
+        viewport::exercise_command_line();
         scene_notes_checks::verify();
+        verify_asset_query_cli();
+        verify_relink_cli();
         let make = || {
             Command::Jobs(Jobs::Submit {
                 plan: "reviewed-plan".into(),
@@ -1715,6 +2070,7 @@ mod tests {
                 "kind":"chroma_vectorscope","generation":3,
             })
         );
+        bin_rename_tests::exercise(id);
         let inspected = ProjectCli::try_parse_from(["test", "inspect", "--project", id]).unwrap();
         let inspected = prepare(Command::Projects(inspected.command)).unwrap();
         assert_eq!(inspected.command.id, "projects.inspect");
@@ -1742,10 +2098,101 @@ mod tests {
         assert_eq!(filtered.params["query"], "ÉDiT");
         assert_eq!(filtered.params["bin_id"], id);
         #[derive(Parser)]
+        struct AssetsCli {
+            #[command(subcommand)]
+            command: Assets,
+        }
+        let directory = tempfile::tempdir().unwrap();
+        let filter_path = directory.path().join("filter.json");
+        let criteria = json!({
+            "conditions":[{"field":"name","operator":"equals","text":"نمای اصلی"}],
+            "match_all":true,"case_sensitive":true,
+        });
+        std::fs::write(&filter_path, serde_json::to_vec(&criteria).unwrap()).unwrap();
+        let advanced = AssetsCli::try_parse_from([
+            "test",
+            "query",
+            "--project",
+            id,
+            "--revision",
+            "3",
+            "--bin",
+            id,
+            "--filter",
+            filter_path.to_str().unwrap(),
+        ])
+        .unwrap();
+        let advanced = prepare(Command::Assets(advanced.command)).unwrap();
+        assert_eq!(
+            advanced.command.id,
+            nw_domain::projects::asset_query::COMMAND
+        );
+        assert_eq!(advanced.project.as_ref().unwrap().id, id);
+        assert_eq!(advanced.params["bin_id"], id);
+        assert_eq!(advanced.params["revision"], "3");
+        assert_eq!(advanced.params["filter"], criteria);
+        assert!(advanced.params.get("project_id").is_none());
+        #[derive(Parser)]
         struct ClipCli {
             #[command(subcommand)]
             command: Clips,
         }
+        let crop = ClipCli::try_parse_from([
+            "test",
+            "add-crop",
+            "--project",
+            id,
+            "--expected-revision",
+            "4",
+            "--clip",
+            id,
+            "--left-basis-points",
+            "2500",
+            "--top-basis-points",
+            "1250",
+            "--replay-scope",
+            "retained-scope",
+            "--idempotency-key",
+            "crop-1",
+        ])
+        .unwrap();
+        let crop = prepare(Command::Clips(crop.command)).unwrap();
+        assert_eq!(crop.command.id, "effects.add");
+        assert_eq!(
+            crop.params,
+            json!({
+                "clip_id":id, "effect":{"capability_id":"nw.video.mask.crop","bypass":false,
+                    "margins":{"left_basis_points":2500,"top_basis_points":1250,"right_basis_points":0,"bottom_basis_points":0}},
+            })
+        );
+        let transform = ClipCli::try_parse_from([
+            "test",
+            "add-transform",
+            "--project",
+            id,
+            "--expected-revision",
+            "4",
+            "--clip",
+            id,
+            "--rotation",
+            "clockwise-90",
+            "--vertical-basis-points",
+            "-1250",
+            "--replay-scope",
+            "retained-scope",
+            "--idempotency-key",
+            "transform-1",
+        ])
+        .unwrap();
+        let transform = prepare(Command::Clips(transform.command)).unwrap();
+        assert_eq!(transform.command.id, "effects.add");
+        assert_eq!(
+            transform.params,
+            json!({
+                "clip_id":id, "effect":{"capability_id":"nw.video.geometry.transform","bypass":false,
+                    "placement":{"rotation":"clockwise_90","horizontal_basis_points":0,"vertical_basis_points":-1250}},
+            })
+        );
         let make_move = || {
             ClipCli::try_parse_from([
                 "test",
@@ -1807,6 +2254,17 @@ mod tests {
                 .unwrap()
                 .params,
             json!({"limit":1,"cursor":"retained-cursor","replace_snapshot":null})
+        );
+        assert!(
+            ProjectCli::try_parse_from([
+                "test",
+                "list",
+                "--cursor",
+                "retained-cursor",
+                "--replace-snapshot",
+                "old-ticket",
+            ])
+            .is_err()
         );
         assert!(ProjectCli::try_parse_from(["test", "list", "--project", id]).is_err());
         let partner = "22222222-2222-4222-8222-222222222222";

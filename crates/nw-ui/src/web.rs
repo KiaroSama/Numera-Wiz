@@ -40,6 +40,24 @@ impl CommandClient for BrowserClient {
             reply(result.map(|params| commands::Response::success("intake", params)));
         });
     }
+    fn choose_caption_file(&self, reply: DocumentReply) {
+        wasm_bindgen_futures::spawn_local(async move {
+            let result = async {
+                let file = choose_file().await?;
+                let limit = nw_domain::projects::captions::MAX_BYTES;
+                if file.size() > limit as f64 {
+                    return Err("SubRip document exceeds 12 KiB".into());
+                }
+                let buffer = JsFuture::from(file.array_buffer())
+                    .await
+                    .map_err(js_error)?;
+                let bytes = js_sys::Uint8Array::new(&buffer).to_vec();
+                String::from_utf8(bytes).map_err(|_| "SubRip document must use UTF-8".into())
+            }
+            .await;
+            reply(result);
+        });
+    }
     fn upload_dropped(&self, file: web_sys::File, reply: Reply) {
         let origin = self.origin.clone();
         let bearer = self.bearer.clone();

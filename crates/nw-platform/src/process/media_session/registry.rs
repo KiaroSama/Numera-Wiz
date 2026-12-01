@@ -35,13 +35,12 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 }
 
 pub(super) fn admit(
-    inputs: [ByteInput; 2],
-    parent: DirectoryStamp,
+    preparation: Preparation,
     policy: SessionPolicy,
     charge: Box<dyn SessionCharge>,
     cancel: CancellationToken,
 ) -> SessionResult<Client> {
-    admit_started(inputs, parent, policy, charge, cancel, start_coordinator)
+    admit_preparation(preparation, policy, charge, cancel, start_coordinator)
 }
 pub(super) fn start_coordinator(
     shared: Arc<Shared>,
@@ -56,9 +55,26 @@ pub(super) fn start_coordinator(
             coordinator(shared)
         })
 }
+#[cfg(test)]
 pub(super) fn admit_started(
     inputs: [ByteInput; 2],
     parent: DirectoryStamp,
+    policy: SessionPolicy,
+    charge: Box<dyn SessionCharge>,
+    cancel: CancellationToken,
+    start: impl FnOnce(Arc<Shared>) -> std::io::Result<std::thread::JoinHandle<CoordinatorDone>>,
+) -> SessionResult<Client> {
+    admit_preparation(
+        Preparation::Relays(inputs, parent),
+        policy,
+        charge,
+        cancel,
+        start,
+    )
+}
+
+fn admit_preparation(
+    preparation: Preparation,
     policy: SessionPolicy,
     charge: Box<dyn SessionCharge>,
     cancel: CancellationToken,
@@ -89,7 +105,7 @@ pub(super) fn admit_started(
             settlement: Settlement::Closed(closed),
         });
     }
-    let shared = Arc::new(Shared::new(id, policy, cancel, inputs, parent));
+    let shared = Arc::new(Shared::new(id, policy, cancel, preparation));
     let charge = Arc::new(Mutex::new(ChargeCell {
         charge: Some(charge),
         mark_attempted: false,

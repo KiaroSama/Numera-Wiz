@@ -1,11 +1,18 @@
 //! Exact, bounded project records. Payload JSON remains opaque until a known codec is needed.
 pub mod asset_log;
+pub mod asset_query;
 pub mod authorization;
+pub mod captions;
+pub mod clipboard;
 pub mod contracts;
 pub mod edit;
 pub mod effects;
+pub mod import_place;
 mod json;
 pub mod notes;
+pub mod relink;
+pub mod through_edits;
+pub mod transitions;
 pub mod views;
 pub mod wave_projection;
 use crate::{DomainError, Result, time::Rational};
@@ -726,6 +733,15 @@ pub struct CreateBinInput {
     pub parent_id: EntityId,
     pub name: String,
 }
+pub const BIN_UPDATE: &str = "bins.update";
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RenameBinInput {
+    pub bin_id: EntityId,
+    pub name: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Sequence {
     pub settings: SequenceSettings,
@@ -733,7 +749,7 @@ pub struct Sequence {
     #[serde(default)]
     pub locked: bool,
 }
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum MarkerColor {
     Blue,
@@ -757,14 +773,43 @@ pub struct SequenceMarkerTarget {
     pub sequence_id: EntityId,
     pub marker_id: EntityId,
 }
-#[derive(Debug, Clone, Serialize, Deserialize)]
+pub const MARKER_UPDATE: &str = "markers.update";
+pub const MAX_MARKER_COMMENT_BYTES: usize = 1024;
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct UpdateMarkerInput {
+    pub sequence_id: EntityId,
+    pub marker_id: EntityId,
+    pub name: String,
+    pub at: Rational,
+    pub length: Rational,
+    pub color: MarkerColor,
+    #[serde(default)]
+    #[schemars(length(max = 1024))]
+    pub comment: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SequenceMarker {
     pub at: Rational,
     pub length: Rational,
     pub color: MarkerColor,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub comment: Option<String>,
 }
 impl SequenceMarker {
     pub fn position_on(&self, frame_rate: Rational) -> Result<u64> {
+        if self.comment.as_ref().is_some_and(|comment| {
+            comment.len() > MAX_MARKER_COMMENT_BYTES
+                || comment
+                    .chars()
+                    .any(|character| character.is_control() && !matches!(character, '\n' | '\t'))
+        }) {
+            return Err(invalid(
+                "Marker comment must fit 1024 UTF-8 bytes with only newline and tab controls",
+            ));
+        }
         if self.length < Rational::ZERO {
             return Err(invalid("Marker length must be nonnegative"));
         }

@@ -243,6 +243,23 @@ jobs:
           operation: record
           directory: ${{ runner.temp }}/numera-initial-release/assets
 
+      - name: Verify source-bound packaged CPU observations
+        uses: ./.github/actions/package-smoke-evidence
+        env:
+          CI_ATTEMPT: ${{ needs.verify.outputs.ci_attempt }}
+          GH_TOKEN: ${{ github.token }}
+        with:
+          directory: ${{ runner.temp }}/numera-initial-release
+          artifact-ids: ${{ needs.verify.outputs.artifact_ids }}
+
+      - name: Retain partial packaged CPU observations
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: numera-candidate-package-smoke
+          path: ${{ runner.temp }}/numera-initial-release/candidate-package-smoke.json
+          if-no-files-found: error
+          retention-days: 30
+
       - name: Retain the exact distribution bytes for qualification
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -340,29 +357,140 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          umask 077
+          export LC_ALL=C
           test "$GITHUB_REPOSITORY" = KiaroSama/Numera-Wiz
           test "$GITHUB_REF" = refs/heads/main
-          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq '.object.sha')" = "$GITHUB_SHA"
-          count=$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/$RELEASE_TAG" |
-            jq -er --arg tag "refs/tags/$RELEASE_TAG" '[.[] | select(.ref == $tag)] | length')
-          test "$count" -eq 0
-          count=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" |
-            jq -ser --arg tag "$RELEASE_TAG" '[.[][] | select(.tag_name == $tag)] | length')
-          test "$count" -eq 0
-
+          [[ "$GH_TOKEN" =~ ^[A-Za-z0-9._~+/-]+={0,}$ && "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ ]]
+          repo_api="repos/$GITHUB_REPOSITORY"
+          tag_ref="refs/tags/$RELEASE_TAG"
           work="$RUNNER_TEMP/numera-initial-release"
-          cat > "$work/release-notes.md" <<NOTES
+          assets="$work/assets"
+          manifest="$assets/candidate-manifest.json"
+          notes="$work/release-notes.md"
+          expected="$work/release-asset-identities.json"
+          remote="$work/remote-release-assets.json"
+          title='Numera Wiz 0.1.0'
+
+          fail() { printf '%s\n' "$1" >&2; exit 1; }
+          sha256() { sha256sum < "$1" | cut -d ' ' -f 1; }
+          require_main() {
+            test "$(gh api "$repo_api/git/ref/heads/main" --jq '.object.sha')" = "$GITHUB_SHA" ||
+              fail 'Main no longer matches this qualified candidate.'
+          }
+          read_tag() {
+            gh api "$repo_api/git/matching-refs/tags/$RELEASE_TAG" |
+              jq -ce --arg tag "$tag_ref" '[.[] | select(.ref == $tag)]'
+          }
+          require_tag() {
+            jq -e --arg tag "$tag_ref" --arg sha "$GITHUB_SHA" '
+              .ref == $tag and .object.type == "commit" and .object.sha == $sha
+            ' >/dev/null || fail 'The release tag points away from the qualified source.'
+          }
+          require_draft() {
+            jq -er --arg tag "$RELEASE_TAG" --arg sha "$GITHUB_SHA" --arg title "$title" --rawfile notes "$notes" '
+              select(.draft == true and .prerelease == false and .tag_name == $tag and .target_commitish == $sha
+                and .author.login == "github-actions[bot]" and .name == $title and .body == $notes)
+              | .id | numbers | select(. > 0 and . == floor)
+            ' || fail 'An existing release does not match this qualified draft.'
+          }
+          require_same_draft() {
+            test "$(gh api "$repo_api/releases/$release_id" | require_draft)" = "$release_id"
+          }
+          verify_assets() {
+            gh api --paginate "$repo_api/releases/$release_id/assets?per_page=100" | jq -ces 'add | arrays' > "$remote"
+            jq -e --slurpfile expected "$expected" --argjson complete "$1" '
+              $expected[0] as $want |
+              (map(.name) | length == (unique | length))
+              and (if $complete then length == ($want | length) else true end)
+              and all(.[]; . as $asset | $want[.name] as $identity |
+                $identity != null and .state == "uploaded"
+                and ($asset | {digest, size}) == $identity)
+            ' "$remote" >/dev/null || fail 'The draft contains unexpected, incomplete, or altered assets.'
+          }
+
+          candidate_sha=$(sha256 "$manifest")
+          jq -e --arg source "$GITHUB_SHA" --arg tag "$RELEASE_TAG" '
+            .source_sha == $source and .release_tag == $tag and (.assets | length == 13)
+          ' "$manifest" >/dev/null
+          jq -ec --arg sha "$candidate_sha" --argjson bytes "$(stat -c '%s' -- "$manifest")" '
+            .assets + [{name: "candidate-manifest.json", sha256: $sha, bytes: $bytes}]
+            | map({key: .name, value: {digest: ("sha256:" + .sha256), size: .bytes}}) | from_entries
+          ' "$manifest" > "$expected"
+          test "$(jq -er length "$expected")" -eq 14
+          mapfile -t filenames < <(jq -r 'keys[]' "$expected")
+          test "${#filenames[@]}" -eq 14
+          for name in "${filenames[@]}"; do
+            [[ "$name" =~ ^[A-Za-z0-9][A-Za-z0-9._-]+$ ]]
+            file="$assets/$name"
+            test -f "$file" && test ! -L "$file"
+            jq -e --arg name "$name" --arg digest "sha256:$(sha256 "$file")" \
+              --argjson size "$(stat -c '%s' -- "$file")" '.[$name] == {digest: $digest, size: $size}' "$expected" >/dev/null
+          done
+
+          cat > "$notes" <<NOTES
           This unsigned initial release contains portable Windows and Linux builds for x64 and ARM64.
 
-          Hosted tests used each packaged executable and its embedded FFmpeg to open the bundled sample and export it to H.264. Qualified application and hardware workflows are recorded in the [completion ledger](https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_SHA/docs/development/completion.json).
+          Hosted tests used each packaged executable and its embedded FFmpeg to open the bundled sample and export it to H.264.
 
           Verify the downloads against SHA256SUMS.txt. The separate source archives contain the corresponding sources for the bundled FFmpeg components.
 
           Source commit $GITHUB_SHA
 
           [Rust CI](https://github.com/$GITHUB_REPOSITORY/actions/runs/$CI_RUN_ID) · [Push secret scan](https://github.com/$GITHUB_REPOSITORY/actions/runs/$SCAN_RUN_ID)
+
+          [Candidate qualification](https://github.com/$GITHUB_REPOSITORY/actions/runs/$EVIDENCE_RUN_ID)
+
+          <!-- numera-qualified-candidate:$candidate_sha owner-report:$OWNER_REPORT_SHA256 -->
           NOTES
 
-          gh release create "$RELEASE_TAG" "$work"/assets/* --repo "$GITHUB_REPOSITORY" \
-            --target "$GITHUB_SHA" --title 'Numera Wiz 0.1.0' \
-            --notes-file "$work/release-notes.md"
+          require_main
+          drafts=$(gh api --paginate "$repo_api/releases?per_page=100" |
+            jq -ces --arg tag "$RELEASE_TAG" '[.[][] | select(.tag_name == $tag)]')
+          case "$(jq -r length <<< "$drafts")" in
+            0)
+              test "$(jq -r length <<< "$(read_tag)")" -eq 0 || fail 'The tag already exists outside our draft.'
+              release_id=$(jq -cn --arg tag "$RELEASE_TAG" --arg sha "$GITHUB_SHA" --arg title "$title" --rawfile notes "$notes" '
+                {tag_name: $tag, target_commitish: $sha, name: $title, body: $notes, draft: true, prerelease: false}
+              ' | gh api --method POST "$repo_api/releases" --input - | require_draft)
+              ;;
+            1) release_id=$(jq -ce '.[0]' <<< "$drafts" | require_draft) ;;
+            *) fail 'Multiple releases have the initial tag.' ;;
+          esac
+          [[ "$release_id" =~ ^[1-9][0-9]{0,19}$ ]]
+          # The draft preserves the candidate identity if the run stops before reserving the ref.
+          refs=$(read_tag)
+          case "$(jq -r length <<< "$refs")" in
+            0)
+              require_main
+              gh api --method POST "$repo_api/git/refs" -f ref="$tag_ref" -f sha="$GITHUB_SHA" | require_tag
+              ;;
+            1) jq -ce '.[0]' <<< "$refs" | require_tag ;;
+            *) fail 'Multiple refs have the initial tag.' ;;
+          esac
+
+          verify_assets false
+          for name in "${filenames[@]}"; do
+            if jq -e --arg name "$name" 'any(.[]; .name == $name)' "$remote" >/dev/null; then
+              continue
+            fi
+            require_same_draft
+            printf 'header = "Authorization: Bearer %s"\n' "$GH_TOKEN" |
+              curl --disable --config - --proto '=https' --silent --show-error --fail --max-time 900 \
+                --header 'Content-Type: application/octet-stream' --header 'Accept: application/vnd.github+json' \
+                --header 'X-GitHub-Api-Version: 2022-11-28' \
+                --request POST --upload-file "$assets/$name" \
+                "https://uploads.github.com/$repo_api/releases/$release_id/assets?name=$name" |
+              jq -e --arg name "$name" --slurpfile expected "$expected" '
+                .name == $name and .state == "uploaded" and {digest, size} == $expected[0][$name]
+              ' >/dev/null
+          done
+
+          require_same_draft
+          verify_assets true
+          require_main
+          gh api "$repo_api/git/ref/tags/$RELEASE_TAG" | require_tag
+          gh api --method PATCH "$repo_api/releases/$release_id" -F draft=false |
+            jq -e --arg tag "$RELEASE_TAG" --argjson id "$release_id" '
+              .id == $id and .tag_name == $tag and .draft == false
+            ' >/dev/null

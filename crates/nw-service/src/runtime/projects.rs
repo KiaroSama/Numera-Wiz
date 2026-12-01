@@ -10,8 +10,11 @@ use nw_domain::projects::{
 };
 use nw_store::projects::{HistoryAction, ProjectCommit, ProjectReadSnapshot};
 use std::collections::{BTreeMap, VecDeque};
+mod import_place;
 mod project_asset_log;
+mod project_captions;
 mod project_notes;
+mod relink;
 mod scene_apply;
 
 pub(super) struct HeldSource {
@@ -327,13 +330,68 @@ impl Service {
         };
         Ok(Response::success(&request.request_id, value(&result)?).bounded())
     }
+    pub(super) fn project_through_edits(
+        &self,
+        context: &Context,
+        request: &Request,
+        input: through_edits::Input,
+        cancel: &CancellationToken,
+    ) -> Result<Response> {
+        let project = request
+            .project
+            .as_ref()
+            .ok_or_else(|| domain::invalid("Through-edit search requires a project context"))?;
+        let _permit = self.batch_preflights.try_acquire().map_err(|_| {
+            domain::limit("Through-edit search capacity is busy; retry this request")
+        })?;
+        let read = self.read_project(context, &project.id, ObjectAction::Read)?;
+        let matches = through_edits::list(&read, input, || {
+            if cancel.is_cancelled() {
+                Err(DomainError::new(
+                    "CANCELLED",
+                    "Through-edit search cancelled",
+                ))
+            } else {
+                Ok(())
+            }
+        })?;
+        drop(read);
+        let _guard = self.mutation.lock().map_err(|_| lock_error())?;
+        if self
+            .policy(context)?
+            .is_some_and(|profile| !profile.allows_command(through_edits::COMMAND))
+        {
+            return Err(DomainError::new(
+                "PERMISSION_DENIED",
+                "Current authority does not allow through-edit search",
+            ));
+        }
+        let current = self.read_project(context, &project.id, ObjectAction::Read)?;
+        if current.header().revision != matches.selection.revision {
+            return Err(DomainError::new(
+                "STALE_REVISION",
+                "Project changed during through-edit search",
+            ));
+        }
+        if cancel.is_cancelled() {
+            return Err(DomainError::new(
+                "CANCELLED",
+                "Through-edit search cancelled",
+            ));
+        }
+        Ok(Response::success(&request.request_id, value(&matches)?))
+    }
+
     pub(super) fn project_command(
         self: &Arc<Self>,
         context: &Context,
         request: &Request,
         cancel: &CancellationToken,
     ) -> Result<Response> {
-        if ["projects.inspect", "sequences.inspect"].contains(&request.command.id.as_str()) {
+        if matches!(
+            request.command.id.as_str(),
+            "projects.inspect" | "sequences.inspect" | asset_query::COMMAND
+        ) {
             return self.project_query(context, request, cancel);
         }
         // Dispatch released its acceptance mutex. Every attempt checks replay again before IDs/preflight.
@@ -445,9 +503,12 @@ impl Service {
         // Preserve preparation errors until replay is rechecked under the acceptance mutex.
         let preparation = (|| -> Result<_> {
             let mut held = Vec::new();
+            let mut imported = None;
             let source_permit = if matches!(
                 request.command.id.as_str(),
                 "clips.place"
+                    | domain::relink::APPLY
+                    | domain::import_place::COMMAND
                     | "clips.place_patched"
                     | "clips.slip"
                     | "clips.roll"
@@ -482,11 +543,43 @@ impl Service {
                     "bins.add" => {
                         ProjectEditIntent::CreateBin(commands::parse(request.params.clone())?)
                     }
+                    domain::BIN_UPDATE => {
+                        ProjectEditIntent::RenameBin(commands::parse(request.params.clone())?)
+                    }
+                    captions::UPDATE => {
+                        ProjectEditIntent::UpdateCaptions(commands::parse(request.params.clone())?)
+                    }
+                    captions::SPLIT => {
+                        ProjectEditIntent::SplitCaption(commands::parse(request.params.clone())?)
+                    }
+                    captions::RETIME => {
+                        ProjectEditIntent::RetimeCaption(commands::parse(request.params.clone())?)
+                    }
                     notes::UPDATE => {
                         ProjectEditIntent::UpdateNotes(commands::parse(request.params.clone())?)
                     }
                     asset_log::UPDATE => {
                         ProjectEditIntent::UpdateAssetLog(commands::parse(request.params.clone())?)
+                    }
+                    domain::relink::APPLY => {
+                        let input: domain::relink::ApplyInput =
+                            commands::parse(request.params.clone())?;
+                        input.validate()?;
+                        let review = domain::relink::ReviewInput {
+                            source_id: input.source_id.clone(),
+                            candidate_asset_id: input.candidate_asset_id.clone(),
+                            revision: expected,
+                        };
+                        let (binding, source) = self.relink_candidate(
+                            context,
+                            &reference.id,
+                            ObjectAction::Edit,
+                            &review,
+                            cancel,
+                        )?;
+                        let record_hash = source.record_hash.clone();
+                        held.push(source);
+                        ProjectEditIntent::Relink(input, binding, record_hash)
                     }
                     "sequences.create" => {
                         ProjectEditIntent::Sequence(commands::parse(request.params.clone())?)
@@ -527,6 +620,15 @@ impl Service {
                             ));
                         }
                         ProjectEditIntent::Place(Box::new(input), source)
+                    }
+                    domain::import_place::COMMAND => {
+                        let (intent, media) = self.prepare_project_import(
+                            context,
+                            commands::parse(request.params.clone())?,
+                            cancel,
+                        )?;
+                        imported = Some(media);
+                        intent
                     }
                     "clips.place_patched" => {
                         let input: PlacePatchedInput = commands::parse(request.params.clone())?;
@@ -682,8 +784,14 @@ impl Service {
                     "clips.move" => {
                         ProjectEditIntent::Move(commands::parse(request.params.clone())?)
                     }
+                    domain::clipboard::DUPLICATE => {
+                        ProjectEditIntent::Duplicate(commands::parse(request.params.clone())?)
+                    }
                     "markers.place" => {
                         ProjectEditIntent::Marker(commands::parse(request.params.clone())?)
+                    }
+                    MARKER_UPDATE => {
+                        ProjectEditIntent::UpdateMarker(commands::parse(request.params.clone())?)
                     }
                     "markers.remove" => {
                         ProjectEditIntent::RemoveMarker(commands::parse(request.params.clone())?)
@@ -750,6 +858,12 @@ impl Service {
                     "effects.remove" => {
                         ProjectEditIntent::RemoveEffect(commands::parse(request.params.clone())?)
                     }
+                    nw_domain::projects::transitions::ADD => {
+                        ProjectEditIntent::AddDip(commands::parse(request.params.clone())?)
+                    }
+                    nw_domain::projects::transitions::REMOVE => {
+                        ProjectEditIntent::RemoveDip(commands::parse(request.params.clone())?)
+                    }
                     "tracks.set_locked" => {
                         ProjectEditIntent::SetTrackLocked(commands::parse(request.params.clone())?)
                     }
@@ -774,11 +888,15 @@ impl Service {
                     "Project changed during source preparation",
                 ));
             }
-            let (patch, created, history_action) = if let Some(intent) = intent {
+            let (patch, mut created, history_action) = if let Some(intent) = intent {
                 let id_budget = match &intent {
                     ProjectEditIntent::Unlink(_)
                     | ProjectEditIntent::UpdateNotes(_)
+                    | ProjectEditIntent::UpdateCaptions(_)
+                    | ProjectEditIntent::SplitCaption(_)
+                    | ProjectEditIntent::RetimeCaption(_)
                     | ProjectEditIntent::UpdateAssetLog(_)
+                    | ProjectEditIntent::Relink(..)
                     | ProjectEditIntent::SetClipLocked(_)
                     | ProjectEditIntent::Trim(_)
                     | ProjectEditIntent::JoinThroughEdit(_)
@@ -789,13 +907,16 @@ impl Service {
                     | ProjectEditIntent::SetTrackGain(_)
                     | ProjectEditIntent::UpdateEffect(_)
                     | ProjectEditIntent::RemoveEffect(_)
+                    | ProjectEditIntent::RemoveDip(_)
                     | ProjectEditIntent::SetTrackEnabled(_)
                     | ProjectEditIntent::SetTrackLocked(_) => 0,
                     ProjectEditIntent::Link(_)
                     | ProjectEditIntent::CreateBin(_)
-                    | ProjectEditIntent::AddEffect(_) => 1,
+                    | ProjectEditIntent::AddEffect(_)
+                    | ProjectEditIntent::AddDip(_) => 1,
                     ProjectEditIntent::ImportCuts { placements, .. } => placements.len() * 3,
                     ProjectEditIntent::PlaceSceneSubclip(_) => 2,
+                    ProjectEditIntent::Place(..) => 3,
                     _ => MAX_CHANGES * 2,
                 };
                 let ids = (0..id_budget)
@@ -850,6 +971,9 @@ impl Service {
             if !source_checks.is_empty() {
                 held = self.prepare_window_sources(context, source_checks, cancel)?;
             }
+            if let Some(media) = &imported {
+                created["asset_id"] = json!(media.asset.id);
+            }
             let prepared = ProjectCommit {
                 header,
                 expected_header,
@@ -867,13 +991,13 @@ impl Service {
                     })
                     .collect(),
             };
-            Ok((prepared, held, source_permit))
+            Ok((prepared, held, source_permit, imported))
         })();
         let guard = self.mutation.lock().map_err(|_| lock_error())?;
         if let Some(replay) = self.refresh_acceptance(context, request, cancel, &guard)? {
             return Ok(replay);
         }
-        let (mut prepared, held, _source_permit) = preparation?;
+        let (mut prepared, held, _source_permit, imported) = preparation?;
         let current = self.read_project(context, &reference.id, ObjectAction::Edit)?;
         if current.header().revision != expected {
             return Err(DomainError::new(
@@ -882,6 +1006,9 @@ impl Service {
             ));
         }
         drop(current);
+        if let Some(media) = &imported {
+            self.revalidate_project_import(context, media)?;
+        }
         if request.command.id == asset_log::UPDATE {
             let input: asset_log::UpdateInput = commands::parse(request.params.clone())?;
             prepared
@@ -912,11 +1039,20 @@ impl Service {
                 "Project edit cancelled before acceptance",
             ));
         }
-        let response =
+        let response = if let Some(media) = imported {
+            self.store.commit_import_and_place_with_clock(
+                &context.principal,
+                request,
+                prepared,
+                media.asset,
+                || self.clock.now(),
+            )?
+        } else {
             self.store
                 .commit_project_with_clock(&context.principal, request, prepared, || {
                     self.clock.now()
-                })?;
+                })?
+        };
         if let Some(lease) = fresh_lease {
             self.project_writers
                 .lock()

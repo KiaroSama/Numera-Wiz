@@ -1,5 +1,8 @@
 #[path = "support/relay.rs"]
 mod relay;
+#[cfg(windows)]
+#[path = "support/seekable.rs"]
+mod seekable;
 use std::{path::Path, time::Duration};
 use tokio_util::sync::CancellationToken;
 fn fixture() -> &'static Path {
@@ -73,6 +76,8 @@ async fn independent_pipe_draining_stays_bounded_under_flood() {
     }
     let _relay_guard = relay::RELAY_CASE_GATE.lock().await;
     relay::positive(fixture()).await;
+    #[cfg(windows)]
+    seekable::cases(fixture()).await;
 }
 #[tokio::test]
 async fn cancellation_waits_for_termination_and_reaping() {

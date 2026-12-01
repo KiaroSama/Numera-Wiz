@@ -3,6 +3,17 @@ use super::*;
 
 pub(super) async fn cases() {
     use nw_domain::shortcuts;
+    let already_custom: shortcuts::Keymap = serde_json::from_value(json!({"overrides":[{
+        "action":"next_edit","chord":{"key":"v","command":true}
+    }]}))
+    .unwrap();
+    already_custom.validate().unwrap();
+    assert!(
+        already_custom
+            .binding(shortcuts::Action::PasteClips)
+            .0
+            .is_none()
+    );
     let fixture = Fixture::new().await;
     let inspect = || {
         fixture.service.dispatch(

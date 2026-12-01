@@ -243,6 +243,7 @@ impl Service {
                 interval: capture.range,
                 origin: origin.clone(),
                 original_source_pts,
+                mapped_source_pts: None,
             };
             (
                 bytes,

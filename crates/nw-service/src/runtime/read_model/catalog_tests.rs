@@ -598,6 +598,7 @@ async fn unrelated_inventories() {
             media_join: None,
             video_retime: None,
             avc_export: None,
+            nvidia_binding: None,
             added_tracks: Vec::new(),
             execution_limits: None,
             file_times: None,

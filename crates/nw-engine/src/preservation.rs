@@ -58,13 +58,17 @@ impl Ledger {
             .iter()
             .map(|stream| stream_clock(probe, stream.index).map(|clock| (stream.index, clock)))
             .collect::<Result<BTreeMap<_, _>>>()?;
-        Ok(Self {
+        Ok(Self::with_clocks(clocks, window))
+    }
+
+    fn with_clocks(clocks: BTreeMap<u32, Rational>, window: Option<TimeRange>) -> Self {
+        Self {
             records: ProbeRecords::new(b"{\"packets\":["),
             clocks,
             streams: BTreeMap::new(),
             window,
             shift: Rational::ZERO,
-        })
+        }
     }
 
     fn feed(&mut self, bytes: &[u8]) -> Result<()> {
@@ -421,6 +425,18 @@ async fn consume_packets(
     let source = path.to_owned();
     let admission_cancel = cancel.clone();
     let input = crate::blocking(move || admission::open(&source, &admission_cancel)).await?;
+    consume_admitted_packets(engine, input, None, cancel, observer, deadline, consume).await
+}
+
+async fn consume_admitted_packets(
+    engine: &Engine,
+    input: admission::Input,
+    selection: Option<&str>,
+    cancel: CancellationToken,
+    observer: &Observer,
+    deadline: nw_domain::execution::DeadlinePolicy,
+    consume: impl FnMut(&[u8]) -> Result<()> + Send + 'static,
+) -> Result<()> {
     let mut args = [
         "-v",
         "error",
@@ -436,6 +452,9 @@ async fn consume_packets(
     ]
     .map(str::to_owned)
     .to_vec();
+    if let Some(selection) = selection {
+        args.extend(["-select_streams".into(), selection.into()]);
+    }
     args.extend(input.options());
     args.extend(["-i".into(), "fd:".into()]);
     let mut prepared = vec![engine.ffprobe.path.clone()];
@@ -452,6 +471,55 @@ async fn consume_packets(
     )
     .await;
     ticket.finish(process).map(|_| ())
+}
+
+pub(super) struct AudioPacketFact {
+    pub(super) bytes: i64,
+    pub(super) fingerprint: Option<[u8; 32]>,
+}
+
+pub(super) async fn audio_packet_facts(
+    engine: &Engine,
+    input: admission::Input,
+    probe: &MediaProbe,
+    indices: &[u32],
+    cancel: CancellationToken,
+) -> Result<BTreeMap<u32, AudioPacketFact>> {
+    let clocks = indices
+        .iter()
+        .map(|&index| stream_clock(probe, index).map(|clock| (index, clock)))
+        .collect::<Result<BTreeMap<_, _>>>()?;
+    let observer: Observer = Arc::new(|_| Box::pin(async { Ok(()) }));
+    let ledger = Arc::new(Mutex::new(Ledger::with_clocks(clocks, None)));
+    let consumer = ledger.clone();
+    consume_admitted_packets(
+        engine,
+        input,
+        Some("a"),
+        cancel,
+        &observer,
+        nw_domain::execution::CleanupLimits::default().operation,
+        move |bytes| {
+            consumer
+                .lock()
+                .map_err(|_| invalid("Packet parser lock poisoned"))?
+                .feed(bytes)
+        },
+    )
+    .await?;
+    let ledger = take_observation(ledger)?;
+    ledger.finish()?;
+    ledger
+        .streams
+        .into_iter()
+        .map(|(index, stream)| {
+            let bytes = i64::try_from(stream.bytes)
+                .map_err(|_| invalid("Audio packet size exceeds signed range"))?;
+            let fingerprint = (!stream.irregular_clock && stream.packets > 0)
+                .then(|| stream.hash.finalize().into());
+            Ok((index, AudioPacketFact { bytes, fingerprint }))
+        })
+        .collect()
 }
 
 pub(super) async fn check_cut(

@@ -114,6 +114,8 @@ fn tool(name: &str) -> Option<Tool> {
     );
     let result_schema = if name == preview::OBSERVE_COMMAND {
         Some(serde_json::to_value(schemars::schema_for!(preview::MediaObservationMetadata)).ok()?)
+    } else if name == preview::FRAME_EXPORT_COMMAND {
+        Some(serde_json::to_value(schemars::schema_for!(preview::ObservationMetadata)).ok()?)
     } else {
         descriptor.result_schema
     };
@@ -316,7 +318,10 @@ impl ServerHandler for Bridge {
         canonical.project = metadata.project;
         canonical.replay_scope = metadata.replay_scope;
         canonical.idempotency_key = metadata.idempotency_key;
-        let observation = canonical.command.id == preview::OBSERVE_COMMAND;
+        let observation = matches!(
+            canonical.command.id.as_str(),
+            preview::OBSERVE_COMMAND | preview::FRAME_EXPORT_COMMAND
+        );
         let issuance = crate::access::credential_file::is_issue(&canonical.command.id);
         if credential_file.is_some() && !issuance {
             return Err(ErrorData::invalid_params(

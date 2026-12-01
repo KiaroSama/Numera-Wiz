@@ -1,10 +1,15 @@
 //! Exact chapter inspection, FFmetadata exchange and cleanup planning.
-use crate::{DomainError, Result, records::Asset, time::Rational};
+use crate::{
+    DomainError, Result,
+    records::Asset,
+    time::{Rational, TimeRange},
+};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, fmt::Write};
 
 mod import;
+mod retime;
 pub use import::{Import, ImportInput};
 
 const MAX_CHAPTERS: usize = 256;
@@ -16,6 +21,9 @@ pub struct ExportInput {
     pub asset_id: String,
     #[serde(default)]
     pub include_global_metadata: bool,
+    #[serde(default)]
+    #[schemars(length(min = 1, max = 64))]
+    pub keep_ranges: Option<Vec<TimeRange>>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -147,7 +155,22 @@ pub fn probe_chapters(probe: &crate::records::MediaProbe) -> Result<Vec<Chapter>
 }
 
 pub fn export(asset: &Asset, include_global_metadata: bool) -> Result<Export> {
-    let inventory = inspect(asset)?;
+    export_with_ranges(asset, include_global_metadata, None)
+}
+
+pub fn export_with_ranges(
+    asset: &Asset,
+    include_global_metadata: bool,
+    keep_ranges: Option<&[TimeRange]>,
+) -> Result<Export> {
+    let mut inventory = inspect(asset)?;
+    if let Some(keep_ranges) = keep_ranges {
+        inventory.chapters = retime::retime(
+            &inventory.chapters,
+            keep_ranges,
+            asset.probe.container_duration,
+        )?;
+    }
     let mut ffmetadata = String::from(";FFMETADATA1\n");
     if include_global_metadata {
         write_tags(&mut ffmetadata, &asset.probe.global_tags)?;

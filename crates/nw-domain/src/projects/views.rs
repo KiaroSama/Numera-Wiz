@@ -44,7 +44,7 @@ pub enum ProjectCompatibility {
     Supported,
     ReadOnlyUnsupported,
 }
-fn limit_default() -> usize {
+pub(super) fn limit_default() -> usize {
     128
 }
 fn sort_default() -> String {
@@ -124,6 +124,8 @@ pub struct MarkerSummary {
     pub at: Rational,
     pub length: Rational,
     pub color: super::MarkerColor,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub comment: Option<String>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ClipSummary {

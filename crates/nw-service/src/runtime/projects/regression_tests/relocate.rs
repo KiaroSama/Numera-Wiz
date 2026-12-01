@@ -138,6 +138,13 @@ pub(super) async fn cases() {
         let after: Clip = envelope.payload("clip").unwrap();
         assert_eq!(after.track_id, *destination);
         assert_eq!(envelope.owner_id.as_ref(), Some(destination));
+        let owner_references = envelope
+            .references
+            .iter()
+            .filter(|reference| reference.role == "ownership")
+            .map(|reference| &reference.target)
+            .collect::<Vec<_>>();
+        assert_eq!(owner_references, [destination]);
         assert_eq!(after.sequence_start, moved_start);
         assert_eq!(after.source_id, anchors[i].source_id);
         assert_eq!(after.occurrence_id, anchors[i].occurrence_id);

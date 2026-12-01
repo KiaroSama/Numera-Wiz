@@ -9,6 +9,12 @@ application executable and the compact, sorted JSON component manifest
 (`jq -eSc '.component'` of its portable verification manifest, including its
 trailing newline).
 
+The same run retains `numera-candidate-package-smoke` with the four native
+package observations for the CPU quickstart portion of `D6-J01`. Each entry
+identifies the exact CI attempt and artifact, candidate archive, verification
+receipt, embedded tools, and reviewed CLI export and output checksums.
+The launch and repair journey remains unresolved until its other cases run.
+
 The owner can dispatch `candidate.yml` on that same main commit with the
 unpublished candidate run ID. It retrieves the small manifest from the
 verified run and builds `numera-qualify.exe` on the hosted x64 Windows runner.
@@ -32,6 +38,23 @@ to CUDA, and encodes with NVENC constant QP 18. It checks color/cadence and
 compares all six decoded frames against the independently mirrored source
 using a per-frame squared error limit and a per-sample error limit. The
 strict device control must reject absent CUDA ordinal 1 without an output.
+
+Two paced runs read the pinned H.264 fixture through independent, read-only
+seekable inputs. Both must report encoded frames before the native Windows
+supervisor cancels one. The harness requires a closure receipt for each Job
+before discarding the canceled process's private output. It checks 120 packets
+from the completed control and compares its first six decoded frames against
+the mirror oracle. This tests overlap between component processes. Application
+GPU admission and queue behavior remain pending.
+
+The accompanying monitor records device-wide NVIDIA memory before, during
+and after the overlap, plus sampled lengths of the two staged files. The
+optional Windows FFmpeg benchmark counter is reported separately. The pinned
+source uses peak pagefile usage when built with `GetProcessMemoryInfo`. No
+sample represents whole-process-tree RSS or memory attributed to either GPU
+process. Missing device readings remain visible and leave the resource case
+unexercised.
+
 A separate native owner
 exercise runs the reviewed CPU export route, attempts cancellation while a
 second accepted job is active, checks completed-output preservation, and
@@ -40,23 +63,49 @@ When the second job completes before cancellation, the active-cancel case
 reports that it was not exercised. The product's GPU render, strict policy,
 fallback and device-budgeted job cases remain pending.
 
+### Import a completed hardware preflight
+
+The same PowerShell command writes `owner-preflight-receipt.json` and
+`owner-preflight.json`. Review both before sharing them. Keep their exact bytes
+so the printed receipt SHA-256 continues to identify them. The harness keeps
+runtime paths and detailed failure diagnostics out of these files.
+
+On a separate evidence branch, place the two files under
+`.github/owner-preflight-evidence/<candidate_sha256>/`. The repository owner
+dispatches `owner-evidence.yml` on the same main commit as the candidate and
+the protected preflight bundle. Supply those two run IDs, the reviewed evidence
+commit and the printed receipt SHA-256. The workflow compares the actual
+candidate and bundle artifacts with the checked-out case policy, fixture bytes,
+device report and receipt. It retains only the bounded
+`numera-owner-preflight-observation` artifact, including real failed or unrun
+cases. The import does not qualify application GPU execution or release.
+
+### Promotion evidence
+
 Promotion requires a successful exact-main dispatch of `candidate.yml` that
 retained the `numera-release-evidence` artifact. This must contain exactly
 four JSON documents at the archive root.
 
 - `required-evidence.json` describes the required acceptance cases.
 - `observed-evidence.json` supplies actual, retained case results. The owner
-  GPU suite uses `key.suite = "owner-gpu-qualification"` and the SHA-256 of the
-  reviewed report as its `artifact_sha256`. Its `ci_run_url` identifies the
-  candidate qualification run that validated the report, and its
-  `evidence_location` points to the exact report commit and file on GitHub.
+  GPU suite uses `key.suite = "owner-gpu-qualification"` and `key.fixture`
+  identifies the reviewed case. Each row must match the planned platform,
+  surface, backend and input digest, and the reviewed case's
+  `command_plan_sha256` and `assertions`. Its `artifact_sha256` is the reviewed report's
+  SHA-256, its `ci_run_url` identifies the candidate qualification run that
+  validated the report, and its `evidence_location` points to the exact
+  report commit and file on GitHub.
 - `qualification-ledger.json` joins actual observed run IDs and evidence
   digests to the tracked product acceptance records.
 - `owner-qualification-plan.json` describes the case IDs and inputs fixed
   by candidate qualification. Its `identities` object contains
   `application_sha256`, `profile_sha256`, `harness_sha256`,
   `fixture_manifest_sha256`, `settings_sha256` and `device_policy_sha256`.
-  Its `cases` array contains `id` and the boolean `required`.
+  Its `cases` array contains `id`, `required`, `suite`, `platform`, `surface`,
+  `backend`, `scope` and `input_sha256` for every product case pinned by
+  `ci/qualification/owner-gpu-cases.json`. Promotion checks this policy
+  against the mandate's SHA-256 and requires a retained passing row for
+  each case. The plan uses `scope: "owner_gpu_product_qualification"`.
 
 Each document uses `schema_version: 1` and the exact `candidate_sha256`.
 Hosted evidence is limited to an 8 MiB archive and 8 MiB per document. The
@@ -70,8 +119,10 @@ report in `owner-qualification.json` and its listed files under `attachments/`.
 The report is limited to 256 KiB and eight attachments of up to 512 KiB each.
 
 The report contains `schema_version`, `candidate_sha256`, the matching
-`identities`, and `device` with `os`, `os_build`, `cpu`, `ram_bytes`, `gpu`,
-`vram_mib` and `driver`. It lists every planned case by `id`. A
+`identities`, `scope: "owner_gpu_product_qualification"`, and `device` with
+`os`, `os_build`, `cpu`, `ram_bytes`, `gpu`, `vram_mib` and `driver`. It lists
+every planned case by `id`, with the planned `input_sha256` and the matching
+`scope: "packaged_application"`. A
 `supported_and_passed` result includes `assertions`, `command_plan_sha256`
 and `samples` (`elapsed_ms`, `peak_rss_bytes`, `peak_vram_bytes`). Optional
 `unavailable_on_this_device` and `not_run` cases require a `reason`. A failed
@@ -79,12 +130,62 @@ case or a required skip blocks promotion. Each `attachments` entry contains
 its safe file `name` and `sha256`.
 
 Configure the repository's `initial-release` environment with the intended
-deployment protections. The repository owner is the only actor authorized to
+deployment protections. The [PowerShell owner setup](github-owner-setup.md)
+can check those settings and the `owner-qualification` environment. The
+repository owner is the only actor authorized to
 dispatch promotion. Set `publish=true` and supply the original Rust CI run ID,
 the candidate and evidence run IDs, the reviewed report commit and the
 SHA-256 of the exact report bytes. The workflow reads that commit through
 the Contents API, checks the report and every listed attachment, runs the
 release gate, and uploads the downloaded candidate bytes.
+
+Full GPU qualification still needs a protected workflow that retains the
+immutable product harness and fixture bundle for the candidate. A matching
+bundle manifest must identify the exact candidate, application, FFmpeg and
+ffprobe profile, harness, fixture manifest, test settings, device policy,
+and each required case's fixture and reviewed recipe. The current workflows
+produce the owner preflight bundle and its completion-neutral observation.
+The full qualification workflow still needs a producer for the `numera-release-evidence` archive. Matching
+plan and report hashes establish agreement. The protected bundle supplies
+independent expected inputs and canonical source-case bindings. The owner's
+matching Windows run supplies the actual device/driver, effective recipe,
+output checks and measured resource evidence. Device-wide and application
+measurements need their recorded scopes. Unavailable measurements stay
+explicit and do not close a required resource case.
+
+The candidate workflow also retains a separate
+`numera-hosted-fixture-receipts` artifact. It reads the exact successful main
+push run and attempt named by the candidate, then verifies the two retained
+fixture artifacts and their observations. The media engine cases cover
+original scene timestamps and decoded BT.709 signal scopes. The direct owner
+cases cover scene cuts, markers, subclips and project asset logging with
+Undo and unchanged source bytes. Each result records the input digest, the
+actual test executable and FFmpeg and ffprobe digests, the runner version,
+and links to the successful job and retained artifact.
+
+These cases execute against fixture components in the engine or through
+direct owner requests. Their recorded surfaces are `engine-fixture` and
+`owner-fixture`. The output is partial and is separate from the
+`numera-release-evidence` qualification artifact.
+
+Rust CI also runs the native window journey against the Linux x64 portable
+executable from the same run. It verifies the source, archive and executable
+digests, then launches with the embedded media helpers. The
+`native-portable-ui-evidence-linux-x64` artifact retains window captures, owner
+observations and independent output checks for the exercised cases.
+
+The candidate workflow also retains `numera-candidate-source-coverage`. Its
+report identifies the candidate manifest by SHA-256, binds its exact Rust CI
+run and attempt, and lists every unresolved source obligation derived from the
+pinned research files. The source manifest SHA-256 identifies the matching
+`numera-release-source-obligations` document.
+
+When verified fixture receipts are available, the report links the exact
+observed case and artifact to its pinned source obligation. The engine and
+direct-owner fixtures are evidence for their stated assertions. The listed
+required adapter surfaces remain unresolved. If fixture retrieval or
+validation fails, the workflow retains the all-unresolved baseline with no
+fixture links. This artifact cannot be used for promotion.
 
 Version 7 still requires the full hosted case producer, the extended owner
 qualification cases, curated fixtures and an actual owner hardware run.

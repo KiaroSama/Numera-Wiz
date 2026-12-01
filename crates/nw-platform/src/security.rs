@@ -365,6 +365,7 @@ mod tests {
             .lock()
             .expect("Relay test gate poisoned");
         crate::process::foundation_cases();
+        crate::process::compute_environment_cases();
     }
     #[cfg(unix)]
     #[test]

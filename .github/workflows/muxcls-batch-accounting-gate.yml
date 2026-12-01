@@ -1,4 +1,4 @@
-name: MuxCls folder intake accounting gate
+name: MuxCls batch result accounting gate
 on:
   workflow_dispatch:
   push:
@@ -15,7 +15,7 @@ on:
 permissions:
   contents: read
 jobs:
-  folder-intake:
+  batch-accounting:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     env:
@@ -115,13 +115,10 @@ jobs:
           jq -e '.cases > 0 and .passed == .cases and .failed == 0 and (.dropped // 0) == 0 and (.missing | length) == 0' \
             "$evidence/fuzz.json" > /dev/null
           rust-anything shadow "$unit"
-          gate_status=0
-          rust-anything gate "$unit" --json > "$evidence/gate.json" || gate_status=$?
-          cp "$work/rust/audit.jsonl" "$evidence/"
-          jq -c '{passed,behavior,failed:[.checks[]|select(.passed|not)|{name,detail}]}' "$evidence/gate.json"
-          test "$gate_status" -eq 0
+          rust-anything gate "$unit" --json > "$evidence/gate.json"
           jq -e '.passed and (.failed | length) == 0 and .behavior.matched == .behavior.total and .behavior.total > 0' \
             "$evidence/gate.json" > /dev/null
+          cp "$work/rust/audit.jsonl" "$evidence/"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:

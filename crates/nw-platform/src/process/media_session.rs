@@ -1,9 +1,13 @@
 //! Owned byte transport primitive. No media or publication verification is implied.
+#[cfg(windows)]
+mod held;
 mod owned_child;
 mod registry;
 pub use super::input_relay::{ByteInput, PumpReceipt, RelayInputId};
 use super::{RunOutput, input_relay::OwnedInputRelaySet};
 use crate::files::{DirectoryStamp, SourceStamp};
+#[cfg(windows)]
+pub use held::SeekableInvocationSpec;
 use nw_domain::{DomainError, Result};
 use owned_child::OwnedChild;
 use sha2::{Digest, Sha256};
@@ -282,8 +286,14 @@ enum PreparationControl {
     Pause(Arc<AtomicBool>),
     AfterFirst(bool),
 }
+enum Preparation {
+    Relays([ByteInput; 2], DirectoryStamp),
+    #[cfg(windows)]
+    Seekable(held::Preparation),
+}
+
 struct Mailbox {
-    preparation: Option<([ByteInput; 2], DirectoryStamp)>,
+    preparation: Option<Preparation>,
     invocation: Option<(InvocationSpec, StdoutMode)>,
     ready: bool,
     spawned: bool,
@@ -312,8 +322,7 @@ impl Shared {
         id: SessionId,
         policy: SessionPolicy,
         cancel: CancellationToken,
-        inputs: [ByteInput; 2],
-        parent: DirectoryStamp,
+        preparation: Preparation,
     ) -> Self {
         Self {
             id,
@@ -325,7 +334,7 @@ impl Shared {
             stdout_bytes: AtomicU64::new(0),
             diagnostic_bytes: AtomicU64::new(0),
             mailbox: Mutex::new(Mailbox {
-                preparation: Some((inputs, parent)),
+                preparation: Some(preparation),
                 invocation: None,
                 ready: false,
                 spawned: false,
@@ -450,7 +459,7 @@ impl PreparedRelays {
         charge: Box<dyn SessionCharge>,
         cancel: CancellationToken,
     ) -> SessionResult<Self> {
-        let client = registry::admit(inputs, parent, policy, charge, cancel)?;
+        let client = registry::admit(Preparation::Relays(inputs, parent), policy, charge, cancel)?;
         Self::from_client(client).await
     }
     async fn from_client(client: Client) -> SessionResult<Self> {
@@ -498,21 +507,8 @@ struct PreparedInvocation {
 }
 impl PreparedInvocation {
     fn new(spec: InvocationSpec, endpoints: &[String; 2], shared: &Shared) -> Result<Self> {
-        if !spec.program.is_absolute()
-            || spec.args.len() > 64
-            || spec.profile_id.is_empty()
-            || spec.profile_id.len() > 128
-            || !spec.profile_id.is_ascii()
-            || spec.profile_id.contains('\0')
-        {
-            return Err(error(
-                "INVOCATION_DENIED",
-                "Invalid executable, profile or argument bounds",
-            ));
-        }
         let mut seen = [false; 2];
-        let mut bytes = 0usize;
-        let mut args = Vec::with_capacity(spec.args.len());
+        let mut args = Vec::with_capacity(spec.args.len().min(64));
         for argument in spec.args {
             let value = match argument {
                 SessionArg::Literal(value) => value,
@@ -528,14 +524,8 @@ impl PreparedInvocation {
                     endpoints[index].clone()
                 }
             };
-            bytes = bytes
-                .checked_add(value.len())
-                .ok_or_else(|| error("RESOURCE_LIMIT", "Argument count overflow"))?;
-            if bytes > 16 * 1024 || value.contains('\0') {
-                return Err(error(
-                    "INVOCATION_DENIED",
-                    "Argument text exceeds its bound",
-                ));
+            if args.len() == 64 {
+                return Err(error("INVOCATION_DENIED", "Too many native arguments"));
             }
             args.push(value);
         }
@@ -545,7 +535,51 @@ impl PreparedInvocation {
                 "Exactly two input placeholders are required",
             ));
         }
-        let stamp = SourceStamp::capture_resolved(&spec.program).map_err(|_| {
+        Self::checked(
+            spec.program,
+            args,
+            spec.executable_sha256,
+            &spec.profile_id,
+            "<frozen literals; input-0; input-1>",
+            64,
+            shared,
+        )
+    }
+
+    fn checked(
+        program: PathBuf,
+        args: Vec<String>,
+        executable_sha256: [u8; 32],
+        profile_id: &str,
+        argument_scope: &str,
+        argument_limit: usize,
+        shared: &Shared,
+    ) -> Result<Self> {
+        if !program.is_absolute()
+            || args.len() > argument_limit
+            || profile_id.is_empty()
+            || profile_id.len() > 128
+            || !profile_id.is_ascii()
+            || profile_id.contains('\0')
+        {
+            return Err(error(
+                "INVOCATION_DENIED",
+                "Invalid executable, profile or argument bounds",
+            ));
+        }
+        let mut bytes = 0usize;
+        for value in &args {
+            bytes = bytes
+                .checked_add(value.len())
+                .ok_or_else(|| error("RESOURCE_LIMIT", "Argument count overflow"))?;
+            if bytes > 16 * 1024 || value.contains('\0') {
+                return Err(error(
+                    "INVOCATION_DENIED",
+                    "Argument text exceeds its bound",
+                ));
+            }
+        }
+        let stamp = SourceStamp::capture_resolved(&program).map_err(|_| {
             error(
                 "PROCESS_LAUNCH_FAILED",
                 "Executable is not an admitted regular file",
@@ -570,12 +604,12 @@ impl PreparedInvocation {
         }
         stamp.revalidate()?;
         let actual: [u8; 32] = hash.finalize().into();
-        if actual != spec.executable_sha256 {
+        if actual != executable_sha256 {
             return Err(error("COMPONENT_UNAVAILABLE", "Executable hash changed"));
         }
-        tracing::info!(program = %spec.program.display(), profile = %spec.profile_id, executable_sha256 = %hex::encode(actual), argv = "<frozen literals; input-0; input-1>", "stage.prepared.private");
+        tracing::info!(program = %program.display(), profile = %profile_id, executable_sha256 = %hex::encode(actual), argv = argument_scope, "stage.prepared.private");
         Ok(Self {
-            program: spec.program,
+            program,
             args,
             executable: stamp,
         })
@@ -584,6 +618,9 @@ impl PreparedInvocation {
 
 type OutputTask = tokio::task::JoinHandle<Result<(Vec<u8>, u64)>>;
 struct CoordinatorState {
+    executable: Option<SourceStamp>,
+    #[cfg(windows)]
+    held: Option<held::Input>,
     relays: Option<OwnedInputRelaySet>,
     child: Option<OwnedChild>,
     stdout: Option<OutputTask>,
@@ -609,6 +646,9 @@ fn coordinator(shared: Arc<Shared>) -> CoordinatorDone {
         .enable_all()
         .build();
     let mut state = ManuallyDrop::new(CoordinatorState {
+        executable: None,
+        #[cfg(windows)]
+        held: None,
         relays: None,
         child: None,
         stdout: None,
@@ -703,10 +743,15 @@ fn coordinator(shared: Arc<Shared>) -> CoordinatorDone {
 }
 
 async fn drive(shared: &Arc<Shared>, state: &mut CoordinatorState) -> Result<()> {
-    let (inputs, parent) = lock(&shared.mailbox)
+    let preparation = lock(&shared.mailbox)
         .preparation
         .take()
         .ok_or_else(|| error("SESSION_STATE_FAILED", "Preparation ownership missing"))?;
+    let (inputs, parent) = match preparation {
+        Preparation::Relays(inputs, parent) => (inputs, parent),
+        #[cfg(windows)]
+        Preparation::Seekable(preparation) => return held::drive(shared, state, preparation).await,
+    };
     state.relays = Some(OwnedInputRelaySet::prepare(
         inputs,
         parent,
@@ -787,14 +832,24 @@ async fn drive(shared: &Arc<Shared>, state: &mut CoordinatorState) -> Result<()>
         .as_mut()
         .ok_or_else(|| error("SESSION_STATE_FAILED", "Relay owner missing"))?;
     let invocation = PreparedInvocation::new(command.0, &relays.endpoints()?, shared)?;
-    match &command.1 {
+    drive_invocation(shared, state, invocation, command.1, 256 * 1024).await
+}
+
+async fn drive_invocation(
+    shared: &Arc<Shared>,
+    state: &mut CoordinatorState,
+    invocation: PreparedInvocation,
+    stdout: StdoutMode,
+    stream_limit: u64,
+) -> Result<()> {
+    match &stdout {
         StdoutMode::Capture { limit } if *limit > 256 * 1024 => {
             return Err(error("RESOURCE_LIMIT", "Capture exceeds fixture partition"));
         }
-        StdoutMode::Binary { byte_limit, .. } if *byte_limit > 256 * 1024 => {
+        StdoutMode::Binary { byte_limit, .. } if *byte_limit > stream_limit => {
             return Err(error(
                 "RESOURCE_LIMIT",
-                "Binary output exceeds fixture partition",
+                "Streamed output exceeds its invocation partition",
             ));
         }
         _ => {}
@@ -803,6 +858,7 @@ async fn drive(shared: &Arc<Shared>, state: &mut CoordinatorState) -> Result<()>
         return Err(shared.cause());
     }
     invocation.executable.revalidate()?;
+    state.executable = Some(invocation.executable);
     // Install the complete native owner before launch can create a process,
     // pending output operation or partially assigned suspended child.
     state.child = Some(OwnedChild::new());
@@ -810,13 +866,23 @@ async fn drive(shared: &Arc<Shared>, state: &mut CoordinatorState) -> Result<()>
         .child
         .as_mut()
         .ok_or_else(|| error("SESSION_STATE_FAILED", "Child owner missing"))?;
+    #[cfg(windows)]
+    let launched = match &state.held {
+        Some(held) => child.launch_seekable(&invocation.program, &invocation.args, held),
+        None => child.launch(&invocation.program, &invocation.args),
+    };
+    #[cfg(not(windows))]
     let launched = child.launch(&invocation.program, &invocation.args);
     state.spawned = child.spawned();
-    let (stdout, stderr) = launched?;
-    invocation.executable.revalidate()?;
+    let (stdout_reader, stderr) = launched?;
+    state
+        .executable
+        .as_ref()
+        .ok_or_else(|| error("SESSION_STATE_FAILED", "The retained executable is missing"))?
+        .revalidate()?;
     let out_shared = shared.clone();
     state.stdout = Some(tokio::spawn(async move {
-        let result = output(stdout, command.1, &out_shared).await;
+        let result = output(stdout_reader, stdout, &out_shared).await;
         if let Err(cause) = &result {
             out_shared.fail(cause.clone());
         }
@@ -825,16 +891,16 @@ async fn drive(shared: &Arc<Shared>, state: &mut CoordinatorState) -> Result<()>
     state.stdout_started = true;
     state.stderr = Some(tokio::spawn(diagnostics(stderr, shared.clone())));
     state.stderr_started = true;
-    relays.start()?;
+    if let Some(relays) = state.relays.as_mut() {
+        relays.start()?;
+    }
     lock(&shared.mailbox).spawned = true;
     let started = Instant::now();
     loop {
         observe_tasks(shared, state).await;
-        state
-            .relays
-            .as_mut()
-            .ok_or_else(|| error("SESSION_STATE_FAILED", "Relay owner missing"))?
-            .observe()?;
+        if let Some(relays) = state.relays.as_mut() {
+            relays.observe()?;
+        }
         observe_child(shared, state)?;
         // Termination requested by this session can already have signaled the
         // child. Keep the recorded cause when interpreting that exit status.
@@ -862,10 +928,7 @@ async fn drive(shared: &Arc<Shared>, state: &mut CoordinatorState) -> Result<()>
             && state.child.as_ref().is_none_or(OwnedChild::outputs_settled)
             && state.stdout.is_none()
             && state.stderr.is_none()
-            && state
-                .relays
-                .as_ref()
-                .is_some_and(OwnedInputRelaySet::joined)
+            && state.relays.as_ref().is_none_or(OwnedInputRelaySet::joined)
         {
             return Ok(());
         }

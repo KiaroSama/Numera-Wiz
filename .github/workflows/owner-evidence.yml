@@ -1,0 +1,105 @@
+name: Import owner hardware preflight
+
+on:
+  workflow_dispatch:
+    inputs:
+      candidate_run_id:
+        description: Exact unpublished initial-release run ID
+        required: true
+        type: string
+      bundle_run_id:
+        description: Exact protected hardware preflight bundle run ID
+        required: true
+        type: string
+      receipt_commit:
+        description: Reviewed commit containing the generated receipt and report
+        required: true
+        type: string
+      receipt_sha256:
+        description: SHA-256 of owner-preflight-receipt.json
+        required: true
+        type: string
+
+permissions:
+  actions: read
+  contents: read
+
+concurrency:
+  group: owner-preflight-observation-${{ inputs.bundle_run_id }}
+  cancel-in-progress: false
+
+jobs:
+  import-preflight:
+    if: github.repository == 'KiaroSama/Numera-Wiz' && github.ref == 'refs/heads/main' && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner
+    environment: owner-qualification
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    env:
+      CANDIDATE_RUN_ID: ${{ inputs.candidate_run_id }}
+      BUNDLE_RUN_ID: ${{ inputs.bundle_run_id }}
+      OWNER_REPORT_COMMIT: ${{ inputs.receipt_commit }}
+      OWNER_RECEIPT_SHA256: ${{ inputs.receipt_sha256 }}
+    steps:
+      - name: Check out the exact trusted source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Confirm the exact immutable candidate and preflight bundle
+        id: source
+        uses: ./.github/actions/release-evidence
+        env:
+          GH_TOKEN: ${{ github.token }}
+        with:
+          operation: select-preflight-import
+
+      - name: Retrieve the immutable candidate manifest
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ steps.source.outputs.manifest_artifact }}
+          run-id: ${{ inputs.candidate_run_id }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/numera-owner-import/candidate
+          digest-mismatch: error
+
+      - name: Retrieve the immutable protected preflight bundle
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ steps.source.outputs.preflight_bundle_artifact }}
+          run-id: ${{ inputs.bundle_run_id }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/numera-owner-import/bundle
+          digest-mismatch: error
+
+      - name: Read the reviewed owner receipt as bounded data
+        uses: ./.github/actions/release-evidence
+        env:
+          GH_TOKEN: ${{ github.token }}
+        with:
+          operation: fetch-preflight-receipt
+          directory: ${{ runner.temp }}/numera-owner-import
+
+      - name: Validate source, fixture, device and observed case identities
+        shell: bash
+        env:
+          CANDIDATE_MANIFEST_ARTIFACT_ID: ${{ steps.source.outputs.manifest_artifact }}
+          BUNDLE_ARTIFACT_ID: ${{ steps.source.outputs.preflight_bundle_artifact }}
+          BUNDLE_ARTIFACT_SHA256: ${{ steps.source.outputs.preflight_bundle_sha256 }}
+          BUNDLE_RUN_ATTEMPT: ${{ steps.source.outputs.preflight_bundle_attempt }}
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          profile=$(jq -eSc '.component | objects' "$RUNNER_TEMP/numera-owner-import/bundle/portable-package.json" | sha256sum)
+          export CANDIDATE_PROFILE_SHA256="${profile%% *}"
+          cargo run --locked -p xtask -- import-owner-preflight "$RUNNER_TEMP/numera-owner-import"
+          jq -er '
+            "Imported one owner preflight observation. All preflight cases observed as passed: \(.all_observed_cases_passed). Release qualified: false."
+          ' "$RUNNER_TEMP/numera-owner-import/result/owner-preflight-observation.json" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Retain the bounded owner observation
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: numera-owner-preflight-observation
+          path: ${{ runner.temp }}/numera-owner-import/result/owner-preflight-observation.json
+          if-no-files-found: error
+          retention-days: 30

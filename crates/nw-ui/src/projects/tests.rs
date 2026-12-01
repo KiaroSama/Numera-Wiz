@@ -1,4 +1,5 @@
 //! Plain cases within the original shared UI controller test; no actual GUI claims.
+mod bin_rename;
 mod editor_parity;
 mod lane_gestures;
 use super::*;
@@ -17,13 +18,14 @@ type ProgramSaveCall = (Request, Arc<SaveControl>, DocumentReply);
 struct MockJsonClient {
     requests: Mutex<VecDeque<(Request, Reply)>>,
     program_saves: Mutex<Vec<ProgramSaveCall>>,
+    intake: Mutex<Option<Reply>>,
 }
 impl CommandClient for MockJsonClient {
     fn send(&self, request: Request, reply: Reply) {
         self.requests.lock().unwrap().push_back((request, reply));
     }
-    fn choose_media(&self, _: Reply) {
-        panic!("Controller fixture must not invoke intake");
+    fn choose_media(&self, reply: Reply) {
+        assert!(self.intake.lock().unwrap().replace(reply).is_none());
     }
     fn save_artifact(
         &self,
@@ -139,6 +141,7 @@ pub(crate) fn controller_cases() {
     malformed_scope_retains_intent();
     coherent_load_and_retirement();
     filtered_bin_pages_keep_the_captured_query();
+    bin_rename::exercise();
     changed_ticket_is_tracked();
     expired_staged_publication();
     cleanup_guards();
@@ -153,7 +156,50 @@ pub(crate) fn controller_cases() {
     clip_group_selection_and_requests();
     editor_parity::cases();
     lane_gestures::cases();
+    structured_shortcuts_use_the_cli_request();
 }
+
+fn structured_shortcuts_use_the_cli_request() {
+    let (mut app, port, ctx) = group_selection_ready(2);
+    app.projects.shortcuts.open = true;
+    let accepted = app.exercise_shortcut_editor(&ctx);
+    let (request, reply) = port.pop();
+    assert_eq!(request.command.id, nw_domain::shortcuts::UPDATE);
+    assert_eq!(
+        request.params,
+        json!({"expected_revision":"7",
+        "keymap":{"overrides":[{"action":"next_edit","chord":{"key":"m"}}]}})
+    );
+    assert!(request.project.is_none());
+    assert_eq!(
+        request.idempotency_key.as_deref(),
+        Some(request.request_id.as_str())
+    );
+    assert_eq!(request.replay_scope.as_deref(), app.scope.as_deref());
+    reply(Err("Shortcut acknowledgement was interrupted".into()));
+    app.receive(&ctx);
+    app.retry_pending(&ctx);
+    let (retry, reply) = port.pop();
+    assert_eq!(retry.request_id, request.request_id);
+    assert_eq!(retry.params, request.params);
+    assert_eq!(retry.idempotency_key, request.idempotency_key);
+    let mut response = Response::success(&retry.request_id, accepted);
+    response.receipt_id = Some("accepted-shortcut-settings".into());
+    reply(Ok(response));
+    app.receive(&ctx);
+    app.projects.shortcuts.open = false;
+    app.projects.timeline_key_scope = true;
+    let group = app.projects.group.clone().unwrap();
+    widget_frame(&ctx, key_events(egui::Key::M), |ui| {
+        app.timeline_keys(ui, &group)
+    });
+    assert_eq!(
+        app.projects.forms.preview_at.value().unwrap(),
+        Rational::new(1, 25).unwrap()
+    );
+    assert!(port.empty());
+}
+
 fn filtered_bin_pages_keep_the_captured_query() {
     let (mut app, port, ctx) = ready();
     app.project_search_bin(Some("ÉDiT".into()), &ctx);
@@ -968,6 +1014,81 @@ fn full_projection_and_exact_forms() {
         group.track.as_ref().unwrap().grid,
         Rational::new(25, 1).unwrap()
     );
+    app.projects.source_form = true;
+    for (selection, key, value) in [
+        (
+            json!({"path":"/approved/media.mkv"}),
+            "path",
+            "/approved/media.mkv",
+        ),
+        (json!({"upload_id":TICKET}), "upload_id", TICKET),
+    ] {
+        app.choose_project_import_media(&ctx);
+        assert!(app.waiting);
+        let intake = port
+            .intake
+            .lock()
+            .unwrap()
+            .take()
+            .expect("Captured media chooser");
+        intake(Ok(Response::success("intake", selection)));
+        app.receive(&ctx);
+        assert!(!app.waiting);
+        let params = app.project_import_place_params().unwrap();
+        assert_eq!(params["media"][key], value);
+        assert_eq!(params["sequence_id"], SEQUENCE);
+        assert_eq!(params["track_id"], TRACK);
+        assert_eq!(params["source_range"]["end"], json!({"num":"4","den":"1"}));
+        assert!(
+            port.empty(),
+            "Picker must leave registration to the atomic edit"
+        );
+    }
+    app.projects.source_form = false;
+    app.request_project_through_edits(&ctx).unwrap();
+    let (request, reply) = port.pop();
+    assert_eq!(
+        request.command.id,
+        nw_domain::projects::through_edits::COMMAND
+    );
+    assert_eq!(request.params["sequence_id"], SEQUENCE);
+    assert_eq!(request.params["track_id"], TRACK);
+    assert_eq!(request.params["revision"], "1");
+    let response = json!({"project_id":PROJECT,"selection":request.params,"candidates":[]});
+    reply(Ok(Response::success(&request.request_id, response.clone())));
+    app.receive(&ctx);
+    assert!(app.projects.through_edits.is_some());
+    let mut stale_response = response;
+    stale_response["selection"]["revision"] = json!("2");
+    assert!(
+        app.accept_project_through_edits(stale_response, &request, None)
+            .is_err()
+    );
+    use nw_domain::projects::captions as caption_model;
+    app.load_project_captions(&ctx).unwrap();
+    let (request, reply) = port.pop();
+    assert_eq!(request.command.id, caption_model::EXPORT);
+    assert_eq!(
+        request.params,
+        json!({"sequence_id":SEQUENCE,"revision":"1"})
+    );
+    let input = nw_domain::commands::parse(request.params.clone()).unwrap();
+    let sidecar = caption_model::Sidecar::from_track(
+        nw_domain::projects::ProjectId::parse(PROJECT).unwrap(),
+        input,
+        &caption_model::parse_srt("fa-IR", "1\n00:00:00,125 --> 00:00:01,375\nسلام\n").unwrap(),
+    )
+    .unwrap();
+    let response = serde_json::to_value(sidecar).unwrap();
+    reply(Ok(Response::success(&request.request_id, response.clone())));
+    app.receive(&ctx);
+    assert!(app.projects.captions.is_some());
+    let mut wrong_digest = response;
+    wrong_digest["document_sha256"] = json!("changed");
+    assert!(
+        app.accept_project_captions(wrong_digest, &request, None)
+            .is_err()
+    );
     let params = app.projects.forms.place(&group, None, None).unwrap();
     assert_eq!(params["source"]["duration"], json!({"num":"4","den":"1"}));
     assert_eq!(
@@ -977,6 +1098,7 @@ fn full_projection_and_exact_forms() {
     app.mutate_project("clips.place", params, &ctx);
     port.accept(json!({"project_id":PROJECT,"revision":"2","created":{"clip_ids":[CLIP],"source_id":SOURCE}}));
     app.receive(&ctx);
+    assert!(app.projects.through_edits.is_none());
     port.complete(catalog());
     app.receive(&ctx);
     let ticket = "20000000-0000-4000-8000-000000000006";
@@ -1793,7 +1915,61 @@ fn group_selection_ready(count: usize) -> (WizApp, Arc<MockJsonClient>, egui::Co
     (app, port, ctx)
 }
 
+fn verify_source_relink_controller() {
+    use nw_domain::projects::relink as model;
+    let (mut app, port, ctx) = group_selection_ready(2);
+    let original = "00000000-0000-4000-8000-000000000051";
+    let candidate = "00000000-0000-4000-8000-000000000052";
+    let content = "ab".repeat(32);
+    let probe = "cd".repeat(32);
+    let proof = "ef".repeat(32);
+    Arc::make_mut(app.projects.group.as_mut().unwrap()).source = Some(json!({
+        "id":SELECT_SOURCE,"source_kind":"registered","asset_id":original,"stream_index":7,
+        "content_sha256":content,"probe_sha256":probe,"media_kind":"video"
+    }));
+    app.projects.relink.candidate = candidate.into();
+    let group = app.projects.group.clone().unwrap();
+    app.review_project_relink(&group, SELECT_SOURCE, &ctx);
+    let (request, reply) = port.pop();
+    assert_eq!(request.command.id, model::REVIEW);
+    assert_eq!(
+        request.params,
+        json!({"source_id":SELECT_SOURCE,"candidate_asset_id":candidate,"revision":"1"})
+    );
+    assert!(
+        request
+            .project
+            .as_ref()
+            .unwrap()
+            .expected_revision
+            .is_none()
+    );
+    let report = json!({"schema_version":1,"project_id":PROJECT,"revision":"1","source_id":SELECT_SOURCE,
+        "original_asset_id":original,"candidate_asset_id":candidate,"stream_index":7,"media_kind":"video",
+        "content_sha256":content,"probe_sha256":probe,"affected_clip_ids":[selected_clip_id(0)],"review_sha256":proof});
+    let mut arbitrary = report.clone();
+    arbitrary["revision"] = json!("0");
+    assert!(
+        app.accept_project_relink(arbitrary, &request, None)
+            .is_err()
+    );
+    reply(Ok(Response::success(&request.request_id, report)));
+    app.receive(&ctx);
+    app.apply_project_relink(&ctx);
+    let (request, _) = port.pop();
+    assert_eq!(request.command.id, model::APPLY);
+    assert_eq!(
+        request.params,
+        json!({"source_id":SELECT_SOURCE,"candidate_asset_id":candidate,"review_sha256":proof})
+    );
+    assert_eq!(
+        request.project.unwrap().expected_revision.as_deref(),
+        Some("1")
+    );
+}
+
 fn targeted_edit_point_keys() {
+    verify_source_relink_controller();
     retained_shortcuts_follow_current_capture();
     let (mut app, port, ctx) = group_selection_ready(2);
     let group = app.projects.group.as_ref().unwrap().clone();
@@ -1974,8 +2150,145 @@ fn retained_shortcuts_follow_current_capture() {
     assert!(port.empty());
 }
 
+fn live_viewport_pages_the_captured_projection() {
+    use nw_domain::{
+        projects::EntityId,
+        viewport::{self, Ack, Attachment, State},
+    };
+    let (mut app, port, ctx) = group_selection_ready(2);
+    let group = app.projects.group.clone().unwrap();
+    let state: State = nw_domain::commands::parse(json!({
+        "session_id":"10000000-0000-4000-8000-000000000099",
+        "session_generation":"4","session_revision":"0","project_id":PROJECT,
+        "project_revision":"1","sequence_id":SELECT_SEQUENCE,"range":group.view.range,
+        "viewport_width":800,"time_scale":{"num":"1","den":"100"},
+    }))
+    .unwrap();
+    app.open_live_viewport(&group, 800, &ctx);
+    let opened = port.complete(json!(state));
+    assert_eq!(opened.command.id, viewport::OPEN);
+    assert_eq!(opened.project.unwrap().id, PROJECT);
+    assert_eq!(opened.params["project_revision"], "1");
+    app.update_live_viewport(&group, &ctx);
+    let control = EntityId::parse("10000000-0000-4000-8000-000000000088").unwrap();
+    let attached = port.complete(json!(Attachment {
+        state: state.clone(),
+        control_stream_id: control.clone(),
+        next_control_sequence: Revision(1),
+    }));
+    assert_eq!(attached.command.id, viewport::ATTACH);
+    assert_eq!(attached.params["session_id"], state.session_id.as_str());
+    app.update_live_viewport(&group, &ctx);
+    app.page_live_viewport(1, &ctx);
+    let range = TimeRange {
+        start: Rational::new(8, 1).unwrap(),
+        end: Rational::new(16, 1).unwrap(),
+    };
+    let page = port.complete(json!(Ack {
+        state: State {
+            range,
+            session_revision: Revision(1),
+            ..state
+        },
+        control_stream_id: control.clone(),
+        applied_control_sequence: Revision(1),
+    }));
+    assert_eq!(page.command.id, viewport::PAGE);
+    assert!(
+        page.project.is_none() && page.replay_scope.is_none() && page.idempotency_key.is_none()
+    );
+    assert_eq!(page.params["expected_session_revision"], "0");
+    assert_eq!(page.params["control_stream_id"], control.as_str());
+    assert_eq!(page.params["control_sequence"], "1");
+    app.update_live_viewport(&group, &ctx);
+    assert_eq!(app.projects.forms.range().unwrap(), range);
+    assert!(
+        matches!(&app.projects.navigation, Some(Navigation::Open(view)) if view.range == range)
+    );
+    assert_eq!(port.pop().0.command.id, "projects.list");
+}
+
+fn follow_viewport_validates_owner_state_before_painting() {
+    use nw_domain::{
+        projects::EntityId,
+        viewport::{self, Attachment, State},
+    };
+    let (mut app, port, ctx) = group_selection_ready(2);
+    let group = app.projects.group.clone().unwrap();
+    let state: State = nw_domain::commands::parse(json!({
+        "session_id":"10000000-0000-4000-8000-000000000099",
+        "session_generation":"4","session_revision":"2","project_id":PROJECT,
+        "project_revision":"1","sequence_id":SELECT_SEQUENCE,
+        "range":{"start":{"num":"8","den":"1"},"end":{"num":"16","den":"1"}},
+        "viewport_width":800,"time_scale":{"num":"1","den":"100"},
+    }))
+    .unwrap();
+    let session = state.session_id.as_str();
+    let unrelated = EntityId::parse("10000000-0000-4000-8000-000000000088").unwrap();
+    app.follow_live_viewport("invalid session ID", &ctx);
+    assert!(port.empty());
+
+    for rejected in [
+        State {
+            session_id: unrelated.clone(),
+            ..state.clone()
+        },
+        State {
+            project_revision: Revision(2),
+            ..state.clone()
+        },
+        State {
+            sequence_id: unrelated.clone(),
+            ..state.clone()
+        },
+    ] {
+        app.follow_live_viewport(session, &ctx);
+        let inspect = port.complete(json!(rejected));
+        assert_eq!(inspect.command.id, viewport::INSPECT);
+        assert_eq!(inspect.params, json!({"session_id":session}));
+        assert!(inspect.project.is_none());
+        app.update_live_viewport(&group, &ctx);
+        assert!(app.project_ready() && port.empty());
+    }
+
+    app.follow_live_viewport(session, &ctx);
+    assert_eq!(port.complete(json!(state)).command.id, viewport::INSPECT);
+    app.update_live_viewport(&group, &ctx);
+    assert!(app.project_ready());
+    assert_eq!(app.projects.forms.range().unwrap(), group.view.range);
+    let attach = port.complete(json!(Attachment {
+        state: state.clone(),
+        control_stream_id: unrelated.clone(),
+        next_control_sequence: Revision(1),
+    }));
+    assert_eq!(attach.command.id, viewport::ATTACH);
+    assert_eq!(attach.params, json!({"session_id":session}));
+    assert!(attach.project.is_none());
+    app.update_live_viewport(&group, &ctx);
+    assert_eq!(app.projects.forms.range().unwrap(), state.range);
+    assert!(
+        matches!(&app.projects.navigation, Some(Navigation::Open(view)) if view.range == state.range)
+    );
+    assert_eq!(port.pop().0.command.id, "projects.list");
+    app.stop_live_viewport();
+    let (detach, reply) = port.pop();
+    assert_eq!(detach.command.id, viewport::DETACH);
+    assert_eq!(
+        detach.params,
+        json!({"session_id":session,"session_generation":"4",
+            "sequence_id":SELECT_SEQUENCE,"control_stream_id":unrelated})
+    );
+    assert!(detach.project.is_none() && detach.replay_scope.is_none());
+    reply(Err("Could not reach the owner".into()));
+    app.stop_live_viewport();
+    assert!(port.empty(), "Stopping again must not reuse the controller");
+}
+
 fn clip_group_selection_and_requests() {
+    live_viewport_pages_the_captured_projection();
+    follow_viewport_validates_owner_state_before_painting();
     targeted_edit_point_keys();
+    copy_and_paste_use_the_exact_captured_request();
     let (mut app, port, ctx) = group_selection_ready(129);
     let group = app.projects.group.as_ref().unwrap().clone();
     app.projects.timeline_key_scope = true;
@@ -2277,4 +2590,76 @@ fn clip_group_selection_and_requests() {
             "Selection must clear on {context}"
         );
     }
+}
+
+fn copy_and_paste_use_the_exact_captured_request() {
+    use nw_domain::projects::clipboard;
+    let (mut app, port, ctx) = group_selection_ready(2);
+    let primary = selected_clip_id(0);
+    let digest = "ab".repeat(32);
+    let group = app.projects.group.clone().unwrap();
+    app.projects.timeline_key_scope = true;
+    let keys = |key| {
+        [true, false]
+            .into_iter()
+            .map(|pressed| egui::Event::Key {
+                key,
+                physical_key: None,
+                pressed,
+                repeat: false,
+                modifiers: egui::Modifiers::COMMAND,
+            })
+            .collect()
+    };
+    widget_frame(&ctx, keys(egui::Key::C), |ui| app.timeline_keys(ui, &group));
+    let request = port.complete(json!({
+        "schema_version":1,"project_id":PROJECT,"sequence_id":SELECT_SEQUENCE,"source_revision":"1",
+        "clip_ids":[primary],"linked_clip_ids":[primary],"clipboard_digest":digest,
+        "timeline_span":{"start":Rational::ZERO,"end":Rational::new(1,25).unwrap()}
+    }));
+    assert_eq!(request.command.id, clipboard::COPY);
+    assert!(
+        request
+            .project
+            .as_ref()
+            .unwrap()
+            .expected_revision
+            .is_none()
+    );
+    assert_eq!(
+        request.params,
+        json!({"sequence_id":SELECT_SEQUENCE,"clip_ids":[primary],"revision":"1","link_policy":"expand"})
+    );
+    app.receive(&ctx);
+    assert!(app.projects.clipboard.is_some());
+    app.projects.forms.preview_at = forms::ExactForm::new("4", "1");
+    widget_frame(&ctx, keys(egui::Key::V), |ui| app.timeline_keys(ui, &group));
+    let (request, reply) = port.pop();
+    assert_eq!(request.command.id, clipboard::DUPLICATE);
+    assert_eq!(
+        request.params,
+        json!({"sequence_id":SELECT_SEQUENCE,"clip_ids":[primary],"sequence_start":{"num":"4","den":"1"},"clipboard_digest":digest,"collision":"reject","link_policy":"expand"})
+    );
+    assert_eq!(
+        request
+            .project
+            .as_ref()
+            .unwrap()
+            .expected_revision
+            .as_deref(),
+        Some("1")
+    );
+    reply(Err("Fixture lost the accepted response".into()));
+    app.receive(&ctx);
+    app.project_duplicate_clips(true, &ctx);
+    assert!(
+        port.empty(),
+        "Uncertain paste must not create a second edit identity"
+    );
+    app.retry_pending(&ctx);
+    let (retry, _) = port.pop();
+    assert_eq!(
+        serde_json::to_value(retry).unwrap(),
+        serde_json::to_value(request).unwrap()
+    );
 }

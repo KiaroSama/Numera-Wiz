@@ -1,6 +1,8 @@
 //! Decode the admitted browser program rendition from its verified local file handle.
 use super::{Engine, identities, normalized_pair::presentation::NativePreviewProfile};
-use nw_domain::{DomainError, Result, projects::grid_tick, time::Rational};
+use nw_domain::{
+    DomainError, Result, preview::program_delivery::program_audio_boundary, projects::grid_tick,
+};
 use nw_platform::{
     download::VerifiedProgramInput,
     files::io_error,
@@ -42,7 +44,7 @@ impl Engine {
         let duration = profile.range.end.checked_sub(profile.range.start)?;
         let frames = grid_tick(duration, profile.frame_rate)?;
         let samples = if profile.audio {
-            grid_tick(duration, Rational::new(48_000, 1)?)?
+            program_audio_boundary(profile.range)?.sample_frames
         } else {
             0
         };

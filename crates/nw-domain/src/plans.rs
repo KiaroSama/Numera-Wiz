@@ -85,6 +85,7 @@ pub fn digest(plan: &Plan) -> Result<String> {
             && plan.media_join.is_none()
             && plan.video_retime.is_none()
             && plan.avc_export.is_none()
+            && plan.nvidia_binding.is_none()
             && plan.added_tracks.is_empty()
             && plan.creation_audit.is_none()
             && plan.file_times.is_none()
@@ -118,6 +119,14 @@ pub fn digest(plan: &Plan) -> Result<String> {
 pub fn validate_requirements(plan: &Plan) -> Result<&RequiredRights> {
     if plan.schema_version != 2 {
         return Err(invalid("Review a fresh version 2 execution plan"));
+    }
+    if let Some(binding) = &plan.nvidia_binding {
+        let requested = plan
+            .avc_export
+            .as_ref()
+            .and_then(crate::avc_export::Encode::required_gpu)
+            .ok_or_else(|| invalid("Only a required NVIDIA route can bind a GPU device"))?;
+        binding.validate_for(requested)?;
     }
     if let Some(encode) = &plan.avc_export {
         encode.validate()?;
@@ -401,6 +410,7 @@ mod tests {
             media_join: None,
             video_retime: None,
             avc_export: None,
+            nvidia_binding: None,
             added_tracks: Vec::new(),
             execution_limits: None,
             file_times: None,

@@ -54,8 +54,13 @@ removes an existing output.
 Every candidate counts toward finished/total, including preflight rejection and
 skip. Succeeded, failed, skipped, cancelled and interrupted totals are separate.
 Successful input/output byte sums and signed output-minus-input delta include
-only individually verified successful outputs. Skip/reject/cancel do not fabricate
-saved bytes or output artifacts.
+only individually verified successful outputs. The `media` object shows packet
+remuxes, unchanged copies, skips with no matching audio, other skips and failures.
+A skipped item with a frozen no-audio-match warning has the corresponding
+`cleanup_outcome` and no output. The `companions` object counts companion copy,
+skip, failure, cancellation and interruption, with input and output byte totals
+from verified copies. Companion bytes remain outside the media size delta.
+The existing top-level counts still include every item in the batch.
 
 Canonical commands:
 

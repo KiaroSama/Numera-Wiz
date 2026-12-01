@@ -17,6 +17,7 @@ pub use native_picture::{NativePictureFrame, NativePictureMailbox};
 mod normalize;
 mod observations;
 mod packet_cut;
+mod presentation_events;
 mod preview;
 mod projects;
 mod reference;
@@ -24,7 +25,7 @@ mod scenes;
 mod subtitle_burn;
 mod track_append;
 mod video_retime;
-pub use client::{CommandClient, Reply, SaveReply};
+pub use client::{CommandClient, DocumentReply, Reply, SaveReply};
 use eframe::egui;
 use nw_domain::{
     audio_analysis::{
@@ -53,6 +54,7 @@ enum Action {
     Asset,
     Register,
     Intake,
+    ProjectImportIntake(u64),
     Output(u64),
     Scope,
     Plan(u64),
@@ -78,6 +80,7 @@ enum Action {
     ProjectSceneCandidates(u64),
     ProjectNote,
     ProjectAssetLog,
+    PresentationEvents,
     ShortcutMap,
     ArtifactManifest,
     SelectionReport(u64),
@@ -212,6 +215,7 @@ pub struct WizApp {
     folder: folders::FolderUi,
     projects: projects::ProjectsUi,
     command_workspace: command_workspace::CommandWorkspace,
+    event_window: presentation_events::EventWindow,
 }
 impl WizApp {
     fn intake_allowed(&self, ctx: &egui::Context) -> bool {
@@ -225,6 +229,9 @@ impl WizApp {
         if !self.intake_allowed(ctx) {
             return;
         }
+        self.choose_media_for(Action::Intake, ctx);
+    }
+    fn choose_media_for(&mut self, action: Action, ctx: &egui::Context) {
         self.waiting = true;
         self.error = None;
         self.status = "Selecting media…".into();
@@ -234,7 +241,7 @@ impl WizApp {
             if let Ok(mut slot) = inbox.lock() {
                 *slot = Some(Received {
                     request_id: None,
-                    action: Action::Intake,
+                    action,
                     response,
                 });
             }
@@ -314,6 +321,21 @@ impl WizApp {
         Self::with_context(&cc.egui_ctx, client, session)
     }
     fn with_context(ctx: &egui::Context, client: Arc<dyn CommandClient>, session: String) -> Self {
+        let mut fonts = egui::FontDefinitions::default();
+        let font = "Vazirmatn".to_owned();
+        fonts.font_data.insert(
+            font.clone(),
+            Arc::new(egui::FontData::from_static(include_bytes!(
+                "../../../assets/fonts/Vazirmatn-Regular.ttf"
+            ))),
+        );
+        fonts
+            .families
+            .entry(egui::FontFamily::Proportional)
+            .or_default()
+            .insert(0, font);
+        ctx.set_fonts(fonts);
+
         let mut visuals = egui::Visuals::dark();
         // Presentation colors follow the pinned FilmCraft theme; processing stays in the owner.
         visuals.panel_fill = egui::Color32::from_rgb(29, 29, 29);
@@ -326,6 +348,7 @@ impl WizApp {
             client,
             session,
             command_workspace: command_workspace::CommandWorkspace::default(),
+            event_window: presentation_events::EventWindow::default(),
             sequence: 0,
             inbox: Arc::new(Mutex::new(None)),
             pending: None,
@@ -569,6 +592,7 @@ impl WizApp {
                 self.command_workspace.open
             }
             Action::Scope => self.deferred.is_some(),
+            Action::PresentationEvents => self.event_window.open,
             _ if self.command_workspace.open => false,
             Action::Project(_)
             | Action::ProjectSceneCandidates(_)
@@ -705,11 +729,17 @@ impl WizApp {
                 );
                 return;
             }
-        } else if !matches!(received.action, Action::Intake)
-            || self.pending.is_some()
-            || self.projects.active
-        {
-            return;
+        } else {
+            let current = match received.action {
+                Action::Intake => !self.projects.active,
+                Action::ProjectImportIntake(generation) => {
+                    self.project_import_intake_current(generation)
+                }
+                _ => false,
+            };
+            if !current || self.pending.is_some() {
+                return;
+            }
         }
         self.waiting = false;
         let response = match received.response {
@@ -717,7 +747,10 @@ impl WizApp {
             Err(error) => {
                 self.error = Some(error);
                 self.folder_request_failed(received.action);
-                self.status = if matches!(received.action, Action::Intake) {
+                self.status = if matches!(
+                    received.action,
+                    Action::Intake | Action::ProjectImportIntake(_)
+                ) {
                     "File intake did not finish. Select the file to try again.".into()
                 } else {
                     "Connection interrupted. Retry retains the original request identity.".into()
@@ -877,6 +910,13 @@ impl WizApp {
                         .request;
                     self.receive_project_asset_log(result, request)?;
                 }
+                Action::PresentationEvents => {
+                    let request = &completed
+                        .as_ref()
+                        .ok_or("Event result has no captured request")?
+                        .request;
+                    self.accept_presentation_events(result, request)?;
+                }
                 Action::Assets => {
                     let page: SnapshotPage<AssetSummary> =
                         serde_json::from_value(result).map_err(|error| error.to_string())?;
@@ -891,6 +931,9 @@ impl WizApp {
                 }
                 Action::Intake => {
                     self.mutate("assets.register", result, Action::Register, ctx);
+                }
+                Action::ProjectImportIntake(_) => {
+                    self.receive_project_import_intake(result, receipt.as_deref())?;
                 }
                 Action::Output(generation) => {
                     if generation == self.generation {
@@ -1760,8 +1803,15 @@ impl eframe::App for WizApp {
                 {
                     self.open_commands(ui.ctx());
                 }
+                if ui
+                    .add_enabled(self.workspace_switch_allowed(), egui::Button::new("Events"))
+                    .clicked()
+                {
+                    self.event_window.open = true;
+                }
             });
         });
+        self.present_event_window(ui.ctx());
         if self.command_workspace.open {
             self.command_workspace_ui(ui);
             return;

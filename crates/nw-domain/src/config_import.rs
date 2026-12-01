@@ -4,6 +4,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, path::Path};
 
+pub mod audio_policy;
 mod planning;
 pub use planning::PlanInput;
 
@@ -727,6 +728,35 @@ pub fn import(request: ImportRequest) -> Result<ImportReport> {
                 "duplicate_field_last_value",
             ));
         }
+    }
+    for field in ["audio_tracks", "keep_source_metadata"] {
+        let Some(entry) = settings.get(field) else {
+            continue;
+        };
+        let code = match (field, &entry.value) {
+            (
+                "audio_tracks",
+                Setting::Tracks {
+                    selection:
+                        TrackChoice::Analyze {
+                            duplicates: true,
+                            silence: true,
+                        },
+                },
+            ) => "requested_removal_of_duplicate_and_sparse_audio",
+            ("keep_source_metadata", Setting::Enabled { value: true }) => {
+                "requested_preservation_of_tags_chapters_and_dispositions"
+            }
+            ("keep_source_metadata", Setting::Enabled { value: false }) => {
+                "requested_omission_of_tags_chapters_and_dispositions"
+            }
+            _ => continue,
+        };
+        let position = diagnostics.partition_point(|item| item.line <= entry.line);
+        diagnostics.insert(
+            position,
+            diagnostic(entry.line, Some(field), Severity::Warning, code),
+        );
     }
     for required in ["input_path", "output_path"] {
         if !settings.contains_key(required) {

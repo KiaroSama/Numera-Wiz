@@ -9,6 +9,7 @@ use std::{
 };
 
 mod checks;
+pub(crate) mod coverage;
 
 const ANNEX_A: (&str, &str) = (
     "handoff/12-annex-a-complete-ffmwiz-behavior.md",
@@ -359,6 +360,14 @@ struct Claims<'a> {
     platforms: BTreeSet<&'a str>,
 }
 
+fn route_matches(rule: &Obligation, subject: &str, variant: &str) -> bool {
+    rule.subjects.iter().any(|allowed| allowed == subject)
+        && (variant == rule.variant
+            || variant
+                .strip_prefix(rule.variant.as_str())
+                .is_some_and(|suffix| suffix.starts_with('/') && suffix.len() > 1))
+}
+
 fn verify_claims(scope: &Scope, required: &Value) -> Result<()> {
     let cases = required["cases"]
         .as_array()
@@ -387,11 +396,7 @@ fn verify_claims(scope: &Scope, required: &Value) -> Result<()> {
                 .get(id)
                 .with_context(|| format!("Unknown revision 7 source obligation: {id}"))?;
             ensure!(
-                rule.subjects.iter().any(|allowed| allowed == subject)
-                    && (semantic == rule.variant
-                        || semantic
-                            .strip_prefix(rule.variant.as_str())
-                            .is_some_and(|suffix| suffix.starts_with('/') && suffix.len() > 1)),
+                route_matches(rule, subject, semantic),
                 "Evidence case uses a different canonical route for source obligation: {id}"
             );
             if rule.must_assert_unavailable {
@@ -431,5 +436,6 @@ pub(super) fn validate(root: &Path, required: &Value) -> Result<()> {
 }
 
 pub(super) fn self_check(root: &Path) -> Result<()> {
-    checks::run(root)
+    checks::run(root)?;
+    coverage::self_check(root)
 }

@@ -1,6 +1,10 @@
 //! Candidate-bound NVIDIA capability preflight for the owner's Windows x64 PC.
 
 #[cfg(all(windows, target_arch = "x86_64"))]
+#[path = "../preflight_contract.rs"]
+mod preflight_contract;
+
+#[cfg(all(windows, target_arch = "x86_64"))]
 #[path = "numera-qualify/decode.rs"]
 mod decode;
 
@@ -13,8 +17,12 @@ mod compute;
 mod nvenc;
 
 #[cfg(all(windows, target_arch = "x86_64"))]
+#[path = "numera-qualify/overlap.rs"]
+mod overlap;
+
+#[cfg(all(windows, target_arch = "x86_64"))]
 mod windows {
-    use crate::{compute, decode, nvenc};
+    use crate::{compute, decode, nvenc, overlap, preflight_contract as policy};
     use anyhow::{Context, Result, ensure};
     use nw_domain::capabilities::{CapabilityReport, Observation};
     use serde_json::{Value, json};
@@ -155,6 +163,21 @@ mod windows {
         Ok(output.stdout)
     }
 
+    pub(super) fn nvidia_program() -> Result<PathBuf> {
+        let system32 =
+            PathBuf::from(env::var_os("SystemRoot").context("Missing Windows system root")?)
+                .join("System32");
+        let nvidia = system32.join("nvidia-smi.exe");
+        let nvidia = if nvidia.is_file() {
+            nvidia
+        } else {
+            PathBuf::from(env::var_os("ProgramW6432").context("Missing native Program Files path")?)
+                .join("NVIDIA Corporation/NVSMI/nvidia-smi.exe")
+        };
+        ensure!(nvidia.is_file(), "NVIDIA driver's nvidia-smi was not found");
+        Ok(nvidia)
+    }
+
     async fn device() -> Result<Value> {
         let system32 =
             PathBuf::from(env::var_os("SystemRoot").context("Missing Windows system root")?)
@@ -166,18 +189,11 @@ mod windows {
         ensure!(
             identity["os_build"]
                 .as_u64()
-                .is_some_and(|build| build >= 22000)
-                && identity["os_sku"] == 4,
+                .is_some_and(|build| build >= policy::MIN_BUILD)
+                && identity["os_sku"] == policy::OS_SKU,
             "This preflight requires Windows 11 Enterprise"
         );
-        let nvidia = system32.join("nvidia-smi.exe");
-        let nvidia = if nvidia.is_file() {
-            nvidia
-        } else {
-            PathBuf::from(env::var_os("ProgramW6432").context("Missing native Program Files path")?)
-                .join("NVIDIA Corporation/NVSMI/nvidia-smi.exe")
-        };
-        ensure!(nvidia.is_file(), "NVIDIA driver's nvidia-smi was not found");
+        let nvidia = nvidia_program()?;
         let args = [
             "--query-gpu=name,memory.total,driver_version",
             "--format=csv,noheader,nounits",
@@ -196,7 +212,7 @@ mod windows {
         };
         let memory: u64 = memory.parse()?;
         ensure!(
-            *name == "NVIDIA GeForce RTX 4070 Ti" && (11_500..=12_288).contains(&memory),
+            *name == policy::GPU && (policy::MIN_VRAM..=policy::MAX_VRAM).contains(&memory),
             "The NVIDIA device does not match the RTX 4070 Ti 12 GB owner policy"
         );
         ensure!(
@@ -388,6 +404,16 @@ mod windows {
         Ok(())
     }
 
+    pub fn write_preflight_policy() -> Result<()> {
+        let mut args = env::args_os().skip(2);
+        let path = path_arg(&mut args, "new preflight policy output")?;
+        ensure!(
+            args.next().is_none(),
+            "Unexpected preflight policy argument"
+        );
+        write_report(&path, &policy::policy())
+    }
+
     pub async fn run_preflight() -> Result<()> {
         let mut args = env::args_os().skip(1);
         let manifest = path_arg(&mut args, "owner bundle manifest")?;
@@ -405,7 +431,7 @@ mod windows {
         );
         let bundle: Value = serde_json::from_slice(&bundle_bytes)?;
         ensure!(
-            bundle["schema_version"] == 1 && bundle["scope"] == "owner_nvenc_nvdec_preflight",
+            bundle["schema_version"] == 1 && bundle["scope"] == policy::SCOPE,
             "Unexpected owner bundle manifest"
         );
         let expected = bundle["candidate_sha256"]
@@ -427,7 +453,15 @@ mod windows {
             .as_str()
             .context("Missing decode fixture manifest digest")?;
         let fixtures = decode::load_fixtures(&fixtures_root, expected, fixtures_digest)?;
+        let policy_bytes = read_document(&bundle_root.join("owner-preflight-policy.json"))?;
+        let device_policy_sha256 = hash_bytes(&policy_bytes);
+        ensure!(
+            bundle["device_policy_sha256"] == device_policy_sha256
+                && serde_json::from_slice::<Value>(&policy_bytes)? == policy::policy(),
+            "Owner preflight policy differs from the compiled source"
+        );
         let device = device().await?;
+        let device_sha256 = hash_bytes(&serde_json::to_vec(&device)?);
 
         fs::create_dir(&output).context("Create a new preflight report directory")?;
         let output = output.canonicalize()?;
@@ -440,9 +474,9 @@ mod windows {
             .nvenc
             .context("Missing NVIDIA encode case observations")?;
         let mut cases = vec![
-            json!({"id": "cpu_ffv1_round_trip", "status": outcome(report.cpu_round_trip)}),
-            json!({"id": "h264_nvenc_round_trip", "status": outcome(nvenc.h264_nvenc)}),
-            json!({"id": "hevc_nvenc_round_trip", "status": outcome(nvenc.hevc_nvenc)}),
+            json!({"id": policy::PROBES[0], "status": outcome(report.cpu_round_trip)}),
+            json!({"id": policy::PROBES[1], "status": outcome(nvenc.h264_nvenc)}),
+            json!({"id": policy::PROBES[2], "status": outcome(nvenc.hevc_nvenc)}),
         ];
         cases.extend(
             decode::exercise(
@@ -466,18 +500,51 @@ mod windows {
             )
             .await
             .unwrap_or_else(|error| {
+                eprintln!("Component GPU preflight: {error:#}");
                 json!({
-                    "id":"component_h264_cpu_filter_cuda_nvenc_cqp18",
-                    "status":"supported_but_failed","reason":error.to_string()
+                    "id":policy::COMPONENT_ENCODE,
+                    "status":"supported_but_failed",
+                    "reason":"The fixed component encode or independent verification failed"
                 })
             })
         } else {
             json!({
-                "id":"component_h264_cpu_filter_cuda_nvenc_cqp18",
+                "id":policy::COMPONENT_ENCODE,
                 "status":"not_run","reason":"The prerequisite application NVENC availability probe did not pass"
             })
         };
+        let single_encode_passed = gpu_encode["status"] == "supported_and_passed";
         cases.push(gpu_encode);
+        let overlap_cases = if single_encode_passed {
+            let vram = device["reported_vram_mib"]
+                .as_u64()
+                .context("Missing measured owner VRAM capacity")?;
+            let overlap_fixture = fixtures.first().context("Missing H.264 fixture identity")?;
+            overlap::exercise(
+                &bin.join("ffmpeg.exe"),
+                &bin.join("ffprobe.exe"),
+                &fixtures_root,
+                &output,
+                vram,
+                &report.ffmpeg.sha256,
+                overlap_fixture,
+            )
+            .await
+            .unwrap_or_else(|error| {
+                eprintln!("Component overlap preflight: {error:#}");
+                [
+                    json!({"id":overlap::CANCELLATION_CASE,"status":"supported_but_failed",
+                        "reason":"The fixed component overlap or its cancellation checks failed"}),
+                    json!({"id":overlap::DEVICE_MEMORY_CASE,"status":"not_run",
+                        "reason":"The supervised overlap did not complete its verification"}),
+                ]
+            })
+        } else {
+            [overlap::CANCELLATION_CASE, overlap::DEVICE_MEMORY_CASE].map(|id| json!({
+                "id":id,"status":"not_run","reason":"The prerequisite single NVENC profile did not pass"
+            }))
+        };
+        cases.extend(overlap_cases);
         let cpu = compute::exercise(
             &candidate.executable,
             &fixtures_root,
@@ -486,9 +553,10 @@ mod windows {
             &report.ffmpeg.sha256,
         )
         .await
-        .unwrap_or_else(
-            |error| json!({"status":"supported_but_failed","reason":error.to_string()}),
-        );
+        .unwrap_or_else(|error| {
+            eprintln!("Native CPU preflight: {error:#}");
+            json!({"status":"supported_but_failed","reason":"Native CPU export or independent verification failed"})
+        });
         let passed = cases
             .iter()
             .all(|case| case["status"] == "supported_and_passed")
@@ -498,7 +566,7 @@ mod windows {
             &report_path,
             &json!({
                 "schema_version": 1,
-                "scope": "owner_nvenc_nvdec_preflight",
+                "scope": policy::SCOPE,
                 "candidate_sha256": expected,
                 "bundle_manifest_sha256": bundle_digest,
                 "application_sha256": candidate.manifest["owner_target"]["application_sha256"],
@@ -506,19 +574,21 @@ mod windows {
                 "harness_sha256": harness,
                 "decode_fixtures_sha256": fixtures_digest,
                 "device": device,
+                "device_sha256": device_sha256,
+                "device_policy_sha256": device_policy_sha256,
                 "recorded_epoch_seconds": nw_platform::epoch_seconds(),
                 "elapsed_ms": clock.elapsed().as_millis(),
-                "ffmpeg": report.ffmpeg,
-                "ffprobe": report.ffprobe,
+                "ffmpeg": {"bytes": report.ffmpeg.bytes, "sha256": report.ffmpeg.sha256},
+                "ffprobe": {"bytes": report.ffprobe.bytes, "sha256": report.ffprobe.sha256},
                 "cases": cases,
-            "native_cpu_compute": cpu
+                "native_cpu_compute": cpu
             }),
         )?;
         let (report_bytes, report_digest) = hash_file(&report_path)?;
         write_report(
             &output.join("owner-preflight-receipt.json"),
             &json!({
-                "schema_version": 1, "scope": "owner_nvenc_nvdec_preflight",
+                "schema_version": 1, "scope": policy::SCOPE,
                 "candidate_sha256": expected, "bundle_manifest_sha256": bundle_digest,
                 "report": {"name": "owner-preflight.json", "bytes": report_bytes, "sha256": report_digest},
                 "all_observed_cases_passed": passed
@@ -541,10 +611,10 @@ async fn main() -> std::process::ExitCode {
         println!("numera-qualify {}", env!("CARGO_PKG_VERSION"));
         return std::process::ExitCode::SUCCESS;
     }
-    let result = if mode.as_deref() == Some(std::ffi::OsStr::new("--prepare-decode-fixtures")) {
-        windows::prepare_fixtures().await
-    } else {
-        windows::run_preflight().await
+    let result = match mode.as_deref().and_then(std::ffi::OsStr::to_str) {
+        Some("--prepare-decode-fixtures") => windows::prepare_fixtures().await,
+        Some("--write-preflight-policy") => windows::write_preflight_policy(),
+        _ => windows::run_preflight().await,
     };
     match result {
         Ok(()) => {

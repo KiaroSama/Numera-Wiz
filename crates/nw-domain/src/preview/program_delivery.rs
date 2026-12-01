@@ -17,9 +17,33 @@ pub const PROGRAM_PATH: &str = "/api/v1/previews/program";
 pub const PROGRAM_MONITOR_HEADER: &str = "x-numera-program-monitor";
 pub const PROGRAM_MONITOR_REQUEST: &str = "v1";
 pub const PROGRAM_MONITOR_LEASE_SECONDS: u64 = 4;
+pub const PROGRAM_AUDIO_RATE: i64 = 48_000;
+
+pub struct ProgramAudioBoundary {
+    pub sample_frames: u64,
+    pub end: Rational,
+}
+
+/// Program sound starts at the exact selected origin and plays only complete
+/// output samples. The trailing fraction of a sample stays in the video range.
+pub fn program_audio_boundary(range: TimeRange) -> Result<ProgramAudioBoundary> {
+    range.validate()?;
+    let duration = range.end.checked_sub(range.start)?;
+    let whole_samples = i128::from(duration.numerator()) * i128::from(PROGRAM_AUDIO_RATE)
+        / i128::from(duration.denominator());
+    let samples = i64::try_from(whole_samples)
+        .map_err(|_| DomainError::new("INVALID_RANGE", "Program sound exceeds its sample count"))?;
+    let end = range
+        .start
+        .checked_add(Rational::new(samples, PROGRAM_AUDIO_RATE)?)?;
+    Ok(ProgramAudioBoundary {
+        sample_frames: samples as u64,
+        end,
+    })
+}
 
 /// Availability of the current native presentation clock for an exact selected range.
-pub fn validate_native_monitor_timing(range: TimeRange, rate: Rational, sound: bool) -> Result<()> {
+pub fn validate_native_monitor_timing(range: TimeRange, rate: Rational) -> Result<()> {
     range.validate()?;
     let duration = range.end.checked_sub(range.start)?;
     if rate <= Rational::ZERO
@@ -33,12 +57,6 @@ pub fn validate_native_monitor_timing(range: TimeRange, rate: Rational, sound: b
     }
     for point in [range.start, range.end] {
         grid_tick(point, rate)?;
-        if sound && grid_tick(point, Rational::new(48_000, 1)?).is_err() {
-            return Err(DomainError::new(
-                "INVALID_NATIVE_PREVIEW",
-                "Native sound requires range endpoints aligned to the 48 kHz sample grid",
-            ));
-        }
     }
     Ok(())
 }

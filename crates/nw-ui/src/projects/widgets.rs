@@ -1,6 +1,7 @@
 //! Native and browser share these controls; projections, never optimistic edits, draw the view.
 mod edit;
 pub(super) mod effects;
+mod transitions;
 use super::forms::ExactForm;
 use super::*;
 use nw_domain::shortcuts::Action as EditKey;
@@ -188,6 +189,14 @@ impl WizApp {
         let can_lift = self.has_project_clip_selection(group)
             || (group.clip.as_ref().is_some_and(|clip| !clip.locked)
                 && group.track.as_ref().is_some_and(|track| !track.locked));
+        if self.projects.shortcuts.pressed(ctx, EditKey::CopyClips) {
+            self.project_copy_clips(ctx);
+            return;
+        }
+        if self.projects.shortcuts.pressed(ctx, EditKey::PasteClips) {
+            self.project_duplicate_clips(true, ctx);
+            return;
+        }
         if can_lift
             && (self.projects.shortcuts.pressed(ctx, EditKey::Lift)
                 || self.projects.shortcuts.pressed(ctx, EditKey::LiftDelete))
@@ -468,19 +477,31 @@ impl WizApp {
             self.project_search_bin((!query.is_empty()).then_some(query), ui.ctx());
             return;
         }
+        if self.project_asset_search(ui, &group, ready) {
+            return;
+        }
         ui.separator();
         ui.strong("Bins and sequences");
         if let Some(query) = &group.view.bin_query {
             ui.small(format!("Matching names: {query}"));
         }
-        ui.small(page_label(&group.bins));
-        if group.view.bin_query.is_some() && group.bins.items.is_empty() {
-            ui.small(if group.bins.next.is_some() {
-                "No matching names on this page."
-            } else if group.bins.total == 0 {
-                "No matching names."
+        if group.view.asset_filter.is_some() {
+            ui.small(if group.view.filter_all_bins {
+                "Filtered project items"
             } else {
-                "No more matching names."
+                "Filtered bin items"
+            });
+        }
+        ui.small(page_label(&group.bins));
+        if (group.view.bin_query.is_some() || group.view.asset_filter.is_some())
+            && group.bins.items.is_empty()
+        {
+            ui.small(if group.bins.next.is_some() {
+                "No matching items on this page."
+            } else if group.bins.total == 0 {
+                "No matching items."
+            } else {
+                "No more matching items."
             });
         }
         let root_clicked = ui
@@ -521,6 +542,8 @@ impl WizApp {
             let mut view = group.view.clone();
             view.bin = None;
             view.bin_query = None;
+            view.asset_filter = None;
+            view.filter_all_bins = false;
             self.project_reselect(view, ui.ctx());
             return;
         }
@@ -579,6 +602,8 @@ impl WizApp {
             if kind == "bin" {
                 view.bin = Some(id);
                 view.bin_query = None;
+                view.asset_filter = None;
+                view.filter_all_bins = false;
             } else {
                 view.sequence = Some(id);
                 view.track = None;
@@ -690,11 +715,14 @@ impl WizApp {
             }
         }
         self.project_notes(ui, &group);
+        self.project_captions_controls(ui, &group);
+        self.bin_rename_control(ui, &group, ready);
     }
     fn project_timeline(&mut self, ui: &mut egui::Ui) {
         let Some(group) = self.projects.group.clone() else {
             return;
         };
+        self.update_live_viewport(&group, ui.ctx());
         self.timeline_keys(ui, &group);
         let ready = self.project_ready();
         ui.heading("Sequence");
@@ -767,6 +795,7 @@ impl WizApp {
                 if ui.button("Apply visible range").clicked() {
                     match self.projects.forms.range() {
                         Ok(range) => {
+                            self.stop_live_viewport();
                             let mut view = group.view.clone();
                             view.range = range;
                             view.clip = None;
@@ -803,6 +832,7 @@ impl WizApp {
                         self.close_timeline_gap(sequence, &all_tracks, ui.ctx());
                     }
                 }
+                self.live_viewport_controls(ui, &group);
             });
         });
         if toggle_lanes {
@@ -998,6 +1028,7 @@ impl WizApp {
                 browse(self, None, ui.ctx());
             }
             let mut remove = None;
+            let mut chosen = None;
             let mut next = None;
             if let Some(page) = &self.projects.marker_page {
                 if page.items.is_empty() {
@@ -1006,6 +1037,9 @@ impl WizApp {
                 for marker in &page.items {
                     ui.horizontal(|ui| {
                         ui.label(format!("{} · {}", exact(marker.at), marker.name));
+                        if ui.add_enabled(idle, egui::Button::new("Edit")).clicked() {
+                            chosen = Some(marker.clone());
+                        }
                         if ui.add_enabled(idle, egui::Button::new("Remove")).clicked() {
                             remove = Some(marker.id.clone());
                         }
@@ -1019,6 +1053,20 @@ impl WizApp {
             }
             if let Some(marker) = remove {
                 self.mutate_project("markers.remove", json!({"sequence_id":sequence,"marker_id":marker}), ui.ctx());
+            }
+            if let Some(marker) = chosen {
+                self.projects.marker_edit = Some(marker.id);
+                self.projects.forms.marker_name = marker.name;
+                self.projects.forms.marker_comment = marker.comment.unwrap_or_default();
+                self.projects.forms.marker_at = ExactForm::from_time(marker.at);
+                self.projects.forms.marker_length = ExactForm::from_time(marker.length);
+                self.projects.forms.marker_color = match marker.color {
+                    nw_domain::projects::MarkerColor::Blue => "blue",
+                    nw_domain::projects::MarkerColor::Green => "green",
+                    nw_domain::projects::MarkerColor::Orange => "orange",
+                    nw_domain::projects::MarkerColor::Red => "red",
+                    nw_domain::projects::MarkerColor::Violet => "violet",
+                }.into();
             }
             if next.is_some() {
                 browse(self, next, ui.ctx());
@@ -1034,14 +1082,35 @@ impl WizApp {
                         ui.selectable_value(color, name.to_owned(), name);
                     }
                 });
-                if ui.button("Add marker").clicked() {
+                let editing = self.projects.marker_edit.is_some();
+                if editing {
+                    ui.label("Marker comment");
+                    ui.add(
+                        egui::TextEdit::multiline(&mut self.projects.forms.marker_comment)
+                            .char_limit(nw_domain::projects::MAX_MARKER_COMMENT_BYTES)
+                            .desired_rows(2),
+                    );
+                    if ui.button("Cancel edit").clicked() {
+                        self.projects.clear_marker_edit();
+                        return;
+                    }
+                }
+                let submit = if editing { "Save marker" } else { "Add marker" };
+                if ui.button(submit).clicked() {
                     let input = (self.projects.forms.marker_at.value(), self.projects.forms.marker_length.value());
                     match input {
-                        (Ok(at), Ok(length)) => self.mutate_project(
-                            "markers.place",
-                            json!({"sequence_id":sequence,"name":self.projects.forms.marker_name,"at":at,"length":length,"color":self.projects.forms.marker_color}),
-                            ui.ctx(),
-                        ),
+                        (Ok(at), Ok(length)) => {
+                            let mut params = json!({"sequence_id":sequence,"name":self.projects.forms.marker_name,
+                                "at":at,"length":length,"color":self.projects.forms.marker_color});
+                            let command = if let Some(marker_id) = &self.projects.marker_edit {
+                                params["marker_id"] = json!(marker_id);
+                                params["comment"] = json!(self.projects.forms.marker_comment);
+                                nw_domain::projects::MARKER_UPDATE
+                            } else {
+                                "markers.place"
+                            };
+                            self.mutate_project(command, params, ui.ctx());
+                        }
                         (Err(error), _) | (_, Err(error)) => self.error = Some(error),
                     }
                 }
@@ -1091,7 +1160,6 @@ impl WizApp {
             if let Err(error) = nw_domain::preview::program_delivery::validate_native_monitor_timing(
                 group.view.range,
                 frame_rate,
-                audio,
             ) {
                 self.error = Some(error.message);
                 return;
@@ -1319,6 +1387,7 @@ impl WizApp {
                 ui.image((texture.id(), egui::vec2(width, height)));
             }
             self.timeline_scope_controls(ui, group, idle);
+            self.project_frame_export_panel(ui, group, idle);
         });
         if let (Some(track), Some(settings)) = (&group.view.track, &group.track)
             && settings.kind == TrackKind::Video
@@ -1692,6 +1761,7 @@ impl WizApp {
                     close_for_placement |= self.source_patch_controls(ui, &asset);
                     self.project_source_keys(&asset, ui.ctx());
                 }
+                self.project_import_place_controls(ui);
             });
         });
         open &= !close_for_placement;

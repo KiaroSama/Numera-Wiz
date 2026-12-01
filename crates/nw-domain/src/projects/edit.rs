@@ -5,7 +5,11 @@ use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 #[path = "edit/asset_log.rs"]
 mod asset_log_edit;
+mod clipboard;
+pub use clipboard::capture_clipboard;
+mod captions;
 mod clip_effects;
+mod dip_to_black;
 mod scene_apply;
 mod source_patch;
 
@@ -48,7 +52,9 @@ pub trait ProjectRead {
 pub enum ProjectEditIntent {
     Sequence(SequenceInput),
     CreateBin(CreateBinInput),
+    RenameBin(RenameBinInput),
     Marker(SequenceMarkerInput),
+    UpdateMarker(UpdateMarkerInput),
     RemoveMarker(SequenceMarkerTarget),
     Place(Box<PlaceInput>, SourceBinding),
     PlacePatched(PlacePatchedInput, Vec<SourceBinding>),
@@ -58,6 +64,7 @@ pub enum ProjectEditIntent {
         placements: Vec<(PlaceInput, SourceBinding)>,
     },
     Move(MoveInput),
+    Duplicate(super::clipboard::DuplicateInput),
     Link(LinkInput),
     Unlink(UnlinkInput),
     SetClipLocked(SetClipLockedInput),
@@ -65,7 +72,11 @@ pub enum ProjectEditIntent {
     ApplyScenes(crate::scene_analysis::Mode, EntityId, Vec<Rational>),
     PlaceSceneSubclip(crate::scene_analysis::PlaceSubclip),
     UpdateNotes(notes::UpdateInput),
+    UpdateCaptions(super::captions::UpdateInput),
+    SplitCaption(super::captions::SplitInput),
+    RetimeCaption(super::captions::RetimeInput),
     UpdateAssetLog(super::asset_log::UpdateInput),
+    Relink(relink::ApplyInput, SourceBinding, String),
     JoinThroughEdit(JoinThroughEditInput),
     Roll(RollInput),
     Slide(SlideInput),
@@ -78,6 +89,8 @@ pub enum ProjectEditIntent {
     AddEffect(effects::AddInput),
     UpdateEffect(effects::UpdateInput),
     RemoveEffect(effects::RemoveInput),
+    AddDip(transitions::AddDip),
+    RemoveDip(transitions::RemoveDip),
     Remove(RemoveInput),
 }
 pub struct AllocatedIds(pub VecDeque<EntityId>);
@@ -118,6 +131,11 @@ impl<R: ProjectRead> Edit<'_, R> {
             Some(c) => c.before.clone(),
             None => self.read.raw_entity(&entity.id)?,
         };
+        if entity.kind == "clip"
+            && let Some(previous) = &before
+        {
+            dip_to_black::keep_dip_geometry(previous, Some(&entity))?;
+        }
         let after = Some(entity.bytes()?);
         if before == after {
             self.changes.remove(&entity.id);
@@ -141,6 +159,7 @@ impl<R: ProjectRead> Edit<'_, R> {
             .read
             .raw_entity(id)?
             .ok_or_else(DomainError::object_not_found)?;
+        dip_to_black::keep_dip_geometry(&before, None)?;
         self.changes.insert(
             id.clone(),
             EntityChange {
@@ -581,26 +600,49 @@ fn through_edit_tracks<R: ProjectRead>(
     Ok(tracks)
 }
 
-fn insert_marker<R: ProjectRead>(
-    edit: &mut Edit<'_, R>,
-    ids: &mut AllocatedIds,
-    input: SequenceMarkerInput,
-) -> Result<EntityId> {
-    let sequence = edit.get(&input.sequence_id)?;
+fn writable_marker_sequence<R: ProjectRead>(
+    edit: &Edit<'_, R>,
+    sequence_id: &EntityId,
+) -> Result<Sequence> {
+    let sequence = edit.get(sequence_id)?;
     sequence.semantics()?;
-    let settings = sequence.payload::<Sequence>("sequence")?;
-    if settings.locked {
+    let sequence = sequence.payload::<Sequence>("sequence")?;
+    if sequence.locked {
         return Err(DomainError::new(
             "ENTITY_LOCKED",
             "Sequence marker owner is locked",
         ));
     }
+    Ok(sequence)
+}
+
+fn marker_record<R: ProjectRead>(
+    edit: &Edit<'_, R>,
+    target: &SequenceMarkerTarget,
+) -> Result<(EntityEnvelope, SequenceMarker)> {
+    let entity = edit.get(&target.marker_id)?;
+    let marker = entity.payload("sequence_marker")?;
+    if entity.owner_id.as_ref() != Some(&target.sequence_id)
+        || entity.semantic_scope != "annotation"
+    {
+        return Err(DomainError::object_not_found());
+    }
+    Ok((entity, marker))
+}
+
+fn insert_marker<R: ProjectRead>(
+    edit: &mut Edit<'_, R>,
+    ids: &mut AllocatedIds,
+    input: SequenceMarkerInput,
+) -> Result<EntityId> {
+    let sequence = writable_marker_sequence(edit, &input.sequence_id)?;
     let marker = SequenceMarker {
         at: input.at,
         length: input.length,
         color: input.color,
+        comment: None,
     };
-    marker.position_on(settings.settings.frame_rate)?;
+    marker.position_on(sequence.settings.frame_rate)?;
     let marker_id = ids.next()?;
     let mut entity = EntityEnvelope::new(
         &edit.read.header().id,
@@ -715,6 +757,21 @@ pub fn resolve_edit<R: ProjectRead>(
             edit.count(&input.parent_id, 1)?;
             json!({"bin_id":bin_id})
         }
+        ProjectEditIntent::RenameBin(input) => {
+            label(&input.name)?;
+            let mut entity = edit.get(&input.bin_id)?;
+            entity.semantics()?;
+            if entity.payload::<Bin>("bin")?.locked {
+                return Err(DomainError::new("ENTITY_LOCKED", "Bin is locked"));
+            }
+            if entity.label != input.name {
+                entity.label = input.name;
+                edit.set(entity)?;
+            } else {
+                validate_unchanged(read, &[entity])?;
+            }
+            json!({"bin_id":input.bin_id})
+        }
         ProjectEditIntent::Sequence(input) => {
             label(&input.name)?;
             input.settings.validate()?;
@@ -773,22 +830,36 @@ pub fn resolve_edit<R: ProjectRead>(
             let marker_id = insert_marker(&mut edit, &mut ids, input)?;
             json!({"marker_id":marker_id})
         }
+        ProjectEditIntent::UpdateMarker(input) => {
+            label(&input.name)?;
+            let target = SequenceMarkerTarget {
+                sequence_id: input.sequence_id,
+                marker_id: input.marker_id,
+            };
+            let (mut entity, before) = marker_record(&edit, &target)?;
+            let sequence = writable_marker_sequence(&edit, &target.sequence_id)?;
+            let after = SequenceMarker {
+                at: input.at,
+                length: input.length,
+                color: input.color,
+                comment: input.comment.filter(|text| !text.is_empty()),
+            };
+            after.position_on(sequence.settings.frame_rate)?;
+            if before != after || entity.label != input.name {
+                entity.label = input.name;
+                let mut updates =
+                    serde_json::to_value(&after).map_err(|error| invalid(error.to_string()))?;
+                if before.comment.is_some() && after.comment.is_none() {
+                    updates["comment"] = serde_json::Value::Null;
+                }
+                entity.update(&updates)?;
+                edit.set(entity)?;
+            }
+            json!({"marker_id":target.marker_id})
+        }
         ProjectEditIntent::RemoveMarker(input) => {
-            let entity = edit.get(&input.marker_id)?;
-            let _: SequenceMarker = entity.payload("sequence_marker")?;
-            if entity.owner_id.as_ref() != Some(&input.sequence_id)
-                || entity.semantic_scope != "annotation"
-            {
-                return Err(DomainError::object_not_found());
-            }
-            let sequence = edit.get(&input.sequence_id)?;
-            sequence.semantics()?;
-            if sequence.payload::<Sequence>("sequence")?.locked {
-                return Err(DomainError::new(
-                    "ENTITY_LOCKED",
-                    "Sequence marker owner is locked",
-                ));
-            }
+            marker_record(&edit, &input)?;
+            writable_marker_sequence(&edit, &input.sequence_id)?;
             edit.delete(&input.marker_id)?;
             json!({})
         }
@@ -799,6 +870,7 @@ pub fn resolve_edit<R: ProjectRead>(
         ProjectEditIntent::PlacePatched(input, sources) => {
             edit.place_patched(input, sources, &root, &mut ids)?
         }
+        ProjectEditIntent::Duplicate(input) => edit.duplicate_clips(input, &mut ids)?,
         ProjectEditIntent::ImportCuts {
             target,
             document_sha256,
@@ -964,6 +1036,18 @@ pub fn resolve_edit<R: ProjectRead>(
                     edit.count(track_id, 1)?;
                     clip.track_id = track_id.clone();
                     entity.owner_id = Some(track_id.clone());
+                    if let Some(reference) = entity
+                        .references
+                        .iter_mut()
+                        .find(|reference| reference.role == "ownership")
+                    {
+                        reference.target = track_id.clone();
+                    } else {
+                        entity.references.push(EntityReference {
+                            role: "ownership".into(),
+                            target: track_id.clone(),
+                        });
+                    }
                 }
                 clip.sequence_start = clip.sequence_start.checked_add(input.delta)?;
                 edit.clip_context(&clip)?;
@@ -1012,9 +1096,44 @@ pub fn resolve_edit<R: ProjectRead>(
             }
             json!({})
         }
+        ProjectEditIntent::UpdateCaptions(input) => {
+            captions::update(&mut edit, input)?;
+            json!({})
+        }
+        ProjectEditIntent::SplitCaption(input) => {
+            captions::split(&mut edit, input)?;
+            json!({})
+        }
+        ProjectEditIntent::RetimeCaption(input) => {
+            captions::retime(&mut edit, input)?;
+            json!({})
+        }
         ProjectEditIntent::UpdateAssetLog(input) => {
             asset_log_edit::update(&mut edit, &root, input)?;
             json!({})
+        }
+        ProjectEditIntent::Relink(input, candidate, candidate_record_sha256) => {
+            input.validate()?;
+            let review = relink::review(
+                read,
+                &relink::ReviewInput {
+                    source_id: input.source_id.clone(),
+                    candidate_asset_id: input.candidate_asset_id,
+                    revision: read.header().revision,
+                },
+                &candidate,
+                &candidate_record_sha256,
+            )?;
+            if review.review_sha256 != input.review_sha256 {
+                return Err(DomainError::new(
+                    "STALE_RELINK_REVIEW",
+                    "The retained source, candidate or project changed. Review the relink again.",
+                ));
+            }
+            let mut entity = edit.get(&input.source_id)?;
+            entity.update(&json!({"asset_id":review.candidate_asset_id}))?;
+            edit.set(entity)?;
+            json!({"source_id":review.source_id,"asset_id":review.candidate_asset_id,"affected_clip_ids":review.affected_clip_ids})
         }
         ProjectEditIntent::JoinThroughEdit(input) => {
             let left = through_edit_tracks(read, &input.left_id)?;
@@ -1303,6 +1422,8 @@ pub fn resolve_edit<R: ProjectRead>(
         ProjectEditIntent::AddEffect(input) => edit.add_effect(input, &mut ids)?,
         ProjectEditIntent::UpdateEffect(input) => edit.update_effect(input)?,
         ProjectEditIntent::RemoveEffect(input) => edit.remove_effect(input)?,
+        ProjectEditIntent::AddDip(input) => edit.add_dip(input, &mut ids)?,
+        ProjectEditIntent::RemoveDip(input) => edit.remove_dip(input)?,
         ProjectEditIntent::SetTrackGain(input) => {
             validate_track_gain(input.gain_centidb)?;
             let mut entity = edit.get(&input.track_id)?;

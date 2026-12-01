@@ -28,6 +28,8 @@ fn filter_name(effect: &PictureEffect) -> &'static str {
         PictureEffect::Invert { .. } | PictureEffect::BrightnessContrast { .. } => RGB_LUT_FILTER,
         PictureEffect::FlipHorizontal { .. } => "hflip",
         PictureEffect::FlipVertical { .. } => "vflip",
+        PictureEffect::CropMask { .. } => "drawbox",
+        PictureEffect::Transform { .. } | PictureEffect::DipToBlack { .. } => "geq",
     }
 }
 
@@ -97,6 +99,7 @@ pub(super) fn filters(
     start: Rational,
     source_step: Rational,
     frames: u64,
+    raster: (u32, u32),
 ) -> Result<String> {
     projects::effects::validate_stack(stack)?;
     if frames == 0 || source_step <= Rational::ZERO {
@@ -106,6 +109,10 @@ pub(super) fn filters(
     }
     let mut chain = String::new();
     for item in stack {
+        if let PictureEffect::DipToBlack { arm } = &item.effect {
+            super::dip_to_black::append(&mut chain, arm, start, source_step, frames)?;
+            continue;
+        }
         if item.effect.bypassed() {
             continue;
         }
@@ -141,6 +148,21 @@ pub(super) fn filters(
         if frames_enabled.is_empty() {
             continue;
         }
+        let enable = (frames_enabled.as_slice() != [(0, frames - 1)]).then(|| {
+            frames_enabled
+                .iter()
+                .map(|(first, last)| format!("between(n,{first},{last})"))
+                .collect::<Vec<_>>()
+                .join("+")
+        });
+        if let PictureEffect::Transform { placement, .. } = &item.effect {
+            super::affine_picture::append(&mut chain, *placement, enable.as_deref());
+            continue;
+        }
+        if let PictureEffect::CropMask { margins, .. } = &item.effect {
+            super::crop_matte::append(&mut chain, *margins, raster, enable.as_deref());
+            continue;
+        }
         chain.push(',');
         chain.push_str(name);
         if let Some((components, expression)) = &options {
@@ -153,19 +175,13 @@ pub(super) fn filters(
                     .join(":"),
             );
         }
-        if frames_enabled.as_slice() != [(0, frames - 1)] {
+        if let Some(enable) = enable {
             chain.push_str(if options.is_some() {
                 ":enable='"
             } else {
                 "=enable='"
             });
-            chain.push_str(
-                &frames_enabled
-                    .iter()
-                    .map(|(first, last)| format!("between(n,{first},{last})"))
-                    .collect::<Vec<_>>()
-                    .join("+"),
-            );
+            chain.push_str(&enable);
             chain.push('\'');
         }
     }
@@ -200,7 +216,13 @@ impl Engine {
         scratch: PathBuf,
         cancel: CancellationToken,
     ) -> Result<(Vec<u8>, Option<String>)> {
-        let filters = filters(stack, source_time, Rational::new(1, 1)?, 1)?;
+        let filters = filters(
+            stack,
+            source_time,
+            Rational::new(1, 1)?,
+            1,
+            (preview::WIDTH as u32, preview::HEIGHT as u32),
+        )?;
         if filters.is_empty() {
             return Ok((pixels, None));
         }

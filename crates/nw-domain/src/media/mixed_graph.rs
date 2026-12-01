@@ -39,7 +39,7 @@ pub struct MixedGraph {
     pub audio: Vec<AudioSpan>,
 }
 
-fn validate_capture(capture: &MixedCapture) -> Result<()> {
+fn validate_capture(capture: &MixedCapture, require_audio_grid: bool) -> Result<()> {
     capture.range.validate()?;
     capture.settings.validate()?;
     let duration = capture.range.end.checked_sub(capture.range.start)?;
@@ -150,7 +150,9 @@ fn validate_capture(capture: &MixedCapture) -> Result<()> {
     }
     for point in [capture.range.start, capture.range.end] {
         projects::grid_tick(point, capture.settings.frame_rate)?;
-        projects::grid_tick(point, audio_grid)?;
+        if require_audio_grid {
+            projects::grid_tick(point, audio_grid)?;
+        }
     }
     Ok(())
 }
@@ -223,7 +225,7 @@ fn video_spans(capture: &MixedCapture) -> Result<Vec<VideoSpan>> {
 
 /// Compile an actual capture into frame/sample output ranges before execution planning.
 pub fn compile_mixed_graph(capture: &MixedCapture) -> Result<MixedGraph> {
-    validate_capture(capture)?;
+    validate_capture(capture, true)?;
     let video = video_spans(capture)?;
     let audio_grid = Rational::new(i64::from(capture.settings.sample_rate), 1)?;
     let audio = capture
@@ -257,4 +259,30 @@ pub fn compile_mixed_graph(capture: &MixedCapture) -> Result<MixedGraph> {
         video,
         audio,
     })
+}
+
+pub fn compile_mixed_picture(capture: &MixedCapture) -> Result<Vec<VideoSpan>> {
+    validate_capture(capture, false)?;
+    if capture
+        .tracks
+        .iter()
+        .any(|track| track.kind != TrackKind::Video)
+    {
+        return Err(invalid(
+            "Picture-only compilation cannot carry audio tracks",
+        ));
+    }
+    video_spans(capture)
+}
+
+pub fn compile_mixed_still(capture: &MixedCapture) -> Result<Vec<VideoSpan>> {
+    if offset(
+        capture.range.end,
+        capture.range.start,
+        capture.settings.frame_rate,
+    )? != 1
+    {
+        return Err(invalid("A still capture requires exactly one output frame"));
+    }
+    compile_mixed_picture(capture)
 }

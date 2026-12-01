@@ -8,6 +8,7 @@ pub mod chapters;
 pub mod commands;
 pub mod config_import;
 pub mod dispositions;
+pub mod events;
 pub mod execution;
 pub mod interchange;
 pub mod media;
@@ -154,6 +155,7 @@ pub mod batches;
 pub mod diagnostics;
 pub mod plans;
 pub mod records;
+pub mod viewport;
 pub mod views;
 
 pub mod ingest;

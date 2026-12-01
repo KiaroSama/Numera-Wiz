@@ -111,7 +111,8 @@ pub(super) async fn verify(service: &Arc<Service>, ffmpeg: &Path, root: &Path) -
     request.replay_scope = Some(scope.clone());
     request.idempotency_key = Some("scene-forged-tick".into());
     let rejected = service.dispatch(owner.clone(), request).await;
-    assert_eq!(rejected.error.unwrap().code, "INVALID_SCENE_SELECTION");
+    let rejected_code = rejected.error.unwrap().code;
+    assert_eq!(rejected_code, "INVALID_SCENE_SELECTION");
     assert!(rejected.receipt_id.is_none());
     let markers = project_edit(
         service,
@@ -170,6 +171,7 @@ pub(super) async fn verify(service: &Arc<Service>, ffmpeg: &Path, root: &Path) -
         });
         query
     };
+    let mut child_source_ranges = Vec::new();
     for (id, start, end) in [
         (&placed["created"]["clip_ids"][0], 1, 2),
         (&cuts["created"]["clip_ids"][0], 1, 2),
@@ -185,6 +187,7 @@ pub(super) async fn verify(service: &Arc<Service>, ffmpeg: &Path, root: &Path) -
             entity["source_range"],
             json!({"start":t(start,1),"end":t(end,1)})
         );
+        child_source_ranges.push(entity["source_range"].clone());
     }
     project_edit(
         service,
@@ -233,7 +236,8 @@ pub(super) async fn verify(service: &Arc<Service>, ffmpeg: &Path, root: &Path) -
     let loaded = service
         .dispatch(owner.clone(), log_query(&saved["revision"]))
         .await;
-    assert_eq!(loaded.result.unwrap()["fields"], fields);
+    let loaded_fields = loaded.result.unwrap()["fields"].clone();
+    assert_eq!(loaded_fields, fields);
     let undid = project_edit(
         service,
         &owner,
@@ -245,11 +249,41 @@ pub(super) async fn verify(service: &Arc<Service>, ffmpeg: &Path, root: &Path) -
     )
     .await;
     let cleared = service.dispatch(owner, log_query(&undid["revision"])).await;
+    let cleared_fields = cleared.result.unwrap()["fields"].clone();
     assert_eq!(
-        cleared.result.unwrap()["fields"],
+        cleared_fields,
         json!(nw_domain::projects::asset_log::Fields::default())
     );
-    assert_eq!(std::fs::read(&path).unwrap(), media_bytes);
+    let final_media = std::fs::read(&path).unwrap();
+    assert_eq!(final_media, media_bytes);
+    let source_sha256 = nw_domain::projects::hash(&media_bytes);
+    assert_eq!(report["source_sha256"], source_sha256);
+    let cases = json!({
+        "scene-edits": {
+            "input": {"generator_args": &args[..args.len() - 1], "source_sha256": source_sha256,
+                "stream_index": selection["stream_index"], "range": selection["range"],
+                "threshold_milli_percent": selection["threshold_milli_percent"], "program_start": t(5,1)},
+            "observed": {
+                "report": report, "bad_tick_code": rejected_code, "bad_tick_receipt": rejected.receipt_id,
+                "marker_positions": markers["created"]["positions"],
+                "subclip_positions": subclips["created"]["positions"],
+                "cut_positions": cuts["created"]["positions"],
+                "marker_count": markers["created"]["marker_ids"].as_array().unwrap().len(),
+                "subclip_count": subclips["created"]["subclip_ids"].as_array().unwrap().len(),
+                "split_count": cuts["created"]["clip_ids"].as_array().unwrap().len(),
+                "placed_source_matches": placed["created"]["source_id"] == *subclip,
+                "child_source_ranges": child_source_ranges,
+                "restored_source_range": restored["source_range"],
+            },
+        },
+        "asset-log": {
+            "input": {"source_sha256": source_sha256, "fields": fields},
+            "observed": {"loaded_fields": loaded_fields,"cleared_fields": cleared_fields,
+                "save_revision": saved["revision"], "undo_revision": undid["revision"],
+                "source_after_sha256": nw_domain::projects::hash(&final_media)},
+        },
+    });
     json!({"report":report,"program_ticks":[t(6,1),t(7,1)],"markers":2,"subclips":3,"place_readback":true,"cuts":2,"undo_readback":true,"forged_tick_rejected":true,
-        "asset_log_readback":true,"asset_log_undo":true,"source_bytes_verified_after_annotation":true})
+        "asset_log_readback":true,"asset_log_undo":true,"source_bytes_verified_after_annotation":true,
+        "hosted_fixture_cases": cases})
 }

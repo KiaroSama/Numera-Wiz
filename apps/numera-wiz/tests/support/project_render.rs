@@ -224,6 +224,36 @@ pub async fn registered_timeline_frame(
         String::from_utf8_lossy(&pixels.stderr)
     );
     assert_eq!(STANDARD.encode(pixels.stdout), frame["rgba_base64"]);
+    let exported_path = media.directory.path().join("sequence-poster.png");
+    let (exported, status) = cli
+        .human(&[
+            "timeline",
+            "export-frame",
+            "--project",
+            project_id,
+            "--revision",
+            "4",
+            "--sequence",
+            sequence_id,
+            "--at",
+            "1",
+            "--out",
+            exported_path.to_str().unwrap(),
+        ])
+        .await;
+    assert_eq!(status, 0, "{exported}");
+    let export = &exported["result"];
+    let proof = &export["metadata"];
+    assert_eq!(proof["width"], 64);
+    assert_eq!(proof["height"], 48);
+    assert_eq!(proof["display_profile"], "timeline_export_rgba8");
+    assert!(proof["timeline"]["original_source_pts"].is_null());
+    assert_eq!(proof["timeline"]["mapped_source_pts"], t(3, 2));
+    assert_eq!(proof["source_sha256"], metadata["source_sha256"]);
+    assert_ne!(proof["graph_sha256"], metadata["graph_sha256"]);
+    let bytes = std::fs::read(&exported_path).unwrap();
+    assert_eq!(proof["encoded_sha256"], nw_domain::projects::hash(&bytes));
+    assert_eq!(STANDARD.encode(&bytes), export["png_base64"]);
     for (at, kind, rgba) in [
         ("1/4", "solid_color", [51, 102, 204, 255]),
         ("4", "gap", [0, 0, 0, 255]),
@@ -259,6 +289,25 @@ pub async fn registered_timeline_frame(
     let response = serde_json::to_value(response).unwrap();
     assert_eq!(response["structuredContent"]["ok"], true, "{response}");
     assert_eq!(&response["structuredContent"]["result"], frame);
+    let poster = sdk
+        .call_tool(
+            CallToolRequestParams::new(nw_domain::preview::FRAME_EXPORT_COMMAND).with_arguments(
+                rmcp::object!({
+                    "params":{"sequence_id":sequence_id,"revision":"4","at":t(1,1)},
+                    "context":{"project":{"id":project_id}},
+                }),
+            ),
+        )
+        .await
+        .unwrap();
+    let poster = serde_json::to_value(poster).unwrap();
+    assert_eq!(poster["structuredContent"]["ok"], true, "{poster}");
+    assert_eq!(poster["content"][0]["mimeType"], "image/png");
+    assert_eq!(poster["content"][0]["data"], export["png_base64"]);
+    assert_eq!(
+        poster["structuredContent"]["result"]["graph_sha256"],
+        proof["graph_sha256"]
+    );
     let params = |revision, at| {
         json!({
             "kind":"still","target":{"kind":"timeline_frame","project_id":project_id,
@@ -301,6 +350,7 @@ pub async fn registered_timeline_frame(
     assert_eq!(gap["metadata"]["timeline"]["origin"]["kind"], "gap");
     assert!(gap["metadata"]["source_sha256"].is_null());
     sdk.cancel().await.unwrap();
+    verify_cadence_resampled_frame(cli, scope, media, asset_id, &source).await;
     verify_slipped_registered_picture(cli, scope, media, wave_asset).await;
     accepted_mixed_timeline(cli, project_id, sequence_id, finite).await;
     sequence_markers(cli, project_id, sequence_id).await;
@@ -368,6 +418,106 @@ pub async fn registered_timeline_frame(
     assert_eq!(projected["structuredContent"]["ok"], true, "{projected}");
     assert_eq!(projected["structuredContent"]["result"], response["result"]);
     sdk.cancel().await.unwrap();
+}
+
+async fn verify_cadence_resampled_frame(
+    cli: &Cli,
+    scope: &str,
+    media: &super::fixture::Media,
+    asset: &str,
+    original: &std::path::Path,
+) {
+    let response = cli
+        .mutation(
+            scope,
+            "still-cadence-project",
+            "projects.create",
+            json!({"name":"Still cadence fixture"}),
+        )
+        .await;
+    assert_eq!(response["ok"], true, "{response}");
+    let project = response["result"]["project_id"].as_str().unwrap();
+    let sequence = edit(cli, scope, project, "0", "still-cadence-sequence", "sequences.create", json!({
+        "name":"8 fps sequence", "settings":{"width":64,"height":48,"frame_rate":{"num":"8","den":"1"},
+            "sample_rate":48000,"audio_layout":"mono"}, "tracks":[{"kind":"video","name":"Picture"}],
+    })).await;
+    let sequence_id = sequence["created"]["sequence_id"].as_str().unwrap();
+    edit(
+        cli,
+        scope,
+        project,
+        "1",
+        "still-cadence-source",
+        "clips.place",
+        json!({
+            "sequence_id":sequence_id,"track_id":sequence["created"]["tracks"][0]["id"],
+            "source":{"kind":"registered","asset_id":asset,"stream_index":0},
+            "source_range":{"start":{"num":"1","den":"1"},"end":{"num":"2","den":"1"}},
+            "sequence_start":{"num":"0","den":"1"},"collision":"reject",
+        }),
+    )
+    .await;
+
+    // The pinned original runs at 4 fps: its first two picture timestamps
+    // are 1 and 5/4. The requested 8 fps output at 1/8 duplicates the first
+    // picture, even though no original picture exists at the mapped 9/8.
+    let poster = media
+        .directory
+        .path()
+        .join("sequence-cadence-duplicate.png");
+    let (result, code) = cli
+        .human(&[
+            "timeline",
+            "export-frame",
+            "--project",
+            project,
+            "--sequence",
+            sequence_id,
+            "--revision",
+            "2",
+            "--at",
+            "1/8",
+            "--out",
+            poster.to_str().unwrap(),
+        ])
+        .await;
+    assert_eq!(code, 0, "{result}");
+    assert_eq!(
+        result["result"]["metadata"]["timeline"]["mapped_source_pts"],
+        json!({"num":"9","den":"8"})
+    );
+    assert!(result["result"]["metadata"]["timeline"]["original_source_pts"].is_null());
+    async fn decoded(ffmpeg: &std::path::Path, input: &std::path::Path) -> Vec<u8> {
+        let output = tokio::process::Command::new(ffmpeg)
+            .args(["-hide_banner", "-nostdin", "-v", "error", "-i"])
+            .arg(input)
+            .args([
+                "-map",
+                "0:v:0",
+                "-frames:v",
+                "1",
+                "-c:v",
+                "rawvideo",
+                "-pix_fmt",
+                "rgba",
+                "-f",
+                "rawvideo",
+                "pipe:1",
+            ])
+            .output()
+            .await
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        output.stdout
+    }
+    let tool = media.bin.join("ffmpeg");
+    let actual = decoded(&tool, &poster).await;
+    assert_eq!(actual.len(), 64 * 48 * 4);
+    assert_eq!(actual, decoded(&tool, original).await);
 }
 
 async fn sequence_markers(cli: &Cli, project: &str, sequence: &str) {

@@ -2,8 +2,12 @@
 use nw_domain::mux::*;
 use nw_engine::Engine;
 use tokio_util::sync::CancellationToken;
+#[path = "support/affine_picture.rs"]
+mod affine_picture;
 #[path = "../../../test-support/media.rs"]
 mod fixture;
+#[path = "../../../test-support/hosted_fixture_receipt.rs"]
+mod hosted_fixture_receipt;
 #[path = "support/mixed_render.rs"]
 mod mixed_render;
 #[path = "support/native_preview.rs"]
@@ -570,10 +574,17 @@ async fn actual_copy_and_order_metadata_remux() {
     let engine = Engine::new(ffmpeg.clone(), ffprobe.clone()).await.unwrap();
     let token = CancellationToken::new();
     check_registered_stills(&engine, &media, &token).await;
-    scene_analysis::exercise(&engine, directory.path(), &token).await;
+    let scenes = scene_analysis::exercise(&engine, directory.path(), &token).await;
     check_normalized_pair(&engine, &media, &token).await;
     mixed_render::exercise(&engine, &media, &token).await;
-    signal_scopes::exercise(&engine, directory.path(), &token).await;
+    let scopes = signal_scopes::exercise(&engine, directory.path(), &token).await;
+    hosted_fixture_receipt::emit(
+        "media-engine",
+        &ffmpeg,
+        &ffprobe,
+        serde_json::json!({"scene-scan": scenes, "signal-scopes": scopes}),
+    );
+    affine_picture::exercise(&engine, directory.path(), &token).await;
     native_preview::exercise(&engine, &token).await;
     let seek_source = directory.path().join("seek-index-é-索引.mp4");
     nw_platform::process::run(

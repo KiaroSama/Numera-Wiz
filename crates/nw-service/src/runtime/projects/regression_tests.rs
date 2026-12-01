@@ -1,12 +1,18 @@
 //! Review regressions use isolated projects and retain the original test entrypoints.
+#[path = "regression_tests/clipboard.rs"]
+mod clipboard;
 #[path = "regression_tests/notes.rs"]
 mod project_notes;
+#[path = "regression_tests/relink.rs"]
+mod relink;
 #[path = "regression_tests/relocate.rs"]
 mod relocate;
 #[path = "regression_tests/shortcut_map.rs"]
 mod shortcut_map;
 #[path = "regression_tests/source_patch.rs"]
 mod source_patch;
+#[path = "regression_tests/viewport.rs"]
+mod viewport_session;
 use super::*;
 use nw_domain::commands::ProjectRef;
 use nw_domain::projects::edit::ProjectRead;
@@ -161,6 +167,35 @@ impl Fixture {
                 self.service.clock.now()
             })
             .unwrap();
+    }
+    fn through_edit_query(&self, clip: &Clip) -> Request {
+        let revision = self
+            .service
+            .store
+            .project_read(self.project.as_str())
+            .unwrap()
+            .header()
+            .revision;
+        let mut request = Request::query(
+            through_edits::COMMAND,
+            json!({
+                "sequence_id":clip.sequence_id,"track_id":clip.track_id,"revision":revision,
+                "range":{"start":{"num":"1","den":"2"},"end":{"num":"1","den":"1"}}
+            }),
+        );
+        request.project = Some(ProjectRef {
+            id: self.project.to_string(),
+            expected_revision: None,
+        });
+        request
+    }
+    async fn list_through_edits(&self, request: Request) -> Value {
+        let before = self.history_hash();
+        let response = self.service.dispatch(self.context.clone(), request).await;
+        assert!(response.ok, "{:?}", response.error);
+        assert!(response.receipt_id.is_none());
+        assert_eq!(before, self.history_hash());
+        response.result.unwrap()["candidates"].clone()
     }
     async fn accept(&self, request: Request) -> Value {
         let response = self.service.dispatch(self.context.clone(), request).await;
@@ -543,10 +578,14 @@ pub(in crate::runtime) async fn compatibility_and_zero_delta() {
 
 pub(in crate::runtime) async fn linked_edits() {
     clip_effects_preserve_history().await;
+    dip_to_black_keeps_both_clips_atomic().await;
     relocate::cases().await;
     source_patch::cases().await;
+    clipboard::cases().await;
     project_notes::survive_other_edits().await;
+    relink::cases().await;
     shortcut_map::cases().await;
+    viewport_session::cases().await;
     let mut conformance =
         crate::project_schema_batch(5, &[1, 2, 3, 4, 5, 6, 7, 20, 21, 22, 23, 24]);
     let fixture = Fixture::new().await;
@@ -891,6 +930,46 @@ pub(in crate::runtime) async fn linked_edits() {
             through.entity(id).payload::<Clip>("clip").unwrap().track_id == left_clip.track_id
         })
         .unwrap();
+    let query = through.through_edit_query(&left_clip);
+    let candidate = json!([{
+        "left_id":through.clips[0],"right_id":right,"boundary":{"num":"1","den":"2"}
+    }]);
+    assert_eq!(through.list_through_edits(query.clone()).await, candidate);
+    let mut before_cut = query.clone();
+    before_cut.params["range"] = json!({"start":{"num":"0","den":"1"},"end":{"num":"1","den":"2"}});
+    assert_eq!(through.list_through_edits(before_cut).await, json!([]));
+
+    let linked_clip = through
+        .entity(first_ids[1])
+        .payload::<Clip>("clip")
+        .unwrap();
+    through
+        .accept(through.request(
+            "tracks.set_locked",
+            "lock-through-linked-track",
+            json!({"track_id":linked_clip.track_id,"locked":true}),
+        ))
+        .await;
+    let stale = through
+        .service
+        .dispatch(through.context.clone(), query)
+        .await;
+    assert_eq!(stale.error.unwrap().code, "STALE_REVISION");
+    assert_eq!(
+        through
+            .list_through_edits(through.through_edit_query(&left_clip))
+            .await,
+        json!([])
+    );
+    through
+        .accept(through.request("history.undo", "unlock-through-linked-track", json!({})))
+        .await;
+    assert_eq!(
+        through
+            .list_through_edits(through.through_edit_query(&left_clip))
+            .await,
+        candidate
+    );
     through
         .reject_unchanged(
             through.request(
@@ -1279,9 +1358,74 @@ pub(in crate::runtime) async fn linked_edits() {
     clip_locks_change_only_the_linked_lock_flags().await;
 }
 
+async fn dip_to_black_keeps_both_clips_atomic() {
+    use nw_domain::projects::transitions::{ADD, REMOVE};
+    let fixture = Fixture::new().await;
+    let left = &fixture.clips[0];
+    let right = &fixture.clips[1];
+    let params = json!({"outgoing_clip":left,"incoming_clip":right,"frames_per_side":2});
+    fixture
+        .reject_unchanged(
+            fixture.request(ADD, "reject-gap", params.clone()),
+            "VALIDATION_ERROR",
+        )
+        .await;
+    fixture
+        .accept(fixture.move_request(1, -12, "make-adjacent"))
+        .await;
+    let plain = (fixture.raw(left), fixture.raw(right));
+    let add = fixture.request(ADD, "attach-dip", params);
+    let placed = fixture.accept(add.clone()).await;
+    assert_eq!(fixture.accept(add).await, placed);
+    let id = placed["created"]["transition_id"].as_str().unwrap();
+    for clip in [left, right] {
+        assert_eq!(
+            fixture.entity(clip).clip_effects().unwrap()[0].id.as_str(),
+            id
+        );
+    }
+    let attached = (fixture.raw(left), fixture.raw(right));
+    fixture
+        .reject_unchanged(
+            fixture.move_request(1, 1, "reject-unpaired-move"),
+            "TRANSITION_ATTACHED",
+        )
+        .await;
+    fixture
+        .reject_unchanged(
+            fixture.request(
+                "effects.remove",
+                "reject-single-arm-removal",
+                json!({"clip_id":right,"effect_id":id}),
+            ),
+            "VALIDATION_ERROR",
+        )
+        .await;
+    assert_eq!((fixture.raw(left), fixture.raw(right)), attached);
+    fixture
+        .accept(fixture.request(
+            REMOVE,
+            "remove-pair-from-incoming",
+            json!({"clip_id":right,"transition_id":id}),
+        ))
+        .await;
+    assert_eq!((fixture.raw(left), fixture.raw(right)), plain);
+    fixture
+        .accept(fixture.request("history.undo", "restore-transition", json!({})))
+        .await;
+    assert_eq!((fixture.raw(left), fixture.raw(right)), attached);
+}
+
 async fn clip_effects_preserve_history() {
     let fixture = Fixture::new().await;
     let clip = &fixture.clips[0];
+    fixture.reject_unchanged(fixture.request(
+        "effects.add", "reject-full-canvas-crop", json!({
+            "clip_id":clip,
+            "effect":{"capability_id":"nw.video.mask.crop","bypass":false,
+                "margins":{"left_basis_points":4000,"top_basis_points":0,"right_basis_points":6000,"bottom_basis_points":0}},
+        }),
+    ), "VALIDATION_ERROR").await;
     let untouched = fixture.raw(clip);
     let keys = json!([
         {"id":Uuid::new_v4().to_string(),"source_time":{"num":"0","den":"1"},"enabled":false},

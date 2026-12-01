@@ -21,6 +21,15 @@ outputs:
   owner_payload_artifact:
     description: Verified Windows owner candidate artifact ID
     value: ${{ steps.evidence.outputs.owner_payload_artifact }}
+  preflight_bundle_artifact:
+    description: Verified owner preflight bundle artifact ID
+    value: ${{ steps.evidence.outputs.preflight_bundle_artifact }}
+  preflight_bundle_sha256:
+    description: Verified GitHub bundle archive SHA-256
+    value: ${{ steps.evidence.outputs.preflight_bundle_sha256 }}
+  preflight_bundle_attempt:
+    description: Exact protected bundle workflow attempt
+    value: ${{ steps.evidence.outputs.preflight_bundle_attempt }}
 runs:
   using: composite
   steps:
@@ -68,7 +77,8 @@ runs:
               fail 'Candidate asset is missing or invalid.'
             arguments+=("$file" "$(file_sha256 "$assets/$file")" "$(stat -c '%s' -- "$assets/$file")")
           done
-          jq -nS --arg source "$GITHUB_SHA" --arg run "$CI_RUN_ID" --arg attempt "$CI_ATTEMPT" \
+          [[ "$CI_ATTEMPT" =~ ^[1-9][0-9]{0,9}$ ]] || fail 'The Rust CI attempt is invalid.'
+          jq -nS --arg source "$GITHUB_SHA" --arg run "$CI_RUN_ID" --argjson attempt "$CI_ATTEMPT" \
             --arg release "$RELEASE_TAG" --arg app "$package_digest" --arg profile "$profile_digest" '
               {
                 schema_version: 1, source_sha: $source, release_tag: $release, rust_ci_run_id: $run,
@@ -125,13 +135,18 @@ runs:
           printf 'candidate_id=%s\nevidence_id=%s\n' "$candidate_id" "$evidence_id" >> "$GITHUB_OUTPUT"
         }
 
-        select_preflight() {
-          local owner=${GITHUB_REPOSITORY%%/*} manifest_artifact owner_payload_artifact
+        require_owner_main() {
+          local owner=${GITHUB_REPOSITORY%%/*}
           test "$GITHUB_REPOSITORY" = KiaroSama/Numera-Wiz && test "$GITHUB_REF" = refs/heads/main &&
             test "$GITHUB_ACTOR" = "$owner" && test "$GITHUB_TRIGGERING_ACTOR" = "$owner" ||
-            fail 'Only the repository owner can prepare a main candidate for owner preflight.'
+            fail 'Only the repository owner can prepare or import a main preflight.'
           test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq '.object.sha')" = "$GITHUB_SHA" ||
             fail 'Main no longer matches the candidate source.'
+        }
+
+        select_preflight() {
+          local manifest_artifact owner_payload_artifact
+          require_owner_main
           manifest_artifact=$(select_artifact "$CANDIDATE_RUN_ID" .github/workflows/initial-release.yml \
             numera-release-candidate-manifest 1048576)
           owner_payload_artifact=$(select_artifact "$CANDIDATE_RUN_ID" .github/workflows/initial-release.yml \
@@ -140,6 +155,36 @@ runs:
             fail 'The owner candidate artifact identifiers are invalid.'
           printf 'manifest_artifact=%s\nowner_payload_artifact=%s\n' \
             "$manifest_artifact" "$owner_payload_artifact" >> "$GITHUB_OUTPUT"
+        }
+
+        select_preflight_import() {
+          local manifest_artifact bundle_artifact bundle_sha bundle_attempt
+          require_owner_main
+          [[ "$OWNER_REPORT_COMMIT" =~ ^[0-9a-f]{40}$ && "$OWNER_RECEIPT_SHA256" =~ ^[0-9a-f]{64}$ ]] ||
+            fail 'A pinned receipt commit and SHA-256 are required.'
+          manifest_artifact=$(select_artifact "$CANDIDATE_RUN_ID" .github/workflows/initial-release.yml \
+            numera-release-candidate-manifest 1048576)
+          bundle_artifact=$(select_artifact "$BUNDLE_RUN_ID" .github/workflows/candidate.yml \
+            numera-owner-hardware-preflight 33554432)
+          [[ "$manifest_artifact" =~ ^[1-9][0-9]{0,19}$ && "$bundle_artifact" =~ ^[1-9][0-9]{0,19}$ ]] ||
+            fail 'The owner candidate or bundle artifact ID is invalid.'
+          bundle_sha=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$bundle_artifact" |
+            jq -er --arg source "$GITHUB_SHA" --arg run "$BUNDLE_RUN_ID" --arg id "$bundle_artifact" '
+              select((.id | tostring) == $id and .name == "numera-owner-hardware-preflight"
+                and .expired == false and .workflow_run.head_sha == $source
+                and (.workflow_run.id | tostring) == $run)
+              | .digest | select(test("^sha256:[0-9a-f]{64}$")) | ltrimstr("sha256:")
+            ')
+          bundle_attempt=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$BUNDLE_RUN_ID" |
+            jq -er --arg source "$GITHUB_SHA" --arg run "$BUNDLE_RUN_ID" '
+              select((.id | tostring) == $run and .head_sha == $source and .head_branch == "main"
+                and .path == ".github/workflows/candidate.yml" and .event == "workflow_dispatch"
+                and .status == "completed" and .conclusion == "success")
+              | .run_attempt | numbers
+            ')
+          [[ "$bundle_attempt" =~ ^[1-9][0-9]{0,9}$ ]]
+          printf 'manifest_artifact=%s\npreflight_bundle_artifact=%s\npreflight_bundle_sha256=%s\npreflight_bundle_attempt=%s\n' \
+            "$manifest_artifact" "$bundle_artifact" "$bundle_sha" "$bundle_attempt" >> "$GITHUB_OUTPUT"
         }
 
         read_blob() {
@@ -158,25 +203,52 @@ runs:
           rm -- "$blob"
         }
 
+        fetch_preflight_receipt() {
+          local work=$1 candidate receipt path report_sha
+          require_owner_main
+          [[ "$OWNER_REPORT_COMMIT" =~ ^[0-9a-f]{40}$ && "$OWNER_RECEIPT_SHA256" =~ ^[0-9a-f]{64}$ ]] ||
+            fail 'A pinned receipt commit and SHA-256 are required.'
+          candidate=$(file_sha256 "$work/candidate/candidate-manifest.json")
+          path=".github/owner-preflight-evidence/$candidate"
+          mkdir -- "$work/receipt"
+          receipt="$work/receipt/owner-preflight-receipt.json"
+          read_blob "$path/owner-preflight-receipt.json" "$receipt" 16384 "$OWNER_RECEIPT_SHA256"
+          report_sha=$(jq -er --arg candidate "$candidate" '
+            select(.schema_version == 1 and .scope == "owner_nvenc_nvdec_preflight"
+              and .candidate_sha256 == $candidate and .report.name == "owner-preflight.json")
+            | .report.sha256 | strings | select(test("^[0-9a-f]{64}$"))
+          ' "$receipt")
+          read_blob "$path/owner-preflight.json" "$work/receipt/owner-preflight.json" 262144 "$report_sha"
+        }
+
         import_owner() {
           local staging=$1 candidate=$2 assets=$3 path output name digest
           local plan="$staging/owner-qualification-plan.json"
+          local required_cases="$GITHUB_WORKSPACE/ci/qualification/owner-gpu-cases.json"
+          local mandate="$GITHUB_WORKSPACE/docs/research-pack/Numera-Wiz-Implementation-Mandate-EN.md"
+          jq -e --arg digest "$(file_sha256 "$mandate")" '
+            .schema_version == 1 and .mandate_sha256 == $digest
+              and .scope == "owner_gpu_product_qualification"
+          ' "$required_cases" >/dev/null || fail 'The owner case policy does not match the pinned mandate.'
           path=".github/owner-evidence/$candidate"
           output="$staging/owner-qualification.json"
           read_blob "$path/owner-qualification.json" "$output" 262144 "$OWNER_REPORT_SHA256"
 
-          jq -es --arg candidate "$candidate" --slurpfile manifest "$assets/candidate-manifest.json" '
+          jq -es --arg candidate "$candidate" --slurpfile manifest "$assets/candidate-manifest.json" \
+            --slurpfile required "$required_cases" '
+            def scope: {id, required, suite, platform, surface, backend, scope};
             def hash: type == "string" and test("^[0-9a-f]{64}$") and . != ("0" * 64);
             def case_id: type == "string" and test("^[a-z0-9][a-z0-9._-]{0,95}$");
             select(length == 1) | .[0] |
             select(.schema_version == 1 and .candidate_sha256 == $candidate
+              and .scope == $required[0].scope
               and (.identities | keys == ["application_sha256", "device_policy_sha256", "fixture_manifest_sha256",
                 "harness_sha256", "profile_sha256", "settings_sha256"] and all(.[]; hash))
               and .identities.application_sha256 == $manifest[0].owner_target.application_sha256
               and .identities.profile_sha256 == $manifest[0].owner_target.profile_sha256
               and (.cases | type == "array" and length > 0 and length <= 1024
-                and all(.[]; (.id | case_id) and (.required | type == "boolean"))
-                and (map(.id) | length == (unique | length)) and any(.[]; .required)))
+                and all(.[]; (.id | case_id) and (.input_sha256 | hash))
+                and (map(scope) | sort_by(.id)) == ($required[0].cases | map(scope) | sort_by(.id))))
           ' "$plan" >/dev/null
 
           jq -es --arg candidate "$candidate" --slurpfile plan "$plan" '
@@ -187,7 +259,8 @@ runs:
               and . != "owner-qualification.json";
             $plan[0] as $policy |
             select(length == 1) | .[0] |
-            select(.schema_version == 1 and .candidate_sha256 == $candidate and .identities == $policy.identities
+            select(.schema_version == 1 and .candidate_sha256 == $candidate
+              and .scope == $policy.scope and .identities == $policy.identities
               and (.device | .os == "Windows 11 Enterprise" and (.os_build | text) and (.cpu | text)
                 and (.ram_bytes | type == "number" and . > 0)
                 and .gpu == "NVIDIA GeForce RTX 4070 Ti" and .vram_mib == 12288 and (.driver | text))
@@ -195,7 +268,9 @@ runs:
                 and (map(.id) | sort) == ($policy.cases | map(.id) | sort)
                 and all(.[];
                   . as $case |
-                  if .status == "supported_and_passed" then
+                  (.input_sha256 | hash) and ($policy.cases[] | select(.id == $case.id)
+                    | .input_sha256 == $case.input_sha256 and .scope == $case.scope)
+                  and if .status == "supported_and_passed" then
                     (.assertions | type == "array" and length > 0 and length <= 64 and all(.[]; text))
                       and (.command_plan_sha256 | hash)
                       and (.samples | (.elapsed_ms | nonnegative_integer)
@@ -255,17 +330,31 @@ runs:
             ' "$staging/$member" >/dev/null
           done
           import_owner "$staging" "$candidate" "$assets"
-          jq -e 'any(.cases[]; .key.suite == "owner-gpu-qualification" and .required_outcome == "pass")' \
-            "$staging/required-evidence.json" >/dev/null ||
-            fail 'The required evidence does not contain an owner GPU case.'
+          local owner_plan="$staging/owner-qualification-plan.json"
+          jq -e --slurpfile plan "$owner_plan" '
+            def axes: {id, platform, surface, backend, input_sha256};
+            [.cases[] | select(.key.suite == "owner-gpu-qualification" and .required_outcome == "pass")
+              | .key | {id: .fixture, platform, surface, backend, input_sha256}] | sort_by(.id) |
+            . == ($plan[0].cases | map(axes) | sort_by(.id))
+          ' "$staging/required-evidence.json" >/dev/null ||
+            fail 'The required owner evidence must cover the exact reviewed product cases.'
           jq -e --arg report "$OWNER_REPORT_SHA256" \
             --arg run "https://github.com/$GITHUB_REPOSITORY/actions/runs/$EVIDENCE_RUN_ID" \
-            --arg location "https://github.com/$GITHUB_REPOSITORY/blob/$OWNER_REPORT_COMMIT/.github/owner-evidence/$candidate/owner-qualification.json" '
-            [.cases[] | select(.key.suite == "owner-gpu-qualification")] |
-            any(.[]; .status == "pass" and .outcome == "pass")
-              and all(.[]; .artifact_sha256 == $report and .ci_run_url == $run and .evidence_location == $location)
+            --arg location "https://github.com/$GITHUB_REPOSITORY/blob/$OWNER_REPORT_COMMIT/.github/owner-evidence/$candidate/owner-qualification.json" \
+            --slurpfile plan "$owner_plan" --slurpfile owner "$staging/owner-qualification.json" '
+            def axes: {id, platform, surface, backend, input_sha256};
+            [.cases[] | select(.key.suite == "owner-gpu-qualification")] as $rows |
+            ($rows | map(.key | {id: .fixture, platform, surface, backend, input_sha256}) | sort_by(.id))
+              == ($plan[0].cases | map(axes) | sort_by(.id))
+              and all($rows[]; . as $row |
+                .status == "pass" and .outcome == "pass" and .artifact_sha256 == $report
+                and .ci_run_url == $run and .evidence_location == $location
+                and any($owner[0].cases[]; .id == $row.key.fixture
+                  and .input_sha256 == $row.key.input_sha256
+                  and .command_plan_sha256 == $row.command_plan_sha256
+                  and .assertions == $row.assertions))
           ' "$staging/observed-evidence.json" >/dev/null ||
-            fail 'The joined owner GPU evidence does not identify the reviewed report.'
+            fail 'The joined owner GPU evidence differs from the exact reviewed report cases.'
 
           mkdir -p target
           install -m 0600 "$staging/required-evidence.json" "$staging/observed-evidence.json" \
@@ -282,6 +371,8 @@ runs:
             ;;
           select) select_runs ;;
           select-preflight) select_preflight ;;
+          select-preflight-import) select_preflight_import ;;
+          fetch-preflight-receipt) fetch_preflight_receipt "$2" ;;
           import) import_evidence "$2" ;;
           *) fail 'Unknown release evidence operation.' ;;
         esac

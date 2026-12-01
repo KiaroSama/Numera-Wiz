@@ -1,10 +1,11 @@
 //! Verify decoded scope pixels for a known three-band monitor frame.
 use nw_domain::{preview, projects::hash, scopes::ScopeKind};
 use nw_engine::Engine;
+use serde_json::{Value, json};
 use std::path::Path;
 use tokio_util::sync::CancellationToken;
 
-pub(crate) async fn exercise(engine: &Engine, scratch: &Path, token: &CancellationToken) {
+pub(crate) async fn exercise(engine: &Engine, scratch: &Path, token: &CancellationToken) -> Value {
     let bars: Vec<u8> = (0..preview::HEIGHT)
         .flat_map(|_| {
             (0..preview::WIDTH).flat_map(|x| match x {
@@ -20,7 +21,8 @@ pub(crate) async fn exercise(engine: &Engine, scratch: &Path, token: &Cancellati
         .await
         .unwrap();
     assert_eq!(measured.monitor_rgba_sha256, hash(&bars));
-    assert!(graphs.insert(measured.graph_sha256));
+    assert!(graphs.insert(measured.graph_sha256.clone()));
+    let statistics_graph = measured.graph_sha256;
     let measured = measured.statistics;
     // The fixture has 53 columns of black, 53 of white and 54 of red.
     // Their expected limited-range BT.709 codes are Y=(16,235,63),
@@ -36,6 +38,7 @@ pub(crate) async fn exercise(engine: &Engine, scratch: &Path, token: &Cancellati
         assert_eq!(levels.p90, levels.max);
         assert!((levels.mean - mean).abs() <= 1.0, "{levels:?}");
     }
+    let mut witnesses = Vec::new();
     for kind in [
         ScopeKind::LumaHistogram,
         ScopeKind::LumaWaveform,
@@ -48,52 +51,83 @@ pub(crate) async fn exercise(engine: &Engine, scratch: &Path, token: &Cancellati
             .unwrap();
         assert_eq!(rendered.monitor_rgba_sha256, hash(&bars));
         assert_eq!(rendered.rgba.len(), kind.rgba_bytes());
-        assert!(graphs.insert(rendered.graph_sha256));
+        assert!(graphs.insert(rendered.graph_sha256.clone()));
         let (width, height) = kind.dimensions();
         let sample = |x, y| rendered.rgba[4 * (y * width + x)];
-        match kind {
+        let pixels = match kind {
             ScopeKind::LumaHistogram => {
                 // Limited-range BT.709 codes for black, white and full red are
                 // 16, 235 and 63, within one code of integer conversion.
-                for code in [16, 63, 235] {
-                    assert!(
-                        (code - 1..=code + 1).any(|x| sample(x, height - 16) > 100),
-                        "Missing histogram bin {code}"
-                    );
-                }
-                assert!(sample(128, height - 16) < 48);
+                let peaks = [16, 63, 235].map(|code| {
+                    let peak = (code - 1..=code + 1)
+                        .map(|x| sample(x, height - 16))
+                        .max()
+                        .unwrap();
+                    assert!(peak > 100, "Missing histogram bin {code}");
+                    peak
+                });
+                let empty = sample(128, height - 16);
+                assert!(empty < 48);
+                json!({"peaks": peaks, "empty": empty})
             }
             ScopeKind::LumaWaveform => {
-                for (x, code) in [(25, 16), (80, 235), (130, 63)] {
-                    assert!(
-                        (254 - code..=256 - code).any(|y| sample(x, y) > 100),
-                        "Missing waveform near code {code}"
-                    );
-                    assert!(sample(x, 128) < 48);
-                }
+                let bands = [(25, 16), (80, 235), (130, 63)].map(|(x, code)| {
+                    let peak = (254 - code..=256 - code)
+                        .map(|y| sample(x, y))
+                        .max()
+                        .unwrap();
+                    let empty = sample(x, 128);
+                    assert!(peak > 100, "Missing waveform near code {code}");
+                    assert!(empty < 48);
+                    json!({"peak": peak, "empty": empty})
+                });
+                json!(bands)
             }
             ScopeKind::RgbParade => {
                 // Each panel has 80 columns after downsampling. Black plots
                 // at the bottom, white at the top, and red reaches the top
                 // only in the red panel.
-                for channel in 0..3 {
+                let channels = [0, 1, 2].map(|channel| {
                     let pixel = |x, y| rendered.rgba[4 * (y * width + channel * 80 + x) + channel];
-                    assert!(pixel(12, 127) > 80);
-                    assert!(pixel(40, 0) > 80);
                     let (primary, empty) = if channel == 0 { (0, 127) } else { (127, 0) };
-                    assert!(pixel(65, primary) > 80);
-                    assert!(pixel(65, empty) < 24);
-                    assert!(pixel(40, 64) < 24);
-                }
+                    let values = [
+                        pixel(12, 127),
+                        pixel(40, 0),
+                        pixel(65, primary),
+                        pixel(65, empty),
+                        pixel(40, 64),
+                    ];
+                    assert!(values[..3].iter().all(|value| *value > 80));
+                    assert!(values[3..].iter().all(|value| *value < 24));
+                    values
+                });
+                json!(channels)
             }
             ScopeKind::ChromaVectorscope => {
                 // Neutral chroma maps to 96,96. Red is close to Cb 102,
                 // Cr 240 before area reduction from 256 to 192 pixels.
-                for (x, y) in [(96, 96), (76, 180)] {
-                    assert!((x - 2..=x + 2).any(|u| (y - 2..=y + 2).any(|v| sample(u, v) > 48)));
-                }
-                assert!(sample(40, 40) < 48);
+                let peaks = [(96, 96), (76, 180)].map(|(x, y)| {
+                    let mut peak = 0;
+                    for u in x - 2..=x + 2 {
+                        for v in y - 2..=y + 2 {
+                            peak = peak.max(sample(u, v));
+                        }
+                    }
+                    assert!(peak > 48);
+                    peak
+                });
+                let empty = sample(40, 40);
+                assert!(empty < 48);
+                json!({"peaks": peaks, "empty": empty})
             }
-        }
+        };
+        witnesses.push(json!({"kind": kind, "width": width, "height": height,
+            "graph_sha256": rendered.graph_sha256, "rgba_sha256": hash(&rendered.rgba), "pixels": pixels}));
     }
+    json!({
+        "input": {"monitor_rgba_sha256": hash(&bars), "width": preview::WIDTH,
+            "height": preview::HEIGHT, "band_widths": [53, 53, 54]},
+        "observed": {"statistics": measured, "statistics_graph_sha256": statistics_graph,
+            "rasters": witnesses},
+    })
 }

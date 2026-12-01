@@ -15,6 +15,15 @@ pub struct InlineDocument {
 }
 
 pub fn inline_document(command: &str, result: &Value) -> Result<Option<InlineDocument>> {
+    if command == crate::projects::captions::EXPORT {
+        let sidecar: crate::projects::captions::Sidecar = crate::commands::parse(result.clone())?;
+        sidecar.verify()?;
+        return Ok((sidecar.cue_count != 0).then(|| InlineDocument {
+            filename: "captions.srt".into(),
+            bytes: sidecar.document.into_bytes(),
+            sha256: sidecar.document_sha256,
+        }));
+    }
     if command == crate::scopes::COMMAND {
         let scope: crate::scopes::ScopeResult = crate::commands::parse(result.clone())?;
         let rgba = scope.verified_rgba()?;
@@ -39,6 +48,7 @@ pub fn inline_document(command: &str, result: &Value) -> Result<Option<InlineDoc
         "interchange.omf.export" => "timeline.omf",
         "interchange.ale.export" => "media.ale",
         "chapters.export" => "chapters.ffmetadata",
+        crate::preview::FRAME_EXPORT_COMMAND => "frame.png",
         crate::preview::OBSERVE_COMMAND if result.get("png_base64").is_some() => "frame.png",
         crate::preview::OBSERVE_COMMAND => "samples.wav",
         _ => return Ok(None),
@@ -74,7 +84,10 @@ pub fn inline_document(command: &str, result: &Value) -> Result<Option<InlineDoc
     } else {
         value.as_bytes().to_vec()
     };
-    let observation = command == crate::preview::OBSERVE_COMMAND;
+    let observation = matches!(
+        command,
+        crate::preview::OBSERVE_COMMAND | crate::preview::FRAME_EXPORT_COMMAND
+    );
     if bytes.is_empty()
         || bytes.len() > MAX_RESULT_BYTES
         || hash(&bytes) != sha256

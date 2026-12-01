@@ -1,0 +1,185 @@
+//! Local-owner review and restart boundaries for required NVIDIA routes.
+use super::*;
+use nw_domain::avc_export::{Encode, EncodeInput, NvidiaBinding, NvidiaDeviceId};
+
+fn required_device(plan: &Plan) -> Option<&NvidiaDeviceId> {
+    plan.avc_export.as_ref().and_then(Encode::required_gpu)
+}
+
+fn unavailable_submission() -> DomainError {
+    DomainError::new(
+        "GPU_ROUTE_UNAVAILABLE",
+        "Required NVIDIA submission needs verified Windows process-tree settlement",
+    )
+}
+
+fn reservation_uncertain(state: &JobState, error: Option<&DomainError>) -> bool {
+    !state.terminal() && *state != JobState::Queued
+        || error.is_some_and(scheduler::process_lifetime_uncertain)
+}
+
+impl Service {
+    fn require_nvidia_owner(&self, context: &Context) -> Result<()> {
+        if self.policy(context)?.is_some() {
+            return Err(DomainError::new(
+                "PERMISSION_DENIED",
+                "A required NVIDIA device must be selected by the local owner",
+            ));
+        }
+        Ok(())
+    }
+
+    pub(super) fn compile_encode(
+        &self,
+        context: &Context,
+        input: EncodeInput,
+        now: u64,
+    ) -> Result<Plan> {
+        self.prepare_native_copy(
+            context,
+            &input.asset_id,
+            &input.output,
+            Default::default(),
+            |engine, source, output| {
+                engine.avc_plan_at(source, output, input.settings, &context.principal, now)
+            },
+        )
+    }
+
+    pub(super) fn review_encode(
+        &self,
+        context: &Context,
+        request_id: &str,
+        input: EncodeInput,
+        now: u64,
+        cancel: &CancellationToken,
+    ) -> Result<Response> {
+        let requested = input.settings.required_gpu().cloned();
+        if requested.is_some() {
+            self.require_nvidia_owner(context)?;
+        }
+        let mut plan = self.compile_encode(context, input, now)?;
+        let _retain_guard = if let Some(device) = requested {
+            // This query has no mutation guard. Device I/O must finish before
+            // taking the short lock used to retain the observed review.
+            let observation = tokio::runtime::Handle::current()
+                .block_on(nw_platform::process::observe_nvidia_device(
+                    device.as_str(),
+                    cancel.clone(),
+                ))
+                .map_err(|error| {
+                    if error.code == "COMPUTE_UNAVAILABLE" {
+                        DomainError::new("GPU_ROUTE_UNAVAILABLE", error.message)
+                            .field("settings.compute.device")
+                    } else {
+                        error
+                    }
+                })?;
+            let binding = NvidiaBinding {
+                device: NvidiaDeviceId::parse(&observation.uuid)?,
+                driver: observation.driver,
+                memory_mib: observation.memory_mib,
+            };
+            binding.validate_for(&device)?;
+            let guard = self.mutation.lock().map_err(|_| lock_error())?;
+            if cancel.is_cancelled() {
+                return Err(DomainError::new("CANCELLED", "NVIDIA review cancelled"));
+            }
+            if self.execution_quarantined.load(Ordering::Acquire) {
+                return Err(unavailable_submission());
+            }
+            self.require_nvidia_owner(context)?;
+            self.plan_source_path(context, &plan)?;
+            self.path(context, Path::new(&plan.output), true)?;
+            nw_engine::output_parent_stamp(&plan)?.revalidate()?;
+            plan.nvidia_binding = Some(binding);
+            plan.hash = nw_engine::plan_digest(&plan)?;
+            self.engine()?.validate_plan(&plan)?;
+            Some(guard)
+        } else {
+            None
+        };
+        let mut review = self.plan_review(context, &plan)?;
+        if plan.nvidia_binding.is_some() {
+            review
+                .resolution
+                .warnings
+                .push(unavailable_submission().message);
+        }
+        let response = Response::success(request_id, value(&review)?).bounded();
+        if response.ok {
+            self.store.put(&named("plan", &plan.id)?, &plan)?;
+        }
+        Ok(response)
+    }
+
+    pub(super) fn guard_nvidia_submission(&self, context: &Context, plan: &Plan) -> Result<()> {
+        if required_device(plan).is_some() {
+            self.require_nvidia_owner(context)?;
+            return Err(unavailable_submission());
+        }
+        Ok(())
+    }
+
+    pub(super) fn recover_nvidia_reservation(&self, job: &Job) -> bool {
+        // The dispatcher acquires its sole heavy permit before committing the
+        // existing Queued -> Running transition. A retained active GPU job
+        // therefore holds that charge until a full-tree settlement is proven.
+        let retained = required_device(&job.plan).is_some()
+            && reservation_uncertain(&job.state, job.error.as_ref());
+        if retained {
+            self.quarantine_execution();
+            tracing::error!(job_id=%job.id, "NVIDIA execution capacity remains charged pending process-tree settlement");
+        }
+        retained
+    }
+}
+
+#[cfg(test)]
+pub(super) async fn exercise_admission_boundaries(service: &Arc<Service>, scope: &str) {
+    let owner = service.owner();
+    let mut profile = Request::query(
+        "access.profiles.put",
+        json!({"name":"scoped-nvidia","expected_revision":null,"enabled":true,"mode":"operate",
+            "owned_object_access":true,"allowed_command_ids":["media.encode"],"object_grants":[],
+            "read_roots":[],"write_roots":[]}),
+    );
+    profile.replay_scope = Some(scope.into());
+    profile.idempotency_key = Some("scoped-nvidia-profile".into());
+    assert!(service.dispatch(owner, profile).await.ok);
+    let device = "GPU-8932f937-d72c-4106-c12f-20bd9faed9f6";
+    let strict = Request::query(
+        "media.encode",
+        json!({"asset_id":"unresolved-asset","output":"required-device.mkv","settings":{
+            "video_stream":0,"container":"matroska","preset":"balanced","audio":{"kind":"drop"},
+            "compute":{"mode":"gpu_required","device":device,"stages":["encode"],
+                "profile":"h264_nvenc_cqp18"}
+        }}),
+    );
+    let denied = service
+        .dispatch(service.profile_context("scoped-nvidia").unwrap(), strict)
+        .await;
+    let error = denied.error.unwrap();
+    assert_eq!(error.code, "PERMISSION_DENIED");
+    assert!(error.message.contains("local owner"));
+
+    let device = NvidiaDeviceId::parse(device).unwrap();
+    let mut binding = NvidiaBinding {
+        device: device.clone(),
+        driver: "570.00".into(),
+        memory_mib: 12282,
+    };
+    assert!(binding.validate_for(&device).is_ok());
+    binding.driver = "569.99".into();
+    assert_eq!(
+        binding.validate_for(&device).unwrap_err().code,
+        "GPU_ROUTE_UNAVAILABLE"
+    );
+
+    assert!(!reservation_uncertain(&JobState::Queued, None));
+    assert!(!reservation_uncertain(&JobState::Succeeded, None));
+    assert!(reservation_uncertain(&JobState::Running, None));
+    assert!(reservation_uncertain(&JobState::Publishing, None));
+    let uncertain = DomainError::new("TREE_SETTLEMENT_UNCERTAIN", "Test process-tree response");
+    assert!(reservation_uncertain(&JobState::Failed, Some(&uncertain)));
+}

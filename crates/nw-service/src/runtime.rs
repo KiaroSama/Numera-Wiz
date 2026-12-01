@@ -2,11 +2,15 @@
 mod artifacts;
 mod batches;
 mod binary_interchange;
+mod configured_audio;
 mod maintenance;
 mod media;
 mod media_jobs;
+mod nvidia;
+mod presentation_events;
 mod scheduler;
 mod startup;
+mod viewport_sessions;
 pub use artifacts::ArtifactTransfer;
 mod clock;
 mod folders;
@@ -75,6 +79,7 @@ pub struct Service {
     root_lease: Arc<nw_store::generations::RootLease>,
     credentials: Mutex<()>,
     snapshots: Mutex<read_model::Snapshots>,
+    viewports: Mutex<viewport_sessions::Sessions>,
     project_writers: Mutex<HashMap<String, nw_platform::project_lease::ProjectWriterLease>>,
     clock: clock::SessionClock,
     origins: Mutex<HashMap<String, u64>>,
@@ -95,6 +100,7 @@ pub struct Service {
     execution_quarantined: std::sync::atomic::AtomicBool,
     cancellations: Mutex<HashMap<String, CancellationToken>>,
     events: broadcast::Sender<String>,
+    presentation_events: Mutex<presentation_events::Journal>,
     #[cfg(test)]
     preflight_hook: Mutex<Option<PreflightHook>>,
     #[cfg(test)]
@@ -339,6 +345,7 @@ impl Service {
             root_lease,
             credentials: Mutex::new(()),
             snapshots: Mutex::new(read_model::Snapshots::default()),
+            viewports: Mutex::new(viewport_sessions::Sessions::default()),
             project_writers: Mutex::new(HashMap::new()),
             clock: clock::SessionClock::default(),
             origins: Mutex::new(HashMap::new()),
@@ -359,6 +366,7 @@ impl Service {
             execution_quarantined: std::sync::atomic::AtomicBool::new(false),
             cancellations: Mutex::new(HashMap::new()),
             events,
+            presentation_events: Mutex::default(),
             #[cfg(test)]
             preflight_hook: Mutex::new(None),
             #[cfg(test)]
@@ -688,12 +696,33 @@ impl Service {
             return Ok(response);
         };
         let readable = match request.command.id.as_str() {
+            nw_domain::projects::import_place::COMMAND => {
+                let asset_id = response
+                    .result
+                    .as_ref()
+                    .and_then(|result| result["created"]["asset_id"].as_str())
+                    .ok_or_else(|| {
+                        DomainError::new("STORAGE_ERROR", "Imported asset receipt identity missing")
+                    })?;
+                let asset: Asset = self
+                    .store
+                    .get(&named("asset", asset_id)?)?
+                    .ok_or_else(DomainError::object_not_found)?;
+                self.project_receipt_readable(context, &response)?
+                    && profile.allows_asset(&asset.creator)
+                    && profile
+                        .read_roots
+                        .iter()
+                        .any(|root| Path::new(&asset.identity.path).starts_with(root))
+            }
             "projects.create"
             | "sequences.create"
             | "bins.add"
+            | nw_domain::projects::BIN_UPDATE
             | "clips.place"
             | "clips.place_patched"
             | "clips.move"
+            | nw_domain::projects::clipboard::DUPLICATE
             | "clips.link"
             | "clips.unlink"
             | "clips.split"
@@ -709,9 +738,14 @@ impl Service {
             | "history.undo"
             | "history.redo"
             | "markers.place"
+            | nw_domain::projects::MARKER_UPDATE
             | "markers.remove"
             | nw_domain::projects::notes::UPDATE
             | nw_domain::projects::asset_log::UPDATE
+            | nw_domain::projects::relink::APPLY
+            | nw_domain::projects::captions::UPDATE
+            | nw_domain::projects::captions::SPLIT
+            | nw_domain::projects::captions::RETIME
             | nw_domain::scene_analysis::APPLY_COMMAND
             | nw_domain::scene_analysis::PLACE_COMMAND
             | "timeline.remove_gap"
@@ -719,6 +753,8 @@ impl Service {
             | "effects.add"
             | "effects.update"
             | "effects.remove"
+            | nw_domain::projects::transitions::ADD
+            | nw_domain::projects::transitions::REMOVE
             | "interchange.edl.import"
             | "interchange.otio.import"
             | "interchange.fcp7.import"
@@ -1126,7 +1162,13 @@ impl Service {
         let resumes_maintenance = operation.starts_with("maintenance.");
         let response = match tokio::task::spawn_blocking(move || {
             let _work_permit = permit;
+            let event = commands::descriptor(&request.command.id)
+                .filter(|descriptor| matches!(descriptor.state_class, StateClass::DurableMutation))
+                .map(|_| (context.principal.clone(), request.command.id.clone()));
             let result = service.dispatch_sync(context, request, cancellation);
+            if let Some((principal, command)) = event {
+                service.record_presentation_event(principal, command, &result);
+            }
             #[cfg(test)]
             if resumes_maintenance && result.as_ref().is_ok_and(|response| response.ok) {
                 service.preflight_started();
@@ -1210,7 +1252,7 @@ impl Service {
         if !durable && (request.idempotency_key.is_some() || request.replay_scope.is_some()) {
             return Err(DomainError::new(
                 "VALIDATION_ERROR",
-                "Query/bootstrap does not accept durable mutation identity",
+                "Only durable mutations accept replay scope or idempotency key",
             ));
         }
         if cancellation.is_cancelled() {
@@ -1227,6 +1269,7 @@ impl Service {
                 "timeline.render",
                 "timeline.render_mixed",
                 "timeline.preview_frame",
+                nw_domain::preview::FRAME_EXPORT_COMMAND,
                 nw_domain::scopes::COMMAND,
                 nw_domain::scopes::STATISTICS_COMMAND,
                 "media.probe",
@@ -1255,6 +1298,7 @@ impl Service {
                 "disposition.patch",
                 "metadata.patch",
                 "assets.register",
+                nw_domain::projects::import_place::COMMAND,
                 "assets.register_folder",
                 "streams.clean",
                 "streams.add",
@@ -1351,6 +1395,16 @@ impl Service {
                 )?;
                 return Ok(Response::success(&request.request_id, value(&frame)?).bounded());
             }
+            nw_domain::preview::FRAME_EXPORT_COMMAND => {
+                drop(guard);
+                let frame = self.export_timeline_frame(
+                    &context,
+                    &request,
+                    commands::parse(params)?,
+                    cancellation,
+                )?;
+                return Ok(Response::success(&request.request_id, value(&frame)?).bounded());
+            }
             nw_domain::scopes::COMMAND => {
                 drop(guard);
                 let frame = self.timeline_scope(
@@ -1400,6 +1454,15 @@ impl Service {
                     commands::parse(params)?,
                 )?)?
             }
+            nw_domain::projects::through_edits::COMMAND => {
+                drop(guard);
+                return self.project_through_edits(
+                    &context,
+                    &request,
+                    commands::parse(params)?,
+                    &cancellation,
+                );
+            }
             "markers.wave_projection" => {
                 drop(guard);
                 return self.wave_marker_projection(
@@ -1408,6 +1471,14 @@ impl Service {
                     commands::parse(params)?,
                     &cancellation,
                 );
+            }
+            nw_domain::viewport::OPEN
+            | nw_domain::viewport::INSPECT
+            | nw_domain::viewport::ATTACH
+            | nw_domain::viewport::DETACH
+            | nw_domain::viewport::PAGE => {
+                let _mutation = self.mutation.lock().map_err(|_| lock_error())?;
+                return self.viewport_command(&context, &request, params, &cancellation);
             }
             nw_domain::shortcuts::INSPECT | nw_domain::shortcuts::UPDATE => {
                 use nw_domain::{projects::Revision, shortcuts};
@@ -1443,26 +1514,72 @@ impl Service {
                     );
                 }
             }
+            nw_domain::events::LIST => value(&self.list_presentation_events(
+                &context,
+                commands::parse(params)?,
+                policy.as_ref(),
+            )?)?,
+            nw_domain::events::CLEAR => {
+                let _mutation = self.mutation.lock().map_err(|_| lock_error())?;
+                let current = self.policy(&context)?;
+                if current
+                    .as_ref()
+                    .is_some_and(|policy| !policy.allows_command(nw_domain::events::CLEAR))
+                {
+                    return Err(DomainError::new(
+                        "PERMISSION_DENIED",
+                        "The current profile does not admit clearing events",
+                    ));
+                }
+                value(&self.clear_presentation_events(
+                    &context,
+                    commands::parse(params)?,
+                    current.as_ref(),
+                )?)?
+            }
             "projects.list" => self.inventory_page(
                 &context,
                 commands::parse(params)?,
                 read_model::InventoryKind::Projects,
                 &cancellation,
             )?,
+            nw_domain::projects::captions::EXPORT => {
+                value(&self.project_captions(&context, &request, commands::parse(params)?)?)?
+            }
             nw_domain::projects::notes::GET => {
                 value(&self.project_note(&context, &request, commands::parse(params)?)?)?
             }
             nw_domain::projects::asset_log::INSPECT => {
                 value(&self.project_asset_log(&context, &request, commands::parse(params)?)?)?
             }
+            nw_domain::projects::clipboard::COPY => {
+                let project = request.project.as_ref().ok_or_else(|| {
+                    nw_domain::projects::invalid("Clipboard query requires a project")
+                })?;
+                let read = self.read_project(&context, &project.id, ObjectAction::Read)?;
+                value(&nw_domain::projects::edit::capture_clipboard(
+                    &read,
+                    commands::parse(params)?,
+                )?)?
+            }
+            nw_domain::projects::relink::REVIEW => value(&self.project_relink_review(
+                &context,
+                &request,
+                commands::parse(params)?,
+                &cancellation,
+            )?)?,
             "projects.create"
             | "projects.inspect"
+            | nw_domain::projects::asset_query::COMMAND
             | "sequences.create"
             | "bins.add"
+            | nw_domain::projects::BIN_UPDATE
             | "sequences.inspect"
             | "clips.place"
             | "clips.place_patched"
+            | nw_domain::projects::import_place::COMMAND
             | "clips.move"
+            | nw_domain::projects::clipboard::DUPLICATE
             | "clips.link"
             | "clips.unlink"
             | "clips.split"
@@ -1476,9 +1593,14 @@ impl Service {
             | "tracks.set_enabled"
             | "tracks.set_locked"
             | "markers.place"
+            | nw_domain::projects::MARKER_UPDATE
             | "markers.remove"
             | nw_domain::projects::notes::UPDATE
             | nw_domain::projects::asset_log::UPDATE
+            | nw_domain::projects::relink::APPLY
+            | nw_domain::projects::captions::UPDATE
+            | nw_domain::projects::captions::SPLIT
+            | nw_domain::projects::captions::RETIME
             | nw_domain::scene_analysis::APPLY_COMMAND
             | nw_domain::scene_analysis::PLACE_COMMAND
             | "timeline.remove_gap"
@@ -1486,6 +1608,8 @@ impl Service {
             | "effects.add"
             | "effects.update"
             | "effects.remove"
+            | nw_domain::projects::transitions::ADD
+            | nw_domain::projects::transitions::REMOVE
             | "interchange.edl.import"
             | "interchange.otio.import"
             | "interchange.fcp7.import"
@@ -1979,13 +2103,18 @@ impl Service {
                 value(&nw_domain::interchange::ale::export(&input, &assets)?)?
             }
             "assets.inspect" | "chapters.inspect" | "chapters.export" => {
-                let (id, include_global_metadata) = if request.command.id == "chapters.export" {
-                    let input: nw_domain::chapters::ExportInput = commands::parse(params)?;
-                    (input.asset_id, input.include_global_metadata)
-                } else {
-                    let input: IdInput = commands::parse(params)?;
-                    (input.id, false)
-                };
+                let (id, include_global_metadata, keep_ranges) =
+                    if request.command.id == "chapters.export" {
+                        let input: nw_domain::chapters::ExportInput = commands::parse(params)?;
+                        (
+                            input.asset_id,
+                            input.include_global_metadata,
+                            input.keep_ranges,
+                        )
+                    } else {
+                        let input: IdInput = commands::parse(params)?;
+                        (input.id, false, None)
+                    };
                 let asset: Asset = self
                     .store
                     .get(&named("asset", &id)?)?
@@ -1994,9 +2123,10 @@ impl Service {
                 self.path(&context, Path::new(&asset.identity.path), false)?;
                 match request.command.id.as_str() {
                     "chapters.inspect" => value(&nw_domain::chapters::inspect(&asset)?)?,
-                    "chapters.export" => value(&nw_domain::chapters::export(
+                    "chapters.export" => value(&nw_domain::chapters::export_with_ranges(
                         &asset,
                         include_global_metadata,
+                        keep_ranges.as_deref(),
                     )?)?,
                     _ => value(&asset)?,
                 }
@@ -2400,6 +2530,25 @@ impl Service {
             )?)?,
             "media.cut" => {
                 let input: nw_domain::packet_cut::CutInput = commands::parse(params)?;
+                if let Some(retime) = input.picture_retime()? {
+                    drop(guard);
+                    let plan = self.prepare_picture_retime(
+                        &context,
+                        retime,
+                        "media.cut",
+                        &cancellation,
+                        &runtime,
+                    )?;
+                    let response = Response::success(
+                        &request.request_id,
+                        value(&self.plan_review(&context, &plan)?)?,
+                    )
+                    .bounded();
+                    if response.ok {
+                        self.store.put(&named("plan", &plan.id)?, &plan)?;
+                    }
+                    return Ok(response);
+                }
                 let bound: Asset = self
                     .store
                     .get(&named("asset", &input.asset_id)?)?
@@ -2474,6 +2623,15 @@ impl Service {
             }
             "jobs.plan" => {
                 let input: nw_domain::config_import::PlanInput = commands::parse(params.clone())?;
+                if input.job_document.selects_configured_duplicates() {
+                    drop(guard);
+                    return self.review_configured_duplicates(
+                        &context,
+                        &request.request_id,
+                        input,
+                        cancellation,
+                    );
+                }
                 let retime = input.job_document.selects_picture_retime();
                 let avc = input.job_document.selects_avc_encode();
                 let plan = if retime || avc {
@@ -2517,9 +2675,18 @@ impl Service {
                 }
                 return Ok(response);
             }
+            "media.encode" => {
+                return self.review_encode(
+                    &context,
+                    &request.request_id,
+                    commands::parse(params)?,
+                    now,
+                    &cancellation,
+                );
+            }
             "streams.clean" | "streams.add" | "streams.replace" | "streams.extract"
-            | "media.encode" | "subtitles.burn" | "chapters.remove" | "chapters.import"
-            | "disposition.patch" | "metadata.patch" => {
+            | "subtitles.burn" | "chapters.remove" | "chapters.import" | "disposition.patch"
+            | "metadata.patch" => {
                 let plan = self.prepare_copy_review(&context, &request.command.id, params, now)?;
                 let response = Response::success(
                     &request.request_id,
@@ -2779,6 +2946,7 @@ impl Service {
                 }
                 let input: SubmitInput = commands::parse(params)?;
                 let plan = self.read_plan(&context, &input.plan_id, ObjectAction::Submit)?;
+                self.guard_nvidia_submission(&context, &plan)?;
                 self.admit_execution_limits(
                     &context,
                     &plan.execution_limits.clone().unwrap_or_default(),
@@ -3220,15 +3388,10 @@ impl Service {
         let input = match command {
             "media.encode" => {
                 let input: nw_domain::avc_export::EncodeInput = commands::parse(params)?;
-                return self.prepare_native_copy(
-                    context,
-                    &input.asset_id,
-                    &input.output,
-                    Default::default(),
-                    |engine, source, output| {
-                        engine.avc_plan_at(source, output, input.settings, &context.principal, now)
-                    },
-                );
+                if input.settings.required_gpu().is_some() {
+                    return Err(nw_domain::avc_export::unavailable_gpu_route());
+                }
+                return self.compile_encode(context, input, now);
             }
             "subtitles.burn" => {
                 use nw_domain::subtitle_burn::{BurnInput, SubtitleInput, SubtitleSource};
@@ -3580,6 +3743,7 @@ impl Service {
             principal: authorization.principal,
             profile: authorization.profile,
         };
+        self.guard_nvidia_submission(&context, &job.plan)?;
         self.admit_execution_limits(
             &context,
             &job.plan.execution_limits.clone().unwrap_or_default(),
@@ -3804,6 +3968,9 @@ impl Service {
         self.store.visit_executions(|execution| {
             match execution {
                 nw_domain::media_execution::StoredJob::Legacy(job) => {
+                    if self.recover_nvidia_reservation(&job) {
+                        return Ok(());
+                    }
                     if job.state == JobState::Publishing {
                         self.reconcile(&job)?;
                     } else if !job.state.terminal() && job.state != JobState::Queued {
@@ -4437,6 +4604,7 @@ mod tests {
             media_join: None,
             video_retime: None,
             avc_export: None,
+            nvidia_binding: None,
             added_tracks: Vec::new(),
             execution_limits: None,
             file_times: None,
@@ -4745,6 +4913,7 @@ mod tests {
     }
     #[tokio::test]
     async fn profile_replay_precedes_current_revision_and_revocation_invalidates_credentials() {
+        presentation_events::tests::clearing_preserves_history_and_newer_events().await;
         let root = tempfile::tempdir().unwrap();
         let service = Service::open(root.path().to_owned(), None).await.unwrap();
         let owner = service.owner();

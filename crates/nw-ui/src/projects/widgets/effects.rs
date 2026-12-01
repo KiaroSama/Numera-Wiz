@@ -3,8 +3,9 @@ use super::*;
 use nw_domain::projects::{
     EntityId,
     effects::{
-        ClipEffect, EnableKeyframe, InvertChannels, MAX_BRIGHTNESS_STEPS,
-        MAX_CONTRAST_BASIS_POINTS, MAX_EFFECTS, MAX_ENABLE_KEYS, PictureEffect, SignalDomain,
+        AffinePlacement, ClipEffect, CropMargins, EnableKeyframe, InvertChannels,
+        MAX_BRIGHTNESS_STEPS, MAX_CONTRAST_BASIS_POINTS, MAX_CROP_BASIS_POINTS, MAX_EFFECTS,
+        MAX_ENABLE_KEYS, MAX_POSITION_BASIS_POINTS, PictureEffect, QuarterTurn, SignalDomain,
     },
     hash,
 };
@@ -14,6 +15,8 @@ pub(in crate::projects) enum EffectEdit {
     AddBrightnessContrast,
     AddHorizontalFlip,
     AddVerticalFlip,
+    AddCrop,
+    AddTransform,
     Update {
         item: ClipEffect,
         index: Option<usize>,
@@ -60,6 +63,15 @@ fn channel_label(channel: InvertChannels) -> &'static str {
         InvertChannels::Red => "Red",
         InvertChannels::Green => "Green",
         InvertChannels::Blue => "Blue",
+    }
+}
+
+fn rotation_label(turn: QuarterTurn) -> &'static str {
+    match turn {
+        QuarterTurn::None => "None",
+        QuarterTurn::Clockwise90 => "90° clockwise",
+        QuarterTurn::Counterclockwise90 => "90° counterclockwise",
+        QuarterTurn::HalfTurn => "180°",
     }
 }
 
@@ -117,7 +129,16 @@ impl EffectDraft {
             }
             | PictureEffect::FlipVertical {
                 enable_keys: keys, ..
+            }
+            | PictureEffect::Transform {
+                enable_keys: keys, ..
+            }
+            | PictureEffect::CropMask {
+                enable_keys: keys, ..
             } => *keys = enable_keys,
+            PictureEffect::DipToBlack { .. } => {
+                return Err("Use the paired transition controls".into());
+            }
         }
         effect.validate().map_err(|error| error.message)?;
         Ok(ClipEffect {
@@ -205,6 +226,63 @@ impl EffectDraft {
             | PictureEffect::FlipVertical { bypass, .. } => {
                 ui.checkbox(bypass, "Bypass");
             }
+            PictureEffect::DipToBlack { .. } => {
+                return Some(Err("Use the paired transition controls".into()));
+            }
+            PictureEffect::Transform {
+                placement, bypass, ..
+            } => {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label("Rotation");
+                    egui::ComboBox::from_id_salt("picture-rotation")
+                        .selected_text(rotation_label(placement.rotation))
+                        .show_ui(ui, |ui| {
+                            for turn in [
+                                QuarterTurn::None,
+                                QuarterTurn::Clockwise90,
+                                QuarterTurn::Counterclockwise90,
+                                QuarterTurn::HalfTurn,
+                            ] {
+                                ui.selectable_value(
+                                    &mut placement.rotation,
+                                    turn,
+                                    rotation_label(turn),
+                                );
+                            }
+                        });
+                });
+                ui.small("Position in basis points. Positive values move right or down.");
+                for (label, position) in [
+                    ("Horizontal", &mut placement.horizontal_basis_points),
+                    ("Vertical", &mut placement.vertical_basis_points),
+                ] {
+                    ui.horizontal(|ui| {
+                        ui.label(label);
+                        ui.add(
+                            egui::DragValue::new(position)
+                                .range(-MAX_POSITION_BASIS_POINTS..=MAX_POSITION_BASIS_POINTS),
+                        );
+                    });
+                }
+                ui.checkbox(bypass, "Bypass");
+            }
+            PictureEffect::CropMask {
+                margins, bypass, ..
+            } => {
+                ui.small("Margins in basis points (2500 = 25%).");
+                for (label, edge) in [
+                    ("Left", &mut margins.left_basis_points),
+                    ("Top", &mut margins.top_basis_points),
+                    ("Right", &mut margins.right_basis_points),
+                    ("Bottom", &mut margins.bottom_basis_points),
+                ] {
+                    ui.horizontal(|ui| {
+                        ui.label(label);
+                        ui.add(egui::DragValue::new(edge).range(0..=MAX_CROP_BASIS_POINTS));
+                    });
+                }
+                ui.checkbox(bypass, "Bypass");
+            }
         }
         ui.separator();
         ui.label("Hold keys on the source clock");
@@ -280,6 +358,18 @@ impl WizApp {
                     bypass:false,enable_keys:Vec::new()
                 }}),
             ),
+            EffectEdit::AddTransform => (
+                "effects.add",
+                json!({"clip_id":id,"effect":PictureEffect::Transform{
+                    placement:AffinePlacement::default(),bypass:false,enable_keys:Vec::new()
+                }}),
+            ),
+            EffectEdit::AddCrop => (
+                "effects.add",
+                json!({"clip_id":id,"effect":PictureEffect::CropMask{
+                    margins:CropMargins::default(),bypass:false,enable_keys:Vec::new()
+                }}),
+            ),
             EffectEdit::Update { item, index } => {
                 let mut params = json!({"clip_id":id,"effect_id":item.id,"effect":item.effect});
                 if let Some(index) = index {
@@ -312,10 +402,16 @@ impl WizApp {
         egui::CollapsingHeader::new("Picture effects")
             .id_salt(("clip-effects", clip_id))
             .show(ui, |ui| {
-                if group.picture_effects.is_empty() {
+                let regular_count = group
+                    .picture_effects
+                    .iter()
+                    .take_while(|entry| !matches!(entry.effect, PictureEffect::DipToBlack { .. }))
+                    .count();
+                if regular_count == 0 {
                     ui.small("No picture effects.");
                 }
-                for (index, effect) in group.picture_effects.iter().enumerate() {
+                for (index, effect) in group.picture_effects.iter().take(regular_count).enumerate()
+                {
                     ui.push_id(effect.id.as_str(), |ui| {
                         let settings = draft.as_ref().is_some_and(|draft| draft.id == effect.id);
                         let description = match &effect.effect {
@@ -327,6 +423,9 @@ impl WizApp {
                             }
                             PictureEffect::FlipHorizontal { .. } => "Horizontal flip".into(),
                             PictureEffect::FlipVertical { .. } => "Vertical flip".into(),
+                            PictureEffect::DipToBlack { .. } => return,
+                            PictureEffect::Transform { .. } => "Position and rotation".into(),
+                            PictureEffect::CropMask { .. } => "Crop with black matte".into(),
                         };
                         let label = format!(
                             "{}. {description}{}",
@@ -357,8 +456,7 @@ impl WizApp {
                                 (index.checked_sub(1), "Move up"),
                                 (Some(index + 1), "Move down"),
                             ] {
-                                let allowed =
-                                    target.is_some_and(|index| index < group.picture_effects.len());
+                                let allowed = target.is_some_and(|index| index < regular_count);
                                 if ui
                                     .add_enabled(ready && allowed, egui::Button::new(label))
                                     .clicked()
@@ -388,6 +486,8 @@ impl WizApp {
                         ),
                         ("Add horizontal flip", EffectEdit::AddHorizontalFlip),
                         ("Add vertical flip", EffectEdit::AddVerticalFlip),
+                        ("Add crop", EffectEdit::AddCrop),
+                        ("Add position and rotation", EffectEdit::AddTransform),
                     ] {
                         if ui.add_enabled(can_add, egui::Button::new(label)).clicked() {
                             action = Some(edit);

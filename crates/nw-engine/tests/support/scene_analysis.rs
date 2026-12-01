@@ -2,10 +2,11 @@
 use nw_domain::{projects::SourceSpan, scene_analysis::Input, time::Rational};
 use nw_engine::Engine;
 use nw_platform::{files::SourceStamp, process};
+use serde_json::{Value, json};
 use std::{path::Path, time::Duration};
 use tokio_util::sync::CancellationToken;
 
-pub(super) async fn exercise(engine: &Engine, folder: &Path, token: &CancellationToken) {
+pub(super) async fn exercise(engine: &Engine, folder: &Path, token: &CancellationToken) -> Value {
     let path = folder.join("scene-cut.mkv");
     let mut args = [
         "-hide_banner",
@@ -69,4 +70,17 @@ pub(super) async fn exercise(engine: &Engine, folder: &Path, token: &Cancellatio
         .unwrap();
     assert_eq!(before.scanned_frames, 4);
     assert!(before.candidates.is_empty());
+    json!({
+        "input": {
+            "generator_args": &args[..args.len() - 1], "source_sha256": asset.identity.sha256,
+            "stream_index": 0, "threshold_milli_percent": 10_000,
+            "full_end_seconds": 2, "prefix_end_seconds": 1,
+        },
+        "observed": {
+            "source_sha256": full.source_sha256, "ffmpeg_sha256": full.ffmpeg_sha256,
+            "frames": full.scanned_frames, "time_base": full.time_base,
+            "candidates": full.candidates, "prefix_frames": before.scanned_frames,
+            "prefix_candidates": before.candidates,
+        },
+    })
 }

@@ -16,6 +16,13 @@ impl ExactForm {
             den: den.into(),
         }
     }
+    pub fn from_time(value: Rational) -> Self {
+        Self {
+            num: value.numerator().to_string(),
+            den: value.denominator().to_string(),
+        }
+    }
+
     pub fn value(&self) -> Result<Rational, String> {
         if self.num.len() > 20 || self.den.len() > 20 {
             return Err("Exact time exceeds its integer bound".into());
@@ -48,6 +55,7 @@ impl ExactForm {
 pub(super) struct Forms {
     pub project_name: String,
     pub bin_name: String,
+    pub bin_rename: String,
     pub sequence_name: String,
     pub width: String,
     pub height: String,
@@ -70,6 +78,7 @@ pub(super) struct Forms {
     pub slip_delta: ExactForm,
     pub roll_delta: ExactForm,
     pub slide_delta: ExactForm,
+    pub dip_frames: u16,
     pub track_gain_centidb: i16,
     pub viewport_start: ExactForm,
     pub viewport_end: ExactForm,
@@ -80,6 +89,7 @@ pub(super) struct Forms {
     #[cfg(not(target_arch = "wasm32"))]
     pub native_preview_sound: bool,
     pub marker_name: String,
+    pub marker_comment: String,
     pub marker_at: ExactForm,
     pub marker_length: ExactForm,
     pub marker_color: String,
@@ -89,6 +99,7 @@ impl Default for Forms {
         Self {
             project_name: "New project".into(),
             bin_name: String::new(),
+            bin_rename: String::new(),
             sequence_name: "Sequence".into(),
             width: "1920".into(),
             height: "1080".into(),
@@ -111,6 +122,7 @@ impl Default for Forms {
             slip_delta: ExactForm::new("0", "1"),
             roll_delta: ExactForm::new("0", "1"),
             slide_delta: ExactForm::new("0", "1"),
+            dip_frames: 2,
             track_gain_centidb: 0,
             viewport_start: ExactForm::new("0", "1"),
             viewport_end: ExactForm::new("8", "1"),
@@ -121,6 +133,7 @@ impl Default for Forms {
             #[cfg(not(target_arch = "wasm32"))]
             native_preview_sound: true,
             marker_name: String::new(),
+            marker_comment: String::new(),
             marker_at: ExactForm::new("0", "1"),
             marker_length: ExactForm::new("0", "1"),
             marker_color: "blue".into(),

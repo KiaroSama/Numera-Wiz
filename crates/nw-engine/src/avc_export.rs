@@ -1,11 +1,13 @@
-//! Encode a reviewed SDR source using the identified offline CPU profile.
+//! Encode a reviewed SDR source using a typed offline encoder profile.
+mod nvenc;
+
 use crate::output_profile::OutputProfile;
 use crate::{Engine, Result, lower_remux, plan_digest};
 use nw_domain::{
     DomainError,
     avc_export::{
-        Audio, Container, Detail, Encode, PictureLook, Preset, RateMode, ResizeAspect, Rotation,
-        Strength, VideoCodec,
+        Audio, ComputePolicy, Container, Detail, Encode, PictureLook, Preset, RateMode,
+        ResizeAspect, Rotation, Strength, VideoCodec,
     },
     mux::{CleanAction, CleanResolution, Stream, StreamKind, StreamOutcome},
     records::{Asset, MediaProbe, Plan},
@@ -301,10 +303,23 @@ fn resolution(streams: &[Stream], settings: &Encode) -> Result<CleanResolution> 
         stream.tags.clear();
         stream.dispositions.clear();
     }
-    resolved.reasons = vec![format!(
-        "Encode an original SDR picture using {} and the reviewed CPU preset",
-        settings.codec.encoder()
-    )];
+    let cpu = || {
+        format!(
+            "Encode an original SDR picture using {} and the reviewed CPU preset",
+            settings.codec.encoder()
+        )
+    };
+    resolved.reasons = vec![match &settings.compute {
+        Some(ComputePolicy::GpuRequired { .. }) => {
+            "Decode and transform the SDR picture on CPU, upload NV12 to the selected NVIDIA device, encode H.264 with NVENC CQP 18, and mux on CPU".into()
+        }
+        Some(ComputePolicy::Auto {}) => format!(
+            "{}. No equivalent GPU export route has been qualified for these settings.",
+            cpu()
+        ),
+        Some(ComputePolicy::CpuOnly {}) => format!("{}. The request requires CPU only.", cpu()),
+        None => cpu(),
+    }];
     Ok(resolved)
 }
 
@@ -503,6 +518,20 @@ fn svt_parameters(original: &serde_json::Value, strict_size: bool) -> String {
     format!("lp=1:fps-num={num}:fps-denom={den}{rate_control}")
 }
 
+fn append_output_clock(args: &mut Vec<String>, clock: Rational) {
+    args.extend(
+        [
+            "-threads:v",
+            "2",
+            "-fps_mode:v",
+            "passthrough",
+            "-enc_time_base:v",
+        ]
+        .map(str::to_owned),
+    );
+    args.push(format!("1/{}", clock.denominator()));
+}
+
 pub(super) fn invocation(plan: &Plan, output_profile: OutputProfile) -> Result<Vec<String>> {
     let settings = plan
         .avc_export
@@ -527,6 +556,9 @@ pub(super) fn invocation(plan: &Plan, output_profile: OutputProfile) -> Result<V
         return Err(unavailable(
             "Use MP4 for original stream timestamps that may require sub-millisecond precision",
         ));
+    }
+    if settings.required_gpu().is_some() {
+        return nvenc::invocation(plan, output_profile, settings, clock);
     }
     let preset = match (settings.codec, settings.preset) {
         (VideoCodec::Av1, Preset::Fast) => "10",
@@ -583,17 +615,7 @@ pub(super) fn invocation(plan: &Plan, output_profile: OutputProfile) -> Result<V
     ) {
         export.extend(["-bf".into(), "0".into()]);
     }
-    export.extend(
-        [
-            "-threads:v",
-            "2",
-            "-fps_mode:v",
-            "passthrough",
-            "-enc_time_base:v",
-        ]
-        .map(str::to_owned),
-    );
-    export.push(format!("1/{}", clock.denominator()));
+    append_output_clock(&mut export, clock);
     if settings.codec == VideoCodec::Hevc {
         export.extend([
             "-x265-params".into(),

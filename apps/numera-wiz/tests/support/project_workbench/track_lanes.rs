@@ -114,17 +114,30 @@ pub(super) async fn run<D: Driver>(driver: &mut D, graph: &mut Graph, first: &Va
     graph.accept(&relocated);
     driver.loaded(8).await;
     let moved_clip = entity(driver, graph, &first_id).await;
-    assert_eq!(moved_clip["track_id"], graph.source_track);
+    let target_start: nw_domain::time::Rational =
+        serde_json::from_value(moved_clip["sequence_start"].clone()).unwrap();
+    assert!((47..=52).contains(&nw_domain::projects::grid_tick(target_start, clock).unwrap()));
     let mut same_clip = first.clone();
     same_clip["track_id"] = json!(graph.source_track);
-    same_clip["sequence_start"] = moved_clip["sequence_start"].clone();
+    same_clip["owner_id"] = json!(graph.source_track);
+    let ownership = same_clip["references"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|reference| reference["role"] == "ownership")
+        .unwrap();
+    ownership["target"] = json!(graph.source_track);
+    same_clip["sequence_start"] = json!(target_start);
+    let payload: nw_domain::projects::Clip = serde_json::from_value(same_clip.clone()).unwrap();
+    let encoded = serde_json::to_string(&payload).unwrap();
+    let fields: std::collections::BTreeMap<String, Box<serde_json::value::RawValue>> =
+        serde_json::from_str(&encoded).unwrap();
+    let canonical_payload = serde_json::to_vec(&fields).unwrap();
+    same_clip["payload_sha256"] = json!(nw_domain::projects::hash(&canonical_payload));
     assert_eq!(
         moved_clip, same_clip,
         "Relocation preserves the clip's identity and source range"
     );
-    let target_start: nw_domain::time::Rational =
-        serde_json::from_value(moved_clip["sequence_start"].clone()).unwrap();
-    assert!((47..=52).contains(&nw_domain::projects::grid_tick(target_start, clock).unwrap()));
     let after_relocation = lanes_viewport(driver, graph).await;
     let rows = after_relocation["items"].as_array().unwrap();
     assert_eq!(rows.len(), placed_page["items"].as_array().unwrap().len());

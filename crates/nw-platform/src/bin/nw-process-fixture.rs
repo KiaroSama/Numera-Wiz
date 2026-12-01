@@ -1,4 +1,7 @@
 //! Hosted process fault fixture, never part of the ordinary package.
+#[cfg(windows)]
+#[path = "nw-process-fixture/held.rs"]
+mod held;
 #[path = "nw-process-fixture/relay.rs"]
 mod relay;
 use std::io::Write;
@@ -7,6 +10,8 @@ fn main() -> std::process::ExitCode {
     tracing::info!("Hosted process fixture starting");
     let args = std::env::args().collect::<Vec<_>>();
     match args.get(1).map(String::as_str) {
+        #[cfg(windows)]
+        Some("held-seekable") => held::run(&args),
         Some("relay-descendant") => {
             // Keep inherited output handles alive after the primary exits.
             // The session must settle the descendant before reporting closure.

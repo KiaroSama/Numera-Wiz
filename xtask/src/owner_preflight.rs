@@ -1,0 +1,339 @@
+//! Import the fixed owner preflight as authenticated evidence without promotion credit.
+
+use crate::preflight_contract as policy;
+use anyhow::{Context, Result, ensure};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use std::{
+    env, fs,
+    fs::{File, OpenOptions},
+    io::{Read, Write},
+    path::{Path, PathBuf},
+};
+
+mod observations;
+
+const MIB: u64 = 1024 * 1024;
+const REPOSITORY: &str = "KiaroSama/Numera-Wiz";
+
+fn sha256(bytes: &[u8]) -> String {
+    hex::encode(Sha256::digest(bytes))
+}
+
+fn read_file(path: &Path, limit: u64) -> Result<Vec<u8>> {
+    ensure!(
+        fs::symlink_metadata(path)?.is_file(),
+        "Expected an ordinary evidence file"
+    );
+    let mut bytes = Vec::new();
+    File::open(path)?.take(limit + 1).read_to_end(&mut bytes)?;
+    ensure!(
+        !bytes.is_empty() && bytes.len() as u64 <= limit,
+        "An evidence file has an invalid byte count"
+    );
+    Ok(bytes)
+}
+
+fn read_json(path: &Path, limit: u64) -> Result<(Value, u64, String)> {
+    let bytes = read_file(path, limit)?;
+    let document = serde_json::from_slice(&bytes).context("Invalid evidence JSON")?;
+    Ok((document, bytes.len() as u64, sha256(&bytes)))
+}
+
+fn fields(object: &Value, expected: &[&str]) -> Result<()> {
+    ensure!(
+        object.as_object().is_some_and(|object| {
+            object.len() == expected.len()
+                && expected.iter().all(|field| object.contains_key(*field))
+        }),
+        "Unexpected object fields in the fixed preflight contract"
+    );
+    Ok(())
+}
+
+fn text<'a>(object: &'a Value, field: &str, limit: usize) -> Result<&'a str> {
+    object[field]
+        .as_str()
+        .filter(|text| !text.is_empty() && text.len() <= limit && text.trim() == *text)
+        .filter(|text| !text.chars().any(char::is_control))
+        .with_context(|| format!("Invalid preflight field {field}"))
+}
+
+fn is_hex(value: &str, len: usize) -> bool {
+    value.len() == len
+        && value
+            .bytes()
+            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+        && value.bytes().any(|byte| byte != b'0')
+}
+
+fn digest<'a>(object: &'a Value, field: &str) -> Result<&'a str> {
+    let value = text(object, field, 64)?;
+    ensure!(is_hex(value, 64), "Invalid preflight SHA-256 in {field}");
+    Ok(value)
+}
+
+fn decimal(variable: &str) -> Result<String> {
+    let value = env::var(variable)?;
+    ensure!(
+        !value.is_empty()
+            && !value.starts_with('0')
+            && value.len() <= 20
+            && value.bytes().all(|byte| byte.is_ascii_digit()),
+        "Invalid GitHub evidence identifier in {variable}"
+    );
+    Ok(value)
+}
+
+fn env_hash(variable: &str, width: usize) -> Result<String> {
+    let value = env::var(variable)?;
+    ensure!(is_hex(&value, width), "Invalid evidence hash in {variable}");
+    Ok(value)
+}
+
+struct Origin {
+    source: String,
+    candidate_run: String,
+    candidate_artifact: String,
+    bundle_run: String,
+    bundle_attempt: u64,
+    bundle_artifact: String,
+    bundle_archive_sha256: String,
+    package_profile_sha256: String,
+    receipt_commit: String,
+    receipt_sha256: String,
+}
+
+impl Origin {
+    fn read() -> Result<Self> {
+        ensure!(
+            env::var("GITHUB_ACTIONS").as_deref() == Ok("true")
+                && env::var("GITHUB_REPOSITORY").as_deref() == Ok(REPOSITORY)
+                && env::var("GITHUB_REF").as_deref() == Ok("refs/heads/main")
+                && env::var("GITHUB_ACTOR").as_deref() == Ok("KiaroSama")
+                && env::var("GITHUB_TRIGGERING_ACTOR").as_deref() == Ok("KiaroSama"),
+            "Owner preflight must use the protected exact-main import"
+        );
+        Ok(Self {
+            source: env_hash("GITHUB_SHA", 40)?,
+            candidate_run: decimal("CANDIDATE_RUN_ID")?,
+            candidate_artifact: decimal("CANDIDATE_MANIFEST_ARTIFACT_ID")?,
+            bundle_run: decimal("BUNDLE_RUN_ID")?,
+            bundle_attempt: decimal("BUNDLE_RUN_ATTEMPT")?.parse()?,
+            bundle_artifact: decimal("BUNDLE_ARTIFACT_ID")?,
+            bundle_archive_sha256: env_hash("BUNDLE_ARTIFACT_SHA256", 64)?,
+            package_profile_sha256: env_hash("CANDIDATE_PROFILE_SHA256", 64)?,
+            receipt_commit: env_hash("OWNER_REPORT_COMMIT", 40)?,
+            receipt_sha256: env_hash("OWNER_RECEIPT_SHA256", 64)?,
+        })
+    }
+}
+
+fn one<'a>(rows: &'a Value, field: &str, name: &str) -> Result<&'a Value> {
+    let rows = rows
+        .as_array()
+        .filter(|rows| !rows.is_empty() && rows.len() <= 128)
+        .context("Invalid verified artifact inventory")?;
+    let mut matches = rows.iter().filter(|row| row[field] == name);
+    let row = matches
+        .next()
+        .context("Missing verified artifact identity")?;
+    ensure!(
+        matches.next().is_none(),
+        "Repeated verified artifact identity"
+    );
+    Ok(row)
+}
+
+fn exact_family(work: &Path, origin: &Origin) -> Result<Value> {
+    let bytes = read_file(&work.join("candidate/candidate-manifest.json"), MIB)?;
+    let candidate_sha = sha256(&bytes);
+    let candidate_root = work.join("bundle");
+    ensure!(
+        read_file(&candidate_root.join("candidate-manifest.json"), MIB)? == bytes,
+        "The bundle retained a different immutable candidate manifest"
+    );
+    let candidate: Value = serde_json::from_slice(&bytes)?;
+    let target = &candidate["owner_target"];
+    ensure!(
+        candidate["schema_version"] == 1
+            && candidate["source_sha"] == origin.source
+            && target["platform"] == "windows-x64",
+        "Immutable candidate source or target differs"
+    );
+    let (bundle, _, bundle_sha) = read_json(
+        &candidate_root.join("owner-preflight-manifest.json"),
+        16 * 1024,
+    )?;
+    ensure!(
+        bundle["schema_version"] == 1
+            && bundle["scope"] == policy::SCOPE
+            && bundle["source_sha"] == origin.source
+            && bundle["candidate_sha256"] == candidate_sha
+            && bundle["candidate_run_id"] == origin.candidate_run
+            && bundle["candidate_manifest_artifact_id"] == origin.candidate_artifact
+            && bundle["bundle_run_id"] == origin.bundle_run
+            && bundle["bundle_run_attempt"] == origin.bundle_attempt,
+        "The protected bundle does not identify the selected candidate, run and attempt"
+    );
+    let harness = digest(&bundle, "harness_sha256")?;
+    ensure!(
+        sha256(&read_file(
+            &candidate_root.join("numera-qualify.exe"),
+            32 * MIB
+        )?) == harness,
+        "The verified preflight harness checksum differs"
+    );
+    let (source_policy, _, policy_sha) = read_json(
+        &candidate_root.join("owner-preflight-policy.json"),
+        16 * 1024,
+    )?;
+    ensure!(
+        source_policy == policy::policy() && bundle["device_policy_sha256"] == policy_sha,
+        "The bundle policy differs from the checked-out trusted preflight source"
+    );
+
+    let release_tag = text(&candidate, "release_tag", 32)?;
+    let release = release_tag
+        .strip_prefix('v')
+        .context("Invalid candidate release tag")?;
+    ensure!(
+        release.split('.').count() == 3
+            && release.split('.').all(|segment| {
+                !segment.is_empty() && segment.bytes().all(|byte| byte.is_ascii_digit())
+            }),
+        "Invalid candidate release version"
+    );
+    let verification = format!("numera-wiz-{release}-windows-x64-verification.json");
+    let package_asset = one(&candidate["assets"], "name", &verification)?;
+    let (package, bytes, package_sha) =
+        read_json(&candidate_root.join("portable-package.json"), MIB)?;
+    ensure!(
+        package_asset["bytes"] == bytes
+            && package_asset["sha256"] == package_sha
+            && package["source"] == origin.source
+            && package["target"] == "x86_64-pc-windows-msvc"
+            && digest(&package["executable"], "sha256")? == digest(target, "application_sha256")?,
+        "The portable package identity differs from the immutable candidate"
+    );
+    let profile = digest(target, "profile_sha256")?;
+    ensure!(
+        origin.package_profile_sha256 == profile,
+        "The candidate component profile differs"
+    );
+
+    let fixtures_root = candidate_root.join("fixtures");
+    let (fixtures, _, fixture_sha) =
+        read_json(&fixtures_root.join("decode-fixtures.json"), 128 * 1024)?;
+    ensure!(
+        fixtures["schema_version"] == 1
+            && fixtures["candidate_sha256"] == candidate_sha
+            && bundle["decode_fixtures_sha256"] == fixture_sha,
+        "The fixture corpus does not belong to the immutable candidate"
+    );
+    observations::validate_fixtures(&fixtures_root, &fixtures)?;
+
+    let reports = work.join("receipt");
+    let (receipt, _, receipt_sha) =
+        read_json(&reports.join("owner-preflight-receipt.json"), 16 * 1024)?;
+    let (report, bytes, report_sha) = read_json(&reports.join("owner-preflight.json"), 256 * 1024)?;
+    fields(
+        &receipt,
+        &[
+            "schema_version",
+            "scope",
+            "candidate_sha256",
+            "bundle_manifest_sha256",
+            "report",
+            "all_observed_cases_passed",
+        ],
+    )?;
+    fields(&receipt["report"], &["name", "bytes", "sha256"])?;
+    ensure!(
+        receipt_sha == origin.receipt_sha256
+            && receipt["schema_version"] == 1
+            && receipt["scope"] == policy::SCOPE
+            && receipt["candidate_sha256"] == candidate_sha
+            && receipt["bundle_manifest_sha256"] == bundle_sha
+            && receipt["report"]["name"] == "owner-preflight.json"
+            && receipt["report"]["bytes"] == bytes
+            && receipt["report"]["sha256"] == report_sha,
+        "The reviewed receipt or its report bytes differ"
+    );
+    ensure!(
+        report["schema_version"] == 1
+            && report["scope"] == policy::SCOPE
+            && report["candidate_sha256"] == candidate_sha
+            && report["bundle_manifest_sha256"] == bundle_sha
+            && report["application_sha256"] == target["application_sha256"]
+            && report["profile_sha256"] == profile
+            && report["harness_sha256"] == harness
+            && report["decode_fixtures_sha256"] == fixture_sha
+            && report["device_policy_sha256"] == policy_sha,
+        "Owner report identity differs from the authenticated candidate and bundle"
+    );
+    for tool in ["ffmpeg", "ffprobe"] {
+        let path = format!("bin/{tool}.exe");
+        let file = one(&package["component"]["files"], "path", &path)?;
+        let bytes = file["bytes"]
+            .as_u64()
+            .filter(|bytes| *bytes > 0)
+            .context("Missing packaged component size")?;
+        fields(&report[tool], &["bytes", "sha256"])?;
+        ensure!(
+            report[tool]["bytes"] == bytes.to_string()
+                && digest(&report[tool], "sha256")? == digest(file, "sha256")?,
+            "Owner report does not bind the exact packaged component"
+        );
+    }
+    let observations = observations::validate_report(&report, &fixtures)?;
+    ensure!(
+        receipt["all_observed_cases_passed"] == observations["all_observed_cases_passed"],
+        "Owner receipt outcome differs from the retained report"
+    );
+    Ok(json!({
+        "schema_version": 1, "scope": policy::SCOPE, "source_sha": origin.source,
+        "candidate_sha256": candidate_sha,
+        "application_sha256": target["application_sha256"],
+        "profile_sha256": profile,
+        "harness_sha256": harness,
+        "decode_fixtures_sha256": fixture_sha, "device_policy_sha256": policy_sha,
+        "device": report["device"], "device_sha256": report["device_sha256"],
+        "recorded_epoch_seconds": report["recorded_epoch_seconds"], "elapsed_ms": report["elapsed_ms"],
+        "candidate_run_id": origin.candidate_run, "candidate_manifest_artifact_id": origin.candidate_artifact,
+        "bundle_run_id": origin.bundle_run, "bundle_run_attempt": origin.bundle_attempt,
+        "bundle_artifact_id": origin.bundle_artifact, "bundle_archive_sha256": origin.bundle_archive_sha256,
+        "bundle_manifest_sha256": bundle_sha, "receipt_commit": origin.receipt_commit,
+        "owner_receipt_sha256": receipt_sha, "owner_report_sha256": report_sha,
+        "all_observed_cases_passed": observations["all_observed_cases_passed"],
+        "case_status": observations["case_status"], "native_cpu_compute": observations["native_cpu_compute"],
+        "application_gpu_pending": policy::GPU_PENDING,
+        "release_qualified": false,
+    }))
+}
+
+pub(crate) fn import() -> Result<()> {
+    let mut args = env::args_os().skip(2);
+    let work = PathBuf::from(
+        args.next()
+            .context("Missing owner preflight staging directory")?,
+    );
+    ensure!(
+        args.next().is_none(),
+        "Expected one owner preflight staging directory"
+    );
+    let observation = exact_family(&work, &Origin::read()?)?;
+    let output = work.join("result");
+    fs::create_dir(&output)?;
+    let mut file = OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .open(output.join("owner-preflight-observation.json"))?;
+    serde_json::to_writer_pretty(&mut file, &observation)?;
+    file.write_all(b"\n")?;
+    Ok(())
+}
+
+pub(crate) fn self_check() -> Result<()> {
+    observations::self_check()
+}

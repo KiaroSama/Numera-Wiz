@@ -30,6 +30,106 @@ pub struct Encode {
     pub audio: Audio,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub picture: Option<PictureTransform>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compute: Option<ComputePolicy>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "mode", rename_all = "snake_case", deny_unknown_fields)]
+pub enum ComputePolicy {
+    Auto {},
+    CpuOnly {},
+    GpuRequired {
+        device: NvidiaDeviceId,
+        stages: [GpuStage; 1],
+        profile: NvencProfile,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum GpuStage {
+    Encode,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum NvencProfile {
+    H264NvencCqp18,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(transparent)]
+pub struct NvidiaDeviceId(
+    #[schemars(extend("pattern" = "^GPU-[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$"))] String,
+);
+
+impl NvidiaDeviceId {
+    pub fn parse(text: &str) -> Result<Self> {
+        let value = Self(text.to_owned());
+        value.validate()?;
+        Ok(value)
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    fn validate(&self) -> Result<()> {
+        if self
+            .as_str()
+            .strip_prefix("GPU-")
+            .and_then(|text| uuid::Uuid::parse_str(text).ok())
+            .is_some_and(|uuid| !uuid.is_nil() && format!("GPU-{uuid}") == self.0)
+        {
+            return Ok(());
+        }
+        Err(DomainError::new(
+            "VALIDATION_ERROR",
+            "Enter the full NVIDIA GPU UUID in canonical form",
+        )
+        .field("settings.compute.device"))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct NvidiaBinding {
+    pub device: NvidiaDeviceId,
+    pub driver: String,
+    pub memory_mib: u64,
+}
+
+impl NvidiaBinding {
+    pub fn validate_for(&self, requested: &NvidiaDeviceId) -> Result<()> {
+        self.device.validate()?;
+        let valid_driver = self.driver.split_once('.').is_some_and(|(major, minor)| {
+            let decimal = |part: &str| {
+                (1..=4).contains(&part.len()) && part.bytes().all(|byte| byte.is_ascii_digit())
+            };
+            decimal(major)
+                && decimal(minor)
+                && major.parse::<u16>().is_ok_and(|version| version >= 570)
+        });
+        if self.device != *requested || !valid_driver || !(1..=1_048_576).contains(&self.memory_mib)
+        {
+            return Err(DomainError::new(
+                "GPU_ROUTE_UNAVAILABLE",
+                "The selected GPU needs a matching observation and NVIDIA driver version 570.0 or later",
+            )
+            .field("settings.compute.device"));
+        }
+        Ok(())
+    }
+}
+
+pub fn unavailable_gpu_route() -> DomainError {
+    let message = if cfg!(all(target_os = "windows", target_arch = "x86_64")) {
+        "The required NVIDIA device has no approved execution route"
+    } else {
+        "This NVIDIA export profile requires a Windows x64 owner"
+    };
+    DomainError::new("GPU_ROUTE_UNAVAILABLE", message).field("settings.compute.device")
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -215,7 +315,43 @@ pub enum Audio {
 }
 
 impl Encode {
+    pub fn required_gpu(&self) -> Option<&NvidiaDeviceId> {
+        match &self.compute {
+            Some(ComputePolicy::GpuRequired { device, .. }) => Some(device),
+            _ => None,
+        }
+    }
+
+    fn validate_nvenc(&self, device: &NvidiaDeviceId) -> Result<()> {
+        device.validate()?;
+        if self.codec != VideoCodec::H264
+            || self.container != Container::Matroska
+            || self.preset != Preset::Balanced
+            || !matches!(self.audio, Audio::Drop {})
+            || self.crf.is_some()
+            || self.quantizer.is_some()
+            || self.bitrate.is_some()
+            || self.picture.is_some_and(|picture| {
+                picture.crop.is_some()
+                    || picture.rotation != Rotation::None
+                    || picture.flip_vertical
+                    || picture.resize.is_some()
+                    || picture.look.is_some()
+            })
+        {
+            return Err(DomainError::new(
+                "GPU_PROFILE_UNSUPPORTED",
+                "The NVIDIA profile requires H.264 Matroska, the balanced preset, no audio, and at most horizontal mirroring. Its quality is fixed at CQP 18.",
+            )
+            .field("settings.compute.profile"));
+        }
+        Ok(())
+    }
+
     pub fn validate(&self) -> Result<()> {
+        if let Some(device) = self.required_gpu() {
+            return self.validate_nvenc(device);
+        }
         let mpeg4 = self.codec == VideoCodec::Mpeg4;
         match (self.crf, self.quantizer, self.bitrate) {
             (Some(crf), None, None) if !mpeg4 && (1..=51).contains(&crf) => {}
@@ -301,7 +437,7 @@ pub struct FolderEncodeInput {
     pub snapshot_id: String,
     pub snapshot_hash: String,
     pub output_root: String,
-    pub container: Container,
+    pub container: FolderContainer,
     #[serde(default, skip_serializing_if = "VideoCodec::is_h264")]
     pub codec: VideoCodec,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -327,9 +463,61 @@ pub enum FolderAudio {
     },
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum FolderContainer {
+    Matroska,
+    Mp4,
+    Source,
+}
+
+impl FolderContainer {
+    pub fn fixed_extension(self) -> Option<&'static str> {
+        match self {
+            Self::Matroska => Some("mkv"),
+            Self::Mp4 => Some("mp4"),
+            Self::Source => None,
+        }
+    }
+
+    fn resolve(self, source: &crate::records::Asset) -> Result<Container> {
+        match self {
+            Self::Matroska => Ok(Container::Matroska),
+            Self::Mp4 => Ok(Container::Mp4),
+            Self::Source => {
+                let format = source.probe.format.as_str();
+                let extension = std::path::Path::new(&source.identity.path)
+                    .extension()
+                    .and_then(std::ffi::OsStr::to_str)
+                    .unwrap_or_default();
+                if extension.eq_ignore_ascii_case("mkv")
+                    && matches!(format, "matroska" | "matroska,webm")
+                {
+                    return Ok(Container::Matroska);
+                }
+                if extension.eq_ignore_ascii_case("mp4")
+                    && format == "mov,mp4,m4a,3gp,3g2,mj2"
+                    && source
+                        .probe
+                        .global_tags
+                        .get("major_brand")
+                        .is_none_or(|brand| brand.trim() != "qt")
+                {
+                    return Ok(Container::Mp4);
+                }
+                Err(DomainError::new(
+                    "UNSUPPORTED_SOURCE_CONTAINER",
+                    "A source-matched output requires a matching MP4 or Matroska filename and probed container family",
+                ))
+            }
+        }
+    }
+}
+
 impl FolderEncodeInput {
-    pub fn settings_for(&self, streams: &[crate::mux::Stream]) -> Result<Encode> {
+    pub fn settings_for(&self, source: &crate::records::Asset) -> Result<Encode> {
         use crate::mux::StreamKind;
+        let streams = &source.probe.streams;
         let picture = streams
             .iter()
             .find(|stream| stream.kind == StreamKind::Video && !stream.attached_picture())
@@ -373,7 +561,7 @@ impl FolderEncodeInput {
         };
         let settings = Encode {
             video_stream: picture.index,
-            container: self.container,
+            container: self.container.resolve(source)?,
             codec: self.codec,
             crf: self.crf,
             quantizer: self.quantizer,
@@ -381,6 +569,7 @@ impl FolderEncodeInput {
             preset: self.preset,
             audio,
             picture: None,
+            compute: None,
         };
         settings.validate()?;
         Ok(settings)

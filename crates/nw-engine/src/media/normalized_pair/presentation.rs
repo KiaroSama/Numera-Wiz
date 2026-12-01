@@ -2,7 +2,10 @@
 use super::nut::{Format, NutReader};
 use nw_domain::{
     DomainError, Result,
-    preview::native_wire::{Format as WireFormat, Header},
+    preview::{
+        native_wire::{Format as WireFormat, Header},
+        program_delivery::{PROGRAM_AUDIO_RATE, program_audio_boundary},
+    },
     projects::grid_tick,
     time::{Rational, TimeRange},
 };
@@ -22,7 +25,6 @@ const STDOUT_CHUNKS: usize = 2;
 const VIDEO_SLOTS: usize = 4;
 const AUDIO_SLOTS: usize = 16;
 const STALL_LIMIT: Duration = Duration::from_millis(750);
-const AUDIO_RATE: i64 = 48_000;
 const AUDIO_FRAME_BYTES: usize = 2 * 4;
 const AUDIO_PACKET_SAMPLES: usize = 480;
 
@@ -45,7 +47,6 @@ impl NativePreviewProfile {
         nw_domain::preview::program_delivery::validate_native_monitor_timing(
             self.range,
             self.frame_rate,
-            self.audio,
         )?;
         self.picture_size()
     }
@@ -62,7 +63,7 @@ impl NativePreviewProfile {
         for point in [self.range.start, self.range.end] {
             grid_tick(point, self.frame_rate)?;
             if self.audio {
-                grid_tick(point, Rational::new(AUDIO_RATE, 1)?)?;
+                grid_tick(point, Rational::new(PROGRAM_AUDIO_RATE, 1)?)?;
             }
         }
         self.picture_size()
@@ -361,6 +362,14 @@ fn demux(
         profile.frame_rate.numerator(),
     )?;
     let mut ends = [profile.range.start; 2];
+    let limits = [
+        profile.range.end,
+        if profile.audio {
+            program_audio_boundary(profile.range)?.end
+        } else {
+            profile.range.start
+        },
+    ];
     let mut counts = [0u64; 2];
     let mut late_video_frames = 0;
     let mut audio_sample_frames = 0;
@@ -381,10 +390,10 @@ fn demux(
                 ));
             }
             audio_sample_frames += samples as u64;
-            Rational::new(samples as i64, AUDIO_RATE)?
+            Rational::new(samples as i64, PROGRAM_AUDIO_RATE)?
         };
         let end = pts.checked_add(duration)?;
-        if pts != ends[stream] || end > profile.range.end {
+        if pts != ends[stream] || end > limits[stream] {
             return Err(reject(
                 "Native packet timing differs from the exact program interval",
             ));
@@ -425,7 +434,7 @@ fn demux(
     if cancel.is_cancelled() {
         return Err(cancelled());
     }
-    if ends[0] != profile.range.end || (profile.audio && ends[1] != profile.range.end) {
+    if ends != limits {
         return Err(reject(
             "Native preview ended before all selected streams completed",
         ));

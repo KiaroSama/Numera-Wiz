@@ -22,7 +22,7 @@ fn created(result: &Value) -> Vec<EntityId> {
         .collect()
 }
 
-fn registered_asset(fixture: &Fixture) -> String {
+pub(super) fn registered_asset(fixture: &Fixture) -> (String, std::path::PathBuf) {
     let path = fixture._root.path().join("linked-source-model");
     std::fs::write(&path, b"held linked source model").unwrap();
     let asset = Asset {
@@ -64,7 +64,7 @@ fn registered_asset(fixture: &Fixture) -> String {
         .store
         .put(&format!("asset/{}", asset.id), &asset)
         .unwrap();
-    asset.id
+    (asset.id, path)
 }
 
 pub(super) async fn cases() {
@@ -89,11 +89,12 @@ pub(super) async fn cases() {
             .unwrap()
             .clip_count
     };
-    let asset = registered_asset(&fixture);
+    let (asset, _) = registered_asset(&fixture);
     let patch = |slot: usize, start: Rational, end: Rational, offset: Rational| {
+        let stream_index = [2, 5][slot];
         json!({
             "track_id": tracks[slot],
-            "stream_index":[2,5][slot],
+            "stream_index":stream_index,
             "source_range": {"start":start,"end":end},
             "offset":offset,
         })
@@ -309,4 +310,52 @@ pub(super) async fn cases() {
         .await;
     assert_eq!(clip(&inserted[0]).sequence_start, time(1, 1));
     assert_eq!(clip(&inserted[1]).sequence_start, time(3, 2));
+
+    let previous = read_marker();
+    let update = |key: &str, at: Rational, comment: Option<&str>| {
+        fixture.request(
+            MARKER_UPDATE,
+            key,
+            json!({
+                "sequence_id":sequence,"marker_id":marker,"at":at,
+                "name":"Dialogue pickup","length":time(1,2),"color":"violet","comment":comment,
+            }),
+        )
+    };
+    let comment = "هماهنگی صدا
+Dialogue pickup";
+    let request = update("marker-edit", time(5, 4), Some(comment));
+    let response = fixture.accept(request.clone()).await;
+    assert_eq!(response["created"]["marker_id"], marker.as_str());
+    assert_eq!(fixture.accept(request).await, response);
+    let edited = read_marker();
+    assert_eq!(edited.at, time(5, 4));
+    assert_eq!(edited.length, time(1, 2));
+    assert_eq!(edited.comment.as_deref(), Some(comment));
+    let unchanged = fixture
+        .accept(update("marker-edit-noop", time(5, 4), Some(comment)))
+        .await;
+    assert_eq!(unchanged["no_change"], true);
+    assert_eq!(unchanged["revision"], response["revision"]);
+    let bad_time = fixture
+        .service
+        .dispatch(
+            fixture.context.clone(),
+            update("marker-edit-off-grid", time(1, 10), Some(comment)),
+        )
+        .await;
+    assert!(!bad_time.ok);
+    assert_eq!(read_marker(), edited);
+    fixture
+        .accept(fixture.request("history.undo", "marker-edit-undo", json!({})))
+        .await;
+    assert_eq!(read_marker(), previous);
+    fixture
+        .accept(fixture.request("history.redo", "marker-edit-redo", json!({})))
+        .await;
+    assert_eq!(read_marker(), edited);
+    fixture
+        .accept(update("marker-edit-clear", time(5, 4), None))
+        .await;
+    assert!(read_marker().comment.is_none());
 }

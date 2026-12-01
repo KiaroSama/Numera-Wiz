@@ -1,10 +1,11 @@
-//! CPU AVC export from a registered SDR picture.
+//! Reviewed video export from a registered SDR picture.
 use super::{Action, WizApp};
 use eframe::egui;
 use nw_domain::{
     avc_export::{
-        Audio, Bitrate, Container, Crop, Detail, Encode, EncodeInput, PictureLook,
-        PictureTransform, Preset, RateMode, Resize, ResizeAspect, Rotation, Strength, VideoCodec,
+        Audio, Bitrate, ComputePolicy, Container, Crop, Detail, Encode, EncodeInput, GpuStage,
+        NvencProfile, NvidiaDeviceId, PictureLook, PictureTransform, Preset, RateMode, Resize,
+        ResizeAspect, Rotation, Strength, VideoCodec,
     },
     mux::StreamKind,
     records::Asset,
@@ -22,6 +23,16 @@ pub(super) struct AvcUi {
     rate_mode: Option<RateMode>,
     preset: Preset,
     picture_transform: Option<PictureTransform>,
+    compute: ComputeChoice,
+    nvidia_uuid: String,
+    nvidia_mirror: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ComputeChoice {
+    Auto,
+    CpuOnly,
+    RequireNvidia,
 }
 
 impl Default for AvcUi {
@@ -37,6 +48,9 @@ impl Default for AvcUi {
             rate_mode: None,
             preset: Preset::Balanced,
             picture_transform: None,
+            compute: ComputeChoice::Auto,
+            nvidia_uuid: String::new(),
+            nvidia_mirror: false,
         }
     }
 }
@@ -76,30 +90,45 @@ impl WizApp {
         let idle = self.request_idle();
         let mut changed = false;
         let mut review = false;
+        let mut selected_device = None;
         ui.collapsing("Encode video", |ui| {
             ui.add_enabled_ui(idle, |ui| {
                 ui.horizontal_wrapped(|ui| {
-                    changed |= ui
-                        .radio_value(&mut self.avc_export.codec, VideoCodec::H264, "H.264")
-                        .changed();
-                    changed |= ui
-                        .radio_value(&mut self.avc_export.codec, VideoCodec::Hevc, "HEVC")
-                        .changed();
-                    changed |= ui
-                        .radio_value(&mut self.avc_export.codec, VideoCodec::Av1, "AV1")
-                        .changed();
-                    changed |= ui
-                        .radio_value(&mut self.avc_export.codec, VideoCodec::Vp9, "VP9")
-                        .changed();
-                    changed |= ui
-                        .radio_value(&mut self.avc_export.codec, VideoCodec::Mpeg4, "MPEG-4")
-                        .changed();
+                    for (choice, label) in [
+                        (ComputeChoice::Auto, "Automatic"),
+                        (ComputeChoice::CpuOnly, "CPU only"),
+                        (ComputeChoice::RequireNvidia, "Require NVIDIA encode"),
+                    ] {
+                        changed |= ui
+                            .radio_value(&mut self.avc_export.compute, choice, label)
+                            .changed();
+                    }
                 });
+                let nvidia = self.avc_export.compute == ComputeChoice::RequireNvidia;
+                if !nvidia {
+                    ui.horizontal_wrapped(|ui| {
+                        changed |= ui
+                            .radio_value(&mut self.avc_export.codec, VideoCodec::H264, "H.264")
+                            .changed();
+                        changed |= ui
+                            .radio_value(&mut self.avc_export.codec, VideoCodec::Hevc, "HEVC")
+                            .changed();
+                        changed |= ui
+                            .radio_value(&mut self.avc_export.codec, VideoCodec::Av1, "AV1")
+                            .changed();
+                        changed |= ui
+                            .radio_value(&mut self.avc_export.codec, VideoCodec::Vp9, "VP9")
+                            .changed();
+                        changed |= ui
+                            .radio_value(&mut self.avc_export.codec, VideoCodec::Mpeg4, "MPEG-4")
+                            .changed();
+                    });
+                }
                 let chosen = self.avc_export.picture.get_or_insert(pictures[0].index);
                 egui::ComboBox::from_id_salt("avc-picture")
                     .selected_text(format!("Picture {chosen}"))
                     .show_ui(ui, |ui| {
-                        for item in pictures {
+                        for item in &pictures {
                             changed |= ui
                                 .selectable_value(
                                     chosen,
@@ -109,6 +138,33 @@ impl WizApp {
                                 .changed();
                         }
                     });
+                if nvidia {
+                    ui.label("H.264 Matroska · CQP 18 · No audio");
+                    ui.horizontal_wrapped(|ui| {
+                        let label = ui.label("NVIDIA GPU UUID");
+                        let field = ui.add(
+                            egui::TextEdit::singleline(&mut self.avc_export.nvidia_uuid)
+                                .char_limit(40),
+                        );
+                        changed |= field.labelled_by(label.id).changed();
+                    });
+                    changed |= ui
+                        .checkbox(&mut self.avc_export.nvidia_mirror, "Mirror horizontally")
+                        .changed();
+                    selected_device = NvidiaDeviceId::parse(&self.avc_export.nvidia_uuid).ok();
+                    ui.small("Select an SDR H.264 source and a new .mkv destination.");
+                    review = ui
+                        .add_enabled(
+                            selected_device.is_some()
+                                && container == Some(Container::Matroska)
+                                && pictures.iter().any(|picture| {
+                                    picture.index == *chosen && picture.codec == "h264"
+                                }),
+                            egui::Button::new("Review video export"),
+                        )
+                        .clicked();
+                    return;
+                }
                 let quantized = self.avc_export.codec == VideoCodec::Mpeg4;
                 let quality_label = if quantized {
                     "Quantizer"
@@ -243,7 +299,7 @@ impl WizApp {
         if review {
             let quality = self.avc_export.rate_mode.is_none();
             let quantized = self.avc_export.codec == VideoCodec::Mpeg4;
-            let settings = Encode {
+            let mut settings = Encode {
                 video_stream: self.avc_export.picture.expect("Registered picture stream"),
                 container: container.expect("Reviewed destination extension"),
                 codec: self.avc_export.codec,
@@ -262,7 +318,32 @@ impl WizApp {
                         bitrate_kbps: self.avc_export.bitrate,
                     }),
                 picture: self.avc_export.picture_transform,
+                compute: match self.avc_export.compute {
+                    ComputeChoice::Auto => None,
+                    ComputeChoice::CpuOnly => Some(ComputePolicy::CpuOnly {}),
+                    ComputeChoice::RequireNvidia => None,
+                },
             };
+            if let Some(device) = selected_device {
+                settings = Encode {
+                    codec: VideoCodec::H264,
+                    crf: None,
+                    quantizer: None,
+                    bitrate: None,
+                    preset: Preset::Balanced,
+                    audio: Audio::Drop {},
+                    picture: self.avc_export.nvidia_mirror.then_some(PictureTransform {
+                        flip_horizontal: true,
+                        ..PictureTransform::default()
+                    }),
+                    compute: Some(ComputePolicy::GpuRequired {
+                        device,
+                        stages: [GpuStage::Encode],
+                        profile: NvencProfile::H264NvencCqp18,
+                    }),
+                    ..settings
+                };
+            }
             let request = EncodeInput {
                 asset_id: source.id.clone(),
                 output: self.output.clone(),

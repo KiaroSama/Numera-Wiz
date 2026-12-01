@@ -194,6 +194,18 @@ fn picture_effect_controls_match_canonical_requests() {
             json!({"clip_id":clip,"effect":{"capability_id":"nw.video.geometry.flip_vertical","bypass":false}}),
         ),
         (
+            EffectEdit::AddTransform,
+            "effects.add",
+            json!({"clip_id":clip,"effect":{"capability_id":"nw.video.geometry.transform","bypass":false,
+                "placement":{"rotation":"none","horizontal_basis_points":0,"vertical_basis_points":0}}}),
+        ),
+        (
+            EffectEdit::AddCrop,
+            "effects.add",
+            json!({"clip_id":clip,"effect":{"capability_id":"nw.video.mask.crop","bypass":false,
+                "margins":{"left_basis_points":0,"top_basis_points":0,"right_basis_points":0,"bottom_basis_points":0}}}),
+        ),
+        (
             EffectEdit::Update {
                 item: item.clone(),
                 index: Some(1),
@@ -320,6 +332,11 @@ fn timeline_export_modes_match_canonical_requests() {
             "timeline.render_mixed",
             json!({"contract_kind":"media_v2"}),
         ),
+        (
+            TimelineExportMode::MixedWithCaptions,
+            "timeline.render_mixed",
+            json!({"contract_kind":"media_v2"}),
+        ),
         (TimelineExportMode::Finite, "timeline.render", json!({})),
     ] {
         let (mut app, port, ctx) = group_selection_ready(2);
@@ -339,6 +356,9 @@ fn timeline_export_modes_match_canonical_requests() {
         expected["output"] = json!({"container":"matroska","video_codec":"ffv1","audio_codec":"pcm_s16le","destination":{"kind":"download"}});
         if mode == TimelineExportMode::Finite {
             expected["output"]["audio"] = json!("silence");
+        }
+        if mode == TimelineExportMode::MixedWithCaptions {
+            expected["output"]["captions"] = json!("subrip");
         }
         assert_eq!(request.command.id, command);
         assert_eq!(request.params, expected);

@@ -58,7 +58,7 @@ fn integer(value: &str) -> Result<i64> {
         .map_err(|_| invalid("Chapter time field is too large"))
 }
 
-fn range(chapter: &Chapter) -> Result<TimeRange> {
+pub(super) fn range(chapter: &Chapter) -> Result<TimeRange> {
     let base = chapter.time_base;
     if base <= Rational::ZERO
         || base.numerator() > i64::from(i32::MAX)

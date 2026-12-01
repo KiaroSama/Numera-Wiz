@@ -54,6 +54,8 @@ impl WizApp {
             if !selected {
                 self.project_link_controls(ui, &group);
                 self.timeline_preview(ui, &group);
+                self.timeline_clipboard_controls(ui, &group);
+                self.project_through_edit_controls(ui, &group);
                 return;
             }
         }
@@ -140,22 +142,6 @@ impl WizApp {
                         "Trim from end (seconds)",
                         &mut self.projects.forms.trim_tail,
                     );
-                    if edit_ready
-                        && let (Some(left_id), Some(left)) = (&group.view.clip, &group.clip)
-                        && let Ok(boundary) = left.end()
-                        && let Some(right) = group.viewport.items.iter().find(|candidate| {
-                            candidate.track_id == left.track_id
-                                && candidate.source_id == left.source_id
-                                && candidate.sequence_start == boundary
-                        })
-                        && ui.button("Join with next through edit").clicked()
-                    {
-                        self.mutate_project(
-                            "clips.join_through_edit",
-                            json!({"left_id":left_id,"right_id":right.id}),
-                            ui.ctx(),
-                        );
-                    }
                     if ui.button("Apply trim").clicked() {
                         match (
                             self.projects.forms.trim_head.value(),
@@ -171,6 +157,7 @@ impl WizApp {
             );
         });
         if group.clip.is_none() {
+            self.project_through_edit_controls(ui, &group);
             return;
         }
         ui.add_enabled_ui(edit_ready, |ui| {
@@ -207,8 +194,12 @@ impl WizApp {
             self.project_slide_controls(ui, &group);
         });
         self.project_clip_effects(ui, &group);
+        self.project_clip_transition(ui, &group);
         self.project_scenes(ui, &group, edit_ready);
         self.project_asset_log(ui, &group);
+        self.timeline_clipboard_controls(ui, &group);
+        self.project_source_relink(ui, &group);
+        self.project_through_edit_controls(ui, &group);
     }
 
     fn project_slide_controls(&mut self, ui: &mut egui::Ui, group: &Group) {

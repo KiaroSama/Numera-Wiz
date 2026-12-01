@@ -3,8 +3,8 @@ use super::*;
 use crate::runtime::projects::HeldSource;
 use nw_domain::{
     media::{
-        BoundSource, CapturedOccurrence, MediaPlanV2, MixedReview, OccurrenceSource,
-        RenderContractV2, bind_mixed_source, capture_mixed,
+        BoundSource, CapturedOccurrence, MediaPlanV2, MixedReview, MuxedCaptions, OccurrenceSource,
+        RenderContractV2, RenderRead, bind_mixed_source, capture_mixed,
     },
     media_execution::{self as execution, MediaJobState},
     media_v2_execution::{
@@ -12,6 +12,7 @@ use nw_domain::{
         MixedOriginalBindings, MixedReservation,
     },
     plans::SourcePurpose,
+    projects::captions::SequenceField,
 };
 use std::collections::{BTreeMap, btree_map::Entry};
 
@@ -25,6 +26,21 @@ struct MixedRun {
     originals: Vec<(Asset, files::SourceStamp, u64)>,
     workspace: files::DirectoryStamp,
     max_output_bytes: u64,
+}
+
+fn capture_captions(
+    read: &impl RenderRead,
+    input: &RenderContractV2,
+) -> Result<Option<MuxedCaptions>> {
+    input
+        .output
+        .captions
+        .map(|_| {
+            let sequence = read.entity(&input.sequence_id)?;
+            let fields: SequenceField = sequence.payload("sequence")?;
+            MuxedCaptions::from_track(&fields.track, input.range)
+        })
+        .transpose()
 }
 
 impl MixedInputs {
@@ -132,6 +148,7 @@ impl Service {
         let read = self.read_project(context, project, ObjectAction::Read)?;
         self.store.require_mixed_media_floor()?;
         let capture = capture_mixed(&read, &input.sequence_id, input.revision, input.range)?;
+        let captions = capture_captions(&read, input)?;
         drop(read);
         let held = self.bind_mixed_inputs(
             context,
@@ -143,19 +160,25 @@ impl Service {
             .tracks
             .iter()
             .any(|track| track.gain_centidb != 0 && !track.clips.is_empty());
-        let tools = tokio::runtime::Handle::current().block_on(engine.qualify_mixed_compiler(
-            gain_required,
-            &capture,
-            cancel.clone(),
-        ))?;
+        let tools = tokio::runtime::Handle::current().block_on(async {
+            let tools = engine
+                .qualify_mixed_compiler(gain_required, &capture, cancel.clone())
+                .await?;
+            if captions.is_some() {
+                engine.qualify_subrip_mux(tools, cancel.clone()).await
+            } else {
+                Ok(tools)
+            }
+        })?;
         let build =
             files::identity(&std::env::current_exe().map_err(files::io_error)?, cancel)?.sha256;
         let id = Uuid::new_v4().to_string();
-        let plan = MediaPlanV2::compile(
+        let plan = MediaPlanV2::compile_with_captions(
             input,
             capture,
             held.bindings.clone(),
             tools,
+            captions,
             MixedReview {
                 root_id: self.store.root_id(),
                 application_build: &build,
@@ -183,7 +206,9 @@ impl Service {
         }
         let read = self.read_project(context, project, ObjectAction::Read)?;
         let current = capture_mixed(&read, &input.sequence_id, input.revision, input.range)?;
-        if value(&current)? != value(&plan.payload.capture)? {
+        if value(&current)? != value(&plan.payload.capture)?
+            || capture_captions(&read, input)? != plan.payload.captions
+        {
             return Err(DomainError::new(
                 "STALE_REVISION",
                 "Project changed while preparing the mixed review",

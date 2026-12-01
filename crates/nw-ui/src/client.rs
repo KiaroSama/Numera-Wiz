@@ -7,6 +7,11 @@ pub type SaveReply = Box<dyn FnOnce(Result<nw_domain::download::SaveReceipt, Str
 pub type Reply = Box<dyn FnOnce(Result<Response, String>) + Send>;
 pub trait CommandClient: Send + Sync {
     fn choose_media(&self, reply: Reply);
+    fn choose_caption_file(&self, reply: DocumentReply) {
+        reply(Err(
+            "Caption file selection is unavailable in this client".into()
+        ));
+    }
     #[cfg(target_arch = "wasm32")]
     fn upload_dropped(&self, file: web_sys::File, reply: Reply);
     #[cfg(target_arch = "wasm32")]

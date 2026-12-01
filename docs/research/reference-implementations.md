@@ -9,7 +9,7 @@ implementation uses and where the remaining work lives.
 | Reference | Used by Numera Wiz | Remaining work |
 | --- | --- | --- |
 | [FFmWiz](https://github.com/KiaroSama/FFmWiz/tree/661a0d240ee29ca7cda496b635ae8c50e43d916b) | The [settings importer](../../crates/nw-domain/src/config_import.rs) and [CLI workflows](../manuals/CLI.md) cover registered inputs, stream selection, media probes, packet cuts, remux and encoding. The original GPL-3.0 source supplies the acceptance behavior. | Validate every utility family and the unfinished analysis and reporting operations against Annex A. |
-| [MuxCls](https://github.com/KiaroSama/MuxCls/tree/0cf9596f7510f894babf36595efbc827fbbfaf04) | The [selector and remux planner](../../crates/nw-domain/src/mux.rs) and [batch runtime](../../crates/nw-service/src/runtime/batches.rs) adapt the standalone MIT and embedded FFmWiz cleanup behavior to shared Rust operations. | Record and gate the original units. Complete validated destination replacement, remaining media categories and the all-interface Annex D journeys. |
+| [MuxCls](https://github.com/KiaroSama/MuxCls/tree/0cf9596f7510f894babf36595efbc827fbbfaf04) | The [selector and remux planner](../../crates/nw-domain/src/mux.rs) and [batch runtime](../../crates/nw-service/src/runtime/batches.rs) adapt the standalone MIT and embedded FFmWiz cleanup behavior to shared Rust operations. | Complete the remaining original units, validated destination replacement, media categories and all-interface Annex D journeys. |
 | [FilmCraft](https://github.com/storytold/filmcraft/tree/d643a886650bfbf16f24762274054575aa1e8f20) | The [workspace](../../crates/nw-ui/src/projects.rs) and [timeline widgets](../../crates/nw-ui/src/projects/widgets.rs) adapt the pane and interaction model, including Down/Up edit-point navigation on the selected track. The [service](../../crates/nw-service/Cargo.toml) pins `craft-aaf`, `craft-cfb` and `craft-timeline` from the same upstream ecosystem for actual interchange. | Complete the documented shortcuts, editing journeys and interchange acceptance matrix. |
 | [EffectCraft](https://github.com/storytold/effectcraft/tree/9db7f3b21700fd821f215782ed1c82afe077880f) | The [capability decisions](../research-pack/handoff/13-annex-b-donor-capability-decisions.md) map the upstream effects to Numera's FFmpeg scope. Standalone encoding exposes picture looks through the [encode contract](../manuals/CLI.md#encode-h264-hevc-av1-vp9-or-mpeg-4-with-optional-aac). | Connect admitted effects to the versioned clip registry, then verify matching preview and export behavior. |
 | [Vidonex](https://github.com/farshidrezaei/vidonex/tree/ae04a3a4e7e455dd3f5f8a954fd2ff0c668fa4c6) | Separates typed [timeline graph validation](../../crates/nw-domain/src/media/mixed_graph.rs) from [FFmpeg argument lowering](../../crates/nw-engine/src/media/mixed_ffmpeg.rs). The MIT Go project supplies the graph design and reference cases. | Extend the validated graph with qualified transitions, effect families and mixed-format tests. |
@@ -26,6 +26,19 @@ implementation uses and where the remaining work lives.
 | [LosslessCut](https://github.com/mifi/lossless-cut/tree/9a38272d36b249df2ffcdb65b4b4d42101953735) | The [packet-copy cut guide](../manuals/CLI.md#cut-by-original-packet-boundaries) exposes actual packet boundaries and the limits of stream copy. |
 | [egui and eframe](https://github.com/emilk/egui) | The shared native and browser UI uses the eframe dependency pinned in [Cargo.toml](../../Cargo.toml). |
 | [Official Rust MCP SDK](https://github.com/modelcontextprotocol/rust-sdk) | The pinned `rmcp` dependency supplies actual stdio and Streamable HTTP transports. [MCP manual](../manuals/MCP.md) |
+
+## Verified donor cases
+
+The following Rust Anything gates on `05effc9` matched the recorded behavior
+of the pinned original definitions. The application paths have separate
+hosted media and UI acceptance cases.
+
+| Recorded behavior | Matching cases | Hosted evidence |
+| --- | ---: | --- |
+| FFmWiz configured audio selection | 475 of 475 | [Gate and artifacts](https://github.com/KiaroSama/Numera-Wiz/actions/runs/46549040164) |
+| FFmWiz sparse audio classification | 469 of 469 | [Gate and artifacts](https://github.com/KiaroSama/Numera-Wiz/actions/runs/46549040117) |
+| FFmWiz compatible track addition | 548 of 548 | [Gate and artifacts](https://github.com/KiaroSama/Numera-Wiz/actions/runs/46549040194) |
+| MuxCls batch result accounting | 367 of 367 | [Gate and artifacts](https://github.com/KiaroSama/Numera-Wiz/actions/runs/46549040020) |
 
 On 2026-11-30 the FFmWiz and MuxCls default branches had advanced to
 `b4968cafb3dc` and `1269bd717124`. Both changes concern Gitleaks. Vidonex

@@ -2,6 +2,8 @@
 //! Hosted CI only: no subprocess, media or application execution belongs in local authoring.
 #[path = "../../../test-support/media.rs"]
 mod fixture;
+#[path = "support/nvenc_plan.rs"]
+mod nvenc_plan;
 #[path = "support/owner.rs"]
 mod owner;
 use nw_domain::{execution::CleanupLimits, mux::Selector};
@@ -50,6 +52,8 @@ macro_rules! finished {
         }
     }};
 }
+#[path = "support/iso_track_addition.rs"]
+mod iso_track_addition;
 #[path = "support/lost_ack.rs"]
 mod lost_ack;
 fn input(
@@ -1023,6 +1027,7 @@ async fn cpu_avc_export(parent: &Path) -> Value {
         .as_str()
         .unwrap()
         .to_owned();
+    nvenc_plan::strict_nvenc_plan(&cli, &scope, &directory).await;
     let path = directory.join("original-vfr-export.mkv");
     let generate = [
         "-v",
@@ -1097,6 +1102,9 @@ async fn cpu_avc_export(parent: &Path) -> Value {
             .await;
         assert_eq!(code, 0, "{typed}");
         assert_eq!(typed["result"]["hash"], plan["hash"]);
+        if label == "matroska" {
+            nvenc_plan::legacy_cpu_plan(&cli, &input, &plan).await;
+        }
         let job = accepted(
             &cli,
             &scope,
@@ -1573,7 +1581,7 @@ async fn cpu_avc_export(parent: &Path) -> Value {
     std::fs::create_dir_all(intake.join("second")).unwrap();
     std::fs::create_dir(&output_root).unwrap();
     std::fs::copy(&path, intake.join("first.mkv")).unwrap();
-    std::fs::copy(&path, intake.join("second/first.mkv")).unwrap();
+    std::fs::copy(&millisecond_source, intake.join("second/first.MP4")).unwrap();
     std::fs::write(intake.join("notes.txt"), b"Inventory only").unwrap();
     let snapshot = accepted(
         &cli,
@@ -1590,6 +1598,16 @@ async fn cpu_avc_export(parent: &Path) -> Value {
     let input = json!({"snapshot_id":snapshot["id"],"snapshot_hash":snapshot["hash"],
         "output_root":output_root,"container":"mp4","crf":18,"preset":"balanced",
         "audio":{"kind":"aac","ordinal":1,"bitrate_kbps":128},"failure_policy":"reject_all"});
+    let fixed = cli.query("media.encode_folder_plan", input.clone()).await;
+    assert!(
+        fixed["plan"]["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|item| { item["output_path"].as_str().unwrap().ends_with(".mp4") })
+    );
+    let mut input = input;
+    input["container"] = json!("source");
     let review = cli.query("media.encode_folder_plan", input.clone()).await;
     let document = directory.join("folder-encode.json");
     std::fs::write(&document, serde_json::to_vec(&input).unwrap()).unwrap();
@@ -1617,6 +1635,16 @@ async fn cpu_avc_export(parent: &Path) -> Value {
         })
         .collect();
     assert_ne!(outputs[0], outputs[1]);
+    assert!(
+        outputs
+            .iter()
+            .any(|output| output.extension().unwrap() == "mkv")
+    );
+    assert!(
+        outputs
+            .iter()
+            .any(|output| output.extension().unwrap() == "mp4")
+    );
     let batch = accepted(
         &cli,
         &scope,
@@ -1633,6 +1661,13 @@ async fn cpu_avc_export(parent: &Path) -> Value {
     assert_eq!(finished["result"]["succeeded"], 2, "{finished}");
     for output in outputs {
         let report = fixture::probe(&components, output).await;
+        let format = report["format"]["format_name"].as_str().unwrap();
+        let expected = if output.extension().unwrap() == "mkv" {
+            "matroska"
+        } else {
+            "mp4"
+        };
+        assert!(format.split(',').any(|name| name == expected), "{report}");
         assert_eq!(report["streams"][0]["codec_name"], "h264");
         assert_eq!(report["streams"][0]["sample_aspect_ratio"], "4:3");
         assert_eq!(report["streams"][1]["codec_name"], "aac");
@@ -1946,7 +1981,9 @@ async fn real_batches_preserve_members_retries_partial_results_and_confirmed_can
         json!({})
     );
     assert_eq!(rejected_intake["error"]["code"], "FOLDER_INTAKE_FAILED");
-    let mut partial_intake = folder_batch_input(&sdk_folder, &folder_destination);
+    let partial_destination = media.directory.path().join("folder-continue-output");
+    std::fs::create_dir(&partial_destination).unwrap();
+    let mut partial_intake = folder_batch_input(&sdk_folder, &partial_destination);
     partial_intake["failure_policy"] = json!("continue_with_rejected");
     let partial_intake = call!(
         stdio,
@@ -1962,7 +1999,73 @@ async fn real_batches_preserve_members_retries_partial_results_and_confirmed_can
                     == "broken.mkv"
         })
     );
-    assert_eq!(std::fs::read_dir(&folder_destination).unwrap().count(), 0);
+    assert_eq!(std::fs::read_dir(&partial_destination).unwrap().count(), 0);
+    let intake_ledger = &partial_intake["plan"]["folder_intake"];
+    assert_eq!(intake_ledger["snapshot_id"], sdk_folder["id"]);
+    assert_eq!(intake_ledger["snapshot_hash"], sdk_folder["hash"]);
+    assert_eq!(intake_ledger["failures"].as_array().unwrap().len(), 1);
+    let failure = &intake_ledger["failures"][0];
+    let failed_row = &sdk_folder_entries[failure["index"].as_u64().unwrap() as usize];
+    assert_eq!(failed_row["relative_path"], "broken.mkv");
+    assert_eq!(failure["outcome"], failed_row["outcome"]);
+    assert_eq!(failure["error_code"], failed_row["error"]["code"]);
+    assert!(failure.get("output_path").is_none());
+    let retained_partial = call!(
+        stdio,
+        "batches.plan_inspect",
+        json!({"id":partial_intake["plan"]["id"]}),
+        json!({})
+    );
+    assert_eq!(retained_partial["folder_intake"], *intake_ledger);
+
+    let partial_submit =
+        json!({"plan_id":partial_intake["plan"]["id"],"plan_hash":partial_intake["plan"]["hash"]});
+    let replay_context =
+        json!({"replay_scope":sdk_scope,"idempotency_key":"continue-with-failed-intake"});
+    let partial_accepted = sdk!(
+        stdio,
+        "batches.submit",
+        partial_submit.clone(),
+        replay_context.clone()
+    );
+    assert_eq!(partial_accepted["ok"], true, "{partial_accepted}");
+    let partial_replay = sdk!(stdio, "batches.submit", partial_submit, replay_context);
+    assert_eq!(partial_replay["receipt_id"], partial_accepted["receipt_id"]);
+    assert_eq!(partial_replay["result"], partial_accepted["result"]);
+    let partial_batch_id = partial_accepted["result"]["batch_id"].as_str().unwrap();
+    let partial_finished = finished!(stdio, partial_batch_id);
+    assert_eq!(partial_finished["total"], 3);
+    assert_eq!(partial_finished["finished"], 3);
+    assert_eq!(partial_finished["succeeded"], 2);
+    assert_eq!(partial_finished["failed"], 1);
+    assert_eq!(partial_finished["outcome"], "partial_failure");
+    assert_eq!(partial_finished["folder_intake"], *intake_ledger);
+    assert_eq!(partial_finished["successful_video_size_delta_bytes"], "0");
+    assert_eq!(partial_finished["items"].as_array().unwrap().len(), 2);
+    let mut saved_bytes = std::fs::read_dir(&partial_destination)
+        .unwrap()
+        .map(|entry| std::fs::read(entry.unwrap().path()).unwrap())
+        .collect::<Vec<_>>();
+    saved_bytes.sort_unstable();
+    let mut original_bytes = [
+        std::fs::read(&media.source).unwrap(),
+        std::fs::read(&second).unwrap(),
+    ];
+    original_bytes.sort_unstable();
+    assert_eq!(saved_bytes.as_slice(), original_bytes.as_slice());
+    let (observed_partial, status) = cli
+        .human(&[
+            "--access-profile",
+            "batch-operator",
+            "batches",
+            "wait",
+            partial_batch_id,
+        ])
+        .await;
+    assert_ne!(status, 0);
+    assert_eq!(observed_partial["error"]["code"], "PARTIAL_BATCH_FAILURE");
+    assert_eq!(observed_partial["result"], partial_finished);
+
     let foreign_intake = sdk!(
         stdio,
         "streams.clean.folder_batch_plan",
@@ -2139,6 +2242,9 @@ async fn real_batches_preserve_members_retries_partial_results_and_confirmed_can
     assert_eq!(status, 0, "{completed}");
     assert_eq!(completed["result"]["finished"], 2);
     assert_eq!(completed["result"]["succeeded"], 2);
+    assert_eq!(completed["result"]["media"]["remuxed"], 1);
+    assert_eq!(completed["result"]["media"]["copied_unchanged"], 1);
+    assert_eq!(completed["result"]["companions"]["total"], 0);
     let child = cli
         .completed(completed["result"]["items"][0]["job_id"].as_str().unwrap())
         .await;
@@ -2291,6 +2397,11 @@ async fn real_batches_preserve_members_retries_partial_results_and_confirmed_can
     assert_eq!(accepted_sdk["result"], retry_sdk["result"]);
     let completed_sdk = finished!(stdio, accepted_sdk["result"]["batch_id"]);
     assert_eq!(completed_sdk["succeeded"], 2);
+    assert_eq!(completed_sdk["media"], completed["result"]["media"]);
+    assert_eq!(
+        completed_sdk["companions"],
+        completed["result"]["companions"]
+    );
     assert_eq!(
         std::fs::read(&second).unwrap(),
         std::fs::read(&sdk_outputs[1]).unwrap()
@@ -2494,6 +2605,11 @@ async fn real_batches_preserve_members_retries_partial_results_and_confirmed_can
     );
     let skipped = finished!(stdio, skip["batch_id"]);
     assert_eq!(skipped["skipped"], 2);
+    assert_eq!(skipped["media"]["skipped_no_audio_match"], 2);
+    assert_eq!(skipped["media"]["other_skipped"], 0);
+    assert!(skipped["items"].as_array().unwrap().iter().all(|item| {
+        item["cleanup_outcome"] == "skipped_no_audio_match" && item["output_bytes"].is_null()
+    }));
     assert_eq!(skipped["succeeded"], 0);
     assert_eq!(skipped["successful_video_input_bytes"], "0");
     assert_eq!(skipped["successful_video_output_bytes"], "0");
@@ -2637,6 +2753,8 @@ async fn real_batches_preserve_members_retries_partial_results_and_confirmed_can
     );
     let http_result = finished!(http, http_batch["batch_id"]);
     assert_eq!(http_result["succeeded"], 2);
+    assert_eq!(http_result["media"], completed["result"]["media"]);
+    assert_eq!(http_result["companions"], completed["result"]["companions"]);
     assert_eq!(
         std::fs::read(&second).unwrap(),
         std::fs::read(&http_outputs[1]).unwrap()
@@ -2776,6 +2894,19 @@ async fn real_batches_preserve_members_retries_partial_results_and_confirmed_can
     );
     let tree_result = finished!(http, tree_group["batch_id"]);
     assert_eq!(tree_result["succeeded"], 3);
+    assert_eq!(tree_result["media"]["remuxed"], 0);
+    assert_eq!(tree_result["media"]["copied_unchanged"], 2);
+    assert_eq!(tree_result["companions"]["total"], 1);
+    assert_eq!(tree_result["companions"]["copied"], 1);
+    assert_eq!(
+        tree_result["companions"]["successful_input_bytes"],
+        original_notes.len().to_string()
+    );
+    assert_eq!(
+        tree_result["companions"]["successful_output_bytes"],
+        original_notes.len().to_string()
+    );
+    assert_eq!(tree_result["successful_video_size_delta_bytes"], "0");
     assert_eq!(
         tree_result["items"][2]["companion"],
         tree_items[2]["companion"]
@@ -3054,6 +3185,8 @@ async fn real_batches_preserve_members_retries_partial_results_and_confirmed_can
         assert_eq!(appended_packets[&(output as u64)], expected);
     }
 
+    iso_track_addition::verify(&cli, &media, &scope, &append_captions).await;
+
     let gop_source = media.directory.path().join("cut-keyframe-grid.mkv");
     let mut gop_args = [
         "-hide_banner",
@@ -3137,6 +3270,125 @@ async fn real_batches_preserve_members_retries_partial_results_and_confirmed_can
     assert_eq!(expected_cut.len(), 8);
     assert_eq!(cut_packets[&0], expected_cut);
 
+    let accurate_output = media.directory.path().join("accurate-picture-cut.mkv");
+    let accurate = json!({
+        "asset_id":cut_source["id"],"output":accurate_output,"chapters":"drop",
+        "strategy":"accurate","picture":{"stream_index":0,"audio":"drop"},
+        "range":{"start":{"num":"3","den":"4"},"end":{"num":"5","den":"4"}}
+    });
+    let accurate_http = call!(http, "media.cut", accurate.clone(), json!({}));
+    let accurate_stdio = call!(stdio, "media.cut", accurate.clone(), json!({}));
+    let old_retime = call!(
+        http,
+        "media.retime",
+        json!({"asset_id":cut_source["id"],"output":accurate_output,"range":accurate["range"],
+            "video_stream":0,"tempo_hundredths":100,"reverse":false,"audio":"drop"}),
+        json!({})
+    );
+    let (typed_accurate, code) = cli
+        .human(&[
+            "--access-profile",
+            "batch-operator",
+            "media",
+            "cut",
+            "--asset",
+            cut_source["id"].as_str().unwrap(),
+            "--start",
+            "3/4",
+            "--end",
+            "5/4",
+            "--out",
+            accurate_output.to_str().unwrap(),
+            "--strategy",
+            "accurate",
+            "--video-stream",
+            "0",
+            "--drop-audio",
+            "--drop-chapters",
+        ])
+        .await;
+    assert_eq!(code, 0, "{typed_accurate}");
+    assert_eq!(accurate_http["hash"], accurate_stdio["hash"]);
+    assert_eq!(accurate_http["hash"], typed_accurate["result"]["hash"]);
+    assert_eq!(accurate_http["hash"], old_retime["hash"]);
+    assert!(accurate_http["packet_cut"].is_null());
+    assert_eq!(
+        accurate_http["video_retime"]["input_clock_ms"],
+        json!([750, 875, 1000, 1125])
+    );
+    let mut mid_frame = accurate.clone();
+    mid_frame["range"]["start"] = json!({"num":"4","den":"5"});
+    let rejected_accurate = sdk!(http, "media.cut", mid_frame, json!({}));
+    assert_eq!(rejected_accurate["error"]["code"], "INVALID_TIME");
+    assert!(!accurate_output.exists());
+
+    let accurate_job = call!(
+        http,
+        "jobs.submit",
+        json!({"plan_id":accurate_http["id"],"plan_hash":accurate_http["hash"]}),
+        json!({"replay_scope":http_scope,"idempotency_key":"decoded-exact-cut"})
+    );
+    cli.completed(accurate_job["job_id"].as_str().unwrap())
+        .await;
+    let output_pts: Vec<_> = packets(&media.bin, &accurate_output).await[&0]
+        .iter()
+        .map(|packet| packet["pts"].as_i64().unwrap())
+        .collect();
+    assert_eq!(output_pts, [0, 125, 250, 375]);
+    let raw_decode = |path: &Path| {
+        [
+            "-v",
+            "error",
+            "-i",
+            path.to_str().unwrap(),
+            "-map",
+            "0:v:0",
+            "-fps_mode",
+            "passthrough",
+            "-pix_fmt",
+            "yuv420p",
+            "-c:v",
+            "rawvideo",
+            "-threads",
+            "1",
+            "-f",
+            "rawvideo",
+            "pipe:1",
+        ]
+        .map(str::to_owned)
+    };
+    let mut decoded = Vec::new();
+    for path in [&gop_source, &accurate_output] {
+        decoded.push(
+            nw_platform::process::run(
+                &media.bin.join("ffmpeg"),
+                &raw_decode(path),
+                Duration::from_secs(30),
+                256 * 1024,
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap()
+            .stdout,
+        );
+    }
+    let frame_bytes = 96 * 64 * 3 / 2;
+    assert_eq!(decoded[0].len(), 16 * frame_bytes);
+    assert_eq!(
+        decoded[1].as_slice(),
+        &decoded[0][6 * frame_bytes..10 * frame_bytes]
+    );
+
+    let existing_alias = media.directory.path().join("original-cut-hard-link.mkv");
+    let original_bytes = std::fs::read(&gop_source).unwrap();
+    std::fs::hard_link(&gop_source, &existing_alias).unwrap();
+    let mut alias_cut = accurate;
+    alias_cut["output"] = json!(existing_alias);
+    let refused = sdk!(http, "media.cut", alias_cut, json!({}));
+    assert_eq!(refused["error"]["code"], "OUTPUT_COLLISION");
+    assert_eq!(std::fs::read(&existing_alias).unwrap(), original_bytes);
+    assert_eq!(std::fs::read(&gop_source).unwrap(), original_bytes);
+
     let split_outputs = [
         media.directory.path().join("split-اول.mkv"),
         media.directory.path().join("split-دوم.mkv"),
@@ -3145,6 +3397,38 @@ async fn real_batches_preserve_members_retries_partial_results_and_confirmed_can
         {"output":split_outputs[0],"range":{"start":{"num":"0","den":"1"},"end":{"num":"1","den":"1"}}},
         {"output":split_outputs[1],"range":{"start":{"num":"1","den":"1"},"end":{"num":"2","den":"1"}}}
     ]});
+    let keep_from_removed = json!({
+        "asset_id":cut_source["id"],"chapters":"drop",
+        "removed_ranges":{
+            "window":{"start":{"num":"0","den":"1"}, "end":{"num":"2","den":"1"}},
+            "ranges":[
+                {"start":{"num":"3","den":"4"}, "end":{"num":"1","den":"1"}},
+                {"start":{"num":"1","den":"2"}, "end":{"num":"7","den":"8"}}
+            ],
+            "destinations":split_outputs
+        }
+    });
+    let mut explicit_keeps = split.clone();
+    explicit_keeps["outputs"][0]["range"]["end"] = json!({"num":"1","den":"2"});
+    let legacy_result = call!(http, "media.split_plan", explicit_keeps, json!({}));
+    let remove_result = call!(
+        http,
+        "media.split_plan",
+        keep_from_removed.clone(),
+        json!({})
+    );
+    assert_eq!(remove_result["hash"], legacy_result["hash"]);
+    assert_eq!(
+        remove_result["items"][0]["packet_cut"]["end"],
+        json!({"num":"1","den":"2"})
+    );
+    let mut remove_entire_source = keep_from_removed;
+    remove_entire_source["removed_ranges"]["ranges"] =
+        json!([remove_entire_source["removed_ranges"]["window"]]);
+    let no_keep = sdk!(http, "media.split_plan", remove_entire_source, json!({}));
+    assert_eq!(no_keep["error"]["code"], "NO_KEEP_INTERVALS");
+    assert!(split_outputs.iter().all(|path| !path.exists()));
+
     let mut rejected_split = split.clone();
     rejected_split["outputs"][1]["range"]["start"] = json!({"num":"5","den":"4"});
     let rejected = call!(http, "media.split_plan", rejected_split, json!({}));
@@ -3450,6 +3734,7 @@ async fn real_batches_preserve_members_retries_partial_results_and_confirmed_can
         "track_append":{"job":append_job["job_id"],"kept_original_streams":3,"added_audio":2,"added_subtitles":2,
             "original_packet_timing_and_digest_match":true,"matching_plan_across_cli_stdio_http":true},
         "packet_cut":{"job":cut_job["job_id"],"original_clock_packets":8,"non_keyframe_start_refused":true},
+        "accurate_picture_cut":{"job":accurate_job["job_id"],"clock_ms":[0,125,250,375],"decoded_picture_equality":true,"existing_hard_link_refused":true},
         "packet_split":{"batch":split_batch["batch_id"],"verified_parts":2,"original_clock_packets":16,"rejected_member_blocks_batch":true},
         "caption_burn":caption_facts,
         "sample_edit":sample_edit_facts,

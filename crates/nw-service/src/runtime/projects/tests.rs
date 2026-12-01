@@ -375,6 +375,24 @@ pub(in crate::runtime) async fn indexed_snapshot_and_edit_cases() {
         );
     }
     assert_eq!(latest["project_revision"], revision);
+    let bin_label = service
+        .store
+        .project_read(project)
+        .unwrap()
+        .entity(&EntityId::parse(bin).unwrap())
+        .unwrap()
+        .label;
+    let mut rename = Request::query(domain::BIN_UPDATE, json!({"bin_id":bin,"name":bin_label}));
+    rename.project = Some(ProjectRef {
+        id: project.to_owned(),
+        expected_revision: Some(revision.clone()),
+    });
+    rename.replay_scope = Some(scope.clone());
+    rename.idempotency_key = Some("restricted-bin-rename".into());
+    let accepted = service.dispatch(actor.clone(), rename.clone()).await;
+    assert!(accepted.ok, "{:?}", accepted.error);
+    assert!(accepted.receipt_id.is_some());
+    assert_eq!(accepted.result.unwrap()["revision"], revision);
     let mut profile: AccessProfile = service.store.get("profile/browser").unwrap().unwrap();
     profile.revision += 1;
     profile.owned_object_access = false;
@@ -390,6 +408,16 @@ pub(in crate::runtime) async fn indexed_snapshot_and_edit_cases() {
         .await,
         "OBJECT_NOT_FOUND",
     );
+    let restricted_rename = service.dispatch(actor.clone(), rename).await;
+    assert!(!restricted_rename.ok);
+    assert_eq!(restricted_rename.receipt_id, accepted.receipt_id);
+    assert_eq!(
+        restricted_rename.error.unwrap().code,
+        "RECEIPT_RESULT_RESTRICTED"
+    );
+    let redacted = restricted_rename.result.unwrap();
+    assert_eq!(redacted["completion_state"], "completed");
+    assert!(redacted["created"].is_null() && redacted["project_id"].is_null());
     let mut retry = Request::query("projects.create", json!({"name":"Indexed fixture"}));
     retry.replay_scope = Some(scope);
     retry.idempotency_key = Some("create-indexed".into());

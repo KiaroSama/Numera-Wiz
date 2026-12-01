@@ -135,8 +135,13 @@ impl ReportBuilder {
             self.charge(error.message.len().saturating_add(error.code.len()))?;
         }
         for stream in streams {
-            let language =
-                mux::normalize_language(stream.tags.get("language").map_or("und", String::as_str));
+            let selector = match stream.kind {
+                StreamKind::Audio => &intent.audio_selection.selector,
+                StreamKind::Subtitle => &intent.subtitle_selection.selector,
+                _ => &mux::Selector::All,
+            };
+            let language = selector
+                .normalized_language(stream.tags.get("language").map_or("und", String::as_str));
             let title = stream.tags.get("title").cloned().unwrap_or_default();
             let retained = u32::from(file.selected_original_indices.contains(&stream.index));
             for source_index in [None, Some(stream.index)] {
@@ -379,6 +384,33 @@ mod tests {
         assert_eq!(report.unique_streams[0].language, "und");
         assert_eq!(report.unique_streams[0].title, "Exact title");
         assert_eq!(report.unique_streams[0].source_count, 2);
+
+        let mut exact = intent();
+        exact.audio_selection.selector = Selector::ExactLanguages {
+            values: vec!["und".into()],
+        };
+        let mut report = ReportBuilder::default();
+        report
+            .add(
+                "a",
+                "a",
+                &[
+                    stream(0, StreamKind::Video, "und", "Video"),
+                    stream(1, StreamKind::Audio, "\u{1c}uknown\u{1f}", "Dialogue"),
+                    stream(2, StreamKind::Audio, "null", "Dialogue"),
+                ],
+                &exact,
+            )
+            .unwrap();
+        let report = report.finish().unwrap();
+        assert_eq!(report.files[0].selected_original_indices, vec![0, 1]);
+        let audio: BTreeMap<_, _> = report
+            .unique_streams
+            .iter()
+            .filter(|row| row.kind == StreamKind::Audio)
+            .map(|row| (row.language.as_str(), row.retained_count))
+            .collect();
+        assert_eq!(audio, BTreeMap::from([("null", 0), ("und", 1)]));
     }
     #[test]
     fn cover_pictures_are_not_merged_with_ordinary_video_in_the_inventory() {

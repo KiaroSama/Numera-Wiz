@@ -624,6 +624,7 @@ mod tests {
             media_join: None,
             video_retime: None,
             avc_export: None,
+            nvidia_binding: None,
             added_tracks: Vec::new(),
             execution_limits: None,
             file_times: None,
@@ -741,6 +742,7 @@ mod tests {
             unresolved_policy: UnresolvedPolicy::Reject,
             unresolved: Vec::new(),
             items,
+            folder_intake: None,
         };
         plan.hash = plan.digest().unwrap();
         store.put("batch-plan/batch-plan", &plan).unwrap();

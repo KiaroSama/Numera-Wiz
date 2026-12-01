@@ -271,8 +271,14 @@ macro_rules! project_sdk {
 }
 #[path = "support/chapter_roundtrip.rs"]
 mod chapter_roundtrip;
+#[path = "support/configured_audio.rs"]
+mod configured_audio;
 #[path = "support/lost_ack.rs"]
 mod lost_ack;
+#[path = "support/project_captions.rs"]
+mod project_captions;
+#[path = "support/project_import_place.rs"]
+mod project_import_place;
 #[path = "support/project_render.rs"]
 mod project_render;
 #[path = "support/project_topology.rs"]
@@ -316,6 +322,25 @@ async fn cli_and_both_official_mcp_transports_share_real_verified_jobs() {
         imported["job"]["settings"]["audio_tracks"]["value"]["selection"],
         json!({"kind":"analyze","duplicates":true,"silence":true})
     );
+    let diagnostics = imported["diagnostics"].as_array().unwrap();
+    for (field, code) in [
+        (
+            "audio_tracks",
+            "requested_removal_of_duplicate_and_sparse_audio",
+        ),
+        (
+            "keep_source_metadata",
+            "requested_preservation_of_tags_chapters_and_dispositions",
+        ),
+    ] {
+        let line = imported["job"]["settings"][field]["line"].as_u64().unwrap();
+        assert!(
+            diagnostics.iter().any(|entry| {
+                entry == &json!({"line":line,"field":field,"severity":"warning","code":code})
+            }),
+            "{diagnostics:?}"
+        );
+    }
     assert_eq!(
         serde_json::from_slice::<Value>(&std::fs::read(&config_output).unwrap()).unwrap(),
         imported
@@ -1219,6 +1244,26 @@ async fn cli_and_both_official_mcp_transports_share_real_verified_jobs() {
     ];
     let (project_placed, exit) = cli.human(&place_args).await;
     assert_eq!(exit, 0, "{project_placed}");
+    let (through_edits, exit) = cli
+        .human(&[
+            "timeline",
+            "list-through-edits",
+            "--project",
+            cli_project,
+            "--revision",
+            "2",
+            "--sequence",
+            sequence_id,
+            "--track",
+            track_id,
+            "--end",
+            "4",
+        ])
+        .await;
+    assert_eq!(exit, 0, "{through_edits}");
+    assert_eq!(through_edits["result"]["selection"]["track_id"], track_id);
+    assert_eq!(through_edits["result"]["selection"]["revision"], "2");
+    assert_eq!(through_edits["result"]["candidates"], json!([]));
     let (project_retried, exit) = cli.human(&place_args).await;
     assert_eq!(exit, 0, "{project_retried}");
     assert_eq!(project_placed["receipt_id"], project_retried["receipt_id"]);
@@ -2614,6 +2659,7 @@ async fn cli_and_both_official_mcp_transports_share_real_verified_jobs() {
     let projected = fixture::probe(&media.bin, &planned_output).await;
     assert_eq!(projected["streams"][1]["tags"]["language"], "fas");
     assert_eq!(projected["streams"][2]["tags"]["language"], "eng");
+    configured_audio::verify(&cli, &media, &scope).await;
 
     // Browser intake bytes use their own bounded route; canonical registration/job
     // acceptance still uses the same official SDK and durable receipt contracts.
@@ -2894,4 +2940,6 @@ async fn cli_and_both_official_mcp_transports_share_real_verified_jobs() {
     .await
     .expect("Whole finite compiler review exceeded 40 seconds");
     project_render::registered_timeline_frame(&cli, &scope, &media, &finite, &wave_asset).await;
+    project_import_place::verify(&cli, &media, &scope).await;
+    project_captions::verify(&cli, &media, &scope).await;
 }

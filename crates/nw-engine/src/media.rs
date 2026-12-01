@@ -1,6 +1,10 @@
 //! Observe actual identified components through the shared supervised process budget.
+mod affine_picture;
 mod audio_tracks;
 mod browser_preview;
+mod configured_audio;
+mod crop_matte;
+mod dip_to_black;
 pub(super) mod execution;
 pub(super) mod mixed_ffmpeg;
 pub(super) mod normalized_pair;

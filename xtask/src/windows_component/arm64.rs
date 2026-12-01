@@ -1,4 +1,5 @@
 //! Build a native Windows ARM64 CPU profile with the donor's pinned vcpkg port set.
+mod startup;
 use super::{
     APPS, Delivery, LOCK, asset_folder, bundle_app, execute, field, filename, input, stage, unpack,
 };
@@ -67,7 +68,7 @@ pub(crate) fn build(root: &Path) -> Result<()> {
             "ARM64 staging requires a fresh directory on the system volume"
         );
         nw_platform::security::private_directory(&work)?;
-        assemble(root, &work, &system32, &app_source)?;
+        assemble(root, &work, &system32, &app_source, &artifact)?;
         crate::package::copy_tree(&work.join("delivery"), &artifact.join("delivery"))?;
         tracing::info!(delivery=%artifact.join("delivery").display(), "Verified the Windows ARM64 portable package");
         Ok(())
@@ -399,7 +400,8 @@ fn corresponding_sources(
                 reproducible.join("vcpkg-recipe.zip").display()
             ))
             .arg(baseline),
-    )?;
+    )
+    .context("Archive the pinned Windows ARM64 port recipes with Git")?;
     let archive = work.join(SOURCE_ARCHIVE);
     execute(
         Command::new(system32.join("tar.exe"))
@@ -411,7 +413,8 @@ fn corresponding_sources(
             .arg("-C")
             .arg(&buildtrees)
             .args(&trees),
-    )?;
+    )
+    .context("Archive the Windows ARM64 corresponding source with System32 tar.exe")?;
     Ok((
         json!({"archive":digest(&archive)?, "source_trees":trees.len(), "ports":ports.len()}),
         ffmpeg_license,
@@ -462,13 +465,16 @@ fn verify_relocated_helper(
     installed: &Path,
     system32: &Path,
     private_temp: &Path,
+    artifact: &Path,
+    attempt: &str,
 ) -> Result<()> {
     let name = binary
         .file_name()
         .and_then(|name| name.to_str())
         .context("Media helper name")?;
     let system = system32.parent().context("Windows system root")?;
-    let strict = Command::new(binary)
+    let mut command = Command::new(binary);
+    command
         .current_dir(binary.parent().context("Relocated media directory")?)
         .env_clear()
         .env("PATH", system32)
@@ -476,28 +482,43 @@ fn verify_relocated_helper(
         .env("WINDIR", system)
         .env("TEMP", private_temp)
         .env("TMP", private_temp)
-        .arg("-version")
-        .stdin(Stdio::null())
-        .output()
+        .arg("-version");
+    let strict = startup::Probe::run(binary, command, private_temp, &format!("{attempt}-offline"))
         .with_context(|| format!("Start relocated ARM64 {name}"))?;
-    if !strict.status.success() {
-        let diagnostic = |path: &Path| -> Result<String> {
-            Ok(Command::new(path)
+    if !strict.success() {
+        let diagnostic = |path: &Path, role: &str| -> Result<startup::Probe> {
+            let mut command = Command::new(path);
+            command
                 .current_dir(path.parent().context("Media diagnostic directory")?)
-                .arg("-version")
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .status()
-                .map(|status| status.to_string())
-                .unwrap_or_else(|_| "process could not start".into()))
+                .arg("-version");
+            startup::Probe::run(path, command, private_temp, &format!("{attempt}-{role}"))
         };
-        let relocated_normal = diagnostic(binary)?;
-        let installed_normal = diagnostic(installed)?;
+        let relocated_normal = diagnostic(binary, "relocated-inherited").ok();
+        let installed_normal = diagnostic(installed, "original-inherited").ok();
+        let inherited = [
+            ("relocated_inherited", relocated_normal.as_ref()),
+            ("original_inherited", installed_normal.as_ref()),
+        ]
+        .into_iter()
+        .filter_map(|(role, probe)| probe.map(|probe| (role, probe)))
+        .collect::<Vec<_>>();
+        if startup::retain(artifact, binary, system32, attempt, &strict, &inherited).is_err() {
+            tracing::warn!(
+                helper = name,
+                "Could not retain bounded ARM64 startup diagnostics"
+            );
+        }
+        let status = |probe: Option<startup::Probe>| {
+            probe.map_or_else(
+                || json!({"completion":"diagnostic_unavailable"}),
+                |probe| probe.status(),
+            )
+        };
         anyhow::bail!(
-            "Native ARM64 {name} did not start with the offline release environment ({}; stderr bytes {}). Inherited environment: relocated {relocated_normal}, installed {installed_normal}",
-            strict.status,
-            strict.stderr.len()
+            "Native ARM64 {name} did not start with the offline release environment ({}). Inherited environment: relocated {}, original {}",
+            strict.status(),
+            status(relocated_normal),
+            status(installed_normal),
         );
     }
     verify_media_configuration(name, std::str::from_utf8(&strict.stdout)?)
@@ -509,12 +530,20 @@ fn stage_media_helper(
     binary: &Path,
     system32: &Path,
     private_temp: &Path,
+    artifact: &Path,
 ) -> Result<()> {
     fs::copy(installed, binary)?;
     require_arm64_image(binary)?;
     let packaged_identity = digest(binary)?;
     let linked_identity = linked.is_file().then(|| digest(linked)).transpose()?;
-    if let Err(error) = verify_relocated_helper(binary, installed, system32, private_temp) {
+    if let Err(error) = verify_relocated_helper(
+        binary,
+        installed,
+        system32,
+        private_temp,
+        artifact,
+        "installed",
+    ) {
         let differs = linked_identity
             .as_ref()
             .is_some_and(|identity| *identity != packaged_identity);
@@ -532,14 +561,20 @@ fn stage_media_helper(
             Some(digest(binary)?) == linked_identity,
             "Relocated native link output changed"
         );
-        verify_relocated_helper(binary, linked, system32, private_temp)
+        verify_relocated_helper(binary, linked, system32, private_temp, artifact, "linked")
             .with_context(|| format!("Both the installed helper and its distinct native link output failed; installed helper: {error:#}"))?;
         tracing::warn!(helper = ?binary.file_name(), "Used the verified native link output after a post-link byte change");
     }
     Ok(())
 }
 
-fn assemble(root: &Path, work: &Path, system32: &Path, app_source: &str) -> Result<()> {
+fn assemble(
+    root: &Path,
+    work: &Path,
+    system32: &Path,
+    app_source: &str,
+    artifact: &Path,
+) -> Result<()> {
     let recipe: Value = serde_json::from_slice(&fs::read(root.join(MANIFEST).join("vcpkg.json"))?)?;
     let baseline = field(&recipe, "builtin-baseline")?;
     ensure!(
@@ -565,11 +600,22 @@ fn assemble(root: &Path, work: &Path, system32: &Path, app_source: &str) -> Resu
             .strip_suffix(".exe")
             .context("Media executable suffix")?;
         let linked = links.join(format!("{stem}_g.exe"));
-        stage_media_helper(&installed, &linked, &binary, system32, &private_temp)?;
+        stage_media_helper(
+            &installed,
+            &linked,
+            &binary,
+            system32,
+            &private_temp,
+            artifact,
+        )?;
         let mut record = digest(&binary)?;
         record["path"] = json!(format!("bin/{executable}"));
         records.push(record);
     }
+    tracing::info!(
+        helpers = records.len(),
+        "Verified relocated Windows ARM64 media helpers before packaging sources"
+    );
     let font_lock: Value = serde_json::from_str(LOCK)?;
     let font = font_lock["archives"]
         .as_array()
@@ -581,14 +627,16 @@ fn assemble(root: &Path, work: &Path, system32: &Path, app_source: &str) -> Resu
         1024 * 1024,
         work,
         &system32.join("curl.exe"),
-    )?;
+    )
+    .context("Fetch and verify the locked Windows ARM64 font archive with System32 curl.exe")?;
     let font_archive = work.join(input(std::slice::from_ref(font), "font")?);
     unpack(
         &system32.join("tar.exe"),
         &font_archive,
         work,
         "dejavu-sans-ttf-2.37",
-    )?;
+    )
+    .context("List and extract the locked Windows ARM64 font archive with System32 tar.exe")?;
     let font = fonts.join("DejaVuSans.ttf");
     fs::copy(work.join("dejavu-sans-ttf-2.37/ttf/DejaVuSans.ttf"), &font)?;
     let mut record = digest(&font)?;

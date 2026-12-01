@@ -1,0 +1,164 @@
+name: Packaged CPU quickstart evidence
+description: Link the exact four packaged CPU smoke receipts to their pinned source scenario
+inputs:
+  directory:
+    description: Runner-owned directory holding the verified release candidate
+    required: true
+  artifact-ids:
+    description: Verified Rust CI package artifact IDs in delivery order
+    required: true
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        CANDIDATE_DIRECTORY: ${{ inputs.directory }}
+        CI_PACKAGE_ARTIFACT_IDS: ${{ inputs.artifact-ids }}
+      run: |
+        set -euo pipefail
+        umask 077
+        export LC_ALL=C
+
+        sha256() { sha256sum < "$1" | cut -d ' ' -f 1; }
+        regular() {
+          test -f "$1" && test ! -L "$1" && test -s "$1"
+        }
+        asset_identity() {
+          jq -ce --arg name "$1" '
+            [.assets[] | select(.name == $name)] |
+            if length == 1 then
+              .[0] | select((.bytes | type == "number" and . > 0 and . == floor)
+                and (.sha256 | type == "string" and test("^[0-9a-f]{64}$") and . != ("0" * 64)))
+            else error("Expected one candidate asset identity") end
+          ' "$manifest"
+        }
+        verify_file() {
+          local file=$1 expected=$2 max=$3 bytes
+          regular "$file"
+          bytes=$(stat -c '%s' -- "$file")
+          test "$bytes" -le "$max"
+          jq -e --argjson bytes "$bytes" --arg digest "$(sha256 "$file")" '
+            .bytes == $bytes and .sha256 == $digest
+          ' <<< "$expected" >/dev/null
+        }
+
+        test "$GITHUB_REPOSITORY" = KiaroSama/Numera-Wiz
+        test "$GITHUB_EVENT_NAME" = workflow_dispatch
+        test "$GITHUB_REF" = refs/heads/main
+        test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+        [[ "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ && "$CI_RUN_ID" =~ ^[1-9][0-9]{0,19}$ ]]
+        [[ "$CI_ATTEMPT" =~ ^[1-9][0-9]{0,9}$ && "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+        work="$CANDIDATE_DIRECTORY"
+        manifest="$work/assets/candidate-manifest.json"
+        regular "$manifest"
+        test "$(stat -c '%s' -- "$manifest")" -le 1048576
+        jq -e --arg sha "$GITHUB_SHA" --arg tag "$RELEASE_TAG" --arg run "$CI_RUN_ID" --argjson attempt "$CI_ATTEMPT" '
+          .schema_version == 1 and .source_sha == $sha and .release_tag == $tag and .signing == "unsigned"
+          and .rust_ci_run_id == $run and .rust_ci_attempt == $attempt and (.assets | length == 13)
+        ' "$manifest" >/dev/null
+        candidate_sha=$(sha256 "$manifest")
+
+        scenario=docs/research-pack/research_v7/acceptance-scenario-index.csv
+        fixture=examples/quickstart/clip.mkv
+        scenario_sha=$(sha256 "$scenario")
+        test "$scenario_sha" = a9c2df8b041f1c774b7ff502fe0be8d3ea11fafea68b148e50422466dfe4d632
+        awk -F, '$1 == "D6-J01" { seen++ } END { exit (seen != 1) }' "$scenario"
+        fixture_sha=$(sha256 "$fixture")
+        fixture_bytes=$(stat -c '%s' -- "$fixture")
+
+        IFS=, read -ra ids <<< "$CI_PACKAGE_ARTIFACT_IDS"
+        test "${#ids[@]}" -eq 4
+        test "$(printf '%s\n' "${ids[@]}" | sort -u | wc -l)" -eq 4
+        repo_api="repos/$GITHUB_REPOSITORY"
+        run_origin="https://github.com/$GITHUB_REPOSITORY/actions/runs/$CI_RUN_ID"
+        started=$(gh api "$repo_api/actions/runs/$CI_RUN_ID/attempts/$CI_ATTEMPT" |
+          jq -er --arg sha "$GITHUB_SHA" --argjson attempt "$CI_ATTEMPT" '
+            select(.status == "completed" and .conclusion == "success" and .event == "push"
+              and .head_sha == $sha and .head_branch == "main" and .path == ".github/workflows/ci.yml"
+              and .run_attempt == $attempt) | .run_started_at | strings | select(test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T"))
+          ')
+        rows="$work/package-smoke-rows.jsonl"
+        : > "$rows"
+        index=0
+        for label in linux-x64 linux-arm64 windows-x64 windows-arm64; do
+          extension=tar.gz
+          case "$label" in
+            linux-x64) target=x86_64-unknown-linux-gnu; build_key=offline_install ;;
+            linux-arm64) target=aarch64-unknown-linux-gnu; build_key=component_build ;;
+            windows-x64) target=x86_64-pc-windows-msvc; extension=zip; build_key='' ;;
+            windows-arm64) target=aarch64-pc-windows-msvc; extension=zip; build_key='' ;;
+          esac
+          id=${ids[index]}
+          index=$((index + 1))
+          [[ "$id" =~ ^[1-9][0-9]{0,19}$ ]]
+          provenance=$(gh api "$repo_api/actions/artifacts/$id" |
+            jq -ce --arg id "$id" --arg name "numera-wiz-portable-$label" --arg since "$started" \
+              --arg run "$CI_RUN_ID" --arg sha "$GITHUB_SHA" --arg url "$run_origin/artifacts/$id" '
+              select((.id | tostring) == $id and .name == $name and .expired == false and .created_at >= $since
+                and (.workflow_run.id | tostring) == $run and .workflow_run.head_sha == $sha
+                and .workflow_run.head_branch == "main"
+                and (.digest | type == "string" and test("^sha256:[0-9a-f]{64}$") and . != ("sha256:" + ("0" * 64)))
+                and (.size_in_bytes | type == "number" and . > 0))
+              | {id: $id, url: $url, digest, bytes: .size_in_bytes}
+            ')
+          prefix="numera-wiz-${RELEASE_TAG#v}-$label"
+          verification=$(asset_identity "$prefix-verification.json")
+          archive=$(asset_identity "$prefix.$extension")
+          sources=$(asset_identity "$prefix-ffmpeg-source.tar")
+          proof="$work/assets/$prefix-verification.json"
+          package="$work/assets/$prefix.$extension"
+          verify_file "$proof" "$verification" 1048576
+          verify_file "$package" "$archive" 2147483647
+
+          first_launch="$work/package-first-launch.json"
+          if [[ "$extension" == zip ]]; then
+            unzip -p "$package" portable-first-launch.json | head -c 1048577 > "$first_launch"
+          else
+            jq -ce '.first_launch | objects' "$proof" > "$first_launch"
+          fi
+          test "$(stat -c '%s' -- "$first_launch")" -le 1048576
+          jq -cse --arg sha "$GITHUB_SHA" --arg target "$target" --arg platform "$label" --arg build "$build_key" \
+            --arg fixture_sha "$fixture_sha" --argjson fixture_bytes "$fixture_bytes" --slurpfile launch "$first_launch" \
+            --argjson verification "$verification" --argjson archive "$archive" --argjson sources "$sources" \
+            --argjson provenance "$provenance" '
+            def hash: type == "string" and test("^[0-9a-f]{64}$") and . != ("0" * 64);
+            def file_id: (.sha256 | hash) and (.bytes | type == "number" and . > 0 and . == floor);
+            def same_file($expected): file_id and .sha256 == $expected.sha256 and .bytes == $expected.bytes;
+            def runtime($name):
+              if $build == "" then
+                [.component.files[] | select(.path == ("bin/" + $name + ".exe"))] |
+                if length == 1 then .[0] else error("Expected one Windows helper identity") end
+              else .component[$build].ffmpeg.runtime.files[$name]
+              end;
+            select(length == 1 and ($launch | length) == 1) | .[0] |
+            runtime("ffmpeg") as $ffmpeg | runtime("ffprobe") as $ffprobe | $launch[0] as $launch |
+            select(.source == $sha and .target == $target and .component.app_source == $sha
+              and .component.target == (if $build == "" then $target else $platform end)
+              and (.executable | file_id)
+              and ($ffmpeg | file_id) and ($ffprobe | file_id)
+              and $launch.ok == true and $launch.result.cpu_round_trip == "exercised"
+              and $launch.result.ffmpeg.sha256 == $ffmpeg.sha256 and $launch.result.ffprobe.sha256 == $ffprobe.sha256
+              and (if $build == "" then
+                    .cpu_first_launch == "exercised" and (.source_archive | same_file($sources))
+                  else (.application_archive | same_file($archive))
+                    and (.component.archives["corresponding-source.tar"] | same_file($sources))
+                  end)
+              and .first_export.job_state == "succeeded" and (.first_export.plan_hash | hash)
+              and .first_export.fixture.sha256 == $fixture_sha and .first_export.fixture.bytes == $fixture_bytes
+              and (.first_export.output | file_id))
+            | {target: $target, platform: $platform, surface: "cli",
+                source_ci_artifact: $provenance, candidate_package: $archive, verification_receipt: $verification,
+                executable: .executable, media_helpers: {ffmpeg: ($ffmpeg | {sha256, bytes}), ffprobe: ($ffprobe | {sha256, bytes})},
+                cpu_round_trip: $launch.result.cpu_round_trip, export: (.first_export | {plan_hash, job_state, output})}
+          ' "$proof" >> "$rows"
+        done
+        jq -nS --arg source "$GITHUB_SHA" --arg candidate "$candidate_sha" --arg run "$CI_RUN_ID" \
+          --argjson attempt "$CI_ATTEMPT" --arg scenario "$scenario" --arg scenario_sha "$scenario_sha" \
+          --arg fixture "$fixture" --arg fixture_sha "$fixture_sha" --argjson fixture_bytes "$fixture_bytes" \
+          --slurpfile observations "$rows" '
+          {schema_version: 1, source_sha: $source, candidate_sha256: $candidate, rust_ci_run_id: $run,
+           rust_ci_attempt: $attempt, release_qualified: false,
+           source_contract: {obligation: "scenario:D6-J01", source: $scenario, sha256: $scenario_sha, status: "unresolved"},
+           measured_scope: ["packaged_cpu_capability_round_trip", "packaged_cli_h264_quickstart"],
+           input: {fixture: $fixture, sha256: $fixture_sha, bytes: $fixture_bytes}, observations: $observations}
+        ' > "$work/candidate-package-smoke.json"

@@ -523,14 +523,23 @@ impl Engine {
 }
 
 fn verify_png(bytes: &[u8], cancel: &CancellationToken) -> Result<()> {
+    verify_rgba_png(bytes, preview::WIDTH as u32, preview::HEIGHT as u32, cancel)
+}
+
+pub(super) fn verify_rgba_png(
+    bytes: &[u8],
+    width: u32,
+    height: u32,
+    cancel: &CancellationToken,
+) -> Result<()> {
     let invalid = || {
         DomainError::new(
             "FRAME_UNAVAILABLE",
             "The encoder returned no complete preview PNG",
         )
     };
-    let width = (preview::WIDTH as u32).to_be_bytes();
-    let height = (preview::HEIGHT as u32).to_be_bytes();
+    let width = width.to_be_bytes();
+    let height = height.to_be_bytes();
     if !bytes.starts_with(b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR")
         || bytes.get(16..20) != Some(width.as_slice())
         || bytes.get(20..24) != Some(height.as_slice())

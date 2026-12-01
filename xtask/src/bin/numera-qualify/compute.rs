@@ -55,15 +55,19 @@ impl Queue<'_> {
         }))
     }
 
-    // Probe the existing native command boundary with a deliberately unsupported field.
+    // The full typed request must fail at the required-device admission boundary.
     async fn gpu_request_is_rejected(&self, directory: &Path) -> Result<()> {
-        let output = directory.join("unsupported.mp4");
-        let request = directory.join("unsupported.json");
-        let mut invalid = self.encode_request(&output)?;
-        invalid["settings"]["compute"] = json!({"mode": "gpu_required", "stages": ["encode"]});
+        let output = directory.join("unavailable-gpu.mkv");
+        let request = directory.join("unavailable-gpu.json");
         let request_body = json!({
             "api_version": 1, "request_id": "owner-cpu-negative",
-            "command": {"id":"media.encode","version":1}, "params": invalid
+            "command": {"id":"media.encode","version":1},
+            "params": {"asset_id":self.asset,"output":text(&output)?,"settings":{
+                "video_stream":0,"container":"matroska","preset":"balanced",
+                "audio":{"kind":"drop"},"compute":{"mode":"gpu_required",
+                    "device":"GPU-8932f937-d72c-4106-c12f-20bd9faed9f6",
+                    "stages":["encode"],"profile":"h264_nvenc_cqp18"}
+            }}
         });
         fs::write(&request, serde_json::to_vec(&request_body)?)?;
         let args = [
@@ -83,14 +87,12 @@ impl Queue<'_> {
         )
         .await
         .err()
-        .context("Unsupported GPU settings were accepted")?;
+        .context("Unapproved GPU execution was accepted")?;
         ensure!(
             refusal.code == "PROCESS_FAILED"
-                && refusal.message.contains("VALIDATION_ERROR")
-                && refusal.message.contains("unknown field")
-                && refusal.message.contains("compute")
+                && refusal.message.contains("GPU_ROUTE_UNAVAILABLE")
                 && !output.try_exists()?,
-            "Unsupported compute request did not reach the typed validation boundary"
+            "The strict request did not reach the GPU admission boundary"
         );
         Ok(())
     }
@@ -348,12 +350,12 @@ async fn run_cases(
         "concurrent_request_admission": "two_distinct_accepted_jobs",
         "active_cancellation": cancellation,
         "completed_job_cancel_retained_output": true,
-        "unsupported_compute_field_rejected": true,
+        "unavailable_required_gpu_rejected": true,
         "pending_gpu_cases": [
-            {"id":"application_gpu_required","status":"not_run","reason":"Native encode exposes CPU controls only"},
-            {"id":"application_auto_gpu_to_cpu","status":"not_run","reason":"Native encode exposes no equivalent GPU fallback policy"},
-            {"id":"application_gpu_filter_render","status":"not_run","reason":"Native preview and export do not select a GPU filter route"},
-            {"id":"application_gpu_concurrency_and_cancel","status":"not_run","reason":"Native owner has no device-budgeted GPU job route"}
+            {"id":crate::preflight_contract::GPU_PENDING[0],"status":"not_run","reason":"Approved native GPU execution needs matching device admission"},
+            {"id":crate::preflight_contract::GPU_PENDING[1],"status":"not_run","reason":"Native encode exposes no equivalent GPU fallback policy"},
+            {"id":crate::preflight_contract::GPU_PENDING[2],"status":"not_run","reason":"Native preview and export do not select a GPU filter route"},
+            {"id":crate::preflight_contract::GPU_PENDING[3],"status":"not_run","reason":"Native owner has no device-budgeted GPU job route"}
         ]
     }))
 }

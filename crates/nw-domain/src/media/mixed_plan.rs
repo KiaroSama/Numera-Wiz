@@ -27,6 +27,8 @@ pub struct MixedOutput {
     pub video_codec: VideoCodec,
     pub audio_codec: AudioCodec,
     pub destination: Destination,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub captions: Option<CaptionMux>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -64,6 +66,8 @@ pub struct MixedPayload {
     pub tools: MixedTools,
     pub output: MixedOutput,
     pub resources: MixedResources,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub captions: Option<MuxedCaptions>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -175,6 +179,17 @@ impl MediaPlanV2 {
         tools: MixedTools,
         review: MixedReview<'_>,
     ) -> Result<Self> {
+        Self::compile_with_captions(request, capture, sources, tools, None, review)
+    }
+
+    pub fn compile_with_captions(
+        request: &RenderContractV2,
+        capture: MixedCapture,
+        sources: Vec<BoundSource>,
+        tools: MixedTools,
+        captions: Option<MuxedCaptions>,
+        review: MixedReview<'_>,
+    ) -> Result<Self> {
         if capture.sequence_id != request.sequence_id
             || capture.project_revision != request.revision
             || capture.range != request.range
@@ -207,6 +222,7 @@ impl MediaPlanV2 {
                 tools,
                 output: request.output.clone(),
                 resources,
+                captions,
             },
         };
         plan.hash = plan.digest()?;
@@ -240,6 +256,17 @@ impl MediaPlanV2 {
         }
         let graph = compile_mixed_graph(&payload.capture)?;
         source_set(&payload.capture, &payload.sources)?;
+        match (payload.output.captions, &payload.captions) {
+            (Some(CaptionMux::Subrip), Some(captions)) => {
+                captions.validate(payload.capture.range)?
+            }
+            (None, None) => {}
+            _ => {
+                return Err(invalid(
+                    "Mixed caption intent differs from the reviewed cue snapshot",
+                ));
+            }
+        }
         if payload.graph != graph
             || payload.resources != resources(&payload.capture, &graph, payload.sources.len())?
         {

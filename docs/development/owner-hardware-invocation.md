@@ -206,4 +206,6 @@ the report and its receipt under a new directory in your Documents folder.
 A receipt proves which bytes the harness recorded. The associated report
 contains the device and driver observations, passed and failed cases, and
 fixture identities. You can review it before sharing the report, its receipt,
-and the printed receipt SHA-256. The command performs downloads only.
+and the printed receipt SHA-256. The command performs downloads only. Submit the reviewed files through the
+protected owner import using their exact bytes.
+[Import a completed hardware preflight](release-evidence.md#import-a-completed-hardware-preflight)

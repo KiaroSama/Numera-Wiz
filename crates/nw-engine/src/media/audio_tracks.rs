@@ -126,6 +126,18 @@ impl Engine {
         indices: &[u32],
         cancel: CancellationToken,
     ) -> Result<AudioTrackReport> {
+        self.compare_captured_audio_tracks(asset, source, indices, cancel)
+            .await
+            .map(|(report, _)| report)
+    }
+
+    pub(super) async fn compare_captured_audio_tracks(
+        &self,
+        asset: &Asset,
+        source: SourceStamp,
+        indices: &[u32],
+        cancel: CancellationToken,
+    ) -> Result<(AudioTrackReport, SourceStamp)> {
         if !(2..=MAX_TRACKS).contains(&indices.len())
             || indices.iter().collect::<BTreeSet<_>>().len() != indices.len()
         {
@@ -219,12 +231,15 @@ impl Engine {
                     "Registered source changed during audio comparison",
                 ));
             }
-            Ok(AudioTrackReport {
-                asset_id,
-                source_sha256: expected.sha256,
-                tracks,
-                duplicate_groups,
-            })
+            Ok((
+                AudioTrackReport {
+                    asset_id,
+                    source_sha256: expected.sha256,
+                    tracks,
+                    duplicate_groups,
+                },
+                source,
+            ))
         })
         .await
     }

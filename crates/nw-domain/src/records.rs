@@ -61,6 +61,8 @@ pub struct Plan {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub avc_export: Option<crate::avc_export::Encode>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nvidia_binding: Option<crate::avc_export::NvidiaBinding>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub video_retime: Option<crate::video_retime::Retime>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub media_join: Option<crate::media_join::Join>,

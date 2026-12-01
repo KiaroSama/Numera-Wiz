@@ -1,4 +1,5 @@
 //! Short browser audition bytes remain tied to the current source and project authority.
+mod frame_export;
 mod program_monitor;
 use super::*;
 use nw_domain::{
@@ -348,6 +349,16 @@ impl Service {
         cancel: &CancellationToken,
     ) -> Result<(Arc<super::mixed::MixedInputs>, files::DirectoryStamp)> {
         let asset_count = program_source_count(capture)?;
+        self.prepare_captured_originals(context, capture, asset_count, cancel)
+    }
+
+    fn prepare_captured_originals(
+        &self,
+        context: &Context,
+        capture: &MixedCapture,
+        asset_count: usize,
+        cancel: &CancellationToken,
+    ) -> Result<(Arc<super::mixed::MixedInputs>, files::DirectoryStamp)> {
         let clips = capture.tracks.iter().flat_map(|track| &track.clips);
         let originals = Arc::new(self.bind_mixed_inputs(context, clips, cancel)?);
         let path = nw_platform::security::private_directory(
@@ -517,16 +528,7 @@ fn check_playback_range(range: TimeRange) -> Result<()> {
 }
 
 fn program_source_count(capture: &MixedCapture) -> Result<usize> {
-    let asset_count = capture
-        .tracks
-        .iter()
-        .flat_map(|track| &track.clips)
-        .filter_map(|clip| match &clip.source {
-            OccurrenceSource::Registered { asset_id, .. } => Some(asset_id.as_str()),
-            OccurrenceSource::SolidColor { .. } => None,
-        })
-        .collect::<BTreeSet<_>>()
-        .len();
+    let asset_count = captured_source_count(capture);
     if asset_count > PROGRAM_ORIGINALS
         || capture.settings.width > 1920
         || capture.settings.height > 1080
@@ -538,6 +540,19 @@ fn program_source_count(capture: &MixedCapture) -> Result<usize> {
         ));
     }
     Ok(asset_count)
+}
+
+fn captured_source_count(capture: &MixedCapture) -> usize {
+    capture
+        .tracks
+        .iter()
+        .flat_map(|track| &track.clips)
+        .filter_map(|clip| match &clip.source {
+            OccurrenceSource::Registered { asset_id, .. } => Some(asset_id.as_str()),
+            OccurrenceSource::SolidColor { .. } => None,
+        })
+        .collect::<BTreeSet<_>>()
+        .len()
 }
 
 fn program_time_left(start: Instant, budget: Duration) -> Result<Duration> {

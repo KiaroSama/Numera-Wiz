@@ -538,6 +538,7 @@ impl ImportedJob {
             preset: Preset::Balanced,
             audio,
             picture: changed.then_some(transform),
+            compute: None,
         };
         settings.validate()?;
         Ok(EncodeInput {
@@ -694,7 +695,30 @@ impl ImportedJob {
         })
     }
 
+    pub fn selects_configured_duplicates(&self) -> bool {
+        matches!(
+            self.get("audio_tracks"),
+            Some(Setting::Tracks {
+                selection: TrackChoice::Analyze {
+                    duplicates: true,
+                    silence: false
+                },
+            })
+        )
+    }
+
+    pub fn configured_duplicate_paths(&self) -> Result<(&Path, &Path)> {
+        if !self.selects_configured_duplicates() {
+            return Err(unsupported("audio_tracks"));
+        }
+        self.copy_paths_with_audio_analysis(true)
+    }
+
     pub fn copy_paths(&self) -> Result<(&Path, &Path)> {
+        self.copy_paths_with_audio_analysis(false)
+    }
+
+    fn copy_paths_with_audio_analysis(&self, duplicate_analysis: bool) -> Result<(&Path, &Path)> {
         if self.version != 1 || self.settings.len() > FIELDS.len() {
             return Err(DomainError::new(
                 "INVALID_JOB_DOCUMENT",
@@ -712,6 +736,13 @@ impl ImportedJob {
         }
         for name in ["audio_tracks", "subtitle_tracks"] {
             match self.get(name) {
+                Some(Setting::Tracks {
+                    selection:
+                        TrackChoice::Analyze {
+                            duplicates: true,
+                            silence: false,
+                        },
+                }) if name == "audio_tracks" && duplicate_analysis => (),
                 Some(Setting::Tracks {
                     selection: TrackChoice::Analyze { .. },
                 }) => return Err(unsupported(name)),
@@ -736,6 +767,7 @@ impl ImportedJob {
                     | "subtitle_tracks",
                     _,
                 ) => true,
+                ("detect_duplicate_audio", Setting::Enabled { value: true }) => duplicate_analysis,
                 ("output_format", Setting::Source) => same_extension(source, output),
                 ("output_format", Setting::Choice { value }) => output
                     .extension()
@@ -804,11 +836,40 @@ impl ImportedJob {
     }
 
     pub fn copy_intent(&self, streams: &[Stream]) -> Result<CleanIntent> {
+        self.copy_intent_with_audio(streams, None)
+    }
+
+    pub fn configured_duplicate_intent(
+        &self,
+        streams: &[Stream],
+        ordinals: Vec<u32>,
+    ) -> Result<CleanIntent> {
+        if !self.selects_configured_duplicates()
+            || ordinals.is_empty()
+                && streams
+                    .iter()
+                    .any(|stream| stream.kind == StreamKind::Audio)
+        {
+            return Err(unsupported("audio_tracks"));
+        }
+        let selection = if ordinals.is_empty() {
+            TrackChoice::None
+        } else {
+            TrackChoice::Ordinals { values: ordinals }
+        };
+        self.copy_intent_with_audio(streams, Some(&selection))
+    }
+
+    fn copy_intent_with_audio(
+        &self,
+        streams: &[Stream],
+        audio: Option<&TrackChoice>,
+    ) -> Result<CleanIntent> {
         let mut intent = CleanIntent::preserving_all();
         (intent.audio_selection, intent.audio_order) =
-            self.selection("audio_tracks", StreamKind::Audio, streams)?;
+            self.selection("audio_tracks", StreamKind::Audio, streams, audio)?;
         (intent.subtitle_selection, intent.subtitle_order) =
-            self.selection("subtitle_tracks", StreamKind::Subtitle, streams)?;
+            self.selection("subtitle_tracks", StreamKind::Subtitle, streams, None)?;
         if matches!(
             self.get("keep_source_metadata"),
             Some(Setting::Enabled { value: false })
@@ -833,17 +894,16 @@ impl ImportedJob {
         name: &str,
         kind: StreamKind,
         streams: &[Stream],
+        analyzed: Option<&TrackChoice>,
     ) -> Result<(Selection, Vec<u32>)> {
-        let (selector, order) = match self.get(name) {
-            Some(Setting::Tracks {
-                selection: TrackChoice::All,
-            }) => (Selector::All, Vec::new()),
-            Some(Setting::Tracks {
-                selection: TrackChoice::None,
-            }) => (Selector::None, Vec::new()),
-            Some(Setting::Tracks {
-                selection: TrackChoice::Ordinals { values },
-            }) => {
+        let choice = analyzed.or_else(|| match self.get(name) {
+            Some(Setting::Tracks { selection }) => Some(selection),
+            _ => None,
+        });
+        let (selector, order) = match choice {
+            Some(TrackChoice::All) => (Selector::All, Vec::new()),
+            Some(TrackChoice::None) => (Selector::None, Vec::new()),
+            Some(TrackChoice::Ordinals { values }) => {
                 let mut indices = streams
                     .iter()
                     .filter(|stream| stream.kind == kind)

@@ -1,4 +1,6 @@
 //! Explicit bounded media batches. Every candidate retains its own outcome and job.
+mod report_counts;
+
 use crate::{
     DomainError, Result,
     commands::CleanInput,
@@ -6,6 +8,7 @@ use crate::{
     file_times::FileTimeRequest,
     mux::{CleanAction, CleanIntent, Stream, StreamKind},
 };
+use report_counts::{Outcome, OutcomeCounts};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -287,7 +290,90 @@ pub struct BatchPlan {
     pub unresolved_policy: UnresolvedPolicy,
     pub unresolved: Vec<UnresolvedIndex>,
     pub items: Vec<PlannedItem>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder_intake: Option<FolderIntakeFailures>,
 }
+
+/// Probe or admission failures in the original folder snapshot have no child job.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct FolderIntakeFailures {
+    pub snapshot_id: String,
+    pub snapshot_hash: String,
+    pub failures: Vec<FolderIntakeFailure>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct FolderIntakeFailure {
+    /// Zero-based row within the authorized retained snapshot.
+    pub index: u32,
+    pub outcome: crate::ingest::FolderEntryOutcome,
+    pub error_code: String,
+}
+
+impl FolderIntakeFailures {
+    pub fn from_snapshot(snapshot: &crate::ingest::FolderSnapshot) -> Result<Option<Self>> {
+        use crate::ingest::FolderEntryOutcome::{ProbeFailed, Rejected};
+        let failures = snapshot
+            .entries
+            .iter()
+            .filter(|entry| matches!(entry.outcome, ProbeFailed | Rejected))
+            .map(|entry| {
+                let error = entry.error.as_ref().ok_or_else(|| {
+                    DomainError::new(
+                        "INVALID_RECORD",
+                        "An unsuccessful intake row needs its original error",
+                    )
+                })?;
+                Ok(FolderIntakeFailure {
+                    index: entry.index,
+                    outcome: entry.outcome,
+                    error_code: error.code.clone(),
+                })
+            })
+            .collect::<Result<Vec<_>>>()?;
+        Ok((!failures.is_empty()).then(|| Self {
+            snapshot_id: snapshot.id.clone(),
+            snapshot_hash: snapshot.hash.clone(),
+            failures,
+        }))
+    }
+
+    fn validate(&self) -> Result<()> {
+        use crate::ingest::{
+            FolderEntryOutcome::{ProbeFailed, Rejected},
+            MAX_FOLDER_ENTRIES,
+        };
+        if !identifier(&self.snapshot_id)
+            || !sha(&self.snapshot_hash)
+            || self.failures.is_empty()
+            || self.failures.len() > MAX_FOLDER_ENTRIES
+            || self
+                .failures
+                .windows(2)
+                .any(|entries| entries[0].index >= entries[1].index)
+            || self.failures.iter().any(|entry| {
+                entry.index as usize >= MAX_FOLDER_ENTRIES
+                    || !matches!(entry.outcome, ProbeFailed | Rejected)
+                    || !valid_error_code(&entry.error_code)
+            })
+        {
+            return Err(DomainError::new(
+                "INVALID_RECORD",
+                "Invalid frozen folder intake outcomes",
+            ));
+        }
+        Ok(())
+    }
+}
+
+fn valid_error_code(code: &str) -> bool {
+    !code.is_empty()
+        && code.len() <= 128
+        && code.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
+}
+
 fn identifier(value: &str) -> bool {
     !value.is_empty()
         && value.len() <= 128
@@ -321,6 +407,17 @@ impl BatchPlan {
                 "INVALID_PLAN",
                 "Invalid cleanup batch identity/version/bounds",
             ));
+        }
+        if let Some(intake) = &self.folder_intake {
+            intake.validate()?;
+            if self.failure_policy != FailurePolicy::ContinueWithRejected
+                || self.items.len() + intake.failures.len() > MAX_BATCH_ITEMS
+            {
+                return Err(DomainError::new(
+                    "INVALID_PLAN",
+                    "A continued folder batch requires its bounded intake failures",
+                ));
+            }
         }
         let encoded_len = serde_json::to_vec(self)
             .map_err(|_| DomainError::new("INVALID_PLAN", "Cannot encode batch record"))?
@@ -381,12 +478,7 @@ impl BatchPlan {
                 (Some(plan), Some(_), None)
                     if identifier(&plan.id) && sha(&plan.hash) && plans.insert(&plan.id) => {}
                 (None, None, Some(error))
-                    if !error.code.is_empty()
-                        && error.code.len() <= 128
-                        && error
-                            .code
-                            .bytes()
-                            .all(|c| c.is_ascii_alphanumeric() || c == b'_')
+                    if valid_error_code(&error.code)
                         && error.message.len() <= 2048
                         && error.field.as_ref().is_none_or(|field| field.len() <= 256) => {}
                 _ => {
@@ -472,14 +564,18 @@ impl BatchPlan {
             }
             semantic
         }).collect::<Vec<_>>();
-        let bytes = serde_json::to_vec(&(
+        let semantics = (
             self.schema_version,
             &self.data_root,
             self.failure_policy,
             self.unresolved_policy,
             &self.unresolved,
             semantic_items,
-        ))
+        );
+        let bytes = match &self.folder_intake {
+            Some(intake) => serde_json::to_vec(&(semantics, intake)),
+            None => serde_json::to_vec(&semantics),
+        }
         .map_err(|_| DomainError::new("INVALID_PLAN", "Cannot encode cleanup batch semantics"))?;
         if bytes.len() > 224 * 1024 {
             return Err(DomainError::new(
@@ -546,6 +642,8 @@ pub struct BatchPlanReview {
     pub unresolved_policy: UnresolvedPolicy,
     pub unresolved: Vec<UnresolvedIndex>,
     pub items: Vec<PlannedItemView>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder_intake: Option<FolderIntakeFailures>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct FolderBatchExclusion {
@@ -595,6 +693,14 @@ pub struct BatchSummary {
     pub total: usize,
     pub accepted_at: String,
 }
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum CleanupOutcome {
+    Remuxed,
+    CopiedUnchanged,
+    SkippedNoAudioMatch,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct ItemResult {
     pub index: u32,
@@ -606,10 +712,33 @@ pub struct ItemResult {
     pub artifact_id: Option<String>,
     pub source_bytes: String,
     pub output_bytes: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cleanup_outcome: Option<CleanupOutcome>,
     pub error: Option<crate::views::ErrorView>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub companion: Option<crate::ingest::FolderCompanionSource>,
 }
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+pub struct MediaResultCounts {
+    pub remuxed: usize,
+    pub copied_unchanged: usize,
+    pub skipped_no_audio_match: usize,
+    pub other_skipped: usize,
+    pub failed: usize,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+pub struct CompanionResultCounts {
+    pub total: usize,
+    pub copied: usize,
+    pub skipped: usize,
+    pub failed: usize,
+    pub cancelled: usize,
+    pub interrupted: usize,
+    pub successful_input_bytes: String,
+    pub successful_output_bytes: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct BatchResult {
     pub schema_version: u32,
@@ -628,25 +757,46 @@ pub struct BatchResult {
     pub successful_video_input_bytes: String,
     pub successful_video_output_bytes: String,
     pub successful_video_size_delta_bytes: String,
+    #[serde(default)]
+    pub media: MediaResultCounts,
+    #[serde(default)]
+    pub companions: CompanionResultCounts,
     pub items: Vec<ItemResult>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder_intake: Option<FolderIntakeFailures>,
 }
 impl BatchResult {
     pub fn finish_counts(&mut self) -> Result<()> {
-        if self.total != self.items.len() || self.total == 0 || self.total > MAX_BATCH_ITEMS {
+        let intake_failures = if let Some(intake) = &self.folder_intake {
+            intake.validate()?;
+            intake.failures.len()
+        } else {
+            0
+        };
+        if self.total != self.items.len() + intake_failures
+            || self.total == 0
+            || self.total > MAX_BATCH_ITEMS
+        {
             return Err(DomainError::new(
                 "INVALID_BATCH",
                 "Batch result must retain every bounded candidate",
             ));
         }
-        self.finished = 0;
+        self.finished = intake_failures;
         self.succeeded = 0;
         self.skipped = 0;
-        self.failed = 0;
+        self.failed = intake_failures;
         self.cancelled = 0;
         self.interrupted = 0;
         let mut input = 0u128;
         let mut output = 0u128;
+        let mut companion_input = 0u128;
+        let mut companion_output = 0u128;
+        let mut counts = OutcomeCounts::default();
+        let mut companions = CompanionResultCounts::default();
         for item in &self.items {
+            let companion = item.companion.is_some();
+            companions.total += usize::from(companion);
             if item.state.is_none() && item.error.is_none() {
                 return Err(DomainError::new(
                     "INVALID_BATCH",
@@ -673,15 +823,48 @@ impl BatchResult {
                                 "Successful batch member has no verified output size",
                             )
                         })?;
-                    if item.companion.is_none() {
+                    if companion {
+                        counts.record(Outcome::CompanionCopied);
+                        companion_input += u128::from(source_bytes);
+                        companion_output += u128::from(output_bytes);
+                    } else {
                         input += u128::from(source_bytes);
                         output += u128::from(output_bytes);
+                        match item.cleanup_outcome {
+                            Some(CleanupOutcome::Remuxed) => counts.record(Outcome::Remuxed),
+                            Some(CleanupOutcome::CopiedUnchanged) => {
+                                counts.record(Outcome::CopiedUnchanged);
+                            }
+                            _ => (),
+                        }
                     }
                 }
-                Some(crate::records::JobState::Skipped) => self.skipped += 1,
-                Some(crate::records::JobState::Failed) | None => self.failed += 1,
-                Some(crate::records::JobState::Cancelled) => self.cancelled += 1,
-                Some(crate::records::JobState::Interrupted) => self.interrupted += 1,
+                Some(crate::records::JobState::Skipped) => {
+                    self.skipped += 1;
+                    counts.record(if companion {
+                        Outcome::CompanionSkipped
+                    } else if item.cleanup_outcome == Some(CleanupOutcome::SkippedNoAudioMatch) {
+                        Outcome::NoAudioMatch
+                    } else {
+                        Outcome::Skipped
+                    });
+                }
+                Some(crate::records::JobState::Failed) | None => {
+                    self.failed += 1;
+                    counts.record(if companion {
+                        Outcome::CompanionFailed
+                    } else {
+                        Outcome::Failed
+                    });
+                }
+                Some(crate::records::JobState::Cancelled) => {
+                    self.cancelled += 1;
+                    companions.cancelled += usize::from(companion);
+                }
+                Some(crate::records::JobState::Interrupted) => {
+                    self.interrupted += 1;
+                    companions.interrupted += usize::from(companion);
+                }
                 _ => {}
             }
         }
@@ -697,6 +880,19 @@ impl BatchResult {
         self.successful_video_input_bytes = input.to_string();
         self.successful_video_output_bytes = output.to_string();
         self.successful_video_size_delta_bytes = (output as i128 - input as i128).to_string();
+        self.media = MediaResultCounts {
+            remuxed: counts.remuxed,
+            copied_unchanged: counts.copied_unchanged,
+            skipped_no_audio_match: counts.no_audio_match,
+            other_skipped: counts.skipped,
+            failed: counts.failed,
+        };
+        companions.copied = counts.companion_copied;
+        companions.skipped = counts.companion_skipped;
+        companions.failed = counts.companion_failed;
+        companions.successful_input_bytes = companion_input.to_string();
+        companions.successful_output_bytes = companion_output.to_string();
+        self.companions = companions;
         Ok(())
     }
 }
@@ -763,6 +959,11 @@ mod tests {
             artifact_id: output.map(|_| format!("job-{index}")),
             source_bytes: source.into(),
             output_bytes: output.map(String::from),
+            cleanup_outcome: match index {
+                1 => Some(CleanupOutcome::Remuxed),
+                3 => Some(CleanupOutcome::SkippedNoAudioMatch),
+                _ => None,
+            },
             companion: None,
             error: if index == 0 {
                 Some(crate::views::ErrorView {
@@ -792,7 +993,10 @@ mod tests {
             successful_video_input_bytes: String::new(),
             successful_video_output_bytes: String::new(),
             successful_video_size_delta_bytes: String::new(),
+            media: MediaResultCounts::default(),
+            companions: CompanionResultCounts::default(),
             items,
+            folder_intake: None,
         }
     }
     #[test]
@@ -813,12 +1017,30 @@ mod tests {
         assert_eq!(batch.successful_video_input_bytes, "100");
         assert_eq!(batch.successful_video_output_bytes, "40");
         assert_eq!(batch.successful_video_size_delta_bytes, "-60");
+        assert_eq!(batch.media.remuxed, 1);
+        assert_eq!(batch.media.skipped_no_audio_match, 1);
+        assert_eq!(batch.media.other_skipped, 0);
+        assert_eq!(batch.media.failed, 2);
+        assert_eq!(batch.companions.successful_output_bytes, "0");
         assert_eq!(batch.outcome, "partial_failure");
         batch.finish_counts().unwrap();
         assert_eq!(
             batch.finished, 6,
             "Inspection never accumulates repeated counts"
         );
+        batch.folder_intake = Some(FolderIntakeFailures {
+            snapshot_id: "folder-snapshot".into(),
+            snapshot_hash: "cd".repeat(32),
+            failures: vec![FolderIntakeFailure {
+                index: 2,
+                outcome: crate::ingest::FolderEntryOutcome::ProbeFailed,
+                error_code: "PROBE_FAILED".into(),
+            }],
+        });
+        batch.total += 1;
+        batch.finish_counts().unwrap();
+        assert_eq!((batch.finished, batch.failed, batch.succeeded), (7, 3, 1));
+        assert_eq!(batch.successful_video_size_delta_bytes, "-60");
         batch.items[1].output_bytes = None;
         assert!(
             batch.finish_counts().is_err(),
@@ -838,6 +1060,7 @@ mod tests {
             failure_policy: FailurePolicy::RejectAll,
             unresolved_policy: UnresolvedPolicy::Reject,
             unresolved: Vec::new(),
+            folder_intake: None,
             items: vec![PlannedItem {
                 companion: None,
                 index: 0,
@@ -874,6 +1097,7 @@ mod tests {
             "Creation and display audit does not change batch execution identity"
         );
         let mut raw = serde_json::to_value(&plan).unwrap();
+        assert!(raw.get("folder_intake").is_none());
         assert!(raw["items"][0].get("extraction").is_none());
         assert_eq!(
             serde_json::from_value::<BatchPlan>(raw.clone())
@@ -913,5 +1137,19 @@ mod tests {
             plan.unresolved[0].source_index, 0,
             "Original index zero is never a sentinel"
         );
+        plan.folder_intake = Some(FolderIntakeFailures {
+            snapshot_id: "folder-snapshot".into(),
+            snapshot_hash: "cd".repeat(32),
+            failures: vec![FolderIntakeFailure {
+                index: 2,
+                outcome: crate::ingest::FolderEntryOutcome::ProbeFailed,
+                error_code: "PROBE_FAILED".into(),
+            }],
+        });
+        assert_eq!(plan.validate_hash().unwrap_err().code, "INVALID_PLAN");
+        plan.hash = plan.digest().unwrap();
+        plan.admits_submission().unwrap();
+        plan.folder_intake.as_mut().unwrap().failures[0].error_code = "VIDEO_REQUIRED".into();
+        assert_eq!(plan.validate_hash().unwrap_err().code, "INVALID_PLAN");
     }
 }

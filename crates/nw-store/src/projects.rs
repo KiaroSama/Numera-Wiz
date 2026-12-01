@@ -5,6 +5,7 @@ use redb::ReadableTableMetadata;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 mod catalog;
+mod import_place;
 mod render;
 mod restoration;
 
@@ -239,6 +240,33 @@ impl Store {
         prepared: ProjectCommit,
         clock: impl FnOnce() -> Result<u64>,
     ) -> Result<Response> {
+        self.commit_project_records(principal, request, prepared, None, clock)
+    }
+
+    pub fn commit_import_and_place_with_clock(
+        &self,
+        principal: &str,
+        request: &Request,
+        prepared: ProjectCommit,
+        asset: nw_domain::records::Asset,
+        clock: impl FnOnce() -> Result<u64>,
+    ) -> Result<Response> {
+        self.commit_project_records(principal, request, prepared, Some(asset), clock)
+    }
+
+    fn commit_project_records(
+        &self,
+        principal: &str,
+        request: &Request,
+        prepared: ProjectCommit,
+        imported: Option<nw_domain::records::Asset>,
+        clock: impl FnOnce() -> Result<u64>,
+    ) -> Result<Response> {
+        if imported.is_some() != (request.command.id == domain::import_place::COMMAND) {
+            return Err(domain::invalid(
+                "Only import and place may insert an admitted asset with its project edit",
+            ));
+        }
         prepared.patch.validate()?;
         self.commit_composed_with_clock(principal, request, clock, |table, _now| {
             let mut header = prepared.header.clone(); let project = header.id.clone();
@@ -274,6 +302,7 @@ impl Store {
                 if domain::hash(raw.as_bytes()) != *expected_hash { return Err(DomainError::new("SOURCE_CHANGED", "Referenced acceptance fact changed")); }
             }
             if !creating && prepared.patch.changes.is_empty() && matches!(&prepared.history_action, HistoryAction::Normal) {
+                if imported.is_some() { return Err(domain::invalid("Import requires a placement in the same edit")); }
                 let history: ProjectHistory = table_value(table, &format!("project-history/{project}"))?.ok_or_else(|| DomainError::new("PROJECT_CORRUPT", "Project history checkpoint missing"))?;
                 return Ok(json!({"project_id":project,"base_revision":header.revision,"revision":header.revision,"operation_id":prepared.operation_id,"created":prepared.created,"changed_ids":[],"history":history.summary(),"no_change":true}));
             }
@@ -287,6 +316,9 @@ impl Store {
                 changes.insert(change.id.clone(), (before, after));
             }
             let mut rows: BTreeMap<String, Option<Vec<u8>>> = BTreeMap::new();
+            if let Some(asset) = imported {
+                import_place::stage_asset(table, &mut rows, &changes, &prepared.created, principal, asset)?;
+            }
             for (before, after) in changes.values() {
                 if let Some(entity) = before {
                     for (key, expected) in index_rows(table, &header, entity, &changes, false)? {
@@ -508,6 +540,7 @@ fn index_rows(
                 at: marker.at,
                 length: marker.length,
                 color: marker.color,
+                comment: marker.comment,
             })?,
         ));
     }
@@ -708,14 +741,37 @@ impl ProjectReadSnapshot {
         query: &str,
     ) -> Result<IndexedPage> {
         domain::label(query)?;
-        let mut page = self.bin_page(bin, after, limit, budget)?;
         let needle = query.to_lowercase();
+        self.bin_filtered_page(Some(bin), after, limit, budget, |name, _| {
+            name.to_lowercase().contains(&needle)
+        })
+    }
+    pub fn bin_filtered_page(
+        &self,
+        bin: Option<&EntityId>,
+        after: Option<&str>,
+        limit: usize,
+        budget: usize,
+        matches: impl Fn(&str, &str) -> bool,
+    ) -> Result<IndexedPage> {
+        let mut page = if let Some(bin) = bin {
+            self.bin_page(bin, after, limit, budget)?
+        } else {
+            self.index_page(
+                &format!("project-bin/{}/", self.header.id),
+                after,
+                limit,
+                budget,
+                0,
+            )?
+        };
         // Keep the original next key even when the scanned page has no match.
         for item in std::mem::take(&mut page.items) {
-            let name = item["name"].as_str().ok_or_else(|| {
-                DomainError::new("PROJECT_CORRUPT", "Bin index is missing a display name")
-            })?;
-            if name.to_lowercase().contains(&needle) {
+            let corrupt =
+                || DomainError::new("PROJECT_CORRUPT", "Bin index is missing item fields");
+            let name = item["name"].as_str().ok_or_else(corrupt)?;
+            let kind = item["kind"].as_str().ok_or_else(corrupt)?;
+            if matches(name, kind) {
                 page.items.push(item);
             }
         }
