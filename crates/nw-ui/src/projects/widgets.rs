@@ -407,7 +407,7 @@ impl WizApp {
                 }
             });
         if let Some(id) = open {
-            self.project_navigate(Navigation::Open(View::new(id)), ui.ctx());
+            self.project_navigate(Navigation::Open(Box::new(View::new(id))), ui.ctx());
         }
         ui.separator();
         self.project_status(ui);

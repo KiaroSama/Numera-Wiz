@@ -155,7 +155,7 @@ impl WizApp {
         }
         let mut open = true;
         egui::Window::new("Keyboard shortcuts")
-            .id(egui::Id::new("project-shortcut-settings"))
+            .id(egui::Id::unique("project-shortcut-settings"))
             .collapsible(false).resizable(true).open(&mut open)
             .show(ctx, |ui| {
                 let idle = self.request_idle();

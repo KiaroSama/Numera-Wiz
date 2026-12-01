@@ -109,7 +109,7 @@ fn ready() -> (WizApp, Arc<MockJsonClient>, egui::Context) {
     app.enter_projects(&ctx);
     assert_eq!(port.complete(catalog()).command.id, "projects.list");
     app.receive(&ctx);
-    app.project_navigate(Navigation::Open(View::new(PROJECT.into())), &ctx);
+    app.project_navigate(Navigation::Open(Box::new(View::new(PROJECT.into()))), &ctx);
     assert_eq!(port.complete(catalog()).command.id, "projects.list");
     app.receive(&ctx);
     let request = port.complete(summary(TICKET, "0"));
@@ -275,7 +275,7 @@ fn captured_scope_and_retry() {
     app.receive(&ctx);
     let pending_bytes = serde_json::to_vec(&app.pending.as_ref().unwrap().request).unwrap();
     app.project_navigate(Navigation::Cleanup, &ctx);
-    app.project_navigate(Navigation::Open(View::new(PROJECT.into())), &ctx);
+    app.project_navigate(Navigation::Open(Box::new(View::new(PROJECT.into()))), &ctx);
     app.mutate_project("history.redo", json!({}), &ctx);
     assert!(app.projects.active && port.empty());
     app.retry_pending(&ctx);
@@ -1059,7 +1059,7 @@ fn bounded_handle_tracking() {
     assert_eq!(app.projects.handles.len(), 4);
     assert_eq!(app.projects.handles[0].first_seen, first_seen);
     assert!(app.projects.remember_ticket("ticket-4", PROJECT).is_err());
-    app.project_navigate(Navigation::Open(View::new(PROJECT.into())), &ctx);
+    app.project_navigate(Navigation::Open(Box::new(View::new(PROJECT.into()))), &ctx);
     assert!(
         port.empty(),
         "Full unconfirmed metadata blocks more project opens"
@@ -2270,7 +2270,7 @@ fn clip_group_selection_and_requests() {
         if context == "leave" {
             app.leave_projects(&ctx);
         } else {
-            app.project_navigate(Navigation::Open(view), &ctx);
+            app.project_navigate(Navigation::Open(Box::new(view)), &ctx);
         }
         assert!(
             app.projects.clip_selection.is_none(),

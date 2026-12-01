@@ -471,7 +471,7 @@ impl WizApp {
                     );
                     let header_hit = ui.interact(
                         header,
-                        ui.id().with(("lane-track", track.id.as_str())),
+                        ui.scope_id().with(("lane-track", track.id.as_str())),
                         egui::Sense::click(),
                     );
                     let pointer_in_lane = ui.rect_contains_pointer(rail);
@@ -605,7 +605,7 @@ impl WizApp {
         }
         let hit = ui.interact(
             rect,
-            ui.id().with(("lane-clip", clip.id.as_str())),
+            ui.scope_id().with(("lane-clip", clip.id.as_str())),
             if allow_edit {
                 egui::Sense::click_and_drag()
             } else {

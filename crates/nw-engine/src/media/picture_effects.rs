@@ -282,8 +282,8 @@ impl Engine {
                 "Incomplete processed picture",
             ));
         }
-        let graph =
-            serde_json::to_vec(&args).map_err(|error| projects::invalid(error.to_string()))?;
+        let graph = serde_json::to_vec(args.as_slice())
+            .map_err(|error| projects::invalid(error.to_string()))?;
         Ok((output.stdout, Some(projects::hash(&graph))))
     }
 }

@@ -149,7 +149,7 @@ impl View {
 #[derive(Clone)]
 enum Navigation {
     Catalog,
-    Open(View),
+    Open(Box<View>),
     Cleanup,
 }
 #[derive(Clone)]
@@ -546,7 +546,7 @@ impl WizApp {
         if let Some(group) = self.projects.group.clone() {
             let mut view = self.projects.restored_view(&group);
             view.revision = None;
-            self.project_navigate(Navigation::Open(view), ctx);
+            self.project_navigate(Navigation::Open(Box::new(view)), ctx);
         } else {
             self.project_navigate(Navigation::Catalog, ctx);
         }
@@ -559,7 +559,7 @@ impl WizApp {
         if let Some(group) = &self.projects.group {
             view.revision = Some(group.key.revision.clone());
         }
-        self.project_navigate(Navigation::Open(view), ctx);
+        self.project_navigate(Navigation::Open(Box::new(view)), ctx);
     }
     fn project_search_bin(&mut self, query: Option<String>, ctx: &egui::Context) {
         if !self.project_ready() {
@@ -958,7 +958,7 @@ impl WizApp {
                             );
                         }
                         self.projects.staging = Some(Staging {
-                            view,
+                            view: *view,
                             group: None,
                             phase: Phase::Summary,
                         });
@@ -1059,7 +1059,7 @@ impl WizApp {
                     view.track = Some(identifier(&request.params, "target_track_id")?);
                     view.clip = Some(clip.into());
                 }
-                self.project_navigate(Navigation::Open(view), ctx);
+                self.project_navigate(Navigation::Open(Box::new(view)), ctx);
                 return Ok(());
             }
             Phase::Assets => {
@@ -1547,7 +1547,7 @@ impl WizApp {
                     // the destination track with a fresh ticket to retain the eight-binding cap.
                     let mut view = group.view.clone();
                     view.track = Some(clip.track_id.to_string());
-                    self.project_navigate(Navigation::Open(view), ctx);
+                    self.project_navigate(Navigation::Open(Box::new(view)), ctx);
                     return Ok(());
                 }
                 let effects: Vec<ClipEffect> = entity
