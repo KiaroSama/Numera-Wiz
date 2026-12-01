@@ -6,12 +6,16 @@ use tokio_util::sync::CancellationToken;
 mod affine_picture;
 #[path = "../../../test-support/media.rs"]
 mod fixture;
+#[path = "support/gif_export.rs"]
+mod gif_export;
 #[path = "../../../test-support/hosted_fixture_receipt.rs"]
 mod hosted_fixture_receipt;
 #[path = "support/mixed_render.rs"]
 mod mixed_render;
 #[path = "support/native_preview.rs"]
 mod native_preview;
+#[path = "support/native_range_estimate.rs"]
+mod native_range_estimate;
 #[path = "support/scene_analysis.rs"]
 mod scene_analysis;
 #[path = "support/signal_scopes.rs"]
@@ -577,12 +581,19 @@ async fn actual_copy_and_order_metadata_remux() {
     let scenes = scene_analysis::exercise(&engine, directory.path(), &token).await;
     check_normalized_pair(&engine, &media, &token).await;
     mixed_render::exercise(&engine, &media, &token).await;
+    let edited_gif = gif_export::exercise(&engine, &media, &token).await;
+    eprintln!("Edited two-range GIF: {edited_gif}");
     let edited_frame = mixed_render::anamorphic::exercise(&engine, &media, &token).await;
     eprintln!("Edited sequence frame: {edited_frame}");
+    let matrix_crop =
+        mixed_render::anamorphic::display_matrix::exercise(&engine, &media, &token).await;
+    eprintln!("Display matrix and authored crop: {matrix_crop}");
     let monitor_workspace =
         nw_platform::security::private_directory(&directory.path().join("monitor-fixture"))
             .unwrap();
     let scopes = signal_scopes::exercise(&engine, &monitor_workspace, &token).await;
+    let range = native_range_estimate::exercise(&engine, &media, &token).await;
+    eprintln!("Original video range samples: {range}");
     hosted_fixture_receipt::emit(
         "media-engine",
         &ffmpeg,

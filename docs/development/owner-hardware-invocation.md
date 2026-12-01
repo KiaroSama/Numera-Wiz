@@ -197,6 +197,43 @@ source used to generate that block.
     $harness = Join-Path $bundle 'numera-qualify.exe'
     Assert-Digest $harness $bundleManifest.harness_sha256
 
+    $contenderPath = $null
+    $contenderRoot = $null
+    $contenderManifest = $null
+    if ($bundleManifest.PSObject.Properties['application_fixtures_sha256']) {
+        $contenderArchive = Get-Archive $BundleRunId 'candidate.yml' 'numera-owner-application-fixtures' 64MB
+        if ($contenderArchive.RunAttempt -ne $bundleArchive.RunAttempt -or
+            $contenderArchive.ArtifactId -ceq $bundleArchive.ArtifactId) {
+            throw 'The prepared contender fixture does not belong to this bundle attempt.'
+        }
+        $contenderRoot = Join-Path $root 'application-fixtures'
+        Expand-PinnedArchive $contenderArchive.Path $contenderRoot 64MB
+        $contenderManifestPath = Join-Path $contenderRoot 'owner-application-fixtures.json'
+        $contenderManifest = Read-BoundedJson $contenderManifestPath 16KB
+        Assert-Digest $contenderManifestPath $bundleManifest.application_fixtures_sha256
+        $contender = $contenderManifest.fixture
+        if ($contenderManifest.schema_version -ne 1 -or
+            $contenderManifest.scope -cne 'hosted_cpu_prepared_packaged_nvenc_contender' -or
+            $contenderManifest.source_sha -cne $SourceCommit -or
+            $contenderManifest.candidate_sha256 -cne $bundleManifest.candidate_sha256 -or
+            $contenderManifest.application_sha256 -cne $candidate.owner_target.application_sha256 -or
+            $contenderManifest.profile_sha256 -cne $candidate.owner_target.profile_sha256 -or
+            $contenderManifest.hardware_exercised -isnot [bool] -or $contenderManifest.hardware_exercised -or
+            $contender.id -cne 'application_nvenc_contender_h264_720p' -or
+            $contender.filename -cne 'application-contender-h264-720p.mkv' -or
+            $contender.encoded.bytes -le 0 -or $contender.encoded.bytes -gt 62MB -or
+            $contender.clock.packet_count -ne 4800 -or $contender.clock.first_pts -ne 0 -or
+            $contender.clock.last_pts -ne 199958 -or $contender.clock.time_base -cne '1/1000' -or
+            @(Get-ChildItem -LiteralPath $contenderRoot -Force).Count -ne 2) {
+            throw 'The prepared contender fixture differs from this candidate or its fixed input scope.'
+        }
+        $contenderPath = Join-Path $contenderRoot 'application-contender-h264-720p.mkv'
+        if ((Get-Item -LiteralPath $contenderPath).Length -ne $contender.encoded.bytes) {
+            throw 'The prepared contender fixture has the wrong byte count.'
+        }
+        Assert-Digest $contenderPath $contender.encoded.sha256
+    }
+
     $windows = @($candidate.assets | Where-Object { $_.name -cmatch '^numera-wiz-[0-9]+\.[0-9]+\.[0-9]+-windows-x64\.zip$' })
     if ($windows.Count -ne 1) { throw 'The candidate has no unique Windows x64 ZIP.' }
     $osArchive = Get-Archive $CandidateRunId 'initial-release.yml' 'numera-release-owner-payload' 2GB
@@ -213,7 +250,9 @@ source used to generate that block.
     $application = Join-Path $root 'application'
     Expand-PinnedArchive $zipPath $application 4GB
     $receiptRoot = Join-Path $root 'receipt'
-    & $harness $bundlePath $BundleManifestSha256 $application $receiptRoot
+    $harnessArgs = @($bundlePath, $BundleManifestSha256, $application, $receiptRoot)
+    if ($contenderRoot) { $harnessArgs += $contenderRoot }
+    & $harness @harnessArgs
     $exitCode = $LASTEXITCODE
     $receiptPath = Join-Path $receiptRoot 'owner-preflight-receipt.json'
     if (!(Test-Path -LiteralPath $receiptPath -PathType Leaf)) {
@@ -244,6 +283,11 @@ source used to generate that block.
         $ownerReport.ffprobe.sha256 -cnotmatch '^[0-9a-f]{64}$') {
         throw 'The owner report differs from the verified candidate or its receipt.'
     }
+    if ($null -ne $contenderManifest -and
+        ($contenderManifest.fixture.ffmpeg_sha256 -cne $ownerReport.ffmpeg.sha256 -or
+         $contenderManifest.fixture.ffprobe_sha256 -cne $ownerReport.ffprobe.sha256)) {
+        throw 'The prepared contender fixture uses different packaged media components.'
+    }
     $applicationObservation = Join-Path $receiptRoot 'owner-application-nvenc-observation.json'
     $applicationReport = Read-BoundedJson $applicationObservation 32KB
     if ($applicationReport.schema_version -ne 1 -or
@@ -262,6 +306,36 @@ source used to generate that block.
         $applicationReport.qualifies_release -isnot [bool] -or $applicationReport.qualifies_release -or
         $applicationReport.observation.status -cnotin @('supported_and_passed', 'supported_but_failed', 'not_run', 'unavailable_on_this_device')) {
         throw 'The application observation does not match the verified candidate.'
+    }
+    $receiptDigest = (Get-FileHash -LiteralPath $receiptPath -Algorithm SHA256).Hash.ToLowerInvariant()
+    $lifecyclePath = Join-Path $receiptRoot 'owner-application-nvenc-lifecycle-observation.json'
+    $lifecycleReport = Read-BoundedJson $lifecyclePath 32KB
+    if ($lifecycleReport.schema_version -ne 1 -or
+        $lifecycleReport.scope -cne 'packaged_application_nvenc_lifecycle_observation' -or
+        $lifecycleReport.case_id -cne 'application_gpu_concurrency_and_cancel' -or
+        $lifecycleReport.source_sha -cne $SourceCommit -or
+        $lifecycleReport.owner_preflight_receipt_sha256 -cne $receiptDigest -or
+        $lifecycleReport.owner_preflight_report_sha256 -cne $receipt.report.sha256 -or
+        $lifecycleReport.candidate_sha256 -cne $receipt.candidate_sha256 -or
+        $lifecycleReport.bundle_manifest_sha256 -cne $BundleManifestSha256 -or
+        $lifecycleReport.application_sha256 -cne $ownerReport.application_sha256 -or
+        $lifecycleReport.profile_sha256 -cne $ownerReport.profile_sha256 -or
+        $lifecycleReport.harness_sha256 -cne $ownerReport.harness_sha256 -or
+        $lifecycleReport.fixtures_sha256 -cne $ownerReport.decode_fixtures_sha256 -or
+        $lifecycleReport.device_policy_sha256 -cne $ownerReport.device_policy_sha256 -or
+        $lifecycleReport.device_sha256 -cne $ownerReport.device_sha256 -or
+        $lifecycleReport.ffmpeg_sha256 -cne $ownerReport.ffmpeg.sha256 -or
+        $lifecycleReport.ffprobe_sha256 -cne $ownerReport.ffprobe.sha256 -or
+        $lifecycleReport.qualifies_release -isnot [bool] -or $lifecycleReport.qualifies_release -or
+        $lifecycleReport.observation.status -cnotin @('supported_and_passed', 'supported_but_failed', 'not_run')) {
+        throw 'The packaged lifecycle observation does not match the verified candidate.'
+    }
+    if ($lifecycleReport.observation.status -eq 'supported_and_passed' -or $lifecycleReport.contender_sha256) {
+        if (!$contenderManifest -or
+            $lifecycleReport.contender_manifest_sha256 -cne $bundleManifest.application_fixtures_sha256 -or
+            $lifecycleReport.contender_sha256 -cne $contenderManifest.fixture.encoded.sha256) {
+            throw 'The lifecycle observation does not match the prepared contender fixture.'
+        }
     }
     [pscustomobject]@{
         SourceCommit = $SourceCommit
@@ -283,11 +357,16 @@ source used to generate that block.
         LocalReport = $report
         ReportSha256 = $receipt.report.sha256
         LocalReceipt = $receiptPath
-        ReceiptSha256 = (Get-FileHash -LiteralPath $receiptPath -Algorithm SHA256).Hash.ToLowerInvariant()
+        ReceiptSha256 = $receiptDigest
         PreflightPassed = ($exitCode -eq 0 -and $receipt.all_observed_cases_passed -eq $true)
         PackagedNvencStatus = $applicationReport.observation.status
         LocalPackagedNvencObservation = $applicationObservation
         PackagedNvencObservationSha256 = (Get-FileHash -LiteralPath $applicationObservation -Algorithm SHA256).Hash.ToLowerInvariant()
+        PreparedContenderInput = $contenderPath
+        PreparedContenderSha256 = $contenderManifest.fixture.encoded.sha256
+        PackagedLifecycleStatus = $lifecycleReport.observation.status
+        LocalPackagedLifecycleObservation = $lifecyclePath
+        PackagedLifecycleObservationSha256 = (Get-FileHash -LiteralPath $lifecyclePath -Algorithm SHA256).Hash.ToLowerInvariant()
     }
 } -SourceCommit '<exact commit>' -CandidateRunId '<initial release run ID>' -BundleRunId '<owner candidate run ID>' -BundleManifestSha256 '<owner bundle manifest hash>'
 ```
@@ -304,3 +383,10 @@ The command also prints the status, local path and SHA-256 of the packaged
 application H.264 NVENC observation. That file records one reviewed profile
 for the same candidate, fixtures, media components and owner device. It stays
 separate from the preflight receipt and does not enter the protected import.
+The same command verifies the separate contender input and records a packaged
+lifecycle observation. An unavailable submission or a missed active window
+reports `not_run`. A passing observation requires contention between two
+actual packaged owners, cancellation with native settlement, and independent
+verification of the newly admitted output. The file stays local for review.
+If you share lifecycle evidence, send the JSON observation and its printed
+SHA-256. Keep the protected `nvenc-lifecycle` working folder on your PC.

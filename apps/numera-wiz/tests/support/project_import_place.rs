@@ -159,6 +159,16 @@ pub async fn verify(media: &fixture::Media, timeout: std::time::Duration) {
     assert_eq!(restored["project_revision"], "4");
     assert_eq!(restored["entity"], before_undo["entity"]);
     verify_project_labels(&mut reads, scope, sequence_id, track, created, &asset).await;
+    super::source_availability::verify(
+        cli,
+        scope,
+        project,
+        sequence_id,
+        track,
+        &created["source_id"],
+        &new_file,
+    )
+    .await;
 }
 
 async fn verify_project_labels(

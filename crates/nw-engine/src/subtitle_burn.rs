@@ -1,4 +1,6 @@
 //! Burn a held text subtitle into video using FFmpeg's libass filter.
+mod plain_text;
+
 use super::{Engine, Result, blocking, io_error, lower_remux, plan_digest, registered_object};
 use crate::{output_profile::OutputProfile, track_append::stage_dependency};
 use nw_domain::{
@@ -37,6 +39,7 @@ fn unsupported_text() -> DomainError {
         "Choose a SubRip text track or registered UTF-8 SRT. Bitmap subtitles cannot be rendered by this text workflow.",
     )
 }
+
 fn font_path(component: &FileIdentity) -> Result<PathBuf> {
     Path::new(&component.path)
         .parent()
@@ -458,7 +461,6 @@ impl Engine {
             builder.permissions(std::fs::Permissions::from_mode(0o700));
         }
         let directory = builder.tempdir_in(parent).map_err(io_error)?;
-        let font_dir = nw_platform::security::private_directory(&directory.path().join("fonts"))?;
         let mut originals = Vec::new();
         let output = directory.path().join("captions.srt");
         let original = match &burn.subtitle {
@@ -478,6 +480,9 @@ impl Engine {
             )?),
         };
         originals.extend(original);
+        let subtitle = files::SourceStamp::capture_resolved(&output)?;
+        plain_text::verify(&subtitle)?;
+        let font_dir = nw_platform::security::private_directory(&directory.path().join("fonts"))?;
         let font = font_dir.join(FONT);
         originals.push(stage_dependency(
             &burn.font,
@@ -495,7 +500,7 @@ impl Engine {
         Ok(StagedCaption {
             _directory: directory,
             originals,
-            subtitle: files::SourceStamp::capture_resolved(&output)?,
+            subtitle,
             font: files::SourceStamp::capture_resolved(&font)?,
             filter,
         })

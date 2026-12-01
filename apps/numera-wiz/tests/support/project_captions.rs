@@ -2,6 +2,9 @@
 use super::{Cli, fixture};
 use serde_json::json;
 
+#[path = "project_captions/edits.rs"]
+mod edits;
+
 pub async fn verify(cli: &Cli, media: &fixture::Media, scope: &str) {
     let project = cli
         .mutation(
@@ -275,108 +278,50 @@ pub async fn verify(cli: &Cli, media: &fixture::Media, scope: &str) {
     assert_eq!(exit, 0, "{current}");
     assert_eq!(current["result"]["document"], split_document);
     verify_matroska_captions(cli, media, project, sequence, scope).await;
-    verify_merge(cli, project, sequence, scope, split_document).await;
+    edits::verify(cli, project, sequence, scope, split_document).await;
+    verify_editor_annotation_render(cli, project, sequence, scope).await;
 }
 
-async fn verify_merge(cli: &Cli, project: &str, sequence: &str, scope: &str, original: &str) {
-    let mut merge = [
+async fn verify_editor_annotation_render(cli: &Cli, project: &str, sequence: &str, scope: &str) {
+    use nw_domain::commands::{ProjectRef, Request};
+
+    let mut render = [
         "timeline",
-        "merge-captions",
+        "render",
+        "--mixed",
         "--project",
         project,
-        "--expected-revision",
-        "7",
         "--sequence",
         sequence,
-        "--cue",
-        "2:375:625",
-        "--cue",
-        "3:750:1500",
-        "--join-text-policy",
-        "newline",
-        "--gap-policy",
-        "require_contiguous",
-        "--replay-scope",
-        scope,
-        "--idempotency-key",
-        "merge-cues",
-    ];
-    let (gapped, exit) = cli.human(&merge).await;
-    assert_ne!(exit, 0, "{gapped}");
-    assert_eq!(gapped["error"]["code"], "CAPTION_GAP_REQUIRES_POLICY");
-    assert!(gapped["receipt_id"].is_null());
-    merge[15] = "include_gaps";
-    merge[11] = "3:750:1499";
-    let (stale, exit) = cli.human(&merge).await;
-    assert_ne!(exit, 0, "{stale}");
-    assert_eq!(stale["error"]["code"], "STALE_CAPTION_CUE");
-    assert!(stale["receipt_id"].is_null());
-
-    merge[11] = "3:750:1500";
-    let (accepted, exit) = cli.human(&merge).await;
-    assert_eq!(exit, 0, "{accepted}");
-    assert_eq!(accepted["result"]["revision"], "8");
-    let mut request = nw_domain::commands::Request::query(
-        nw_domain::projects::captions::MERGE,
-        json!({
-            "sequence_id":sequence,"cues":[
-                {"number":2,"start_ms":375,"end_ms":625},
-                {"number":3,"start_ms":750,"end_ms":1500}
-            ],"join_text_policy":"newline","gap_policy":"include_gaps"
-        }),
-    );
-    request.project = Some(nw_domain::commands::ProjectRef {
-        id: project.into(),
-        expected_revision: Some("7".into()),
-    });
-    request.replay_scope = Some(scope.into());
-    request.idempotency_key = Some("merge-cues".into());
-    let replayed = cli.raw(&request).await;
-    assert_eq!(accepted["receipt_id"], replayed["receipt_id"]);
-
-    let mut read = [
-        "timeline",
-        "export-captions",
-        "--project",
-        project,
         "--revision",
-        "8",
-        "--sequence",
-        sequence,
+        "15",
+        "--start",
+        "1/4",
+        "--end",
+        "1",
     ];
-    let (current, exit) = cli.human(&read).await;
-    assert_eq!(exit, 0, "{current}");
-    let expected = concat!(
-        "1\n00:00:00,125 --> 00:00:00,375\nسلام دنیا\n\n",
-        "2\n00:00:00,375 --> 00:00:01,500\nسلام دنیا\n字幕の例\nsecond line\n"
+    let (baseline, exit) = cli.human(&render).await;
+    assert_eq!(exit, 0, "{baseline}");
+    let mut label = Request::query(
+        nw_domain::projects::asset_labels::UPDATE,
+        json!({"target_ids":[sequence],"label_id":"mango"}),
     );
-    assert_eq!(current["result"]["cue_count"], 2);
-    assert_eq!(current["result"]["language"], "fa-IR");
-    assert_eq!(current["result"]["document"], expected);
+    label.project = Some(ProjectRef {
+        id: project.into(),
+        expected_revision: Some("15".into()),
+    });
+    label.replay_scope = Some(scope.into());
+    label.idempotency_key = Some("caption-sequence-render-label".into());
+    let applied = cli.raw(&label).await;
+    assert_eq!(applied["ok"], true, "{applied}");
+    assert_eq!(applied["result"]["revision"], "16");
+    render[8] = "16";
+    let (labeled, exit) = cli.human(&render).await;
+    assert_eq!(exit, 0, "{labeled}");
     assert_eq!(
-        current["result"]["document_sha256"],
-        nw_domain::projects::hash(expected.as_bytes())
+        labeled["result"]["payload"]["graph"],
+        baseline["result"]["payload"]["graph"]
     );
-
-    let (undone, exit) = cli
-        .human(&[
-            "history",
-            "undo",
-            "--project",
-            project,
-            "--expected-revision",
-            "8",
-            "--replay-scope",
-            scope,
-            "--idempotency-key",
-            "merge-undo",
-        ])
-        .await;
-    assert_eq!(exit, 0, "{undone}");
-    read[5] = "9";
-    let (restored, exit) = cli.human(&read).await;
-    assert_eq!(exit, 0, "{restored}");
-    assert_eq!(restored["result"]["document"], original);
 }
 
 async fn verify_matroska_captions(

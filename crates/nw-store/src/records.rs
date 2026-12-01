@@ -610,6 +610,7 @@ impl Store {
                     ));
                 }
                 let job = Job {
+                    native_nvidia_closure: None,
                     remux_progress: None,
                     progress: None,
                     file_times: None,

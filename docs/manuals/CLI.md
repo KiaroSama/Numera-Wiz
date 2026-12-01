@@ -55,6 +55,8 @@ strict schemas and typed JSON responses as request/MCP. Run any command with
 |---|---|
 | `commands list` / `commands schema ID` | Inspect the active registry and one parameter schema. |
 | `media probe PATH` | Probe an authorized source. |
+| `media report --asset ID [--out PATH.html]` | Prepare an escaped HTML inventory from the registered probe and optionally save a verified new file. |
+| `media extract-cover --asset ID --stream-index INDEX [--out PATH]` | Extract one original attached Matroska PNG or JPEG up to 96 KiB and optionally save a verified new file. |
 | `media preview-frame --asset ID --stream INDEX --frame N` | Decode the selected video frame into a bounded 160 × 90 RGBA preview. |
 | `previews observe --asset ID --stream INDEX --frame N` | Return an inline PNG from the registered source monitor with exact observation metadata. |
 | `previews observe-timeline --project ID --revision REV --sequence ID --at NUM/DEN` | Return the selected committed timeline frame as an inline PNG with sequence and source timing. |
@@ -211,9 +213,10 @@ using both the declared duration and the authenticated original packet span.
 This is a packet-size and bitrate check. The planner retains a track when its
 timing is unverified or the classifications differ. If every track qualifies
 for removal, it retains the first non-empty original track, or the first
-original track if all are empty. Combined `de` and `ed` settings remain
-available in import reports and receive an unsupported-profile error when
-planned.
+original track if all are empty. Use either `audio_tracks=de` or `audio_tracks=ed`
+to apply both rules in one review. Both spellings use the same selection.
+Duplicate checks preserve tracks with different timing or metadata. Sparse
+checks use original packet sizes and clocks.
 
 ```text
 numera-wiz jobs plan --asset REGISTERED_ID --file imported-job.json
@@ -225,6 +228,18 @@ Missing fields and unsupported settings return a field error. Import itself
 continues to describe all 40 fields.
 
 ## Canonical operations
+
+Use the absolute original stream index for `media extract-cover`. In the
+desktop or browser app, open **Attached cover** below **Original stream
+inventory**, choose the matching PNG or JPEG stream, then prepare and save
+the image. The MCP query `cover.extract` returns the same encoded bytes and
+SHA-256. The operation reads the verified registered original without
+changing it. Timed picture, ordinary file attachments, and font attachments
+are outside this command's scope.
+
+`media report` exports declared container and stream metadata from one
+registered probe. It identifies the registered source digest and caps the
+escaped HTML at 32 KiB. Use the analysis commands to measure the media.
 
 `media compare-video` accepts one to eight frames. Use `--reference-start`
 and `--candidate-start` for zero-based positions in the original video
@@ -350,6 +365,10 @@ Review `added_tracks` for the source digest, original stream indices, and first
 output index of each group. Submit the returned plan ID and hash through
 `jobs submit`. The executor independently compares packet data, timing and codec
 parameters for each retained and appended stream before publishing.
+
+For Matroska with a trailing group of TrueType attachments tagged
+`application/x-truetype-font`, the review places additions before the original
+attachments. The output preserves font bytes, attachment tags and chapter times.
 
 An original MP4/M4V with qualified MPEG-4 Part 2 video can append one AAC-LC
 audio track from a registered self-contained M4A. The track must start at zero,
@@ -1038,6 +1057,8 @@ the installed DejaVu Sans font and an ordinary registered Matroska FFV1
 picture. Register a UTF-8 SRT file as a separate input, or select an embedded
 SubRip stream by its original stream index. The output encodes the picture
 in lossless FFV1 and copies each selected compatible audio track.
+Use plain Unicode cues. Execution rejects inline formatting, font overrides,
+legacy styling commands and explicit positioning with `SUBTITLE_STYLE_UNSUPPORTED`.
 
 ```json
 {
@@ -1256,3 +1277,35 @@ requires matching packet payloads and timestamps across all streams and
 a SHA-256 match of the selected stream's native decoded YUV samples. The verifier
 also reads the coded range independently from the container. Sources with
 ambiguous input signaling or in-band changes that alter packet bytes are rejected.
+
+
+### Export a two-range GIF
+
+```text
+numera-wiz timeline export-gif --project PROJECT --sequence SEQUENCE --revision REVISION --first-start 0 --first-end 1 --second-start 2 --second-end 3 --width 160 --fps 10 --loop-forever --out /exports/timeline.gif
+```
+
+The canonical command is `timeline.gif`. Pass the same two half-open times in
+`keep_ranges` and set `settings.palette_policy` to `full_frame`. The output
+uses the captured sequence's picture graph and applies the same retained frames
+to palette analysis and encoding. The receipt includes byte count, raster,
+cadence, picture graph and palette digests. With no destination, the bounded
+structured response includes the GIF as Base64.
+
+### Estimate original video range
+
+```text
+numera-wiz video-signaling estimate --asset ID --stream 0 --stride 30
+```
+
+The canonical command is `video-signaling.estimate`. Use a stride of 5, 30 or
+120 decoded frames. It starts at frame zero of the selected registered stream
+and reports sampled frame indices, native Y/Cb/Cr codes, declared range and
+median luma extrema. The corresponding Cleanup panel is **Estimate original
+video range**.
+
+The CPU profile reads native 8-bit 4:2:0 video up to 2,073,600 pixels from
+files up to 512 MiB. It keeps up to 128 samples. The receipt distinguishes
+a complete scan at the selected stride from a scan stopped by its sample
+budget or processing deadline. Limited-compatible and possible full-range
+samples can coexist. The heuristic cannot establish the intended range.

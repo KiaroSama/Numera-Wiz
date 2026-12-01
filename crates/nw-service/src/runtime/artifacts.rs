@@ -316,6 +316,7 @@ mod tests {
         std::fs::hard_link(&output, &proof).unwrap();
         let identity = files::identity(&output, &CancellationToken::new()).unwrap();
         let job = Job {
+            native_nvidia_closure: None,
             remux_progress: None,
             progress: None,
             file_times: None,

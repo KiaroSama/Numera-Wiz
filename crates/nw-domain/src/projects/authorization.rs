@@ -97,11 +97,15 @@ pub fn requirements(command: &str) -> Option<AuthorizationRequirements> {
         | "sequences.inspect"
         | crate::projects::clipboard::COPY
         | "markers.wave_projection"
+        | crate::projects::marker_csv::COMMAND
         | crate::projects::through_edits::COMMAND
         | crate::projects::reverse_match::COMMAND
+        | crate::projects::source_timecode::COMMAND
+        | crate::projects::source_availability::COMMAND
         | "timeline.render"
         | "timeline.preview_frame"
         | crate::preview::FRAME_EXPORT_COMMAND
+        | crate::gif_export::COMMAND
         | crate::scopes::COMMAND
         | crate::scopes::STATISTICS_COMMAND
         | crate::preview::PROGRAM_SEGMENT_COMMAND
@@ -118,11 +122,15 @@ pub fn requirements(command: &str) -> Option<AuthorizationRequirements> {
         | crate::projects::notes::UPDATE
         | crate::projects::asset_log::UPDATE
         | crate::projects::asset_labels::UPDATE
+        | crate::projects::source_timecode::UPDATE
         | crate::projects::relink::APPLY
         | crate::projects::captions::UPDATE
         | crate::projects::captions::SPLIT
         | crate::projects::captions::RETIME
         | crate::projects::captions::MERGE
+        | crate::projects::captions::REMOVE
+        | crate::projects::captions::ADD
+        | crate::projects::captions::MOVE
         | "sequences.create"
         | "clips.place"
         | "clips.place_patched"
@@ -184,14 +192,18 @@ pub fn requirements(command: &str) -> Option<AuthorizationRequirements> {
             | crate::projects::captions::EXPORT
             | "timeline.preview_frame"
             | crate::preview::FRAME_EXPORT_COMMAND
+            | crate::gif_export::COMMAND
             | crate::scopes::COMMAND
             | crate::scopes::STATISTICS_COMMAND
             | crate::preview::PROGRAM_SEGMENT_COMMAND
             | crate::preview::PROGRAM_PLAYBACK_COMMAND
             | "timeline.render_mixed"
             | "markers.wave_projection"
+            | crate::projects::marker_csv::COMMAND
             | crate::projects::through_edits::COMMAND
             | crate::projects::reverse_match::COMMAND
+            | crate::projects::source_timecode::COMMAND
+            | crate::projects::source_availability::COMMAND
             | "interchange.edl.export"
             | "interchange.fcp7.export"
             | "interchange.fcpxml.export"
@@ -215,12 +227,15 @@ pub fn requirements(command: &str) -> Option<AuthorizationRequirements> {
         command,
         "clips.place"
             | crate::projects::reverse_match::COMMAND
+            | crate::projects::source_timecode::COMMAND
+            | crate::projects::source_availability::COMMAND
             | crate::projects::package_plan::COMMAND
             | crate::projects::relink::REVIEW
             | crate::projects::relink::APPLY
             | crate::projects::import_place::COMMAND
             | crate::projects::asset_log::INSPECT
             | crate::projects::asset_log::UPDATE
+            | crate::projects::source_timecode::UPDATE
             | crate::scene_analysis::APPLY_COMMAND
             | crate::scene_analysis::PLACE_COMMAND
             | "clips.place_patched"
@@ -237,6 +252,7 @@ pub fn requirements(command: &str) -> Option<AuthorizationRequirements> {
             | "clips.slide"
             | "timeline.preview_frame"
             | crate::preview::FRAME_EXPORT_COMMAND
+            | crate::gif_export::COMMAND
             | crate::scopes::COMMAND
             | crate::scopes::STATISTICS_COMMAND
             | crate::preview::PROGRAM_SEGMENT_COMMAND

@@ -1,3 +1,5 @@
+mod estimate;
+
 use crate::{Action, WizApp};
 use eframe::egui;
 use nw_domain::{
@@ -8,6 +10,7 @@ use nw_domain::{
 #[derive(Default)]
 pub(crate) struct VideoSignalForm {
     stream: Option<u32>,
+    estimate: estimate::RangeForm,
 }
 
 impl WizApp {
@@ -68,5 +71,6 @@ impl WizApp {
                 );
             }
         });
+        self.original_range_estimate_panel(ui, asset);
     }
 }

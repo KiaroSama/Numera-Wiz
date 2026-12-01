@@ -14,6 +14,8 @@ pub const WIDTH: usize = 160;
 pub const HEIGHT: usize = 90;
 pub const RGBA_BYTES: usize = WIDTH * HEIGHT * 4;
 pub const MAX_FRAME: u32 = 1_000_000;
+pub mod nvdec;
+
 pub const OBSERVE_COMMAND: &str = "previews.observe";
 pub const FRAME_EXPORT_COMMAND: &str = "media.frame.export";
 pub const MAX_INLINE_PNG_BYTES: usize = 96 * 1024;
@@ -23,13 +25,15 @@ pub const MAX_MCP_OBSERVATION_BYTES: usize = 768 * 1024;
 pub const PNG_MIME_TYPE: &str = "image/png";
 pub const WAVE_MIME_TYPE: &str = "audio/wav";
 
-#[derive(Deserialize, JsonSchema)]
+#[derive(Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct FrameInput {
     pub asset_id: String,
     pub stream_index: u32,
     #[schemars(range(max = 1000000))]
     pub frame: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compute: Option<nvdec::ComputePolicy>,
 }
 
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
@@ -43,6 +47,8 @@ pub struct Frame {
     pub height: usize,
     #[schemars(length(min = 76800, max = 76800))]
     pub rgba_base64: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub native_nvdec: Option<nvdec::Receipt>,
 }
 
 #[derive(Deserialize, JsonSchema)]

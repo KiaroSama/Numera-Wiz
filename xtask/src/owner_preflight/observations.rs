@@ -34,7 +34,7 @@ fn known_status<'a>(row: &'a Value, allowed: &[&str]) -> Result<&'a str> {
     Ok(status)
 }
 
-fn stream(row: &Value, codec: &str, depth: usize, frames: usize) -> Result<()> {
+pub(super) fn stream(row: &Value, codec: &str, depth: usize, frames: usize) -> Result<()> {
     fields(
         row,
         &[
@@ -189,7 +189,7 @@ fn decode_case(
     Ok(())
 }
 
-fn mirror_frames(frames: &[Value]) -> Result<()> {
+pub(super) fn mirror_frames(frames: &[Value]) -> Result<()> {
     for frame in frames {
         fields(frame, &["squared_error", "max_sample_error", "samples"])?;
         ensure!(

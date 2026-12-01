@@ -20,11 +20,19 @@ fn expected_still() -> Vec<u8> {
     expected
 }
 
+pub(super) fn verify_original_witness(pixels: &[u8]) {
+    assert!(
+        pixels == expected_still().as_slice(),
+        "Decoded pixels do not match the independent spatial oracle"
+    );
+}
+
 pub(super) async fn compare_pixels_and_clock(
     engine: &Engine,
     output: &Path,
     poster: &Path,
     png: &[u8],
+    check_pixels: impl FnOnce(&[u8]),
     cancel: &CancellationToken,
 ) -> Value {
     std::fs::write(poster, png).unwrap();
@@ -32,7 +40,7 @@ pub(super) async fn compare_pixels_and_clock(
         Path::new(&engine.ffprobe.path),
         &[
             "-v", "error", "-select_streams", "v:0", "-show_frames", "-show_streams", "-show_entries",
-            "stream=width,height,sample_aspect_ratio,display_aspect_ratio,time_base,r_frame_rate:frame=pts",
+            "stream=width,height,sample_aspect_ratio,display_aspect_ratio,time_base,r_frame_rate:stream_side_data=side_data_type:frame=pts",
             "-of", "json", output.to_str().unwrap(),
         ].map(str::to_owned),
         TEST_DEADLINE,
@@ -65,44 +73,51 @@ pub(super) async fn compare_pixels_and_clock(
     );
 
     let selected = format!("select=eq(n\\,{STILL_FRAME})");
-    let expected = expected_still();
-    let digest = hex::encode(Sha256::digest(&expected));
-    for (path, filter) in [(output, selected.as_str()), (poster, "null")] {
-        let pixels = ffmpeg(
-            engine,
-            &[
-                "-i",
-                path.to_str().unwrap(),
-                "-map",
-                "0:v:0",
-                "-vf",
-                filter,
-                "-frames:v",
-                "1",
-                "-pix_fmt",
-                "rgba",
-                "-c:v",
-                "rawvideo",
-                "-threads",
-                "1",
-                "-f",
-                "rawvideo",
-                "pipe:1",
-            ],
-            cancel,
-        )
-        .await;
-        assert_eq!(hex::encode(Sha256::digest(&pixels)), digest);
-        assert!(
-            pixels == expected,
-            "Decoded pixels do not match the independent spatial oracle"
-        );
-    }
+    assert!(
+        probe["streams"][0]["side_data_list"]
+            .as_array()
+            .is_none_or(|entries| !entries
+                .iter()
+                .any(|entry| entry["side_data_type"] == "Display Matrix"))
+    );
+    let rendered = decode(engine, output, &selected, cancel).await;
+    assert_eq!(rendered.len(), WIDTH * HEIGHT * 4);
+    let png = decode(engine, poster, "null", cancel).await;
+    assert!(rendered == png, "PNG and published FFV1 frame differ");
+    check_pixels(&rendered);
+    let digest = hex::encode(Sha256::digest(&rendered));
     json!({
-        "source_sar":"2:1", "output_width":WIDTH, "output_height":HEIGHT,
+        "output_width":WIDTH, "output_height":HEIGHT,
         "output_sar":"1:1", "output_display_aspect":"4:3", "output_rate":"30000/1001",
         "output_time_base":"1/1000", "verified_video_frames":timestamps.len(),
         "poster_frame":STILL_FRAME, "poster_pts_ms":timestamps[STILL_FRAME as usize],
-        "identical_rgba_bytes":expected.len(), "rgba_sha256":digest,
+        "identical_rgba_bytes":rendered.len(), "rgba_sha256":digest,
     })
+}
+
+async fn decode(engine: &Engine, path: &Path, filter: &str, cancel: &CancellationToken) -> Vec<u8> {
+    ffmpeg(
+        engine,
+        &[
+            "-i",
+            path.to_str().unwrap(),
+            "-map",
+            "0:v:0",
+            "-vf",
+            filter,
+            "-frames:v",
+            "1",
+            "-pix_fmt",
+            "rgba",
+            "-c:v",
+            "rawvideo",
+            "-threads",
+            "1",
+            "-f",
+            "rawvideo",
+            "pipe:1",
+        ],
+        cancel,
+    )
+    .await
 }

@@ -35,58 +35,50 @@ impl Engine {
             ));
         }
 
-        let mut pairs = Vec::new();
-        let source = if audio.len() > 1 {
-            let indices: Vec<_> = audio.iter().map(|stream| stream.index).collect();
-            let admission::RegisteredInput {
-                input,
+        if audio.len() < 2 {
+            return Ok((
+                audio_policy::keep_original_ordinals(audio.len(), Vec::new())?,
                 source,
-                expected,
-                length,
-            } = admission::registered_stream(
-                asset,
-                source,
-                indices[0],
-                StreamKind::Audio,
-                cancel.clone(),
-            )
-            .await?;
-            identities(self, cancel.clone()).await?;
-            source.revalidate()?;
-            let packets = preservation::audio_packet_facts(
-                self,
-                input,
-                &asset.probe,
-                &indices,
-                mode == ConfiguredAudioMode::Sparse,
-                cancel.clone(),
-            )
-            .await?;
-            let sizes = indices
-                .iter()
-                .map(|index| packets.get(index).map_or(-1, |entry| entry.bytes))
-                .collect();
-            let durations: Vec<_> = indices
-                .iter()
-                .map(|index| duration(asset, *index))
-                .collect();
-            if mode == ConfiguredAudioMode::Sparse {
-                let packet_durations: Vec<_> = indices
-                    .iter()
-                    .map(|index| {
-                        packets
-                            .get(index)
-                            .and_then(|fact| fact.duration)
-                            .map_or(-1.0, duration_as_seconds)
-                    })
-                    .collect();
-                let ordinals =
-                    audio_policy::keep_sparse_survivors(sizes, &durations, &packet_durations)?;
-                let source =
-                    revalidate_packet_source(self, source, expected, length, cancel).await?;
-                return Ok((ordinals, source));
-            }
-            let eligible: Vec<_> = audio_policy::nonsparse_positions(sizes, durations)?
+            ));
+        }
+        let remove_sparse = mode != ConfiguredAudioMode::Duplicates;
+        let indices: Vec<_> = audio.iter().map(|stream| stream.index).collect();
+        let admission::RegisteredInput {
+            input,
+            source,
+            expected,
+            length,
+        } = admission::registered_stream(
+            asset,
+            source,
+            indices[0],
+            StreamKind::Audio,
+            cancel.clone(),
+        )
+        .await?;
+        identities(self, cancel.clone()).await?;
+        source.revalidate()?;
+        let packets = preservation::audio_packet_facts(
+            self,
+            input,
+            &asset.probe,
+            &indices,
+            remove_sparse,
+            cancel.clone(),
+        )
+        .await?;
+        let sizes: Vec<_> = indices
+            .iter()
+            .map(|index| packets.get(index).map_or(-1, |entry| entry.bytes))
+            .collect();
+        let durations: Vec<_> = indices
+            .iter()
+            .map(|index| duration(asset, *index))
+            .collect();
+        let eligible: Vec<_> = if mode == ConfiguredAudioMode::Sparse {
+            Vec::new()
+        } else {
+            audio_policy::nonsparse_positions(sizes.clone(), &durations)?
                 .into_iter()
                 .map(|position| indices[position])
                 .filter(|index| {
@@ -94,23 +86,38 @@ impl Engine {
                         .get(index)
                         .is_some_and(|fact| fact.fingerprint.is_some())
                 })
-                .collect();
-            if eligible.len() > 1 {
-                let (report, source) = self
-                    .compare_captured_audio_tracks(asset, source, &eligible, cancel.clone())
-                    .await?;
-                pairs = confirmed_pairs(asset, &audio, &eligible, &packets, report)?;
-                source
-            } else {
-                revalidate_packet_source(self, source, expected, length, cancel).await?
-            }
-        } else {
-            source
+                .collect()
         };
-        Ok((
-            audio_policy::keep_original_ordinals(audio.len(), pairs)?,
-            source,
-        ))
+        let (pairs, source) = if eligible.len() > 1 {
+            let (report, source) = self
+                .compare_captured_audio_tracks(asset, source, &eligible, cancel)
+                .await?;
+            (
+                confirmed_pairs(asset, &audio, &eligible, &packets, report)?,
+                source,
+            )
+        } else {
+            (
+                Vec::new(),
+                revalidate_packet_source(self, source, expected, length, cancel).await?,
+            )
+        };
+        let ordinals = if remove_sparse {
+            let packet_durations: Vec<_> = indices
+                .iter()
+                .map(|index| {
+                    packets
+                        .get(index)
+                        .and_then(|fact| fact.duration)
+                        .map_or(-1.0, duration_as_seconds)
+                })
+                .collect();
+            let confirmed = (mode == ConfiguredAudioMode::DuplicatesAndSparse).then_some(pairs);
+            audio_policy::keep_sparse_survivors(sizes, &durations, &packet_durations, confirmed)?
+        } else {
+            audio_policy::keep_original_ordinals(audio.len(), pairs)?
+        };
+        Ok((ordinals, source))
     }
 }
 

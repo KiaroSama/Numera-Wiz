@@ -9,6 +9,8 @@ static OWNER_CASE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 #[path = "support/project_compatibility.rs"]
 mod project_compatibility;
 
+#[path = "support/discovery_receipt.rs"]
+mod discovery_receipt;
 #[path = "support/evidence.rs"]
 mod evidence;
 #[path = "../src/install_root.rs"]
@@ -177,15 +179,7 @@ async fn official_stdio_discovery_is_clean_and_does_not_inherit_owner() {
     command.arg("--data-dir").arg(data.path()).arg("bridge");
     let client = ().serve(TokioChildProcess::new(command).unwrap()).await.unwrap();
     // Capture every wire page before list_all_tools flattens the same discovery.
-    let first_page = client.list_tools(None).await.unwrap();
-    let mut pages = vec![first_page];
-    let mut cursors = std::collections::BTreeSet::new();
-    while let Some(cursor) = pages.last().unwrap().next_cursor.clone() {
-        assert!(cursors.insert(cursor.clone()), "MCP_REPEATED_CURSOR");
-        assert!(pages.len() < nw_service::ACTIVE_COMMANDS.len());
-        let params = rmcp::model::PaginatedRequestParams::default().with_cursor(Some(cursor));
-        pages.push(client.list_tools(Some(params)).await.unwrap());
-    }
+    let pages = discovery_receipt::tool_pages(&client).await;
     let tools = client.list_all_tools().await.unwrap();
     let paged: Vec<_> = pages.iter().flat_map(|page| &page.tools).collect();
     assert_eq!(
@@ -213,6 +207,12 @@ async fn official_stdio_discovery_is_clean_and_does_not_inherit_owner() {
         "Owner command error: {}",
         value["structuredContent"]["error"]
     );
+    let stdio_discovery = discovery_receipt::Observation::capture(
+        &client,
+        value["structuredContent"]["result"].clone(),
+        &pages,
+    )
+    .await;
     let fixture: serde_json::Value =
         serde_json::from_str(include_str!("fixtures/clean-resolve.json")).unwrap();
     let denied = client
@@ -259,12 +259,13 @@ async fn official_stdio_discovery_is_clean_and_does_not_inherit_owner() {
         "PERMISSION_DENIED"
     );
     assert!(!forbidden.parent().unwrap().exists());
-    native_owner_credential_files(data.path()).await;
+    let http_discovery = native_owner_credential_files(data.path()).await;
     reject_ambiguous_owner_bridge().await;
     client.cancel().await.unwrap();
+    discovery_receipt::compare_and_retain(data.path(), stdio_discovery, http_discovery).await;
 }
 
-async fn native_owner_credential_files(root: &std::path::Path) {
+async fn native_owner_credential_files(root: &std::path::Path) -> discovery_receipt::Observation {
     tokio::time::timeout(std::time::Duration::from_secs(40), async {
         use serde_json::json;
         use sha2::{Digest, Sha256};
@@ -392,6 +393,7 @@ async fn native_owner_credential_files(root: &std::path::Path) {
             .auth_header(&delivered[1].1),
         );
         let http = ().serve(transport).await.unwrap();
+        let discovery = discovery_receipt::Observation::from_http(&http).await;
         let forbidden = root.join("http-must-not-create/token");
         let refused = call!(
             http,
@@ -430,9 +432,10 @@ async fn native_owner_credential_files(root: &std::path::Path) {
             );
         }
         owner.cancel().await.unwrap();
+        discovery
     })
     .await
-    .expect("Native owner credential file controls exceeded their40-second bound");
+    .expect("Native owner credential file controls exceeded their40-second bound")
 }
 
 async fn native_owner_mcp_query(
@@ -543,6 +546,9 @@ fn project_mcp_output_contract(pages: &[rmcp::model::ListToolsResult]) {
     let family = [
         "projects.create",
         "assets.labels.update",
+        "assets.availability.scan",
+        "assets.timecode.inspect",
+        "assets.timecode.update",
         "projects.list",
         "projects.inspect",
         "sequences.create",
@@ -554,6 +560,7 @@ fn project_mcp_output_contract(pages: &[rmcp::model::ListToolsResult]) {
         "clips.split",
         "clips.join_through_edit",
         "timeline.through_edits.list",
+        "markers.export",
         "timeline.reverse_match_frame",
         "clips.trim",
         "clips.slip",
@@ -568,6 +575,9 @@ fn project_mcp_output_contract(pages: &[rmcp::model::ListToolsResult]) {
         "captions.split",
         "captions.update",
         "captions.merge",
+        "captions.remove",
+        "captions.add",
+        "captions.move",
         "clips.remove",
         "history.undo",
         "history.redo",

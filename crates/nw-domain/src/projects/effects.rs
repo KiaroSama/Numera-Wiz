@@ -34,6 +34,44 @@ pub enum InvertChannels {
     Blue,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum BoxBlurStrength {
+    #[default]
+    Light,
+    Medium,
+    Heavy,
+}
+
+impl BoxBlurStrength {
+    pub const ALL: [Self; 3] = [Self::Light, Self::Medium, Self::Heavy];
+
+    pub const fn radius(self) -> u32 {
+        match self {
+            Self::Light => 2,
+            Self::Medium => 5,
+            Self::Heavy => 10,
+        }
+    }
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Light => "Light",
+            Self::Medium => "Medium",
+            Self::Heavy => "Heavy",
+        }
+    }
+
+    pub fn validate_raster(self, (width, height): (u32, u32)) -> Result<()> {
+        if width.min(height) < self.radius() * 2 {
+            return Err(invalid(
+                "Box blur requires both raster axes to be at least twice its radius",
+            ));
+        }
+        Ok(())
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum SignalDomain {
@@ -246,6 +284,15 @@ pub enum PictureEffect {
         #[schemars(length(max = 16))]
         enable_keys: Vec<EnableKeyframe>,
     },
+    #[serde(rename = "nw.video.blur.box")]
+    BoxBlur {
+        signal_domain: SignalDomain,
+        strength: BoxBlurStrength,
+        bypass: bool,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        #[schemars(length(max = 16))]
+        enable_keys: Vec<EnableKeyframe>,
+    },
     #[serde(rename = "nw.video.geometry.flip_horizontal")]
     FlipHorizontal {
         bypass: bool,
@@ -291,6 +338,7 @@ impl PictureEffect {
             Self::Levels { .. } => "nw.video.color.levels",
             Self::TwoColorTint { .. } => "nw.video.color.two_color_tint",
             Self::ChannelMix { .. } => "nw.video.color.channel_matrix",
+            Self::BoxBlur { .. } => "nw.video.blur.box",
             Self::FlipHorizontal { .. } => "nw.video.geometry.flip_horizontal",
             Self::FlipVertical { .. } => "nw.video.geometry.flip_vertical",
             Self::Transform { .. } => "nw.video.geometry.transform",
@@ -309,6 +357,7 @@ impl PictureEffect {
             | Self::Levels { bypass, .. }
             | Self::TwoColorTint { bypass, .. }
             | Self::ChannelMix { bypass, .. }
+            | Self::BoxBlur { bypass, .. }
             | Self::FlipHorizontal { bypass, .. }
             | Self::FlipVertical { bypass, .. }
             | Self::Transform { bypass, .. }
@@ -327,6 +376,7 @@ impl PictureEffect {
             | Self::Levels { enable_keys, .. }
             | Self::TwoColorTint { enable_keys, .. }
             | Self::ChannelMix { enable_keys, .. }
+            | Self::BoxBlur { enable_keys, .. }
             | Self::FlipHorizontal { enable_keys, .. }
             | Self::FlipVertical { enable_keys, .. }
             | Self::Transform { enable_keys, .. }

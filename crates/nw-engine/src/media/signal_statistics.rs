@@ -29,6 +29,12 @@ fn invalid_metadata() -> DomainError {
 }
 
 pub(super) fn parse_statistics(bytes: &[u8]) -> Result<SignalStatistics> {
+    let statistics = parse_statistics_frame(bytes, 0)?;
+    statistics.validate()?;
+    Ok(statistics)
+}
+
+pub(super) fn parse_statistics_frame(bytes: &[u8], ordinal: usize) -> Result<SignalStatistics> {
     if bytes.len() > MAX_METADATA {
         return Err(invalid_metadata());
     }
@@ -36,7 +42,12 @@ pub(super) fn parse_statistics(bytes: &[u8]) -> Result<SignalStatistics> {
         .map_err(|_| invalid_metadata())?
         .lines();
     let frame = lines.next().ok_or_else(invalid_metadata)?;
-    if frame.split_ascii_whitespace().next() != Some("frame:0") {
+    let observed_ordinal = frame
+        .split_ascii_whitespace()
+        .next()
+        .and_then(|field| field.strip_prefix("frame:"))
+        .and_then(|value| value.parse::<usize>().ok());
+    if observed_ordinal != Some(ordinal) {
         return Err(invalid_metadata());
     }
     let mut fields = BTreeMap::new();
@@ -69,13 +80,11 @@ pub(super) fn parse_statistics(bytes: &[u8]) -> Result<SignalStatistics> {
             max: code("MAX")?,
         })
     };
-    let statistics = SignalStatistics {
+    Ok(SignalStatistics {
         y: levels('Y')?,
         cb: levels('U')?,
         cr: levels('V')?,
-    };
-    statistics.validate()?;
-    Ok(statistics)
+    })
 }
 
 impl Engine {

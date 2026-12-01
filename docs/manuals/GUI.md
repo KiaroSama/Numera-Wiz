@@ -103,6 +103,12 @@ H.264 and HEVC encoding on the default NVIDIA device using a generated frame.
 The current view shows the outcomes until the next capability request.
 **Clear cache** removes the selected fingerprint from the owner's memory.
 
+## Media inventory report
+
+For a registered asset, open **Media inventory report** in Stream Cleanup.
+Select **Prepare HTML**, then **Save HTML**. The file shows declared
+container and stream metadata from the registered probe as plain text in a browser.
+
 ## Chapters
 
 Open **Chapters** below the original stream inventory for a registered asset

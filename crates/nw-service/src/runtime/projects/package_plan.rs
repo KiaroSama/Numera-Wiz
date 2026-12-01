@@ -30,12 +30,12 @@ struct CheckedAsset {
 }
 
 #[derive(Default)]
-struct ContentBudget {
+pub(super) struct ContentBudget {
     reserved: u64,
     checked: u64,
 }
 impl ContentBudget {
-    fn verify(&mut self, held: &HeldSource, cancel: &CancellationToken) -> Result<()> {
+    pub(super) fn verify(&mut self, held: &HeldSource, cancel: &CancellationToken) -> Result<()> {
         let bytes = held.stamp.byte_len()?;
         if bytes > MAX_CONTENT_REVIEW_BYTES - self.reserved {
             return Err(domain::limit("Collection content review exceeds 512 MiB"));
@@ -101,12 +101,14 @@ fn load_entity(
     Ok(entity)
 }
 
+type DirectBindings = (Vec<(SourceReference, SourceBinding)>, Vec<DependencyIssue>);
+
 fn direct_bindings(
     read: &ProjectReadSnapshot,
     id: &EntityId,
     review: bool,
     cancel: &CancellationToken,
-) -> Result<(Vec<(SourceReference, SourceBinding)>, Vec<DependencyIssue>)> {
+) -> Result<DirectBindings> {
     let mut remaining = MAX_RAW_BYTES;
     let sequence: Sequence = load_entity(read, id, &mut remaining)?.payload("sequence")?;
     let tracks = read.track_ids_for_render(id, sequence.track_count, MAX_TRACKS)?;
@@ -367,21 +369,29 @@ impl Service {
             ));
         }
         let stamp = files::SourceStamp::capture_resolved(&admitted)?;
-        if let Some(object) = &asset.source_object {
-            stamp.require_object(object)?;
-        }
-        if stamp.byte_len()?.to_string() != asset.identity.bytes {
-            return Err(DomainError::new(
-                "SOURCE_CHANGED",
-                "Registered collection source length differs",
-            ));
-        }
-        Ok(HeldSource {
-            asset,
-            stamp,
-            record_hash,
-        })
+        check_held_collection_asset(asset, record_hash, stamp)
     }
+}
+
+pub(super) fn check_held_collection_asset(
+    asset: Asset,
+    record_hash: String,
+    stamp: files::SourceStamp,
+) -> Result<HeldSource> {
+    if let Some(object) = &asset.source_object {
+        stamp.require_object(object)?;
+    }
+    if stamp.byte_len()?.to_string() != asset.identity.bytes {
+        return Err(DomainError::new(
+            "SOURCE_CHANGED",
+            "Registered collection source length differs",
+        ));
+    }
+    Ok(HeldSource {
+        asset,
+        stamp,
+        record_hash,
+    })
 }
 
 fn check_revision(read: &ProjectReadSnapshot, expected: Revision) -> Result<()> {

@@ -484,6 +484,20 @@ pub enum Clips {
         #[arg(long = "enable-key")]
         enable_keys: Vec<String>,
     },
+    /// Blur display RGB with a single box pass and preserve alpha.
+    AddBoxBlur {
+        #[command(flatten)]
+        context: WriteContext,
+        #[arg(long)]
+        clip: String,
+        #[arg(long, default_value = "light", value_parser = ["light", "medium", "heavy"])]
+        strength: String,
+        #[arg(long)]
+        bypass: bool,
+        /// Repeat with one canonical enable-key JSON object per option.
+        #[arg(long = "enable-key")]
+        enable_keys: Vec<String>,
+    },
     /// Mix display RGB channels with a signed affine matrix.
     AddChannelMix(channel_matrix::Input),
     /// Add position and right-angle rotation on the same picture canvas.
@@ -770,6 +784,23 @@ impl Clips {
                 let effect = PictureEffect::Transform {
                     placement: AffinePlacement { rotation, horizontal_basis_points, vertical_basis_points },
                     bypass,
+                    enable_keys: enable_keys.iter().map(|key| serde_json::from_str(key))
+                        .collect::<std::result::Result<Vec<_>, _>>()?,
+                };
+                effect.validate()?;
+                let input = AddInput { clip_id: model::EntityId::parse(clip)?, effect };
+                context.request("effects.add", serde_json::to_value(input)?)
+            }
+            Self::AddBoxBlur { context, clip, strength, bypass, enable_keys } => {
+                use model::effects::{AddInput, BoxBlurStrength, PictureEffect, SignalDomain};
+                let strength = match strength.as_str() {
+                    "light" => BoxBlurStrength::Light,
+                    "medium" => BoxBlurStrength::Medium,
+                    "heavy" => BoxBlurStrength::Heavy,
+                    _ => return Err(model::invalid("Choose a supported box blur strength").into()),
+                };
+                let effect = PictureEffect::BoxBlur {
+                    signal_domain: SignalDomain::Rgb8, strength, bypass,
                     enable_keys: enable_keys.iter().map(|key| serde_json::from_str(key))
                         .collect::<std::result::Result<Vec<_>, _>>()?,
                 };

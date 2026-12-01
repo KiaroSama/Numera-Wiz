@@ -49,7 +49,7 @@ impl CaptionCue {
     }
 }
 
-fn merge_cue(value: &str) -> std::result::Result<model::captions::CueTarget, String> {
+fn parse_cue(value: &str) -> std::result::Result<model::captions::CueTarget, String> {
     let invalid = || "Enter each cue as NUMBER:START_MS:END_MS".to_owned();
     let (number, interval) = value.split_once(':').ok_or_else(invalid)?;
     let (start_ms, end_ms) = interval.split_once(':').ok_or_else(invalid)?;
@@ -184,12 +184,47 @@ pub enum Timeline {
         #[arg(long)]
         sequence: String,
         /// Repeat for each cue in NUMBER:START_MS:END_MS form.
-        #[arg(long = "cue", required = true, value_parser = merge_cue)]
+        #[arg(long = "cue", required = true, value_parser = parse_cue)]
         cues: Vec<model::captions::CueTarget>,
         #[arg(long, value_parser = ["newline", "space"])]
         join_text_policy: String,
         #[arg(long, value_parser = ["require_contiguous", "include_gaps"])]
         gap_policy: String,
+    },
+    /// Remove selected captured cues in one reversible edit.
+    RemoveCaptions {
+        #[command(flatten)]
+        context: super::projects::WriteContext,
+        #[arg(long)]
+        sequence: String,
+        /// Repeat for each cue in NUMBER:START_MS:END_MS form.
+        #[arg(long = "cue", required = true, value_parser = parse_cue)]
+        cues: Vec<model::captions::CueTarget>,
+    },
+    /// Add a plain-text cue with explicit millisecond bounds.
+    AddCaption {
+        #[command(flatten)]
+        context: super::projects::WriteContext,
+        #[arg(long)]
+        sequence: String,
+        #[arg(long)]
+        start_ms: u32,
+        #[arg(long)]
+        end_ms: u32,
+        #[arg(long)]
+        text: String,
+    },
+    /// Move selected cues by the same signed millisecond offset.
+    MoveCaptions {
+        #[command(flatten)]
+        context: super::projects::WriteContext,
+        #[arg(long)]
+        sequence: String,
+        /// Repeat for each cue in NUMBER:START_MS:END_MS form.
+        #[arg(long = "cue", required = true, value_parser = parse_cue)]
+        cues: Vec<model::captions::CueTarget>,
+        #[arg(long, allow_negative_numbers = true)]
+        delta_ms: i32,
     },
     /// Read or save the captured sequence's SubRip sidecar.
     ExportCaptions {
@@ -303,6 +338,31 @@ pub enum Timeline {
         #[arg(long)]
         out: Option<PathBuf>,
     },
+    /// Save a bounded GIF from two exact, separated timeline ranges.
+    ExportGif {
+        #[arg(long)]
+        project: String,
+        #[arg(long)]
+        revision: String,
+        #[arg(long)]
+        sequence: String,
+        #[arg(long)]
+        first_start: String,
+        #[arg(long)]
+        first_end: String,
+        #[arg(long)]
+        second_start: String,
+        #[arg(long)]
+        second_end: String,
+        #[arg(long, default_value_t = 160)]
+        width: u16,
+        #[arg(long, default_value_t = 10)]
+        fps: u16,
+        #[arg(long)]
+        loop_forever: bool,
+        #[arg(long)]
+        out: Option<PathBuf>,
+    },
     /// Prepare a short, authenticated program preview manifest.
     PreviewSegment {
         #[arg(long)]
@@ -388,6 +448,54 @@ impl Timeline {
                         "sequence_id":sequence_id,"revision":revision,"at":at,
                     }),
                 );
+                request.project = Some(commands::ProjectRef {
+                    id: model::ProjectId::parse(project)?.to_string(),
+                    expected_revision: None,
+                });
+                Ok(request)
+            }
+            Self::ExportGif {
+                project,
+                revision,
+                sequence,
+                first_start,
+                first_end,
+                second_start,
+                second_end,
+                width,
+                fps,
+                loop_forever,
+                ..
+            } => {
+                use nw_domain::gif_export::{COMMAND, Input, Loop, PalettePolicy, Settings};
+                use nw_domain::time::TimeRange;
+                let time = super::projects::rational;
+                let input = Input {
+                    sequence_id: model::EntityId::parse(sequence)?,
+                    revision: model::Revision::parse(&revision)?,
+                    keep_ranges: [
+                        TimeRange {
+                            start: time(&first_start)?,
+                            end: time(&first_end)?,
+                        },
+                        TimeRange {
+                            start: time(&second_start)?,
+                            end: time(&second_end)?,
+                        },
+                    ],
+                    settings: Settings {
+                        width,
+                        fps,
+                        palette_policy: PalettePolicy::FullFrame,
+                        loop_mode: if loop_forever {
+                            Loop::Forever
+                        } else {
+                            Loop::Once
+                        },
+                    },
+                };
+                input.window()?;
+                let mut request = query(COMMAND, serde_json::to_value(input)?);
                 request.project = Some(commands::ProjectRef {
                     id: model::ProjectId::parse(project)?.to_string(),
                     expected_revision: None,
@@ -517,6 +625,48 @@ impl Timeline {
                     gap_policy: commands::parse(json!(gap_policy))?,
                 };
                 context.request(captions::MERGE, serde_json::to_value(input)?)
+            }
+            Self::RemoveCaptions {
+                context,
+                sequence,
+                cues,
+            } => {
+                use model::captions;
+                let input = captions::RemoveInput {
+                    sequence_id: model::EntityId::parse(sequence)?,
+                    cues,
+                };
+                context.request(captions::REMOVE, serde_json::to_value(input)?)
+            }
+            Self::AddCaption {
+                context,
+                sequence,
+                start_ms,
+                end_ms,
+                text,
+            } => {
+                use model::captions;
+                let input = captions::AddInput {
+                    sequence_id: model::EntityId::parse(sequence)?,
+                    start_ms,
+                    end_ms,
+                    text,
+                };
+                context.request(captions::ADD, serde_json::to_value(input)?)
+            }
+            Self::MoveCaptions {
+                context,
+                sequence,
+                cues,
+                delta_ms,
+            } => {
+                use model::captions;
+                let input = captions::MoveInput {
+                    sequence_id: model::EntityId::parse(sequence)?,
+                    cues,
+                    delta_ms,
+                };
+                context.request(captions::MOVE, serde_json::to_value(input)?)
             }
             Self::ExportCaptions {
                 project,

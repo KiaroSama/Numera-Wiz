@@ -44,6 +44,14 @@ pub(super) async fn registered_stream(
             "Selected stream differs from its registered role",
         ));
     }
+    registered_asset(asset, source, cancel).await
+}
+
+pub(super) async fn registered_asset(
+    asset: &Asset,
+    source: SourceStamp,
+    cancel: CancellationToken,
+) -> Result<RegisteredInput> {
     let expected = asset.identity.clone();
     let object = asset.source_object.clone().ok_or_else(|| {
         DomainError::new("INPUT_DENIED", "Registered source lacks a native identity")
@@ -267,7 +275,11 @@ pub(super) fn png_chunks(
 // The MJPEG decoder can synthesize a missing EOI or ignore trailing bytes.
 // Walk the JPEG envelope to require the first top-level EOI at EOF. Segment
 // payloads can hold embedded thumbnails; their bytes never form outer markers.
-fn jpeg_markers(file: &mut File, length: u64, cancel: &CancellationToken) -> Result<()> {
+pub(super) fn jpeg_markers(
+    file: &mut (impl Read + Seek),
+    length: u64,
+    cancel: &CancellationToken,
+) -> Result<()> {
     file.seek(SeekFrom::Start(2)).map_err(io_error)?;
     // Include one byte beyond the measured envelope to detect a growing file.
     let mut source = BufReader::new(file.take(length.saturating_sub(1)));

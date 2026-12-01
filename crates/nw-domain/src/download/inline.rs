@@ -15,6 +15,15 @@ pub struct InlineDocument {
 }
 
 pub fn inline_document(command: &str, result: &Value) -> Result<Option<InlineDocument>> {
+    if command == crate::projects::marker_csv::COMMAND {
+        let export: crate::projects::marker_csv::Export = crate::commands::parse(result.clone())?;
+        export.verify()?;
+        return Ok(Some(InlineDocument {
+            filename: "markers.csv".into(),
+            bytes: export.document.into_bytes(),
+            sha256: export.document_sha256,
+        }));
+    }
     if command == crate::projects::captions::EXPORT {
         let sidecar: crate::projects::captions::Sidecar = crate::commands::parse(result.clone())?;
         sidecar.verify()?;
@@ -22,6 +31,14 @@ pub fn inline_document(command: &str, result: &Value) -> Result<Option<InlineDoc
             filename: "captions.srt".into(),
             bytes: sidecar.document.into_bytes(),
             sha256: sidecar.document_sha256,
+        }));
+    }
+    if command == crate::cover_extract::COMMAND {
+        let cover: crate::cover_extract::Export = crate::commands::parse(result.clone())?;
+        return Ok(Some(InlineDocument {
+            filename: cover.format.filename().into(),
+            bytes: cover.bytes()?,
+            sha256: cover.encoded_sha256,
         }));
     }
     if command == crate::scopes::COMMAND {
@@ -37,6 +54,47 @@ pub fn inline_document(command: &str, result: &Value) -> Result<Option<InlineDoc
             filename: "signal-scope.pam".into(),
             sha256: hash(&bytes),
             bytes,
+        }));
+    }
+    if command == crate::gif_export::COMMAND {
+        use crate::gif_export::{Export, MAX_INLINE_BYTES, MIME_TYPE};
+        let export: Export = crate::commands::parse(result.clone())?;
+        let bytes = decode_binary_document(&export.gif_base64, MAX_INLINE_BYTES)?;
+        let receipt = export.receipt;
+        if bytes.len() != receipt.encoded_byte_count
+            || receipt.mime_type != MIME_TYPE
+            || !bytes.starts_with(b"GIF89a")
+            || bytes.last() != Some(&b';')
+            || hash(&bytes) != receipt.encoded_sha256
+        {
+            return Err(DomainError::new(
+                "ARTIFACT_CHANGED",
+                "Inline GIF differs from its verified receipt",
+            ));
+        }
+        return Ok(Some(InlineDocument {
+            filename: "timeline.gif".into(),
+            bytes,
+            sha256: receipt.encoded_sha256,
+        }));
+    }
+    if command == crate::reports::registered_inventory::COMMAND {
+        use crate::reports::registered_inventory::{MAX_HTML_BYTES, Report};
+        let report: Report = crate::commands::parse(result.clone())?;
+        let bytes = report.document.into_bytes();
+        if bytes.is_empty()
+            || bytes.len() > MAX_HTML_BYTES
+            || hash(&bytes) != report.document_sha256
+        {
+            return Err(DomainError::new(
+                "ARTIFACT_CHANGED",
+                "Inline HTML differs from its bounded inventory receipt",
+            ));
+        }
+        return Ok(Some(InlineDocument {
+            filename: "media-inventory.html".into(),
+            bytes,
+            sha256: report.document_sha256,
         }));
     }
     let filename = match command {

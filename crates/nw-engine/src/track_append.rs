@@ -9,7 +9,9 @@ use nw_domain::{
     execution::DeadlinePolicy,
     mux::{self, CleanAction, CleanIntent},
     records::{Asset, FileIdentity, NativeObjectIdentity, Plan},
-    track_append::{AddedInput, validate_sources},
+    track_append::{
+        AddedInput, freeze_font_attachment_tail, validate_frozen_output_layout, validate_sources,
+    },
 };
 use nw_platform::files;
 use std::path::{Path, PathBuf};
@@ -70,6 +72,9 @@ impl Engine {
         )?;
         plan.added_tracks = additions;
         let profile = OutputProfile::from_output(Path::new(&plan.output))?;
+        if profile == OutputProfile::Matroska {
+            freeze_font_attachment_tail(&mut plan.resolution, &plan.added_tracks);
+        }
         validate_track_additions(&plan, profile)?;
         plan.verification_scope = scope(profile, true).into();
         plan.argv_template =
@@ -102,6 +107,7 @@ pub(super) fn validate_track_additions(plan: &Plan, profile: OutputProfile) -> R
     let primary_demuxer = crate::admission::frozen_demuxer(&plan.source.probe.format)?;
     match profile {
         OutputProfile::Matroska if primary_demuxer == "matroska" => {
+            validate_frozen_output_layout(&plan.resolution, &plan.added_tracks)?;
             for input in &plan.added_tracks {
                 crate::admit_matroska(Path::new(&plan.output), &input.tracks)?;
             }

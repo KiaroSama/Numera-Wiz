@@ -5,10 +5,10 @@ use super::*;
 use nw_domain::projects::{
     EntityId,
     effects::{
-        AffinePlacement, ChannelMixSettings, ClipEffect, CropMargins, DEFAULT_POSTERIZE_LEVELS,
-        EnableKeyframe, IDENTITY_GAMMA_EXPONENT_TENTHS, InvertChannels, LevelsSettings,
-        MAX_BRIGHTNESS_STEPS, MAX_CONTRAST_BASIS_POINTS, MAX_CROP_BASIS_POINTS, MAX_EFFECTS,
-        MAX_ENABLE_KEYS, MAX_GAMMA_EXPONENT_TENTHS, MAX_LEVELS_GAMMA_HUNDREDTHS,
+        AffinePlacement, BoxBlurStrength, ChannelMixSettings, ClipEffect, CropMargins,
+        DEFAULT_POSTERIZE_LEVELS, EnableKeyframe, IDENTITY_GAMMA_EXPONENT_TENTHS, InvertChannels,
+        LevelsSettings, MAX_BRIGHTNESS_STEPS, MAX_CONTRAST_BASIS_POINTS, MAX_CROP_BASIS_POINTS,
+        MAX_EFFECTS, MAX_ENABLE_KEYS, MAX_GAMMA_EXPONENT_TENTHS, MAX_LEVELS_GAMMA_HUNDREDTHS,
         MAX_POSITION_BASIS_POINTS, MAX_TINT_AMOUNT_BASIS_POINTS, MIN_GAMMA_EXPONENT_TENTHS,
         MIN_LEVELS_GAMMA_HUNDREDTHS, MIN_POSTERIZE_LEVELS, MonochromeMethod, MonochromeSignal,
         PictureEffect, QuarterTurn, SignalDomain, SrgbTintSettings,
@@ -25,6 +25,7 @@ pub(in crate::projects) enum EffectEdit {
     AddLevels,
     AddTint,
     AddChannelMix,
+    AddBoxBlur,
     AddHorizontalFlip,
     AddVerticalFlip,
     AddCrop,
@@ -152,6 +153,9 @@ impl EffectDraft {
                 enable_keys: keys, ..
             }
             | PictureEffect::ChannelMix {
+                enable_keys: keys, ..
+            }
+            | PictureEffect::BoxBlur {
                 enable_keys: keys, ..
             }
             | PictureEffect::FlipHorizontal {
@@ -336,6 +340,23 @@ impl EffectDraft {
                 channel_matrix::controls(ui, settings);
                 ui.checkbox(bypass, "Bypass");
             }
+            PictureEffect::BoxBlur {
+                strength, bypass, ..
+            } => {
+                ui.label("Blur strength");
+                egui::ComboBox::from_id_salt("box-blur-strength")
+                    .selected_text(strength.label())
+                    .show_ui(ui, |ui| {
+                        for value in BoxBlurStrength::ALL {
+                            ui.selectable_value(
+                                strength,
+                                value,
+                                format!("{} · {} px radius", value.label(), value.radius()),
+                            );
+                        }
+                    });
+                ui.checkbox(bypass, "Bypass");
+            }
             PictureEffect::DipToBlack { .. } => {
                 return Some(Err("Use the paired transition controls".into()));
             }
@@ -490,6 +511,13 @@ impl WizApp {
                     settings:SrgbTintSettings::default(),bypass:false,enable_keys:Vec::new()
                 }}),
             ),
+            EffectEdit::AddBoxBlur => (
+                "effects.add",
+                json!({"clip_id":id,"effect":PictureEffect::BoxBlur{
+                    signal_domain:SignalDomain::Rgb8,strength:BoxBlurStrength::Light,
+                    bypass:false,enable_keys:Vec::new()
+                }}),
+            ),
             EffectEdit::AddChannelMix => (
                 "effects.add",
                 json!({"clip_id":id,"effect":PictureEffect::ChannelMix{
@@ -584,6 +612,9 @@ impl WizApp {
                             PictureEffect::Levels { .. } => "Levels".into(),
                             PictureEffect::TwoColorTint { .. } => "Tint (sRGB)".into(),
                             PictureEffect::ChannelMix { .. } => "Channel Mix".into(),
+                            PictureEffect::BoxBlur { strength, .. } => {
+                                format!("Box Blur ({})", strength.label())
+                            }
                             PictureEffect::FlipHorizontal { .. } => "Horizontal flip".into(),
                             PictureEffect::FlipVertical { .. } => "Vertical flip".into(),
                             PictureEffect::DipToBlack { .. } => return,
@@ -657,6 +688,7 @@ impl WizApp {
                         ("Add levels", EffectEdit::AddLevels),
                         ("Add tint (sRGB)", EffectEdit::AddTint),
                         ("Add channel mix", EffectEdit::AddChannelMix),
+                        ("Add box blur", EffectEdit::AddBoxBlur),
                     ] {
                         if ui.add_enabled(can_add, egui::Button::new(label)).clicked() {
                             action = Some(edit);

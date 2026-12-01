@@ -68,6 +68,11 @@ publication or compensation. Forced disconnects still leave outcome uncertainty.
 
 ## Typed calls and retries
 
+Call the tool for `media.report` with `{"asset_id":"REGISTERED_ID"}` to
+receive escaped HTML and its SHA-256. The report uses the existing registered
+probe. A scoped profile needs the command, access to the asset it registered
+and a read root that covers its source path.
+
 `tools/list` is generated from the active shared registry. Follow each
 `nextCursor` with a `tools/list` request containing that `cursor` until the
 response omits `nextCursor`. The official Rust SDK's `list_all_tools()` does
@@ -236,6 +241,9 @@ the requested metadata changes.
 ## Source frame preview
 
 `media.preview_frame` takes `asset_id`, `stream_index` and zero-based `frame`.
+Omitting `compute` uses the ordinary software preview. The typed required
+NVIDIA choice is reserved for the local owner and remains pending Windows
+process verification. Scoped stdio and HTTP credentials cannot select it.
 The result contains a 160 × 90 row-major RGBA image in `rgba_base64`, the source
 content digest and the selected stream/frame indices. The profile must have the
 command grant and access to the registered asset and its source path.
@@ -297,6 +305,10 @@ and its physical path, and a new `.mkv` destination. The review includes
 `added_tracks` per readable input. Call `jobs.submit` with the returned `id`
 and `hash` and the ordinary durable replay identifiers. `jobs.inspect` exposes
 verification and artifact publication.
+
+With a trailing group of preserved `application/x-truetype-font` attachments,
+each original font's output index follows the appended Matroska timed tracks.
+Read `resolution.outcomes` alongside `added_tracks` for these indices.
 
 `streams.replace` uses the same execution path and accepts original-index or
 type-relative audio and subtitle removals, optional additions, and an explicit
@@ -593,7 +605,8 @@ track or registered UTF-8 SRT, the offline font, explicit audio selection,
 and a source color policy. The current request profile is
 `quality: "lossless_ffv1"` with a new Matroska destination. Use
 `commands.schema` for the complete typed request and submit the returned
-ID and hash with `jobs.submit`.
+ID and hash with `jobs.submit`. Execution checks the staged cues and returns
+`SUBTITLE_STYLE_UNSUPPORTED` for inline formatting or positioning overrides.
 
 
 `audio.edit` reviews ordered sample intervals and per-piece reversal and

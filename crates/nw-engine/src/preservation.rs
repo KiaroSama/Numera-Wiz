@@ -971,18 +971,20 @@ pub async fn verify(
             "Staged input count differs from the frozen stream map",
         ));
     }
+    let layout = nw_domain::track_append::output_layout(&plan.resolution, &plan.added_tracks);
+    if layout.clone().count() != observed.streams.len() {
+        return Err(invalid(
+            "Output stream count differs from the frozen stream map",
+        ));
+    }
     let operation = plan.execution_limits.clone().unwrap_or_default().operation;
-    let primary = (
-        Path::new(&plan.source.identity.path),
-        &plan.source.probe,
-        plan.resolution.streams.as_slice(),
-    );
+    let primary = (Path::new(&plan.source.identity.path), &plan.source.probe);
     let additional = additional_paths
         .iter()
         .zip(&plan.added_tracks)
-        .map(|(path, input)| (*path, &input.source.probe, input.tracks.as_slice()));
+        .map(|(path, input)| (*path, &input.source.probe));
     let mut inputs = Vec::with_capacity(1 + additional_paths.len());
-    for (source_path, probe, streams) in std::iter::once(primary).chain(additional) {
+    for (source_path, probe) in std::iter::once(primary).chain(additional) {
         let ledger = scan(
             engine,
             source_path,
@@ -996,7 +998,7 @@ pub async fn verify(
         if let Some(range) = plan.packet_cut {
             validate_cut(&ledger, probe, range)?;
         }
-        inputs.push((ledger, probe, streams));
+        inputs.push((ledger, probe));
     }
     let output = scan(
         engine,
@@ -1010,91 +1012,82 @@ pub async fn verify(
     .await?;
     let mut packets = 0u64;
     let mut bytes = 0u64;
-    let mut mapped_output = observed.streams.iter();
-    for (slot, (source, probe, streams)) in inputs.into_iter().enumerate() {
-        for stream in streams {
-            let output_index = mapped_output
-                .next()
-                .ok_or_else(|| invalid("Missing verified output stream"))?
-                .index;
-            let name = format!("Input {slot} stream {}", stream.index);
-            let left = source.streams.get(&stream.index);
-            let right = output.streams.get(&output_index);
-            if slot == 0
-                && plan
-                    .subtitle_burn
-                    .as_ref()
-                    .is_some_and(|burn| burn.video_stream == stream.index)
-            {
-                let same_clock = left.zip(right).is_some_and(|(left, right)| {
-                    left.first.is_some()
-                        && left.packets == right.packets
-                        && left.presentation.clone().finalize()
-                            == right.presentation.clone().finalize()
-                });
-                if !same_clock {
-                    return Err(invalid(
-                        "Rendered caption video does not preserve the original frame presentation sequence",
-                    ));
-                }
-                crate::subtitle_burn::verify_picture(plan, observed, output_index)?;
-                continue;
+    for ((slot, stream), actual) in layout.zip(&observed.streams) {
+        let (source, probe) = &inputs[slot];
+        let output_index = actual.index;
+        let name = format!("Input {slot} stream {}", stream.index);
+        let left = source.streams.get(&stream.index);
+        let right = output.streams.get(&output_index);
+        if slot == 0
+            && plan
+                .subtitle_burn
+                .as_ref()
+                .is_some_and(|burn| burn.video_stream == stream.index)
+        {
+            let same_clock = left.zip(right).is_some_and(|(left, right)| {
+                left.first.is_some()
+                    && left.packets == right.packets
+                    && left.presentation.clone().finalize() == right.presentation.clone().finalize()
+            });
+            if !same_clock {
+                return Err(invalid(
+                    "Rendered caption video does not preserve the original frame presentation sequence",
+                ));
             }
-            if slot == 0
-                && plan
-                    .audio_normalization
-                    .iter()
-                    .any(|track| track.request.stream_index == stream.index)
-            {
-                let samples_match = left.zip(right).is_some_and(|(left, right)| {
-                    left.bytes > 0
-                        && left.bytes == right.bytes
-                        && left.first.map(|v| v.0) == right.first.map(|v| v.0)
-                });
-                if !samples_match {
-                    return Err(invalid(
-                        "Normalized PCM sample count or start differs from the original",
-                    ));
-                }
-                verify_codec(probe, stream.index, observed, output_index, &name)?;
-                continue;
-            }
-            match (left, right) {
-                (Some(left), Some(right))
-                    if left.packets == right.packets
-                        && left.bytes == right.bytes
-                        && left.hash.clone().finalize() == right.hash.clone().finalize() =>
-                {
-                    packets = packets
-                        .checked_add(left.packets)
-                        .ok_or_else(|| invalid("Packet count overflow"))?;
-                    bytes = bytes
-                        .checked_add(left.bytes)
-                        .ok_or_else(|| invalid("Packet byte count overflow"))?;
-                }
-                (None, None) => {}
-                _ => {
-                    return Err(invalid(&format!(
-                        "{name} packet payload, timing, flags or exposed side data changed"
-                    )));
-                }
-            }
-            let selected_range = slot == 0
-                && plan
-                    .video_signaling
-                    .is_some_and(|patch| patch.target().0 == stream.index);
-            verify_codec_fields(
-                probe,
-                stream.index,
-                observed,
-                output_index,
-                &name,
-                selected_range,
-            )?;
+            crate::subtitle_burn::verify_picture(plan, observed, output_index)?;
+            continue;
         }
-    }
-    if mapped_output.next().is_some() {
-        return Err(invalid("Unmapped stream appeared in the verified output"));
+        if slot == 0
+            && plan
+                .audio_normalization
+                .iter()
+                .any(|track| track.request.stream_index == stream.index)
+        {
+            let samples_match = left.zip(right).is_some_and(|(left, right)| {
+                left.bytes > 0
+                    && left.bytes == right.bytes
+                    && left.first.map(|v| v.0) == right.first.map(|v| v.0)
+            });
+            if !samples_match {
+                return Err(invalid(
+                    "Normalized PCM sample count or start differs from the original",
+                ));
+            }
+            verify_codec(probe, stream.index, observed, output_index, &name)?;
+            continue;
+        }
+        match (left, right) {
+            (Some(left), Some(right))
+                if left.packets == right.packets
+                    && left.bytes == right.bytes
+                    && left.hash.clone().finalize() == right.hash.clone().finalize() =>
+            {
+                packets = packets
+                    .checked_add(left.packets)
+                    .ok_or_else(|| invalid("Packet count overflow"))?;
+                bytes = bytes
+                    .checked_add(left.bytes)
+                    .ok_or_else(|| invalid("Packet byte count overflow"))?;
+            }
+            (None, None) => {}
+            _ => {
+                return Err(invalid(&format!(
+                    "{name} packet payload, timing, flags or exposed side data changed"
+                )));
+            }
+        }
+        let selected_range = slot == 0
+            && plan
+                .video_signaling
+                .is_some_and(|patch| patch.target().0 == stream.index);
+        verify_codec_fields(
+            probe,
+            stream.index,
+            observed,
+            output_index,
+            &name,
+            selected_range,
+        )?;
     }
     if plan.video_signaling.is_some() {
         return Ok(format!(

@@ -111,8 +111,10 @@ jobs:
           }
           $application = Join-Path $env:RUNNER_TEMP 'numera-owner-application'
           $fixtureRoot = Join-Path $bundle 'fixtures'
+          $applicationFixtures = Join-Path $env:RUNNER_TEMP 'numera-owner-application-fixtures'
           Expand-Archive -LiteralPath $zip.FullName -DestinationPath $application
-          & $harness --prepare-decode-fixtures $candidatePath $candidateDigest $application $fixtureRoot (Join-Path $env:RUNNER_TEMP 'numera-fixture-state')
+          & $harness --prepare-decode-fixtures $candidatePath $candidateDigest $application $fixtureRoot `
+            (Join-Path $env:RUNNER_TEMP 'numera-fixture-state') $applicationFixtures
           if ($LASTEXITCODE -ne 0) {
             throw 'The packaged CPU reference or fixture inspection failed.'
           }
@@ -130,6 +132,14 @@ jobs:
           }
           $policyDigest = (Get-FileHash -LiteralPath $policyPath -Algorithm SHA256).Hash.ToLowerInvariant()
           $fixtureDigest = (Get-FileHash (Join-Path $fixtureRoot 'decode-fixtures.json') -Algorithm SHA256).Hash.ToLowerInvariant()
+          $applicationFixturesManifest = Join-Path $applicationFixtures 'owner-application-fixtures.json'
+          $manifestFile = Get-Item -LiteralPath $applicationFixturesManifest
+          $contenderFile = Get-Item -LiteralPath (Join-Path $applicationFixtures 'application-contender-h264-720p.mkv')
+          if ($manifestFile.Length -le 0 -or $manifestFile.Length -gt 16KB -or
+              $contenderFile.Length -le 0 -or $contenderFile.Length -gt 62MB) {
+            throw 'The hosted contender fixture is outside its archive budget.'
+          }
+          $applicationFixturesDigest = (Get-FileHash -LiteralPath $applicationFixturesManifest -Algorithm SHA256).Hash.ToLowerInvariant()
           [ordered]@{
             schema_version = 1
             source_sha = $env:GITHUB_SHA
@@ -140,6 +150,7 @@ jobs:
             bundle_run_attempt = [long]$env:GITHUB_RUN_ATTEMPT
             harness_sha256 = $harnessDigest
             decode_fixtures_sha256 = $fixtureDigest
+            application_fixtures_sha256 = $applicationFixturesDigest
             device_policy_sha256 = $policyDigest
             scope = 'owner_nvenc_nvdec_preflight'
           } | ConvertTo-Json | Set-Content (Join-Path $bundle 'owner-preflight-manifest.json') -Encoding utf8
@@ -147,6 +158,15 @@ jobs:
           "manifest_sha256=$bundleDigest" | Add-Content $env:GITHUB_OUTPUT -Encoding utf8
           "Prepared owner NVENC/NVDEC preflight for candidate $candidateDigest. Owner bundle manifest SHA-256: $bundleDigest." |
             Add-Content $env:GITHUB_STEP_SUMMARY -Encoding utf8
+
+      - name: Retain the separately bounded CPU-prepared contender fixture
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: numera-owner-application-fixtures
+          path: ${{ runner.temp }}/numera-owner-application-fixtures/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 30
 
       - name: Retain the prebuilt preflight bundle
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

@@ -109,16 +109,23 @@ pub fn refine(command: &str, mut schema: Value) -> Value {
                 | super::super::MARKER_UPDATE
                 | "markers.remove"
                 | "markers.wave_projection"
+                | crate::projects::marker_csv::COMMAND
                 | crate::projects::relink::REVIEW
                 | crate::projects::relink::APPLY
                 | crate::projects::import_place::COMMAND
                 | crate::projects::through_edits::COMMAND
+                | crate::projects::source_timecode::COMMAND
+                | crate::projects::source_availability::COMMAND
+                | crate::projects::source_timecode::UPDATE
                 | crate::projects::reverse_match::COMMAND
                 | crate::projects::captions::EXPORT
                 | crate::projects::captions::UPDATE
                 | crate::projects::captions::SPLIT
                 | crate::projects::captions::RETIME
                 | crate::projects::captions::MERGE
+                | crate::projects::captions::REMOVE
+                | crate::projects::captions::ADD
+                | crate::projects::captions::MOVE
                 | "clips.place_patched"
                 | crate::projects::clipboard::COPY
                 | crate::projects::clipboard::DUPLICATE
@@ -206,7 +213,10 @@ pub fn refine(command: &str, mut schema: Value) -> Value {
         | crate::projects::captions::UPDATE
         | crate::projects::captions::SPLIT
         | crate::projects::captions::RETIME
-        | crate::projects::captions::MERGE => {}
+        | crate::projects::captions::MERGE
+        | crate::projects::captions::REMOVE
+        | crate::projects::captions::ADD
+        | crate::projects::captions::MOVE => {}
         crate::projects::reverse_match::COMMAND => {
             field(&mut schema, "asset_id")["pattern"] = json!(UUID);
         }

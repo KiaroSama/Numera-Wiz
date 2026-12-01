@@ -646,6 +646,7 @@ mod tests {
             verification_scope: "unit-only".into(),
         };
         Job {
+            native_nvidia_closure: None,
             remux_progress: None,
             progress: None,
             file_times: None,

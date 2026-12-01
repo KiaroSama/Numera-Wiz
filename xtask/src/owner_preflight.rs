@@ -11,6 +11,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
+mod lifecycle;
 mod observations;
 
 const MIB: u64 = 1024 * 1024;
@@ -323,14 +324,27 @@ pub(crate) fn import() -> Result<()> {
         args.next().is_none(),
         "Expected one owner preflight staging directory"
     );
-    let observation = exact_family(&work, &Origin::read()?)?;
+    let origin = Origin::read()?;
+    let observation = exact_family(&work, &origin)?;
+    let lifecycle = lifecycle::optional_import(&work, &origin, &observation)?;
     let output = work.join("result");
     fs::create_dir(&output)?;
-    let mut file = OpenOptions::new()
-        .create_new(true)
-        .write(true)
-        .open(output.join("owner-preflight-observation.json"))?;
-    serde_json::to_writer_pretty(&mut file, &observation)?;
+    write_observation(
+        &output.join("owner-preflight-observation.json"),
+        &observation,
+    )?;
+    if let Some(receipt) = lifecycle {
+        write_observation(
+            &output.join("owner-packaged-lifecycle-receipt.json"),
+            &receipt,
+        )?;
+    }
+    Ok(())
+}
+
+fn write_observation(path: &Path, observation: &Value) -> Result<()> {
+    let mut file = OpenOptions::new().create_new(true).write(true).open(path)?;
+    serde_json::to_writer_pretty(&mut file, observation)?;
     file.write_all(b"\n")?;
     Ok(())
 }

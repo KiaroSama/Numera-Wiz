@@ -300,6 +300,10 @@ mod project_journey;
 mod preview_journey;
 
 #[cfg(all(test, feature = "embedded-web"))]
+#[path = "browser_inventory_journey.rs"]
+mod inventory_journey;
+
+#[cfg(all(test, feature = "embedded-web"))]
 mod tests {
     use super::*;
     pub(super) struct ObservedReport {
@@ -968,8 +972,8 @@ mod tests {
             .decode(screenshot.as_str().unwrap())
             .unwrap();
         std::fs::write(directory.join("shared-workspace.png"), bytes).unwrap();
+        let media = media_fixture::generate().await;
         {
-            let media = media_fixture::generate().await;
             driver(
                 &client,
                 &base,
@@ -2113,6 +2117,7 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
         preview_journey::run(&client, &base, &route, &directory).await;
+        inventory_journey::run(&client, &base, &route, &media, &directory).await;
         driver(&client, &base, reqwest::Method::DELETE, &route, Value::Null).await;
         process.kill().await.unwrap();
         let _ = process.wait().await;

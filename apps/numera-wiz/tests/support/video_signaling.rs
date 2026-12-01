@@ -54,7 +54,7 @@ async fn decoded(bin: &Path, file: &Path) -> Vec<u8> {
     output
 }
 
-async fn coded_range(bin: &Path, file: &Path, raw: &Path) -> Value {
+async fn coded_signaling(bin: &Path, file: &Path, raw: &Path) -> Value {
     component(
         bin,
         "ffmpeg",
@@ -90,14 +90,14 @@ async fn coded_range(bin: &Path, file: &Path, raw: &Path) -> Value {
             "-i",
             raw.to_str().unwrap(),
             "-show_entries",
-            "stream=color_range",
+            "stream=color_range,color_space,color_transfer,color_primaries",
             "-of",
             "json",
         ],
         4096,
     )
     .await;
-    serde_json::from_slice::<Value>(&data).unwrap()["streams"][0]["color_range"].clone()
+    serde_json::from_slice::<Value>(&data).unwrap()["streams"][0].clone()
 }
 
 fn stream_without_generated_duration(probe: &Value, stream: usize) -> Value {
@@ -163,6 +163,8 @@ pub(super) async fn journey(directory: &Path) -> Value {
             "bt709",
             "-color_range",
             "tv",
+            "-x264-params",
+            "colorprim=bt709:transfer=bt709:colormatrix=bt709",
             "-c:a",
             "pcm_s16le",
             "-metadata:s:v:1",
@@ -178,7 +180,13 @@ pub(super) async fn journey(directory: &Path) -> Value {
     .await;
     let original_packets = packets(&components, &input).await;
     let original_pixels = decoded(&components, &input).await;
-    assert_eq!(coded_range(&components, &input, &raw).await, "tv");
+    let coded_original = coded_signaling(&components, &input, &raw).await;
+    assert_eq!(
+        coded_original,
+        json!({
+            "color_range":"tv","color_space":"bt709","color_transfer":"bt709","color_primaries":"bt709"
+        })
+    );
     let original_probe = fixture::probe(&components, &input).await;
 
     let mut previous = input;
@@ -233,12 +241,20 @@ pub(super) async fn journey(directory: &Path) -> Value {
             );
         }
         assert_eq!(probe["streams"][1]["color_range"], flag);
-        assert_eq!(probe["streams"][1]["color_space"], "bt709");
-        assert_eq!(probe["streams"][1]["color_transfer"], "bt709");
-        assert_eq!(probe["streams"][1]["color_primaries"], "bt709");
+        for field in ["color_space", "color_transfer", "color_primaries"] {
+            assert_eq!(
+                probe["streams"][1][field],
+                original_probe["streams"][1][field]
+            );
+        }
         assert_eq!(probe["streams"][1]["tags"]["language"], "fas");
         assert_eq!(probe["format"]["tags"]["title"], "Range fixture");
-        assert_eq!(coded_range(&components, &output, &raw).await, flag);
+        let mut coded_expected = coded_original.clone();
+        coded_expected["color_range"] = json!(flag);
+        assert_eq!(
+            coded_signaling(&components, &output, &raw).await,
+            coded_expected
+        );
         assert_eq!(packets(&components, &output).await, original_packets);
         assert_eq!(decoded(&components, &output).await, original_pixels);
         facts.push(json!({"range":target,"job":job["job_id"],"matched_native_decoded_bytes":DECODED_BYTES}));

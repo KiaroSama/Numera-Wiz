@@ -95,6 +95,16 @@ device report and receipt. It retains only the bounded
 `numera-owner-preflight-observation` artifact, including real failed or unrun
 cases. The import does not qualify application GPU execution or release.
 
+To import the separate packaged lifecycle observation, review
+`owner-application-nvenc-lifecycle-observation.json` and put its exact bytes
+beside the preflight receipt and report in the same evidence commit. Supply
+`PackagedLifecycleObservationSha256` from the PowerShell output as the optional
+`lifecycle_sha256` workflow input. The protected import authenticates the two
+fixture sources, the packaged program and helpers, the measured device and
+both preflight digests. A passed observation additionally requires the typed
+busy, cancellation, native closure and output verification records. It retains
+`numera-owner-packaged-lifecycle-receipt` as a completion-neutral receipt.
+
 ### Promotion evidence
 
 Promotion requires a successful exact-main dispatch of `candidate.yml` that

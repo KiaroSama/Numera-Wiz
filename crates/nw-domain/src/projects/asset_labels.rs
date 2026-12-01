@@ -8,7 +8,7 @@ use std::collections::BTreeSet;
 
 pub const UPDATE: &str = "assets.labels.update";
 pub const MAX_TARGETS: usize = 64;
-const KEY: &str = "numera_asset_label_v1";
+pub(crate) const KEY: &str = "numera_asset_label_v1";
 
 macro_rules! palette {
     ($( $label:ident => ($name:literal, $display:literal) ),+ $(,)?) => {

@@ -10,8 +10,10 @@ mod clipboard;
 mod export;
 mod forms;
 mod frame_export;
+mod gif_export;
 mod import_place;
 mod lanes;
+mod marker_csv;
 mod notes;
 mod package_plan;
 mod program_save;
@@ -20,8 +22,10 @@ mod reverse_match;
 mod scenes;
 mod shortcuts;
 mod signal_scopes;
+mod source_availability;
 mod source_marks;
 mod source_patch;
+mod source_timecode;
 #[cfg(test)]
 pub(super) mod tests;
 mod through_edits;
@@ -104,8 +108,11 @@ pub(super) enum Phase {
     Asset,
     PreviewFrame,
     FrameExport,
+    GifExport,
     SourceMark(SourceMark),
     ReverseMatch,
+    SourceTimecode,
+    SourceAvailability,
     CopyClips,
     RelinkReview,
     ScopeImage,
@@ -117,6 +124,7 @@ pub(super) enum Phase {
     ExportReview,
     ExportSubmit,
     Markers,
+    MarkerCsv,
     PackagePlan,
     WaveProjection,
     ThroughEdits,
@@ -344,6 +352,7 @@ pub(super) struct ProjectsUi {
     pub(super) shortcuts: shortcuts::ProjectShortcuts,
     preview_frame: Option<(Rational, egui::TextureHandle)>,
     frame_export: frame_export::FrameExport,
+    gif_export: gif_export::GifExport,
     scope_generation: u32,
     scope_image: Option<signal_scopes::ScopeImage>,
     scope_statistics: Option<nw_domain::scopes::StatisticsResult>,
@@ -356,6 +365,7 @@ pub(super) struct ProjectsUi {
     export_review: Option<ReviewedMediaPlan>,
     package_preview: Option<nw_domain::projects::package_plan::Preview>,
     marker_page: Option<Page<MarkerSummary>>,
+    marker_csv: marker_csv::Draft,
     marker_edit: Option<nw_domain::projects::EntityId>,
     wave_projection: Option<nw_domain::projects::wave_projection::Projection>,
     through_edits: Option<nw_domain::projects::through_edits::Matches>,
@@ -364,6 +374,8 @@ pub(super) struct ProjectsUi {
     note: Option<notes::Draft>,
     captions: Option<captions::Draft>,
     asset_log: Option<asset_log::Draft>,
+    source_timecode: Option<source_timecode::Editor>,
+    source_availability: source_availability::Draft,
     relink: relink::Draft,
 }
 impl ProjectsUi {
@@ -389,6 +401,7 @@ impl ProjectsUi {
     fn advance(&mut self) -> Result<u64, String> {
         self.preview_frame = None;
         self.frame_export = frame_export::FrameExport::default();
+        self.gif_export = gif_export::GifExport::default();
         self.scope_image = None;
         self.scope_statistics = None;
         #[cfg(not(target_arch = "wasm32"))]
@@ -406,6 +419,7 @@ impl ProjectsUi {
         self.source_patch = source_patch::Draft::default();
         self.import_place = import_place::Draft::default();
         self.marker_page = None;
+        self.marker_csv = marker_csv::Draft::default();
         self.clear_marker_edit();
         self.wave_projection = None;
         self.relink = relink::Draft::default();
@@ -849,6 +863,7 @@ impl WizApp {
             Action::Project(ProjectAction {
                 phase: Phase::PreviewFrame
                     | Phase::FrameExport
+                    | Phase::GifExport
                     | Phase::ScopeImage
                     | Phase::ScopeStatistics
                     | Phase::EdlExport
@@ -856,9 +871,12 @@ impl WizApp {
                     | Phase::PackagePlan
                     | Phase::SourceMark(_)
                     | Phase::ReverseMatch
+                    | Phase::SourceTimecode
+                    | Phase::SourceAvailability
                     | Phase::ExportReview
                     | Phase::ExportSubmit
                     | Phase::Markers
+                    | Phase::MarkerCsv
                     | Phase::WaveProjection
                     | Phase::ThroughEdits
                     | Phase::Captions,
@@ -1253,6 +1271,7 @@ impl WizApp {
             Phase::RelinkReview => return self.accept_project_relink(result, request, receipt),
             Phase::ScopeImage => return self.accept_timeline_scope(request, result, ctx),
             Phase::FrameExport => return self.accept_project_frame_export(request, result),
+            Phase::GifExport => return self.accept_project_gif_export(request, result),
             Phase::ScopeStatistics => return self.accept_signal_statistics(request, result),
             #[cfg(target_arch = "wasm32")]
             Phase::ProgramSegment => {
@@ -1367,6 +1386,12 @@ impl WizApp {
                 return Ok(());
             }
             Phase::ExportReview => return self.accept_timeline_export(result, request),
+            Phase::SourceAvailability => {
+                return self.accept_project_availability(result, request, receipt);
+            }
+            Phase::SourceTimecode => {
+                return self.accept_project_source_timecode(result, request, receipt);
+            }
             Phase::ReverseMatch => {
                 return self.accept_project_reverse_match(result, request, receipt, ctx);
             }
@@ -1383,6 +1408,7 @@ impl WizApp {
                 self.last_jobs = Instant::now() - Duration::from_secs(2);
                 return Ok(());
             }
+            Phase::MarkerCsv => return self.accept_project_marker_csv(request, result, receipt),
             Phase::Markers => {
                 let group = self
                     .projects

@@ -23,7 +23,7 @@ use tokio_util::sync::CancellationToken;
 
 pub(super) const CASE: &str = "application_nvenc_h264_8bit";
 pub(super) const SCOPE: &str = "packaged_application_nvenc_observation";
-const PROFILE: &str = "h264_nvenc_cqp18";
+pub(super) const PROFILE: &str = "h264_nvenc_cqp18";
 
 pub(super) struct Route<'a> {
     pub(super) app: &'a Path,
@@ -37,7 +37,7 @@ pub(super) struct Route<'a> {
     pub(super) device: NvidiaBinding,
 }
 
-fn reviewed_profile(argv: &[String]) -> bool {
+pub(super) fn reviewed_profile(argv: &[String]) -> bool {
     [
         ["-init_hw_device", "cuda=qualified:0"],
         ["-filter_hw_device", "qualified"],
@@ -59,6 +59,13 @@ fn reviewed_profile(argv: &[String]) -> bool {
         && argv.iter().all(|arg| arg != "libx264")
 }
 
+pub(super) struct Reviewed {
+    pub(super) scope: String,
+    pub(super) plan: PlanReview,
+    pub(super) output: std::path::PathBuf,
+    pub(super) request: Value,
+}
+
 impl Route<'_> {
     pub(super) async fn exercise(&self) -> Result<Value> {
         let state = self.output.join("nvenc-application-state");
@@ -73,8 +80,13 @@ impl Route<'_> {
         .await
     }
 
-    async fn run(&self, state: &Path, directory: &Path) -> Result<Value> {
-        let started = Instant::now();
+    pub(super) async fn review(
+        &self,
+        state: &Path,
+        directory: &Path,
+        fixture: &Path,
+        fixture_sha256: &str,
+    ) -> Result<Reviewed> {
         let scope = run_app(
             self.app,
             state,
@@ -88,7 +100,7 @@ impl Route<'_> {
             &[
                 "assets",
                 "register",
-                text(self.fixture)?,
+                text(fixture)?,
                 "--replay-scope",
                 scope,
                 "--idempotency-key",
@@ -97,7 +109,7 @@ impl Route<'_> {
         )
         .await?;
         ensure!(
-            registered["identity"]["sha256"] == self.fixture_sha256,
+            registered["identity"]["sha256"] == fixture_sha256,
             "Packaged application admitted a different fixture"
         );
         let settings = json!({
@@ -124,7 +136,7 @@ impl Route<'_> {
         ensure!(
             reviewed.id == id
                 && planned["hash"] == reviewed.hash
-                && reviewed.source_sha256 == self.fixture_sha256
+                && reviewed.source_sha256 == fixture_sha256
                 && reviewed.nvidia_binding.as_ref() == Some(&self.device)
                 && reviewed.ffmpeg.sha256 == self.ffmpeg_sha256
                 && reviewed.ffprobe.sha256 == self.ffprobe_sha256
@@ -135,6 +147,23 @@ impl Route<'_> {
             "Packaged application review did not bind the exact NVENC plan, device and fixture"
         );
 
+        Ok(Reviewed {
+            scope: scope.into(),
+            plan: reviewed,
+            output,
+            request: body,
+        })
+    }
+
+    async fn run(&self, state: &Path, directory: &Path) -> Result<Value> {
+        let started = Instant::now();
+        let review = self
+            .review(state, directory, self.fixture, self.fixture_sha256)
+            .await?;
+        let reviewed = &review.plan;
+        let id = &reviewed.id;
+        let scope = &review.scope;
+        let output = &review.output;
         let args = [
             "--data-dir",
             text(state)?,
@@ -190,14 +219,36 @@ impl Route<'_> {
             )
             .await?,
         )?;
+        ensure!(job.id == job_id, "The packaged NVENC job identity changed");
+        let artifact_id = format!("job-{job_id}");
+        let manifest = serde_json::from_value(
+            run_app(
+                self.app,
+                state,
+                &["artifacts", "manifest", "--artifact-id", &artifact_id],
+            )
+            .await?,
+        )?;
+        let mut observed = self.verify_finished(&review, &job, &manifest).await?;
+        observed["elapsed_ms"] = json!(started.elapsed().as_millis());
+        Ok(observed)
+    }
+
+    pub(super) async fn verify_finished(
+        &self,
+        review: &Reviewed,
+        job: &JobView,
+        manifest: &ArtifactManifest,
+    ) -> Result<Value> {
+        let reviewed = &review.plan;
+        let output = &review.output;
         let (encode, checks) = job
             .prepared_stages
             .as_deref()
             .and_then(<[_]>::split_first)
             .context("Missing actual encode stage")?;
         ensure!(
-            job.id == job_id
-                && job.state == JobState::Succeeded
+            job.state == JobState::Succeeded
                 && job.error.is_none()
                 && job.plan.hash == reviewed.hash
                 && job.plan.nvidia_binding.as_ref() == Some(&self.device)
@@ -215,23 +266,19 @@ impl Route<'_> {
                 }),
             "Settled application job did not retain the reviewed NVENC invocation"
         );
+        let job_id = job.id.as_str();
         let artifact_id = format!("job-{job_id}");
-        let manifest: ArtifactManifest = serde_json::from_value(
-            run_app(
-                self.app,
-                state,
-                &["artifacts", "manifest", "--artifact-id", &artifact_id],
-            )
-            .await?,
-        )?;
-        let artifact = job.artifact.context("Missing published NVENC artifact")?;
-        let (bytes, digest) = hash_file(&output)?;
+        let artifact = job
+            .artifact
+            .as_ref()
+            .context("Missing published NVENC artifact")?;
+        let (bytes, digest) = hash_file(output)?;
         let expected_bytes = bytes.to_string();
         ensure!(
             manifest.availability == "retained_published_object"
                 && manifest.artifact_id == artifact_id
                 && manifest.job_id == job_id
-                && manifest.plan_id == id
+                && manifest.plan_id == reviewed.id
                 && manifest.sha256 == digest
                 && artifact.sha256 == digest
                 && manifest.encoded_byte_count == expected_bytes
@@ -241,12 +288,12 @@ impl Route<'_> {
         );
         let ffmpeg = self.bin.join("ffmpeg.exe");
         let ffprobe = self.bin.join("ffprobe.exe");
-        let stream = h264_stream(&ffprobe, &output, FRAMES).await?;
+        let stream = h264_stream(&ffprobe, output, FRAMES).await?;
         let source = h264_pixels(&ffmpeg, self.fixture).await?;
-        let pixels = h264_pixels(&ffmpeg, &output).await?;
+        let pixels = h264_pixels(&ffmpeg, output).await?;
         let errors = measure_mirror(&source, &pixels)?;
         ensure!(
-            hash_file(&output)? == (bytes, digest.clone())
+            hash_file(output)? == (bytes, digest.clone())
                 && hash_file(&ffmpeg)?.1 == self.ffmpeg_sha256
                 && hash_file(&ffprobe)?.1 == self.ffprobe_sha256,
             "Independent verification inputs changed"
@@ -259,7 +306,6 @@ impl Route<'_> {
             "output":{"bytes":bytes,"sha256":digest,"stream":stream,"decoded_sha256":hash_bytes(&pixels)},
             "independent_mirror_oracle":{"max_frame_mse":crate::preflight_contract::MAX_FRAME_MSE,
                 "max_sample_error":crate::preflight_contract::MAX_SAMPLE_ERROR,"frames":errors},
-            "elapsed_ms":started.elapsed().as_millis(),
         }))
     }
 }

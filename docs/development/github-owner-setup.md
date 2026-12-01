@@ -159,3 +159,10 @@ provider pages, add `-OpenApprovals` after `-Apply`.
     }
 } -Apply
 ```
+
+For CodeQL, open **Settings → Advanced Security → Code Security** and choose
+**View CodeQL configuration → Edit** from the CodeQL analysis menu. In
+**Languages**, select **Rust** when offered and keep every existing selection,
+including **GitHub Actions**. Save the configuration, then confirm a completed
+Rust analysis under **Security → Code scanning → Tool status**.
+[Repository security settings](https://github.com/KiaroSama/Numera-Wiz/settings/security_analysis) · [Edit CodeQL default setup](https://docs.github.com/en/code-security/how-tos/find-and-fix-code-vulnerabilities/manage-your-configuration/edit-default-setup) · [Check CodeQL tool status](https://docs.github.com/en/code-security/how-tos/find-and-fix-code-vulnerabilities/manage-your-configuration/use-the-tools-status-page-for-code-scanning)

@@ -484,7 +484,12 @@ pub async fn run<D: Driver>(driver: &mut D, name: &str) {
     };
     evidence.push(created.evidence("projects.create"));
     graph.bin = id(&summary(driver, &graph).await["root_bin_id"]);
-    driver.click(65, 169).await;
+    let (sequence_x, sequence_y) = if driver.browser() {
+        (59, 227)
+    } else {
+        (65, 169)
+    };
+    driver.click(sequence_x, sequence_y).await;
     driver.replace("Sequence C").await;
     for value in ["1920", "1080", "25", "1", "48000"] {
         field(driver, value).await;
@@ -539,8 +544,13 @@ pub async fn run<D: Driver>(driver: &mut D, name: &str) {
         }
     }
     driver.screenshot("sequence").await;
-    driver.click(318, 100).await;
-    driver.click(450, 176).await;
+    if driver.browser() {
+        driver.click(318, 128).await;
+        driver.click(316, 150).await;
+    } else {
+        driver.click(318, 100).await;
+        driver.click(450, 176).await;
+    }
     driver.replace("0.2, 0.4, 0.8, 1").await;
     for value in ["4", "1", "0", "1", "4", "1", "0", "1"] {
         field(driver, value).await;

@@ -1,4 +1,6 @@
 use super::{TEST_DEADLINE, ffmpeg, fixture, id, registered};
+#[path = "anamorphic/display_matrix.rs"]
+pub(crate) mod display_matrix;
 #[path = "anamorphic/oracle.rs"]
 mod oracle;
 use nw_domain::{
@@ -16,9 +18,12 @@ use nw_domain::{
 };
 use nw_engine::{Engine, MixedProcessLimits, MixedPublishRequest};
 use nw_platform::files::{DirectoryStamp, SourceStamp};
-use oracle::compare_pixels_and_clock;
+use oracle::{compare_pixels_and_clock, verify_original_witness};
 use serde_json::{Value, json};
-use std::sync::Arc;
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 use tokio_util::sync::CancellationToken;
 
 const WIDTH: usize = 64;
@@ -80,14 +85,68 @@ pub(crate) async fn exercise(
         cancel,
     )
     .await;
+    let effects = [
+        PictureEffect::CropMask {
+            margins: CropMargins {
+                left_basis_points: 2500,
+                right_basis_points: 1250,
+                top_basis_points: 0,
+                bottom_basis_points: 0,
+            },
+            bypass: false,
+            enable_keys: Vec::new(),
+        },
+        PictureEffect::Transform {
+            placement: AffinePlacement {
+                rotation: QuarterTurn::Clockwise90,
+                ..Default::default()
+            },
+            bypass: false,
+            enable_keys: Vec::new(),
+        },
+        PictureEffect::BrightnessContrast {
+            signal_domain: SignalDomain::Rgb8,
+            brightness_steps: -16,
+            contrast_basis_points: 10000,
+            bypass: false,
+            enable_keys: Vec::new(),
+        },
+    ];
+    let rendered = render_picture(engine, media, &workspace, &source, effects, cancel).await;
+    assert_eq!(rendered.source_stream["sample_aspect_ratio"], "2:1");
+    let mut measured = compare_pixels_and_clock(
+        engine,
+        &rendered.output,
+        &scratch.join("poster.png"),
+        &rendered.png,
+        verify_original_witness,
+        cancel,
+    )
+    .await;
+    measured["source_sar"] = json!("2:1");
+    measured
+}
+
+struct Rendered {
+    source_stream: Value,
+    normalized: Value,
+    output: PathBuf,
+    png: Vec<u8>,
+}
+
+async fn render_picture(
+    engine: &Engine,
+    media: &fixture::Media,
+    workspace: &DirectoryStamp,
+    source: &Path,
+    effects: impl IntoIterator<Item = PictureEffect>,
+    cancel: &CancellationToken,
+) -> Rendered {
     let original = engine
-        .register(source.clone(), "fixture".into(), cancel.clone())
+        .register(source.to_owned(), "fixture".into(), cancel.clone())
         .await
         .unwrap();
-    assert_eq!(
-        original.probe.stream_details[&0]["sample_aspect_ratio"],
-        "2:1"
-    );
+    let source_stream = original.probe.stream_details[&0].clone();
     let frame_rate = Rational::new(30_000, 1_001).unwrap();
     let range = TimeRange {
         start: Rational::ZERO,
@@ -101,36 +160,10 @@ pub(crate) async fn exercise(
         source_range: range,
         rate: Rational::new(1, 1).unwrap(),
         source: registered(&original, 0, TrackKind::Video),
-        picture_effects: [
-            PictureEffect::CropMask {
-                margins: CropMargins {
-                    left_basis_points: 2500,
-                    right_basis_points: 1250,
-                    top_basis_points: 0,
-                    bottom_basis_points: 0,
-                },
-                bypass: false,
-                enable_keys: Vec::new(),
-            },
-            PictureEffect::Transform {
-                placement: AffinePlacement {
-                    rotation: QuarterTurn::Clockwise90,
-                    ..Default::default()
-                },
-                bypass: false,
-                enable_keys: Vec::new(),
-            },
-            PictureEffect::BrightnessContrast {
-                signal_domain: SignalDomain::Rgb8,
-                brightness_steps: -16,
-                contrast_basis_points: 10000,
-                bypass: false,
-                enable_keys: Vec::new(),
-            },
-        ]
-        .into_iter()
-        .map(|effect| ClipEffect { id: id(), effect })
-        .collect(),
+        picture_effects: effects
+            .into_iter()
+            .map(|effect| ClipEffect { id: id(), effect })
+            .collect(),
     };
     let binding = bind_mixed_source(&clip, &original, "a".repeat(64)).unwrap();
     let sequence_id = id();
@@ -196,7 +229,7 @@ pub(crate) async fn exercise(
     )
     .unwrap();
     let limits = || MixedProcessLimits {
-        workspace: &workspace,
+        workspace,
         max_bytes: 16 * 1024 * 1024,
         deadline: TEST_DEADLINE,
         cancel: cancel.clone(),
@@ -204,19 +237,20 @@ pub(crate) async fn exercise(
     let stage = || {
         engine.stage_mixed_original(
             &original,
-            SourceStamp::capture_resolved(&source).unwrap(),
+            SourceStamp::capture_resolved(source).unwrap(),
             &plan.payload.sources,
             limits(),
         )
     };
     let staged = vec![stage().await.unwrap()];
+    let normalized = fixture::probe(&media.bin, staged[0].path()).await["streams"][0].clone();
     let candidate = engine
         .verify_mixed_candidate(&plan, &[&original], &staged, limits())
         .await
         .unwrap();
     assert_eq!(candidate.proof().video_frames, 30);
     assert_eq!(candidate.proof().audio_samples, 48_048);
-    let output = scratch.join("edited.mkv");
+    let output = workspace.path().join("edited.mkv");
     let parent = workspace.object_identity().unwrap();
     let job = id();
     engine
@@ -242,12 +276,10 @@ pub(crate) async fn exercise(
         )
         .await
         .unwrap();
-    compare_pixels_and_clock(
-        engine,
-        &output,
-        &scratch.join("poster.png"),
-        &still.bytes,
-        cancel,
-    )
-    .await
+    Rendered {
+        source_stream,
+        normalized,
+        output,
+        png: still.bytes,
+    }
 }

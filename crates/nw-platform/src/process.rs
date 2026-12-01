@@ -3,6 +3,8 @@ mod gpu_device;
 mod input_relay;
 mod media_session;
 pub use gpu_device::{NvidiaDeviceObservation, observe_nvidia_device};
+#[cfg(all(windows, target_arch = "x86_64"))]
+pub use media_session::ReservedNvidiaRun;
 #[cfg(windows)]
 pub use media_session::SeekableInvocationSpec;
 pub use media_session::{
@@ -18,6 +20,8 @@ pub(crate) use input_relay::run_native_lifetime_cases;
 #[cfg(test)]
 pub(crate) use media_session::{direct_cases, foundation_cases};
 #[cfg(windows)]
+mod windows_launch;
+#[cfg(windows)]
 mod windows_stdio;
 use nw_domain::{DomainError, Result};
 #[cfg(windows)]
@@ -32,13 +36,9 @@ use tokio::{
 };
 use tokio_util::sync::CancellationToken;
 #[cfg(windows)]
+use windows_launch::{INHERITANCE_UNCERTAIN, acquire_launch_guard};
+#[cfg(windows)]
 pub use windows_stdio::prevent_stdio_inheritance;
-
-#[cfg(windows)]
-static PROCESS_LAUNCH_GATE: std::sync::Mutex<()> = std::sync::Mutex::new(());
-#[cfg(windows)]
-static INHERITANCE_UNCERTAIN: std::sync::atomic::AtomicBool =
-    std::sync::atomic::AtomicBool::new(false);
 
 /// Serialize the short Windows handle-inheritance window across application
 /// launch sites. Process execution and pipe draining never hold this guard.
@@ -46,36 +46,6 @@ pub fn with_process_launch<T>(launch: impl FnOnce() -> std::io::Result<T>) -> st
     #[cfg(windows)]
     let _guard = acquire_launch_guard()?;
     launch()
-}
-#[cfg(windows)]
-fn acquire_launch_guard() -> std::io::Result<std::sync::MutexGuard<'static, ()>> {
-    let stop = std::time::Instant::now() + Duration::from_secs(1);
-    loop {
-        match PROCESS_LAUNCH_GATE.try_lock() {
-            Ok(guard) => {
-                if INHERITANCE_UNCERTAIN.load(std::sync::atomic::Ordering::Acquire) {
-                    return Err(std::io::Error::other(
-                        "A previous launch retained uncertain inherited handles",
-                    ));
-                }
-                return Ok(guard);
-            }
-            Err(std::sync::TryLockError::Poisoned(_)) => {
-                return Err(std::io::Error::other(
-                    "Process launch ownership was interrupted",
-                ));
-            }
-            Err(std::sync::TryLockError::WouldBlock) if std::time::Instant::now() < stop => {
-                std::thread::sleep(Duration::from_millis(1))
-            }
-            Err(_) => {
-                return Err(std::io::Error::new(
-                    std::io::ErrorKind::TimedOut,
-                    "Process launch admission expired",
-                ));
-            }
-        }
-    }
 }
 
 #[derive(Debug)]

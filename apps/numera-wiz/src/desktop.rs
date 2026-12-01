@@ -1,0 +1,262 @@
+//! Start the native window and adapt its requests to the local owner.
+use crate::client::NativeClient;
+use anyhow::Result;
+#[cfg(feature = "desktop")]
+use nw_domain::commands::Request;
+#[cfg(feature = "desktop")]
+use std::path::PathBuf;
+
+#[cfg(not(feature = "desktop"))]
+pub(super) async fn run(_client: NativeClient) -> Result<()> {
+    Err(nw_domain::DomainError::new("CAPABILITY_UNAVAILABLE", "This CI artifact is headless. Use commands/request/bridge/doctor, or select the desktop artifact.").into())
+}
+#[cfg(feature = "desktop")]
+pub(super) async fn run(client: NativeClient) -> Result<()> {
+    let bootstrap_started = std::time::Instant::now();
+    tracing::info!("Native desktop bootstrap started");
+    client.attach().await?;
+    let port: std::sync::Arc<dyn nw_ui::CommandClient> = std::sync::Arc::new(NativeUiClient {
+        client: client.clone(),
+        runtime: tokio::runtime::Handle::current(),
+    });
+    let session = uuid::Uuid::new_v4().simple().to_string();
+    let lease = uuid::Uuid::new_v4().to_string();
+    client.client_lease(&lease, false).await?;
+    tracing::info!(
+        elapsed_ms = bootstrap_started.elapsed().as_millis(),
+        "Native desktop owner and lease are ready"
+    );
+    let heartbeat = client.clone();
+    let heartbeat_id = lease.clone();
+    let task = tokio::spawn(async move {
+        loop {
+            tokio::time::sleep(std::time::Duration::from_secs(15)).await;
+            if heartbeat.client_lease(&heartbeat_id, false).await.is_err() {
+                break;
+            }
+        }
+    });
+    let result = eframe::run_native(
+        "Numera Wiz",
+        eframe::NativeOptions {
+            renderer: eframe::Renderer::Glow,
+            viewport: eframe::egui::ViewportBuilder::default()
+                .with_inner_size([1280.0, 800.0])
+                .with_icon(eframe::icon_data::from_png_bytes(include_bytes!(
+                    "../../../assets/branding/numera-wiz.png"
+                ))?),
+            ..Default::default()
+        },
+        Box::new(move |cc| {
+            let workspace = nw_ui::WizApp::new(cc, port, session);
+            tracing::info!(
+                elapsed_ms = bootstrap_started.elapsed().as_millis(),
+                "Shared native workspace constructed"
+            );
+            Ok(Box::new(workspace))
+        }),
+    );
+    task.abort();
+    let _ = client.client_lease(&lease, true).await;
+    result.map_err(|e| anyhow::anyhow!("Desktop failed: {e}"))
+}
+
+#[cfg(feature = "desktop")]
+struct NativeUiClient {
+    client: NativeClient,
+    runtime: tokio::runtime::Handle,
+}
+#[cfg(feature = "desktop")]
+impl nw_ui::CommandClient for NativeUiClient {
+    fn supports_native_picture(&self) -> bool {
+        self.client.profile.is_none()
+    }
+
+    fn supports_retained_program(&self) -> bool {
+        self.client.components.is_some() || cfg!(feature = "embedded-media")
+    }
+
+    fn play_retained_program(
+        &self,
+        capture: Request,
+        frame_rate: nw_domain::time::Rational,
+        audio: bool,
+        mailbox: nw_ui::NativePictureMailbox,
+        ctx: eframe::egui::Context,
+    ) {
+        let client = self.client.clone();
+        self.runtime.spawn(async move {
+            let result = client
+                .play_retained_program(capture, frame_rate, audio, &mailbox, &ctx)
+                .await;
+            mailbox.set_display_deadline(std::time::Instant::now());
+            mailbox.finish(result.map_err(|error| error.to_string()));
+            ctx.request_repaint();
+        });
+    }
+
+    fn play_native_picture(
+        &self,
+        request: nw_domain::preview::native_wire::OpenRequest,
+        mailbox: nw_ui::NativePictureMailbox,
+        ctx: eframe::egui::Context,
+    ) {
+        let client = self.client.clone();
+        self.runtime.spawn(async move {
+            let result = client.play_native_picture(request, &mailbox, &ctx).await;
+            mailbox.finish(result.map_err(|error| error.to_string()));
+            ctx.request_repaint();
+        });
+    }
+
+    fn choose_media(&self, reply: nw_ui::Reply) {
+        match rfd::FileDialog::new()
+            .set_title("Add media to Numera Wiz")
+            .pick_file()
+        {
+            Some(path) => reply(
+                nw_platform::files::path_text(&path)
+                    .map(|path| {
+                        nw_domain::commands::Response::success(
+                            "intake",
+                            serde_json::json!({"path":path}),
+                        )
+                    })
+                    .map_err(|error| error.to_string()),
+            ),
+            None => reply(Err("File selection cancelled".into())),
+        }
+    }
+    fn choose_caption_file(&self, reply: nw_ui::DocumentReply) {
+        use std::io::Read;
+        let Some(path) = rfd::FileDialog::new()
+            .set_title("Open a SubRip caption file")
+            .add_filter("SubRip", &["srt"])
+            .pick_file()
+        else {
+            reply(Err("File selection cancelled".into()));
+            return;
+        };
+        let limit = nw_domain::projects::captions::MAX_BYTES;
+        let result = (|| {
+            let mut bytes = Vec::new();
+            std::fs::File::open(path)
+                .map_err(|error| error.to_string())?
+                .take((limit + 1) as u64)
+                .read_to_end(&mut bytes)
+                .map_err(|error| error.to_string())?;
+            if bytes.len() > limit {
+                return Err("SubRip document exceeds 12 KiB".into());
+            }
+            String::from_utf8(bytes).map_err(|_| "SubRip document must use UTF-8".into())
+        })();
+        reply(result);
+    }
+    fn save_artifact(
+        &self,
+        manifest: nw_domain::artifacts::ArtifactManifest,
+        destination: Option<String>,
+        control: std::sync::Arc<nw_domain::download::SaveControl>,
+        reply: nw_ui::SaveReply,
+    ) {
+        let output = match destination {
+            Some(path) => Some(PathBuf::from(path)),
+            None => rfd::FileDialog::new()
+                .set_title("Save verified artifact copy")
+                .set_file_name(manifest.suggested_file_name())
+                .save_file(),
+        };
+        let Some(output) = output else {
+            drop(nw_domain::download::SaveSession(control));
+            reply(Err(
+                "Save selection cancelled; no client file was published".into(),
+            ));
+            return;
+        };
+        let client = self.client.clone();
+        self.runtime.spawn(async move {
+            reply(
+                client
+                    .save_artifact(manifest, output, control)
+                    .await
+                    .map_err(|error| error.to_string()),
+            );
+        });
+    }
+    fn save_inline_document(
+        &self,
+        document: nw_ui::client::InlineDocument,
+        reply: nw_ui::client::DocumentReply,
+    ) {
+        let Some(output) = rfd::FileDialog::new()
+            .set_title("Save verified document")
+            .set_file_name(&document.filename)
+            .save_file()
+        else {
+            reply(Err("Save cancelled".into()));
+            return;
+        };
+        self.runtime.spawn_blocking(move || {
+            let saved = nw_platform::files::path_text(&output).and_then(|path| {
+                nw_platform::download::save_verified_document(
+                    &output,
+                    &document.bytes,
+                    &document.sha256,
+                )
+                .map(|()| path)
+            });
+            reply(saved.map_err(|error| error.to_string()));
+        });
+    }
+    fn save_program_preview(
+        &self,
+        capture: Request,
+        control: std::sync::Arc<nw_domain::download::SaveControl>,
+        reply: nw_ui::client::DocumentReply,
+    ) {
+        let Some(output) = rfd::FileDialog::new()
+            .set_title("Save program preview")
+            .set_file_name("program-preview.mp4")
+            .add_filter("MP4 video", &["mp4"])
+            .save_file()
+        else {
+            drop(nw_domain::download::SaveSession(control));
+            reply(Err("Save cancelled".into()));
+            return;
+        };
+        let client = self.client.clone();
+        self.runtime.spawn(async move {
+            let result = async {
+                let response = client.save_preview(&capture, &output, &control).await?;
+                if !response.ok {
+                    return Err(response
+                        .error
+                        .unwrap_or_else(|| {
+                            nw_domain::DomainError::new(
+                                "INVALID_RESPONSE",
+                                "The owner rejected the program manifest without an error",
+                            )
+                        })
+                        .into());
+                }
+                Ok::<_, anyhow::Error>(output.display().to_string())
+            }
+            .await;
+            reply(result.map_err(|error| error.to_string()));
+        });
+    }
+    fn can_select_owner_nvdec(&self) -> bool {
+        cfg!(all(windows, target_arch = "x86_64")) && self.client.profile.is_none()
+    }
+
+    fn send(&self, request: Request, reply: nw_ui::Reply) {
+        let client = self.client.clone();
+        self.runtime.spawn(async move {
+            let response = client
+                .request(&request)
+                .await
+                .map_err(|error| error.to_string());
+            reply(response);
+        });
+    }
+}

@@ -1,8 +1,7 @@
 //! Hosted copy-only config proof with real duplicate and distinct authored audio tracks.
 use super::{Cli, fixture};
-use nw_domain::commands::Request;
-use serde_json::json;
-use std::io::Write;
+use serde_json::{Value, json};
+use std::{io::Write, path::Path};
 
 pub async fn verify(cli: &Cli, media: &fixture::Media, scope: &str) {
     let root = media.directory.path().canonicalize().unwrap();
@@ -144,17 +143,6 @@ pub async fn verify(cli: &Cli, media: &fixture::Media, scope: &str) {
             .contains("media.analyze.audio_tracks")
     );
 
-    let mut sparse = imported["result"]["job"].clone();
-    sparse["settings"]["audio_tracks"]["value"] =
-        json!({"kind":"tracks","selection":{"kind":"analyze","duplicates":true,"silence":true}});
-    let refused = cli
-        .raw(&Request::query(
-            "jobs.plan",
-            json!({"asset_id":asset,"job_document":sparse}),
-        ))
-        .await;
-    assert_eq!(refused["error"]["code"], "JOB_PROFILE_UNSUPPORTED");
-
     let accepted = cli
         .mutation(
             scope,
@@ -183,6 +171,8 @@ pub async fn verify(cli: &Cli, media: &fixture::Media, scope: &str) {
         .map(|stream| stream["tags"]["language"].as_str().unwrap())
         .collect::<Vec<_>>();
     assert_eq!(languages, ["eng", "fas", "eng", "eng", "eng"]);
+
+    verify_combined(cli, media, scope, &root, asset, source).await;
 
     let changed = root.join("configured-duplicate-changed.mkv");
     std::fs::write(
@@ -224,4 +214,100 @@ pub async fn verify(cli: &Cli, media: &fixture::Media, scope: &str) {
     assert_ne!(exit, 0);
     assert_eq!(rejected["error"]["code"], "SOURCE_CHANGED");
     assert!(!changed.exists());
+}
+
+async fn verify_combined(
+    cli: &Cli,
+    media: &fixture::Media,
+    scope: &str,
+    root: &Path,
+    asset: &str,
+    source: &str,
+) {
+    let output = root.join("configured-combined-output.mkv");
+    let mut reviews = Vec::new();
+    for mode in ["de", "ed"] {
+        let text = source
+            .replace("audio_tracks=d\n", &format!("audio_tracks={mode}\n"))
+            .replace(
+                "configured-duplicate-output.mkv",
+                "configured-combined-output.mkv",
+            );
+        let imported = cli
+            .query(
+                "config.import.ffmwiz",
+                json!({
+                    "source":text,"base_directory":root,"compatibility_profile":"ffmwiz_v1"
+                }),
+            )
+            .await;
+        assert_eq!(imported["input_valid"], true, "{imported}");
+        let job = root.join(format!("combined-{mode}.json"));
+        std::fs::write(&job, serde_json::to_vec(&imported).unwrap()).unwrap();
+        let (response, exit) = cli
+            .human(&[
+                "jobs",
+                "plan",
+                "--asset",
+                asset,
+                "--file",
+                job.to_str().unwrap(),
+            ])
+            .await;
+        assert_eq!(exit, 0, "{response}");
+        let review = response["result"].clone();
+        let retained: Vec<_> = review["resolution"]["streams"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|stream| stream["index"].as_u64().unwrap())
+            .collect();
+        assert_eq!(retained, [0, 1, 3, 4]);
+        reviews.push(review);
+    }
+    assert_eq!(reviews[0]["hash"], reviews[1]["hash"]);
+    let mut intent = nw_domain::mux::CleanIntent::preserving_all();
+    intent.audio_selection.selector = nw_domain::mux::Selector::SourceIndices {
+        values: vec![1, 3, 4],
+    };
+    intent.audio_selection.no_match = nw_domain::mux::NoMatch::Reject;
+    intent.audio_order = vec![1, 3, 4];
+    intent.subtitle_selection.selector = nw_domain::mux::Selector::None;
+    let equivalent = cli
+        .query(
+            "streams.clean",
+            json!({"asset_id":asset,"output":output,"intent":intent}),
+        )
+        .await;
+    assert_eq!(reviews[0]["hash"], equivalent["hash"]);
+    let accepted = cli
+        .mutation(
+            scope,
+            "f02-combined-submit",
+            "jobs.submit",
+            json!({
+                "plan_id":reviews[0]["id"],"plan_hash":reviews[0]["hash"]
+            }),
+        )
+        .await;
+    assert_eq!(accepted["ok"], true, "{accepted}");
+    let completed = cli
+        .completed(accepted["result"]["job_id"].as_str().unwrap())
+        .await;
+    assert_eq!(completed["state"], "succeeded", "{completed}");
+    assert!(
+        completed["verification"]
+            .as_str()
+            .unwrap()
+            .contains("Full packet read:")
+    );
+    let probed: Value = fixture::probe(&media.bin, &output).await;
+    let languages: Vec<_> = probed["streams"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .skip(1)
+        .map(|stream| stream["tags"]["language"].as_str().unwrap())
+        .collect();
+    assert_eq!(languages, ["eng", "fas", "eng"]);
 }

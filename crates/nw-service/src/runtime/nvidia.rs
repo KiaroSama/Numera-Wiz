@@ -178,7 +178,7 @@ pub(super) async fn exercise_admission_boundaries(service: &Arc<Service>, scope:
     let mut profile = Request::query(
         "access.profiles.put",
         json!({"name":"scoped-nvidia","expected_revision":null,"enabled":true,"mode":"operate",
-            "owned_object_access":true,"allowed_command_ids":["media.encode"],"object_grants":[],
+            "owned_object_access":true,"allowed_command_ids":["media.encode","media.preview_frame"],"object_grants":[],
             "read_roots":[],"write_roots":[]}),
     );
     profile.replay_scope = Some(scope.into());
@@ -199,6 +199,41 @@ pub(super) async fn exercise_admission_boundaries(service: &Arc<Service>, scope:
     let error = denied.error.unwrap();
     assert_eq!(error.code, "PERMISSION_DENIED");
     assert!(error.message.contains("local owner"));
+
+    let preview = json!({"asset_id":"unresolved-asset","stream_index":0,"frame":0});
+    let mut required_decode = preview.clone();
+    required_decode["compute"] = json!({
+        "mode":"gpu_required","device":device,"stages":["decode"],
+        "profile":"h264_nvdec_8bit_matroska"
+    });
+    let cases = [
+        (service.owner(), preview, "OBJECT_NOT_FOUND"),
+        (
+            service.profile_context("scoped-nvidia").unwrap(),
+            required_decode.clone(),
+            "PERMISSION_DENIED",
+        ),
+        (
+            service.owner(),
+            required_decode.clone(),
+            "GPU_ROUTE_UNAVAILABLE",
+        ),
+        (
+            service.owner(),
+            {
+                required_decode["compute"]["stages"] = json!(["encode"]);
+                required_decode
+            },
+            "VALIDATION_ERROR",
+        ),
+    ];
+    for (context, params, code) in cases {
+        let reply = service
+            .dispatch(context, Request::query("media.preview_frame", params))
+            .await;
+        assert!(reply.result.is_none());
+        assert_eq!(reply.error.unwrap().code, code);
+    }
 
     let device = NvidiaDeviceId::parse(device).unwrap();
     let mut binding = NvidiaBinding {

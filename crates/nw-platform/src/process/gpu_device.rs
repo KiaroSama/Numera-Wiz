@@ -25,22 +25,21 @@ pub async fn observe_nvidia_device(
     #[cfg(all(windows, target_arch = "x86_64"))]
     {
         let program = system_nvidia_smi()?;
-        let arguments = [
-            format!("--id={device}"),
-            "--query-gpu=uuid,driver_version,memory.total".into(),
-            "--format=csv,noheader,nounits".into(),
-        ];
-        let output = run(&program, &arguments, Duration::from_secs(8), 4096, cancel)
-            .await
-            .map_err(|error| {
-                if error.code == "PROCESS_FAILED" {
-                    unavailable(
-                        "NVIDIA's installed system driver could not resolve the selected UUID",
-                    )
-                } else {
-                    error
-                }
-            })?;
+        let output = run(
+            &program,
+            &device_arguments(device),
+            Duration::from_secs(8),
+            4096,
+            cancel,
+        )
+        .await
+        .map_err(|error| {
+            if error.code == "PROCESS_FAILED" {
+                unavailable("NVIDIA's installed system driver could not resolve the selected UUID")
+            } else {
+                error
+            }
+        })?;
         parse_observation(device, &output.stdout)
     }
     #[cfg(not(all(windows, target_arch = "x86_64")))]
@@ -50,11 +49,20 @@ pub async fn observe_nvidia_device(
 }
 
 #[cfg(all(windows, target_arch = "x86_64"))]
+pub(super) fn device_arguments(device: &str) -> [String; 3] {
+    [
+        format!("--id={device}"),
+        "--query-gpu=uuid,driver_version,memory.total".into(),
+        "--format=csv,noheader,nounits".into(),
+    ]
+}
+
+#[cfg(all(windows, target_arch = "x86_64"))]
 #[expect(
     unsafe_code,
     reason = "Get the OS-provided Windows system directory using a bounded UTF-16 buffer"
 )]
-fn system_nvidia_smi() -> Result<std::path::PathBuf> {
+pub(super) fn system_nvidia_smi() -> Result<std::path::PathBuf> {
     use std::{ffi::OsString, os::windows::ffi::OsStringExt, path::PathBuf};
     use windows_sys::Win32::System::SystemInformation::GetSystemDirectoryW;
 
@@ -79,7 +87,10 @@ fn unavailable(message: &str) -> DomainError {
 }
 
 #[cfg(any(test, all(windows, target_arch = "x86_64")))]
-fn parse_observation(expected_uuid: &str, stdout: &[u8]) -> Result<NvidiaDeviceObservation> {
+pub(super) fn parse_observation(
+    expected_uuid: &str,
+    stdout: &[u8],
+) -> Result<NvidiaDeviceObservation> {
     let invalid = || unavailable("The NVIDIA driver did not report the exact selected device");
     let row = std::str::from_utf8(stdout).map_err(|_| invalid())?.trim();
     let mut columns = row.split(',').map(str::trim);

@@ -8,6 +8,20 @@ pub const TERMINATION_GRACE_SECONDS: u64 = 5;
 pub const COPY_BUFFER_BYTES: usize = 4 * 1024 * 1024;
 pub const PROGRESS_INTERVAL_MS: u64 = 200;
 
+/// A recorded native Windows encode settlement after the same admitted Job's
+/// output drains and coordinator joined and the durable reservation was released.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct NativeNvidiaClosure {
+    pub job_id: String,
+    pub plan_sha256: String,
+    pub active_processes: u32,
+    pub outputs_joined: bool,
+    pub coordinator_joined: bool,
+    pub reservation_released: bool,
+    pub native_cancellation: bool,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, JsonSchema)]
 #[serde(tag = "mode", rename_all = "snake_case", deny_unknown_fields)]
 pub enum DeadlinePolicy {

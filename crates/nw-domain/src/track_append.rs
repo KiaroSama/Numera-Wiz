@@ -1,12 +1,12 @@
 //! Strict stream-copy additions use original physical audio and subtitle indices.
 use crate::{
     DomainError, Result,
-    mux::{Stream, StreamKind},
+    mux::{CleanResolution, Stream, StreamKind},
     records::Asset,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 pub const MAX_ADDED_INPUTS: usize = 4;
 pub const MAX_ADDED_TRACKS: usize = 32;
@@ -171,6 +171,108 @@ pub struct RequestedTrack {
 pub struct AddedInput {
     pub source: Asset,
     pub tracks: Vec<Stream>,
+}
+
+fn font_attachment_tail(resolution: &CleanResolution) -> Option<usize> {
+    let first = resolution
+        .streams
+        .iter()
+        .position(|stream| stream.kind == StreamKind::Attachment)?;
+    resolution.streams[first..]
+        .iter()
+        .all(|stream| {
+            stream.kind == StreamKind::Attachment
+                && stream.codec == "ttf"
+                && stream.dispositions.is_empty()
+                && stream.tags.contains_key("filename")
+                && stream.tags.get("mimetype").map(String::as_str)
+                    == Some("application/x-truetype-font")
+        })
+        .then_some(first)
+}
+
+fn added_track_count(additions: &[AddedInput]) -> usize {
+    additions.iter().map(|input| input.tracks.len()).sum()
+}
+
+/// Freeze Matroska's physical order in the existing outcome indices before hashing.
+pub fn freeze_font_attachment_tail(resolution: &mut CleanResolution, additions: &[AddedInput]) {
+    let Some(first) = font_attachment_tail(resolution) else {
+        return;
+    };
+    let destination = first + added_track_count(additions);
+    for (offset, stream) in resolution.streams[first..].iter().enumerate() {
+        if let Some(outcome) = resolution
+            .outcomes
+            .iter_mut()
+            .find(|outcome| outcome.source_index == stream.index)
+        {
+            outcome.output_index = Some((destination + offset) as u32);
+        }
+    }
+}
+
+pub fn first_added_output_index(resolution: &CleanResolution, additions: &[AddedInput]) -> usize {
+    let original_count = resolution.streams.len();
+    let Some(first) = font_attachment_tail(resolution) else {
+        return original_count;
+    };
+    let recorded = resolution
+        .outcomes
+        .iter()
+        .find(|outcome| outcome.source_index == resolution.streams[first].index);
+    // Older plans put additions after every original stream in their frozen mapping.
+    if !additions.is_empty()
+        && recorded.and_then(|outcome| outcome.output_index)
+            == Some((first + added_track_count(additions)) as u32)
+    {
+        first
+    } else {
+        original_count
+    }
+}
+
+/// Ordered output tracks paired with their input slot, with the original input at slot zero.
+pub fn output_layout<'a>(
+    resolution: &'a CleanResolution,
+    additions: &'a [AddedInput],
+) -> impl Iterator<Item = (usize, &'a Stream)> + Clone {
+    let (leading, trailing) = resolution
+        .streams
+        .split_at(first_added_output_index(resolution, additions));
+    leading
+        .iter()
+        .map(|stream| (0, stream))
+        .chain(
+            additions.iter().enumerate().flat_map(|(slot, input)| {
+                input.tracks.iter().map(move |stream| (slot + 1, stream))
+            }),
+        )
+        .chain(trailing.iter().map(|stream| (0, stream)))
+}
+
+pub fn validate_frozen_output_layout(
+    resolution: &CleanResolution,
+    additions: &[AddedInput],
+) -> Result<()> {
+    if font_attachment_tail(resolution).is_none() {
+        return Ok(());
+    }
+    let mut retained = output_layout(resolution, additions)
+        .enumerate()
+        .filter_map(|(index, (slot, stream))| (slot == 0).then_some((stream.index, index as u32)))
+        .collect::<BTreeMap<_, _>>();
+    if resolution
+        .outcomes
+        .iter()
+        .any(|outcome| retained.remove(&outcome.source_index) != outcome.output_index)
+        || !retained.is_empty()
+    {
+        return Err(invalid(
+            "Frozen attachment indices disagree with the output stream order",
+        ));
+    }
+    Ok(())
 }
 
 fn eligible(stream: &Stream) -> bool {

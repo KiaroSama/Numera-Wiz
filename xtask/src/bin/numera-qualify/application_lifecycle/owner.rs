@@ -1,0 +1,310 @@
+//! Bounded typed CLI observations under an unchanged packaged owner session.
+use super::CLEANUP_BUDGET;
+use crate::{
+    application_nvenc::Reviewed,
+    compute::{string, text},
+};
+use anyhow::{Context, Result, ensure};
+use nw_domain::{commands::Response, projects::validate_id, views::JobView};
+use serde_json::{Value, json};
+use std::{path::Path, time::Duration};
+use tokio_util::sync::CancellationToken;
+
+#[derive(PartialEq, Eq)]
+pub(super) struct OwnerIdentity {
+    pub(super) root: String,
+    pub(super) epoch: String,
+}
+
+fn owner_identity(state: &Path, application: &str) -> Result<OwnerIdentity> {
+    let path = state.join("runtime/owner.json");
+    let bytes = nw_platform::security::read_private(&path, 16 * 1024)?;
+    let value: Value = serde_json::from_slice(&bytes)?;
+    ensure!(
+        value["build"] == application,
+        "The active owner changed application build"
+    );
+    let root = string(&value, "root_id")?;
+    let epoch = string(&value, "epoch")?;
+    validate_id(root)?;
+    validate_id(epoch)?;
+    Ok(OwnerIdentity {
+        root: root.into(),
+        epoch: epoch.into(),
+    })
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Refusal {
+    SubmissionUnavailable,
+    CancellationTooLate,
+    ArtifactUnavailable,
+    RestrictedDevice,
+}
+
+impl Refusal {
+    fn classify(problem: &nw_domain::DomainError) -> Option<Self> {
+        if problem.code != "PROCESS_FAILED" {
+            return None;
+        }
+        let mut line = problem
+            .message
+            .lines()
+            .find(|line| line.contains("[ERROR] Operation failed code="))?;
+        line = line.split_once("[ERROR] Operation failed code=")?.1;
+        match line.split_whitespace().next()? {
+            "GPU_ROUTE_UNAVAILABLE" => Some(Self::SubmissionUnavailable),
+            "CANCELLATION_TOO_LATE" => Some(Self::CancellationTooLate),
+            "ARTIFACT_UNAVAILABLE" => Some(Self::ArtifactUnavailable),
+            "PERMISSION_DENIED"
+                if line
+                    .contains("A required NVIDIA device must be selected by the local owner") =>
+            {
+                Some(Self::RestrictedDevice)
+            }
+            _ => None,
+        }
+    }
+}
+
+pub(super) struct Owner<'a> {
+    app: &'a Path,
+    application_sha256: &'a str,
+    state: &'a Path,
+    pub(super) identity: OwnerIdentity,
+}
+
+impl<'a> Owner<'a> {
+    pub(super) fn open(
+        app: &'a Path,
+        application_sha256: &'a str,
+        state: &'a Path,
+    ) -> Result<Self> {
+        Ok(Self {
+            app,
+            application_sha256,
+            state,
+            identity: owner_identity(state, application_sha256)?,
+        })
+    }
+
+    pub(super) fn check(&self) -> Result<()> {
+        ensure!(
+            self.identity == owner_identity(self.state, self.application_sha256)?,
+            "The packaged owner session changed during the observation"
+        );
+        Ok(())
+    }
+
+    pub(super) async fn call(
+        &self,
+        args: &[&str],
+        seconds: u64,
+    ) -> Result<Result<Response, Refusal>> {
+        self.check()?;
+        let args = ["--data-dir", text(self.state)?]
+            .into_iter()
+            .chain(args.iter().copied())
+            .map(String::from)
+            .collect::<Vec<_>>();
+        let reply = nw_platform::process::run(
+            self.app,
+            &args,
+            Duration::from_secs(seconds),
+            256 * 1024,
+            CancellationToken::new(),
+        )
+        .await;
+        self.check()?;
+        match reply {
+            Ok(output) => {
+                let response: Response = serde_json::from_slice(&output.stdout)?;
+                ensure!(
+                    response.ok && response.error.is_none() && response.result.is_some(),
+                    "The packaged CLI omitted a successful typed result"
+                );
+                Ok(Ok(response))
+            }
+            Err(problem) => match Refusal::classify(&problem) {
+                Some(refusal) => Ok(Err(refusal)),
+                None => anyhow::bail!(
+                    "The packaged CLI did not return a recognized observation ({})",
+                    problem.code
+                ),
+            },
+        }
+    }
+
+    pub(super) async fn required(&self, args: &[&str]) -> Result<Value> {
+        let response = self
+            .call(args, 12)
+            .await?
+            .map_err(|why| anyhow::anyhow!("Unexpected packaged CLI refusal ({why:?})"))?;
+        response.result.context("Missing packaged CLI result")
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Accepted {
+    pub(super) job_id: String,
+    pub(super) receipt_id: String,
+}
+
+pub(super) struct Attempt<'a> {
+    pub(super) owner: &'a Owner<'a>,
+    pub(super) review: &'a Reviewed,
+}
+
+impl Attempt<'_> {
+    pub(super) async fn submit(&self, key: &str) -> Result<Result<Accepted, Refusal>> {
+        let plan = &self.review.plan;
+        let reply = self
+            .owner
+            .call(
+                &[
+                    "jobs",
+                    "submit",
+                    "--plan",
+                    &plan.id,
+                    "--plan-hash",
+                    &plan.hash,
+                    "--replay-scope",
+                    &self.review.scope,
+                    "--idempotency-key",
+                    key,
+                ],
+                12,
+            )
+            .await?;
+        let response = match reply {
+            Ok(value) => value,
+            Err(refusal) => return Ok(Err(refusal)),
+        };
+        let result = response
+            .result
+            .context("The durable submission has no result")?;
+        let job_id = string(&result, "job_id")?;
+        validate_id(job_id)?;
+        let receipt_id = response
+            .receipt_id
+            .context("Missing durable submission receipt")?;
+        validate_id(&receipt_id)?;
+        Ok(Ok(Accepted {
+            job_id: job_id.into(),
+            receipt_id,
+        }))
+    }
+
+    pub(super) async fn inspect(&self, id: &str) -> Result<JobView> {
+        validate_id(id)?;
+        let job: JobView =
+            serde_json::from_value(self.owner.required(&["jobs", "inspect", id]).await?)?;
+        let plan = &self.review.plan;
+        ensure!(
+            job.id == id
+                && job.plan.id == plan.id
+                && job.plan.hash == plan.hash
+                && job.plan.source_sha256 == plan.source_sha256
+                && job.plan.nvidia_binding == plan.nvidia_binding
+                && job.plan.ffmpeg.sha256 == plan.ffmpeg.sha256
+                && job.plan.ffprobe.sha256 == plan.ffprobe.sha256,
+            "The observed job does not match its root's reviewed plan"
+        );
+        Ok(job)
+    }
+
+    pub(super) async fn terminal(&self, id: &str, timeout: Duration) -> Result<JobView> {
+        tokio::time::timeout(timeout, async {
+            loop {
+                let job = self.inspect(id).await?;
+                if job.state.terminal() {
+                    return Ok(job);
+                }
+                tokio::time::sleep(Duration::from_millis(200)).await;
+            }
+        })
+        .await
+        .context("The packaged job did not settle within its observation budget")?
+    }
+
+    pub(super) async fn cancel(&self, id: &str, key: &str) -> Result<Option<String>> {
+        let reply = self
+            .owner
+            .call(
+                &[
+                    "jobs",
+                    "cancel",
+                    id,
+                    "--replay-scope",
+                    &self.review.scope,
+                    "--idempotency-key",
+                    key,
+                ],
+                10,
+            )
+            .await?;
+        match reply {
+            Ok(reply) => {
+                let result = reply.result.context("Missing cancellation result")?;
+                let receipt = reply
+                    .receipt_id
+                    .context("Missing durable cancellation receipt")?;
+                validate_id(&receipt)?;
+                ensure!(
+                    result["job_id"] == id,
+                    "The cancellation receipt belongs to a different job"
+                );
+                let requested = result["cancel_requested"]
+                    .as_bool()
+                    .context("Cancellation request was not classified")?;
+                Ok(requested.then_some(receipt))
+            }
+            Err(Refusal::CancellationTooLate) => Ok(None),
+            Err(why) => anyhow::bail!("Unexpected packaged cancellation refusal ({why:?})"),
+        }
+    }
+
+    pub(super) async fn unpublished(&self, job: &JobView) -> Result<()> {
+        ensure!(
+            job.artifact.is_none() && !self.review.output.try_exists()?,
+            "A rejected or cancelled job left published bytes"
+        );
+        let id = format!("job-{}", job.id);
+        ensure!(
+            matches!(
+                self.owner
+                    .call(&["artifacts", "manifest", "--artifact-id", &id], 10)
+                    .await?,
+                Err(Refusal::ArtifactUnavailable)
+            ),
+            "A rejected or cancelled job did not report unavailable artifact bytes"
+        );
+        Ok(())
+    }
+
+    pub(super) async fn finish_known_jobs(&self, limit: usize) -> Result<Vec<Value>> {
+        let page = self
+            .owner
+            .required(&["jobs", "list", "--limit", "5"])
+            .await?;
+        let items = page["items"]
+            .as_array()
+            .context("Missing packaged job inventory")?;
+        ensure!(
+            items.len() <= limit && page["next_cursor"].is_null(),
+            "The fixture root has unexpected accepted jobs"
+        );
+        let mut settled = Vec::with_capacity(items.len());
+        for row in items {
+            let id = string(row, "id")?;
+            let mut job = self.inspect(id).await?;
+            if !job.state.terminal() {
+                let key = format!("lifecycle-cleanup-{id}");
+                self.cancel(id, &key).await?;
+                job = self.terminal(id, CLEANUP_BUDGET).await?;
+            }
+            settled.push(json!({"job_id":id, "state":job.state, "error_code":job.error.as_ref().map(|error| &error.code), "published":job.artifact.is_some()}));
+        }
+        Ok(settled)
+    }
+}

@@ -8,10 +8,13 @@ use nw_domain::{
 use std::time::{Duration, Instant};
 
 pub(super) mod browser_segment;
+mod cover_extract;
 pub(super) mod mixed;
 pub(super) use browser_segment::BrowserSegmentLease;
 pub(super) mod native_preview;
+mod required_nvdec;
 mod timeline_preview;
+mod video_range;
 
 struct StillFile {
     bytes: Vec<u8>,
@@ -33,10 +36,14 @@ impl Service {
             .store
             .get(&named("asset", asset_id)?)?
             .ok_or_else(DomainError::object_not_found)?;
+        let source = self.hold_analysis_asset(context, &asset)?;
+        Ok((asset, source))
+    }
+
+    fn hold_analysis_asset(&self, context: &Context, asset: &Asset) -> Result<files::SourceStamp> {
         self.object(context, &asset.id, &asset.creator)?;
         let path = self.path(context, Path::new(&asset.identity.path), false)?;
-        let source = files::SourceStamp::capture_resolved(&path)?;
-        Ok((asset, source))
+        files::SourceStamp::capture_resolved(&path)
     }
 
     fn complete_analysis(
@@ -47,6 +54,16 @@ impl Service {
         cancel: &CancellationToken,
     ) -> Result<()> {
         let _delivery = self.mutation.lock().map_err(|_| lock_error())?;
+        self.revalidate_analysis_access(context, assets, command, cancel)
+    }
+
+    fn revalidate_analysis_access(
+        &self,
+        context: &Context,
+        assets: &[&Asset],
+        command: &str,
+        cancel: &CancellationToken,
+    ) -> Result<()> {
         if cancel.is_cancelled() {
             return Err(DomainError::new(
                 "CANCELLED",
@@ -188,6 +205,9 @@ impl Service {
         cancel: CancellationToken,
     ) -> Result<nw_domain::preview::Frame> {
         use nw_domain::preview;
+        if let Some(compute) = &input.compute {
+            return self.source_nvdec_preview(context, &input, compute, cancel);
+        }
         let asset: Asset = self
             .store
             .get(&named("asset", &input.asset_id)?)?
@@ -230,6 +250,7 @@ impl Service {
             width: preview::WIDTH,
             height: preview::HEIGHT,
             rgba_base64: STANDARD.encode(pixels),
+            native_nvdec: None,
         })
     }
 

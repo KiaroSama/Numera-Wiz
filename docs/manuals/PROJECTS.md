@@ -1033,6 +1033,23 @@ The canonical commands are `transitions.add_dip_to_black` and
 `transitions.remove_dip_to_black`. The add command returns
 `created.transition_id`. [Pinned FilmCraft transition definition](https://github.com/storytold/filmcraft/blob/d643a886650bfbf16f24762274054575aa1e8f20/crates/project/src/vtransition.rs#L146)
 
+## Blur a clip
+
+In the clip Inspector, open **Picture effects** and choose **Add box blur**.
+Set **Blur strength** to Light, Medium or Heavy. These perform one box pass
+with a radius of 2, 5 or 10 pixels on each display RGB channel and retain alpha.
+Each canvas axis needs at least twice the selected radius. The monitor uses
+its preview raster. A sequence PNG and the sequence export use the same
+sequence raster.
+
+```text
+numera-wiz clips add-box-blur --project PROJECT --expected-revision REVISION --clip CLIP --strength medium --replay-scope SCOPE --idempotency-key blur-1
+```
+
+The canonical `effects.add` request uses capability `nw.video.blur.box` and
+`signal_domain: "rgb8"`. Bypass, effect order and source-clock hold keys use the
+same controls as other clip effects.
+
 ## Export a sequence frame
 
 Set the exact time under **Timeline frame**. Choose **Prepare frame export**,
@@ -1056,6 +1073,24 @@ frame is taken. This preserves duplicate pictures when the sequence runs
 faster than the original. The registered clip's cadence context is bounded
 to 600 seconds. The source metadata records the mapped original clock
 position, which can fall between physical source frames.
+
+## Export two edited ranges as a GIF
+
+In **Timeline frame**, open **Export two timeline ranges as GIF**. Enter the
+start and exclusive end of each range as exact times. The ranges must be
+ordered and separated. Choose a width and frame rate, set the loop behavior,
+then choose **Prepare timeline GIF** and **Save GIF**.
+
+The GIF uses the committed timeline picture, including its enabled clip effects.
+The palette analyzes every retained frame. The excluded interval never enters
+either palette analysis or GIF encoding. The receipt binds the captured revision,
+settings, picture and palette digests, and the final verified GIF.
+
+This inline profile admits a bounding interval up to eight seconds and a total
+retained duration up to four seconds. Each range must span a whole number of
+frames at the chosen GIF rate. Width and height must fit within 320 pixels on
+each axis, with a minimum requested width of 16. The output must fit within
+96 KiB. Supported rates are 1, 2, 4, 5, 10, 20 and 25 fps.
 
 ## Signal scopes
 
@@ -1190,6 +1225,20 @@ first cue's start and ends at the last cue's end. Choose **Show merged text
 during gaps** to keep it visible across gaps. Overlapping cues cannot merge.
 Undo restores the original individual cues, including their text and times.
 
+To delete individual cues, open **Move or remove cues**, select them by number and
+time, then choose **Remove selected cues**. Cues can be anywhere in the
+sidecar. The remaining text and times are preserved. Undo restores every
+selected cue in one edit.
+
+To move the selection within the same track, enter a positive or negative
+**Time offset**, then choose **Move selected cues**. Every selected cue shifts
+by that amount. The edit requires every resulting interval to fit the
+SubRip clock.
+
+Use **Add cue** for a plain-text cue with explicit start and end times in
+milliseconds. This also works on an empty saved track. It uses the committed
+language and keeps existing cues in start-time order.
+
 Use UTF-8 files up to 12 KiB with up to 128 cues in start-time order. Cue times
 have exact milliseconds in `HH:MM:SS,mmm` format. Export preserves cue text and
 times, normalizes line endings to LF, and renumbers cues in order. Language
@@ -1202,12 +1251,15 @@ numera-wiz timeline export-captions --project PROJECT --revision ACCEPTED --sequ
 numera-wiz timeline split-caption --project PROJECT --expected-revision REVISION --sequence SEQUENCE --cue-number 1 --cue-start-ms 125 --cue-end-ms 625 --at-ms 375 --text-split-policy duplicate --replay-scope SCOPE --idempotency-key cue-split
 numera-wiz timeline retime-caption --project PROJECT --expected-revision REVISION --sequence SEQUENCE --cue-number 2 --cue-start-ms 375 --cue-end-ms 625 --start-ms 900 --end-ms 1375 --replay-scope SCOPE --idempotency-key cue-retime
 numera-wiz timeline merge-captions --project PROJECT --expected-revision REVISION --sequence SEQUENCE --cue 1:125:375 --cue 2:375:625 --join-text-policy newline --gap-policy require_contiguous --replay-scope SCOPE --idempotency-key cue-merge
+numera-wiz timeline remove-captions --project PROJECT --expected-revision REVISION --sequence SEQUENCE --cue 1:125:375 --cue 3:750:1500 --replay-scope SCOPE --idempotency-key cue-remove
+numera-wiz timeline add-caption --project PROJECT --expected-revision REVISION --sequence SEQUENCE --start-ms 625 --end-ms 750 --text "Next line" --replay-scope SCOPE --idempotency-key cue-add
+numera-wiz timeline move-captions --project PROJECT --expected-revision REVISION --sequence SEQUENCE --cue 1:125:375 --cue 3:750:1500 --delta-ms -100 --replay-scope SCOPE --idempotency-key cue-move
 ```
 
 Use cue numbers and original intervals from the sidecar at the expected
 revision. MCP uses `captions.update_srt`, `captions.export_srt`,
-`captions.split`, `captions.update` and `captions.merge` with the same
-captured revision and caption data.
+`captions.split`, `captions.update`, `captions.merge`, `captions.remove` and
+`captions.add` and `captions.move` with the same captured revision and caption data.
 
 ### Embed selectable captions in Matroska
 
@@ -1267,7 +1319,51 @@ and a region that crosses the in-point or out-point is clipped to the selected
 source span. The query requires project and source access and leaves the
 project's frame-aligned markers unchanged.
 
+### Export sequence markers as CSV
+
+Open the sequence and expand **Export sequence markers as CSV**. Enter marker
+IDs or leave the selection blank to include all markers. **Load marker IDs**
+offers IDs from the current marker page. Choose **Prepare marker CSV**, then
+**Save marker CSV…** to save the verified UTF-8 bytes.
+
+```text
+numera-wiz markers export --project PROJECT --sequence SEQUENCE \
+  --revision REVISION --marker MARKER --out markers.csv
+```
+
+Repeat `--marker` to select several markers. Omit it for all sequence markers.
+MCP and Commands expose `markers.export` with CSV bytes and their SHA-256.
+One export includes up to 128 markers and 96 KiB. Rows follow start frame, then
+marker ID. They retain exact rational times and rate, frame counts and
+zero-origin, non-drop sequence labels at the nominal rate. The nominal rate
+rounds a fractional sequence rate up to the nearest whole frame per second.
+
+The sequence name, marker name and comment use a leading apostrophe to protect
+formula-like spreadsheet input. Existing leading apostrophes also get an
+escape. Remove one leading apostrophe in those text fields to recover the
+original value.
+
 ## Sources, time and authorization
+
+### Check registered original availability
+
+Open **Source availability** in the project bin and select the source bindings
+you want to check. The Inspector offers **Check original file** for the selected
+clip's source. Each scan compares the held original's bytes with its frozen
+registration. The scan records state for the captured project revision, so run
+it again after changing files or project sources.
+
+```text
+numera-wiz assets scan-availability --project PROJECT --revision REVISION \
+  --source SOURCE_BINDING_A --source SOURCE_BINDING_B
+```
+
+MCP and Commands expose `assets.availability.scan`. A result contains the
+selected binding IDs and their states. **Missing** means the authorized,
+retained parent exists and the registered file entry is absent. **Changed**
+means verified identity differs. **Unavailable** covers insufficient source
+access or a location that cannot be safely observed. Generated sources are
+unsupported. Each scan admits up to 32 bindings and 512 MiB of held content.
 
 ### Recover a moved original
 
@@ -1336,6 +1432,53 @@ zero-based decoded ordinal. The lookup scans the selected picture track up to
 clip and a timeline position on the picture grid. Repeated occurrences on the
 same track, unsupported clocks and frames outside every source span produce an
 error. The clip Out point is exclusive.
+
+### Inspect original source timecode
+
+Select a timeline clip with a registered picture stream. In Selected detail,
+choose **Inspect original timecode**. The report shows the original declared
+start timecode and exact tagged rate for that physical stream. A container tag
+can supply it when the original has one picture stream. Conflicting tags,
+unsupported rates and invalid codes have separate results. Missing tags have no
+timecode value.
+
+```text
+numera-wiz assets timecode --project PROJECT --revision REVISION --clip CLIP
+```
+
+MCP and Commands expose `assets.timecode.inspect`. The query checks project,
+original asset and path grants. It reads registered metadata and returns the
+source binding and recorded media digests, without reading source bytes. The
+reported frame count measures the tagged timecode since midnight. It does not
+establish a decoded frame clock or change clip timing, source interpretation or
+file metadata.
+
+### Set a project source timecode
+
+Inspect the registered picture's original timecode, then open **Edit project
+source timecode**. Enter a start label in `HH:MM:SS:FF` form, or give a frame
+count since midnight. A semicolon marks a drop-frame timecode. For a numeric
+entry, select **Drop-frame count**. An optional tape name is saved with the
+project label. Save the edit, then inspect the source again to see the original
+and project values side by side. **Restore original timecode** removes the
+project interpretation and its tape name. Undo and Redo restore either version.
+
+```text
+numera-wiz assets update-timecode --project PROJECT --expected-revision REVISION \
+  --source SOURCE_BINDING --asset ASSET --start 00:01:00:12 --rate 25/1 \
+  --tape "Tape B" --replay-scope SCOPE --idempotency-key source-timecode
+```
+
+Use the source binding ID, asset ID and rate returned by `assets timecode`.
+For a numeric drop-frame start, pass `--drop-frame`. Use `--reset` in place
+of the start, rate and tape arguments to restore the original. MCP and Commands
+expose `assets.timecode.update` with the same project revision and identity checks.
+
+This interpretation belongs to the selected source binding and its existing
+occurrences. Its rate must match the declared original picture stream. The
+Inspector reports the project label alongside the registered metadata. Playback,
+clip source ranges, placement and interchange clocks continue to use their
+existing exact timing.
 
 ### Import and place a file
 

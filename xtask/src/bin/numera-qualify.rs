@@ -1,6 +1,14 @@
 //! Candidate-bound NVIDIA capability preflight for the owner's Windows x64 PC.
 
 #[cfg(all(windows, target_arch = "x86_64"))]
+#[path = "numera-qualify/application_contender.rs"]
+mod application_contender;
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+#[path = "numera-qualify/application_lifecycle.rs"]
+mod application_lifecycle;
+
+#[cfg(all(windows, target_arch = "x86_64"))]
 #[path = "numera-qualify/application_nvenc.rs"]
 mod application_nvenc;
 
@@ -26,7 +34,10 @@ mod overlap;
 
 #[cfg(all(windows, target_arch = "x86_64"))]
 mod windows {
-    use crate::{application_nvenc, compute, decode, nvenc, overlap, preflight_contract as policy};
+    use crate::{
+        application_contender, application_lifecycle, application_nvenc, compute, decode, nvenc,
+        overlap, preflight_contract as policy,
+    };
     use anyhow::{Context, Result, ensure};
     use nw_domain::avc_export::{NvidiaBinding, NvidiaDeviceId};
     use nw_domain::capabilities::{CapabilityReport, Observation};
@@ -386,6 +397,7 @@ mod windows {
         let application = path_arg(&mut args, "extracted Windows package")?;
         let output = path_arg(&mut args, "new fixture directory")?;
         let state = path_arg(&mut args, "new fixture build data root")?;
+        let contender = args.next().map(PathBuf::from);
         ensure!(
             args.next().is_none(),
             "Unexpected fixture preparation argument"
@@ -407,10 +419,22 @@ mod windows {
             &output.canonicalize()?,
             &expected,
         )
-        .await
+        .await?;
+        if let Some(contender) = contender {
+            fs::create_dir(&contender)?;
+            application_contender::prepare(
+                &bin,
+                &contender.canonicalize()?,
+                &expected,
+                &candidate.manifest,
+                &report,
+            )
+            .await?;
+        }
+        Ok(())
     }
 
-    fn write_report(path: &Path, report: &Value) -> Result<()> {
+    pub(super) fn write_report(path: &Path, report: &Value) -> Result<()> {
         let mut file = OpenOptions::new().write(true).create_new(true).open(path)?;
         serde_json::to_writer_pretty(&mut file, report)?;
         file.write_all(b"\n")?;
@@ -434,6 +458,7 @@ mod windows {
         let bundle_digest = digest_arg(&mut args)?;
         let application = path_arg(&mut args, "extracted Windows package")?;
         let output = path_arg(&mut args, "new report directory")?;
+        let contender_path = args.next().map(PathBuf::from);
         ensure!(args.next().is_none(), "Unexpected preflight argument");
         let bundle_root = manifest
             .parent()
@@ -572,23 +597,23 @@ mod windows {
             eprintln!("Native CPU preflight: {error:#}");
             json!({"status":"supported_but_failed","reason":"Native CPU export or independent verification failed"})
         });
+        let fixture = decode::h264_fixture(&fixtures_root);
+        let fixture_sha256 = fixtures[0]["encoded"]["sha256"]
+            .as_str()
+            .context("Missing candidate H.264 fixture digest")?;
+        let route = application_nvenc::Route {
+            app: &candidate.executable,
+            application_sha256: candidate.executable_sha256,
+            fixture: &fixture,
+            fixture_sha256,
+            output: &output,
+            bin: &bin,
+            ffmpeg_sha256: &report.ffmpeg.sha256,
+            ffprobe_sha256: &report.ffprobe.sha256,
+            device: nvidia_binding,
+        };
         let application_nvenc =
             if nvenc.h264_nvenc == Observation::Exercised {
-                let fixture = decode::h264_fixture(&fixtures_root);
-                let fixture_sha256 = fixtures[0]["encoded"]["sha256"]
-                    .as_str()
-                    .context("Missing candidate H.264 fixture digest")?;
-                let route = application_nvenc::Route {
-                    app: &candidate.executable,
-                    application_sha256: candidate.executable_sha256,
-                    fixture: &fixture,
-                    fixture_sha256,
-                    output: &output,
-                    bin: &bin,
-                    ffmpeg_sha256: &report.ffmpeg.sha256,
-                    ffprobe_sha256: &report.ffprobe.sha256,
-                    device: nvidia_binding,
-                };
                 route.exercise().await.unwrap_or_else(|_| json!({
                 "status":"supported_but_failed",
                 "reason":"Packaged application NVENC review, submission, or verification failed"
@@ -618,6 +643,32 @@ mod windows {
                 "qualifies_release":false
             }),
         )?;
+        let contender = contender_path
+            .as_deref()
+            .map(|path| {
+                let manifest_sha = bundle["application_fixtures_sha256"]
+                    .as_str()
+                    .context("Missing authenticated contender manifest digest")?;
+                application_contender::authenticate(
+                    path,
+                    manifest_sha,
+                    expected,
+                    &candidate.manifest,
+                    &report,
+                )
+            })
+            .transpose();
+        let lifecycle = match &contender {
+            Err(_) => json!({"status":"supported_but_failed", "reason":"The contender fixture failed candidate verification"}),
+            Ok(None) => json!({"status":"not_run", "reason":"The authenticated contender fixture was not provided"}),
+            Ok(Some(contender)) if nvenc.h264_nvenc == Observation::Exercised => {
+                application_lifecycle::exercise(&route, contender).await.unwrap_or_else(|_| json!({
+                    "status":"supported_but_failed", "reason":"Could not settle and observe both packaged owner roots"
+                }))
+            }
+            Ok(Some(_)) => json!({"status":"not_run", "reason":"The H.264 NVENC prerequisite did not pass"}),
+        };
+        let contender = contender.as_ref().ok().and_then(Option::as_ref);
         let passed = cases
             .iter()
             .all(|case| case["status"] == "supported_and_passed")
@@ -646,13 +697,31 @@ mod windows {
             }),
         )?;
         let (report_bytes, report_digest) = hash_file(&report_path)?;
+        let receipt_path = output.join("owner-preflight-receipt.json");
         write_report(
-            &output.join("owner-preflight-receipt.json"),
+            &receipt_path,
             &json!({
                 "schema_version": 1, "scope": policy::SCOPE,
                 "candidate_sha256": expected, "bundle_manifest_sha256": bundle_digest,
                 "report": {"name": "owner-preflight.json", "bytes": report_bytes, "sha256": report_digest},
                 "all_observed_cases_passed": passed
+            }),
+        )?;
+        write_report(
+            &output.join("owner-application-nvenc-lifecycle-observation.json"),
+            &json!({
+                "schema_version":1, "scope":application_lifecycle::SCOPE, "case_id":application_lifecycle::CASE,
+                "source_sha":candidate.manifest["source_sha"], "candidate_sha256":expected,
+                "owner_preflight_receipt_sha256":hash_file(&receipt_path)?.1,
+                "owner_preflight_report_sha256":report_digest,
+                "bundle_manifest_sha256":bundle_digest, "application_sha256":candidate.manifest["owner_target"]["application_sha256"],
+                "profile_sha256":candidate.manifest["owner_target"]["profile_sha256"], "harness_sha256":harness,
+                "fixtures_sha256":fixtures_digest, "short_fixture_sha256":fixture_sha256,
+                "contender_manifest_sha256":contender.map(|input| &input.manifest_sha256),
+                "contender_sha256":contender.map(|input| &input.sha256),
+                "device_sha256":device_sha256, "device_policy_sha256":device_policy_sha256,
+                "ffmpeg_sha256":report.ffmpeg.sha256, "ffprobe_sha256":report.ffprobe.sha256,
+                "recorded_epoch_seconds":nw_platform::epoch_seconds(), "observation":lifecycle, "qualifies_release":false,
             }),
         )?;
         ensure!(

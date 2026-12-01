@@ -1,11 +1,17 @@
 //! Real two-source cleanup batches through the typed CLI and official SDK transports.
 //! Hosted CI only: no subprocess, media or application execution belongs in local authoring.
+#[path = "support/box_blur.rs"]
+mod box_blur;
 #[path = "../../../test-support/media.rs"]
 mod fixture;
+#[path = "support/font_track_addition.rs"]
+mod font_track_addition;
 #[path = "support/nvenc_plan.rs"]
 mod nvenc_plan;
 #[path = "support/owner.rs"]
 mod owner;
+#[path = "support/subtitle_burn_styles.rs"]
+mod subtitle_burn_styles;
 #[path = "support/video_signaling.rs"]
 mod video_signaling;
 use nw_domain::{execution::CleanupLimits, mux::Selector};
@@ -54,6 +60,8 @@ macro_rules! finished {
         }
     }};
 }
+#[path = "support/cover_extract.rs"]
+mod cover_extract;
 #[path = "support/iso_track_addition.rs"]
 mod iso_track_addition;
 #[path = "support/lost_ack.rs"]
@@ -404,7 +412,7 @@ async fn caption_burn(parent: &Path) -> Value {
     for (language, caption, mark) in [
         ("fa", "سلام این آزمون است؟", '\u{200f}'),
         ("he", "שלום זה מבחן?", '\u{200f}'),
-        ("en", "Hello, this works?", '\u{200e}'),
+        ("en", "Hello, is 2 < 3?", '\u{200e}'),
     ] {
         let sidecar = directory.join(format!("reading-order-{language}.srt"));
         let content = format!(
@@ -442,6 +450,17 @@ async fn caption_burn(parent: &Path) -> Value {
         );
         cases.push(json!({"language":language,"reading_order":"whole_event","matched_direction_mark_reference":true}));
     }
+    cases.extend(
+        subtitle_burn_styles::rejects_styled_cues(
+            &components,
+            &directory,
+            &cli,
+            &scope,
+            &black,
+            &picture,
+        )
+        .await,
+    );
     json!(cases)
 }
 
@@ -1726,7 +1745,17 @@ async fn real_batches_preserve_members_retries_partial_results_and_confirmed_can
         video_signaling::journey(&path).await
     })
     .await;
+    let blur_facts = run_media_fixture(parent, "ordered clip box blur", |path| async move {
+        box_blur::journey(&path).await
+    })
+    .await;
+    let cover_facts = run_media_fixture(parent, "original attached pictures", |path| async move {
+        cover_extract::journey(&path).await
+    })
+    .await;
     let cases = [
+        ("matroska_cover_extract", &cover_facts),
+        ("ordered_clip_box_blur", &blur_facts),
         ("avc_range_signal_only", &signaling_facts),
         ("caption_burn", &caption_facts),
         ("sample_edit", &sample_edit_facts),
@@ -3216,6 +3245,13 @@ async fn real_batches_preserve_members_retries_partial_results_and_confirmed_can
     }
 
     iso_track_addition::verify(media.directory.path(), &append_captions).await;
+    let font_append = font_track_addition::verify(
+        media.directory.path(),
+        &media.source,
+        &append_audio,
+        &append_captions,
+    )
+    .await;
 
     let gop_source = media.directory.path().join("cut-keyframe-grid.mkv");
     let mut gop_args = [
@@ -3358,8 +3394,7 @@ async fn real_batches_preserve_members_retries_partial_results_and_confirmed_can
         json!({"plan_id":accurate_http["id"],"plan_hash":accurate_http["hash"]}),
         json!({"replay_scope":http_scope,"idempotency_key":"decoded-exact-cut"})
     );
-    cli.completed(accurate_job["job_id"].as_str().unwrap())
-        .await;
+    succeeded(&cli, &accurate_job).await;
     let output_pts: Vec<_> = packets(&media.bin, &accurate_output).await[&0]
         .iter()
         .map(|packet| packet["pts"].as_i64().unwrap())
@@ -3762,12 +3797,15 @@ async fn real_batches_preserve_members_retries_partial_results_and_confirmed_can
                 "numbered_collision":true,"retained_unicode_paths":true,"match_cli_stdio_http":true,
                 "missing_parent_refused":true,"changed_companion_refused":true,"companion_sha256_verified":true}},
         "track_append":{"job":append_job["job_id"],"kept_original_streams":3,"added_audio":2,"added_subtitles":2,
-            "original_packet_timing_and_digest_match":true,"matching_plan_across_cli_stdio_http":true},
+            "original_packet_timing_and_digest_match":true,"matching_plan_across_cli_stdio_http":true,
+            "matroska_font_and_chapters":font_append},
         "packet_cut":{"job":cut_job["job_id"],"original_clock_packets":8,"non_keyframe_start_refused":true},
         "accurate_picture_cut":{"job":accurate_job["job_id"],"clock_ms":[0,125,250,375],"decoded_picture_equality":true,"existing_hard_link_refused":true},
         "packet_split":{"batch":split_batch["batch_id"],"verified_parts":2,"original_clock_packets":16,"rejected_member_blocks_batch":true},
         "caption_burn":caption_facts,
         "avc_range_signal_only":signaling_facts,
+        "ordered_clip_box_blur":blur_facts,
+        "matroska_cover_extract":cover_facts,
         "sample_edit":sample_edit_facts,
         "packet_join":join_facts,
         "picture_retime":retime_facts,

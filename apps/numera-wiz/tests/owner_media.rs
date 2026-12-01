@@ -20,6 +20,8 @@ use std::{process::Stdio, time::Duration};
 #[path = "support/owner.rs"]
 mod owner;
 use owner::Cli;
+#[path = "support/registered_inventory.rs"]
+mod registered_inventory;
 
 fn legacy_catalog_fields(row: &Value) -> Value {
     let decoded: nw_domain::projects::views::ProjectSummary =
@@ -289,6 +291,10 @@ mod project_render;
 mod project_topology;
 #[path = "support/reverse_match.rs"]
 mod reverse_match;
+#[path = "support/source_availability.rs"]
+mod source_availability;
+#[path = "support/source_timecode.rs"]
+mod source_timecode;
 
 const FFM_WIZ_CONFIG: &str = "input_path=source.mkv\noutput_path=converted.mkv\noutput_format=n\nvideo_codec=H265\nuse_gpu=y\ncrop=n\ncrop_top=0\ncrop_left=0\ncrop_right=0\ncrop_bottom=0\nvideo_bitrate_kbps=n\nvideo_bitrate_mode=quality_vbr\nresolution=n\nfps=n\nvideo_look=90cw,bright=-0.25,fadein=1.5\nvideo_quick=n\naudio_volume=n\nraw_ffmpeg_args=n\nraw_ffmpeg_valued_args=n\naudio_tracks=de\naudio_codec=aac\naudio_bitrate_kbps=n\naudio_sample_rate=n\nkeep_source_metadata=y\nsubtitle_tracks=none\nkeep_embedded_attachments=n\ndetect_duplicate_audio=y\nloudnorm=off\nloudnorm_target_i=-16\nnvenc_multipass=disabled\ncpu_two_pass=n\ncolor_range=source\nvideo_speed=n\nreverse_video=n\naudio_speed=n\nreverse_audio=n\nlogging_enabled=y\nlog_retention_days=0\nlog_level=debug\ngui_engine=classic\n";
 
@@ -1351,8 +1357,10 @@ async fn cli_and_both_official_mcp_transports_share_real_verified_jobs() {
     assert_eq!(exit, 0, "{binding}");
     assert_eq!(binding["result"]["entity"]["asset_id"], asset["id"]);
     reverse_match::verify(&cli, &scope, &asset).await;
+    source_timecode::verify_missing(&cli, cli_project, clip_id, &asset).await;
+    source_timecode::verify(&cli, &scope, &media).await;
     let cli_project_semantics = json!({"start":clip["result"]["entity"]["sequence_start"],"duration":clip["result"]["entity"]["duration"],"source_range":clip["result"]["entity"]["source_range"],"content_sha256":binding["result"]["entity"]["content_sha256"],"stream_index":binding["result"]["entity"]["stream_index"],"media_kind":binding["result"]["entity"]["media_kind"]});
-    let reader = json!({"name":"project-only-reader","expected_revision":null,"enabled":true,"mode":"operate","owned_object_access":false,"allowed_command_ids":["projects.inspect","assets.inspect","media.probe"],"object_grants":[{"kind":"project","id":cli_project,"actions":["read"]}],"read_roots":[],"write_roots":[]});
+    let reader = json!({"name":"project-only-reader","expected_revision":null,"enabled":true,"mode":"operate","owned_object_access":false,"allowed_command_ids":["projects.inspect","assets.inspect","media.probe",nw_domain::projects::source_timecode::COMMAND],"object_grants":[{"kind":"project","id":cli_project,"actions":["read"]}],"read_roots":[],"write_roots":[]});
     assert_eq!(
         cli.mutation(
             &scope,
@@ -1395,6 +1403,23 @@ async fn cli_and_both_official_mcp_transports_share_real_verified_jobs() {
         .await;
     assert_ne!(exit, 0);
     assert_eq!(source_denied["error"]["code"], "OBJECT_NOT_FOUND");
+    let (timecode_denied, exit) = cli
+        .human(&[
+            "--access-profile",
+            "project-only-reader",
+            "assets",
+            "timecode",
+            "--project",
+            cli_project,
+            "--revision",
+            "2",
+            "--clip",
+            clip_id,
+        ])
+        .await;
+    assert_ne!(exit, 0, "{timecode_denied}");
+    assert_eq!(timecode_denied["error"]["code"], "OBJECT_NOT_FOUND");
+    assert!(timecode_denied["result"].is_null() && timecode_denied["receipt_id"].is_null());
     let (path_denied, exit) = cli
         .human(&[
             "--access-profile",
@@ -1717,7 +1742,7 @@ async fn cli_and_both_official_mcp_transports_share_real_verified_jobs() {
         );
     }
 
-    let profile = json!({"name":"operator","expected_revision":null,"enabled":true,"mode":"operate","owned_object_access":true,"allowed_command_ids":["projects.list","projects.create","projects.inspect","sequences.create","sequences.inspect","clips.place","clips.move","clips.split","clips.remove","history.undo","history.redo","commands.list","commands.schema","access.replay_scope.create","media.probe","media.preview_frame","previews.observe","media.analyze.volume","media.analyze.loudness","media.analyze.reference","media.analyze.stream","media.analyze.audio_tracks","capabilities.inspect","capabilities.refresh","config.import.ffmwiz","assets.register","interchange.ale.export","streams.clean","streams.extract","streams.clean.report","plans.inspect","jobs.plan","jobs.submit","jobs.inspect","jobs.list","jobs.cancel","artifacts.list","artifacts.manifest","artifacts.read_chunk"],"object_grants":[],"read_roots":[media.directory.path()],"write_roots":[media.directory.path()]});
+    let profile = json!({"name":"operator","expected_revision":null,"enabled":true,"mode":"operate","owned_object_access":true,"allowed_command_ids":["projects.list","projects.create","projects.inspect","sequences.create","sequences.inspect","clips.place","clips.move","clips.split","clips.remove","history.undo","history.redo","commands.list","commands.schema","access.replay_scope.create","media.probe","media.preview_frame","previews.observe","media.analyze.volume","media.analyze.loudness","media.analyze.reference","media.analyze.stream","media.analyze.audio_tracks","media.report","capabilities.inspect","capabilities.refresh","config.import.ffmwiz","assets.register","interchange.ale.export","streams.clean","streams.extract","streams.clean.report","plans.inspect","jobs.plan","jobs.submit","jobs.inspect","jobs.list","jobs.cancel","artifacts.list","artifacts.manifest","artifacts.read_chunk"],"object_grants":[],"read_roots":[media.directory.path()],"write_roots":[media.directory.path()]});
     assert_eq!(
         cli.mutation(
             &scope,
@@ -1865,6 +1890,9 @@ async fn cli_and_both_official_mcp_transports_share_real_verified_jobs() {
         json!({})
     );
     assert_volume(&volume, &operator_asset);
+    let report_input = json!({"asset_id":operator_asset["id"]});
+    let report = call!(stdio, "media.report", report_input.clone(), json!({}));
+    assert_eq!(report, cli.query("media.report", report_input).await);
     assert_loudness(
         &call!(
             stdio,
@@ -2554,6 +2582,9 @@ async fn cli_and_both_official_mcp_transports_share_real_verified_jobs() {
             json!({})
         );
         assert_volume(&volume, &asset);
+        let report_input = json!({"asset_id":asset["id"]});
+        let report = call!(http, "media.report", report_input.clone(), json!({}));
+        assert_eq!(report, cli.query("media.report", report_input).await);
         assert_loudness(
             &call!(
                 http,
@@ -2990,4 +3021,5 @@ async fn cli_and_both_official_mcp_transports_share_real_verified_jobs() {
     project_render::registered_timeline_frame(&cli, &scope, &media, &finite, &wave_asset).await;
     project_import_place::verify(&media, cli.request_timeout).await;
     project_captions::verify(&cli, &media, &scope).await;
+    registered_inventory::verify(&cli, &media, &scope).await;
 }

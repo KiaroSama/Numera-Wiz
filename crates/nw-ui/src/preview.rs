@@ -2,8 +2,11 @@
 use super::{Action, WizApp};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use eframe::egui;
-use nw_domain::{mux::StreamKind, preview, records::Asset};
-use serde_json::{Value, json};
+use nw_domain::{commands::Request, mux::StreamKind, preview, records::Asset};
+use preview::nvdec::{ComputePolicy, OWNER_ROUTE_ENABLED};
+use serde_json::Value;
+#[cfg(target_arch = "wasm32")]
+use serde_json::json;
 
 #[derive(Default)]
 pub(super) struct SourcePreview {
@@ -11,6 +14,8 @@ pub(super) struct SourcePreview {
     stream: Option<u32>,
     frame: u32,
     texture: Option<egui::TextureHandle>,
+    nvidia_device: String,
+    native_nvdec: bool,
     #[cfg(target_arch = "wasm32")]
     audio_stream: Option<u32>,
 }
@@ -33,6 +38,7 @@ impl WizApp {
                 egui::ColorImage::from_rgba_unmultiplied([1, 1], &[0, 0, 0, 255]),
                 egui::TextureOptions::LINEAR,
             )),
+            ..Default::default()
         };
     }
 
@@ -62,6 +68,7 @@ impl WizApp {
             return;
         };
         let idle = self.request_idle();
+        let local_gpu_owner = self.client.can_select_owner_nvdec();
         let still_image = asset.probe.is_still_image();
         let mut request = None;
         #[cfg(target_arch = "wasm32")]
@@ -99,9 +106,32 @@ impl WizApp {
                             .changed();
                     }
                     if ui.button("Decode frame").clicked() {
-                        request = Some((*stream, state.frame));
+                        request = Some((*stream, state.frame, None));
                     }
                 });
+                if !still_image {
+                    ui.collapsing("NVIDIA decode", |ui| {
+                        if !local_gpu_owner {
+                            ui.small("NVIDIA decode requires the local Windows x64 owner.");
+                        } else if !OWNER_ROUTE_ENABLED {
+                            ui.small("NVIDIA decode is pending Windows process verification.");
+                        } else {
+                            let label = ui.label("NVIDIA GPU UUID");
+                            ui.text_edit_singleline(&mut state.nvidia_device)
+                                .labelled_by(label.id);
+                            let required = ComputePolicy::required(state.nvidia_device.trim()).ok();
+                            if ui
+                                .add_enabled(
+                                    state.frame == 0 && required.is_some(),
+                                    egui::Button::new("Decode first frame with NVIDIA"),
+                                )
+                                .clicked()
+                            {
+                                request = Some((*stream, state.frame, required));
+                            }
+                        }
+                    });
+                }
                 #[cfg(target_arch = "wasm32")]
                 if !still_image && crate::web::source_segment::supported() {
                     ui.horizontal_wrapped(|ui| {
@@ -138,17 +168,27 @@ impl WizApp {
             });
             if changed || request.is_some() {
                 state.texture = None;
+                state.native_nvdec = false;
             }
             if let Some(texture) = &state.texture {
+                if state.native_nvdec {
+                    ui.label("Decoded on the selected NVIDIA GPU");
+                }
                 let width = ui.available_width().clamp(1.0, (preview::WIDTH * 2) as f32);
                 let height = width * preview::HEIGHT as f32 / preview::WIDTH as f32;
                 ui.image((texture.id(), egui::vec2(width, height)));
             }
         });
-        if let Some((stream, frame)) = request {
+        if let Some((stream_index, frame, compute)) = request {
+            let input = preview::FrameInput {
+                asset_id: asset.id.clone(),
+                stream_index,
+                frame,
+                compute,
+            };
             self.query(
                 "media.preview_frame",
-                json!({"asset_id":asset.id,"stream_index":stream,"frame":frame}),
+                serde_json::to_value(input).expect("Source preview input is fixed"),
                 Action::SourcePreview,
                 ui.ctx(),
             );
@@ -193,15 +233,22 @@ impl WizApp {
 
     pub(super) fn accept_source_preview(
         &mut self,
+        request: &Request,
         result: Value,
         ctx: &egui::Context,
     ) -> Result<(), String> {
+        let input: preview::FrameInput =
+            serde_json::from_value(request.params.clone()).map_err(|error| error.to_string())?;
         let reply: preview::Frame =
             serde_json::from_value(result).map_err(|error| error.to_string())?;
         let asset = self
             .source_preview_asset()
             .ok_or("No source selected for preview")?;
-        if reply.asset_id != asset.id
+        if request.command.id != "media.preview_frame"
+            || reply.asset_id != asset.id
+            || reply.asset_id != input.asset_id
+            || reply.stream_index != input.stream_index
+            || reply.frame != input.frame
             || reply.source_sha256 != asset.identity.sha256
             || reply.width != preview::WIDTH
             || reply.height != preview::HEIGHT
@@ -217,6 +264,19 @@ impl WizApp {
         if pixels.len() != preview::RGBA_BYTES {
             return Err("The decoded preview has an invalid byte count".into());
         }
+        self.source_preview.native_nvdec = match (input.compute, reply.native_nvdec) {
+            (None, None) => false,
+            (Some(required), Some(receipt))
+                if required.device() == &receipt.device
+                    && receipt.closure.is_closed()
+                    && preview::nvdec::valid_sha256(&receipt.component_sha256)
+                    && preview::nvdec::valid_sha256(&receipt.device_snapshot_sha256)
+                    && receipt.rgba_sha256 == nw_domain::projects::hash(&pixels) =>
+            {
+                true
+            }
+            _ => return Err("The preview does not match the requested decode route".into()),
+        };
         let image = egui::ColorImage::from_rgba_unmultiplied([reply.width, reply.height], &pixels);
         self.source_preview.texture =
             Some(ctx.load_texture("source-frame-preview", image, egui::TextureOptions::LINEAR));

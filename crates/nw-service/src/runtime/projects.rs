@@ -11,6 +11,7 @@ use nw_domain::projects::{
 use nw_store::projects::{HistoryAction, ProjectCommit, ProjectReadSnapshot};
 use std::collections::{BTreeMap, VecDeque};
 mod import_place;
+mod marker_csv;
 mod package_plan;
 mod project_asset_log;
 mod project_captions;
@@ -18,6 +19,8 @@ mod project_notes;
 mod relink;
 mod reverse_match;
 mod scene_apply;
+mod source_availability;
+mod source_timecode;
 
 pub(super) struct HeldSource {
     pub(super) asset: Asset,
@@ -560,9 +563,21 @@ impl Service {
                     captions::MERGE => {
                         ProjectEditIntent::MergeCaptions(commands::parse(request.params.clone())?)
                     }
+                    captions::REMOVE => {
+                        ProjectEditIntent::RemoveCaptions(commands::parse(request.params.clone())?)
+                    }
+                    captions::ADD => {
+                        ProjectEditIntent::AddCaption(commands::parse(request.params.clone())?)
+                    }
+                    captions::MOVE => {
+                        ProjectEditIntent::MoveCaptions(commands::parse(request.params.clone())?)
+                    }
                     notes::UPDATE => {
                         ProjectEditIntent::UpdateNotes(commands::parse(request.params.clone())?)
                     }
+                    domain::source_timecode::UPDATE => ProjectEditIntent::UpdateSourceTimecode(
+                        commands::parse(request.params.clone())?,
+                    ),
                     asset_labels::UPDATE => ProjectEditIntent::UpdateAssetLabels(commands::parse(
                         request.params.clone(),
                     )?),
@@ -904,8 +919,12 @@ impl Service {
                     | ProjectEditIntent::SplitCaption(_)
                     | ProjectEditIntent::RetimeCaption(_)
                     | ProjectEditIntent::MergeCaptions(_)
+                    | ProjectEditIntent::RemoveCaptions(_)
+                    | ProjectEditIntent::AddCaption(_)
+                    | ProjectEditIntent::MoveCaptions(_)
                     | ProjectEditIntent::UpdateAssetLog(_)
                     | ProjectEditIntent::UpdateAssetLabels(_)
+                    | ProjectEditIntent::UpdateSourceTimecode(_)
                     | ProjectEditIntent::Relink(..)
                     | ProjectEditIntent::SetClipLocked(_)
                     | ProjectEditIntent::Trim(_)
@@ -1014,6 +1033,12 @@ impl Service {
                 "STALE_REVISION",
                 "Project changed during preparation",
             ));
+        }
+        if request.command.id == domain::source_timecode::UPDATE {
+            let input = commands::parse(request.params.clone())?;
+            prepared
+                .expected_records
+                .push(self.authorize_timecode_update(context, &current, &input)?);
         }
         drop(current);
         if let Some(media) = &imported {

@@ -18,6 +18,7 @@ mod folders;
 mod project_authorization;
 mod projects;
 mod read_model;
+mod registered_inventory;
 mod uploads;
 use nw_domain::{
     DomainError, Result,
@@ -574,7 +575,8 @@ impl Service {
             policy.as_ref().map_or(0, |profile| profile.revision),
             actions,
         );
-        let mut first_output_index = plan.resolution.streams.len();
+        let mut first_output_index =
+            nw_domain::track_append::first_added_output_index(&plan.resolution, &plan.added_tracks);
         for (slot, input) in plan.added_tracks.iter().enumerate() {
             if self
                 .object(context, &input.source.id, &input.source.creator)
@@ -654,6 +656,11 @@ impl Service {
             })
             .collect();
         Ok(JobView {
+            native_nvidia_closure: job
+                .native_nvidia_closure
+                .as_ref()
+                .filter(|_| owner)
+                .cloned(),
             remux_progress: job.remux_progress.clone(),
             progress: job.progress.clone(),
             file_times: job
@@ -744,11 +751,15 @@ impl Service {
             | nw_domain::projects::notes::UPDATE
             | nw_domain::projects::asset_log::UPDATE
             | nw_domain::projects::asset_labels::UPDATE
+            | nw_domain::projects::source_timecode::UPDATE
             | nw_domain::projects::relink::APPLY
             | nw_domain::projects::captions::UPDATE
             | nw_domain::projects::captions::SPLIT
             | nw_domain::projects::captions::RETIME
             | nw_domain::projects::captions::MERGE
+            | nw_domain::projects::captions::REMOVE
+            | nw_domain::projects::captions::ADD
+            | nw_domain::projects::captions::MOVE
             | nw_domain::scene_analysis::APPLY_COMMAND
             | nw_domain::scene_analysis::PLACE_COMMAND
             | "timeline.remove_gap"
@@ -1279,6 +1290,7 @@ impl Service {
                 "timeline.render_mixed",
                 "timeline.preview_frame",
                 nw_domain::preview::FRAME_EXPORT_COMMAND,
+                nw_domain::gif_export::COMMAND,
                 nw_domain::scopes::COMMAND,
                 nw_domain::scopes::STATISTICS_COMMAND,
                 "media.probe",
@@ -1295,9 +1307,11 @@ impl Service {
                 "audio.normalize",
                 "media.analyze.reference",
                 "media.analyze.stream",
+                nw_domain::cover_extract::COMMAND,
                 nw_domain::scene_analysis::COMMAND,
                 "media.analyze.audio_tracks",
                 nw_domain::projects::reverse_match::COMMAND,
+                nw_domain::projects::source_availability::COMMAND,
                 "media.preview_frame",
                 nw_domain::preview::OBSERVE_COMMAND,
                 "previews.source_segment",
@@ -1308,6 +1322,7 @@ impl Service {
                 "disposition.patch",
                 "metadata.patch",
                 nw_domain::video_signaling::COMMAND,
+                nw_domain::video_signaling::estimate::COMMAND,
                 "assets.register",
                 nw_domain::projects::import_place::COMMAND,
                 "assets.register_folder",
@@ -1416,6 +1431,16 @@ impl Service {
                 )?;
                 return Ok(Response::success(&request.request_id, value(&frame)?).bounded());
             }
+            nw_domain::gif_export::COMMAND => {
+                drop(guard);
+                let gif = self.export_timeline_gif(
+                    &context,
+                    &request,
+                    commands::parse(params)?,
+                    cancellation,
+                )?;
+                return Ok(Response::success(&request.request_id, value(&gif)?).bounded());
+            }
             nw_domain::scopes::COMMAND => {
                 drop(guard);
                 let frame = self.timeline_scope(
@@ -1465,6 +1490,19 @@ impl Service {
                     commands::parse(params)?,
                 )?)?
             }
+            nw_domain::projects::source_availability::COMMAND => {
+                drop(guard);
+                let report = self.scan_project_source_availability(
+                    &context,
+                    &request,
+                    commands::parse(params)?,
+                    &cancellation,
+                )?;
+                return Ok(Response::success(&request.request_id, value(&report)?).bounded());
+            }
+            nw_domain::projects::source_timecode::COMMAND => value(
+                &self.project_source_timecode(&context, &request, commands::parse(params)?)?,
+            )?,
             nw_domain::projects::reverse_match::COMMAND => {
                 drop(guard);
                 let found = self.project_reverse_match(
@@ -1483,6 +1521,11 @@ impl Service {
                     commands::parse(params)?,
                     &cancellation,
                 );
+            }
+            nw_domain::projects::marker_csv::COMMAND => {
+                let export =
+                    self.export_project_markers(&context, &request, commands::parse(params)?)?;
+                return Ok(Response::success(&request.request_id, value(&export)?).bounded());
             }
             "markers.wave_projection" => {
                 drop(guard);
@@ -1635,11 +1678,15 @@ impl Service {
             | nw_domain::projects::notes::UPDATE
             | nw_domain::projects::asset_log::UPDATE
             | nw_domain::projects::asset_labels::UPDATE
+            | nw_domain::projects::source_timecode::UPDATE
             | nw_domain::projects::relink::APPLY
             | nw_domain::projects::captions::UPDATE
             | nw_domain::projects::captions::SPLIT
             | nw_domain::projects::captions::RETIME
             | nw_domain::projects::captions::MERGE
+            | nw_domain::projects::captions::REMOVE
+            | nw_domain::projects::captions::ADD
+            | nw_domain::projects::captions::MOVE
             | nw_domain::scene_analysis::APPLY_COMMAND
             | nw_domain::scene_analysis::PLACE_COMMAND
             | "timeline.remove_gap"
@@ -1993,6 +2040,12 @@ impl Service {
                 )?;
                 return Ok(Response::success(&request.request_id, value(&report)?).bounded());
             }
+            nw_domain::cover_extract::COMMAND => {
+                drop(guard);
+                let cover =
+                    self.extract_source_cover(&context, commands::parse(params)?, cancellation)?;
+                return Ok(Response::success(&request.request_id, value(&cover)?).bounded());
+            }
             nw_domain::scene_analysis::COMMAND => {
                 drop(guard);
                 let report = self.source_scene_candidates(
@@ -2000,6 +2053,12 @@ impl Service {
                     commands::parse(params)?,
                     cancellation.clone(),
                 )?;
+                return Ok(Response::success(&request.request_id, value(&report)?).bounded());
+            }
+            nw_domain::video_signaling::estimate::COMMAND => {
+                drop(guard);
+                let report =
+                    self.source_range_estimate(&context, commands::parse(params)?, cancellation)?;
                 return Ok(Response::success(&request.request_id, value(&report)?).bounded());
             }
             "media.analyze.audio_tracks" => {
@@ -2140,6 +2199,9 @@ impl Service {
                     assets.push(asset);
                 }
                 value(&nw_domain::interchange::ale::export(&input, &assets)?)?
+            }
+            nw_domain::reports::registered_inventory::COMMAND => {
+                self.registered_inventory(&context, commands::parse(params)?, &cancellation)?
             }
             "assets.inspect" | "chapters.inspect" | "chapters.export" => {
                 let (id, include_global_metadata, keep_ranges) =
@@ -3135,6 +3197,7 @@ impl Service {
                 }
                 let id = Uuid::new_v4().to_string();
                 let job = Job {
+                    native_nvidia_closure: None,
                     remux_progress: None,
                     progress: None,
                     file_times: None,
@@ -3862,6 +3925,31 @@ impl Service {
     fn execution_event(&self, id: &str, event: ExecutionEvent) -> Result<()> {
         let _guard = self.mutation.lock().map_err(|_| lock_error())?;
         match event {
+            ExecutionEvent::NativeNvidiaClosed(closure) => {
+                // This records settled resources even after cancellation or
+                // revoked authority. It grants no execution or publication right.
+                self.store.update_job(id, |job| {
+                    if closure.job_id != job.id
+                        || closure.plan_sha256 != job.plan.hash
+                        || job.state != JobState::Running
+                        || nvidia::required_device(&job.plan).is_none()
+                        || job.plan.nvidia_binding.is_none()
+                        || job.owned_staging.is_none()
+                        || job.native_nvidia_closure.is_some()
+                        || closure.active_processes != 0
+                        || !closure.outputs_joined
+                        || !closure.coordinator_joined
+                        || !closure.reservation_released
+                    {
+                        return Err(DomainError::new(
+                            "INVALID_JOB_TRANSITION",
+                            "Native NVIDIA closure does not match the active owned attempt",
+                        ));
+                    }
+                    job.native_nvidia_closure = Some(closure);
+                    Ok(())
+                })?;
+            }
             ExecutionEvent::RemuxProgress(progress) => {
                 self.store.execution_allowed(id)?;
                 progress.validate()?;
@@ -4740,6 +4828,7 @@ mod tests {
             verification_scope: "Synthetic metadata view".into(),
         };
         let job = Job {
+            native_nvidia_closure: None,
             remux_progress: None,
             progress: None,
             file_times: Some(nw_domain::file_times::FileTimeOutcome {
@@ -4766,6 +4855,42 @@ mod tests {
         };
         service.store.put("plan/private-plan", &plan).unwrap();
         service.store.put("job/private-job", &job).unwrap();
+        let request = Request::query("jobs.inspect", json!({"id":job.id}));
+        let legacy = service.dispatch(owner.clone(), request.clone()).await;
+        assert!(legacy.ok, "{legacy:?}");
+        assert!(
+            legacy
+                .result
+                .unwrap()
+                .get("native_nvidia_closure")
+                .is_none()
+        );
+
+        // Inject a settled record to exercise projection privacy independently
+        // of the Windows GPU runner, which proves native closure separately.
+        let recorded = nw_domain::execution::NativeNvidiaClosure {
+            job_id: job.id.clone(),
+            plan_sha256: job.plan.hash.clone(),
+            active_processes: 0,
+            outputs_joined: true,
+            coordinator_joined: true,
+            reservation_released: true,
+            native_cancellation: false,
+        };
+        service
+            .store
+            .update_job(&job.id, |job| {
+                job.native_nvidia_closure = Some(recorded.clone());
+                Ok(())
+            })
+            .unwrap();
+        let owner_view = service.dispatch(owner.clone(), request.clone()).await;
+        assert!(owner_view.ok, "{owner_view:?}");
+        assert_eq!(
+            owner_view.result.unwrap()["native_nvidia_closure"],
+            json!(recorded)
+        );
+
         let mut policy: AccessProfile = service.store.get("profile/browser").unwrap().unwrap();
         policy.owned_object_access = false;
         policy.object_grants = vec![
@@ -4781,15 +4906,11 @@ mod tests {
             },
         ];
         service.store.put("profile/browser", &policy).unwrap();
-        let observed = service
-            .dispatch(
-                reader.clone(),
-                Request::query("jobs.inspect", json!({"id":job.id})),
-            )
-            .await;
+        let observed = service.dispatch(reader.clone(), request).await;
         assert!(observed.ok, "{observed:?}");
         let observed = observed.result.unwrap();
         assert!(observed["prepared_stages"].is_null());
+        assert!(observed.get("native_nvidia_closure").is_none());
         assert_eq!(
             observed["file_times"]["warnings"][0]["code"],
             "FILE_TIMES_NOT_PRESERVED"

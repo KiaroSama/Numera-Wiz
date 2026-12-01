@@ -1,11 +1,13 @@
-//! User-wide reservation for one controlled NVIDIA encode at a time.
+//! User-wide reservation for one controlled NVIDIA invocation at a time.
 use super::{contended, namespace, open_lock};
 use crate::{
     files::{DirectoryStamp, SourceStamp},
     process::ClosedSession,
     security,
 };
-use nw_domain::{DomainError, Result, avc_export::NvidiaBinding, projects::validate_id};
+use nw_domain::{
+    DomainError, Result, avc_export::NvidiaBinding, preview::nvdec, projects::validate_id,
+};
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -41,8 +43,17 @@ impl NvidiaCapabilityEncoder {
     }
 }
 
+pub struct NvidiaDecodeReservationIdentity {
+    pub root_id: String,
+    pub observation_id: String,
+    pub graph_sha256: String,
+    pub executable_sha256: [u8; 32],
+    pub device: NvidiaBinding,
+}
+
 pub enum NvidiaReservationRequest {
     Encode(NvidiaReservationIdentity),
+    DecodePreview(NvidiaDecodeReservationIdentity),
     CapabilityProbe {
         executable_sha256: [u8; 32],
         encoder: NvidiaCapabilityEncoder,
@@ -51,12 +62,31 @@ pub enum NvidiaReservationRequest {
 
 enum Scope {
     Encode {
-        device: String,
+        binding: NvidiaBinding,
         executable_sha256: [u8; 32],
+        job_id: String,
+        plan_sha256: String,
+    },
+    DecodePreview {
+        binding: NvidiaBinding,
+        executable_sha256: [u8; 32],
+        observation_id: String,
+        graph_sha256: String,
     },
     CapabilityProbe {
         executable_sha256: [u8; 32],
         encoder: NvidiaCapabilityEncoder,
+    },
+}
+
+pub(crate) enum ClosureIdentity {
+    Encode {
+        job_id: String,
+        plan_sha256: String,
+    },
+    DecodePreview {
+        observation_id: String,
+        graph_sha256: String,
     },
 }
 
@@ -98,8 +128,44 @@ impl NvidiaReservationRequest {
                 );
                 Ok((
                     Scope::Encode {
-                        device: device.to_owned(),
+                        binding,
                         executable_sha256: identity.executable_sha256,
+                        job_id: identity.job_id,
+                        plan_sha256: identity.plan_sha256,
+                    },
+                    record.into_bytes(),
+                ))
+            }
+            Self::DecodePreview(identity) => {
+                validate_id(&identity.root_id)?;
+                validate_id(&identity.observation_id)?;
+                identity.device.validate_for(&identity.device.device)?;
+                if !nvdec::valid_sha256(&identity.graph_sha256)
+                    || identity.executable_sha256 == [0; 32]
+                {
+                    return Err(DomainError::new(
+                        "INVALID_PLAN",
+                        "NVIDIA preview reservation requires its graph and FFmpeg digests",
+                    ));
+                }
+                let binding = identity.device;
+                let device = binding.device.as_str();
+                let record = format!(
+                    "NumeraWiz.NvidiaReservation.v1\nmode=decode_preview\nroot={}\nobservation={}\ngraph_sha256={}\nuuid={device}\ndriver={}\nmemory_mib={}\ncomponent_sha256={}\nprofile={}\n",
+                    identity.root_id,
+                    identity.observation_id,
+                    identity.graph_sha256,
+                    binding.driver,
+                    binding.memory_mib,
+                    hex::encode(identity.executable_sha256),
+                    nvdec::PROFILE_ID,
+                );
+                Ok((
+                    Scope::DecodePreview {
+                        binding,
+                        executable_sha256: identity.executable_sha256,
+                        observation_id: identity.observation_id,
+                        graph_sha256: identity.graph_sha256,
                     },
                     record.into_bytes(),
                 ))
@@ -206,15 +272,29 @@ impl NvidiaReservation {
         match (&self.scope, input, device) {
             (
                 Scope::Encode {
-                    device: selected,
+                    binding,
                     executable_sha256,
+                    ..
                 },
                 true,
                 Some(device),
             ) => {
-                selected == device
+                binding.device.as_str() == device
                     && executable_sha256 == component
                     && profile == NvidiaReservationIdentity::PROFILE_ID
+            }
+            (
+                Scope::DecodePreview {
+                    binding,
+                    executable_sha256,
+                    ..
+                },
+                true,
+                Some(device),
+            ) => {
+                binding.device.as_str() == device
+                    && executable_sha256 == component
+                    && profile == nvdec::PROFILE_ID
             }
             (
                 Scope::CapabilityProbe {
@@ -228,9 +308,25 @@ impl NvidiaReservation {
         }
     }
 
+    pub(crate) fn matches_decode_graph(&self, args: &[String]) -> bool {
+        match &self.scope {
+            Scope::DecodePreview { graph_sha256, .. } => {
+                nvdec::graph_sha256(args).is_ok_and(|actual| actual == *graph_sha256)
+            }
+            _ => true,
+        }
+    }
+
+    pub(crate) fn reviewed_binding(&self) -> Option<&NvidiaBinding> {
+        match &self.scope {
+            Scope::Encode { binding, .. } | Scope::DecodePreview { binding, .. } => Some(binding),
+            Scope::CapabilityProbe { .. } => None,
+        }
+    }
+
     /// The caller supplies closure from the same newly admitted seekable session.
     /// Dropping this reservation always preserves its durable active record.
-    pub(crate) fn release(self, closed: &ClosedSession) -> Result<()> {
+    pub(crate) fn release(self, closed: &ClosedSession) -> Result<Option<ClosureIdentity>> {
         if closed.child_spawned()
             && !(closed.child_reaped()
                 && closed.outputs_joined()
@@ -250,7 +346,26 @@ impl NvidiaReservation {
             ));
         }
         self.stamp.revalidate().map_err(uncertain)?;
-        fs::remove_file(&self.marker).map_err(uncertain)
+        fs::remove_file(&self.marker).map_err(uncertain)?;
+        Ok(match self.scope {
+            Scope::Encode {
+                job_id,
+                plan_sha256,
+                ..
+            } => Some(ClosureIdentity::Encode {
+                job_id,
+                plan_sha256,
+            }),
+            Scope::DecodePreview {
+                observation_id,
+                graph_sha256,
+                ..
+            } => Some(ClosureIdentity::DecodePreview {
+                observation_id,
+                graph_sha256,
+            }),
+            Scope::CapabilityProbe { .. } => None,
+        })
     }
 }
 
@@ -289,6 +404,20 @@ pub(crate) fn reservation_cases(device: &str) {
     };
     let root_a = "8c93827e-beae-48dd-9b99-0517cccf311a";
     let root_b = "f490104d-a324-43ac-b9dd-e99cf924aa5b";
+    let decode_args = ["-hwaccel", "cuda", "-vf", "hwdownload"].map(str::to_owned);
+    let decode = || {
+        NvidiaReservationRequest::DecodePreview(NvidiaDecodeReservationIdentity {
+            root_id: root_b.into(),
+            observation_id: "6d40f197-f5d1-4c79-8a4c-9b905e36e4d7".into(),
+            graph_sha256: nvdec::graph_sha256(&decode_args).unwrap(),
+            executable_sha256: component,
+            device: NvidiaBinding {
+                device: NvidiaDeviceId::parse(device).unwrap(),
+                driver: "570.00".into(),
+                memory_mib: 12282,
+            },
+        })
+    };
     let cancelled = token.child_token();
     cancelled.cancel();
     assert_eq!(
@@ -307,6 +436,13 @@ pub(crate) fn reservation_cases(device: &str) {
     assert!(!claim.matches_invocation(true, None, &component, profile));
     assert_eq!(
         NvidiaReservation::acquire_in_directory(probe(), &token, &path)
+            .err()
+            .unwrap()
+            .code,
+        "GPU_DEVICE_BUSY"
+    );
+    assert_eq!(
+        NvidiaReservation::acquire_in_directory(decode(), &token, &path)
             .err()
             .unwrap()
             .code,
@@ -360,8 +496,29 @@ pub(crate) fn reservation_cases(device: &str) {
             .code,
         "GPU_DEVICE_BUSY"
     );
+    let path = security::private_directory(&temp.path().join("decode-preview")).unwrap();
+    let decode_claim = NvidiaReservation::acquire_in_directory(decode(), &token, &path).unwrap();
+    assert!(decode_claim.matches_invocation(true, Some(device), &component, nvdec::PROFILE_ID));
+    assert!(!decode_claim.matches_invocation(
+        true,
+        Some(device),
+        &component,
+        NvidiaReservationIdentity::PROFILE_ID
+    ));
+    assert!(decode_claim.matches_decode_graph(&decode_args));
+    assert!(!decode_claim.matches_decode_graph(&decode_args[..1]));
+    assert_eq!(
+        NvidiaReservation::acquire_in_directory(identity(root_a), &token, &path)
+            .err()
+            .unwrap()
+            .code,
+        "GPU_DEVICE_BUSY"
+    );
+    drop(decode_claim);
+    assert!(path.join("nvidia-device-v1.active").exists());
     exercise_rejected_invocation(&temp, device, || identity(root_b), &token);
     exercise_native_closure(&temp, identity(root_b), &token);
+    exercise_active_cancellation(&temp, identity(root_b), &token);
 }
 
 #[cfg(test)]
@@ -477,8 +634,112 @@ fn exercise_native_closure(
             cancel.clone(),
         ))
         .unwrap();
+    assert!(output.closure.is_none());
+    let output = output.output.unwrap();
     assert_eq!(output.exit_code, Some(0));
     assert!(String::from_utf8_lossy(&output.stdout).contains("test"));
     assert!(!path.join("nvidia-device-v1.active").exists());
     assert!(NvidiaReservation::acquire_in_directory(competing, cancel, &path).is_ok());
+}
+
+#[cfg(test)]
+fn exercise_active_cancellation(
+    temporary: &tempfile::TempDir,
+    request: NvidiaReservationRequest,
+    cancel: &CancellationToken,
+) {
+    use crate::process::{
+        AsyncChunkSink, ComputeEnvironment, MediaProcessSession, SeekableInvocationSpec,
+        SessionCharge, SessionPolicy, SinkFuture, StdoutMode,
+    };
+    use std::{sync::Arc, time::Duration};
+    struct FixtureCharge;
+    impl SessionCharge for FixtureCharge {
+        fn mark_uncertain(&mut self) {}
+        fn release(self: Box<Self>, _: &ClosedSession) {}
+    }
+    struct Spawned(Arc<tokio::sync::Notify>);
+    impl AsyncChunkSink for Spawned {
+        fn write<'a>(&'a mut self, _: &'a [u8]) -> SinkFuture<'a> {
+            self.0.notify_one();
+            Box::pin(std::future::ready(Ok(())))
+        }
+        fn finish(&mut self) -> SinkFuture<'_> {
+            Box::pin(std::future::ready(Ok(())))
+        }
+    }
+    let NvidiaReservationRequest::Encode(mut identity) = request else {
+        panic!("The cancellation fixture requires its held encode claim");
+    };
+    let path = security::private_directory(&temporary.path().join("active-closure")).unwrap();
+    let source = fs::canonicalize(&path).unwrap().join("fixture.bin");
+    fs::write(&source, b"held encode-style input").unwrap();
+    let input = crate::files::PinnedMediaSource::capture_resolved(&source).unwrap();
+    let system = PathBuf::from(std::env::var_os("SystemRoot").unwrap());
+    let program =
+        fs::canonicalize(system.join("System32/WindowsPowerShell/v1.0/powershell.exe")).unwrap();
+    let power_shell = crate::files::identity(&program, cancel).unwrap();
+    hex::decode_to_slice(power_shell.sha256, &mut identity.executable_sha256).unwrap();
+    let invocation = SeekableInvocationSpec {
+        program,
+        args: [
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            "[Console]::Out.Write('ready'); [Console]::Out.Flush(); Start-Sleep -Seconds 30",
+        ]
+        .map(str::to_owned)
+        .into(),
+        executable_sha256: identity.executable_sha256,
+        profile_id: NvidiaReservationIdentity::PROFILE_ID.into(),
+        compute: Some(ComputeEnvironment::nvidia(identity.device.device.as_str()).unwrap()),
+    };
+    let (job, plan) = (identity.job_id.clone(), identity.plan_sha256.clone());
+    let reservation = NvidiaReservation::acquire_in_directory(
+        NvidiaReservationRequest::Encode(identity),
+        cancel,
+        &path,
+    )
+    .unwrap();
+    let ready = Arc::new(tokio::sync::Notify::new());
+    let owned_cancel = cancel.child_token();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let proof = runtime.block_on(async {
+        let process = MediaProcessSession::run_nvidia_lifecycle_fixture(
+            input,
+            invocation,
+            StdoutMode::Binary {
+                sink: Box::new(Spawned(ready.clone())),
+                byte_limit: 1024,
+            },
+            SessionPolicy::byte_fixture()
+                .with_stage_deadline(nw_domain::execution::DeadlinePolicy::Finite { seconds: 15 })
+                .unwrap(),
+            reservation,
+            Box::new(FixtureCharge),
+            owned_cancel.clone(),
+        );
+        let stop = async {
+            tokio::time::timeout(Duration::from_secs(10), ready.notified())
+                .await
+                .unwrap();
+            // Give the session client its separate admission observation before
+            // cancelling the verified active native child.
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            assert!(path.join("nvidia-device-v1.active").is_file());
+            owned_cancel.cancel();
+        };
+        let (settled, ()) = tokio::join!(process, stop);
+        settled.unwrap()
+    });
+    assert_eq!(proof.output.err().unwrap().code, "CANCELLED");
+    let closure = proof.closure.unwrap();
+    assert_eq!((closure.job_id, closure.plan_sha256), (job, plan));
+    assert_eq!(closure.active_processes, 0);
+    assert!(closure.outputs_joined && closure.coordinator_joined && closure.reservation_released);
+    assert!(closure.native_cancellation);
+    assert!(!path.join("nvidia-device-v1.active").exists());
 }

@@ -1,7 +1,10 @@
 use super::*;
-use projects::{Bin, Clip, EntityEnvelope, Sequence, SourceBinding, Track, TrackKind};
+use projects::{
+    Bin, Clip, EntityEnvelope, Sequence, SourceBinding, Track, TrackKind, captions::SequenceField,
+};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
+mod editor_annotations;
 pub(super) mod mixed;
 
 fn corrupt(message: &str) -> DomainError {
@@ -91,21 +94,16 @@ fn strict_references(raw: &str) -> Result<()> {
 }
 // Legacy payload codecs preserve unknown fields. Rendering admits an explicit closed projection.
 fn closed(entity: &EntityEnvelope, allow_picture_effects: bool) -> Result<()> {
+    const CAPTIONS_KEY: &str = "numera_sequence_captions_v1";
     if !entity.enabled || entity.semantic_scope == "annotation" {
         return Ok(());
     }
-    if !(entity.extensions.is_empty()
-        || (allow_picture_effects && entity.clip_effects_codec() && entity.extensions.len() == 1))
-    {
-        return Err(unsupported(
-            "Compiler does not admit entity envelope extensions",
-        ));
-    }
+    editor_annotations::validate(entity, allow_picture_effects)?;
     let fields: BTreeMap<String, serde_json::Value> = serde_json::from_str(&entity.payload_json)
         .map_err(|_| corrupt("Invalid compiler payload object"))?;
     let allowed: &[&str] = match entity.kind.as_str() {
         "bin" => &["member_count", "locked"],
-        "sequence" => &["settings", "track_count", "locked"],
+        "sequence" => &["settings", "track_count", "locked", CAPTIONS_KEY],
         "track" => &[
             "sequence_id",
             "kind",
@@ -146,6 +144,13 @@ fn closed(entity: &EntityEnvelope, allow_picture_effects: bool) -> Result<()> {
         return Err(unsupported(
             "Compiler does not admit unknown payload fields",
         ));
+    }
+    if fields.contains_key(CAPTIONS_KEY) {
+        let captions: SequenceField = entity.payload("sequence")?;
+        captions
+            .track
+            .document()
+            .map_err(|_| corrupt("Invalid compiler sequence captions"))?;
     }
     if let Some(value) = fields.get("locked")
         && !value.is_boolean()

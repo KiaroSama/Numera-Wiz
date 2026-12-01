@@ -74,5 +74,8 @@ pub trait CommandClient: Send + Sync {
             "Program preview saving is unavailable in this client".into()
         ));
     }
+    fn can_select_owner_nvdec(&self) -> bool {
+        false
+    }
     fn send(&self, request: Request, reply: Reply);
 }

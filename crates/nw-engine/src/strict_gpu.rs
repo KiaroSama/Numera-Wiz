@@ -3,12 +3,12 @@ use super::{Engine, Observer, RemuxExecutor, admission, blocking, registered_obj
 use nw_domain::{
     DomainError, Result,
     avc_export::{Encode, unavailable_gpu_route},
-    records::{FileIdentity, Plan},
+    records::{Asset, FileIdentity, Plan},
 };
 use nw_platform::{
     claims::NvidiaReservationIdentity,
     files::PinnedMediaSource,
-    process::{ComputeEnvironment, SeekableInvocationSpec, observe_nvidia_device},
+    process::{ComputeEnvironment, SeekableInvocationSpec},
 };
 use tokio_util::sync::CancellationToken;
 
@@ -22,32 +22,12 @@ pub(crate) struct NvidiaInvocation {
 }
 
 impl AuthorizedProcess {
-    pub(super) async fn invocation(
+    pub(super) fn invocation(
         self,
         component: &FileIdentity,
         args: &[String],
-        cancel: CancellationToken,
     ) -> Result<NvidiaInvocation> {
         let device = &self.reservation.device;
-        let actual = observe_nvidia_device(device.device.as_str(), cancel)
-            .await
-            .map_err(|error| {
-                if error.code == "COMPUTE_UNAVAILABLE" {
-                    DomainError::new("GPU_ROUTE_UNAVAILABLE", error.message)
-                        .field("settings.compute.device")
-                } else {
-                    error
-                }
-            })?;
-        if actual.uuid != device.device.as_str()
-            || actual.driver != device.driver
-            || actual.memory_mib != device.memory_mib
-        {
-            return Err(DomainError::new(
-                "GPU_DEVICE_CHANGED",
-                "The NVIDIA device or driver changed. Review the export again.",
-            ));
-        }
         Ok(NvidiaInvocation {
             invocation: SeekableInvocationSpec {
                 program: component.path.clone().into(),
@@ -61,13 +41,13 @@ impl AuthorizedProcess {
     }
 }
 
-pub(super) async fn pin_source(
-    plan: &Plan,
+pub(crate) async fn pin_source(
+    asset: &Asset,
     demuxer: &'static str,
     cancel: CancellationToken,
 ) -> Result<PinnedMediaSource> {
-    let expected = plan.source.identity.clone();
-    let object = registered_object(&plan.source)?.clone();
+    let expected = asset.identity.clone();
+    let object = registered_object(asset)?.clone();
     let bytes = nw_domain::media_execution::exact(&expected.bytes)?;
     blocking(move || {
         let pinned = PinnedMediaSource::capture_resolved(std::path::Path::new(&expected.path))?;

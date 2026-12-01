@@ -2,11 +2,14 @@
 #[cfg(all(windows, target_arch = "x86_64"))]
 mod nvidia;
 use crate::{files, security};
+#[cfg(all(windows, target_arch = "x86_64"))]
+pub(crate) use nvidia::ClosureIdentity;
 #[cfg(all(test, windows, target_arch = "x86_64"))]
 pub(crate) use nvidia::reservation_cases;
 #[cfg(all(windows, target_arch = "x86_64"))]
 pub use nvidia::{
-    NvidiaCapabilityEncoder, NvidiaReservation, NvidiaReservationIdentity, NvidiaReservationRequest,
+    NvidiaCapabilityEncoder, NvidiaDecodeReservationIdentity, NvidiaReservation,
+    NvidiaReservationIdentity, NvidiaReservationRequest,
 };
 use nw_domain::{
     DomainError, Result,

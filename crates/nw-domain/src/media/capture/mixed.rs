@@ -216,6 +216,21 @@ pub fn capture_mixed<R: RenderRead>(
     capture_mixed_range(read, sequence_id, revision, CaptureRange::Interval(range))
 }
 
+pub fn capture_mixed_picture_window<R: RenderRead>(
+    read: &R,
+    sequence_id: &EntityId,
+    revision: Revision,
+    range: TimeRange,
+) -> Result<MixedCapture> {
+    range.validate()?;
+    capture_mixed_range(
+        read,
+        sequence_id,
+        revision,
+        CaptureRange::VideoInterval(range),
+    )
+}
+
 pub fn capture_mixed_frame<R: RenderRead>(
     read: &R,
     sequence_id: &EntityId,

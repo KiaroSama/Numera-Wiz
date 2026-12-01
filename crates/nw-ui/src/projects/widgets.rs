@@ -722,6 +722,7 @@ impl WizApp {
         self.project_notes(ui, &group);
         self.project_captions_controls(ui, &group);
         self.bin_rename_control(ui, &group, ready);
+        self.project_bin_availability(ui, &group);
     }
     fn project_timeline(&mut self, ui: &mut egui::Ui) {
         let Some(group) = self.projects.group.clone() else {
@@ -1258,6 +1259,8 @@ impl WizApp {
             }
             self.timeline_scope_controls(ui, group, idle);
             self.project_frame_export_panel(ui, group, idle);
+            self.project_gif_export_panel(ui, group, idle);
+            self.project_marker_csv_panel(ui, group);
         });
         if let (Some(track), Some(settings)) = (&group.view.track, &group.track)
             && settings.kind == TrackKind::Video

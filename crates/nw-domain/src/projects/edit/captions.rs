@@ -1,6 +1,7 @@
 //! Apply bounded caption edits through the reversible sequence patch.
 use super::super::captions::{
-    CaptionTrack, MergeInput, RetimeInput, SequenceField, SplitInput, UpdateInput, parse_srt,
+    AddInput, CaptionTrack, Cue, MergeInput, MoveInput, RemoveInput, RetimeInput, SequenceField,
+    SplitInput, UpdateInput, parse_srt,
 };
 use super::*;
 
@@ -25,6 +26,28 @@ pub(super) fn retime<R: ProjectRead>(edit: &mut Edit<'_, R>, input: RetimeInput)
 
 pub(super) fn merge<R: ProjectRead>(edit: &mut Edit<'_, R>, input: MergeInput) -> Result<()> {
     edit_track(edit, &input.sequence_id, |track| track.merge(&input))
+}
+
+pub(super) fn remove<R: ProjectRead>(edit: &mut Edit<'_, R>, input: RemoveInput) -> Result<()> {
+    edit_track(edit, &input.sequence_id, |track| track.remove(&input.cues))
+}
+
+pub(super) fn move_cues<R: ProjectRead>(edit: &mut Edit<'_, R>, input: MoveInput) -> Result<()> {
+    edit_track(edit, &input.sequence_id, |track| {
+        track.move_cues(&input.cues, input.delta_ms)
+    })
+}
+
+pub(super) fn add<R: ProjectRead>(edit: &mut Edit<'_, R>, input: AddInput) -> Result<()> {
+    edit_track(edit, &input.sequence_id, |track| {
+        track.cues.push(Cue {
+            start_ms: input.start_ms,
+            end_ms: input.end_ms,
+            text: input.text,
+        });
+        track.cues.sort_by_key(|cue| cue.start_ms);
+        Ok(())
+    })
 }
 
 fn edit_track<R: ProjectRead>(

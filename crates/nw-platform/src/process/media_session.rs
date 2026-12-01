@@ -6,6 +6,8 @@ mod registry;
 pub use super::input_relay::{ByteInput, PumpReceipt, RelayInputId};
 use super::{RunOutput, input_relay::OwnedInputRelaySet};
 use crate::files::{DirectoryStamp, SourceStamp};
+#[cfg(all(windows, target_arch = "x86_64"))]
+pub use held::ReservedNvidiaRun;
 #[cfg(windows)]
 pub use held::SeekableInvocationSpec;
 use nw_domain::{DomainError, Result};

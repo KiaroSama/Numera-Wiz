@@ -208,22 +208,19 @@ impl WizApp {
             if let Some(notice) = &draft.notice {
                 ui.small(notice);
             }
-            if !draft.track.cues.is_empty() {
-                let clean = draft.document == draft.captured.document
-                    && draft.language == draft.captured.language;
-                ui.collapsing("Edit committed cues", |ui| {
-                    if !clean {
-                        ui.label("Apply or reset the draft to edit committed cues.");
-                    }
-                    ui.add_enabled_ui(editable && clean, |ui| {
-                        cue_edit = draft.cue_editor.controls(
-                            ui,
-                            &draft.track,
-                            &draft.captured.sequence_id,
-                        );
-                    });
+            let clean = draft.document == draft.captured.document
+                && draft.language == draft.captured.language;
+            ui.collapsing("Edit committed cues", |ui| {
+                if !clean {
+                    ui.label("Apply or reset the draft to edit committed cues.");
+                }
+                ui.add_enabled_ui(editable && clean, |ui| {
+                    cue_edit =
+                        draft
+                            .cue_editor
+                            .controls(ui, &draft.track, &draft.captured.sequence_id);
                 });
-            }
+            });
         });
         if load && let Err(error) = self.load_project_captions(ui.ctx()) {
             self.error = Some(error);

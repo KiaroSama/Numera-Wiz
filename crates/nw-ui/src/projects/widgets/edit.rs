@@ -206,8 +206,10 @@ impl WizApp {
         self.project_asset_log(ui, &group);
         self.timeline_clipboard_controls(ui, &group);
         self.project_source_relink(ui, &group);
+        self.project_source_timecode(ui, &group);
         self.project_through_edit_controls(ui, &group);
         self.project_selected_clip_labels(ui, &group);
+        self.project_inspector_availability(ui, &group);
     }
 
     fn project_slide_controls(&mut self, ui: &mut egui::Ui, group: &Group) {

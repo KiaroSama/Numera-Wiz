@@ -83,6 +83,10 @@ pub(super) fn definitions(defs: &mut Map<String, Value>) {
                 ("monochrome",boolean()),
             ])),
         ]),
+        variant("nw.video.blur.box", vec![
+            ("signal_domain",json!({"const":"rgb8"})),
+            ("strength",enumeration(&["light","medium","heavy"])),
+        ]),
         variant("nw.video.geometry.flip_horizontal", vec![]),
         variant("nw.video.geometry.flip_vertical", vec![]),
         variant("nw.video.geometry.transform", vec![("placement", object([

@@ -1,5 +1,6 @@
 //! Short browser audition bytes remain tied to the current source and project authority.
 mod frame_export;
+mod gif_export;
 mod program_monitor;
 use super::*;
 use nw_domain::{

@@ -552,6 +552,8 @@ mod tests {
         for query in [
             "timeline.render",
             "timeline.preview_frame",
+            nw_domain::gif_export::COMMAND,
+            nw_domain::projects::source_timecode::COMMAND,
             nw_domain::scopes::COMMAND,
             nw_domain::scopes::STATISTICS_COMMAND,
             nw_domain::preview::PROGRAM_SEGMENT_COMMAND,
@@ -585,6 +587,8 @@ mod tests {
                     | nw_domain::projects::clipboard::COPY
                     | nw_domain::projects::through_edits::COMMAND
                     | nw_domain::projects::reverse_match::COMMAND
+                    | nw_domain::projects::source_timecode::COMMAND
+                    | nw_domain::gif_export::COMMAND
                     | nw_domain::preview::FRAME_EXPORT_COMMAND
                     | nw_domain::scopes::COMMAND
                     | nw_domain::scopes::STATISTICS_COMMAND
@@ -619,6 +623,8 @@ mod tests {
                         | nw_domain::projects::asset_log::INSPECT
                         | nw_domain::projects::relink::REVIEW
                         | nw_domain::projects::reverse_match::COMMAND
+                        | nw_domain::projects::source_timecode::COMMAND
+                        | nw_domain::gif_export::COMMAND
                         | nw_domain::preview::FRAME_EXPORT_COMMAND
                         | nw_domain::scopes::COMMAND
                         | nw_domain::scopes::STATISTICS_COMMAND
@@ -651,6 +657,9 @@ mod tests {
                     | nw_domain::projects::captions::SPLIT
                     | nw_domain::projects::captions::RETIME
                     | nw_domain::projects::captions::MERGE
+                    | nw_domain::projects::captions::REMOVE
+                    | nw_domain::projects::captions::ADD
+                    | nw_domain::projects::captions::MOVE
                     | "clips.place_patched"
                     | nw_domain::projects::import_place::COMMAND
                     | nw_domain::projects::clipboard::DUPLICATE
@@ -1181,7 +1190,7 @@ mod tests {
                                 root,
                                 item,
                                 &["id", "kind", "name"],
-                                &["scene_range"],
+                                &["scene_range", "label_id"],
                             );
                             fields(
                                 root,
@@ -1233,10 +1242,11 @@ mod tests {
                                 serde_json::json!(["blue", "green", "orange", "red", "violet"])
                             );
                         }
-                        "viewport" => fields(
+                        "viewport" => fields_with_optional(
                             root,
                             item,
                             &["id", "track_id", "source_id", "sequence_start", "duration"],
+                            &["label_id"],
                         ),
                         _ => unreachable!(),
                     }
@@ -1311,7 +1321,10 @@ mod tests {
             let mut keys = entity_common.to_vec();
             keys.extend(extra);
             let optional: &[&str] = match name {
-                "RegisteredSourceEntity" => &["scene_range"],
+                "BinEntity" | "SequenceEntity" | "ClipEntity" | "SolidSourceEntity" => {
+                    &["label_id"]
+                }
+                "RegisteredSourceEntity" => &["scene_range", "label_id"],
                 "SequenceMarkerEntity" => &["comment", "marker_kind"],
                 _ => &[],
             };
@@ -1320,7 +1333,7 @@ mod tests {
                 let mut effected_keys = keys.clone();
                 effected_keys.push("picture_effects");
                 let effected = &defs["EffectedClipEntity"];
-                fields(inspect, effected, &effected_keys);
+                fields_with_optional(inspect, effected, &effected_keys, optional);
                 assert_eq!(
                     effected["properties"]["kind_version"],
                     serde_json::json!({"const":2})

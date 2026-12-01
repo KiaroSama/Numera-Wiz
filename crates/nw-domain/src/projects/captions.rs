@@ -7,6 +7,9 @@ pub const UPDATE: &str = "captions.update_srt";
 pub const SPLIT: &str = "captions.split";
 pub const RETIME: &str = "captions.update";
 pub const MERGE: &str = "captions.merge";
+pub const REMOVE: &str = "captions.remove";
+pub const ADD: &str = "captions.add";
+pub const MOVE: &str = "captions.move";
 pub const MAX_BYTES: usize = 12 * 1024;
 pub const MAX_CUES: usize = 128;
 pub const MAX_TIME_MS: u32 = 359_999_999;
@@ -91,6 +94,36 @@ pub struct MergeInput {
     pub cues: Vec<CueTarget>,
     pub join_text_policy: JoinTextPolicy,
     pub gap_policy: GapPolicy,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RemoveInput {
+    pub sequence_id: EntityId,
+    #[schemars(length(min = 1, max = 128), extend("uniqueItems" = true))]
+    pub cues: Vec<CueTarget>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AddInput {
+    pub sequence_id: EntityId,
+    #[schemars(range(max = 359999999))]
+    pub start_ms: u32,
+    #[schemars(range(max = 359999999))]
+    pub end_ms: u32,
+    #[schemars(length(min = 1, max = 12288))]
+    pub text: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MoveInput {
+    pub sequence_id: EntityId,
+    #[schemars(length(min = 1, max = 128), extend("uniqueItems" = true))]
+    pub cues: Vec<CueTarget>,
+    #[schemars(range(min = -359999999, max = 359999999))]
+    pub delta_ms: i32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -247,6 +280,51 @@ impl CaptionTrack {
         };
         drop(self.cues.splice(start..end, std::iter::once(merged)));
         Ok(())
+    }
+
+    pub(super) fn remove(&mut self, targets: &[CueTarget]) -> Result<()> {
+        for index in self.cue_indices(targets)?.into_iter().rev() {
+            self.cues.remove(index);
+        }
+        Ok(())
+    }
+
+    pub(super) fn move_cues(&mut self, targets: &[CueTarget], delta: i32) -> Result<()> {
+        if delta == 0 {
+            return Err(invalid("Use a nonzero caption move offset"));
+        }
+        let shift = |time: u32| {
+            time.checked_add_signed(delta)
+                .filter(|value| *value <= MAX_TIME_MS)
+                .ok_or_else(|| invalid("A moved caption would be outside SubRip time limits"))
+        };
+        let moved = self
+            .cue_indices(targets)?
+            .into_iter()
+            .map(|index| {
+                let cue = &self.cues[index];
+                Ok((index, shift(cue.start_ms)?, shift(cue.end_ms)?))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        for (index, start, end) in moved {
+            self.cues[index].start_ms = start;
+            self.cues[index].end_ms = end;
+        }
+        self.cues.sort_by_key(|cue| cue.start_ms);
+        Ok(())
+    }
+
+    fn cue_indices(&self, targets: &[CueTarget]) -> Result<std::collections::BTreeSet<usize>> {
+        if !(1..=MAX_CUES).contains(&targets.len()) {
+            return Err(invalid("Select between 1 and 128 captured caption cues"));
+        }
+        let mut indices = std::collections::BTreeSet::new();
+        for target in targets {
+            if !indices.insert(self.cue_index(target)?) {
+                return Err(invalid("Select each caption cue only once"));
+            }
+        }
+        Ok(indices)
     }
 
     fn cue_index(&self, target: &CueTarget) -> Result<usize> {

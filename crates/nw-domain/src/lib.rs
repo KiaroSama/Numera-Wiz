@@ -7,6 +7,7 @@ pub mod capabilities;
 pub mod chapters;
 pub mod commands;
 pub mod config_import;
+pub mod cover_extract;
 pub mod dispositions;
 pub mod events;
 pub mod execution;
@@ -161,6 +162,7 @@ pub mod views;
 pub mod ingest;
 
 pub mod file_times;
+pub mod gif_export;
 
 pub mod reports;
 

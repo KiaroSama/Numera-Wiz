@@ -1,3 +1,5 @@
+pub mod estimate;
+
 use crate::{DomainError, Result, mux::StreamKind, records::MediaProbe};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};

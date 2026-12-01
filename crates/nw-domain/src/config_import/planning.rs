@@ -712,6 +712,13 @@ impl ImportedJob {
                         silence: true,
                     },
             }) => Some(ConfiguredAudioMode::Sparse),
+            Some(Setting::Tracks {
+                selection:
+                    TrackChoice::Analyze {
+                        duplicates: true,
+                        silence: true,
+                    },
+            }) => Some(ConfiguredAudioMode::DuplicatesAndSparse),
             _ => None,
         }
     }

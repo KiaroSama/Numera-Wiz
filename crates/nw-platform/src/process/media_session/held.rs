@@ -1,4 +1,6 @@
 //! Single authorized seekable input using the existing owned native coordinator.
+#[cfg(target_arch = "x86_64")]
+mod nvidia_observation;
 use super::*;
 use crate::process::ComputeEnvironment;
 use std::{
@@ -42,11 +44,13 @@ pub(super) struct Preparation {
     file: Option<StandardInput>,
     invocation: SeekableInvocationSpec,
     stdout: StdoutMode,
+    inherit_base_environment: bool,
 }
 
 pub(super) struct Input {
     file: Option<StandardInput>,
     pub(super) compute: Option<ComputeEnvironment>,
+    pub(super) inherit_base_environment: bool,
     executable: ExecutablePin,
 }
 
@@ -135,6 +139,7 @@ impl MediaProcessSession {
             policy,
             charge,
             cancel,
+            true,
         )
         .await
     }
@@ -146,12 +151,14 @@ impl MediaProcessSession {
         policy: SessionPolicy,
         charge: Box<dyn SessionCharge>,
         cancel: CancellationToken,
+        inherit_base_environment: bool,
     ) -> SessionResult<Self> {
         let client = registry::admit(
             super::Preparation::Seekable(Preparation {
                 file: input,
                 invocation,
                 stdout,
+                inherit_base_environment,
             }),
             policy,
             charge,
@@ -160,6 +167,13 @@ impl MediaProcessSession {
         client.phase(true).await?;
         Ok(Self { client })
     }
+}
+
+#[cfg(target_arch = "x86_64")]
+pub struct ReservedNvidiaRun {
+    pub output: Result<RunOutput>,
+    pub closure: Option<nw_domain::execution::NativeNvidiaClosure>,
+    pub decode_closure: Option<nw_domain::preview::nvdec::NativeClosure>,
 }
 
 #[cfg(target_arch = "x86_64")]
@@ -174,7 +188,7 @@ impl MediaProcessSession {
         reservation: crate::claims::NvidiaReservation,
         charge: Box<dyn SessionCharge>,
         cancel: CancellationToken,
-    ) -> Result<RunOutput> {
+    ) -> Result<ReservedNvidiaRun> {
         if !reservation.matches_invocation(
             input.is_some(),
             invocation
@@ -183,59 +197,176 @@ impl MediaProcessSession {
                 .map(|compute| compute.nvidia_device.as_str()),
             &invocation.executable_sha256,
             &invocation.profile_id,
-        ) {
-            // No child was submitted. Retain the marker if this rejected
-            // association cannot establish even that bounded cleanup.
-            settle_nvidia_reservation(policy, move || {
-                let closed = ClosedSession::empty(SessionId(0));
-                let released = reservation.release(&closed);
-                if released.is_ok() {
-                    charge.release(&closed);
-                } else {
-                    let mut charge = charge;
-                    charge.mark_uncertain();
-                }
-                released
-            })
-            .await?;
-            return Err(error(
-                "INVOCATION_DENIED",
-                "The NVIDIA invocation differs from its reserved scope",
-            ));
-        }
-        let input = input.map(|source| StandardInput::Frozen(Box::new(source)));
-        let session = Self::spawn_native(input, invocation, stdout, policy, charge, cancel).await;
-        let outcome = match session {
-            Ok(session) => session.finish().await,
-            Err(failure) => Err(failure),
-        };
-        settle_nvidia_reservation(policy, move || match outcome {
-            Ok(done) => {
-                if !done.closed.child_spawned() {
-                    return Err(error(
-                        "SESSION_SETTLEMENT_UNCERTAIN",
-                        "The GPU invocation has no process closure receipt",
-                    ));
-                }
-                reservation.release(&done.closed)?;
-                Ok(done.output)
-            }
-            Err(failure) => match failure.settlement {
-                Settlement::Closed(closed) => {
-                    reservation.release(&closed)?;
-                    Err(failure.cause)
-                }
-                Settlement::Retained(_) => Err(error(
-                    "SESSION_SETTLEMENT_UNCERTAIN",
-                    &format!(
-                        "The owned NVIDIA session retained resources after {}",
-                        failure.cause.code
-                    ),
+        ) || !reservation.matches_decode_graph(&invocation.args)
+        {
+            return abandon_before_run(
+                reservation,
+                charge,
+                policy,
+                nvidia_observation::before_launch(error(
+                    "INVOCATION_DENIED",
+                    "The NVIDIA invocation differs from its reserved scope",
                 )),
-            },
+            )
+            .await;
+        }
+        if let Some(binding) = reservation.reviewed_binding()
+            && let Err(failure) = Self::observe_reserved_device(binding, cancel.child_token()).await
+        {
+            return abandon_before_run(reservation, charge, policy, failure).await;
+        }
+        Self::run_nvidia_session(
+            input,
+            invocation,
+            stdout,
+            policy,
+            reservation,
+            charge,
+            cancel,
+        )
+        .await
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn run_nvidia_lifecycle_fixture(
+        input: crate::files::PinnedMediaSource,
+        invocation: SeekableInvocationSpec,
+        stdout: StdoutMode,
+        policy: SessionPolicy,
+        reservation: crate::claims::NvidiaReservation,
+        charge: Box<dyn SessionCharge>,
+        cancel: CancellationToken,
+    ) -> Result<ReservedNvidiaRun> {
+        Self::run_nvidia_session(
+            Some(input),
+            invocation,
+            stdout,
+            policy,
+            reservation,
+            charge,
+            cancel,
+        )
+        .await
+    }
+
+    async fn run_nvidia_session(
+        input: Option<crate::files::PinnedMediaSource>,
+        invocation: SeekableInvocationSpec,
+        stdout: StdoutMode,
+        policy: SessionPolicy,
+        reservation: crate::claims::NvidiaReservation,
+        charge: Box<dyn SessionCharge>,
+        cancel: CancellationToken,
+    ) -> Result<ReservedNvidiaRun> {
+        let input = input.map(|source| StandardInput::Frozen(Box::new(source)));
+        let session =
+            Self::spawn_native(input, invocation, stdout, policy, charge, cancel, true).await;
+        let (admitted, outcome) = match session {
+            Ok(session) => (true, session.finish().await),
+            Err(failure) => (false, Err(failure)),
+        };
+        settle_nvidia_reservation(policy, move || {
+            let (closed, output) = match outcome {
+                Ok(done) => {
+                    if !done.closed.child_spawned() {
+                        return Err(error(
+                            "SESSION_SETTLEMENT_UNCERTAIN",
+                            "The GPU invocation has no process closure receipt",
+                        ));
+                    }
+                    (done.closed, Ok(done.output))
+                }
+                Err(failure) => match failure.settlement {
+                    Settlement::Closed(closed) => (closed, Err(failure.cause)),
+                    Settlement::Retained(_) => {
+                        return Err(error(
+                            "SESSION_SETTLEMENT_UNCERTAIN",
+                            &format!(
+                                "The owned NVIDIA session retained resources after {}",
+                                failure.cause.code
+                            ),
+                        ));
+                    }
+                },
+            };
+            let identity = reservation.release(&closed)?;
+            // Only the admitted seekable session has resumed under its private
+            // Job. Windows settled() requires Job accounting ActiveProcesses=0.
+            // A suspended preparation failure may be safely reaped without
+            // proving admission, and a synthetic probe never owns an encode ID.
+            let native_cancellation = output
+                .as_ref()
+                .is_err_and(|cause| cause.code == "CANCELLED");
+            use crate::claims::ClosureIdentity;
+            let (closure, decode_closure) =
+                match identity.filter(|_| admitted && closed.child_spawned()) {
+                    Some(ClosureIdentity::Encode {
+                        job_id,
+                        plan_sha256,
+                    }) if output.is_ok() || native_cancellation => (
+                        Some(nw_domain::execution::NativeNvidiaClosure {
+                            job_id,
+                            plan_sha256,
+                            active_processes: 0,
+                            outputs_joined: closed.outputs_joined(),
+                            coordinator_joined: closed.coordinator_joined(),
+                            reservation_released: true,
+                            native_cancellation,
+                        }),
+                        None,
+                    ),
+                    Some(ClosureIdentity::DecodePreview {
+                        observation_id,
+                        graph_sha256,
+                    }) if output.is_ok() => (
+                        None,
+                        Some(nw_domain::preview::nvdec::NativeClosure {
+                            observation_id,
+                            graph_sha256,
+                            active_processes: 0,
+                            outputs_joined: closed.outputs_joined(),
+                            coordinator_joined: closed.coordinator_joined(),
+                            reservation_released: true,
+                        }),
+                    ),
+                    _ => (None, None),
+                };
+            Ok(ReservedNvidiaRun {
+                output,
+                closure,
+                decode_closure,
+            })
         })
         .await
     }
+}
+
+#[cfg(target_arch = "x86_64")]
+async fn abandon_before_run(
+    reservation: crate::claims::NvidiaReservation,
+    mut charge: Box<dyn SessionCharge>,
+    policy: SessionPolicy,
+    failure: SessionFailure,
+) -> Result<ReservedNvidiaRun> {
+    let Settlement::Closed(closed) = failure.settlement else {
+        charge.mark_uncertain();
+        // Keep the durable marker. Dropping the OS lock cannot allow another
+        // root to acquire a slot with an unresolved pre-encode child.
+        return Err(error(
+            "SESSION_SETTLEMENT_UNCERTAIN",
+            "The selected NVIDIA device query did not settle",
+        ));
+    };
+    settle_nvidia_reservation(policy, move || {
+        // A device query closure carries no application media evidence.
+        if let Err(cause) = reservation.release(&closed) {
+            charge.mark_uncertain();
+            return Err(cause);
+        }
+        charge.release(&closed);
+        Err(failure.cause)
+    })
+    .await
 }
 
 #[cfg(target_arch = "x86_64")]
@@ -266,6 +397,7 @@ pub(super) async fn drive(
         file,
         invocation,
         stdout,
+        inherit_base_environment,
     } = preparation;
     if let Some(file) = &file
         && !file
@@ -296,6 +428,7 @@ pub(super) async fn drive(
     state.held = Some(Input {
         file,
         compute,
+        inherit_base_environment,
         executable,
     });
     drive_invocation(

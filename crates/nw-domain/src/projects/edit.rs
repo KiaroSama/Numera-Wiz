@@ -14,6 +14,8 @@ mod clip_effects;
 mod dip_to_black;
 mod scene_apply;
 mod source_patch;
+#[path = "edit/source_timecode.rs"]
+mod source_timecode_edit;
 
 pub trait ProjectRead {
     fn header(&self) -> &ProjectHeader;
@@ -78,8 +80,12 @@ pub enum ProjectEditIntent {
     SplitCaption(super::captions::SplitInput),
     RetimeCaption(super::captions::RetimeInput),
     MergeCaptions(super::captions::MergeInput),
+    RemoveCaptions(super::captions::RemoveInput),
+    AddCaption(super::captions::AddInput),
+    MoveCaptions(super::captions::MoveInput),
     UpdateAssetLog(super::asset_log::UpdateInput),
     UpdateAssetLabels(super::asset_labels::UpdateInput),
+    UpdateSourceTimecode(super::source_timecode::UpdateInput),
     Relink(relink::ApplyInput, SourceBinding, String),
     JoinThroughEdit(JoinThroughEditInput),
     Roll(RollInput),
@@ -1126,6 +1132,22 @@ pub fn resolve_edit<R: ProjectRead>(
         }
         ProjectEditIntent::MergeCaptions(input) => {
             captions::merge(&mut edit, input)?;
+            json!({})
+        }
+        ProjectEditIntent::RemoveCaptions(input) => {
+            captions::remove(&mut edit, input)?;
+            json!({})
+        }
+        ProjectEditIntent::AddCaption(input) => {
+            captions::add(&mut edit, input)?;
+            json!({})
+        }
+        ProjectEditIntent::MoveCaptions(input) => {
+            captions::move_cues(&mut edit, input)?;
+            json!({})
+        }
+        ProjectEditIntent::UpdateSourceTimecode(input) => {
+            source_timecode_edit::update(&mut edit, input)?;
             json!({})
         }
         ProjectEditIntent::UpdateAssetLabels(input) => {

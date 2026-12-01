@@ -22,6 +22,20 @@ impl<R: ProjectRead> Edit<'_, R> {
         Ok((entity, stack))
     }
 
+    fn admit_effect_raster(&self, entity: &EntityEnvelope, effect: &PictureEffect) -> Result<()> {
+        if let PictureEffect::BoxBlur {
+            strength,
+            bypass: false,
+            ..
+        } = effect
+        {
+            let clip: Clip = entity.payload("clip")?;
+            let sequence: Sequence = self.get(&clip.sequence_id)?.payload("sequence")?;
+            strength.validate_raster((sequence.settings.width, sequence.settings.height))?;
+        }
+        Ok(())
+    }
+
     pub(super) fn add_effect(
         &mut self,
         input: AddInput,
@@ -29,6 +43,7 @@ impl<R: ProjectRead> Edit<'_, R> {
     ) -> Result<serde_json::Value> {
         require_regular_effect(&input.effect)?;
         let (mut entity, mut stack) = self.effect_target(&input.clip_id)?;
+        self.admit_effect_raster(&entity, &input.effect)?;
         let id = ids.next()?;
         let index = regular_count(&stack);
         stack.insert(
@@ -46,6 +61,7 @@ impl<R: ProjectRead> Edit<'_, R> {
     pub(super) fn update_effect(&mut self, input: UpdateInput) -> Result<serde_json::Value> {
         require_regular_effect(&input.effect)?;
         let (mut entity, mut stack) = self.effect_target(&input.clip_id)?;
+        self.admit_effect_raster(&entity, &input.effect)?;
         let old_index = position(&stack, &input.effect_id)?;
         if stack[old_index].effect.capability_id() != input.effect.capability_id() {
             return Err(invalid("An effect update must keep the original processor"));

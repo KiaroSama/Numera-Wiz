@@ -407,6 +407,25 @@ impl DirectoryStamp {
         }
         self.revalidate()
     }
+    /// Observe the existence of one child without following a link or listing the directory.
+    pub fn child_entry_exists(&self, name: &std::ffi::OsStr) -> Result<bool> {
+        child_name(name)?;
+        self.revalidate()?;
+        #[cfg(unix)]
+        let presence = rustix::fs::statat(&self.file, name, rustix::fs::AtFlags::SYMLINK_NOFOLLOW)
+            .map(|_| ())
+            .map_err(std::io::Error::from);
+        #[cfg(not(unix))]
+        let presence = fs::symlink_metadata(self.path.join(name)).map(|_| ());
+        let exists = match presence {
+            Ok(()) => true,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+            Err(error) => return Err(io_error(error)),
+        };
+        self.revalidate()?;
+        Ok(exists)
+    }
+
     /// Open exactly one child through this held parent, without following a final link.
     pub fn open_child_source(&self, name: &std::ffi::OsStr) -> Result<SourceStamp> {
         child_name(name)?;
@@ -1336,7 +1355,10 @@ mod tests {
         let nested = stamp
             .child_directory(std::ffi::OsStr::new("nested"))
             .unwrap();
+        let source_name = std::ffi::OsStr::new("source.bin");
+        assert!(!nested.child_entry_exists(source_name).unwrap());
         fs::write(parent.join("nested/source.bin"), b"held child").unwrap();
+        assert!(nested.child_entry_exists(source_name).unwrap());
         let child = nested
             .open_child_source(std::ffi::OsStr::new("source.bin"))
             .unwrap();

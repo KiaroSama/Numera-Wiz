@@ -1,6 +1,7 @@
 //! Closed FFmpeg composition for reviewed opaque video and mixed PCM windows.
 mod caption_mux;
 mod frame_export;
+mod gif_export;
 use super::{
     BrowserSegment, Listing,
     browser_preview::{append_browser_audio, append_browser_output},
@@ -12,6 +13,7 @@ use crate::{
     Engine, Observer, OutputDestination, PublicationStaging, VerifiedOutput, admission, blocking,
     publish_output,
 };
+pub use gif_export::ObservedGif;
 use nw_domain::{
     DomainError, Result,
     media::{

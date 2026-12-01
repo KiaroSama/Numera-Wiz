@@ -629,6 +629,7 @@ async fn unrelated_inventories() {
             verification_scope: "Summary fixture only".into(),
         };
         let job = Job {
+            native_nvidia_closure: None,
             remux_progress: None,
             progress: None,
             file_times: None,

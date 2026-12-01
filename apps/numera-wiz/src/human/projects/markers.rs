@@ -53,6 +53,19 @@ pub enum Markers {
         #[arg(long)]
         marker: String,
     },
+    /// Export exact sequence markers as a CSV. Omit --marker to include the whole sequence.
+    Export {
+        #[arg(long)]
+        project: String,
+        #[arg(long)]
+        sequence: String,
+        #[arg(long)]
+        revision: String,
+        #[arg(long = "marker")]
+        markers: Vec<String>,
+        #[arg(long)]
+        out: Option<PathBuf>,
+    },
     WaveProjection {
         #[arg(long)]
         project: String,
@@ -167,6 +180,31 @@ impl Markers {
                     "markers.remove",
                     json!({"sequence_id":sequence,"marker_id":marker}),
                 )
+            }
+            Self::Export {
+                project,
+                sequence,
+                revision,
+                markers,
+                ..
+            } => {
+                let input = model::marker_csv::Input {
+                    sequence_id: model::EntityId::parse(sequence)?,
+                    revision: model::Revision::parse(&revision)?,
+                    marker_ids: markers
+                        .into_iter()
+                        .map(model::EntityId::parse)
+                        .collect::<nw_domain::Result<_>>()?,
+                    format: model::marker_csv::Format::Csv,
+                };
+                input.validate()?;
+                model::validate_id(&project)?;
+                let mut request = query(model::marker_csv::COMMAND, json!(input));
+                request.project = Some(commands::ProjectRef {
+                    id: project,
+                    expected_revision: None,
+                });
+                Ok(request)
             }
             Self::WaveProjection {
                 project,

@@ -1,4 +1,5 @@
 //! FFmpeg lowering for bounded picture effects on normalized RGB8 frames.
+mod box_blur;
 mod channel_matrix;
 mod monochrome;
 
@@ -36,6 +37,7 @@ fn filter_name(effect: &PictureEffect) -> &'static str {
         | PictureEffect::Gamma { .. }
         | PictureEffect::Levels { .. }
         | PictureEffect::Posterize { .. } => RGB_LUT_FILTER,
+        PictureEffect::BoxBlur { .. } => "boxblur",
         PictureEffect::FlipHorizontal { .. } => "hflip",
         PictureEffect::FlipVertical { .. } => "vflip",
         PictureEffect::CropMask { .. } => "drawbox",
@@ -230,6 +232,16 @@ pub(super) fn filters(
         } = &item.effect
         {
             channel_matrix::append(&mut chain, *settings, enable.as_deref());
+            continue;
+        }
+        if let PictureEffect::BoxBlur {
+            signal_domain: SignalDomain::Rgb8,
+            strength,
+            ..
+        } = &item.effect
+        {
+            strength.validate_raster(raster)?;
+            box_blur::append(&mut chain, *strength, enable.as_deref());
             continue;
         }
         chain.push(',');

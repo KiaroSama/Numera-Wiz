@@ -159,6 +159,9 @@ pub(crate) fn controller_cases() {
     structured_shortcuts_use_the_cli_request();
     reverse_match_preserves_source_marks();
     explicit_labels_capture_exact_project_targets();
+    original_timecode_rejects_another_physical_stream();
+    marker_csv_retains_verified_bytes_for_the_captured_sequence();
+    availability_accepts_only_the_explicit_source_order();
 }
 
 fn structured_shortcuts_use_the_cli_request() {
@@ -2014,6 +2017,151 @@ fn explicit_labels_capture_exact_project_targets() {
     assert_eq!(retried.request_id, request.request_id);
     assert_eq!(retried.idempotency_key, request.idempotency_key);
     assert_eq!(retried.replay_scope, request.replay_scope);
+}
+
+fn availability_accepts_only_the_explicit_source_order() {
+    use nw_domain::projects::{EntityId, source_availability as model};
+    let (mut app, port, ctx) = group_selection_ready(2);
+    let group = app.projects.group.clone().unwrap();
+    let other = "00000000-0000-4000-8000-000000000057";
+    let ids = [SELECT_SOURCE, other]
+        .map(|id| EntityId::parse(id).unwrap())
+        .to_vec();
+    let selection = json!({"revision":"1","source_ids":ids});
+    let result = json!({"project_id":PROJECT,"selection":selection,"items":[
+        {"source_binding_id":SELECT_SOURCE,"status":"changed"},
+        {"source_binding_id":other,"status":"missing"},
+    ]});
+    let mut reordered = result.clone();
+    reordered["items"].as_array_mut().unwrap().reverse();
+    app.submit_project_availability(&group, ids.clone(), &ctx);
+    let request = port.complete(reordered);
+    assert_eq!(request.command.id, model::COMMAND);
+    assert_eq!(request.project.unwrap().id, PROJECT);
+    assert_eq!(request.params, selection);
+    app.receive(&ctx);
+    assert!(app.projects.source_availability.report.is_none());
+    app.submit_project_availability(&group, ids, &ctx);
+    port.complete(result);
+    app.receive(&ctx);
+    let report = app.projects.source_availability.report.as_ref().unwrap();
+    assert_eq!(report.items[0].status, model::Status::Changed);
+    assert_eq!(report.items[1].status, model::Status::Missing);
+    assert!(!app.projects.stale && port.empty());
+}
+
+fn marker_csv_retains_verified_bytes_for_the_captured_sequence() {
+    use nw_domain::projects::{ProjectId, marker_csv as model};
+    let (mut app, port, ctx) = group_selection_ready(2);
+    let group = app.projects.group.clone().unwrap();
+    let input = app.projects.marker_csv.request(&group).unwrap();
+    let rate = group.sequence.as_ref().unwrap().settings.frame_rate;
+    let export = model::export(
+        ProjectId::parse(PROJECT).unwrap(),
+        input.clone(),
+        "Review",
+        rate,
+        Vec::new(),
+    )
+    .unwrap();
+    let mut wrong = json!(export);
+    wrong["document_sha256"] = json!("0".repeat(64));
+    app.submit_project_marker_csv(&group, &input, &ctx);
+    let request = port.complete(wrong);
+    assert_eq!(request.command.id, model::COMMAND);
+    assert_eq!(request.params, json!(input));
+    app.receive(&ctx);
+    assert!(app.projects.marker_csv.prepared.is_none());
+    app.submit_project_marker_csv(&group, &input, &ctx);
+    port.complete(json!(export));
+    app.receive(&ctx);
+    let prepared = app.projects.marker_csv.prepared.as_ref().unwrap();
+    assert_eq!(prepared.document.filename, "markers.csv");
+    assert_eq!(prepared.document.bytes, export.document.as_bytes());
+    assert_eq!(prepared.document.sha256, export.document_sha256);
+}
+
+fn original_timecode_rejects_another_physical_stream() {
+    use nw_domain::projects::{EntityId, source_timecode as model};
+    let (mut app, port, ctx) = group_selection_ready(2);
+    let clip = app
+        .projects
+        .group
+        .as_ref()
+        .unwrap()
+        .view
+        .clip
+        .clone()
+        .unwrap();
+    let asset = "00000000-0000-4000-8000-000000000057";
+    let sha256 = "f1".repeat(32);
+    let probe = "f2".repeat(32);
+    let input = model::Input {
+        clip_id: EntityId::parse(clip).unwrap(),
+        revision: Revision::parse("1").unwrap(),
+    };
+    Arc::make_mut(app.projects.group.as_mut().unwrap()).source = Some(json!({
+        "id":SELECT_SOURCE,"source_kind":"registered","asset_id":asset,"stream_index":7,
+        "content_sha256":sha256,"probe_sha256":probe,"media_kind":"video"
+    }));
+    let result = json!({"project_id":PROJECT,"selection":input,"source_binding_id":SELECT_SOURCE,
+        "asset_id":asset,"source_sha256":sha256,"probe_sha256":probe,"stream_index":7,
+        "original":{"state":"missing"}});
+    let mut wrong = result.clone();
+    wrong["stream_index"] = json!(6);
+    app.submit_project_source_timecode(input.clone(), &ctx);
+    let request = port.complete(wrong);
+    assert_eq!(request.command.id, model::COMMAND);
+    assert_eq!(request.project.unwrap().id, PROJECT);
+    assert_eq!(request.params, json!(input));
+    app.receive(&ctx);
+    assert!(app.projects.source_timecode.is_none() && !app.projects.stale);
+    app.submit_project_source_timecode(input, &ctx);
+    port.complete(result);
+    app.receive(&ctx);
+    assert_eq!(
+        app.projects
+            .source_timecode
+            .as_ref()
+            .unwrap()
+            .report
+            .stream_index,
+        7
+    );
+    assert!(port.empty());
+    let update = model::UpdateInput {
+        source_binding_id: EntityId::parse(SELECT_SOURCE).unwrap(),
+        asset_id: EntityId::parse(asset).unwrap(),
+        change: model::Change::Set {
+            origin: model::Origin::Timecode {
+                value: "01:00:00:02".into(),
+            },
+            rate: Rational::new(25, 1).unwrap(),
+            tape_name: None,
+        },
+    };
+    app.update_project_source_timecode(update, &ctx);
+    let (request, reply) = port.pop();
+    assert_eq!(request.command.id, model::UPDATE);
+    assert_eq!(request.params["source_binding_id"], SELECT_SOURCE);
+    assert_eq!(request.params["asset_id"], asset);
+    assert_eq!(request.params["change"]["origin"]["value"], "01:00:00:02");
+    assert_eq!(
+        request
+            .project
+            .as_ref()
+            .unwrap()
+            .expected_revision
+            .as_deref(),
+        Some("1")
+    );
+    reply(Err("Timecode edit acknowledgement was interrupted".into()));
+    app.receive(&ctx);
+    app.retry_pending(&ctx);
+    let (retry, _) = port.pop();
+    assert_eq!(retry.params, request.params);
+    assert_eq!(retry.idempotency_key, request.idempotency_key);
+    assert_eq!(retry.replay_scope, request.replay_scope);
 }
 
 fn verify_source_relink_controller() {

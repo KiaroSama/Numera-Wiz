@@ -152,6 +152,8 @@ impl JobState {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct Job {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub native_nvidia_closure: Option<crate::execution::NativeNvidiaClosure>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub remux_progress: Option<crate::execution::RemuxProgress>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub progress: Option<crate::execution::StageProgress>,

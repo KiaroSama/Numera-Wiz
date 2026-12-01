@@ -7,6 +7,7 @@ use crate::{DomainError, Result, audio_analysis::MAX_TRACKS};
 pub enum ConfiguredAudioMode {
     Duplicates,
     Sparse,
+    DuplicatesAndSparse,
 }
 
 fn classify(sizes: Vec<i64>, durations: &[f64]) -> Result<Vec<i64>> {
@@ -31,12 +32,12 @@ fn classify(sizes: Vec<i64>, durations: &[f64]) -> Result<Vec<i64>> {
     Ok(policy)
 }
 
-pub fn nonsparse_positions(sizes: Vec<i64>, durations: Vec<f64>) -> Result<Vec<usize>> {
-    Ok(classify(sizes, &durations)?
+pub fn nonsparse_positions(sizes: Vec<i64>, durations: &[f64]) -> Result<Vec<usize>> {
+    Ok(classify(sizes, durations)?
         .iter()
         .zip(durations)
         .enumerate()
-        .filter_map(|(index, (&state, duration))| (state == 0 && duration > 0.0).then_some(index))
+        .filter_map(|(index, (&state, &duration))| (state == 0 && duration > 0.0).then_some(index))
         .collect())
 }
 
@@ -48,6 +49,7 @@ pub fn keep_sparse_survivors(
     sizes: Vec<i64>,
     declared_durations: &[f64],
     packet_durations: &[f64],
+    confirmed_pairs: Option<Vec<i64>>,
 ) -> Result<Vec<u32>> {
     let count = sizes.len();
     let declared = classify(sizes.clone(), declared_durations)?;
@@ -66,7 +68,11 @@ pub fn keep_sparse_survivors(
             }
         }
     }
-    surviving_ordinals(count, "e", vec![], empty, near_empty)
+    let (mode, pairs) = match confirmed_pairs {
+        Some(pairs) => ("de", pairs),
+        None => ("e", Vec::new()),
+    };
+    surviving_ordinals(count, mode, pairs, empty, near_empty)
 }
 
 fn surviving_ordinals(

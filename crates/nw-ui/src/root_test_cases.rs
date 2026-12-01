@@ -1,0 +1,142 @@
+use super::*;
+use nw_domain::records::{FileIdentity, MediaProbe};
+use std::collections::VecDeque;
+#[derive(Default)]
+struct Port {
+    waiting: Mutex<VecDeque<(Request, Reply)>>,
+}
+impl CommandClient for Port {
+    fn send(&self, request: Request, reply: Reply) {
+        self.waiting.lock().unwrap().push_back((request, reply));
+    }
+    fn save_artifact(
+        &self,
+        _manifest: nw_domain::artifacts::ArtifactManifest,
+        _destination: Option<String>,
+        _control: Arc<nw_domain::download::SaveControl>,
+        _reply: SaveReply,
+    ) {
+        panic!("This controller test does not invoke artifact delivery");
+    }
+    fn choose_media(&self, _reply: Reply) {
+        panic!("This controller test does not invoke the platform file picker");
+    }
+}
+impl Port {
+    fn complete(&self, result: Value) -> Request {
+        let (request, reply) = self
+            .waiting
+            .lock()
+            .unwrap()
+            .pop_front()
+            .expect("Expected pending owner request");
+        reply(Ok(Response::success(&request.request_id, result)));
+        request
+    }
+}
+fn asset(id: &str) -> Arc<Asset> {
+    Arc::new(Asset {
+        source_object: None,
+        id: id.into(),
+        creator: "controller-unit".into(),
+        display_name: id.into(),
+        identity: FileIdentity {
+            path: format!("/controller-unit/{id}.mkv"),
+            bytes: "0".into(),
+            sha256: "00".repeat(32),
+        },
+        probe: MediaProbe {
+            probe_timeout: None,
+            stream_details: Default::default(),
+            streams: vec![],
+            format: "synthetic-controller-unit".into(),
+            container_duration: None,
+            global_tags: Default::default(),
+            chapters: json!([]),
+            verification_scope: "No actual media in this controller test".into(),
+        },
+    })
+}
+pub(super) fn exercise() {
+    let ctx = egui::Context::default();
+    let port = Arc::new(Port::default());
+    let mut app = WizApp::with_context(&ctx, port.clone(), "unit".into());
+    port.complete(json!({"schema_version":1,"project_revision":null,"snapshot_id":"assets","snapshot_expires_at":"30","projection":"assets.summary.v1","items":[],"next_cursor":null,"event_cursor":null,"total_count":0,"count_accuracy":"exact"}));
+    app.receive(&ctx);
+    port.complete(json!({"schema_version":1,"project_revision":null,"snapshot_id":"jobs","snapshot_expires_at":"30","projection":"jobs.summary.v1","items":[],"next_cursor":null,"event_cursor":null,"total_count":0,"count_accuracy":"exact"}));
+    app.receive(&ctx);
+    let a = asset("a");
+    let b = asset("b");
+    app.assets = vec![
+        AssetSummary::from(a.as_ref()),
+        AssetSummary::from(b.as_ref()),
+    ];
+    app.select_asset(&a, &ctx);
+    app.schedule_output(&ctx);
+    app.select_asset(&b, &ctx);
+    let first = port.complete(json!({"output":"/controller-unit/a-output.mkv"}));
+    assert_eq!(first.params["id"], "a");
+    app.receive(&ctx);
+    assert!(app.output.is_empty());
+    app.schedule_output(&ctx);
+    let second = port.complete(json!({"output":"/controller-unit/b-output.mkv"}));
+    assert_eq!(second.params["id"], "b");
+    app.receive(&ctx);
+    assert_eq!(app.output, "/controller-unit/b-output.mkv");
+    app.select_asset(&a, &ctx);
+    app.schedule_output(&ctx);
+    app.output = "/controller-unit/manually-selected.mkv".into();
+    app.changed();
+    port.complete(json!({"output":"/controller-unit/a-output.mkv"}));
+    app.receive(&ctx);
+    assert_eq!(app.output, "/controller-unit/manually-selected.mkv");
+    assert!(app.plan.is_none());
+    let inventory = json!({"asset_id":"a","source_sha256":a.identity.sha256,"chapters":[]});
+    app.query(
+        "chapters.inspect",
+        json!({"id":"a"}),
+        Action::ChapterExchange,
+        &ctx,
+    );
+    assert_eq!(port.complete(inventory).command.id, "chapters.inspect");
+    app.receive(&ctx);
+    assert_eq!(
+        app.chapter_exchange.inventory.as_ref().unwrap().asset_id,
+        "a"
+    );
+    let bytes = ";FFMETADATA1\n";
+    let hash = nw_domain::projects::hash(bytes.as_bytes());
+    let export =
+        json!({"asset_id":"a","source_sha256":a.identity.sha256,"ffmetadata":bytes,"sha256":hash});
+    app.query(
+        "chapters.export",
+        json!({"asset_id":"a"}),
+        Action::ChapterExchange,
+        &ctx,
+    );
+    assert_eq!(port.complete(export.clone()).command.id, "chapters.export");
+    app.receive(&ctx);
+    assert_eq!(
+        app.chapter_exchange
+            .document
+            .as_ref()
+            .unwrap()
+            .bytes
+            .as_slice(),
+        bytes.as_bytes()
+    );
+    app.select_asset(&b, &ctx);
+    assert!(app.chapter_exchange.document.is_none());
+    assert!(app.chapter_exchange.inventory.is_none());
+    assert!(
+        app.accept_chapter_exchange(
+            &Request::query("chapters.export", json!({"asset_id":"a"})),
+            export,
+            None
+        )
+        .is_err()
+    );
+    crate::projects::tests::controller_cases();
+    crate::command_workspace::controller_cases();
+    crate::jobs::exercise();
+}

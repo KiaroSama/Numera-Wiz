@@ -155,6 +155,7 @@ async fn reopened_owner_retains_gpu_charge(directory: &Path, mut plan: Plan) {
     plan.required_rights.as_mut().unwrap().data_root = first.store.root_id().to_owned();
     plan.hash = nw_engine::plan_digest(&plan).unwrap();
     let job = Job {
+        native_nvidia_closure: None,
         remux_progress: None,
         progress: None,
         file_times: None,

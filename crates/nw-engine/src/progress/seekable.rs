@@ -3,8 +3,8 @@ use super::{Parser, invalid, observe_process};
 use crate::{Observer, budget::Ticket, strict_gpu::NvidiaInvocation};
 use nw_domain::{DomainError, Result, execution::DeadlinePolicy};
 use nw_platform::process::{
-    AsyncChunkSink, ClosedSession, MediaProcessSession, RunOutput, SeekableInvocationSpec,
-    SessionCharge, SessionPolicy, SinkFuture, StdoutMode,
+    AsyncChunkSink, ClosedSession, MediaProcessSession, ReservedNvidiaRun, RunOutput,
+    SeekableInvocationSpec, SessionCharge, SessionPolicy, SinkFuture, StdoutMode,
 };
 use nw_platform::{
     claims::{NvidiaReservation, NvidiaReservationRequest},
@@ -88,16 +88,28 @@ pub(crate) async fn run(
         invocation,
         reservation,
     } = invocation;
-    let process = run_reserved(
-        Some(input),
-        invocation,
-        stdout,
-        policy,
-        NvidiaReservationRequest::Encode(reservation),
-        ticket,
-        owned_cancel.clone(),
-    );
-    observe_process(parser, owned_cancel, process, observer).await
+    let process = async {
+        let settled = run_reserved(
+            Some(input),
+            invocation,
+            stdout,
+            policy,
+            NvidiaReservationRequest::Encode(reservation),
+            ticket,
+            owned_cancel.clone(),
+        )
+        .await?;
+        if let Some(closure) = settled.closure
+            && let Err(error) = observer(crate::ExecutionEvent::NativeNvidiaClosed(closure)).await
+        {
+            if settled.output.is_ok() {
+                return Err(error);
+            }
+            tracing::error!(code = %error.code, "Could not retain the native NVIDIA closure evidence");
+        }
+        settled.output
+    };
+    observe_process(parser, owned_cancel.clone(), process, observer).await
 }
 
 // The coordination namespace has a bounded initialization wait of five seconds.
@@ -111,7 +123,7 @@ pub(crate) async fn run_reserved(
     reservation: NvidiaReservationRequest,
     ticket: Ticket,
     cancel: CancellationToken,
-) -> Result<RunOutput> {
+) -> Result<ReservedNvidiaRun> {
     let claim_cancel = cancel.child_token();
     let worker_cancel = claim_cancel.clone();
     let worker = tokio::task::spawn_blocking(move || {

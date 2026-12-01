@@ -13,6 +13,23 @@ use std::{
 };
 use tokio_util::sync::CancellationToken;
 
+#[cfg(all(windows, target_arch = "x86_64"))]
+mod nvidia;
+
+fn motion_scale() -> String {
+    let (width, height) = (preview::WIDTH, preview::HEIGHT);
+    format!(
+        "scale={width}:{height}:force_original_aspect_ratio=decrease:force_divisible_by=2:reset_sar=1"
+    )
+}
+
+fn presentation_filters(scale: &str, remove_side_data: &str) -> String {
+    let (width, height) = (preview::WIDTH, preview::HEIGHT);
+    format!(
+        "setpts=PTS-STARTPTS,{scale},pad={width}:{height}:(ow-iw)/2:(oh-ih)/2:black,format=rgba{remove_side_data}"
+    )
+}
+
 enum FrameSelection {
     Index(u32),
     OriginalTick(i64),
@@ -373,9 +390,7 @@ impl Engine {
                 "scale=w='max(1,min({width},round({height}*dar)))':h='max(1,min({height},round({width}/dar)))':reset_sar=1"
             )
         } else {
-            format!(
-                "scale={width}:{height}:force_original_aspect_ratio=decrease:force_divisible_by=2:reset_sar=1"
-            )
+            motion_scale()
         };
         let observe_time = matches!(format, OutputKind::Png) && !still_image;
         let showinfo = if observe_time {
@@ -390,9 +405,8 @@ impl Engine {
         } else {
             ""
         };
-        let filters = format!(
-            "{trim}{showinfo},setpts=PTS-STARTPTS,{scale},pad={width}:{height}:(ow-iw)/2:(oh-ih)/2:black,format=rgba{remove_side_data}"
-        );
+        let presentation = presentation_filters(&scale, remove_side_data);
+        let filters = format!("{trim}{showinfo},{presentation}");
         let mut args = [
             "-hide_banner",
             "-nostdin",

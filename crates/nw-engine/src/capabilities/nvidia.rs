@@ -79,7 +79,8 @@ impl Engine {
             ticket,
             cancel,
         )
-        .await?;
+        .await?
+        .output?;
         Arc::try_unwrap(output)
             .map_err(|_| capture_error())?
             .into_inner()

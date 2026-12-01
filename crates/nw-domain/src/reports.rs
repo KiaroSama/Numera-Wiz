@@ -7,6 +7,8 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
+pub mod registered_inventory;
+
 pub const MAX_REPORT_ASSETS: usize = 64;
 const MAX_SUMMARY_ROWS: usize = 512;
 const MAX_TEXT_BYTES: usize = 64 * 1024;

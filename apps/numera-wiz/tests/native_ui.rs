@@ -474,14 +474,14 @@ async fn journey() {
     }
     tokio::time::sleep(Duration::from_millis(700)).await;
     screenshot(&window, &evidence.join("native-batch-candidates.png")).await;
-    click(&window, "16", "94").await;
+    click(&window, "16", "111").await;
     tokio::time::sleep(Duration::from_millis(700)).await;
-    click(&window, "16", "132").await;
+    click(&window, "16", "155").await;
     tokio::time::sleep(Duration::from_millis(700)).await;
     click(&window, "158", "68").await;
     tokio::time::sleep(Duration::from_millis(700)).await;
     screenshot(&window, &evidence.join("native-batch-draft.png")).await;
-    click(&window, "85", "199").await;
+    click(&window, "85", "218").await;
     let started = Instant::now();
     let batch_review_event = loop {
         let log = std::fs::read_to_string(root.join("logs/owner.jsonl")).unwrap();
@@ -517,7 +517,7 @@ async fn journey() {
     );
     tokio::time::sleep(Duration::from_millis(300)).await;
     screenshot(&window, &evidence.join("native-batch-reviewed.png")).await;
-    click(&window, "215", "199").await;
+    click(&window, "215", "218").await;
     let started = Instant::now();
     let batch_result = loop {
         if let Some(groups) = query(&root, "batches.list").await

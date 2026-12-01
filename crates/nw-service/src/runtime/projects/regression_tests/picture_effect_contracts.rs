@@ -12,6 +12,7 @@ pub(super) async fn exercise(
     schema: &mut crate::schema_validation::Batch,
 ) {
     let original = fixture.raw(clip);
+    let mut previous_snapshot = None;
     for (case, effect, field, invalid) in [
         (
             30,
@@ -64,6 +65,12 @@ pub(super) async fn exercise(
             "/settings/blue/2",
             json!(20001),
         ),
+        (
+            36,
+            json!({"capability_id":"nw.video.blur.box","signal_domain":"rgb8","strength":"heavy","bypass":false}),
+            "/strength",
+            json!("unlimited"),
+        ),
     ] {
         let added = fixture
             .accept(fixture.request(
@@ -75,7 +82,7 @@ pub(super) async fn exercise(
         let effect_id = &added["created"]["effect_id"];
         let mut read = Request::query(
             "projects.inspect",
-            json!({"projection":"entity","entity_id":clip}),
+            json!({"projection":"entity","entity_id":clip,"replace_snapshot":previous_snapshot}),
         );
         read.project = Some(ProjectRef {
             id: fixture.project.to_string(),
@@ -87,6 +94,7 @@ pub(super) async fn exercise(
             .await;
         schema.observe(case, "projects.inspect", &response);
         let result = response.result.unwrap();
+        previous_snapshot = Some(result["snapshot_id"].as_str().unwrap().to_owned());
         let stack = result["entity"]["picture_effects"].as_array().unwrap();
         let item = stack
             .iter()
