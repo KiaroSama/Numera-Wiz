@@ -1,5 +1,6 @@
 //! Encode a reviewed SDR source using a typed offline encoder profile.
 mod nvenc;
+pub(super) use nvenc::{MAX_NVENC_DECODE_PIXELS, NvencFrameLayout};
 
 use crate::output_profile::OutputProfile;
 use crate::{Engine, Result, lower_remux, plan_digest};
@@ -58,6 +59,7 @@ fn stream(probe: &MediaProbe, index: u32) -> Result<&serde_json::Value> {
         .ok_or_else(|| unavailable("Missing original media facts"))
 }
 
+#[derive(Clone, Copy)]
 struct Raster {
     width: u64,
     height: u64,

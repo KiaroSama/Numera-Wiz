@@ -161,6 +161,10 @@ fn archive_transports(url: &str, redirects: bool) -> Result<Vec<(String, bool)>>
             false,
         ),
         (
+            format!("https://security.ubuntu.com/ubuntu/pool/{pool}"),
+            false,
+        ),
+        (
             format!("https://launchpad.net/ubuntu/+archive/primary/+files/{filename}"),
             true,
         ),

@@ -299,7 +299,7 @@ pub(super) async fn run(
         json!({"plan_id":accurate_http["id"],"plan_hash":accurate_http["hash"]}),
         json!({"replay_scope":http_scope,"idempotency_key":"decoded-exact-cut"})
     );
-    succeeded(&cli, &accurate_job).await;
+    succeeded(cli, &accurate_job).await;
     let output_pts: Vec<_> = packets(&media.bin, &accurate_output).await[&0]
         .iter()
         .map(|packet| packet["pts"].as_i64().unwrap())

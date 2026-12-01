@@ -41,7 +41,10 @@ pub(super) fn reviewed_profile(argv: &[String]) -> bool {
     [
         ["-init_hw_device", "cuda=qualified:0"],
         ["-filter_hw_device", "qualified"],
+        ["-filter_buffered_frames", "8"],
         ["-hwaccel", "none"],
+        ["-max_pixels", "2073600"],
+        ["-drop_changed:0", "1"],
         ["-c:0", "h264"],
         ["-i", "fd:"],
         ["-c:v", "h264_nvenc"],
@@ -51,11 +54,19 @@ pub(super) fn reviewed_profile(argv: &[String]) -> bool {
         ["-tune", "hq"],
         ["-rc", "constqp"],
         ["-qp", "18"],
-        ["-filter:v", "hflip,format=nv12,hwupload"],
+        ["-bf", "0"],
+        ["-rc-lookahead", "0"],
+        ["-surfaces", "4"],
+        ["-delay", "3"],
+        [
+            "-filter:v",
+            "hflip,setsar=1/1:max=65535,format=nv12,hwupload",
+        ],
         ["-f", "matroska"],
     ]
     .into_iter()
     .all(|pair| argv.windows(2).any(|args| args == pair))
+        && argv.iter().any(|arg| arg == "-xerror")
         && argv.iter().all(|arg| arg != "libx264")
 }
 

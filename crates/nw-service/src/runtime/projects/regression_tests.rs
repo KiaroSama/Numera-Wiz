@@ -222,8 +222,14 @@ impl Fixture {
         response.result.unwrap()["candidates"].clone()
     }
     async fn accept(&self, request: Request) -> Value {
+        let command = request.command.id.clone();
+        let fixture_key = request.idempotency_key.clone();
         let response = self.service.dispatch(self.context.clone(), request).await;
-        assert!(response.ok, "{:?}", response.error);
+        assert!(
+            response.ok,
+            "{command} {fixture_key:?}: {:?}",
+            response.error
+        );
         assert!(response.receipt_id.is_some());
         response.result.unwrap()
     }

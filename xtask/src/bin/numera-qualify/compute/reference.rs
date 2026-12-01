@@ -170,15 +170,17 @@ async fn inspect_media(ffprobe: &Path, input: &Path) -> Result<(Value, Value)> {
 }
 
 fn picture_matches(source: &[u8], output: &[u8]) -> Result<Value> {
+    let (source_frames, source_tail) = source.as_chunks::<FRAME_BYTES>();
+    let (output_frames, output_tail) = output.as_chunks::<FRAME_BYTES>();
     ensure!(
-        source.len() == FRAME_BYTES * FRAMES && output.len() == source.len(),
+        source_frames.len() == FRAMES
+            && output_frames.len() == FRAMES
+            && source_tail.is_empty()
+            && output_tail.is_empty(),
         "CPU reference must cover all prepared 4:2:0 frames"
     );
     let mut facts = Vec::with_capacity(FRAMES);
-    for (original, actual) in source
-        .chunks_exact(FRAME_BYTES)
-        .zip(output.chunks_exact(FRAME_BYTES))
-    {
+    for (original, actual) in source_frames.iter().zip(output_frames) {
         let errors = original.iter().zip(actual).map(|(&a, &b)| a.abs_diff(b));
         let (sum, largest) = errors.fold((0u64, 0u8), |(sum, largest), error| {
             (sum + u64::from(error).pow(2), largest.max(error))

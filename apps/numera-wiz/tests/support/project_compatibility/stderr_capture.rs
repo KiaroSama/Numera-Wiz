@@ -1,5 +1,6 @@
 //! Parse bounded human stderr observations from a retained compatibility owner.
 use super::owner_process::Captured;
+use super::startup_frame::OwnerStartupCode;
 use super::*;
 
 // Source-scoped human stderr observations, never startup/recovery authority.

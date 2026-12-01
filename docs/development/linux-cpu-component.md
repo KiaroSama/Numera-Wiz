@@ -28,7 +28,10 @@ records 128 archives for the 39 Ubuntu source packages that own the bundled
 libraries and font. The build derives those ownership identities from the
 installed packages. It collects the exact upstream files in the separate
 corresponding-source archive. The CI component artifact includes both archives
-with their byte counts and SHA-256 digests in the build inventory.
+with their byte counts and SHA-256 digests in the build inventory. Ubuntu's
+archive and security hosts can deliver the same locked file after a temporary
+transport failure. The selected signed snapshot still determines each file's
+required size and SHA-256.
 
 The Linux x64 application in CI367 assembled the verified component and the
 same-source browser assets. The standalone executable attached to a fresh

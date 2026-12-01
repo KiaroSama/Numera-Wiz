@@ -1,5 +1,6 @@
 //! Observe source packet clocks, cut boundaries and audio sample extents.
 use super::*;
+use crate::avc_export::{MAX_NVENC_DECODE_PIXELS, NvencFrameLayout};
 
 pub(crate) struct AudioPacketFact {
     pub(crate) bytes: i64,
@@ -176,15 +177,24 @@ struct FrameClock {
     hash: Sha256,
 }
 
+struct PictureSelection {
+    index: u32,
+    nvenc_layout: Option<NvencFrameLayout>,
+}
+
 async fn decoded_picture_clock(
     engine: &Engine,
     path: &Path,
     probe: &MediaProbe,
-    index: u32,
+    selection: PictureSelection,
     cancel: CancellationToken,
     observer: &Observer,
     deadline: nw_domain::execution::DeadlinePolicy,
 ) -> Result<(u64, sha2::digest::Output<Sha256>)> {
+    let PictureSelection {
+        index,
+        nvenc_layout,
+    } = selection;
     let clock = stream_clock(probe, index)?;
     let source = path.to_owned();
     let admission_cancel = cancel.clone();
@@ -193,9 +203,24 @@ async fn decoded_picture_clock(
         .map(str::to_owned)
         .to_vec();
     args.push(index.to_string());
-    args.extend(["-threads", "1", "-show_frames", "-show_entries",
-        "frame=stream_index,pts:frame_tags=:frame_side_data_list=:frame_side_data=:frame_side_data_components=:frame_side_data_component=:frame_side_data_pieces=:frame_side_data_piece=",
-        "-of", "json=compact=1:string_validation=fail"].map(str::to_owned));
+    let mut frame_entries = "frame=stream_index,pts".to_owned();
+    if nvenc_layout.is_some() {
+        args.extend(["-max_pixels", MAX_NVENC_DECODE_PIXELS].map(str::to_owned));
+        frame_entries.push_str(",width,height,sample_aspect_ratio,pix_fmt,interlaced_frame,color_range,color_space,color_primaries,color_transfer");
+    }
+    frame_entries.push_str(":frame_tags=:frame_side_data_list=:frame_side_data=:frame_side_data_components=:frame_side_data_component=:frame_side_data_pieces=:frame_side_data_piece=");
+    args.extend(
+        [
+            "-threads",
+            "1",
+            "-show_frames",
+            "-show_entries",
+            &frame_entries,
+            "-of",
+            "json=compact=1:string_validation=fail",
+        ]
+        .map(str::to_owned),
+    );
     args.extend(input.options());
     args.extend(["-i".into(), "fd:".into()]);
     let mut prepared = vec![engine.ffprobe.path.clone()];
@@ -220,6 +245,9 @@ async fn decoded_picture_clock(
             parser.feed(bytes, |record| {
                 if record["stream_index"].as_u64() != Some(u64::from(index)) {
                     return Err(invalid("Unexpected decoded picture stream"));
+                }
+                if nvenc_layout.as_ref().is_some_and(|layout| !layout.matches(&record)) {
+                    return Err(invalid("A decoded NVIDIA source or output frame differs from the reviewed raster or SDR signaling"));
                 }
                 let time = timestamp(&record["pts"], clock)?
                     .ok_or_else(|| invalid("Missing decoded picture presentation time"))?;
@@ -307,18 +335,43 @@ pub(crate) async fn verify_avc_timing(
         }
         input_picture.packets
     } else {
+        let nvenc_layout = if encode.required_gpu().is_some() {
+            let original = plan
+                .source
+                .probe
+                .stream_details
+                .get(&encode.video_stream)
+                .ok_or_else(|| invalid("The NVENC source has no retained picture layout"))?;
+            Some(NvencFrameLayout::from_reviewed(original)?)
+        } else {
+            None
+        };
         let original = decoded_picture_clock(
             engine,
             Path::new(&plan.source.identity.path),
             &plan.source.probe,
-            encode.video_stream,
+            PictureSelection {
+                index: encode.video_stream,
+                nvenc_layout,
+            },
             cancel.clone(),
             observer,
             deadline,
         )
         .await?;
-        let rendered =
-            decoded_picture_clock(engine, path, observed, 0, cancel, observer, deadline).await?;
+        let rendered = decoded_picture_clock(
+            engine,
+            path,
+            observed,
+            PictureSelection {
+                index: 0,
+                nvenc_layout,
+            },
+            cancel,
+            observer,
+            deadline,
+        )
+        .await?;
         if original != rendered {
             return Err(invalid(
                 "AVC encoding changed the source decoded frame presentation times",

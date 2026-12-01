@@ -711,6 +711,33 @@ mod tests {
         }
         parser.finish().unwrap();
         assert_eq!(frames[0]["pts"], 503);
+
+        let reviewed = json!({
+            "width":1920, "height":1080, "sample_aspect_ratio":"1:1",
+            "pix_fmt":"yuv420p", "interlaced_frame":0, "color_range":"tv",
+            "color_space":"bt709", "color_primaries":"bt709", "color_transfer":"bt709"
+        });
+        let layout = crate::avc_export::NvencFrameLayout::from_reviewed(&reviewed).unwrap();
+        assert!(layout.matches(&reviewed));
+        for (field, changed) in [
+            ("width", json!(1280)),
+            ("height", json!(720)),
+            ("sample_aspect_ratio", json!("2:1")),
+            ("pix_fmt", json!("yuv420p10le")),
+            ("interlaced_frame", json!(1)),
+            ("color_range", json!("pc")),
+            ("color_space", json!("bt2020nc")),
+            ("color_primaries", json!("bt2020")),
+            ("color_transfer", json!("smpte2084")),
+            ("color_transfer", Value::Null),
+        ] {
+            let mut altered = reviewed.clone();
+            altered[field] = changed;
+            assert!(
+                !layout.matches(&altered),
+                "Changed NVENC frame field {field}"
+            );
+        }
     }
     #[test]
     fn packet_clock_comparison_uses_exact_rationals() {

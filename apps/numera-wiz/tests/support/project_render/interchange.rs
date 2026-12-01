@@ -604,7 +604,7 @@ async fn independent_omf_import(
     directory: &std::path::Path,
 ) {
     // This fixture uses Bento 2.0 property contexts and nonidentity reference keys.
-    let fixture = include_bytes!("../fixtures/linked-audio.omf");
+    let fixture = include_bytes!("../../fixtures/linked-audio.omf");
     let fixture_path = directory.join("independent-linked-audio.omf");
     let bindings_path = directory.join("independent-omf-sources.json");
     let bindings = std::fs::read(directory.join("numera-round-trip-omf.json")).unwrap();

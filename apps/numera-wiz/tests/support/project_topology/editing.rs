@@ -1,6 +1,7 @@
 //! Exercise topology edits, retained responses and every checkpoint projection.
 use super::{Adapter, Invocation, args, flag, schema_validation, text};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
+use rmcp::model::CallToolRequestParams;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 

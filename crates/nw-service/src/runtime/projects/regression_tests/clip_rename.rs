@@ -2,7 +2,7 @@
 use super::Fixture;
 use nw_domain::{
     commands::{ProjectRef, Request},
-    projects::{Clip, EntityId, clip_rename::COMMAND},
+    projects::{Clip, EntityId, LinkInput, LinkPolicy, clip_rename::COMMAND},
 };
 use serde_json::json;
 
@@ -14,7 +14,10 @@ pub(super) async fn exercise() {
         .accept(fixture.request(
             "clips.link",
             "rename-fixture-link",
-            json!({"clip_ids":[clip,peer]}),
+            json!(LinkInput {
+                clip_ids: vec![clip.clone(), peer.clone()],
+                link_policy: LinkPolicy::Expand,
+            }),
         ))
         .await;
     let original = fixture.entity(clip);

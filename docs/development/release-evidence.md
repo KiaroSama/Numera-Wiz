@@ -78,6 +78,17 @@ is admitted, it verifies the published artifact and compares decoded frames
 against the pinned mirror reference. The separate
 `owner-application-nvenc-observation.json` records that profile's status.
 
+The reviewed profile caps the software decoder at 2,073,600 pixels and the
+filtergraph at eight buffered frames. It sets four for the requested NVENC
+surface count, zero for the B-frame and lookahead options, and three for the
+output delay. FFmpeg and the driver can adjust effective encoder buffering.
+Before publication, the decoded-frame check requires the reviewed raster and
+sample aspect ratio, progressive 8-bit YUV420, and limited-range BT.709 on
+each source and output frame. Dropped frames or shifted decoded presentation
+timestamps fail verification. Effective encoder buffering and available device
+memory still need to be measured on the owner's PC before opening application
+admission.
+
 ### Import a completed hardware preflight
 
 The same PowerShell command writes `owner-preflight-receipt.json` and

@@ -1,6 +1,6 @@
 ---
 name: numera-wiz
-description: Use when working with local media in Numera Wiz to inspect sources, edit clips or cover images, review exports, or save verified previews and output files.
+description: Use when working with local media in Numera Wiz to inspect sources, edit clips and covers, review export settings, or save verified previews and output files.
 license: GPL-3.0-or-later
 compatibility: Requires a Numera Wiz executable on the same machine. MCP use requires a client that can launch local stdio servers or connect to a configured local HTTP bridge.
 metadata:
@@ -99,6 +99,12 @@ Review `cover.add` with a fresh output path. Supported MP4 originals use
 the attached-picture disposition and retain their reviewed timed tracks.
 Read the exact Matroska or MP4 qualification from the selected command and
 plan before submitting either output.
+
+For a hardware request, inspect the selected profile's qualification and
+device identity. Keep CPU, Auto and explicitly required GPU settings
+distinct. Use an explicit owner request for device observation and retain
+the exact driver, component and reviewed operation. A component capability
+check alone does not verify a packaged GPU export.
 
 ## Probe, plan and run
 

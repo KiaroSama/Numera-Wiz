@@ -241,6 +241,7 @@ impl nw_ui::CommandClient for NativeUiClient {
     }
 }
 
+#[cfg(feature = "desktop")]
 impl NativeUiClient {
     fn save_preview_file(
         &self,

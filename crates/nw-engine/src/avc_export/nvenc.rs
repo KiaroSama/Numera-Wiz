@@ -1,7 +1,32 @@
 //! Lower the reviewed H.264 CUDA/NVENC profile.
-use super::{append_output_clock, lower_remux, picture_filter, stream};
+use super::{Raster, append_output_clock, lower_remux, picture_filter, raster, stream};
 use crate::output_profile::OutputProfile;
 use nw_domain::{DomainError, Result, avc_export::Encode, records::Plan, time::Rational};
+use serde_json::Value;
+
+pub(crate) const MAX_NVENC_DECODE_PIXELS: &str = "2073600";
+
+#[derive(Clone, Copy)]
+pub(crate) struct NvencFrameLayout(Raster);
+
+impl NvencFrameLayout {
+    pub(crate) fn from_reviewed(facts: &Value) -> Result<Self> {
+        Ok(Self(raster(facts)?))
+    }
+
+    pub(crate) fn matches(&self, frame: &Value) -> bool {
+        raster(frame).is_ok_and(|actual| {
+            actual.width == self.0.width
+                && actual.height == self.0.height
+                && actual.sar == self.0.sar
+        }) && frame["pix_fmt"] == "yuv420p"
+            && frame["interlaced_frame"].as_u64() == Some(0)
+            && frame["color_range"] == "tv"
+            && ["color_space", "color_primaries", "color_transfer"]
+                .into_iter()
+                .all(|field| frame[field] == "bt709")
+    }
+}
 
 pub(super) fn invocation(
     plan: &Plan,
@@ -39,15 +64,25 @@ pub(super) fn invocation(
         "qualified",
         "-filter_threads",
         "1",
+        "-filter_buffered_frames",
+        "8",
+        "-xerror",
         "-hwaccel",
         "none",
+        "-max_pixels",
+        MAX_NVENC_DECODE_PIXELS,
         "-noautorotate",
         "-threads",
         "2",
     ]
     .map(str::to_owned)
     .to_vec();
-    source_args.extend([format!("-c:{}", settings.video_stream), "h264".into()]);
+    source_args.extend([
+        format!("-drop_changed:{}", settings.video_stream),
+        "1".into(),
+        format!("-c:{}", settings.video_stream),
+        "h264".into(),
+    ]);
     args.splice(input..input, source_args);
 
     let mut output_args = [
@@ -69,6 +104,12 @@ pub(super) fn invocation(
         "12",
         "-bf",
         "0",
+        "-rc-lookahead",
+        "0",
+        "-surfaces",
+        "4",
+        "-delay",
+        "3",
         "-color_range",
         "tv",
         "-colorspace",

@@ -14,7 +14,7 @@ enum OwnerStartupStage {
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
-enum OwnerStartupCode {
+pub(super) enum OwnerStartupCode {
     OwnerBusy,
     LogFileUnowned,
     OwnerIdentityConflict,

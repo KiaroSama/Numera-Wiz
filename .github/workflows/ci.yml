@@ -532,6 +532,11 @@ jobs:
                 and .apt_update_status == "signal: 9 (SIGKILL)"
                 and .apt_update_supervision_failure == "native output failure or deadline exceeded; no truncation accepted"
               then "strict-update"
+              elif .releases == [] and .indices == []
+                and (.unresolved_reasons[0] | startswith("strict APT update failed"))
+                and .apt_update_status == "exit status: 100"
+                and has("apt_update_supervision_failure") and .apt_update_supervision_failure == null
+              then "strict-update-http"
               elif .apt_update_status == "exit status: 0" and .apt_update_supervision_failure == null
               then "package-index"
               else error("Capture lacks evidence of an admitted snapshot transport interruption")
@@ -564,7 +569,12 @@ jobs:
           update_out=$(apt_evidence strict-update stdout)
           update_err=$(apt_evidence strict-update stderr)
           update_status=$(apt_evidence strict-update status)
-          if LC_ALL=C grep -Eiq '^(E|W):|BADSIG|ERRSIG|NO_PUBKEY|REVKEYSIG|EXPKEYSIG|EXPSIG|KEYEXPIRED|NODATA: yes|hash sum mismatch|unexpected size|certificate.*(failed|invalid|expired|not trusted)|could not handshake|(TLS|SSL).*(error|failed)|not signed|authentication required|unauthori[sz]ed|^[[:space:]]+(401|403)[[:space:]]|gpgv exited with status [1-9]' "$update_out" "$update_err"; then
+          diagnostic_prefix='^(E|W):'
+          if [[ "$capture_kind" == strict-update-http ]]; then
+            # Inspect every APT error in the joined transcript below.
+            diagnostic_prefix='^W:'
+          fi
+          if LC_ALL=C grep -Eiq "$diagnostic_prefix"'|BADSIG|ERRSIG|NO_PUBKEY|REVKEYSIG|EXPKEYSIG|EXPSIG|KEYEXPIRED|NODATA: yes|hash sum mismatch|unexpected size|certificate.*(failed|invalid|expired|not trusted)|could not handshake|(TLS|SSL).*(error|failed)|not signed|authentication required|unauthori[sz]ed|^[[:space:]]+(401|403)[[:space:]]|gpgv exited with status [1-9]' "$update_out" "$update_err"; then
             printf '%s\n' 'APT diagnostics contain an integrity, signing or authorization failure.' >&2
             exit 1
           else
@@ -589,6 +599,57 @@ jobs:
               ' "$update_out"
               verified_releases=4
             fi
+          elif [[ "$capture_kind" == strict-update-http ]]; then
+            [[ $(<"$update_status") == 'exit status: 100' ]]
+            LC_ALL=C awk -v snapshot="$snapshot" '
+              function downloaded(first) {
+                return NF == first + 1 && $first ~ /^\[[0-9]+([.][0-9]+)?$/ && $(first + 1) ~ /^(B|kB|MB)\]$/
+              }
+              FILENAME == ARGV[1] && pending != "" {
+                if ($0 !~ /^  503  Service Unavailable( \[IP: [0-9A-Fa-f:.]+ [0-9]+\])?$/ || pending in failed) bad = 1
+                failed[pending] = $0
+                pending = ""
+                next
+              }
+              FILENAME == ARGV[1] {
+                if ($1 ~ /^(Get|Ign|Err):[1-9][0-9]*$/ && $2 == snapshot) {
+                  if ($1 ~ /^Get:/ && $3 ~ /^noble(-updates|-security|-backports)?$/ && $4 == "InRelease" && downloaded(5)) {
+                    if (++release[$3] != 1) bad = 1
+                    next
+                  }
+                  if ($3 ~ /^noble(-updates|-security|-backports)?\/(main|restricted|universe|multiverse)$/ && $4 == "amd64" && $5 == "Packages") {
+                    path = snapshot "/dists/" $3 "/binary-amd64/Packages"
+                    if ($1 ~ /^Get:/ && downloaded(6)) { downloaded_index[path] = 1; next }
+                    if ($1 ~ /^Ign:/ && NF == 5) next
+                    if ($1 ~ /^Err:/ && NF == 5) { pending = path; next }
+                  }
+                }
+                if ($0 ~ /^Fetched [0-9]+([.][0-9]+)? (B|kB|MB) in [0-9]+(min [0-9]+)?s \([0-9]+([.][0-9]+)? (B|kB|MB)\/s\)$/) {
+                  if (++fetched != 1) bad = 1
+                  next
+                }
+                if ($0 == "Reading package lists..." && fetched == 1) {
+                  if (++read_lists != 1) bad = 1
+                  next
+                }
+                if (NF) bad = 1
+                next
+              }
+              $0 == "E: Some index files failed to download. They have been ignored, or old ones used instead." {
+                if (++footer != 1 || !errors) bad = 1
+                next
+              }
+              /^[[:space:]]*E:/ {
+                path = $5
+                if (footer || !(path in failed) || path in downloaded_index || ++reported[path] != 1 || $0 != ("E: Failed to fetch " path failed[path])) bad = 1
+                errors++
+              }
+              END {
+                exit !(!bad && pending == "" && length(release) == 4 && length(downloaded_index) > 0 &&
+                  length(failed) > 0 && errors == length(failed) && footer == 1 && read_lists == 1)
+              }
+            ' "$update_out" "$update_err"
+            verified_releases=4
           else
             [[ $(<"$update_status") == 'exit status: 0' ]]
             interrupted=$(jq -er --arg snapshot "$snapshot" --slurpfile lock "$lock" '
@@ -694,7 +755,7 @@ jobs:
             {scope:"same frozen Ubuntu snapshot; live transport interrupted",
              current_source:$current, snapshot:$locks[0].snapshot, original_capture:$locks[0].source}
           ' > "$dir/reference-provenance.json"
-          printf '%s\n' 'Reused reviewed frozen metadata after a snapshot transport deadline. The current failed live capture and pinned prior evidence are both retained.' >> "$GITHUB_STEP_SUMMARY"
+          printf '%s\n' 'Reused reviewed frozen metadata after a snapshot transport failure. The current failed live capture and pinned prior evidence are both retained.' >> "$GITHUB_STEP_SUMMARY"
       - name: Save the bounded Linux metadata report and digest manifests
         if: ${{ !cancelled() && runner.os == 'Linux' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
