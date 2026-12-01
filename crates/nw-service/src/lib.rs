@@ -1133,7 +1133,19 @@ mod tests {
                     assert_eq!(branch["properties"]["items"]["maxItems"], 512);
                     let item = &branch["properties"]["items"]["items"];
                     match projection {
-                        "bin_page" => fields(root, item, &["id", "kind", "name"]),
+                        "bin_page" => {
+                            fields_with_optional(
+                                root,
+                                item,
+                                &["id", "kind", "name"],
+                                &["scene_range"],
+                            );
+                            fields(
+                                root,
+                                &resolve(root, item)["properties"]["scene_range"],
+                                &["start", "end"],
+                            );
+                        }
                         "track_page" => {
                             let required = ["id", "kind", "name", "order", "clip_count"];
                             fields_with_optional(
@@ -1167,7 +1179,12 @@ mod tests {
                             );
                         }
                         "marker_page" => {
-                            fields(root, item, &["id", "name", "at", "length", "color"]);
+                            fields_with_optional(
+                                root,
+                                item,
+                                &["id", "name", "at", "length", "color"],
+                                &["comment"],
+                            );
                             assert_eq!(
                                 resolve(root, item)["properties"]["color"]["enum"],
                                 serde_json::json!(["blue", "green", "orange", "red", "violet"])
@@ -1250,7 +1267,22 @@ mod tests {
             let node = &defs[name];
             let mut keys = entity_common.to_vec();
             keys.extend(extra);
-            fields(inspect, node, &keys);
+            let optional: &[&str] = match name {
+                "RegisteredSourceEntity" => &["scene_range"],
+                "SequenceMarkerEntity" => &["comment"],
+                _ => &[],
+            };
+            fields_with_optional(inspect, node, &keys, optional);
+            if name == "ClipEntity" {
+                let mut effected_keys = keys.clone();
+                effected_keys.push("picture_effects");
+                let effected = &defs["EffectedClipEntity"];
+                fields(inspect, effected, &effected_keys);
+                assert_eq!(
+                    effected["properties"]["kind_version"],
+                    serde_json::json!({"const":2})
+                );
+            }
             assert_eq!(
                 node["properties"]["compatibility"]["enum"],
                 serde_json::json!([
@@ -1339,7 +1371,8 @@ mod tests {
             ])
         );
         let variants = defs["Entity"]["anyOf"].as_array().unwrap();
-        assert_eq!(variants.len(), 8);
+        assert_eq!(variants.len(), 9);
+        assert!(variants.contains(&serde_json::json!({"$ref":"#/$defs/EffectedClipEntity"})));
         assert!(variants.contains(&serde_json::json!({"$ref":"#/$defs/SequenceMarkerEntity"})));
         assert!(defs["Entity"].get("oneOf").is_none());
         let mut opaque_keys = entity_common.to_vec();

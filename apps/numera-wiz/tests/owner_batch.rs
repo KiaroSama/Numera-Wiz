@@ -2041,11 +2041,34 @@ async fn real_batches_preserve_members_retries_partial_results_and_confirmed_can
     assert_eq!(partial_finished["outcome"], "partial_failure");
     assert_eq!(partial_finished["folder_intake"], *intake_ledger);
     assert_eq!(partial_finished["successful_video_size_delta_bytes"], "0");
-    assert_eq!(partial_finished["items"].as_array().unwrap().len(), 2);
-    let mut saved_bytes = std::fs::read_dir(&partial_destination)
-        .unwrap()
-        .map(|entry| std::fs::read(entry.unwrap().path()).unwrap())
-        .collect::<Vec<_>>();
+    let partial_items = partial_finished["items"].as_array().unwrap();
+    assert_eq!(partial_items.len(), 2);
+    let mut reviewed_names: std::collections::BTreeSet<_> = partial_items
+        .iter()
+        .map(|item| item["output_name"].as_str().unwrap())
+        .collect();
+    let mut saved_bytes = Vec::new();
+    for entry in std::fs::read_dir(&partial_destination).unwrap() {
+        let entry = entry.unwrap();
+        let kind = entry.file_type().unwrap();
+        let name = entry.file_name().into_string().unwrap();
+        if reviewed_names.remove(name.as_str()) {
+            assert!(kind.is_file(), "Published output must be a regular file");
+            saved_bytes.push(std::fs::read(entry.path()).unwrap());
+        } else {
+            assert!(
+                kind.is_dir()
+                    && name
+                        .strip_prefix(".numera-job-")
+                        .is_some_and(|id| uuid::Uuid::parse_str(id).is_ok()),
+                "Unexpected partial destination entry {name}"
+            );
+        }
+    }
+    assert!(
+        reviewed_names.is_empty(),
+        "Reviewed outputs were not published"
+    );
     saved_bytes.sort_unstable();
     let mut original_bytes = [
         std::fs::read(&media.source).unwrap(),

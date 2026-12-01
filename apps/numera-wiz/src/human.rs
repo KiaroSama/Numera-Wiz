@@ -1460,7 +1460,7 @@ pub fn prepare(command: Command) -> Result<Request> {
                 document
             };
             let job: nw_domain::config_import::ImportedJob = commands::parse(job)?;
-            job.copy_paths()?;
+            // The owner selects and validates the applicable media profile.
             query("jobs.plan", json!({"asset_id":asset,"job_document":job}))
         }
         Command::Jobs(Jobs::Submit {

@@ -21,6 +21,8 @@ pub(super) async fn strict_nvenc_plan(cli: &Cli, scope: &str, directory: &Path) 
         "testsrc2=size=256x256:rate=25",
         "-frames:v",
         "6",
+        "-vf",
+        "setparams=range=limited:color_primaries=bt709:color_trc=bt709:colorspace=bt709",
         "-c:v",
         "libx264",
         "-threads",
@@ -48,6 +50,19 @@ pub(super) async fn strict_nvenc_plan(cli: &Cli, scope: &str, directory: &Path) 
     )
     .await
     .unwrap();
+    let observed = super::fixture::probe(&cli.components, &path).await;
+    for (field, expected) in [
+        ("codec_name", "h264"),
+        ("color_range", "tv"),
+        ("color_space", "bt709"),
+        ("color_primaries", "bt709"),
+        ("color_transfer", "bt709"),
+    ] {
+        assert_eq!(
+            observed["streams"][0][field], expected,
+            "Original NVENC fixture {field}"
+        );
+    }
     let original = accepted(
         cli,
         scope,

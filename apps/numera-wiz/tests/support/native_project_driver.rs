@@ -10,7 +10,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-struct NativeProjects<'a> {
+pub(super) struct NativeProjects<'a> {
     pub(super) root: &'a Path,
     pub(super) evidence: &'a Path,
     pub(super) window: &'a mut String,

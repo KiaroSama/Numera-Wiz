@@ -564,7 +564,14 @@ fn through_edit_tracks<R: ProjectRead>(
         let fields: BTreeMap<String, Box<serde_json::value::RawValue>> =
             serde_json::from_str(&entity.payload_json)
                 .map_err(|error| invalid(error.to_string()))?;
-        if !entity.extensions.is_empty()
+        if entity
+            .extensions
+            .keys()
+            .any(|key| key != effects::CLIP_EFFECTS_EXTENSION)
+            || entity
+                .clip_effects()?
+                .iter()
+                .any(|item| matches!(item.effect, effects::PictureEffect::DipToBlack { .. }))
             || entity
                 .references
                 .iter()

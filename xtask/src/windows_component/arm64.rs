@@ -402,19 +402,53 @@ fn corresponding_sources(
             .arg(baseline),
     )
     .context("Archive the pinned Windows ARM64 port recipes with Git")?;
+    // The pinned vcpkg MSYS acquisition verifies SHA-512 before extracting the
+    // GNU tar package. This owned MSYS root also supplies FFmpeg's build shell.
+    let tar = work.join("downloads/tools/msys2/27ddd6925c777801/usr/bin/tar.exe");
+    let tar_metadata = fs::symlink_metadata(&tar).context("Locate vcpkg's pinned MSYS GNU tar")?;
+    ensure!(
+        tar_metadata.is_file()
+            && tar_metadata.len() == 511_486
+            && digest(&tar)?["sha256"]
+                == "df0582941d1f451a76337863ba1dc8d8986ad0faf44f0e5f5c34afeb43c36453",
+        "The staged GNU tar does not match the pinned MSYS package"
+    );
+    let tree_names = trees
+        .iter()
+        .map(|tree| {
+            tree.iter()
+                .map(|part| part.to_str().context("vcpkg archive path component"))
+                .collect::<Result<Vec<_>>>()
+                .map(|parts| parts.join("/"))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let system_root = system32.parent().context("Windows system root")?;
+    let tar_command = || {
+        let mut command = Command::new(&tar);
+        command
+            .current_dir(work)
+            .env_clear()
+            .env("SystemRoot", system_root)
+            .env("TEMP", work.join("temp"))
+            .env("TMP", work.join("temp"));
+        command
+    };
     let archive = work.join(SOURCE_ARCHIVE);
+    let archive_argument = format!("--file={SOURCE_ARCHIVE}");
     execute(
-        Command::new(system32.join("tar.exe"))
-            .args(["--create", "--format=pax", "--file"])
-            .arg(&archive)
-            .arg("-C")
-            .arg(work)
-            .arg("corresponding-source")
-            .arg("-C")
-            .arg(&buildtrees)
-            .args(&trees),
+        tar_command()
+            .args(["--create", "--format=pax", &archive_argument])
+            .args(["corresponding-source", "-C", "vcpkg/buildtrees", "--"])
+            .args(&tree_names),
     )
-    .context("Archive the Windows ARM64 corresponding source with System32 tar.exe")?;
+    .context("Archive the Windows ARM64 corresponding source with pinned GNU tar")?;
+    execute(
+        tar_command()
+            .args(["--list", &archive_argument, "--no-recursion", "--"])
+            .arg("corresponding-source/RECIPE.txt")
+            .args(&tree_names),
+    )
+    .context("Verify all Windows ARM64 source roots in the archive")?;
     Ok((
         json!({"archive":digest(&archive)?, "source_trees":trees.len(), "ports":ports.len()}),
         ffmpeg_license,

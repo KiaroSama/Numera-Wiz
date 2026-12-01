@@ -978,7 +978,8 @@ mod tests {
                 json!({"cmd":"Page.setInterceptFileChooserDialog","params":{"enabled":true}}),
             )
             .await;
-            driver(&client,&base,reqwest::Method::POST,&format!("{route}/actions"),json!({"actions":[{"type":"pointer","id":"mouse","parameters":{"pointerType":"mouse"},"actions":[{"type":"pointerMove","duration":0,"origin":"viewport","x":320,"y":94},{"type":"pause","duration":150},{"type":"pointerDown","button":0},{"type":"pause","duration":150},{"type":"pointerUp","button":0}]}]})).await;
+            // Center of the Choose media button in the 1440 × 861 Vazirmatn layout.
+            driver(&client,&base,reqwest::Method::POST,&format!("{route}/actions"),json!({"actions":[{"type":"pointer","id":"mouse","parameters":{"pointerType":"mouse"},"actions":[{"type":"pointerMove","duration":0,"origin":"viewport","x":322,"y":116},{"type":"pause","duration":150},{"type":"pointerDown","button":0},{"type":"pause","duration":150},{"type":"pointerUp","button":0}]}]})).await;
             tokio::time::sleep(Duration::from_millis(300)).await;
             let after_click = driver(
                 &client,

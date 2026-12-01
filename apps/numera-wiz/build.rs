@@ -4,8 +4,12 @@ use std::{env, fs, path::PathBuf};
 mod media_build;
 
 fn main() {
-    #[cfg(windows)]
-    embed_windows_icon();
+    let target = env::var("TARGET").expect("Cargo target");
+    if target.ends_with("-pc-windows-msvc") {
+        println!("cargo:rustc-link-arg-bin=numera-wiz=/STACK:8388608");
+        #[cfg(windows)]
+        embed_windows_icon(&target);
+    }
     media_build::generate();
     println!("cargo:rerun-if-env-changed=NW_EMBED_WEB_DIR");
     let destination =
@@ -86,11 +90,7 @@ fn main() {
 }
 
 #[cfg(windows)]
-fn embed_windows_icon() {
-    let target = env::var("TARGET").expect("Cargo target");
-    if !target.ends_with("-pc-windows-msvc") {
-        return;
-    }
+fn embed_windows_icon(target: &str) {
     const ICON: &str = "../../assets/branding/numera-wiz.ico";
     println!("cargo:rerun-if-changed={ICON}");
     let out = PathBuf::from(env::var_os("OUT_DIR").expect("OUT_DIR"));
@@ -98,7 +98,7 @@ fn embed_windows_icon() {
     fs::write(out.join("numera-wiz.rc"), "1 ICON \"numera-wiz.ico\"\n")
         .expect("Windows icon resource script");
     let compiler =
-        cc::windows_registry::find_tool(&target, "rc.exe").expect("Windows SDK resource compiler");
+        cc::windows_registry::find_tool(target, "rc.exe").expect("Windows SDK resource compiler");
     let status = compiler
         .to_command()
         .current_dir(&out)

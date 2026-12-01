@@ -53,9 +53,10 @@ fn scene_timestamps(data: &Value, expected: &[u32], scores: std::ops::Range<u64>
         "Unexpected scene candidate count"
     );
     for (event, at) in events.iter().zip(expected) {
+        let source_tick = (u64::from(*at) * 1000).to_string();
         ensure!(
             event["timestamp"] == time(*at)
-                && event["source_tick"] == (u64::from(*at) * 1000).to_string()
+                && event["source_tick"].as_str() == Some(source_tick.as_str())
                 && event["score_milli_percent"]
                     .as_u64()
                     .is_some_and(|score| scores.contains(&score)),
