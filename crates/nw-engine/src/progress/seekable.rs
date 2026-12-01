@@ -3,8 +3,8 @@ use super::{Parser, invalid, observe_process};
 use crate::{Observer, budget::Ticket, strict_gpu::NvidiaInvocation};
 use nw_domain::{DomainError, Result, execution::DeadlinePolicy};
 use nw_platform::process::{
-    AsyncChunkSink, ClosedSession, MediaProcessSession, RunOutput, SessionCharge, SessionPolicy,
-    SinkFuture, StdoutMode,
+    AsyncChunkSink, ClosedSession, MediaProcessSession, RunOutput, SeekableInvocationSpec,
+    SessionCharge, SessionPolicy, SinkFuture, StdoutMode,
 };
 use nw_platform::{
     claims::{NvidiaReservation, NvidiaReservationRequest},

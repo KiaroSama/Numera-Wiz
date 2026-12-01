@@ -125,7 +125,7 @@ async fn journey() {
     assert_eq!(asset["probe"]["streams"].as_array().unwrap().len(), 3);
     tokio::time::sleep(Duration::from_millis(500)).await;
     screenshot(&window, &evidence.join("native-loaded-workspace.png")).await;
-    click(&window, "331", "625").await;
+    click(&window, "322", "721").await;
     let started = Instant::now();
     let report_event = loop {
         let log = std::fs::read_to_string(root.join("logs/owner.jsonl")).unwrap();
@@ -268,11 +268,11 @@ async fn journey() {
     assert_eq!(manifest["sha256"], artifact.sha256);
     assert_eq!(manifest["encoded_byte_count"], artifact.bytes);
     std::fs::write(evidence.join("native-manifest.json"), serde_json::to_vec_pretty(&json!({"ui_completion_event":manifest_event,"manifest":manifest,"scope":"Actual Output details mouse input, canonical completion before the independent manifest query, and retained dialog screenshot"})).unwrap()).unwrap();
-    // Coordinates match the personally inspected CI75 Output details screenshot.
-    // Real pointer/keyboard input edits the destination and activates Save.
+    // The native Output details layout puts both Save attempts on these rows.
+    let (destination_y, save_y) = ("425", "474");
     let saved_path = evidence.join("native-client-saved-copy.mkv");
     assert!(!saved_path.exists());
-    click(&window, "300", "400").await;
+    click(&window, "300", destination_y).await;
     input(&["key", "--clearmodifiers", "ctrl+a"]).await;
     input(&[
         "type",
@@ -282,7 +282,7 @@ async fn journey() {
         saved_path.to_str().unwrap(),
     ])
     .await;
-    click(&window, "100", "436").await;
+    click(&window, "100", save_y).await;
     let started = Instant::now();
     loop {
         if saved_path.exists()
@@ -324,9 +324,9 @@ async fn journey() {
         "not_qualified":["native OS Save As picker", "other desktop platforms", "browser file handles"]
     })).unwrap()).unwrap();
     // A second actual Save uses the native OS picker, with an empty client field.
-    click(&window, "300", "400").await;
+    click(&window, "300", destination_y).await;
     input(&["key", "--clearmodifiers", "ctrl+a", "BackSpace"]).await;
-    click(&window, "100", "436").await;
+    click(&window, "100", save_y).await;
     let started = Instant::now();
     let picker = loop {
         let found = xdo(&["search", "--onlyvisible", "--name", "^Save"]).await;

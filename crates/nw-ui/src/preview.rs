@@ -33,7 +33,6 @@ impl WizApp {
                 egui::ColorImage::from_rgba_unmultiplied([1, 1], &[0, 0, 0, 255]),
                 egui::TextureOptions::LINEAR,
             )),
-            ..Default::default()
         };
     }
 

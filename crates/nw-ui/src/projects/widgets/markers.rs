@@ -127,11 +127,9 @@ impl WizApp {
                         .char_limit(nw_domain::projects::MAX_MARKER_COMMENT_BYTES)
                         .desired_rows(2),
                 );
-                if editing {
-                    if ui.button("Cancel edit").clicked() {
-                        self.projects.clear_marker_edit();
-                        return;
-                    }
+                if editing && ui.button("Cancel edit").clicked() {
+                    self.projects.clear_marker_edit();
+                    return;
                 }
                 let submit = if editing { "Save marker" } else { "Add marker" };
                 if ui.button(submit).clicked() {

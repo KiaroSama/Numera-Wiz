@@ -19,7 +19,7 @@ pub(super) use tests::{exercise_real_snapshot_lifetime, input_contract_parser_co
 
 struct QueryBinding {
     params: String,
-    preset: Option<asset_presets::Options>,
+    preset: Option<domain::asset_presets::Options>,
     bytes: usize,
 }
 
@@ -102,7 +102,7 @@ impl Service {
         if query.preset_id.is_some()
             && policy
                 .as_ref()
-                .is_some_and(|profile| !profile.allows_command(asset_presets::LIST))
+                .is_some_and(|profile| !profile.allows_command(domain::asset_presets::LIST))
         {
             return Err(DomainError::new(
                 "PERMISSION_DENIED",

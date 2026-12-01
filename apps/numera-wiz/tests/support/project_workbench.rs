@@ -6,8 +6,8 @@ use serde_json::{Value, json};
 use std::{future::Future, time::Instant};
 
 pub const OBSERVER_PREFIX: &str = "project-observer-";
-// Current native/Chrome captures place this shared Cleanup control at y602.
-pub const REVIEW_CLEANUP_BUTTON: (u32, u32) = (331, 602);
+// The Review cleanup plan button is centered on this row in the 1440 × 861 layout.
+pub const REVIEW_CLEANUP_BUTTON: (u32, u32) = (331, 694);
 const PAGE: usize = 128;
 const PROJECT_COMMANDS: [&str; 13] = [
     "projects.list",
