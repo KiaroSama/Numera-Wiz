@@ -755,7 +755,17 @@
       "subject_id": "WP12",
       "subject_kind": "work_package",
       "status": "in_progress",
-      "evidence": []
+      "evidence": [
+        {
+          "boundary": "portable_windows_arm64_cpu_first_export",
+          "commit": "d9c06c8945a27ab72649b8965a96cf488ec4f612",
+          "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/46573685609/job/142392182546",
+          "artifact_sha256": "fc2b4299f7338ea386a54a0e5b8ca840f675c53843ec866c9fcf9e84bb91ddfa",
+          "asserted_domain": "Native Windows ARM64 portable package, CPU launch and first export",
+          "platforms": ["windows-11-arm"],
+          "observed_outcome": "The package ran with embedded ARM64 FFmpeg and ffprobe and published its first CPU video export. Independent archive inspection confirmed the executable identity, observed helper digests and all 22 corresponding-source roots. Shared workspace and platform tests still failed on the same run."
+        }
+      ]
     },
     {
       "subject_id": "domain.exact_time",
@@ -946,6 +956,15 @@
           "artifact_sha256": "1d1bafa1cef444b1d34082ea03747565896c5f94e9e392746ba9d7e0e519a095",
           "report": "docs/development/evidence/artifact-http-ci54.json",
           "observed_outcome": "Produced 268633400-byte valid media output transferred incrementally through the authenticated owner; measured process high-water mark 34980 KiB. Live job Read/bearer withdrawal and disconnect cleanup passed. Not full aggregate R20 or packaged qualification."
+        },
+        {
+          "boundary": "scoped_cli_and_authenticated_http_copy",
+          "commit": "d9c06c8945a27ab72649b8965a96cf488ec4f612",
+          "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/46573685609/job/142422265561",
+          "artifact_sha256": "a8134f338f70645e71835732afdc97f7e5624aac282193be45fcabd8962d8a2c",
+          "asserted_domain": "Hosted Linux CLI save and authenticated application HTTP artifact delivery",
+          "platforms": ["ubuntu-24.04"],
+          "observed_outcome": "Both paths matched the same 268633400 bytes and SHA-256. Owner and CLI measured high-water marks were 100816 KiB and 71332 KiB. The receipt confirms revocation during transfer, index cleanup and cancellation before client publication."
         }
       ]
     },

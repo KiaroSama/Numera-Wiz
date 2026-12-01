@@ -1,0 +1,189 @@
+//! Typed sequence marker commands.
+use super::*;
+
+#[derive(Subcommand)]
+pub enum Markers {
+    Place {
+        #[command(flatten)]
+        context: WriteContext,
+        #[arg(long)]
+        sequence: String,
+        #[arg(long)]
+        name: String,
+        #[arg(long)]
+        at: String,
+        #[arg(long, default_value = "0")]
+        length: String,
+        #[arg(long, default_value = "blue", value_parser = ["blue", "green", "orange", "red", "violet"])]
+        color: String,
+        #[arg(long, value_parser = ["standard", "cue"])]
+        kind: Option<String>,
+        /// A UTF-8 comment stored with the marker.
+        #[arg(long)]
+        comment: Option<String>,
+    },
+    /// Update an existing sequence marker without changing its ID.
+    Update {
+        #[command(flatten)]
+        context: WriteContext,
+        #[arg(long)]
+        sequence: String,
+        #[arg(long)]
+        marker: String,
+        #[arg(long)]
+        name: String,
+        #[arg(long)]
+        at: String,
+        #[arg(long)]
+        length: String,
+        #[arg(long, value_parser = ["blue", "green", "orange", "red", "violet"])]
+        color: String,
+        /// Choose a new kind. Omit it to keep the existing kind.
+        #[arg(long, value_parser = ["standard", "cue"])]
+        kind: Option<String>,
+        /// A UTF-8 comment. Omit it to clear the current comment.
+        #[arg(long)]
+        comment: Option<String>,
+    },
+    Remove {
+        #[command(flatten)]
+        context: WriteContext,
+        #[arg(long)]
+        sequence: String,
+        #[arg(long)]
+        marker: String,
+    },
+    WaveProjection {
+        #[arg(long)]
+        project: String,
+        #[arg(long)]
+        clip: String,
+        #[arg(long)]
+        revision: String,
+    },
+}
+
+#[cfg(test)]
+pub(in crate::human) fn exercise() {
+    use clap::Parser;
+
+    #[derive(Parser)]
+    struct MarkerCli {
+        #[command(subcommand)]
+        command: Markers,
+    }
+
+    let id = "11111111-1111-4111-8111-111111111111";
+    let cli = MarkerCli::try_parse_from([
+        "markers",
+        "place",
+        "--project",
+        id,
+        "--sequence",
+        id,
+        "--expected-revision",
+        "8",
+        "--name",
+        "Dialogue cue",
+        "--at",
+        "1/25",
+        "--kind",
+        "cue",
+        "--comment",
+        "Dialogue pickup",
+        "--replay-scope",
+        "retained-scope",
+        "--idempotency-key",
+        "dialogue-cue",
+    ])
+    .unwrap();
+    let request = cli.command.prepare().unwrap();
+    assert_eq!(request.command.id, "markers.place");
+    assert_eq!(
+        request.project.unwrap().expected_revision.as_deref(),
+        Some("8")
+    );
+    assert_eq!(request.idempotency_key.as_deref(), Some("dialogue-cue"));
+    let input: model::SequenceMarkerInput = serde_json::from_value(request.params).unwrap();
+    assert_eq!(input.kind, model::MarkerKind::Cue);
+    assert_eq!(input.comment.as_deref(), Some("Dialogue pickup"));
+}
+impl Markers {
+    pub(in crate::human) fn prepare(self) -> Result<Request> {
+        match self {
+            Self::Place {
+                context,
+                sequence,
+                name,
+                at,
+                length,
+                color,
+                kind,
+                comment,
+            } => {
+                model::validate_id(&sequence)?;
+                model::label(&name)?;
+                let mut params = json!({"sequence_id":sequence,"name":name,
+                    "at":rational(&at)?,"length":rational(&length)?,"color":color});
+                if let Some(kind) = kind {
+                    params["kind"] = json!(kind);
+                }
+                if let Some(comment) = comment {
+                    params["comment"] = json!(comment);
+                }
+                context.request("markers.place", params)
+            }
+            Self::Update {
+                context,
+                sequence,
+                marker,
+                name,
+                at,
+                length,
+                color,
+                kind,
+                comment,
+            } => {
+                model::label(&name)?;
+                let mut params = json!({
+                    "sequence_id":model::EntityId::parse(sequence)?,
+                    "marker_id":model::EntityId::parse(marker)?,
+                    "name":name,"at":rational(&at)?,"length":rational(&length)?,
+                    "color":color,"comment":comment
+                });
+                if let Some(kind) = kind {
+                    params["kind"] = json!(kind);
+                }
+                context.request(model::MARKER_UPDATE, params)
+            }
+            Self::Remove {
+                context,
+                sequence,
+                marker,
+            } => {
+                model::validate_id(&sequence)?;
+                model::validate_id(&marker)?;
+                context.request(
+                    "markers.remove",
+                    json!({"sequence_id":sequence,"marker_id":marker}),
+                )
+            }
+            Self::WaveProjection {
+                project,
+                clip,
+                revision,
+            } => {
+                model::validate_id(&clip)?;
+                read_request(
+                    ReadContext {
+                        project,
+                        revision: Some(revision),
+                        replace_snapshot: None,
+                    },
+                    "markers.wave_projection",
+                    json!({"clip_id":clip}),
+                )
+            }
+        }
+    }
+}

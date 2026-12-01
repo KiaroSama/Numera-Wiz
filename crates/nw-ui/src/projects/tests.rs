@@ -157,6 +157,8 @@ pub(crate) fn controller_cases() {
     editor_parity::cases();
     lane_gestures::cases();
     structured_shortcuts_use_the_cli_request();
+    reverse_match_preserves_source_marks();
+    explicit_labels_capture_exact_project_targets();
 }
 
 fn structured_shortcuts_use_the_cli_request() {
@@ -1913,6 +1915,105 @@ fn group_selection_ready(count: usize) -> (WizApp, Arc<MockJsonClient>, egui::Co
     app.receive(&ctx);
     selected_detail(&mut app, &port, &ctx, SELECT_TICKET, "1", 0);
     (app, port, ctx)
+}
+
+fn reverse_match_preserves_source_marks() {
+    let (mut app, port, ctx) = group_selection_ready(2);
+    let mut asset = fixture_asset();
+    asset.id = "00000000-0000-4000-8000-000000000057".into();
+    asset.identity.sha256 = "f1".repeat(32);
+    let input = nw_domain::projects::reverse_match::Input {
+        sequence_id: nw_domain::projects::EntityId::parse(SELECT_SEQUENCE).unwrap(),
+        track_id: nw_domain::projects::EntityId::parse(SELECT_TRACK).unwrap(),
+        revision: Revision::parse("1").unwrap(),
+        asset_id: asset.id.clone(),
+        source_sha256: asset.identity.sha256.clone(),
+        stream_index: 7,
+        frame_index: 2,
+    };
+    app.fixture_project_source_frame(&asset.id, 7, 2, &ctx);
+    app.projects.asset = Some(Arc::new(asset));
+    app.projects.stream = Some(7);
+    app.projects.source_form = true;
+    app.projects.forms.registered = true;
+    app.projects.forms.asset_relative = true;
+    app.projects.forms.source_start = forms::ExactForm::new("1", "4");
+    app.projects.forms.source_end = forms::ExactForm::new("3", "4");
+    let projected_clip = app.projects.group.as_ref().unwrap().viewport.items[1]
+        .id
+        .clone();
+    let result = json!({"project_id":PROJECT,"selection":input,"clip_id":projected_clip,
+        "source_pts":{"num":"1","den":"2"},"timeline_at":{"num":"61","den":"25"}});
+    let mut unrelated = result.clone();
+    unrelated["selection"]["frame_index"] = json!(3);
+    let before = app.projects.forms.preview_at.value().unwrap();
+    app.submit_project_reverse_match(input.clone(), &ctx);
+    assert_eq!(port.complete(unrelated).params, json!(input));
+    app.receive(&ctx);
+    assert_eq!(app.projects.forms.preview_at.value().unwrap(), before);
+    assert!(app.projects.source_form && port.empty());
+
+    app.submit_project_reverse_match(input, &ctx);
+    let request = port.complete(result);
+    assert_eq!(
+        request.command.id,
+        nw_domain::projects::reverse_match::COMMAND
+    );
+    assert_eq!(request.project.unwrap().id, PROJECT);
+    app.receive(&ctx);
+    assert_eq!(
+        app.projects.forms.preview_at.value().unwrap(),
+        Rational::new(61, 25).unwrap()
+    );
+    assert_eq!(
+        app.projects.forms.source_start.value().unwrap(),
+        Rational::new(1, 4).unwrap()
+    );
+    assert_eq!(
+        app.projects.forms.source_end.value().unwrap(),
+        Rational::new(3, 4).unwrap()
+    );
+    assert!(app.projects.forms.asset_relative);
+    assert!(!app.projects.source_form);
+    let Some(Navigation::Open(view)) = &app.projects.navigation else {
+        panic!("Reverse match must select the exact clip at its captured revision");
+    };
+    assert_eq!(view.clip.as_deref(), Some(projected_clip.as_str()));
+    assert_eq!(view.revision.as_deref(), Some("1"));
+}
+
+fn explicit_labels_capture_exact_project_targets() {
+    use nw_domain::projects::asset_labels::{LabelId, UPDATE};
+    let (mut app, port, ctx) = group_selection_ready(2);
+    let ids = app
+        .projects
+        .group
+        .as_ref()
+        .unwrap()
+        .viewport
+        .items
+        .iter()
+        .map(|row| row.id.clone())
+        .collect::<Vec<_>>();
+    app.update_project_labels(ids.clone(), LabelId::Cerulean, &ctx);
+    let (request, reply) = port.pop();
+    assert_eq!(request.command.id, UPDATE);
+    assert_eq!(
+        request.params,
+        json!({"target_ids":ids,"label_id":"cerulean"})
+    );
+    let reference = request.project.as_ref().unwrap();
+    assert_eq!(reference.id, PROJECT);
+    assert_eq!(reference.expected_revision.as_deref(), Some("1"));
+    assert!(app.projects.stale);
+    reply(Err("Label acknowledgement was interrupted".into()));
+    app.receive(&ctx);
+    app.retry_pending(&ctx);
+    let (retried, _) = port.pop();
+    assert_eq!(retried.params, request.params);
+    assert_eq!(retried.request_id, request.request_id);
+    assert_eq!(retried.idempotency_key, request.idempotency_key);
+    assert_eq!(retried.replay_scope, request.replay_scope);
 }
 
 fn verify_source_relink_controller() {

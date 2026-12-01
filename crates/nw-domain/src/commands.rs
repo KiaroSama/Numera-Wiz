@@ -202,6 +202,7 @@ impl ProjectContextRule {
 fn project_context(id: &str) -> ProjectContextRule {
     match id {
         "projects.inspect"
+        | crate::projects::package_plan::COMMAND
         | crate::projects::asset_query::COMMAND
         | crate::viewport::OPEN
         | crate::projects::notes::GET
@@ -212,6 +213,7 @@ fn project_context(id: &str) -> ProjectContextRule {
         | crate::projects::clipboard::COPY
         | "markers.wave_projection"
         | crate::projects::through_edits::COMMAND
+        | crate::projects::reverse_match::COMMAND
         | "timeline.render"
         | "timeline.preview_frame"
         | crate::preview::FRAME_EXPORT_COMMAND
@@ -230,10 +232,12 @@ fn project_context(id: &str) -> ProjectContextRule {
         | crate::projects::BIN_UPDATE
         | crate::projects::notes::UPDATE
         | crate::projects::asset_log::UPDATE
+        | crate::projects::asset_labels::UPDATE
         | crate::projects::relink::APPLY
         | crate::projects::captions::UPDATE
         | crate::projects::captions::SPLIT
         | crate::projects::captions::RETIME
+        | crate::projects::captions::MERGE
         | "sequences.create"
         | "clips.place"
         | "clips.place_patched"
@@ -290,7 +294,7 @@ fn result_schema(id: &str) -> Option<Value> {
         crate::viewport::DETACH => {
             Some(serde_json::to_value(schema_for!(crate::viewport::Detached)).expect("schema"))
         }
-        crate::viewport::PAGE => {
+        crate::viewport::PAGE | crate::viewport::TRACK_HEIGHTS => {
             Some(serde_json::to_value(schema_for!(crate::viewport::Ack)).expect("schema"))
         }
         "effects.add" | "effects.update" | "effects.remove" => {
@@ -326,9 +330,18 @@ fn result_schema(id: &str) -> Option<Value> {
             serde_json::to_value(schema_for!(crate::audio_analysis::AudioTrackReport))
                 .expect("schema"),
         ),
-        "media.encode" | "media.retime" | "media.join" | "audio.edit" | "audio.normalize"
-        | "subtitles.burn" | "media.cut" | "streams.add" | "streams.replace"
-        | "streams.extract" | "jobs.plan" => {
+        "media.encode"
+        | "media.retime"
+        | "media.join"
+        | "audio.edit"
+        | "audio.normalize"
+        | "subtitles.burn"
+        | "media.cut"
+        | "streams.add"
+        | "streams.replace"
+        | "streams.extract"
+        | "jobs.plan"
+        | crate::video_signaling::COMMAND => {
             Some(serde_json::to_value(schema_for!(crate::views::PlanReview)).expect("schema"))
         }
         "streams.extract.batch_plan" | "media.split_plan" => Some(
@@ -435,7 +448,8 @@ fn result_schema(id: &str) -> Option<Value> {
         crate::projects::notes::UPDATE
         | crate::projects::captions::UPDATE
         | crate::projects::captions::SPLIT
-        | crate::projects::captions::RETIME => Some(contracts::edit(EditResult::Move)),
+        | crate::projects::captions::RETIME
+        | crate::projects::captions::MERGE => Some(contracts::edit(EditResult::Move)),
         crate::projects::relink::REVIEW => Some(
             serde_json::to_value(schema_for!(crate::projects::relink::Review)).expect("schema"),
         ),
@@ -447,7 +461,9 @@ fn result_schema(id: &str) -> Option<Value> {
             serde_json::to_value(schema_for!(crate::projects::asset_log::Observation))
                 .expect("schema"),
         ),
-        crate::projects::asset_log::UPDATE => Some(contracts::edit(EditResult::Move)),
+        crate::projects::asset_log::UPDATE | crate::projects::asset_labels::UPDATE => {
+            Some(contracts::edit(EditResult::Move))
+        }
         crate::events::LIST => {
             Some(serde_json::to_value(schema_for!(crate::events::Page)).expect("schema"))
         }
@@ -455,7 +471,18 @@ fn result_schema(id: &str) -> Option<Value> {
             Some(serde_json::to_value(schema_for!(crate::events::Cleared)).expect("schema"))
         }
         "projects.inspect" => Some(contracts::inspect(false)),
+        crate::projects::package_plan::COMMAND => Some(
+            serde_json::to_value(schema_for!(crate::projects::package_plan::Preview))
+                .expect("schema"),
+        ),
         crate::projects::asset_query::COMMAND => Some(contracts::bin_page()),
+        crate::projects::asset_presets::LIST
+        | crate::projects::asset_presets::SAVE
+        | crate::projects::asset_presets::RENAME
+        | crate::projects::asset_presets::REMOVE => Some(
+            serde_json::to_value(schema_for!(crate::projects::asset_presets::Catalog))
+                .expect("schema"),
+        ),
         "sequences.inspect" => Some(contracts::inspect(true)),
         "bins.add" | crate::projects::BIN_UPDATE => Some(contracts::edit(EditResult::Bin)),
         "sequences.create" => Some(contracts::edit(EditResult::Sequence)),
@@ -489,6 +516,10 @@ fn result_schema(id: &str) -> Option<Value> {
         "markers.place" => Some(contracts::edit(EditResult::Marker)),
         crate::projects::MARKER_UPDATE => Some(contracts::edit(EditResult::MarkerUpdate)),
         "markers.remove" => Some(contracts::edit(EditResult::Remove)),
+        crate::projects::reverse_match::COMMAND => Some(
+            serde_json::to_value(schema_for!(crate::projects::reverse_match::Match))
+                .expect("schema"),
+        ),
         crate::projects::through_edits::COMMAND => {
             let mut schema =
                 serde_json::to_value(schema_for!(crate::projects::through_edits::Matches))
@@ -661,6 +692,12 @@ fn build_registry() -> Vec<Descriptor> {
             crate::projects::views::InspectInput
         ),
         row!(
+            crate::projects::package_plan::COMMAND,
+            "Preview direct registered whole-file sources for one sequence at an exact revision",
+            Query,
+            crate::projects::package_plan::Input
+        ),
+        row!(
             "bins.add",
             "Create an empty child bin in a committed project",
             DurableMutation,
@@ -707,6 +744,12 @@ fn build_registry() -> Vec<Descriptor> {
             "Set one captured SubRip cue interval while preserving the text",
             DurableMutation,
             crate::projects::captions::RetimeInput
+        ),
+        row!(
+            crate::projects::captions::MERGE,
+            "Merge consecutive captured SubRip cues with explicit text and gap policies",
+            DurableMutation,
+            crate::projects::captions::MergeInput
         ),
         row!(
             "timeline.render",
@@ -773,6 +816,12 @@ fn build_registry() -> Vec<Descriptor> {
             "Page an authorized live timeline viewport without changing the project",
             VolatileSession,
             crate::viewport::Page
+        ),
+        row!(
+            crate::viewport::TRACK_HEIGHTS,
+            "Adjust the picture or audio lane height of an authorized live timeline viewport",
+            VolatileSession,
+            crate::viewport::ResizeTracks
         ),
         row!(
             crate::shortcuts::INSPECT,
@@ -998,9 +1047,39 @@ fn build_registry() -> Vec<Descriptor> {
         ),
         row!(
             crate::projects::asset_query::COMMAND,
-            "Filter a bounded page of items in the captured project or a selected bin",
+            "Filter a captured page directly or through a saved asset view preset",
             Query,
             crate::projects::asset_query::Input
+        ),
+        row!(
+            crate::projects::asset_presets::LIST,
+            "List your saved asset view presets and their settings revision",
+            Query,
+            Empty
+        ),
+        row!(
+            crate::projects::asset_presets::SAVE,
+            "Save a new asset view preset at the expected settings revision",
+            DurableMutation,
+            crate::projects::asset_presets::Save
+        ),
+        row!(
+            crate::projects::asset_presets::RENAME,
+            "Rename one saved asset view at the expected settings revision",
+            DurableMutation,
+            crate::projects::asset_presets::Rename
+        ),
+        row!(
+            crate::projects::asset_presets::REMOVE,
+            "Remove one saved asset view at the expected settings revision",
+            DurableMutation,
+            crate::projects::asset_presets::Remove
+        ),
+        row!(
+            crate::projects::asset_labels::UPDATE,
+            "Apply one color label to explicit project items and timeline occurrences",
+            DurableMutation,
+            crate::projects::asset_labels::UpdateInput
         ),
         row!(
             "assets.metadata.inspect",
@@ -1091,6 +1170,12 @@ fn build_registry() -> Vec<Descriptor> {
             "Remove a marker from its owning sequence",
             DurableMutation,
             crate::projects::SequenceMarkerTarget
+        ),
+        row!(
+            crate::projects::reverse_match::COMMAND,
+            "Find a decoded original frame on one committed timeline track",
+            Query,
+            crate::projects::reverse_match::Input
         ),
         row!(
             crate::projects::through_edits::COMMAND,
@@ -1613,6 +1698,12 @@ fn build_registry() -> Vec<Descriptor> {
             "Review a stream-copy plan for selected container or stream tags",
             Query,
             crate::metadata::PatchInput
+        ),
+        row!(
+            crate::video_signaling::COMMAND,
+            "Review an AVC range signal change with native decoded sample equality",
+            Query,
+            crate::video_signaling::Input
         ),
         row!(
             "streams.clean.report",
@@ -2325,11 +2416,17 @@ pub const ACTIVE_COMMANDS: &[&str] = &[
     "projects.list",
     "projects.create",
     "projects.inspect",
+    crate::projects::package_plan::COMMAND,
     "bins.add",
     crate::projects::BIN_UPDATE,
     crate::projects::asset_query::COMMAND,
+    crate::projects::asset_presets::LIST,
+    crate::projects::asset_presets::SAVE,
+    crate::projects::asset_presets::RENAME,
+    crate::projects::asset_presets::REMOVE,
     crate::projects::notes::GET,
     crate::projects::notes::UPDATE,
+    crate::projects::asset_labels::UPDATE,
     crate::projects::asset_log::INSPECT,
     crate::projects::asset_log::UPDATE,
     crate::projects::relink::REVIEW,
@@ -2338,6 +2435,7 @@ pub const ACTIVE_COMMANDS: &[&str] = &[
     crate::projects::captions::UPDATE,
     crate::projects::captions::SPLIT,
     crate::projects::captions::RETIME,
+    crate::projects::captions::MERGE,
     "sequences.inspect",
     "sequences.create",
     "timeline.render",
@@ -2369,6 +2467,7 @@ pub const ACTIVE_COMMANDS: &[&str] = &[
     crate::viewport::ATTACH,
     crate::viewport::DETACH,
     crate::viewport::PAGE,
+    crate::viewport::TRACK_HEIGHTS,
     "clips.place_patched",
     "clips.move",
     crate::projects::clipboard::COPY,
@@ -2396,6 +2495,7 @@ pub const ACTIVE_COMMANDS: &[&str] = &[
     "markers.remove",
     crate::scene_analysis::APPLY_COMMAND,
     crate::scene_analysis::PLACE_COMMAND,
+    crate::projects::reverse_match::COMMAND,
     crate::projects::through_edits::COMMAND,
     "markers.wave_projection",
     "history.undo",
@@ -2475,6 +2575,7 @@ pub const ACTIVE_COMMANDS: &[&str] = &[
     "chapters.import",
     "disposition.patch",
     "metadata.patch",
+    crate::video_signaling::COMMAND,
     "assets.register",
     crate::projects::import_place::COMMAND,
     "assets.register_folder",

@@ -211,7 +211,7 @@ impl WizApp {
             if !draft.track.cues.is_empty() {
                 let clean = draft.document == draft.captured.document
                     && draft.language == draft.captured.language;
-                ui.collapsing("Edit cue timing", |ui| {
+                ui.collapsing("Edit committed cues", |ui| {
                     if !clean {
                         ui.label("Apply or reset the draft to edit committed cues.");
                     }

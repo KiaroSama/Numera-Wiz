@@ -577,6 +577,8 @@ async fn actual_copy_and_order_metadata_remux() {
     let scenes = scene_analysis::exercise(&engine, directory.path(), &token).await;
     check_normalized_pair(&engine, &media, &token).await;
     mixed_render::exercise(&engine, &media, &token).await;
+    let edited_frame = mixed_render::anamorphic::exercise(&engine, &media, &token).await;
+    eprintln!("Edited sequence frame: {edited_frame}");
     let monitor_workspace =
         nw_platform::security::private_directory(&directory.path().join("monitor-fixture"))
             .unwrap();

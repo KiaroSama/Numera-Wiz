@@ -787,6 +787,8 @@ fn spawn_owned(
 pub(crate) fn compute_environment_cases() {
     const GPU: &str = "GPU-174da9ba-1922-dc19-0997-122f7926f184";
     gpu_device::observation_cases(GPU);
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    crate::claims::reservation_cases(GPU);
     for invalid in [
         "0",
         "GPU-",

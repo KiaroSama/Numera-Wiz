@@ -1,4 +1,6 @@
 //! Inspect component declarations and exercise fixed encode/decode paths.
+#[cfg(all(windows, target_arch = "x86_64"))]
+mod nvidia;
 use crate::{Engine, blocking, media};
 use nw_domain::{
     DomainError, Result,
@@ -294,6 +296,34 @@ impl Engine {
         }
     }
 
+    async fn encode_capability_frame(
+        &self,
+        probe: VideoProbe,
+        encode: &[String],
+        limit: usize,
+        cancel: CancellationToken,
+    ) -> Result<Vec<u8>> {
+        #[cfg(all(windows, target_arch = "x86_64"))]
+        if let Some(encoder) = probe.nvidia_encoder() {
+            return self
+                .encode_native_nvenc_probe(encoder, encode.to_vec(), limit, cancel)
+                .await;
+        }
+        #[cfg(not(all(windows, target_arch = "x86_64")))]
+        let _ = probe;
+        let ticket = self.process_budget.acquire(&cancel).await?;
+        let encoded = process::run_with_output_limits(
+            Path::new(&self.ffmpeg.path),
+            encode,
+            Duration::from_secs(5),
+            limit,
+            4096,
+            cancel,
+        )
+        .await;
+        Ok(ticket.finish(encoded)?.stdout)
+    }
+
     async fn observe_video(
         &self,
         probe: VideoProbe,
@@ -340,17 +370,9 @@ impl Engine {
             "pipe:1",
         ]
         .map(String::from);
-        let ticket = self.process_budget.acquire(&cancel).await?;
-        let encoded = process::run_with_output_limits(
-            ffmpeg,
-            &encode,
-            Duration::from_secs(5),
-            encode_limit,
-            4096,
-            cancel.clone(),
-        )
-        .await;
-        let bytes = ticket.finish(encoded)?.stdout;
+        let bytes = self
+            .encode_capability_frame(probe, &encode, encode_limit, cancel.clone())
+            .await?;
         let input = blocking(move || {
             let mut input = tempfile::tempfile().map_err(io_error)?;
             input.write_all(&bytes).map_err(io_error)?;

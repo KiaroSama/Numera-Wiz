@@ -5,6 +5,9 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
+mod channel_matrix;
+pub use channel_matrix::{ChannelMixSettings, MAX_CHANNEL_MIX_BASIS_POINTS};
+
 pub const CLIP_EFFECTS_EXTENSION: &str = "numera_clip_effects_v1";
 pub const MAX_EFFECTS: usize = 4;
 pub const MAX_ENABLE_KEYS: usize = 16;
@@ -12,6 +15,15 @@ pub const MAX_BRIGHTNESS_STEPS: i16 = 255;
 pub const MAX_CONTRAST_BASIS_POINTS: u16 = 40_000;
 pub const MAX_CROP_BASIS_POINTS: u16 = 9_999;
 pub const MAX_POSITION_BASIS_POINTS: i16 = 10_000;
+pub const MIN_POSTERIZE_LEVELS: u8 = 2;
+pub const DEFAULT_POSTERIZE_LEVELS: u8 = 7;
+pub const MIN_GAMMA_EXPONENT_TENTHS: u8 = 1;
+pub const MAX_GAMMA_EXPONENT_TENTHS: u8 = 28;
+pub const IDENTITY_GAMMA_EXPONENT_TENTHS: u8 = 10;
+pub const MIN_LEVELS_GAMMA_HUNDREDTHS: u16 = 10;
+pub const MAX_LEVELS_GAMMA_HUNDREDTHS: u16 = 1000;
+pub const DEFAULT_LEVELS_GAMMA_HUNDREDTHS: u16 = 100;
+pub const MAX_TINT_AMOUNT_BASIS_POINTS: u16 = 10_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -26,6 +38,60 @@ pub enum InvertChannels {
 #[serde(rename_all = "snake_case")]
 pub enum SignalDomain {
     Rgb8,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct LevelsSettings {
+    pub input_black: u8,
+    pub input_white: u8,
+    pub output_black: u8,
+    pub output_white: u8,
+    #[schemars(range(min = 10, max = 1000))]
+    pub gamma_hundredths: u16,
+}
+
+impl Default for LevelsSettings {
+    fn default() -> Self {
+        Self {
+            input_black: 0,
+            input_white: 255,
+            output_black: 0,
+            output_white: 255,
+            gamma_hundredths: DEFAULT_LEVELS_GAMMA_HUNDREDTHS,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SrgbTintSettings {
+    pub black_rgb: [u8; 3],
+    pub white_rgb: [u8; 3],
+    #[schemars(range(max = 10000))]
+    pub amount_basis_points: u16,
+}
+
+impl Default for SrgbTintSettings {
+    fn default() -> Self {
+        Self {
+            black_rgb: [0; 3],
+            white_rgb: [255; 3],
+            amount_basis_points: MAX_TINT_AMOUNT_BASIS_POINTS,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum MonochromeMethod {
+    LuminanceMatrix,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum MonochromeSignal {
+    Srgb8,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema, Default)]
@@ -125,6 +191,61 @@ pub enum PictureEffect {
         #[schemars(length(max = 16))]
         enable_keys: Vec<EnableKeyframe>,
     },
+    #[serde(rename = "nw.video.color.monochrome")]
+    Monochrome {
+        method: MonochromeMethod,
+        signal_domain: MonochromeSignal,
+        bypass: bool,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        #[schemars(length(max = 16))]
+        enable_keys: Vec<EnableKeyframe>,
+    },
+    #[serde(rename = "nw.video.color.posterize")]
+    Posterize {
+        signal_domain: SignalDomain,
+        #[schemars(range(min = 2, max = 255))]
+        levels: u8,
+        bypass: bool,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        #[schemars(length(max = 16))]
+        enable_keys: Vec<EnableKeyframe>,
+    },
+    #[serde(rename = "nw.video.color.gamma")]
+    Gamma {
+        signal_domain: SignalDomain,
+        #[schemars(range(min = 1, max = 28))]
+        exponent_tenths: u8,
+        bypass: bool,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        #[schemars(length(max = 16))]
+        enable_keys: Vec<EnableKeyframe>,
+    },
+    #[serde(rename = "nw.video.color.levels")]
+    Levels {
+        signal_domain: SignalDomain,
+        settings: LevelsSettings,
+        bypass: bool,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        #[schemars(length(max = 16))]
+        enable_keys: Vec<EnableKeyframe>,
+    },
+    #[serde(rename = "nw.video.color.two_color_tint")]
+    TwoColorTint {
+        settings: SrgbTintSettings,
+        bypass: bool,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        #[schemars(length(max = 16))]
+        enable_keys: Vec<EnableKeyframe>,
+    },
+    #[serde(rename = "nw.video.color.channel_matrix")]
+    ChannelMix {
+        signal_domain: SignalDomain,
+        settings: ChannelMixSettings,
+        bypass: bool,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        #[schemars(length(max = 16))]
+        enable_keys: Vec<EnableKeyframe>,
+    },
     #[serde(rename = "nw.video.geometry.flip_horizontal")]
     FlipHorizontal {
         bypass: bool,
@@ -164,6 +285,12 @@ impl PictureEffect {
         match self {
             Self::Invert { .. } => "nw.video.color.invert_channels",
             Self::BrightnessContrast { .. } => "nw.video.color.brightness_contrast",
+            Self::Monochrome { .. } => "nw.video.color.monochrome",
+            Self::Posterize { .. } => "nw.video.color.posterize",
+            Self::Gamma { .. } => "nw.video.color.gamma",
+            Self::Levels { .. } => "nw.video.color.levels",
+            Self::TwoColorTint { .. } => "nw.video.color.two_color_tint",
+            Self::ChannelMix { .. } => "nw.video.color.channel_matrix",
             Self::FlipHorizontal { .. } => "nw.video.geometry.flip_horizontal",
             Self::FlipVertical { .. } => "nw.video.geometry.flip_vertical",
             Self::Transform { .. } => "nw.video.geometry.transform",
@@ -176,6 +303,12 @@ impl PictureEffect {
         match self {
             Self::Invert { bypass, .. }
             | Self::BrightnessContrast { bypass, .. }
+            | Self::Monochrome { bypass, .. }
+            | Self::Posterize { bypass, .. }
+            | Self::Gamma { bypass, .. }
+            | Self::Levels { bypass, .. }
+            | Self::TwoColorTint { bypass, .. }
+            | Self::ChannelMix { bypass, .. }
             | Self::FlipHorizontal { bypass, .. }
             | Self::FlipVertical { bypass, .. }
             | Self::Transform { bypass, .. }
@@ -188,6 +321,12 @@ impl PictureEffect {
         match self {
             Self::Invert { enable_keys, .. }
             | Self::BrightnessContrast { enable_keys, .. }
+            | Self::Monochrome { enable_keys, .. }
+            | Self::Posterize { enable_keys, .. }
+            | Self::Gamma { enable_keys, .. }
+            | Self::Levels { enable_keys, .. }
+            | Self::TwoColorTint { enable_keys, .. }
+            | Self::ChannelMix { enable_keys, .. }
             | Self::FlipHorizontal { enable_keys, .. }
             | Self::FlipVertical { enable_keys, .. }
             | Self::Transform { enable_keys, .. }
@@ -200,7 +339,35 @@ impl PictureEffect {
         match self {
             Self::Transform { placement, .. } => placement.validate()?,
             Self::CropMask { margins, .. } => margins.validate()?,
+            Self::ChannelMix { settings, .. } => settings.validate()?,
+            Self::Posterize { levels, .. } if *levels < MIN_POSTERIZE_LEVELS => {
+                return Err(invalid(
+                    "Posterize requires 2 to 255 levels per RGB channel",
+                ));
+            }
+            Self::Gamma {
+                exponent_tenths, ..
+            } if !(MIN_GAMMA_EXPONENT_TENTHS..=MAX_GAMMA_EXPONENT_TENTHS)
+                .contains(exponent_tenths) =>
+            {
+                return Err(invalid("Gamma exponent must be between 0.1 and 2.8"));
+            }
             Self::DipToBlack { arm } => return arm.validate(),
+            Self::TwoColorTint { settings, .. }
+                if settings.amount_basis_points > MAX_TINT_AMOUNT_BASIS_POINTS =>
+            {
+                return Err(invalid(
+                    "Tint amount must be between 0 and 10000 basis points",
+                ));
+            }
+            Self::Levels { settings, .. }
+                if !(MIN_LEVELS_GAMMA_HUNDREDTHS..=MAX_LEVELS_GAMMA_HUNDREDTHS)
+                    .contains(&settings.gamma_hundredths) =>
+            {
+                return Err(invalid(
+                    "Levels midpoint gamma must be between 0.1 and 10.0",
+                ));
+            }
             Self::Invert {
                 mix_basis_points, ..
             } if *mix_basis_points > 10_000 => {

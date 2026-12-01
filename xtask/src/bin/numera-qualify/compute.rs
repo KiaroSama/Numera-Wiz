@@ -1,12 +1,18 @@
 //! Observations from the candidate's durable CPU export and cancellation commands.
 use crate::{
     decode::{HEIGHT, WIDTH},
+    overlap::{QualificationCharge, witnessed_result},
     windows::{hash_file, run, run_app},
 };
 use anyhow::{Context, Result, ensure};
+use nw_domain::execution::DeadlinePolicy;
+use nw_platform::process::{
+    MediaProcessSession, SeekableInvocationSpec, SessionPolicy, StdoutMode,
+};
 use serde_json::{Value, json};
 use std::{
     fs,
+    future::Future,
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -15,11 +21,11 @@ use tokio_util::sync::CancellationToken;
 const CPU_FIXTURE: &str = "h264_8bit.mkv";
 const JSON_LIMIT: usize = 1024 * 1024;
 
-fn text(path: &Path) -> Result<&str> {
+pub(super) fn text(path: &Path) -> Result<&str> {
     path.to_str().context("Qualification path must use UTF-8")
 }
 
-fn string<'a>(record: &'a Value, name: &str) -> Result<&'a str> {
+pub(super) fn string<'a>(record: &'a Value, name: &str) -> Result<&'a str> {
     record[name]
         .as_str()
         .with_context(|| format!("Missing qualification {name}"))
@@ -256,16 +262,6 @@ async fn run_cases(
     ffprobe: &Path,
     component: &str,
 ) -> Result<Value> {
-    // This root belongs only to the supervised application owner for this exercise.
-    let record = state.join("runtime/owner.json");
-    tokio::time::timeout(Duration::from_secs(35), async {
-        while !record.try_exists()? {
-            tokio::time::sleep(Duration::from_millis(100)).await;
-        }
-        Ok::<(), std::io::Error>(())
-    })
-    .await
-    .context("CPU owner did not become ready")??;
     let scope = run_app(app, state, &["access", "replay-scope", "create", "--json"]).await?;
     let scope = string(&scope, "replay_scope")?;
     let registered = run_app(
@@ -362,6 +358,7 @@ async fn run_cases(
 
 pub(super) async fn exercise(
     app: &Path,
+    application_sha256: [u8; 32],
     fixture_root: &Path,
     output: &Path,
     ffprobe: &Path,
@@ -369,23 +366,80 @@ pub(super) async fn exercise(
 ) -> Result<Value> {
     let state = output.join("compute-state");
     let directory = output.join("cpu-compute");
-    fs::create_dir(&state)?;
     fs::create_dir(&directory)?;
-    let command = ["--data-dir", text(&state)?, "__owner"].map(String::from);
-    let stop = CancellationToken::new();
-    let service =
-        nw_platform::process::run(app, &command, Duration::from_secs(180), 8192, stop.clone());
     let fixture = fixture_root.join(CPU_FIXTURE);
-    let cases = run_cases(app, &state, &fixture, &directory, ffprobe, component);
+    with_owner(
+        app,
+        application_sha256,
+        &state,
+        run_cases(app, &state, &fixture, &directory, ffprobe, component),
+    )
+    .await
+}
+
+pub(super) async fn with_owner(
+    app: &Path,
+    application_sha256: [u8; 32],
+    state: &Path,
+    observe: impl Future<Output = Result<Value>>,
+) -> Result<Value> {
+    fs::create_dir(state)?;
+    let stdin_path = state.join("qualification-owner-stdin");
+    let stdin = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create_new(true)
+        .open(&stdin_path)?;
+    let args = ["--data-dir", text(state)?, "__owner"].map(String::from);
+    let stop = CancellationToken::new();
+    let policy = SessionPolicy::byte_fixture()
+        .with_stage_deadline(DeadlinePolicy::Finite { seconds: 180 })?;
+    let service = async {
+        MediaProcessSession::spawn_seekable(
+            stdin,
+            SeekableInvocationSpec {
+                program: app.to_owned(),
+                args: Vec::from(args),
+                executable_sha256: application_sha256,
+                profile_id: "qualification-native-owner-v1".into(),
+                compute: None,
+            },
+            StdoutMode::Capture { limit: 8192 },
+            policy,
+            Box::new(QualificationCharge),
+            stop.clone(),
+        )
+        .await?
+        .finish()
+        .await
+    };
+    let cases = async {
+        let record = state.join("runtime/owner.json");
+        tokio::time::timeout(Duration::from_secs(35), async {
+            while !record.try_exists()? {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+            Ok::<(), std::io::Error>(())
+        })
+        .await
+        .context("Candidate owner did not become ready")??;
+        observe.await
+    };
     tokio::pin!(service, cases);
-    tokio::select! {
+    let (observed, terminal) = tokio::select! {
         result = &mut cases => {
             stop.cancel();
-            let finish = service.await;
-            ensure!(matches!(finish, Err(ref error) if error.code == "CANCELLED"),
-                "Could not confirm the owned CPU service was reaped");
-            result
+            (Some(result), service.await)
         }
-        _ = &mut service => anyhow::bail!("The candidate owner ended before the CPU cases completed"),
-    }
+        terminal = &mut service => (None, terminal),
+    };
+    let (status, _) = witnessed_result(terminal)?;
+    fs::remove_file(stdin_path)?;
+    let observed =
+        observed.context("The candidate owner ended before the application cases completed")?;
+    ensure!(
+        matches!(status, Err(error) if error.code == "CANCELLED"),
+        "Could not confirm the candidate owner was cancelled"
+    );
+    observed
 }

@@ -575,6 +575,17 @@ mod tests {
                 id,
                 "timeline.render"
                     | "timeline.preview_frame"
+                    | nw_domain::projects::asset_query::COMMAND
+                    | nw_domain::projects::package_plan::COMMAND
+                    | nw_domain::viewport::OPEN
+                    | nw_domain::projects::notes::GET
+                    | nw_domain::projects::asset_log::INSPECT
+                    | nw_domain::projects::relink::REVIEW
+                    | nw_domain::projects::captions::EXPORT
+                    | nw_domain::projects::clipboard::COPY
+                    | nw_domain::projects::through_edits::COMMAND
+                    | nw_domain::projects::reverse_match::COMMAND
+                    | nw_domain::preview::FRAME_EXPORT_COMMAND
                     | nw_domain::scopes::COMMAND
                     | nw_domain::scopes::STATISTICS_COMMAND
                     | nw_domain::preview::PROGRAM_SEGMENT_COMMAND
@@ -597,12 +608,18 @@ mod tests {
                     "project_context",
                     "project_rights",
                     "request_parameters",
-                    "expected_revision",
-                    "affected_scope",
                 ];
+                if id != nw_domain::projects::asset_query::COMMAND {
+                    gates.extend(["expected_revision", "affected_scope"]);
+                }
                 if matches!(
                     id,
                     "timeline.preview_frame"
+                        | nw_domain::projects::package_plan::COMMAND
+                        | nw_domain::projects::asset_log::INSPECT
+                        | nw_domain::projects::relink::REVIEW
+                        | nw_domain::projects::reverse_match::COMMAND
+                        | nw_domain::preview::FRAME_EXPORT_COMMAND
                         | nw_domain::scopes::COMMAND
                         | nw_domain::scopes::STATISTICS_COMMAND
                         | "interchange.aaf.export"
@@ -625,8 +642,28 @@ mod tests {
             if matches!(
                 id,
                 "bins.add"
+                    | nw_domain::projects::BIN_UPDATE
+                    | nw_domain::projects::notes::UPDATE
+                    | nw_domain::projects::asset_log::UPDATE
+                    | nw_domain::projects::asset_labels::UPDATE
+                    | nw_domain::projects::relink::APPLY
+                    | nw_domain::projects::captions::UPDATE
+                    | nw_domain::projects::captions::SPLIT
+                    | nw_domain::projects::captions::RETIME
+                    | nw_domain::projects::captions::MERGE
+                    | "clips.place_patched"
+                    | nw_domain::projects::import_place::COMMAND
+                    | nw_domain::projects::clipboard::DUPLICATE
                     | "markers.place"
+                    | nw_domain::projects::MARKER_UPDATE
                     | "markers.remove"
+                    | nw_domain::scene_analysis::APPLY_COMMAND
+                    | nw_domain::scene_analysis::PLACE_COMMAND
+                    | "effects.add"
+                    | "effects.update"
+                    | "effects.remove"
+                    | nw_domain::projects::transitions::ADD
+                    | nw_domain::projects::transitions::REMOVE
                     | "clips.trim"
                     | "clips.slip"
                     | "clips.roll"
@@ -661,6 +698,12 @@ mod tests {
                     "clips.slip"
                         | "clips.roll"
                         | "clips.slide"
+                        | "clips.place_patched"
+                        | nw_domain::projects::asset_log::UPDATE
+                        | nw_domain::projects::relink::APPLY
+                        | nw_domain::projects::import_place::COMMAND
+                        | nw_domain::scene_analysis::APPLY_COMMAND
+                        | nw_domain::scene_analysis::PLACE_COMMAND
                         | "interchange.edl.import"
                         | "interchange.fcp7.import"
                         | "interchange.fcpxml.import"
@@ -676,7 +719,7 @@ mod tests {
             if !family.contains(id) {
                 assert!(
                     row.get("authorization_requirements").is_none(),
-                    "R2_UNRELATED_REQUIREMENTS"
+                    "R2_UNRELATED_REQUIREMENTS: {id}"
                 );
                 continue;
             }
@@ -1183,7 +1226,7 @@ mod tests {
                                 root,
                                 item,
                                 &["id", "name", "at", "length", "color"],
-                                &["comment"],
+                                &["comment", "marker_kind"],
                             );
                             assert_eq!(
                                 resolve(root, item)["properties"]["color"]["enum"],
@@ -1269,7 +1312,7 @@ mod tests {
             keys.extend(extra);
             let optional: &[&str] = match name {
                 "RegisteredSourceEntity" => &["scene_range"],
-                "SequenceMarkerEntity" => &["comment"],
+                "SequenceMarkerEntity" => &["comment", "marker_kind"],
                 _ => &[],
             };
             fields_with_optional(inspect, node, &keys, optional);

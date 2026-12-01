@@ -1,5 +1,7 @@
 //! Exact, bounded project records. Payload JSON remains opaque until a known codec is needed.
+pub mod asset_labels;
 pub mod asset_log;
+pub mod asset_presets;
 pub mod asset_query;
 pub mod authorization;
 pub mod captions;
@@ -9,8 +11,12 @@ pub mod edit;
 pub mod effects;
 pub mod import_place;
 mod json;
+mod markers;
+pub use markers::*;
 pub mod notes;
+pub mod package_plan;
 pub mod relink;
+pub mod reverse_match;
 pub mod through_edits;
 pub mod transitions;
 pub mod views;
@@ -748,75 +754,6 @@ pub struct Sequence {
     pub track_count: usize,
     #[serde(default)]
     pub locked: bool,
-}
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum MarkerColor {
-    Blue,
-    Green,
-    Orange,
-    Red,
-    Violet,
-}
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct SequenceMarkerInput {
-    pub sequence_id: EntityId,
-    pub name: String,
-    pub at: Rational,
-    pub length: Rational,
-    pub color: MarkerColor,
-}
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct SequenceMarkerTarget {
-    pub sequence_id: EntityId,
-    pub marker_id: EntityId,
-}
-pub const MARKER_UPDATE: &str = "markers.update";
-pub const MAX_MARKER_COMMENT_BYTES: usize = 1024;
-
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct UpdateMarkerInput {
-    pub sequence_id: EntityId,
-    pub marker_id: EntityId,
-    pub name: String,
-    pub at: Rational,
-    pub length: Rational,
-    pub color: MarkerColor,
-    #[serde(default)]
-    #[schemars(length(max = 1024))]
-    pub comment: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SequenceMarker {
-    pub at: Rational,
-    pub length: Rational,
-    pub color: MarkerColor,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub comment: Option<String>,
-}
-impl SequenceMarker {
-    pub fn position_on(&self, frame_rate: Rational) -> Result<u64> {
-        if self.comment.as_ref().is_some_and(|comment| {
-            comment.len() > MAX_MARKER_COMMENT_BYTES
-                || comment
-                    .chars()
-                    .any(|character| character.is_control() && !matches!(character, '\n' | '\t'))
-        }) {
-            return Err(invalid(
-                "Marker comment must fit 1024 UTF-8 bytes with only newline and tab controls",
-            ));
-        }
-        if self.length < Rational::ZERO {
-            return Err(invalid("Marker length must be nonnegative"));
-        }
-        let position = grid_tick(self.at, frame_rate)?;
-        grid_tick(self.at.checked_add(self.length)?, frame_rate)?;
-        Ok(position)
-    }
 }
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]

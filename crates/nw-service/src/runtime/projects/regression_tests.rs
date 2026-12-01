@@ -1,6 +1,12 @@
 //! Review regressions use isolated projects and retain the original test entrypoints.
+#[path = "regression_tests/asset_presets.rs"]
+mod asset_presets;
 #[path = "regression_tests/clipboard.rs"]
 mod clipboard;
+#[path = "regression_tests/package_plan.rs"]
+mod package_plan;
+#[path = "regression_tests/picture_effect_contracts.rs"]
+mod picture_effect_contracts;
 #[path = "regression_tests/notes.rs"]
 mod project_notes;
 #[path = "regression_tests/relink.rs"]
@@ -577,17 +583,24 @@ pub(in crate::runtime) async fn compatibility_and_zero_delta() {
 }
 
 pub(in crate::runtime) async fn linked_edits() {
-    clip_effects_preserve_history().await;
+    let mut conformance = crate::project_schema_batch(
+        5,
+        &[
+            1, 2, 3, 4, 5, 6, 7, 20, 21, 22, 23, 24, 30, 31, 32, 33, 34, 35, 40, 41, 42, 43, 44, 45,
+        ],
+    );
+    clip_effects_preserve_history(&mut conformance).await;
     dip_to_black_keeps_both_clips_atomic().await;
     relocate::cases().await;
     source_patch::cases().await;
     clipboard::cases().await;
     project_notes::survive_other_edits().await;
     relink::cases().await;
+    package_plan::direct_collection_observes_one_revision_without_disclosing_source_paths().await;
     shortcut_map::cases().await;
+    asset_presets::cases().await;
     viewport_session::cases().await;
-    let mut conformance =
-        crate::project_schema_batch(5, &[1, 2, 3, 4, 5, 6, 7, 20, 21, 22, 23, 24]);
+
     let fixture = Fixture::new().await;
     let group = EntityId::parse(Uuid::new_v4().to_string()).unwrap();
     let mut first = fixture.entity(&fixture.clips[0]);
@@ -1416,7 +1429,7 @@ async fn dip_to_black_keeps_both_clips_atomic() {
     assert_eq!((fixture.raw(left), fixture.raw(right)), attached);
 }
 
-async fn clip_effects_preserve_history() {
+async fn clip_effects_preserve_history(conformance: &mut crate::schema_validation::Batch) {
     let fixture = Fixture::new().await;
     let clip = &fixture.clips[0];
     fixture.reject_unchanged(fixture.request(
@@ -1426,7 +1439,7 @@ async fn clip_effects_preserve_history() {
                 "margins":{"left_basis_points":4000,"top_basis_points":0,"right_basis_points":6000,"bottom_basis_points":0}},
         }),
     ), "VALIDATION_ERROR").await;
-    let untouched = fixture.raw(clip);
+    let mut previous_clip = fixture.entity(clip);
     let keys = json!([
         {"id":Uuid::new_v4().to_string(),"source_time":{"num":"0","den":"1"},"enabled":false},
         {"id":Uuid::new_v4().to_string(),"source_time":{"num":"1","den":"2"},"enabled":true}
@@ -1513,7 +1526,12 @@ async fn clip_effects_preserve_history() {
             json!({"clip_id":clip,"effect_id":effect_id}),
         ))
         .await;
-    assert_eq!(fixture.raw(clip), untouched);
+    // Split and join overlay the typed clip fields in canonical key order.
+    // Removing the final effect must restore the version 1 envelope and keep
+    // the original timeline facts after that overlay.
+    let original_payload: Clip = previous_clip.payload("clip").unwrap();
+    previous_clip.update(&original_payload).unwrap();
+    assert_eq!(fixture.raw(clip), previous_clip.bytes().unwrap());
     let before_undo = fixture.raw(clip);
     fixture
         .accept(fixture.request("history.undo", "restore-invert", json!({})))
@@ -1576,6 +1594,7 @@ async fn clip_effects_preserve_history() {
         .accept(fixture.request("history.undo", "undo-reorder-color-correction", json!({})))
         .await;
     assert_eq!(fixture.raw(clip), old_order);
+    picture_effect_contracts::exercise(&fixture, clip, conformance).await;
 }
 
 async fn clip_locks_change_only_the_linked_lock_flags() {

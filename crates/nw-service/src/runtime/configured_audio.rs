@@ -1,6 +1,6 @@
-//! The owner alone admits configured duplicate selection and persists its reviewed copy plan.
+//! The owner admits configured audio selection and persists its reviewed copy plan.
 use super::*;
-use nw_domain::config_import::PlanInput;
+use nw_domain::config_import::{PlanInput, audio_policy::ConfiguredAudioMode};
 
 impl Service {
     fn require_configured_audio_review(&self, context: &Context) -> Result<()> {
@@ -17,15 +17,16 @@ impl Service {
         Ok(())
     }
 
-    pub(super) fn review_configured_duplicates(
+    pub(super) fn review_configured_audio(
         &self,
         context: &Context,
         request_id: &str,
         input: PlanInput,
+        mode: ConfiguredAudioMode,
         cancel: CancellationToken,
     ) -> Result<Response> {
         self.require_configured_audio_review(context)?;
-        let (declared, output) = input.job_document.configured_duplicate_paths()?;
+        let (declared, output) = input.job_document.configured_audio_paths()?;
         let key = named("asset", &input.asset_id)?;
         let (asset, record_sha256) = self
             .store
@@ -59,7 +60,7 @@ impl Service {
         self.preflight_started();
         let (ordinals, stamp) = tokio::runtime::Handle::current().block_on(
             self.engine()?
-                .configured_duplicate_ordinals(&asset, stamp, cancel.clone()),
+                .configured_audio_ordinals(&asset, stamp, mode, cancel.clone()),
         )?;
         let length =
             asset.identity.bytes.parse::<u64>().map_err(|_| {
@@ -73,7 +74,7 @@ impl Service {
         }
         let intent = input
             .job_document
-            .configured_duplicate_intent(&asset.probe.streams, ordinals)?;
+            .configured_audio_intent(&asset.probe.streams, ordinals)?;
 
         let _acceptance = self.mutation.lock().map_err(|_| lock_error())?;
         self.require_configured_audio_review(context)?;

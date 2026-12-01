@@ -15,6 +15,7 @@ use nw_domain::{
 };
 use nw_engine::{
     Engine, MixedProcessLimits, NativePreviewOutput, NativePreviewPipe, NativePreviewProfile,
+    StagedMixedInput,
 };
 use nw_platform::{
     files::{DirectoryStamp, SourceStamp, source_path},
@@ -26,6 +27,60 @@ use std::{path::Path, time::Duration};
 use tokio_util::sync::CancellationToken;
 
 const TEST_DEADLINE: Duration = Duration::from_secs(30);
+
+#[path = "mixed_render/anamorphic.rs"]
+pub(crate) mod anamorphic;
+#[path = "mixed_render/channel_matrix.rs"]
+mod channel_matrix;
+#[path = "mixed_render/gamma.rs"]
+mod gamma;
+#[path = "mixed_render/levels.rs"]
+mod levels;
+#[path = "mixed_render/monochrome.rs"]
+mod monochrome;
+#[path = "mixed_render/posterize.rs"]
+mod posterize;
+#[path = "mixed_render/tint.rs"]
+mod tint;
+
+struct PictureFixture<'a> {
+    request: &'a RenderContractV2,
+    plan: &'a MediaPlanV2,
+    assets: &'a [&'a Asset],
+    staged: &'a [StagedMixedInput],
+    video: &'a [u8],
+    pcm: &'a [u8],
+}
+
+impl PictureFixture<'_> {
+    async fn review_first_picture(
+        &self,
+        engine: &Engine,
+        stack: Vec<ClipEffect>,
+        token: &CancellationToken,
+    ) -> MediaPlanV2 {
+        let mut capture = self.plan.payload.capture.clone();
+        capture.tracks[0].clips[0].picture_effects = stack;
+        let tools = engine
+            .qualify_mixed_compiler(false, &capture, token.clone())
+            .await
+            .unwrap();
+        MediaPlanV2::compile(
+            self.request,
+            capture,
+            self.plan.payload.sources.clone(),
+            tools,
+            MixedReview {
+                root_id: id().as_str(),
+                application_build: &"c".repeat(64),
+                principal: "fixture",
+                id: id().as_str(),
+                now: 10,
+            },
+        )
+        .unwrap()
+    }
+}
 
 async fn ffmpeg(engine: &Engine, args: &[&str], token: &CancellationToken) -> Vec<u8> {
     let mut command = [
@@ -377,6 +432,20 @@ pub(crate) async fn exercise(engine: &Engine, media: &fixture::Media, token: &Ca
         .collect::<Vec<_>>();
     assert_eq!(proof.pcm_sha256, hex::encode(Sha256::digest(&expected_pcm)));
     drop(result);
+    let picture_fixture = PictureFixture {
+        request: &request,
+        plan: &plan,
+        assets: &originals,
+        staged: &staged,
+        video: &expected_pixels,
+        pcm: &expected_pcm,
+    };
+    monochrome::exercise(engine, &picture_fixture, limits()).await;
+    posterize::exercise(engine, &picture_fixture, limits()).await;
+    gamma::exercise(engine, &picture_fixture, limits()).await;
+    levels::exercise(engine, &picture_fixture, limits()).await;
+    tint::exercise(engine, &picture_fixture, limits()).await;
+    channel_matrix::exercise(engine, &picture_fixture, limits()).await;
 
     use nw_domain::projects::transitions::{DipArm, DipSide};
     let mut dip_capture = plan.payload.capture.clone();

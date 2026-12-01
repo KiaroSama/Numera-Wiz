@@ -85,6 +85,7 @@ pub fn digest(plan: &Plan) -> Result<String> {
             && plan.media_join.is_none()
             && plan.video_retime.is_none()
             && plan.avc_export.is_none()
+            && plan.video_signaling.is_none()
             && plan.nvidia_binding.is_none()
             && plan.added_tracks.is_empty()
             && plan.creation_audit.is_none()
@@ -119,6 +120,26 @@ pub fn digest(plan: &Plan) -> Result<String> {
 pub fn validate_requirements(plan: &Plan) -> Result<&RequiredRights> {
     if plan.schema_version != 2 {
         return Err(invalid("Review a fresh version 2 execution plan"));
+    }
+    if plan.video_signaling.is_some()
+        && (plan.resolution.action != crate::mux::CleanAction::Remux
+            || plan.source.probe.streams != plan.resolution.streams
+            || plan.resolution.preservation != crate::mux::Preservation::default()
+            || plan.avc_export.is_some()
+            || plan.nvidia_binding.is_some()
+            || plan.video_retime.is_some()
+            || plan.media_join.is_some()
+            || plan.subtitle_burn.is_some()
+            || plan.audio_edit.is_some()
+            || plan.packet_cut.is_some()
+            || !plan.audio_normalization.is_empty()
+            || !plan.added_tracks.is_empty()
+            || plan.resolution.chapter_import.is_some()
+            || plan.resolution.metadata_patch.is_some())
+    {
+        return Err(invalid(
+            "Signal-only range requires a separate plan retaining all original streams and metadata",
+        ));
     }
     if let Some(binding) = &plan.nvidia_binding {
         let requested = plan
@@ -403,6 +424,7 @@ mod tests {
         };
         let output = "/exports/output.mkv".to_owned();
         let mut plan = Plan {
+            video_signaling: None,
             audio_normalization: Vec::new(),
             packet_cut: None,
             subtitle_burn: None,

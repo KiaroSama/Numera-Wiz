@@ -47,7 +47,8 @@ impl RemoveInput {
     }
 }
 
-#[derive(Serialize, JsonSchema)]
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct Inventory {
     pub asset_id: String,
     pub source_sha256: String,

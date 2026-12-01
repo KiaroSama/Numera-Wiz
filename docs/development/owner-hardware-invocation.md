@@ -1,11 +1,12 @@
 # Owner GPU preflight in PowerShell
 
-Run this once on the Windows 11 Enterprise x64 PC with the RTX 4070 Ti.
-Use an authenticated GitHub CLI and the two successful GitHub Actions run
-IDs, their exact source commit, and the owner bundle manifest SHA-256 from
-the **Numera Wiz owner qualification candidate** run summary. These values
-identify one candidate and must be supplied together. The command writes
-the report and its receipt under a new directory in your Documents folder.
+After the **Numera Wiz owner qualification candidate** run succeeds, copy the
+full block under **Owner GPU preflight command** from its summary. Run it once
+in PowerShell 7 on the Windows 11 Enterprise x64 PC with the RTX 4070 Ti and
+an authenticated GitHub CLI. The generated block already contains the exact
+commit, two run IDs and owner bundle SHA-256. It writes the report and receipt
+under a new directory in your Documents folder. The template below is the
+source used to generate that block.
 
 ```powershell
 & {
@@ -25,10 +26,13 @@ the report and its receipt under a new directory in your Documents folder.
         $BundleRunId -cnotmatch '^[1-9][0-9]{0,19}$') {
         throw 'Enter the exact candidate commit, run IDs and protected bundle SHA-256.'
     }
-    if (!$IsWindows -or ![Environment]::Is64BitProcess) {
-        throw 'Run the command in native 64-bit PowerShell 7 on Windows.'
+    $architecture = [Runtime.InteropServices.Architecture]::X64
+    if (!$IsWindows -or $PSVersionTable.PSVersion.Major -lt 7 -or
+        [Runtime.InteropServices.RuntimeInformation]::OSArchitecture -ne $architecture -or
+        [Runtime.InteropServices.RuntimeInformation]::ProcessArchitecture -ne $architecture) {
+        throw 'Run the command in PowerShell 7 on native x64 Windows.'
     }
-    $gh = (Get-Command gh -CommandType Application).Source
+    $gh = (Get-Command gh.exe -CommandType Application | Select-Object -First 1).Source
     $parent = [Environment]::GetFolderPath('MyDocuments')
     $root = Join-Path $parent ('Numera-Wiz-qualification-' + [Guid]::NewGuid().ToString('n'))
     [IO.Directory]::CreateDirectory($root) | Out-Null
@@ -46,15 +50,30 @@ the report and its receipt under a new directory in your Documents folder.
         }
     }
 
+    function Read-BoundedJson([string] $File, [long] $Limit) {
+        $item = Get-Item -LiteralPath $File
+        if ($item -isnot [IO.FileInfo] -or $item.Length -le 0 -or $item.Length -gt $Limit -or
+            ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
+            throw 'A JSON evidence file is redirected or outside its byte limit.'
+        }
+        Get-Content -LiteralPath $File -Raw -Encoding utf8 | ConvertFrom-Json
+    }
+
     function Get-Archive([string] $RunId, [string] $Workflow, [string] $Name, [long] $Limit) {
         $run = Get-Json "repos/$repo/actions/runs/$RunId"
-        if ($run.head_sha -cne $SourceCommit -or $run.head_branch -cne 'main' -or
+        if ([string]$run.id -cne $RunId -or [string]$run.run_attempt -cnotmatch '^[1-9][0-9]{0,9}$' -or
+            $run.head_sha -cne $SourceCommit -or $run.head_branch -cne 'main' -or
             $run.event -cne 'workflow_dispatch' -or $run.path -cne ".github/workflows/$Workflow" -or
             $run.repository.full_name -cne $repo -or $run.head_repository.full_name -cne $repo -or
             $run.status -cne 'completed' -or $run.conclusion -cne 'success') {
             throw 'The selected run is not the successful workflow for this exact source.'
         }
         $attempt = Get-Json "repos/$repo/actions/runs/$RunId/attempts/$($run.run_attempt)"
+        if ([string]$attempt.id -cne $RunId -or $attempt.run_attempt -ne $run.run_attempt -or
+            $attempt.head_sha -cne $SourceCommit -or $attempt.status -cne 'completed' -or
+            $attempt.conclusion -cne 'success' -or !$attempt.run_started_at) {
+            throw 'The selected workflow attempt is not a verified successful run.'
+        }
         $list = Get-Json "repos/$repo/actions/runs/$RunId/artifacts" @('-X', 'GET', '-f', "name=$Name", '-f', 'per_page=100')
         $artifacts = @($list.artifacts | Where-Object {
             $_.name -ceq $Name -and $_.expired -eq $false -and
@@ -66,6 +85,7 @@ the report and its receipt under a new directory in your Documents folder.
         })
         if ($artifacts.Count -ne 1) { throw 'The verified run does not have one matching artifact.' }
         $artifact = $artifacts[0]
+        if ([string]$artifact.id -cnotmatch '^[1-9][0-9]{0,19}$') { throw 'Invalid archive artifact ID.' }
         $destination = Join-Path $root "$Name.zip"
         $token = & $gh auth token --hostname github.com
         if ($LASTEXITCODE -ne 0 -or !$token) { throw 'Sign in to GitHub CLI on this PC first.' }
@@ -79,8 +99,14 @@ the report and its receipt under a new directory in your Documents folder.
         if ((Get-Item -LiteralPath $destination).Length -ne $artifact.size_in_bytes) {
             throw 'A downloaded artifact has the wrong byte count.'
         }
-        Assert-Digest $destination $artifact.digest.Substring(7)
-        $destination
+        $archiveDigest = $artifact.digest.Substring(7)
+        Assert-Digest $destination $archiveDigest
+        [pscustomobject]@{
+            Path = $destination
+            ArtifactId = [string]$artifact.id
+            RunAttempt = [long]$run.run_attempt
+            Sha256 = $archiveDigest
+        }
     }
 
     function Expand-PinnedArchive([string] $Archive, [string] $Destination, [long] $Limit) {
@@ -144,19 +170,29 @@ the report and its receipt under a new directory in your Documents folder.
 
     $bundleArchive = Get-Archive $BundleRunId 'candidate.yml' 'numera-owner-hardware-preflight' 32MB
     $bundle = Join-Path $root 'bundle'
-    Expand-PinnedArchive $bundleArchive $bundle 64MB
+    Expand-PinnedArchive $bundleArchive.Path $bundle 64MB
     $bundlePath = Join-Path $bundle 'owner-preflight-manifest.json'
+    $bundleManifest = Read-BoundedJson $bundlePath 16KB
     Assert-Digest $bundlePath $BundleManifestSha256
-    $bundleManifest = Get-Content -LiteralPath $bundlePath -Raw -Encoding utf8 | ConvertFrom-Json
     if ($bundleManifest.schema_version -ne 1 -or $bundleManifest.source_sha -cne $SourceCommit -or
+        $bundleManifest.candidate_run_id -cne $CandidateRunId -or $bundleManifest.bundle_run_id -cne $BundleRunId -or
+        $bundleManifest.bundle_run_attempt -ne $bundleArchive.RunAttempt -or
         $bundleManifest.scope -cne 'owner_nvenc_nvdec_preflight') {
-        throw 'The preflight bundle does not belong to the selected source.'
+        throw 'The preflight bundle does not belong to the selected source and attempt.'
     }
-    $candidatePath = Join-Path $bundle 'candidate-manifest.json'
+    $manifestArchive = Get-Archive $CandidateRunId 'initial-release.yml' 'numera-release-candidate-manifest' 1MB
+    if ($manifestArchive.ArtifactId -cne $bundleManifest.candidate_manifest_artifact_id) {
+        throw 'The preflight bundle refers to a different candidate manifest artifact.'
+    }
+    $manifestFolder = Join-Path $root 'candidate'
+    Expand-PinnedArchive $manifestArchive.Path $manifestFolder 1MB
+    $candidatePath = Join-Path $manifestFolder 'candidate-manifest.json'
+    $candidate = Read-BoundedJson $candidatePath 1MB
     Assert-Digest $candidatePath $bundleManifest.candidate_sha256
-    $candidate = Get-Content -LiteralPath $candidatePath -Raw -Encoding utf8 | ConvertFrom-Json
-    if ($candidate.schema_version -ne 1 -or $candidate.source_sha -cne $SourceCommit) {
-        throw 'The candidate manifest does not match the selected source.'
+    Assert-Digest (Join-Path $bundle 'candidate-manifest.json') $bundleManifest.candidate_sha256
+    if ($candidate.schema_version -ne 1 -or $candidate.source_sha -cne $SourceCommit -or
+        $candidate.owner_target.platform -cne 'windows-x64') {
+        throw 'The candidate manifest does not match the selected source and platform.'
     }
     $harness = Join-Path $bundle 'numera-qualify.exe'
     Assert-Digest $harness $bundleManifest.harness_sha256
@@ -164,8 +200,11 @@ the report and its receipt under a new directory in your Documents folder.
     $windows = @($candidate.assets | Where-Object { $_.name -cmatch '^numera-wiz-[0-9]+\.[0-9]+\.[0-9]+-windows-x64\.zip$' })
     if ($windows.Count -ne 1) { throw 'The candidate has no unique Windows x64 ZIP.' }
     $osArchive = Get-Archive $CandidateRunId 'initial-release.yml' 'numera-release-owner-payload' 2GB
+    if ($osArchive.RunAttempt -ne $manifestArchive.RunAttempt) {
+        throw 'The candidate manifest and Windows package came from different workflow attempts.'
+    }
     $payload = Join-Path $root 'payload'
-    Expand-PinnedArchive $osArchive $payload 2GB
+    Expand-PinnedArchive $osArchive.Path $payload 2GB
     $zipPath = Join-Path $payload $windows[0].name
     Assert-Digest $zipPath $windows[0].sha256
     if ((Get-Item -LiteralPath $zipPath).Length -ne $windows[0].bytes) {
@@ -180,25 +219,75 @@ the report and its receipt under a new directory in your Documents folder.
     if (!(Test-Path -LiteralPath $receiptPath -PathType Leaf)) {
         throw "Qualification ended before generating a receipt. Files are in $root"
     }
-    $receipt = Get-Content -LiteralPath $receiptPath -Raw -Encoding utf8 | ConvertFrom-Json
+    $receipt = Read-BoundedJson $receiptPath 16KB
     if ($receipt.schema_version -ne 1 -or $receipt.scope -cne 'owner_nvenc_nvdec_preflight' -or
         $receipt.bundle_manifest_sha256 -cne $BundleManifestSha256 -or
         $receipt.candidate_sha256 -cne $bundleManifest.candidate_sha256 -or
-        $receipt.report.name -cne 'owner-preflight.json') {
+        $receipt.report.name -cne 'owner-preflight.json' -or $receipt.all_observed_cases_passed -isnot [bool]) {
         throw 'The generated receipt does not match the verified candidate.'
     }
     $report = Join-Path $receiptRoot 'owner-preflight.json'
+    $ownerReport = Read-BoundedJson $report 256KB
     Assert-Digest $report $receipt.report.sha256
-    if ((Get-Item -LiteralPath $report).Length -ne $receipt.report.bytes) {
-        throw 'The report byte count differs from the receipt.'
+    if ((Get-Item -LiteralPath $report).Length -ne $receipt.report.bytes -or
+        $ownerReport.schema_version -ne 1 -or $ownerReport.scope -cne 'owner_nvenc_nvdec_preflight' -or
+        $ownerReport.candidate_sha256 -cne $receipt.candidate_sha256 -or
+        $ownerReport.bundle_manifest_sha256 -cne $BundleManifestSha256 -or
+        $ownerReport.application_sha256 -cne $candidate.owner_target.application_sha256 -or
+        $ownerReport.profile_sha256 -cne $candidate.owner_target.profile_sha256 -or
+        $ownerReport.harness_sha256 -cne $bundleManifest.harness_sha256 -or
+        $ownerReport.decode_fixtures_sha256 -cne $bundleManifest.decode_fixtures_sha256 -or
+        $ownerReport.device_policy_sha256 -cne $bundleManifest.device_policy_sha256 -or
+        $ownerReport.device_sha256 -cnotmatch '^[0-9a-f]{64}$' -or
+        $ownerReport.device.driver -cnotmatch '^[0-9.]{1,32}$' -or
+        $ownerReport.ffmpeg.sha256 -cnotmatch '^[0-9a-f]{64}$' -or
+        $ownerReport.ffprobe.sha256 -cnotmatch '^[0-9a-f]{64}$') {
+        throw 'The owner report differs from the verified candidate or its receipt.'
+    }
+    $applicationObservation = Join-Path $receiptRoot 'owner-application-nvenc-observation.json'
+    $applicationReport = Read-BoundedJson $applicationObservation 32KB
+    if ($applicationReport.schema_version -ne 1 -or
+        $applicationReport.scope -cne 'packaged_application_nvenc_observation' -or
+        $applicationReport.case_id -cne 'application_nvenc_h264_8bit' -or
+        $applicationReport.candidate_sha256 -cne $receipt.candidate_sha256 -or
+        $applicationReport.bundle_manifest_sha256 -cne $BundleManifestSha256 -or
+        $applicationReport.application_sha256 -cne $ownerReport.application_sha256 -or
+        $applicationReport.profile_sha256 -cne $ownerReport.profile_sha256 -or
+        $applicationReport.harness_sha256 -cne $ownerReport.harness_sha256 -or
+        $applicationReport.fixtures_sha256 -cne $ownerReport.decode_fixtures_sha256 -or
+        $applicationReport.device_policy_sha256 -cne $ownerReport.device_policy_sha256 -or
+        $applicationReport.device_sha256 -cne $ownerReport.device_sha256 -or
+        $applicationReport.ffmpeg_sha256 -cne $ownerReport.ffmpeg.sha256 -or
+        $applicationReport.ffprobe_sha256 -cne $ownerReport.ffprobe.sha256 -or
+        $applicationReport.qualifies_release -isnot [bool] -or $applicationReport.qualifies_release -or
+        $applicationReport.observation.status -cnotin @('supported_and_passed', 'supported_but_failed', 'not_run', 'unavailable_on_this_device')) {
+        throw 'The application observation does not match the verified candidate.'
     }
     [pscustomobject]@{
+        SourceCommit = $SourceCommit
         Candidate = $receipt.candidate_sha256
+        CandidateRun = $CandidateRunId
+        CandidateAttempt = $manifestArchive.RunAttempt
+        CandidateManifestArtifact = $manifestArchive.ArtifactId
+        CandidateManifestArchiveSha256 = $manifestArchive.Sha256
+        BundleRun = $BundleRunId
+        BundleAttempt = $bundleArchive.RunAttempt
+        BundleArtifact = $bundleArchive.ArtifactId
+        BundleArchiveSha256 = $bundleArchive.Sha256
+        WindowsPayloadArtifact = $osArchive.ArtifactId
+        WindowsPackageSha256 = $windows[0].sha256
+        ApplicationSha256 = $ownerReport.application_sha256
+        ComponentProfileSha256 = $ownerReport.profile_sha256
+        OwnerDeviceSha256 = $ownerReport.device_sha256
+        DriverVersion = $ownerReport.device.driver
         LocalReport = $report
         ReportSha256 = $receipt.report.sha256
         LocalReceipt = $receiptPath
         ReceiptSha256 = (Get-FileHash -LiteralPath $receiptPath -Algorithm SHA256).Hash.ToLowerInvariant()
         PreflightPassed = ($exitCode -eq 0 -and $receipt.all_observed_cases_passed -eq $true)
+        PackagedNvencStatus = $applicationReport.observation.status
+        LocalPackagedNvencObservation = $applicationObservation
+        PackagedNvencObservationSha256 = (Get-FileHash -LiteralPath $applicationObservation -Algorithm SHA256).Hash.ToLowerInvariant()
     }
 } -SourceCommit '<exact commit>' -CandidateRunId '<initial release run ID>' -BundleRunId '<owner candidate run ID>' -BundleManifestSha256 '<owner bundle manifest hash>'
 ```
@@ -206,6 +295,12 @@ the report and its receipt under a new directory in your Documents folder.
 A receipt proves which bytes the harness recorded. The associated report
 contains the device and driver observations, passed and failed cases, and
 fixture identities. You can review it before sharing the report, its receipt,
-and the printed receipt SHA-256. The command performs downloads only. Submit the reviewed files through the
-protected owner import using their exact bytes.
+and the printed receipt SHA-256. The files stay on your PC until you share
+them. Submit the reviewed files through the protected owner import using
+their exact bytes.
 [Import a completed hardware preflight](release-evidence.md#import-a-completed-hardware-preflight)
+
+The command also prints the status, local path and SHA-256 of the packaged
+application H.264 NVENC observation. That file records one reviewed profile
+for the same candidate, fixtures, media components and owner device. It stays
+separate from the preflight receipt and does not enter the protected import.

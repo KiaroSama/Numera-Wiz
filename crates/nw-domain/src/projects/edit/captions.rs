@@ -1,6 +1,6 @@
 //! Apply bounded caption edits through the reversible sequence patch.
 use super::super::captions::{
-    CaptionTrack, RetimeInput, SequenceField, SplitInput, UpdateInput, parse_srt,
+    CaptionTrack, MergeInput, RetimeInput, SequenceField, SplitInput, UpdateInput, parse_srt,
 };
 use super::*;
 
@@ -21,6 +21,10 @@ pub(super) fn retime<R: ProjectRead>(edit: &mut Edit<'_, R>, input: RetimeInput)
     edit_track(edit, &input.sequence_id, |track| {
         track.retime(&input.cue, input.start_ms, input.end_ms)
     })
+}
+
+pub(super) fn merge<R: ProjectRead>(edit: &mut Edit<'_, R>, input: MergeInput) -> Result<()> {
+    edit_track(edit, &input.sequence_id, |track| track.merge(&input))
 }
 
 fn edit_track<R: ProjectRead>(

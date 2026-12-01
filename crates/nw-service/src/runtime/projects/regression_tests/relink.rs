@@ -6,7 +6,11 @@ use nw_domain::{
     time::Rational,
 };
 
-fn register(fixture: &Fixture, path: &Path, probe: nw_domain::records::MediaProbe) -> Asset {
+pub(super) fn register(
+    fixture: &Fixture,
+    path: &Path,
+    probe: nw_domain::records::MediaProbe,
+) -> Asset {
     let asset = Asset {
         id: Uuid::new_v4().to_string(),
         creator: fixture.context.principal.clone(),
@@ -23,7 +27,7 @@ fn register(fixture: &Fixture, path: &Path, probe: nw_domain::records::MediaProb
     asset
 }
 
-fn fixture_probe() -> nw_domain::records::MediaProbe {
+pub(super) fn fixture_probe() -> nw_domain::records::MediaProbe {
     nw_domain::records::MediaProbe {
         probe_timeout: None,
         streams: vec![Stream {

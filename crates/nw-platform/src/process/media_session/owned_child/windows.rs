@@ -540,7 +540,10 @@ impl OwnedChild {
         let nonce = uuid::Uuid::new_v4().simple().to_string();
         let stdout = self.outputs[0].prepare(&nonce, 0)?;
         let stderr = self.outputs[1].prepare(&nonce, 1)?;
-        self.stdin = input::prepare(held.map(|held| &held.file))?;
+        if let Some(held) = held {
+            held.revalidate_source()?;
+        }
+        self.stdin = input::prepare(held.and_then(held::Input::stdin_file))?;
         let handles = [
             self.stdin.raw()?,
             self.outputs[0].writer.raw()?,
@@ -616,7 +619,7 @@ impl OwnedChild {
         }
         self.assigned = true;
         if let Some(held) = held {
-            held.revalidate_executable()?;
+            held.revalidate_before_resume()?;
         }
         // SAFETY: this is the original CREATE_SUSPENDED primary thread. Only a
         // previous count of1 proves our single resume enabled execution.

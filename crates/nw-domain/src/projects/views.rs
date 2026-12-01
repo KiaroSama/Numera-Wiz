@@ -97,6 +97,8 @@ pub struct ProjectItemSummary {
     pub name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scene_range: Option<super::SourceSpan>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label_id: Option<super::asset_labels::LabelId>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TrackSummary {
@@ -124,12 +126,20 @@ pub struct MarkerSummary {
     pub at: Rational,
     pub length: Rational,
     pub color: super::MarkerColor,
+    #[serde(
+        rename = "marker_kind",
+        default,
+        skip_serializing_if = "super::MarkerKind::is_standard"
+    )]
+    pub kind: super::MarkerKind,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub comment: Option<String>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ClipSummary {
     pub id: EntityId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label_id: Option<super::asset_labels::LabelId>,
     pub track_id: EntityId,
     pub source_id: EntityId,
     pub sequence_start: Rational,

@@ -1,0 +1,273 @@
+use super::{Cli, accepted, fixture, packets, succeeded};
+use serde_json::{Value, json};
+use std::{
+    path::{Path, PathBuf},
+    time::Duration,
+};
+use tokio_util::sync::CancellationToken;
+
+const DECODED_BYTES: usize = 64 * 48 * 3 / 2 * 5;
+
+async fn component(bin: &Path, executable: &str, args: &[&str], limit: usize) -> Vec<u8> {
+    nw_platform::process::run(
+        &bin.join(executable),
+        &args.iter().copied().map(str::to_owned).collect::<Vec<_>>(),
+        Duration::from_secs(30),
+        limit,
+        CancellationToken::new(),
+    )
+    .await
+    .unwrap()
+    .stdout
+}
+
+async fn decoded(bin: &Path, file: &Path) -> Vec<u8> {
+    let output = component(
+        bin,
+        "ffmpeg",
+        &[
+            "-hide_banner",
+            "-nostdin",
+            "-v",
+            "error",
+            "-noautorotate",
+            "-i",
+            file.to_str().unwrap(),
+            "-map",
+            "0:1",
+            "-fps_mode",
+            "passthrough",
+            "-pix_fmt",
+            "+",
+            "-c:v",
+            "rawvideo",
+            "-threads",
+            "1",
+            "-f",
+            "rawvideo",
+            "pipe:1",
+        ],
+        DECODED_BYTES,
+    )
+    .await;
+    assert_eq!(output.len(), DECODED_BYTES);
+    output
+}
+
+async fn coded_range(bin: &Path, file: &Path, raw: &Path) -> Value {
+    component(
+        bin,
+        "ffmpeg",
+        &[
+            "-hide_banner",
+            "-nostdin",
+            "-v",
+            "error",
+            "-y",
+            "-i",
+            file.to_str().unwrap(),
+            "-map",
+            "0:1",
+            "-c",
+            "copy",
+            "-bsf:v",
+            "h264_mp4toannexb",
+            "-f",
+            "h264",
+            raw.to_str().unwrap(),
+        ],
+        4096,
+    )
+    .await;
+    let data = component(
+        bin,
+        "ffprobe",
+        &[
+            "-v",
+            "error",
+            "-f",
+            "h264",
+            "-i",
+            raw.to_str().unwrap(),
+            "-show_entries",
+            "stream=color_range",
+            "-of",
+            "json",
+        ],
+        4096,
+    )
+    .await;
+    serde_json::from_slice::<Value>(&data).unwrap()["streams"][0]["color_range"].clone()
+}
+
+fn stream_without_generated_duration(probe: &Value, stream: usize) -> Value {
+    let mut row = probe["streams"][stream].clone();
+    if let Some(tags) = row["tags"].as_object_mut() {
+        tags.remove("DURATION");
+    }
+    row
+}
+
+pub(super) async fn journey(directory: &Path) -> Value {
+    let components = PathBuf::from(
+        std::env::var_os("NW_CAPTION_COMPONENTS").expect("Hosted standard CPU media components"),
+    );
+    let cli = Cli {
+        data: directory.join("signaling-state"),
+        components: components.clone(),
+        request_timeout: Duration::from_secs(60),
+    };
+    let scope = cli.query("access.replay_scope.create", json!({})).await["replay_scope"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let input = directory.join("original.mkv");
+    let raw = directory.join("selected.h264");
+    component(
+        &components,
+        "ffmpeg",
+        &[
+            "-hide_banner",
+            "-nostdin",
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "smptebars=size=64x48:rate=5:duration=1",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=size=64x48:rate=5:duration=1",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=499:sample_rate=48000:duration=1",
+            "-map",
+            "0:v",
+            "-map",
+            "1:v",
+            "-map",
+            "2:a",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "ultrafast",
+            "-pix_fmt",
+            "yuv420p",
+            "-colorspace",
+            "bt709",
+            "-color_primaries",
+            "bt709",
+            "-color_trc",
+            "bt709",
+            "-color_range",
+            "tv",
+            "-c:a",
+            "pcm_s16le",
+            "-metadata:s:v:1",
+            "language=fas",
+            "-metadata:s:v:0",
+            "language=eng",
+            "-metadata",
+            "title=Range fixture",
+            input.to_str().unwrap(),
+        ],
+        4096,
+    )
+    .await;
+    let original_packets = packets(&components, &input).await;
+    let original_pixels = decoded(&components, &input).await;
+    assert_eq!(coded_range(&components, &input, &raw).await, "tv");
+    let original_probe = fixture::probe(&components, &input).await;
+
+    let mut previous = input;
+    let mut facts = Vec::new();
+    for (before, target, flag) in [("limited", "full", "pc"), ("full", "limited", "tv")] {
+        let asset = accepted(
+            &cli,
+            &scope,
+            &format!("register-{before}"),
+            "assets.register",
+            json!({"path":previous}),
+        )
+        .await;
+        let output = directory.join(format!("{target}.mkv"));
+        let (response, code) = cli
+            .human(&[
+                "video-signaling",
+                "patch",
+                "--asset",
+                asset["id"].as_str().unwrap(),
+                "--stream",
+                "1",
+                "--range",
+                target,
+                "--out",
+                output.to_str().unwrap(),
+            ])
+            .await;
+        assert_eq!(code, 0, "{response}");
+        let review = &response["result"];
+        assert_eq!(
+            review["video_signaling"],
+            json!({
+                "source_range": before,
+                "patch": {"mode": "signal_only", "stream_index": 1, "range": target},
+            })
+        );
+        let job = accepted(
+            &cli,
+            &scope,
+            &format!("apply-{target}"),
+            "jobs.submit",
+            json!({"plan_id":review["id"], "plan_hash":review["hash"]}),
+        )
+        .await;
+        succeeded(&cli, &job).await;
+        let probe = fixture::probe(&components, &output).await;
+        for untouched in [0, 2] {
+            assert_eq!(
+                stream_without_generated_duration(&probe, untouched),
+                stream_without_generated_duration(&original_probe, untouched),
+            );
+        }
+        assert_eq!(probe["streams"][1]["color_range"], flag);
+        assert_eq!(probe["streams"][1]["color_space"], "bt709");
+        assert_eq!(probe["streams"][1]["color_transfer"], "bt709");
+        assert_eq!(probe["streams"][1]["color_primaries"], "bt709");
+        assert_eq!(probe["streams"][1]["tags"]["language"], "fas");
+        assert_eq!(probe["format"]["tags"]["title"], "Range fixture");
+        assert_eq!(coded_range(&components, &output, &raw).await, flag);
+        assert_eq!(packets(&components, &output).await, original_packets);
+        assert_eq!(decoded(&components, &output).await, original_pixels);
+        facts.push(json!({"range":target,"job":job["job_id"],"matched_native_decoded_bytes":DECODED_BYTES}));
+        previous = output;
+    }
+    let asset = accepted(
+        &cli,
+        &scope,
+        "register-restored",
+        "assets.register",
+        json!({"path":previous}),
+    )
+    .await;
+    let output = directory.join("rejected.mkv");
+    for (stream, range, rejection) in [
+        (2, "full", "VIDEO_SIGNALING_UNSUPPORTED"),
+        (1, "limited", "VIDEO_SIGNALING_UNCHANGED"),
+    ] {
+        let response = cli
+            .raw(&nw_domain::commands::Request::query(
+                nw_domain::video_signaling::COMMAND,
+                json!({
+                    "asset_id":asset["id"], "output":output,
+                    "patch":{"mode":"signal_only","stream_index":stream,"range":range},
+                }),
+            ))
+            .await;
+        assert_eq!(response["error"]["code"], rejection, "{response}");
+        assert!(!output.exists());
+    }
+    json!({"selected_stream": 1, "packet_clock_and_payloads_exact": true, "cases":facts})
+}

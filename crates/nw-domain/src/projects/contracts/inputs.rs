@@ -99,6 +99,12 @@ pub fn refine(command: &str, mut schema: Value) -> Value {
                 | super::super::BIN_UPDATE
                 | "projects.list"
                 | super::super::asset_query::COMMAND
+                | super::super::asset_labels::UPDATE
+                | super::super::asset_presets::SAVE
+                | super::super::asset_presets::RENAME
+                | super::super::asset_presets::REMOVE
+                | super::super::package_plan::COMMAND
+                | crate::viewport::TRACK_HEIGHTS
                 | "markers.place"
                 | super::super::MARKER_UPDATE
                 | "markers.remove"
@@ -107,10 +113,12 @@ pub fn refine(command: &str, mut schema: Value) -> Value {
                 | crate::projects::relink::APPLY
                 | crate::projects::import_place::COMMAND
                 | crate::projects::through_edits::COMMAND
+                | crate::projects::reverse_match::COMMAND
                 | crate::projects::captions::EXPORT
                 | crate::projects::captions::UPDATE
                 | crate::projects::captions::SPLIT
                 | crate::projects::captions::RETIME
+                | crate::projects::captions::MERGE
                 | "clips.place_patched"
                 | crate::projects::clipboard::COPY
                 | crate::projects::clipboard::DUPLICATE
@@ -156,9 +164,38 @@ pub fn refine(command: &str, mut schema: Value) -> Value {
         }
         "projects.list" => page(&mut schema, false),
         "projects.inspect" => inspect(&mut schema, false),
+        super::super::asset_labels::UPDATE => {
+            bounded_array(
+                &mut schema,
+                "target_ids",
+                1,
+                super::super::asset_labels::MAX_TARGETS,
+            );
+            field(&mut schema, "target_ids")["uniqueItems"] = json!(true);
+        }
         super::super::asset_query::COMMAND => {
             page(&mut schema, true);
             label(&mut schema["$defs"]["Condition"]["properties"]["text"]);
+            schema["if"] = json!({"required":["sort"],"properties":{"sort":{"const":"name_desc"}}});
+            schema["then"] =
+                json!({"required":["bin_id"],"properties":{"bin_id":{"type":"string"}}});
+            schema["allOf"]
+                .as_array_mut()
+                .expect("Project page conditions")
+                .push(json!({
+                    "if":{"required":["preset_id"],"properties":{"preset_id":{"type":"string"}}},
+                    "then":{"required":["bin_id"],"properties":{"bin_id":{"type":"string"},
+                        "filter":{"type":"null"},"sort":{"type":"null"}}}
+                }));
+        }
+        super::super::asset_presets::SAVE => {
+            label(field(&mut schema, "name"));
+            label(&mut schema["$defs"]["Condition"]["properties"]["text"]);
+        }
+        super::super::asset_presets::RENAME => label(field(&mut schema, "name")),
+        super::super::asset_presets::REMOVE | super::super::package_plan::COMMAND => {}
+        crate::viewport::TRACK_HEIGHTS => {
+            field(&mut schema, "control_sequence")["pattern"] = json!("^[1-9][0-9]*$");
         }
         "sequences.inspect" => inspect(&mut schema, true),
         "markers.place" | super::super::MARKER_UPDATE => label(field(&mut schema, "name")),
@@ -168,7 +205,11 @@ pub fn refine(command: &str, mut schema: Value) -> Value {
         | crate::projects::captions::EXPORT
         | crate::projects::captions::UPDATE
         | crate::projects::captions::SPLIT
-        | crate::projects::captions::RETIME => {}
+        | crate::projects::captions::RETIME
+        | crate::projects::captions::MERGE => {}
+        crate::projects::reverse_match::COMMAND => {
+            field(&mut schema, "asset_id")["pattern"] = json!(UUID);
+        }
         crate::projects::relink::REVIEW | crate::projects::relink::APPLY => {
             field(&mut schema, "candidate_asset_id")["pattern"] = json!(UUID);
             if command == crate::projects::relink::APPLY {

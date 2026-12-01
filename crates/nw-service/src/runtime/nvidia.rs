@@ -2,7 +2,7 @@
 use super::*;
 use nw_domain::avc_export::{Encode, EncodeInput, NvidiaBinding, NvidiaDeviceId};
 
-fn required_device(plan: &Plan) -> Option<&NvidiaDeviceId> {
+pub(super) fn required_device(plan: &Plan) -> Option<&NvidiaDeviceId> {
     plan.avc_export.as_ref().and_then(Encode::required_gpu)
 }
 
@@ -14,8 +14,7 @@ fn unavailable_submission() -> DomainError {
 }
 
 fn reservation_uncertain(state: &JobState, error: Option<&DomainError>) -> bool {
-    !state.terminal() && *state != JobState::Queued
-        || error.is_some_and(scheduler::process_lifetime_uncertain)
+    *state == JobState::Running || error.is_some_and(scheduler::process_lifetime_uncertain)
 }
 
 impl Service {
@@ -113,6 +112,44 @@ impl Service {
         Ok(response)
     }
 
+    pub(super) fn revalidate_nvidia_binding(
+        &self,
+        plan: &Plan,
+        cancel: &CancellationToken,
+    ) -> Result<()> {
+        let Some(device) = required_device(plan) else {
+            return Ok(());
+        };
+        let approved = plan
+            .nvidia_binding
+            .as_ref()
+            .ok_or_else(unavailable_submission)?;
+        approved.validate_for(device)?;
+        let current = tokio::runtime::Handle::current()
+            .block_on(nw_platform::process::observe_nvidia_device(
+                device.as_str(),
+                cancel.clone(),
+            ))
+            .map_err(|error| {
+                if error.code == "COMPUTE_UNAVAILABLE" {
+                    DomainError::new("GPU_ROUTE_UNAVAILABLE", error.message)
+                        .field("settings.compute.device")
+                } else {
+                    error
+                }
+            })?;
+        if current.uuid != approved.device.as_str()
+            || current.driver != approved.driver
+            || current.memory_mib != approved.memory_mib
+        {
+            return Err(DomainError::new(
+                "GPU_DEVICE_CHANGED",
+                "The NVIDIA device or driver changed. Review the export again.",
+            ));
+        }
+        Ok(())
+    }
+
     pub(super) fn guard_nvidia_submission(&self, context: &Context, plan: &Plan) -> Result<()> {
         if required_device(plan).is_some() {
             self.require_nvidia_owner(context)?;
@@ -179,7 +216,8 @@ pub(super) async fn exercise_admission_boundaries(service: &Arc<Service>, scope:
     assert!(!reservation_uncertain(&JobState::Queued, None));
     assert!(!reservation_uncertain(&JobState::Succeeded, None));
     assert!(reservation_uncertain(&JobState::Running, None));
-    assert!(reservation_uncertain(&JobState::Publishing, None));
+    assert!(!reservation_uncertain(&JobState::Verifying, None));
+    assert!(!reservation_uncertain(&JobState::Publishing, None));
     let uncertain = DomainError::new("TREE_SETTLEMENT_UNCERTAIN", "Test process-tree response");
     assert!(reservation_uncertain(&JobState::Failed, Some(&uncertain)));
 }

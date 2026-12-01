@@ -11,8 +11,8 @@ implementation uses and where the remaining work lives.
 | [FFmWiz](https://github.com/KiaroSama/FFmWiz/tree/661a0d240ee29ca7cda496b635ae8c50e43d916b) | The [settings importer](../../crates/nw-domain/src/config_import.rs) and [CLI workflows](../manuals/CLI.md) cover registered inputs, stream selection, media probes, packet cuts, remux and encoding. The original GPL-3.0 source supplies the acceptance behavior. | Validate every utility family and the unfinished analysis and reporting operations against Annex A. |
 | [MuxCls](https://github.com/KiaroSama/MuxCls/tree/0cf9596f7510f894babf36595efbc827fbbfaf04) | The [selector and remux planner](../../crates/nw-domain/src/mux.rs) and [batch runtime](../../crates/nw-service/src/runtime/batches.rs) adapt the standalone MIT and embedded FFmWiz cleanup behavior to shared Rust operations. | Complete the remaining original units, validated destination replacement, media categories and all-interface Annex D journeys. |
 | [FilmCraft](https://github.com/storytold/filmcraft/tree/d643a886650bfbf16f24762274054575aa1e8f20) | The [workspace](../../crates/nw-ui/src/projects.rs) and [timeline widgets](../../crates/nw-ui/src/projects/widgets.rs) adapt the pane and interaction model, including Down/Up edit-point navigation on the selected track. The [service](../../crates/nw-service/Cargo.toml) pins `craft-aaf`, `craft-cfb` and `craft-timeline` from the same upstream ecosystem for actual interchange. | Complete the documented shortcuts, editing journeys and interchange acceptance matrix. |
-| [EffectCraft](https://github.com/storytold/effectcraft/tree/9db7f3b21700fd821f215782ed1c82afe077880f) | The [capability decisions](../research-pack/handoff/13-annex-b-donor-capability-decisions.md) map the upstream effects to Numera's FFmpeg scope. Standalone encoding exposes picture looks through the [encode contract](../manuals/CLI.md#encode-h264-hevc-av1-vp9-or-mpeg-4-with-optional-aac). | Connect admitted effects to the versioned clip registry, then verify matching preview and export behavior. |
-| [Vidonex](https://github.com/farshidrezaei/vidonex/tree/ae04a3a4e7e455dd3f5f8a954fd2ff0c668fa4c6) | Separates typed [timeline graph validation](../../crates/nw-domain/src/media/mixed_graph.rs) from [FFmpeg argument lowering](../../crates/nw-engine/src/media/mixed_ffmpeg.rs). The MIT Go project supplies the graph design and reference cases. | Extend the validated graph with qualified transitions, effect families and mixed-format tests. |
+| [EffectCraft](https://github.com/storytold/effectcraft/tree/9db7f3b21700fd821f215782ed1c82afe077880f) | The [versioned clip effects](../../crates/nw-domain/src/projects/effects.rs) and [FFmpeg filters](../../crates/nw-engine/src/media/picture_effects.rs) implement bounded picture operations in the shared timeline. The [capability decisions](../research-pack/handoff/13-annex-b-donor-capability-decisions.md) document the remaining upstream effects and their constraints. | Exercise the admitted effects through the packaged preview and export paths and cover the remaining Annex B cases. |
+| [Vidonex](https://github.com/farshidrezaei/vidonex/tree/ae04a3a4e7e455dd3f5f8a954fd2ff0c668fa4c6) | The MIT Go project informed the separation of typed [timeline graph validation](../../crates/nw-domain/src/media/mixed_graph.rs) and [FFmpeg argument lowering](../../crates/nw-engine/src/media/mixed_ffmpeg.rs). Numera uses the graph for mixed picture and sound output. | Qualify the remaining transitions, effect families and mixed-format cases. |
 | [FFmpeg](https://github.com/FFmpeg/FFmpeg/tree/n9.0.2) | Actual hosted component builds provide execution and probing. [Native packaging](../../xtask/src/main.rs) builds and qualifies the selected GPL-compatible configurations. | Expand platform profiles and confirm feature and hardware parity. |
 | [Numera Video Sub Finder](https://github.com/KiaroSama/Numera-Video-Sub-Finder/tree/4f96ee7fc53c391c9209a7c23d8842a5478598df) | The [Windows ARM64 component](../../xtask/src/windows_component/arm64.rs) reuses the donor's GPL-3.0 native vcpkg approach and exact vcpkg baseline. The [ARM64 manifest](../../components/windows-arm64/vcpkg.json) selects the Wiz FFmpeg profile. The donor also provided the pattern for root plugin distribution and four-target release checks. | Complete hosted package evidence for the selected release commit. |
 
@@ -29,15 +29,20 @@ implementation uses and where the remaining work lives.
 
 ## Verified donor cases
 
-The following Rust Anything gates on `05effc9` matched the recorded behavior
-of the pinned original definitions. The application paths have separate
-hosted media and UI acceptance cases.
+Rust Anything ran the pinned original definitions against the Rust ports and
+compared the case results. Application integration has separate hosted media
+and interface checks.
 
 | Recorded behavior | Matching cases | Hosted evidence |
 | --- | ---: | --- |
+| FFmWiz cut intervals | 526 of 526 | [Gate archive](https://github.com/KiaroSama/Numera-Wiz/actions/runs/46544238524/artifacts/15438626044) |
+| FFmWiz folder container profiles | 306 of 306 | [Gate archive](https://github.com/KiaroSama/Numera-Wiz/actions/runs/46542311967/artifacts/15436094209) |
 | FFmWiz configured audio selection | 475 of 475 | [Gate and artifacts](https://github.com/KiaroSama/Numera-Wiz/actions/runs/46549040164) |
 | FFmWiz sparse audio classification | 469 of 469 | [Gate and artifacts](https://github.com/KiaroSama/Numera-Wiz/actions/runs/46549040117) |
 | FFmWiz compatible track addition | 548 of 548 | [Gate and artifacts](https://github.com/KiaroSama/Numera-Wiz/actions/runs/46549040194) |
+| FFmWiz chapter timing remapping | 485 of 485 | [Gate archive](https://github.com/KiaroSama/Numera-Wiz/actions/runs/46544238552/artifacts/15438690496) |
+| MuxCls text and track selectors | 1,493 of 1,493 | [Gate archive](https://github.com/KiaroSama/Numera-Wiz/actions/runs/46544238674/artifacts/15438311253) |
+| MuxCls folder intake accounting | 346 of 346 | [Gate archive](https://github.com/KiaroSama/Numera-Wiz/actions/runs/46542311807/artifacts/15437017152) |
 | MuxCls batch result accounting | 367 of 367 | [Gate and artifacts](https://github.com/KiaroSama/Numera-Wiz/actions/runs/46549040020) |
 
 On 2026-11-30 the FFmWiz and MuxCls default branches had advanced to

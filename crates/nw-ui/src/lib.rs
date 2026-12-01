@@ -73,6 +73,7 @@ enum Action {
     CompareVideo,
     StreamObservations,
     WaveCues,
+    ChapterExchange,
     AleDocument,
     ClearCapabilities,
     ProbePath,
@@ -80,6 +81,7 @@ enum Action {
     ProjectSceneCandidates(u64),
     ProjectNote,
     ProjectAssetLog,
+    AssetPresets,
     PresentationEvents,
     ShortcutMap,
     ArtifactManifest,
@@ -164,6 +166,8 @@ pub struct WizApp {
     execution_limits: nw_domain::execution::CleanupLimits,
     patches: Vec<cleanup::PatchForm>,
     metadata: cleanup::MetadataForm,
+    video_signal: cleanup::VideoSignalForm,
+    chapter_exchange: cleanup::ChapterExchange,
     chapter_document: String,
     chapter_global_tags: bool,
     audio_mode: usize,
@@ -388,6 +392,8 @@ impl WizApp {
             },
             patches: vec![],
             metadata: Default::default(),
+            video_signal: Default::default(),
+            chapter_exchange: cleanup::ChapterExchange::default(),
             chapter_document: String::new(),
             chapter_global_tags: false,
             audio_mode: 0,
@@ -448,6 +454,12 @@ impl WizApp {
             .filter(|asset| self.selected.as_ref() == Some(&asset.id))
     }
     fn select_asset(&mut self, asset: &Asset, ctx: &egui::Context) {
+        if self.asset_detail.as_ref().is_none_or(|previous| {
+            previous.id != asset.id || previous.identity.sha256 != asset.identity.sha256
+        }) {
+            self.chapter_exchange = cleanup::ChapterExchange::default();
+            self.video_signal = Default::default();
+        }
         if self.asset_detail.as_ref().map(|previous| &previous.id) != Some(&asset.id) {
             #[cfg(target_arch = "wasm32")]
             self.client.close_browser_playback();
@@ -598,6 +610,7 @@ impl WizApp {
             | Action::ProjectSceneCandidates(_)
             | Action::ProjectNote
             | Action::ProjectAssetLog
+            | Action::AssetPresets
             | Action::ShortcutMap => self.projects.active,
             Action::SourcePreview if self.projects.active => self.project_monitor_asset().is_some(),
             #[cfg(target_arch = "wasm32")]
@@ -844,6 +857,13 @@ impl WizApp {
                     self.receive_project(action, result, request, receipt.as_deref(), ctx)?;
                 }
                 Action::CommandCatalog => self.command_workspace.accept_catalog(result)?,
+                Action::AssetPresets => {
+                    let request = &completed
+                        .as_ref()
+                        .ok_or("Asset view preset response has no captured request")?
+                        .request;
+                    self.receive_asset_presets(result, receipt.as_deref(), request, ctx)?;
+                }
                 Action::ShortcutMap => self.projects.shortcuts.accept(
                     result,
                     receipt.as_deref(),
@@ -1100,6 +1120,13 @@ impl WizApp {
                         self.wave_cues = Some(cues);
                     }
                 }
+                Action::ChapterExchange => {
+                    let request = &completed
+                        .as_ref()
+                        .ok_or("Chapter response has no captured request")?
+                        .request;
+                    self.accept_chapter_exchange(request, result, receipt.as_deref())?;
+                }
                 Action::AleDocument => {
                     self.ale_document =
                         Some(serde_json::from_value(result).map_err(|error| error.to_string())?);
@@ -1133,10 +1160,12 @@ impl WizApp {
                 self.pending = completed;
                 self.projects.terminal_failure = false;
                 self.status="Mutation acknowledgement is incomplete. Retry the exact captured intent before navigating.".into();
-            } else if matches!(received.action, Action::CommandOutput)
-                && completed
-                    .as_ref()
-                    .is_some_and(|pending| pending.request.idempotency_key.is_some())
+            } else if matches!(
+                received.action,
+                Action::CommandOutput | Action::AssetPresets
+            ) && completed
+                .as_ref()
+                .is_some_and(|pending| pending.request.idempotency_key.is_some())
             {
                 self.pending = completed;
             }
@@ -1996,6 +2025,50 @@ mod tests {
         app.receive(&ctx);
         assert_eq!(app.output, "/controller-unit/manually-selected.mkv");
         assert!(app.plan.is_none());
+        let inventory = json!({"asset_id":"a","source_sha256":a.identity.sha256,"chapters":[]});
+        app.query(
+            "chapters.inspect",
+            json!({"id":"a"}),
+            Action::ChapterExchange,
+            &ctx,
+        );
+        assert_eq!(port.complete(inventory).command.id, "chapters.inspect");
+        app.receive(&ctx);
+        assert_eq!(
+            app.chapter_exchange.inventory.as_ref().unwrap().asset_id,
+            "a"
+        );
+        let bytes = ";FFMETADATA1\n";
+        let hash = nw_domain::projects::hash(bytes.as_bytes());
+        let export = json!({"asset_id":"a","source_sha256":a.identity.sha256,"ffmetadata":bytes,"sha256":hash});
+        app.query(
+            "chapters.export",
+            json!({"asset_id":"a"}),
+            Action::ChapterExchange,
+            &ctx,
+        );
+        assert_eq!(port.complete(export.clone()).command.id, "chapters.export");
+        app.receive(&ctx);
+        assert_eq!(
+            app.chapter_exchange
+                .document
+                .as_ref()
+                .unwrap()
+                .bytes
+                .as_slice(),
+            bytes.as_bytes()
+        );
+        app.select_asset(&b, &ctx);
+        assert!(app.chapter_exchange.document.is_none());
+        assert!(app.chapter_exchange.inventory.is_none());
+        assert!(
+            app.accept_chapter_exchange(
+                &Request::query("chapters.export", json!({"asset_id":"a"})),
+                export,
+                None
+            )
+            .is_err()
+        );
         crate::projects::tests::controller_cases();
         crate::command_workspace::controller_cases();
         crate::jobs::exercise();

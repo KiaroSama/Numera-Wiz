@@ -17,6 +17,12 @@ mod tests;
 #[cfg(test)]
 pub(super) use tests::{exercise_real_snapshot_lifetime, input_contract_parser_controls};
 
+struct QueryBinding {
+    params: String,
+    preset: Option<asset_presets::Options>,
+    bytes: usize,
+}
+
 pub(super) struct ProjectTicket {
     principal: String,
     profile: Option<String>,
@@ -27,7 +33,7 @@ pub(super) struct ProjectTicket {
     created: Instant,
     expires_at: String,
     secret: String,
-    query_bindings: BTreeMap<String, String>,
+    query_bindings: BTreeMap<String, QueryBinding>,
     generation_bytes: u64,
 }
 impl ProjectTicket {
@@ -46,7 +52,11 @@ impl ProjectTicket {
     }
     pub(super) fn bytes(&self) -> usize {
         8192 + self.read.header_raw().len() * 2
-            + self.query_bindings.values().map(String::len).sum::<usize>()
+            + self
+                .query_bindings
+                .values()
+                .map(|binding| binding.bytes)
+                .sum::<usize>()
     }
     fn mac(&self, payload: &str) -> String {
         nw_store::projects::cursor_mac(self.secret.as_bytes(), payload.as_bytes())
@@ -67,7 +77,7 @@ impl Service {
             .project
             .as_ref()
             .ok_or_else(|| domain::invalid("Project query context required"))?;
-        let query = Query::parse(request)?;
+        let mut query = Query::parse(request)?;
         let current = self.read_project(context, &reference.id, ObjectAction::Read)?;
         let policy = self.policy(context)?;
         if policy
@@ -89,6 +99,29 @@ impl Service {
         }) {
             return Err(DomainError::object_not_found());
         }
+        if query.preset_id.is_some()
+            && policy
+                .as_ref()
+                .is_some_and(|profile| !profile.allows_command(asset_presets::LIST))
+        {
+            return Err(DomainError::new(
+                "PERMISSION_DENIED",
+                "The current profile cannot read saved asset views",
+            ));
+        }
+        // A fresh query must resolve an active preset. A continuation uses the
+        // immutable options already admitted and charged to its live ticket.
+        let preset = match (&query.preset_id, &query.cursor) {
+            (Some(id), None) => Some(
+                self.read_asset_presets(context)?
+                    .presets
+                    .into_iter()
+                    .find(|preset| &preset.id == id)
+                    .ok_or_else(DomainError::object_not_found)?
+                    .options,
+            ),
+            _ => None,
+        };
         let policy_revision = policy.as_ref().map_or(0, |profile| profile.revision);
         let mut cache = self
             .snapshots
@@ -96,20 +129,21 @@ impl Service {
             .map_err(|_| domain::limit("Snapshot service is busy; retry the query"))?;
         cache.expire();
         let binding = domain::hash(query.binding.as_bytes());
-        if let Some(cursor) = &query.cursor {
+        if let Some(cursor) = query.cursor.clone() {
             let parts: Vec<_> = cursor.split(':').collect();
             if parts.len() != 5 {
                 return Err(expired());
             }
             let id = parts[0];
             let ticket = cache.projects.get(id).ok_or_else(expired)?;
+            let captured = ticket.query_bindings.get(&binding).ok_or_else(expired)?;
             let payload = parts[..4].join(":");
             if ticket.principal != context.principal
                 || ticket.profile != context.profile
                 || ticket.policy_revision != policy_revision
                 || ticket.project_id != reference.id
                 || parts[1] != binding
-                || ticket.query_bindings.get(&binding) != Some(&query.binding)
+                || captured.params != query.binding
                 || ticket.mac(&payload) != parts[4]
                 || query.revision.is_some_and(|r| r != ticket.project_revision)
             {
@@ -120,6 +154,9 @@ impl Service {
             let count = parts[3].parse::<usize>().map_err(|_| expired())?;
             if count > MAX_ENTITIES {
                 return Err(expired());
+            }
+            if let Some(options) = &captured.preset {
+                query.use_preset(options.clone());
             }
             let mut result = query.render(ticket, id, &binding, Some(&key), count)?;
             self.project_writer_projection(&reference.id, &query.projection, &mut result);
@@ -150,6 +187,18 @@ impl Service {
             )?;
             return Ok(response);
         }
+        let mut bytes = query.binding.len();
+        if let Some(options) = &preset {
+            bytes += serde_json::to_vec(options)
+                .map_err(|error| domain::invalid(error.to_string()))?
+                .len();
+            query.use_preset(options.clone());
+        }
+        let captured = QueryBinding {
+            params: query.binding.clone(),
+            preset,
+            bytes,
+        };
         if let Some(id) = &query.replacement
             && cache.projects.get(id).is_some_and(|ticket| {
                 ticket.principal == context.principal
@@ -172,7 +221,7 @@ impl Service {
             })
             .map(|(id, _)| id.clone());
         if let Some(id) = existing {
-            if cache.bytes() + query.binding.len() + MAX_PAGE_BYTES > MAX_GLOBAL_BYTES {
+            if cache.bytes() + captured.bytes + MAX_PAGE_BYTES > MAX_GLOBAL_BYTES {
                 return Err(domain::limit("Global snapshot metadata budget reached"));
             }
             let ticket = cache.projects.get_mut(&id).ok_or_else(expired)?;
@@ -208,7 +257,7 @@ impl Service {
                 created,
                 cancel,
             )?;
-            ticket.query_bindings.insert(binding, query.binding);
+            ticket.query_bindings.insert(binding, captured);
             return Ok(response);
         }
         if desired != current.header().revision {
@@ -240,7 +289,7 @@ impl Service {
                 .ok_or_else(expired)?
                 .to_string(),
             secret: Uuid::new_v4().to_string(),
-            query_bindings: BTreeMap::from([(binding.clone(), query.binding.clone())]),
+            query_bindings: BTreeMap::from([(binding.clone(), captured)]),
             generation_bytes: self.store.project_generation_bytes()?,
         };
         if cache.bytes() + ticket.bytes() + MAX_PAGE_BYTES > MAX_GLOBAL_BYTES {

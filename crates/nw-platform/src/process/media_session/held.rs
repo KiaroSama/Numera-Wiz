@@ -8,8 +8,8 @@ use std::{
 };
 use windows_sys::Win32::Storage::FileSystem::{FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ};
 
-/// A frozen invocation whose only input is the caller's already-authorized
-/// regular file on standard input. There is no input-path or shell expansion.
+/// A frozen native invocation. Original media arrives through an authorized held file.
+/// Reserved synthetic probes may leave standard input disconnected.
 pub struct SeekableInvocationSpec {
     pub program: PathBuf,
     pub args: Vec<String>,
@@ -22,21 +22,50 @@ impl SeekableInvocationSpec {
     pub const STDOUT_LIMIT: u64 = 32 * 1024 * 1024;
 }
 
+enum StandardInput {
+    File(File),
+    #[cfg(target_arch = "x86_64")]
+    Frozen(Box<crate::files::PinnedMediaSource>),
+}
+
+impl StandardInput {
+    fn file(&self) -> &File {
+        match self {
+            Self::File(file) => file,
+            #[cfg(target_arch = "x86_64")]
+            Self::Frozen(source) => source.stamp().held_file(),
+        }
+    }
+}
+
 pub(super) struct Preparation {
-    file: File,
+    file: Option<StandardInput>,
     invocation: SeekableInvocationSpec,
     stdout: StdoutMode,
 }
 
 pub(super) struct Input {
-    pub(super) file: File,
+    file: Option<StandardInput>,
     pub(super) compute: Option<ComputeEnvironment>,
     executable: ExecutablePin,
 }
 
 impl Input {
-    pub(super) fn revalidate_executable(&self) -> Result<()> {
-        self.executable.revalidate()
+    pub(super) fn stdin_file(&self) -> Option<&File> {
+        self.file.as_ref().map(StandardInput::file)
+    }
+
+    pub(super) fn revalidate_source(&self) -> Result<()> {
+        #[cfg(target_arch = "x86_64")]
+        if let Some(StandardInput::Frozen(source)) = &self.file {
+            source.stamp().revalidate()?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn revalidate_before_resume(&self) -> Result<()> {
+        self.executable.revalidate()?;
+        self.revalidate_source()
     }
 }
 
@@ -99,6 +128,25 @@ impl MediaProcessSession {
         charge: Box<dyn SessionCharge>,
         cancel: CancellationToken,
     ) -> SessionResult<Self> {
+        Self::spawn_native(
+            Some(StandardInput::File(input)),
+            invocation,
+            stdout,
+            policy,
+            charge,
+            cancel,
+        )
+        .await
+    }
+
+    async fn spawn_native(
+        input: Option<StandardInput>,
+        invocation: SeekableInvocationSpec,
+        stdout: StdoutMode,
+        policy: SessionPolicy,
+        charge: Box<dyn SessionCharge>,
+        cancel: CancellationToken,
+    ) -> SessionResult<Self> {
         let client = registry::admit(
             super::Preparation::Seekable(Preparation {
                 file: input,
@@ -114,6 +162,101 @@ impl MediaProcessSession {
     }
 }
 
+#[cfg(target_arch = "x86_64")]
+impl MediaProcessSession {
+    /// This wrapper consumes the marker and owns the only admissible receipt.
+    /// No independently created or previously closed session can release it.
+    pub async fn run_reserved_nvidia(
+        input: Option<crate::files::PinnedMediaSource>,
+        invocation: SeekableInvocationSpec,
+        stdout: StdoutMode,
+        policy: SessionPolicy,
+        reservation: crate::claims::NvidiaReservation,
+        charge: Box<dyn SessionCharge>,
+        cancel: CancellationToken,
+    ) -> Result<RunOutput> {
+        if !reservation.matches_invocation(
+            input.is_some(),
+            invocation
+                .compute
+                .as_ref()
+                .map(|compute| compute.nvidia_device.as_str()),
+            &invocation.executable_sha256,
+            &invocation.profile_id,
+        ) {
+            // No child was submitted. Retain the marker if this rejected
+            // association cannot establish even that bounded cleanup.
+            settle_nvidia_reservation(policy, move || {
+                let closed = ClosedSession::empty(SessionId(0));
+                let released = reservation.release(&closed);
+                if released.is_ok() {
+                    charge.release(&closed);
+                } else {
+                    let mut charge = charge;
+                    charge.mark_uncertain();
+                }
+                released
+            })
+            .await?;
+            return Err(error(
+                "INVOCATION_DENIED",
+                "The NVIDIA invocation differs from its reserved scope",
+            ));
+        }
+        let input = input.map(|source| StandardInput::Frozen(Box::new(source)));
+        let session = Self::spawn_native(input, invocation, stdout, policy, charge, cancel).await;
+        let outcome = match session {
+            Ok(session) => session.finish().await,
+            Err(failure) => Err(failure),
+        };
+        settle_nvidia_reservation(policy, move || match outcome {
+            Ok(done) => {
+                if !done.closed.child_spawned() {
+                    return Err(error(
+                        "SESSION_SETTLEMENT_UNCERTAIN",
+                        "The GPU invocation has no process closure receipt",
+                    ));
+                }
+                reservation.release(&done.closed)?;
+                Ok(done.output)
+            }
+            Err(failure) => match failure.settlement {
+                Settlement::Closed(closed) => {
+                    reservation.release(&closed)?;
+                    Err(failure.cause)
+                }
+                Settlement::Retained(_) => Err(error(
+                    "SESSION_SETTLEMENT_UNCERTAIN",
+                    &format!(
+                        "The owned NVIDIA session retained resources after {}",
+                        failure.cause.code
+                    ),
+                )),
+            },
+        })
+        .await
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+async fn settle_nvidia_reservation<T: Send + 'static>(
+    policy: SessionPolicy,
+    settle: impl FnOnce() -> Result<T> + Send + 'static,
+) -> Result<T> {
+    match tokio::time::timeout(
+        policy.cleanup_deadline(),
+        tokio::task::spawn_blocking(settle),
+    )
+    .await
+    {
+        Ok(Ok(outcome)) => outcome,
+        Ok(Err(_)) | Err(_) => Err(error(
+            "GPU_RESERVATION_UNCERTAIN",
+            "The NVIDIA reservation settlement did not finish",
+        )),
+    }
+}
+
 pub(super) async fn drive(
     shared: &Arc<Shared>,
     state: &mut CoordinatorState,
@@ -124,7 +267,13 @@ pub(super) async fn drive(
         invocation,
         stdout,
     } = preparation;
-    if !file.metadata().map_err(crate::files::io_error)?.is_file() {
+    if let Some(file) = &file
+        && !file
+            .file()
+            .metadata()
+            .map_err(crate::files::io_error)?
+            .is_file()
+    {
         return Err(error("INPUT_DENIED", "A held regular file is required"));
     }
     let SeekableInvocationSpec {

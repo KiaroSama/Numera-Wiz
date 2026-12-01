@@ -2,6 +2,7 @@
 use super::*;
 
 pub(super) fn cases() {
+    bin_sort_uses_the_canonical_projection();
     selected_clips_drive_shared_edits();
     timeline_export_modes_match_canonical_requests();
     program_save_keeps_the_selected_range();
@@ -10,6 +11,26 @@ pub(super) fn cases() {
     picture_effect_controls_match_canonical_requests();
     signal_scope_requests_match_the_captured_frame();
     signal_statistics_discard_an_older_frame();
+}
+
+fn bin_sort_uses_the_canonical_projection() {
+    let mut view = View::new(PROJECT.into());
+    view.bin = Some(SELECT_SEQUENCE.into());
+    assert_eq!(view.bin_page_request().0, "projects.inspect");
+    view.asset_sort = asset_query::Sort::NameDesc;
+    let (command, params) = view.bin_page_request();
+    assert_eq!(command, asset_query::COMMAND);
+    assert_eq!(params["bin_id"], SELECT_SEQUENCE);
+    assert_eq!(params["sort"], "name_desc");
+    assert!(params["filter"].is_null());
+    view.asset_preset = Some(nw_domain::projects::EntityId::parse(SELECT_SEQUENCE).unwrap());
+    let (command, params) = view.bin_page_request();
+    assert_eq!(command, asset_query::COMMAND);
+    assert_eq!(params["preset_id"], SELECT_SEQUENCE);
+    assert!(params.get("sort").is_none());
+    assert!(params.get("filter").is_none());
+    view.clear_asset_view_options();
+    assert_eq!(view.bin_page_request().0, "projects.inspect");
 }
 
 fn signal_scope_requests_match_the_captured_frame() {
@@ -198,6 +219,47 @@ fn picture_effect_controls_match_canonical_requests() {
             "effects.add",
             json!({"clip_id":clip,"effect":{"capability_id":"nw.video.geometry.transform","bypass":false,
                 "placement":{"rotation":"none","horizontal_basis_points":0,"vertical_basis_points":0}}}),
+        ),
+        (
+            EffectEdit::AddMonochrome,
+            "effects.add",
+            json!({"clip_id":clip,"effect":{"capability_id":"nw.video.color.monochrome",
+                "method":"luminance_matrix","signal_domain":"srgb8","bypass":false}}),
+        ),
+        (
+            EffectEdit::AddPosterize,
+            "effects.add",
+            json!({"clip_id":clip,"effect":{"capability_id":"nw.video.color.posterize",
+                "signal_domain":"rgb8","levels":7,"bypass":false}}),
+        ),
+        (
+            EffectEdit::AddGamma,
+            "effects.add",
+            json!({"clip_id":clip,"effect":{"capability_id":"nw.video.color.gamma",
+                "signal_domain":"rgb8","exponent_tenths":10,"bypass":false}}),
+        ),
+        (
+            EffectEdit::AddLevels,
+            "effects.add",
+            json!({"clip_id":clip,"effect":{"capability_id":"nw.video.color.levels",
+                "signal_domain":"rgb8","bypass":false,
+                "settings":{"input_black":0,"input_white":255,"output_black":0,
+                    "output_white":255,"gamma_hundredths":100}}}),
+        ),
+        (
+            EffectEdit::AddTint,
+            "effects.add",
+            json!({"clip_id":clip,"effect":{"capability_id":"nw.video.color.two_color_tint",
+                "bypass":false,"settings":{"black_rgb":[0,0,0],"white_rgb":[255,255,255],
+                    "amount_basis_points":10000}}}),
+        ),
+        (
+            EffectEdit::AddChannelMix,
+            "effects.add",
+            json!({"clip_id":clip,"effect":{"capability_id":"nw.video.color.channel_matrix",
+                "signal_domain":"rgb8","bypass":false,
+                "settings":{"red":[10000,0,0,0],"green":[0,10000,0,0],
+                    "blue":[0,0,10000,0],"monochrome":false}}}),
         ),
         (
             EffectEdit::AddCrop,

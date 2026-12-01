@@ -1,4 +1,7 @@
 //! FFmpeg lowering for bounded picture effects on normalized RGB8 frames.
+mod channel_matrix;
+mod monochrome;
+
 use super::{Listing, identities, listing};
 use crate::{Engine, blocking};
 use nw_domain::{
@@ -7,7 +10,10 @@ use nw_domain::{
     preview,
     projects::{
         self,
-        effects::{ClipEffect, InvertChannels, PictureEffect, SignalDomain},
+        effects::{
+            ClipEffect, IDENTITY_GAMMA_EXPONENT_TENTHS, InvertChannels, LevelsSettings,
+            PictureEffect, SignalDomain,
+        },
     },
     time::Rational,
 };
@@ -25,11 +31,19 @@ const RGB_COMPONENTS: &[&str] = &["r", "g", "b"];
 
 fn filter_name(effect: &PictureEffect) -> &'static str {
     match effect {
-        PictureEffect::Invert { .. } | PictureEffect::BrightnessContrast { .. } => RGB_LUT_FILTER,
+        PictureEffect::Invert { .. }
+        | PictureEffect::BrightnessContrast { .. }
+        | PictureEffect::Gamma { .. }
+        | PictureEffect::Levels { .. }
+        | PictureEffect::Posterize { .. } => RGB_LUT_FILTER,
         PictureEffect::FlipHorizontal { .. } => "hflip",
         PictureEffect::FlipVertical { .. } => "vflip",
         PictureEffect::CropMask { .. } => "drawbox",
-        PictureEffect::Transform { .. } | PictureEffect::DipToBlack { .. } => "geq",
+        PictureEffect::Transform { .. }
+        | PictureEffect::DipToBlack { .. }
+        | PictureEffect::Monochrome { .. }
+        | PictureEffect::TwoColorTint { .. }
+        | PictureEffect::ChannelMix { .. } => "geq",
     }
 }
 
@@ -77,6 +91,39 @@ fn rgb_lut(effect: &PictureEffect) -> Option<(&'static [&'static str], String)> 
             let offset = 2_550_000 + i32::from(*brightness_steps) * 20_000 + 10_000;
             let expression =
                 format!("clip(floor(((2*val-255)*{contrast}+({offset}))/20000),0,255)");
+            Some((RGB_COMPONENTS, expression))
+        }
+        PictureEffect::Posterize {
+            signal_domain: SignalDomain::Rgb8,
+            levels,
+            ..
+        } => {
+            let intervals = u16::from(*levels) - 1;
+            // Round to the nearest interval index, then back to the nearest RGB8 code.
+            let index = format!("floor((2*val*{intervals}+255)/510)");
+            let expression = format!("floor((510*{index}+{intervals})/{})", 2 * intervals);
+            Some((RGB_COMPONENTS, expression))
+        }
+        PictureEffect::Gamma {
+            signal_domain: SignalDomain::Rgb8,
+            exponent_tenths,
+            ..
+        } if *exponent_tenths != IDENTITY_GAMMA_EXPONENT_TENTHS => Some((
+            RGB_COMPONENTS,
+            format!("floor(255*pow(val/255,{exponent_tenths}/10)+0.5)"),
+        )),
+        PictureEffect::Levels {
+            signal_domain: SignalDomain::Rgb8,
+            settings,
+            ..
+        } if *settings != LevelsSettings::default() => {
+            let input_span = i16::from(settings.input_white) - i16::from(settings.input_black);
+            let output_span = i16::from(settings.output_white) - i16::from(settings.output_black);
+            // The donor's minimum span of 0.001 in normalized units is 0.255 codes.
+            let expression = format!(
+                "floor({}+({output_span})*pow(clip((val-{})/max({input_span},0.255),0,1),100/{})+0.5)",
+                settings.output_black, settings.input_black, settings.gamma_hundredths
+            );
             Some((RGB_COMPONENTS, expression))
         }
         _ => None,
@@ -161,6 +208,28 @@ pub(super) fn filters(
         }
         if let PictureEffect::CropMask { margins, .. } = &item.effect {
             super::crop_matte::append(&mut chain, *margins, raster, enable.as_deref());
+            continue;
+        }
+        if let PictureEffect::Monochrome {
+            method: projects::effects::MonochromeMethod::LuminanceMatrix,
+            signal_domain: projects::effects::MonochromeSignal::Srgb8,
+            ..
+        } = &item.effect
+        {
+            monochrome::append(&mut chain, enable.as_deref());
+            continue;
+        }
+        if let PictureEffect::TwoColorTint { settings, .. } = &item.effect {
+            monochrome::append_tint(&mut chain, *settings, enable.as_deref());
+            continue;
+        }
+        if let PictureEffect::ChannelMix {
+            signal_domain: SignalDomain::Rgb8,
+            settings,
+            ..
+        } = &item.effect
+        {
+            channel_matrix::append(&mut chain, *settings, enable.as_deref());
             continue;
         }
         chain.push(',');

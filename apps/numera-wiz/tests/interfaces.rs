@@ -542,6 +542,7 @@ fn project_mcp_output_contract(pages: &[rmcp::model::ListToolsResult]) {
     );
     let family = [
         "projects.create",
+        "assets.labels.update",
         "projects.list",
         "projects.inspect",
         "sequences.create",
@@ -553,6 +554,7 @@ fn project_mcp_output_contract(pages: &[rmcp::model::ListToolsResult]) {
         "clips.split",
         "clips.join_through_edit",
         "timeline.through_edits.list",
+        "timeline.reverse_match_frame",
         "clips.trim",
         "clips.slip",
         "clips.slide",
@@ -563,6 +565,9 @@ fn project_mcp_output_contract(pages: &[rmcp::model::ListToolsResult]) {
         "timeline.remove_gap",
         "captions.update_srt",
         "captions.export_srt",
+        "captions.split",
+        "captions.update",
+        "captions.merge",
         "clips.remove",
         "history.undo",
         "history.redo",

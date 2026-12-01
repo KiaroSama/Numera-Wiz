@@ -617,6 +617,7 @@ mod tests {
             chapter_import: None,
         };
         let plan = Plan {
+            video_signaling: None,
             audio_normalization: Vec::new(),
             packet_cut: None,
             subtitle_burn: None,

@@ -128,11 +128,11 @@ struct Demand {
     stop: CancellationToken,
 }
 
-struct ComponentFixtureCharge;
+pub(super) struct QualificationCharge;
 
-impl SessionCharge for ComponentFixtureCharge {
-    // The native registry retains the fixture and Job. This direct component
-    // test has no application scheduler ticket or GPU admission to release.
+impl SessionCharge for QualificationCharge {
+    // The native registry retains the Job and input. This external harness
+    // process has no application scheduler ticket or GPU admission to release.
     fn mark_uncertain(&mut self) {}
 
     fn release(self: Box<Self>, _: &ClosedSession) {}
@@ -175,7 +175,7 @@ impl Demand {
             },
             stdout,
             policy,
-            Box::new(ComponentFixtureCharge),
+            Box::new(QualificationCharge),
             self.stop.clone(),
         )
         .await
@@ -222,7 +222,7 @@ fn held_fixture(path: &Path, identity: &Value) -> Result<File> {
     Ok(file)
 }
 
-fn witnessed_result(
+pub(super) fn witnessed_result(
     result: SessionResult<SessionOutput>,
 ) -> Result<(nw_domain::Result<RunOutput>, ClosedSession)> {
     let (output, closed) = match result {
@@ -232,7 +232,7 @@ fn witnessed_result(
             settlement: Settlement::Closed(closed),
         }) => (Err(cause), closed),
         Err(failure) => anyhow::bail!(
-            "Native NVENC session retained resources after {}",
+            "Native session retained resources after {}",
             failure.cause.code
         ),
     };
@@ -242,7 +242,7 @@ fn witnessed_result(
             && closed.outputs_joined()
             && closed.namespace_cleaned()
             && closed.coordinator_joined(),
-        "Native NVENC session did not prove that a spawned Windows Job closed ({})",
+        "Native session did not prove that a spawned Windows Job closed ({})",
         output
             .as_ref()
             .err()

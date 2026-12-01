@@ -15,6 +15,14 @@ identifies the exact CI attempt and artifact, candidate archive, verification
 receipt, embedded tools, and reviewed CLI export and output checksums.
 The launch and repair journey remains unresolved until its other cases run.
 
+The candidate run retains `numera-client-track-lanes` after the exact Chrome
+and packaged Linux X11 jobs pass. It checks five acknowledged edit and undo
+observations, the captured timeline geometry before and after both undos,
+and hashes of the rendered screenshots. The native record is bound to the
+candidate executable. The Chrome record identifies the WASM asset the
+hosted test actually loaded. The source command rows retain unresolved
+surfaces and the artifact carries partial evidence only.
+
 The owner can dispatch `candidate.yml` on that same main commit with the
 unpublished candidate run ID. It retrieves the small manifest from the
 verified run and builds `numera-qualify.exe` on the hosted x64 Windows runner.
@@ -62,6 +70,13 @@ rejects the unsupported compute request through the canonical command.
 When the second job completes before cancellation, the active-cancel case
 reports that it was not exercised. The product's GPU render, strict policy,
 fallback and device-budgeted job cases remain pending.
+
+The harness also attempts one review of the packaged application's fixed
+H.264 NVENC profile using the same six-frame input. It checks the reviewed
+device, media components and command before any submission. If submission
+is admitted, it verifies the published artifact and compares decoded frames
+against the pinned mirror reference. The separate
+`owner-application-nvenc-observation.json` records that profile's status.
 
 ### Import a completed hardware preflight
 

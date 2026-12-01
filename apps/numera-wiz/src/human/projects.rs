@@ -1,5 +1,10 @@
 //! Typed human project verbs lower to the same envelope used by HTTP and MCP.
 use super::*;
+mod channel_matrix;
+mod markers;
+pub use markers::Markers;
+#[cfg(test)]
+pub(super) use markers::exercise as exercise_markers;
 use nw_domain::{projects as model, time::Rational};
 
 #[derive(Args)]
@@ -36,6 +41,12 @@ impl WriteContext {
 pub(super) fn rational(value: &str) -> Result<Rational> {
     let (num, den) = value.split_once('/').unwrap_or((value, "1"));
     Ok(Rational::new(num.parse::<i64>()?, den.parse::<i64>()?)?)
+}
+fn srgb_hex(value: &str) -> std::result::Result<[u8; 3], String> {
+    let mut color = [0; 3];
+    hex::decode_to_slice(value.as_bytes(), &mut color)
+        .map_err(|_| "Use six sRGB hexadecimal digits in RRGGBB order".to_owned())?;
+    Ok(color)
 }
 pub(super) fn read_request(context: ReadContext, id: &str, mut params: Value) -> Result<Request> {
     model::validate_id(&context.project)?;
@@ -96,6 +107,18 @@ pub enum Projects {
         #[arg(long)]
         cursor: Option<String>,
     },
+    /// Preview direct whole-file source registrations for one sequence.
+    PackagePlan {
+        #[arg(long)]
+        project: String,
+        #[arg(long)]
+        sequence: String,
+        #[arg(long)]
+        revision: String,
+        /// Check held original content and include unresolved dependencies.
+        #[arg(long)]
+        verify_content: bool,
+    },
 }
 impl Projects {
     pub(super) fn prepare(self) -> Result<Request> {
@@ -144,6 +167,26 @@ impl Projects {
                     params["query"] = json!(query);
                 }
                 read_request(context, "projects.inspect", params)
+            }
+            Self::PackagePlan {
+                project,
+                sequence,
+                revision,
+                verify_content,
+            } => {
+                let mut params = json!({"sequence_id":model::EntityId::parse(sequence)?});
+                if verify_content {
+                    params["verify_content"] = json!(true);
+                }
+                read_request(
+                    ReadContext {
+                        project,
+                        revision: Some(revision),
+                        replace_snapshot: None,
+                    },
+                    model::package_plan::COMMAND,
+                    params,
+                )
             }
         }
     }
@@ -303,131 +346,6 @@ impl Sequences {
     }
 }
 #[derive(Subcommand)]
-pub enum Markers {
-    Place {
-        #[command(flatten)]
-        context: WriteContext,
-        #[arg(long)]
-        sequence: String,
-        #[arg(long)]
-        name: String,
-        #[arg(long)]
-        at: String,
-        #[arg(long, default_value = "0")]
-        length: String,
-        #[arg(long, default_value = "blue", value_parser = ["blue", "green", "orange", "red", "violet"])]
-        color: String,
-    },
-    /// Update an existing sequence marker without changing its ID.
-    Update {
-        #[command(flatten)]
-        context: WriteContext,
-        #[arg(long)]
-        sequence: String,
-        #[arg(long)]
-        marker: String,
-        #[arg(long)]
-        name: String,
-        #[arg(long)]
-        at: String,
-        #[arg(long)]
-        length: String,
-        #[arg(long, value_parser = ["blue", "green", "orange", "red", "violet"])]
-        color: String,
-        /// A UTF-8 comment. Omit it to clear the current comment.
-        #[arg(long)]
-        comment: Option<String>,
-    },
-    Remove {
-        #[command(flatten)]
-        context: WriteContext,
-        #[arg(long)]
-        sequence: String,
-        #[arg(long)]
-        marker: String,
-    },
-    WaveProjection {
-        #[arg(long)]
-        project: String,
-        #[arg(long)]
-        clip: String,
-        #[arg(long)]
-        revision: String,
-    },
-}
-impl Markers {
-    pub(super) fn prepare(self) -> Result<Request> {
-        match self {
-            Self::Place {
-                context,
-                sequence,
-                name,
-                at,
-                length,
-                color,
-            } => {
-                model::validate_id(&sequence)?;
-                model::label(&name)?;
-                context.request(
-                    "markers.place",
-                    json!({"sequence_id":sequence,"name":name,
-                    "at":rational(&at)?,"length":rational(&length)?,"color":color}),
-                )
-            }
-            Self::Update {
-                context,
-                sequence,
-                marker,
-                name,
-                at,
-                length,
-                color,
-                comment,
-            } => {
-                model::label(&name)?;
-                context.request(
-                    model::MARKER_UPDATE,
-                    json!({
-                        "sequence_id":model::EntityId::parse(sequence)?,
-                        "marker_id":model::EntityId::parse(marker)?,
-                        "name":name,"at":rational(&at)?,"length":rational(&length)?,
-                        "color":color,"comment":comment
-                    }),
-                )
-            }
-            Self::Remove {
-                context,
-                sequence,
-                marker,
-            } => {
-                model::validate_id(&sequence)?;
-                model::validate_id(&marker)?;
-                context.request(
-                    "markers.remove",
-                    json!({"sequence_id":sequence,"marker_id":marker}),
-                )
-            }
-            Self::WaveProjection {
-                project,
-                clip,
-                revision,
-            } => {
-                model::validate_id(&clip)?;
-                read_request(
-                    ReadContext {
-                        project,
-                        revision: Some(revision),
-                        replace_snapshot: None,
-                    },
-                    "markers.wave_projection",
-                    json!({"clip_id":clip}),
-                )
-            }
-        }
-    }
-}
-
-#[derive(Subcommand)]
 pub enum Clips {
     /// Capture selected clips and their links at the specified committed revision.
     Copy {
@@ -480,6 +398,94 @@ pub enum Clips {
         #[arg(long = "enable-key")]
         enable_keys: Vec<String>,
     },
+    /// Convert declared sRGB samples to black and white using Rec.709 linear luminance.
+    AddMonochrome {
+        #[command(flatten)]
+        context: WriteContext,
+        #[arg(long)]
+        clip: String,
+        #[arg(long)]
+        bypass: bool,
+        /// Repeat with one canonical enable-key JSON object per option.
+        #[arg(long = "enable-key")]
+        enable_keys: Vec<String>,
+    },
+    /// Round each display RGB code to one of 2 to 255 levels.
+    AddPosterize {
+        #[command(flatten)]
+        context: WriteContext,
+        #[arg(long)]
+        clip: String,
+        #[arg(long, default_value_t = model::effects::DEFAULT_POSTERIZE_LEVELS,
+            value_parser = clap::value_parser!(u8).range(2..=255))]
+        levels: u8,
+        #[arg(long)]
+        bypass: bool,
+        /// Repeat with one canonical enable-key JSON object per option.
+        #[arg(long = "enable-key")]
+        enable_keys: Vec<String>,
+    },
+    /// Apply a gamma exponent to display RGB codes.
+    AddGamma {
+        #[command(flatten)]
+        context: WriteContext,
+        #[arg(long)]
+        clip: String,
+        /// Gamma exponent in tenths. Use 10 to keep the original RGB codes.
+        #[arg(long, default_value_t = model::effects::IDENTITY_GAMMA_EXPONENT_TENTHS,
+            value_parser = clap::value_parser!(u8).range(1..=28))]
+        exponent_tenths: u8,
+        #[arg(long)]
+        bypass: bool,
+        /// Repeat with one canonical enable-key JSON object per option.
+        #[arg(long = "enable-key")]
+        enable_keys: Vec<String>,
+    },
+    /// Remap input and output RGB black and white levels with midpoint gamma.
+    AddLevels {
+        #[command(flatten)]
+        context: WriteContext,
+        #[arg(long)]
+        clip: String,
+        #[arg(long, default_value_t = 0)]
+        input_black: u8,
+        #[arg(long, default_value_t = 255)]
+        input_white: u8,
+        #[arg(long, default_value_t = 0)]
+        output_black: u8,
+        #[arg(long, default_value_t = 255)]
+        output_white: u8,
+        /// Gamma in hundredths. The power is 100 divided by this value.
+        #[arg(long, default_value_t = model::effects::DEFAULT_LEVELS_GAMMA_HUNDREDTHS,
+            value_parser = clap::value_parser!(u16).range(10..=1000))]
+        gamma_hundredths: u16,
+        #[arg(long)]
+        bypass: bool,
+        /// Repeat with one canonical enable-key JSON object per option.
+        #[arg(long = "enable-key")]
+        enable_keys: Vec<String>,
+    },
+    /// Map sRGB luminance to selected black and white colors.
+    AddTint {
+        #[command(flatten)]
+        context: WriteContext,
+        #[arg(long)]
+        clip: String,
+        #[arg(long, default_value = "000000", value_name = "RRGGBB", value_parser = srgb_hex)]
+        black_rgb: [u8; 3],
+        #[arg(long, default_value = "FFFFFF", value_name = "RRGGBB", value_parser = srgb_hex)]
+        white_rgb: [u8; 3],
+        #[arg(long, default_value_t = model::effects::MAX_TINT_AMOUNT_BASIS_POINTS,
+            value_parser = clap::value_parser!(u16).range(0..=10000))]
+        amount_basis_points: u16,
+        #[arg(long)]
+        bypass: bool,
+        /// Repeat with one canonical enable-key JSON object per option.
+        #[arg(long = "enable-key")]
+        enable_keys: Vec<String>,
+    },
+    /// Mix display RGB channels with a signed affine matrix.
+    AddChannelMix(channel_matrix::Input),
     /// Add position and right-angle rotation on the same picture canvas.
     AddTransform {
         #[command(flatten)]
@@ -683,6 +689,74 @@ impl Clips {
                 let input = model::effects::AddInput { clip_id: model::EntityId::parse(clip)?, effect };
                 context.request("effects.add", serde_json::to_value(input)?)
             }
+            Self::AddMonochrome { context, clip, bypass, enable_keys } => {
+                use model::effects::{AddInput, MonochromeMethod, MonochromeSignal, PictureEffect};
+                let effect = PictureEffect::Monochrome {
+                    method: MonochromeMethod::LuminanceMatrix,
+                    signal_domain: MonochromeSignal::Srgb8,
+                    bypass,
+                    enable_keys: enable_keys.iter().map(|key| serde_json::from_str(key))
+                        .collect::<std::result::Result<Vec<_>, _>>()?,
+                };
+                effect.validate()?;
+                let input = AddInput { clip_id: model::EntityId::parse(clip)?, effect };
+                context.request("effects.add", serde_json::to_value(input)?)
+            }
+            Self::AddPosterize { context, clip, levels, bypass, enable_keys } => {
+                use model::effects::{AddInput, PictureEffect, SignalDomain};
+                let effect = PictureEffect::Posterize {
+                    signal_domain: SignalDomain::Rgb8,
+                    levels,
+                    bypass,
+                    enable_keys: enable_keys.iter().map(|key| serde_json::from_str(key))
+                        .collect::<std::result::Result<Vec<_>, _>>()?,
+                };
+                effect.validate()?;
+                let input = AddInput { clip_id: model::EntityId::parse(clip)?, effect };
+                context.request("effects.add", serde_json::to_value(input)?)
+            }
+            Self::AddGamma { context, clip, exponent_tenths, bypass, enable_keys } => {
+                use model::effects::{AddInput, PictureEffect, SignalDomain};
+                let effect = PictureEffect::Gamma {
+                    signal_domain: SignalDomain::Rgb8,
+                    exponent_tenths,
+                    bypass,
+                    enable_keys: enable_keys.iter().map(|key| serde_json::from_str(key))
+                        .collect::<std::result::Result<Vec<_>, _>>()?,
+                };
+                effect.validate()?;
+                let input = AddInput { clip_id: model::EntityId::parse(clip)?, effect };
+                context.request("effects.add", serde_json::to_value(input)?)
+            }
+            Self::AddLevels { context, clip, input_black, input_white, output_black,
+                output_white, gamma_hundredths, bypass, enable_keys } => {
+                use model::effects::{AddInput, LevelsSettings, PictureEffect, SignalDomain};
+                let effect = PictureEffect::Levels {
+                    signal_domain: SignalDomain::Rgb8,
+                    settings: LevelsSettings {
+                        input_black, input_white, output_black, output_white, gamma_hundredths,
+                    },
+                    bypass,
+                    enable_keys: enable_keys.iter().map(|key| serde_json::from_str(key))
+                        .collect::<std::result::Result<Vec<_>, _>>()?,
+                };
+                effect.validate()?;
+                let input = AddInput { clip_id: model::EntityId::parse(clip)?, effect };
+                context.request("effects.add", serde_json::to_value(input)?)
+            }
+            Self::AddTint { context, clip, black_rgb, white_rgb, amount_basis_points,
+                bypass, enable_keys } => {
+                use model::effects::{AddInput, PictureEffect, SrgbTintSettings};
+                let effect = PictureEffect::TwoColorTint {
+                    settings: SrgbTintSettings { black_rgb, white_rgb, amount_basis_points },
+                    bypass,
+                    enable_keys: enable_keys.iter().map(|key| serde_json::from_str(key))
+                        .collect::<std::result::Result<Vec<_>, _>>()?,
+                };
+                effect.validate()?;
+                let input = AddInput { clip_id: model::EntityId::parse(clip)?, effect };
+                context.request("effects.add", serde_json::to_value(input)?)
+            }
             Self::AddTransform { context, clip, rotation, horizontal_basis_points,
                 vertical_basis_points, bypass, enable_keys } => {
                 use model::effects::{AddInput, AffinePlacement, PictureEffect, QuarterTurn};
@@ -703,6 +777,7 @@ impl Clips {
                 let input = AddInput { clip_id: model::EntityId::parse(clip)?, effect };
                 context.request("effects.add", serde_json::to_value(input)?)
             }
+            Self::AddChannelMix(input) => input.prepare(),
             Self::Place { context, sequence, track, asset, stream_index, asset_relative, rgba, source_duration, source_start, source_end, sequence_start } => {
                 let source = match (asset, stream_index, rgba, source_duration) {
                     (Some(asset_id), Some(stream_index), None, None) => model::PlaceSource::Registered { asset_id, stream_index },

@@ -267,6 +267,12 @@ impl Drop for ClientCopy {
 mod tests {
     use super::*;
     use nw_domain::artifacts::ARTIFACT_CHUNK_BYTES;
+    use std::sync::Mutex;
+
+    // Separate temp destinations can still collide in the user-wide publication
+    // stripes. The copy-integrity fixtures require uncontended publication.
+    static PUBLICATION_FIXTURE: Mutex<()> = Mutex::new(());
+
     fn manifest(bytes: &[u8]) -> ArtifactManifest {
         ArtifactManifest {
             schema_version: 1,
@@ -287,6 +293,7 @@ mod tests {
     }
     #[test]
     fn real_client_copy_verifies_flushed_bytes_and_preserves_a_late_collision() {
+        let _fixture = PUBLICATION_FIXTURE.lock().unwrap();
         let root = tempfile::tempdir().unwrap();
         let bytes = vec![37; ARTIFACT_CHUNK_BYTES * 2 + 17];
         let m = manifest(&bytes);
@@ -315,6 +322,7 @@ mod tests {
     }
     #[test]
     fn truncated_changed_disk_and_cancelled_copies_never_publish() {
+        let _fixture = PUBLICATION_FIXTURE.lock().unwrap();
         let root = tempfile::tempdir().unwrap();
         let m = manifest(b"abc");
         let truncated = root.path().join("truncated");

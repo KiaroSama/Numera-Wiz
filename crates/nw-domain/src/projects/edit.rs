@@ -3,6 +3,8 @@ use super::*;
 use crate::interchange::CutTrack;
 use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+#[path = "edit/asset_labels.rs"]
+mod asset_label_edit;
 #[path = "edit/asset_log.rs"]
 mod asset_log_edit;
 mod clipboard;
@@ -75,7 +77,9 @@ pub enum ProjectEditIntent {
     UpdateCaptions(super::captions::UpdateInput),
     SplitCaption(super::captions::SplitInput),
     RetimeCaption(super::captions::RetimeInput),
+    MergeCaptions(super::captions::MergeInput),
     UpdateAssetLog(super::asset_log::UpdateInput),
+    UpdateAssetLabels(super::asset_labels::UpdateInput),
     Relink(relink::ApplyInput, SourceBinding, String),
     JoinThroughEdit(JoinThroughEditInput),
     Roll(RollInput),
@@ -647,7 +651,8 @@ fn insert_marker<R: ProjectRead>(
         at: input.at,
         length: input.length,
         color: input.color,
-        comment: None,
+        kind: input.kind,
+        comment: input.comment.filter(|text| !text.is_empty()),
     };
     marker.position_on(sequence.settings.frame_rate)?;
     let marker_id = ids.next()?;
@@ -849,6 +854,7 @@ pub fn resolve_edit<R: ProjectRead>(
                 at: input.at,
                 length: input.length,
                 color: input.color,
+                kind: input.kind.unwrap_or(before.kind),
                 comment: input.comment.filter(|text| !text.is_empty()),
             };
             after.position_on(sequence.settings.frame_rate)?;
@@ -858,6 +864,9 @@ pub fn resolve_edit<R: ProjectRead>(
                     serde_json::to_value(&after).map_err(|error| invalid(error.to_string()))?;
                 if before.comment.is_some() && after.comment.is_none() {
                     updates["comment"] = serde_json::Value::Null;
+                }
+                if before.kind != after.kind {
+                    updates["marker_kind"] = json!(after.kind);
                 }
                 entity.update(&updates)?;
                 edit.set(entity)?;
@@ -1115,6 +1124,14 @@ pub fn resolve_edit<R: ProjectRead>(
             captions::retime(&mut edit, input)?;
             json!({})
         }
+        ProjectEditIntent::MergeCaptions(input) => {
+            captions::merge(&mut edit, input)?;
+            json!({})
+        }
+        ProjectEditIntent::UpdateAssetLabels(input) => {
+            asset_label_edit::update(&mut edit, input)?;
+            json!({})
+        }
         ProjectEditIntent::UpdateAssetLog(input) => {
             asset_log_edit::update(&mut edit, &root, input)?;
             json!({})
@@ -1165,6 +1182,7 @@ pub fn resolve_edit<R: ProjectRead>(
                     || entity.enabled != following_entity.enabled
                     || entity.label != following_entity.label
                     || entity.clip_effects()? != following_entity.clip_effects()?
+                    || asset_labels::read(&entity)? != asset_labels::read(&following_entity)?
                     || !read
                         .dependents(&following_entity.id, MAX_CLOSURE)?
                         .is_empty()

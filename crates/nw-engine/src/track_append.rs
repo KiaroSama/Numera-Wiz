@@ -178,6 +178,7 @@ fn admit_iso_aac(plan: &Plan, additions: &[AddedInput]) -> Result<()> {
     let details = probe.stream_details.get(&track.index).ok_or_else(|| {
         incompatible("The external audio needs a registered AAC codec descriptor")
     })?;
+    // The pinned small FFprobe reports AAC-LC as AV_PROFILE_AAC_LOW (1).
     if !external_path
         .extension()
         .and_then(|value| value.to_str())
@@ -187,7 +188,7 @@ fn admit_iso_aac(plan: &Plan, additions: &[AddedInput]) -> Result<()> {
         || track.kind != StreamKind::Audio
         || track.codec != "aac"
         || details["codec_tag_string"] != "mp4a"
-        || details["profile"] != "LC"
+        || !matches!(details["profile"].as_str(), Some("LC" | "1"))
         || crate::preservation::integer(&details["start_pts"])? != Some(0)
         || !matches!(details["sample_rate"].as_str(), Some("44100" | "48000"))
         || !matches!(details["channels"].as_u64(), Some(1 | 2))

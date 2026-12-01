@@ -71,6 +71,7 @@ impl Ticket {
                     | "PROCESS_LAUNCH_FAILED"
                     | "RELAY_SETTLEMENT_UNCERTAIN"
                     | "SESSION_SETTLEMENT_UNCERTAIN"
+                    | "GPU_RESERVATION_UNCERTAIN"
             )
         });
         result

@@ -49,6 +49,18 @@ impl CaptionCue {
     }
 }
 
+fn merge_cue(value: &str) -> std::result::Result<model::captions::CueTarget, String> {
+    let invalid = || "Enter each cue as NUMBER:START_MS:END_MS".to_owned();
+    let (number, interval) = value.split_once(':').ok_or_else(invalid)?;
+    let (start_ms, end_ms) = interval.split_once(':').ok_or_else(invalid)?;
+    let target = model::captions::CueTarget {
+        number: number.parse().map_err(|_| invalid())?,
+        start_ms: start_ms.parse().map_err(|_| invalid())?,
+        end_ms: end_ms.parse().map_err(|_| invalid())?,
+    };
+    Ok(target)
+}
+
 impl TrackExport {
     fn prepare(self, command: &str) -> Result<Request> {
         model::validate_id(&self.project)?;
@@ -98,6 +110,25 @@ pub enum Timeline {
         #[command(subcommand)]
         command: super::viewport::Command,
     },
+    /// Find an original decoded frame on one captured picture track.
+    ReverseMatchFrame {
+        #[arg(long)]
+        project: String,
+        #[arg(long)]
+        revision: String,
+        #[arg(long)]
+        sequence: String,
+        #[arg(long)]
+        track: String,
+        #[arg(long)]
+        asset: String,
+        #[arg(long)]
+        source_sha256: String,
+        #[arg(long)]
+        stream_index: u32,
+        #[arg(long)]
+        frame: u32,
+    },
     /// Find joinable cuts on one track at a captured revision.
     ListThroughEdits {
         #[arg(long)]
@@ -145,6 +176,20 @@ pub enum Timeline {
         start_ms: u32,
         #[arg(long)]
         end_ms: u32,
+    },
+    /// Merge consecutive captured cues, keeping the text in sidecar order.
+    MergeCaptions {
+        #[command(flatten)]
+        context: super::projects::WriteContext,
+        #[arg(long)]
+        sequence: String,
+        /// Repeat for each cue in NUMBER:START_MS:END_MS form.
+        #[arg(long = "cue", required = true, value_parser = merge_cue)]
+        cues: Vec<model::captions::CueTarget>,
+        #[arg(long, value_parser = ["newline", "space"])]
+        join_text_policy: String,
+        #[arg(long, value_parser = ["require_contiguous", "include_gaps"])]
+        gap_policy: String,
     },
     /// Read or save the captured sequence's SubRip sidecar.
     ExportCaptions {
@@ -349,6 +394,35 @@ impl Timeline {
                 });
                 Ok(request)
             }
+            Self::ReverseMatchFrame {
+                project,
+                revision,
+                sequence,
+                track,
+                asset,
+                source_sha256,
+                stream_index,
+                frame,
+            } => {
+                let input = model::reverse_match::Input {
+                    sequence_id: model::EntityId::parse(sequence)?,
+                    track_id: model::EntityId::parse(track)?,
+                    revision: model::Revision::parse(&revision)?,
+                    asset_id: asset,
+                    source_sha256,
+                    stream_index,
+                    frame_index: frame,
+                };
+                model::validate_id(&project)?;
+                input.validate()?;
+                let mut request =
+                    query(model::reverse_match::COMMAND, serde_json::to_value(input)?);
+                request.project = Some(commands::ProjectRef {
+                    id: project,
+                    expected_revision: None,
+                });
+                Ok(request)
+            }
             Self::ListThroughEdits {
                 project,
                 revision,
@@ -427,6 +501,22 @@ impl Timeline {
                     end_ms,
                 };
                 context.request(captions::RETIME, serde_json::to_value(input)?)
+            }
+            Self::MergeCaptions {
+                context,
+                sequence,
+                cues,
+                join_text_policy,
+                gap_policy,
+            } => {
+                use model::captions;
+                let input = captions::MergeInput {
+                    sequence_id: model::EntityId::parse(sequence)?,
+                    cues,
+                    join_text_policy: commands::parse(json!(join_text_policy))?,
+                    gap_policy: commands::parse(json!(gap_policy))?,
+                };
+                context.request(captions::MERGE, serde_json::to_value(input)?)
             }
             Self::ExportCaptions {
                 project,

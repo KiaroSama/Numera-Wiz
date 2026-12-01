@@ -24,12 +24,24 @@ async fn generate(components: &Path, destination: &Path, args: &[&str]) {
     .unwrap();
 }
 
-pub(super) async fn verify(cli: &Cli, media: &fixture::Media, scope: &str, subtitle: &Path) {
-    let root = media.directory.path();
+pub(super) async fn verify(parent: &Path, subtitle: &Path) {
+    let components = std::path::PathBuf::from(
+        std::env::var_os("NW_CAPTION_COMPONENTS")
+            .expect("Hosted MP4 track addition needs the authenticated AAC-capable component"),
+    );
+    let root = parent.join("iso-track-addition");
+    std::fs::create_dir(&root).unwrap();
+    let cli = Cli {
+        data: root.join("state"),
+        components,
+        request_timeout: Duration::from_secs(60),
+    };
+    let scope = cli.query("access.replay_scope.create", json!({})).await;
+    let scope = scope["replay_scope"].as_str().unwrap();
     let picture = root.join("append-original-picture.mp4");
     let audio = root.join("append-original-sound.m4a");
     generate(
-        &media.bin,
+        &cli.components,
         &picture,
         &[
             "-f",
@@ -53,7 +65,7 @@ pub(super) async fn verify(cli: &Cli, media: &fixture::Media, scope: &str, subti
     )
     .await;
     generate(
-        &media.bin,
+        &cli.components,
         &audio,
         &[
             "-f",
@@ -75,11 +87,13 @@ pub(super) async fn verify(cli: &Cli, media: &fixture::Media, scope: &str, subti
             "language=eng",
             "-disposition:a:0",
             "default",
+            "-f",
+            "mp4",
         ],
     )
     .await;
     let primary = accepted(
-        cli,
+        &cli,
         scope,
         "f05-mp4-picture",
         "assets.register",
@@ -87,7 +101,7 @@ pub(super) async fn verify(cli: &Cli, media: &fixture::Media, scope: &str, subti
     )
     .await;
     let external = accepted(
-        cli,
+        &cli,
         scope,
         "f05-aac-source",
         "assets.register",
@@ -95,7 +109,7 @@ pub(super) async fn verify(cli: &Cli, media: &fixture::Media, scope: &str, subti
     )
     .await;
     let captions = accepted(
-        cli,
+        &cli,
         scope,
         "f05-srt-source",
         "assets.register",
@@ -128,15 +142,15 @@ pub(super) async fn verify(cli: &Cli, media: &fixture::Media, scope: &str, subti
     );
     assert!(!output.exists());
     let job = accepted(
-        cli,
+        &cli,
         scope,
         "f05-append-aac",
         "jobs.submit",
         json!({"plan_id":review["id"],"plan_hash":review["hash"]}),
     )
     .await;
-    succeeded(cli, &job).await;
-    let observed = fixture::probe(&media.bin, &output).await;
+    succeeded(&cli, &job).await;
+    let observed = fixture::probe(&cli.components, &output).await;
     let streams = observed["streams"].as_array().unwrap();
     assert_eq!(streams.len(), 2);
     assert_eq!(streams[0]["codec_name"], "mpeg4");
@@ -149,9 +163,9 @@ pub(super) async fn verify(cli: &Cli, media: &fixture::Media, scope: &str, subti
         Some("گفتار فارسی")
     );
 
-    let verified = packets(&media.bin, &output).await;
+    let verified = packets(&cli.components, &output).await;
     for (index, input) in [(0, picture), (1, audio)] {
-        let mut original = packets(&media.bin, &input).await.remove(&0).unwrap();
+        let mut original = packets(&cli.components, &input).await.remove(&0).unwrap();
         assert!(!original.is_empty());
         for packet in &mut original {
             packet["stream_index"] = json!(index);

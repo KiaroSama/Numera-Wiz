@@ -695,20 +695,29 @@ impl ImportedJob {
         })
     }
 
-    pub fn selects_configured_duplicates(&self) -> bool {
-        matches!(
-            self.get("audio_tracks"),
+    pub fn configured_audio_mode(&self) -> Option<super::audio_policy::ConfiguredAudioMode> {
+        use super::audio_policy::ConfiguredAudioMode;
+        match self.get("audio_tracks") {
             Some(Setting::Tracks {
-                selection: TrackChoice::Analyze {
-                    duplicates: true,
-                    silence: false
-                },
-            })
-        )
+                selection:
+                    TrackChoice::Analyze {
+                        duplicates: true,
+                        silence: false,
+                    },
+            }) => Some(ConfiguredAudioMode::Duplicates),
+            Some(Setting::Tracks {
+                selection:
+                    TrackChoice::Analyze {
+                        duplicates: false,
+                        silence: true,
+                    },
+            }) => Some(ConfiguredAudioMode::Sparse),
+            _ => None,
+        }
     }
 
-    pub fn configured_duplicate_paths(&self) -> Result<(&Path, &Path)> {
-        if !self.selects_configured_duplicates() {
+    pub fn configured_audio_paths(&self) -> Result<(&Path, &Path)> {
+        if self.configured_audio_mode().is_none() {
             return Err(unsupported("audio_tracks"));
         }
         self.copy_paths_with_audio_analysis(true)
@@ -718,7 +727,7 @@ impl ImportedJob {
         self.copy_paths_with_audio_analysis(false)
     }
 
-    fn copy_paths_with_audio_analysis(&self, duplicate_analysis: bool) -> Result<(&Path, &Path)> {
+    fn copy_paths_with_audio_analysis(&self, configured_audio: bool) -> Result<(&Path, &Path)> {
         if self.version != 1 || self.settings.len() > FIELDS.len() {
             return Err(DomainError::new(
                 "INVALID_JOB_DOCUMENT",
@@ -737,12 +746,8 @@ impl ImportedJob {
         for name in ["audio_tracks", "subtitle_tracks"] {
             match self.get(name) {
                 Some(Setting::Tracks {
-                    selection:
-                        TrackChoice::Analyze {
-                            duplicates: true,
-                            silence: false,
-                        },
-                }) if name == "audio_tracks" && duplicate_analysis => (),
+                    selection: TrackChoice::Analyze { .. },
+                }) if name == "audio_tracks" && configured_audio => (),
                 Some(Setting::Tracks {
                     selection: TrackChoice::Analyze { .. },
                 }) => return Err(unsupported(name)),
@@ -767,7 +772,7 @@ impl ImportedJob {
                     | "subtitle_tracks",
                     _,
                 ) => true,
-                ("detect_duplicate_audio", Setting::Enabled { value: true }) => duplicate_analysis,
+                ("detect_duplicate_audio", Setting::Enabled { value: true }) => configured_audio,
                 ("output_format", Setting::Source) => same_extension(source, output),
                 ("output_format", Setting::Choice { value }) => output
                     .extension()
@@ -839,12 +844,12 @@ impl ImportedJob {
         self.copy_intent_with_audio(streams, None)
     }
 
-    pub fn configured_duplicate_intent(
+    pub fn configured_audio_intent(
         &self,
         streams: &[Stream],
         ordinals: Vec<u32>,
     ) -> Result<CleanIntent> {
-        if !self.selects_configured_duplicates()
+        if self.configured_audio_mode().is_none()
             || ordinals.is_empty()
                 && streams
                     .iter()

@@ -1,5 +1,8 @@
 //! Human controls lower into the same typed cleanup intent as machine adapters.
 use crate::{Action, WizApp};
+mod chapters;
+mod video_signaling;
+pub(super) use chapters::ChapterExchange;
 use eframe::egui;
 use nw_domain::{
     dispositions::{PATCH_FLAGS, Patch as DispositionPatch},
@@ -8,6 +11,7 @@ use nw_domain::{
     records::Asset,
 };
 use serde_json::json;
+pub(super) use video_signaling::VideoSignalForm;
 
 pub fn file_name(path: &str) -> &str {
     path.rsplit(['/', '\\']).next().unwrap_or(path)
@@ -165,84 +169,6 @@ fn values(text: &str) -> Vec<String> {
         .filter(|value| !value.is_empty())
         .map(str::to_owned)
         .collect()
-}
-
-fn chapters(ui: &mut egui::Ui, asset: &Asset) {
-    if asset.probe.chapters.as_array().is_none_or(Vec::is_empty) {
-        return;
-    }
-    egui::CollapsingHeader::new("Chapters").show(ui, |ui| {
-        let inventory = match nw_domain::chapters::inspect(asset) {
-            Ok(inventory) => inventory,
-            Err(error) => {
-                ui.label(error.message);
-                return;
-            }
-        };
-        if ui.button("Copy FFmetadata").clicked() {
-            match nw_domain::chapters::export(asset, false) {
-                Ok(export) => ui.ctx().copy_text(export.ffmetadata),
-                Err(error) => {
-                    ui.label(error.message);
-                }
-            }
-        }
-        let ranges_id = ui.make_persistent_id("chapter-retime-ranges");
-        let mut ranges = ui
-            .data_mut(|data| data.get_temp::<(String, String)>(ranges_id))
-            .filter(|(previous, _)| previous == &asset.id)
-            .map_or_else(String::new, |(_, ranges)| ranges);
-        egui::CollapsingHeader::new("Retime chapter document").show(ui, |ui| {
-            ui.label("Retained source ranges (JSON)");
-            if ui
-                .add(
-                    egui::TextEdit::multiline(&mut ranges)
-                        .desired_rows(3)
-                        .char_limit(16_384),
-                )
-                .changed()
-            {
-                ui.data_mut(|data| data.insert_temp(ranges_id, (asset.id.clone(), ranges.clone())));
-            }
-            if ui
-                .add_enabled(
-                    !ranges.trim().is_empty(),
-                    egui::Button::new("Copy retimed FFmetadata"),
-                )
-                .clicked()
-            {
-                let result = serde_json::from_str::<Vec<nw_domain::time::TimeRange>>(&ranges)
-                    .map_err(|error| error.to_string())
-                    .and_then(|ranges| {
-                        nw_domain::chapters::export_with_ranges(asset, false, Some(&ranges))
-                            .map_err(|error| error.message)
-                    });
-                match result {
-                    Ok(export) => ui.ctx().copy_text(export.ffmetadata),
-                    Err(error) => {
-                        ui.label(error);
-                    }
-                }
-            }
-        });
-        egui::ScrollArea::vertical()
-            .id_salt("chapter-inventory")
-            .max_height(200.0)
-            .show(ui, |ui| {
-                for chapter in inventory.chapters {
-                    if let Some(title) = chapter.tags.get("title") {
-                        ui.strong(title);
-                    }
-                    ui.label(format!(
-                        "{}–{} ticks ({} / {} seconds per tick)",
-                        chapter.start_ticks,
-                        chapter.end_ticks,
-                        chapter.time_base.numerator(),
-                        chapter.time_base.denominator(),
-                    ));
-                }
-            });
-    });
 }
 
 fn disposition_flags(ui: &mut egui::Ui, label: &str, selected: &mut Vec<String>) -> bool {
@@ -527,7 +453,7 @@ impl WizApp {
                 });
                 if asset.probe.streams.len() > 64 { ui.horizontal(|ui| {if ui.add_enabled(self.stream_page>0,egui::Button::new("Previous streams")).clicked(){self.stream_page-=1;}ui.label(format!("Page {}",self.stream_page+1));if ui.add_enabled(first+64<asset.probe.streams.len(),egui::Button::new("Next streams")).clicked(){self.stream_page+=1;}}); }
             });
-            chapters(ui, asset);
+            self.chapter_controls(ui, asset);
             if asset.probe.format == "wav" {
                 ui.collapsing("WAVE cues", |ui| {
                     if ui.add_enabled(!self.waiting, egui::Button::new("Read cue metadata")).clicked() {
@@ -632,6 +558,7 @@ impl WizApp {
                     }
                 }
             });
+            self.video_signaling_panel(ui, asset);
             self.preview_source_panel(ui, asset);
             ui.collapsing("Import chapters", |ui| {
                 let document_changed = ui.add(egui::TextEdit::multiline(&mut self.chapter_document)
@@ -875,6 +802,14 @@ impl WizApp {
                     ui.colored_label(egui::Color32::from_rgb(237, 177, 99), warning);
                 }
                 ui.separator();
+                if let Some(review) = plan.video_signaling {
+                    let (index, target) = review.patch.target();
+                    ui.label(format!(
+                        "Stream {index} range signal: {} → {}",
+                        review.source_range.label(),
+                        target.label(),
+                    ));
+                }
                 ui.label(&plan.verification_scope);
                 egui::CollapsingHeader::new("Invocation and identity").show(ui, |ui| {
                     if let Some(deadline) = plan.source_probe_timeout {

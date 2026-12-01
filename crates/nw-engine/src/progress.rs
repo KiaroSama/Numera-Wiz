@@ -13,7 +13,7 @@ use tokio_util::sync::CancellationToken;
 #[cfg(all(windows, target_arch = "x86_64"))]
 mod seekable;
 #[cfg(all(windows, target_arch = "x86_64"))]
-pub(super) use seekable::run as run_seekable;
+pub(super) use seekable::{run as run_seekable, run_reserved as run_reserved_nvidia};
 
 fn invalid(message: &str) -> DomainError {
     DomainError::new("INVALID_PROGRESS", message)
@@ -263,7 +263,7 @@ where
                 if let Err(error) = publish(&parser, observer, &mut last, &mut emitted).await {
                     owned_cancel.cancel();
                     let drained = (&mut process).await;
-                    if let Err(termination) = drained && matches!(termination.code.as_str(), "TREE_TERMINATION_UNCERTAIN" | "SESSION_SETTLEMENT_UNCERTAIN") {
+                    if let Err(termination) = drained && matches!(termination.code.as_str(), "TREE_TERMINATION_UNCERTAIN" | "SESSION_SETTLEMENT_UNCERTAIN" | "GPU_RESERVATION_UNCERTAIN") {
                         return Err(termination);
                     }
                     return Err(error);

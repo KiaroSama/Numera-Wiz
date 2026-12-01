@@ -16,6 +16,7 @@ mod strict_gpu;
 mod subtitle_burn;
 mod track_append;
 mod video_retime;
+mod video_signaling;
 mod wave_cues;
 pub use media::execution::{MediaExecutionRequest, MediaObserver};
 pub use media::mixed_ffmpeg::{
@@ -496,6 +497,7 @@ impl Engine {
         }
         source_stamp.revalidate()?;
         let mut plan = Plan {
+            video_signaling: None,
             audio_normalization: Vec::new(),
             packet_cut: None,
             subtitle_burn: None,
@@ -565,6 +567,8 @@ impl Engine {
             "retained_folder_companion_verified_bytes"
         } else if let Some(settings) = &plan.avc_export {
             avc_export::scope(settings.codec)
+        } else if plan.video_signaling.is_some() {
+            video_signaling::SCOPE
         } else if plan.video_retime.is_some() {
             video_retime::SCOPE
         } else if plan.media_join.is_some() {
@@ -600,6 +604,8 @@ impl Engine {
         if plan.resolution.action == CleanAction::Remux {
             let expected = if plan.avc_export.is_some() {
                 avc_export::invocation(plan, profile)?
+            } else if plan.video_signaling.is_some() {
+                video_signaling::invocation(plan, profile)?
             } else if plan.video_retime.is_some() {
                 video_retime::invocation(plan, profile)?
             } else if plan.media_join.is_some() {
@@ -916,6 +922,11 @@ impl Engine {
             }
             #[cfg(all(windows, target_arch = "x86_64"))]
             RemuxExecutor::Nvidia(process) => {
+                let pinned =
+                    match strict_gpu::pin_source(plan, frozen_demuxer, cancel.clone()).await {
+                        Ok(source) => source,
+                        Err(error) => return ticket.finish(Err(error)),
+                    };
                 let invocation = match process
                     .invocation(&plan.ffmpeg, &args, cancel.clone())
                     .await
@@ -931,7 +942,7 @@ impl Engine {
                 staging.disable_cleanup(true);
                 progress::run_seekable(
                     invocation,
-                    input.file,
+                    pinned,
                     deadline,
                     ticket,
                     cancel.clone(),
@@ -1001,6 +1012,19 @@ impl Engine {
             )
             .await?
         };
+        if plan.video_signaling.is_some() {
+            let evidence = video_signaling::verify(
+                self,
+                plan,
+                &source_stamp,
+                staging.as_file(),
+                &observed,
+                cancel.clone(),
+            )
+            .await?;
+            verification.push(' ');
+            verification.push_str(evidence);
+        }
         for input in &additions {
             input.revalidate()?;
         }

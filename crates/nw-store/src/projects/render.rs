@@ -4,7 +4,7 @@ use nw_domain::{
     DomainError, Result,
     media::{MAX_CLIPS, MAX_RAW_BYTES, MAX_TRACKS, RenderRead},
     projects::{EntityId, Track, views::TrackSummary},
-    time::TimeRange,
+    time::{Rational, TimeRange},
 };
 use redb::ReadableTable;
 use std::collections::BTreeSet;
@@ -88,6 +88,52 @@ impl RenderRead for ProjectReadSnapshot {
         range: TimeRange,
         limit: usize,
     ) -> Result<Vec<EntityId>> {
+        self.bounded_clip_ids(
+            sequence,
+            track_id,
+            track,
+            (range.start, Some(range.end)),
+            limit,
+        )
+    }
+}
+
+impl ProjectReadSnapshot {
+    /// Enumerate the complete direct clip index of one selected track.
+    pub fn direct_source_clip_ids(
+        &self,
+        sequence: &EntityId,
+        track_id: &EntityId,
+        track: &Track,
+        remaining_clips: usize,
+    ) -> Result<Vec<EntityId>> {
+        if track.clip_count > remaining_clips {
+            return Err(domain::limit("Direct source preview exceeds 128 clips"));
+        }
+        let ids = self.bounded_clip_ids(
+            sequence,
+            track_id,
+            track,
+            (Rational::ZERO, None),
+            remaining_clips.max(1),
+        )?;
+        if ids.len() != track.clip_count {
+            return Err(DomainError::new(
+                "PROJECT_CORRUPT",
+                "Direct source preview requires the complete declared clip index",
+            ));
+        }
+        Ok(ids)
+    }
+
+    fn bounded_clip_ids(
+        &self,
+        sequence: &EntityId,
+        track_id: &EntityId,
+        track: &Track,
+        range: (Rational, Option<Rational>),
+        limit: usize,
+    ) -> Result<Vec<EntityId>> {
         if !(1..=MAX_CLIPS).contains(&limit) {
             return Err(domain::limit("Invalid compiler clip admission"));
         }
@@ -95,7 +141,7 @@ impl RenderRead for ProjectReadSnapshot {
             sequence,
             track_id,
             track,
-            (range.start, Some(range.end)),
+            range,
             (None, limit),
             Some(MAX_CLIPS * 1024),
         )?;

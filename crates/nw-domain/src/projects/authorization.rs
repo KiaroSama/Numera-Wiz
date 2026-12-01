@@ -87,6 +87,7 @@ pub fn requirements(command: &str) -> Option<AuthorizationRequirements> {
     let project_action = match command {
         "projects.create" | "projects.list" => None,
         "projects.inspect"
+        | crate::projects::package_plan::COMMAND
         | crate::projects::asset_query::COMMAND
         | crate::viewport::OPEN
         | crate::projects::notes::GET
@@ -97,6 +98,7 @@ pub fn requirements(command: &str) -> Option<AuthorizationRequirements> {
         | crate::projects::clipboard::COPY
         | "markers.wave_projection"
         | crate::projects::through_edits::COMMAND
+        | crate::projects::reverse_match::COMMAND
         | "timeline.render"
         | "timeline.preview_frame"
         | crate::preview::FRAME_EXPORT_COMMAND
@@ -115,10 +117,12 @@ pub fn requirements(command: &str) -> Option<AuthorizationRequirements> {
         | crate::projects::BIN_UPDATE
         | crate::projects::notes::UPDATE
         | crate::projects::asset_log::UPDATE
+        | crate::projects::asset_labels::UPDATE
         | crate::projects::relink::APPLY
         | crate::projects::captions::UPDATE
         | crate::projects::captions::SPLIT
         | crate::projects::captions::RETIME
+        | crate::projects::captions::MERGE
         | "sequences.create"
         | "clips.place"
         | "clips.place_patched"
@@ -171,6 +175,7 @@ pub fn requirements(command: &str) -> Option<AuthorizationRequirements> {
     let timeline_query = matches!(
         command,
         "timeline.render"
+            | crate::projects::package_plan::COMMAND
             | crate::projects::clipboard::COPY
             | crate::viewport::OPEN
             | crate::projects::notes::GET
@@ -186,6 +191,7 @@ pub fn requirements(command: &str) -> Option<AuthorizationRequirements> {
             | "timeline.render_mixed"
             | "markers.wave_projection"
             | crate::projects::through_edits::COMMAND
+            | crate::projects::reverse_match::COMMAND
             | "interchange.edl.export"
             | "interchange.fcp7.export"
             | "interchange.fcpxml.export"
@@ -208,6 +214,8 @@ pub fn requirements(command: &str) -> Option<AuthorizationRequirements> {
     if matches!(
         command,
         "clips.place"
+            | crate::projects::reverse_match::COMMAND
+            | crate::projects::package_plan::COMMAND
             | crate::projects::relink::REVIEW
             | crate::projects::relink::APPLY
             | crate::projects::import_place::COMMAND

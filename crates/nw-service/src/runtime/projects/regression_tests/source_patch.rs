@@ -357,5 +357,91 @@ Dialogue pickup";
     fixture
         .accept(update("marker-edit-clear", time(5, 4), None))
         .await;
-    assert!(read_marker().comment.is_none());
+    let ordinary = read_marker();
+    assert!(ordinary.comment.is_none());
+    assert_eq!(ordinary.kind, MarkerKind::Standard);
+    assert!(
+        serde_json::to_value(&ordinary)
+            .unwrap()
+            .get("marker_kind")
+            .is_none()
+    );
+
+    let cue = fixture.request(
+        "markers.place",
+        "timed-cue",
+        json!({"sequence_id":sequence,"name":"Dialogue cue","at":time(3,2),
+            "length":time(1,2),"color":"green","kind":"cue","comment":comment}),
+    );
+    let created = fixture.accept(cue.clone()).await;
+    assert_eq!(fixture.accept(cue).await, created);
+    let cue_id = id(&created["created"]["marker_id"]);
+    let read_cue = || {
+        fixture
+            .entity(&cue_id)
+            .payload::<SequenceMarker>("sequence_marker")
+            .unwrap()
+    };
+    let original = read_cue();
+    assert_eq!(original.kind, MarkerKind::Cue);
+    assert_eq!(original.at, time(3, 2));
+    assert_eq!(original.length, time(1, 2));
+    assert_eq!(original.comment.as_deref(), Some(comment));
+    let mut page = Request::query(
+        "sequences.inspect",
+        json!({"sequence_id":sequence,"projection":"marker_page","limit":16}),
+    );
+    page.project = Some(ProjectRef {
+        id: fixture.project.to_string(),
+        expected_revision: None,
+    });
+    let page = fixture
+        .service
+        .dispatch(fixture.context.clone(), page)
+        .await;
+    assert!(page.ok, "{:?}", page.error);
+    let page = page.result.unwrap();
+    let row = page["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["id"] == cue_id.as_str())
+        .unwrap();
+    assert_eq!(row["marker_kind"], "cue");
+    assert_eq!(row["comment"], comment);
+    let mut detail = Request::query(
+        "projects.inspect",
+        json!({"projection":"entity","entity_id":cue_id,"revision":page["project_revision"]}),
+    );
+    detail.project = Some(ProjectRef {
+        id: fixture.project.to_string(),
+        expected_revision: None,
+    });
+    let detail = fixture
+        .service
+        .dispatch(fixture.context.clone(), detail)
+        .await;
+    assert!(detail.ok, "{:?}", detail.error);
+    let detail = detail.result.unwrap();
+    assert_eq!(detail["entity"]["kind"], "sequence_marker");
+    assert_eq!(detail["entity"]["marker_kind"], "cue");
+    assert_eq!(detail["entity"]["comment"], comment);
+    let change = fixture.request(
+        MARKER_UPDATE,
+        "cue-comment",
+        json!({"sequence_id":sequence,"marker_id":cue_id,"name":"Dialogue cue","at":time(3,2),
+            "length":time(1,2),"color":"green","comment":"Updated dialogue cue"}),
+    );
+    let mut convert = change.params.clone();
+    fixture.accept(change).await;
+    assert_eq!(read_cue().kind, MarkerKind::Cue);
+    convert["kind"] = json!("standard");
+    fixture
+        .accept(fixture.request(MARKER_UPDATE, "cue-to-standard", convert))
+        .await;
+    assert_eq!(read_cue().kind, MarkerKind::Standard);
+    fixture
+        .accept(fixture.request("history.undo", "cue-kind-undo", json!({})))
+        .await;
+    assert_eq!(read_cue().kind, MarkerKind::Cue);
 }

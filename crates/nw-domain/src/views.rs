@@ -66,6 +66,8 @@ pub struct JobSummary {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct PlanReview {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub video_signaling: Option<crate::video_signaling::Review>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub avc_export: Option<crate::avc_export::Encode>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub nvidia_binding: Option<crate::avc_export::NvidiaBinding>,
@@ -143,6 +145,18 @@ impl PlanReview {
         effective_actions: BTreeSet<ObjectAction>,
     ) -> Self {
         Self {
+            video_signaling: plan
+                .video_signaling
+                .filter(|_| source_visible)
+                .and_then(|patch| {
+                    let (index, _) = patch.target();
+                    crate::video_signaling::declared_range(&plan.source.probe, index)
+                        .ok()
+                        .map(|source_range| crate::video_signaling::Review {
+                            source_range,
+                            patch,
+                        })
+                }),
             packet_cut: plan.packet_cut,
             subtitle_burn: None,
             avc_export: plan

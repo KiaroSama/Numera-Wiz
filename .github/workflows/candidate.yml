@@ -70,6 +70,7 @@ jobs:
           digest-mismatch: error
 
       - name: Build the Windows x64 preflight harness
+        id: owner-bundle
         shell: pwsh
         env:
           NW_CANDIDATE_RUN_ID: ${{ inputs.candidate_run_id }}
@@ -143,6 +144,7 @@ jobs:
             scope = 'owner_nvenc_nvdec_preflight'
           } | ConvertTo-Json | Set-Content (Join-Path $bundle 'owner-preflight-manifest.json') -Encoding utf8
           $bundleDigest = (Get-FileHash (Join-Path $bundle 'owner-preflight-manifest.json') -Algorithm SHA256).Hash.ToLowerInvariant()
+          "manifest_sha256=$bundleDigest" | Add-Content $env:GITHUB_OUTPUT -Encoding utf8
           "Prepared owner NVENC/NVDEC preflight for candidate $candidateDigest. Owner bundle manifest SHA-256: $bundleDigest." |
             Add-Content $env:GITHUB_STEP_SUMMARY -Encoding utf8
 
@@ -153,6 +155,43 @@ jobs:
           path: ${{ runner.temp }}/numera-owner-preflight/
           if-no-files-found: error
           retention-days: 30
+
+      - name: Write the candidate-specific owner PowerShell command
+        shell: pwsh
+        env:
+          NW_CANDIDATE_RUN_ID: ${{ inputs.candidate_run_id }}
+          NW_OWNER_BUNDLE_SHA256: ${{ steps.owner-bundle.outputs.manifest_sha256 }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:GITHUB_SHA -cnotmatch '^[a-f0-9]{40}$' -or
+              $env:NW_CANDIDATE_RUN_ID -cnotmatch '^[1-9][0-9]{0,19}$' -or
+              $env:GITHUB_RUN_ID -cnotmatch '^[1-9][0-9]{0,19}$' -or
+              $env:NW_OWNER_BUNDLE_SHA256 -cnotmatch '^[a-f0-9]{64}$') {
+            throw 'Invalid candidate identity for the owner command.'
+          }
+          $guide = Get-Item -LiteralPath 'docs/development/owner-hardware-invocation.md'
+          if ($guide.Length -gt 32768) { throw 'The owner command guide exceeds its size limit.' }
+          $guideContent = Get-Content -LiteralPath $guide.FullName -Raw -Encoding utf8
+          $blocks = [regex]::Matches($guideContent, '(?ms)^```powershell\r?\n(?<body>.*?)\r?\n```\r?$')
+          if ($blocks.Count -ne 1) { throw 'The guide must contain one owner command.' }
+          $commandLines = $blocks[0].Groups['body'].Value -split '\r?\n'
+          $template = "} -SourceCommit '<exact commit>' -CandidateRunId '<initial release run ID>' -BundleRunId '<owner candidate run ID>' -BundleManifestSha256 '<owner bundle manifest hash>'"
+          if ($commandLines[-1] -cne $template) { throw 'The guide no longer has the expected invocation.' }
+          $commandLines[-1] = "} -SourceCommit '$env:GITHUB_SHA' -CandidateRunId '$env:NW_CANDIDATE_RUN_ID' -BundleRunId '$env:GITHUB_RUN_ID' -BundleManifestSha256 '$env:NW_OWNER_BUNDLE_SHA256'"
+          $command = $commandLines -join "`n"
+          $tokens = $null
+          $parseErrors = $null
+          [System.Management.Automation.Language.Parser]::ParseInput($command, [ref]$tokens, [ref]$parseErrors) | Out-Null
+          if ($parseErrors.Count -ne 0) { throw 'The generated owner command failed PowerShell parsing.' }
+          @(
+            '### Owner GPU preflight command'
+            ''
+            'After this run succeeds, copy the full block into PowerShell 7 on the owner PC.'
+            ''
+            '```powershell'
+            $command
+            '```'
+          ) | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Encoding utf8
 
   source-obligations:
     needs: identify
@@ -264,5 +303,123 @@ jobs:
         with:
           name: numera-candidate-source-coverage
           path: ${{ runner.temp }}/numera-hosted-qualification/result/unresolved-source-coverage.json
+          if-no-files-found: error
+          retention-days: 30
+
+  client-track-lanes:
+    needs: identify
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - name: Check out the exact candidate source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Locate the exact candidate package smoke proof
+        id: package
+        uses: ./.github/actions/release-evidence
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CANDIDATE_RUN_ID: ${{ inputs.candidate_run_id }}
+        with:
+          operation: select-client-package
+      - name: Download the candidate manifest
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.identify.outputs.manifest_artifact }}
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.candidate_run_id }}
+          path: ${{ runner.temp }}/numera-track-lanes/candidate
+          digest-mismatch: error
+      - name: Download the exact portable package identities
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ steps.package.outputs.package_smoke_artifact }}
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.candidate_run_id }}
+          path: ${{ runner.temp }}/numera-track-lanes/packages
+          digest-mismatch: error
+      - name: Locate passed Chrome and packaged native editor receipts
+        id: source
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          dir="$RUNNER_TEMP/numera-track-lanes"
+          bash ci/qualification/select-hosted-fixture-artifacts.bash \
+            "$dir/candidate/candidate-manifest.json" "$dir/trusted-jobs.json" track-lanes
+      - name: Download the bounded Chrome receipt and screenshots
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ steps.source.outputs.browser_id }}
+          github-token: ${{ github.token }}
+          run-id: ${{ steps.source.outputs.rust_ci_run_id }}
+          path: ${{ runner.temp }}/numera-track-lanes/browser
+          digest-mismatch: error
+      - name: Download the bounded packaged native receipt and screenshots
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ steps.source.outputs.native_id }}
+          github-token: ${{ github.token }}
+          run-id: ${{ steps.source.outputs.rust_ci_run_id }}
+          path: ${{ runner.temp }}/numera-track-lanes/native
+          digest-mismatch: error
+      - name: Validate track lane commands and outputs
+        uses: ./.github/actions/track-lanes-evidence
+        with:
+          directory: ${{ runner.temp }}/numera-track-lanes
+      - name: Retain partial native and browser track lane observations
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: numera-client-track-lanes
+          path: ${{ runner.temp }}/numera-track-lanes/observed-track-lanes.json
+          if-no-files-found: error
+          retention-days: 30
+
+  hosted-artifact-transfer:
+    needs: identify
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - name: Check out the exact candidate source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Download the immutable candidate manifest
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.identify.outputs.manifest_artifact }}
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.candidate_run_id }}
+          path: ${{ runner.temp }}/numera-artifact-transfer/candidate
+          digest-mismatch: error
+      - name: Select the exact passed large artifact transfer job
+        id: transfer-source
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          dir="$RUNNER_TEMP/numera-artifact-transfer"
+          bash ci/qualification/select-hosted-fixture-artifacts.bash \
+            "$dir/candidate/candidate-manifest.json" "$dir/trusted-jobs.json" artifact-http
+      - name: Download the bounded transfer receipt archive
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ steps.transfer-source.outputs.artifact_http_id }}
+          github-token: ${{ github.token }}
+          run-id: ${{ steps.transfer-source.outputs.rust_ci_run_id }}
+          path: ${{ runner.temp }}/numera-artifact-transfer/receipt
+          digest-mismatch: error
+      - name: Validate the exact retained transfer observations
+        uses: ./.github/actions/artifact-http-evidence
+        with:
+          directory: ${{ runner.temp }}/numera-artifact-transfer
+      - name: Retain partial CLI and application HTTP transfer observations
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: numera-hosted-artifact-transfer
+          path: ${{ runner.temp }}/numera-artifact-transfer/observed-artifact-transfer.json
           if-no-files-found: error
           retention-days: 30

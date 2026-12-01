@@ -1,6 +1,21 @@
 //! Real native and WebDriver inputs for the shared multitrack timeline.
 use super::*;
 
+fn observed_edit(observation: &Observation, command: &str) -> Value {
+    let mut value = observation.evidence(command);
+    let fields: std::collections::BTreeMap<String, Value> =
+        serde_json::from_value(value.clone()).unwrap();
+    let bytes = serde_json::to_vec(&fields).unwrap();
+    value["observation_sha256"] = json!(nw_domain::projects::hash(&bytes));
+    value
+}
+
+fn viewport_fact(viewport: &Value) -> Value {
+    let rows = viewport["items"].as_array().unwrap();
+    let bytes = serde_json::to_vec(rows).unwrap();
+    json!({"rows": rows.len(), "sha256": nw_domain::projects::hash(&bytes)})
+}
+
 async fn lanes_viewport<D: Driver>(driver: &mut D, graph: &Graph) -> Value {
     let tracks = read(driver,"sequences.inspect",json!({"projection":"track_page","sequence_id":graph.sequence,"limit":PAGE,"revision":graph.revision}),Some(&graph.project)).await;
     let tracks = ids(&tracks);
@@ -14,11 +29,16 @@ async fn lanes_viewport<D: Driver>(driver: &mut D, graph: &Graph) -> Value {
 
 pub(super) async fn run<D: Driver>(driver: &mut D, graph: &mut Graph, first: &Value) {
     let first_id = id(&first["id"]);
-    let from = (448, 222);
-    let to = (493, 222);
-    // The existing 1440x861 workbench keeps the lane toggle beside Redo. The
-    // time ruler starts below the captured-range header, with the first row beneath it.
-    activate(driver, 512, 104, "projects.list", 8).await;
+    // The browser's 1440 × 861 Vazirmatn layout places the toolbar and lane
+    // clip lower than the native harness coordinates.
+    let (toolbar_y, clip_y, relocation_lane_y, toggle_x, undo_x) = if driver.browser() {
+        (128, 262, 298, 524, 398)
+    } else {
+        (104, 222, 255, 512, 396)
+    };
+    let from = (448, clip_y);
+    let to = (493, clip_y);
+    activate(driver, toggle_x, toolbar_y, "projects.list", 8).await;
     let before = lanes_viewport(driver, graph).await;
     assert_eq!(before["count_accuracy"], "exact");
     assert!(
@@ -68,23 +88,29 @@ pub(super) async fn run<D: Driver>(driver: &mut D, graph: &mut Graph, first: &Va
         other_rows(&after),
         "A drag changes exactly the captured clip geometry"
     );
-    let undo = activate(driver, 396, 104, "history.undo", 8).await;
+    let undo = activate(driver, undo_x, toolbar_y, "history.undo", 8).await;
     graph.accept(&undo);
     let restored = lanes_viewport(driver, graph).await;
     assert_eq!(restored["items"], before["items"]);
     driver.screenshot("multitrack-drag-restored").await;
 
-    driver.click(318, 100).await;
-    driver.click(316, 140).await;
+    let place_source_y = if driver.browser() { toolbar_y } else { 100 };
+    driver.click(318, place_source_y).await;
+    let finite_solid_y = if driver.browser() { 150 } else { 140 };
+    driver.click(316, finite_solid_y).await;
     driver.replace("0.7, 0.3, 0.2, 1").await;
     for value in ["1", "1", "0", "1", "1", "1", "0", "1"] {
         field(driver, value).await;
     }
-    tab(driver, 2).await;
-    driver.key(Key::Space).await;
+    let (from_source, second_track) = if driver.browser() {
+        driver.click(357, 364).await;
+        ((314, 230), (900, 325))
+    } else {
+        tab(driver, 2).await;
+        driver.key(Key::Space).await;
+        ((316, 189), (900, 275))
+    };
     driver.screenshot("multitrack-source-armed").await;
-    let from_source = (316, 189);
-    let second_track = (900, 275);
     driver.mark().await;
     driver.drag(from_source, second_track).await;
     let placed = driver.observed("clips.place").await;
@@ -109,7 +135,7 @@ pub(super) async fn run<D: Driver>(driver: &mut D, graph: &mut Graph, first: &Va
     assert_eq!(placed_clip["duration"], rational(1));
     driver.screenshot("multitrack-source-placed").await;
     driver.mark().await;
-    driver.drag(from, (609, 255)).await;
+    driver.drag(from, (609, relocation_lane_y)).await;
     let relocated = driver.observed("clips.move").await;
     graph.accept(&relocated);
     driver.loaded(8).await;
@@ -143,15 +169,27 @@ pub(super) async fn run<D: Driver>(driver: &mut D, graph: &mut Graph, first: &Va
     assert_eq!(rows.len(), placed_page["items"].as_array().unwrap().len());
     assert_eq!(rows.iter().filter(|row| row["id"] == first_id).count(), 1);
     driver.screenshot("multitrack-clip-relocated").await;
-    let undo_relocation = activate(driver, 396, 104, "history.undo", 8).await;
+    let undo_relocation = activate(driver, undo_x, toolbar_y, "history.undo", 8).await;
     graph.accept(&undo_relocation);
-    assert_eq!(
-        lanes_viewport(driver, graph).await["items"],
-        placed_page["items"]
-    );
+    let restored_relocation = lanes_viewport(driver, graph).await;
+    assert_eq!(restored_relocation["items"], placed_page["items"]);
     driver.screenshot("multitrack-relocation-restored").await;
-    driver.write("track-lanes", &json!({"schema_version":1,"identity":driver.metadata(),"project":graph.project,
-        "sequence":graph.sequence,"moved":moved.evidence("clips.move"),"undo":undo.evidence("history.undo"),
-        "placed":placed.evidence("clips.place"),"dragged_clip":first_id,"moved_start":at,"placed_clip":placed_clip,
-        "relocated":relocated.evidence("clips.move"),"relocated_clip":moved_clip,"undo_relocation":undo_relocation.evidence("history.undo")}));
+    driver.write(
+        "track-lanes",
+        &json!({
+            "schema_version": 2, "identity": driver.metadata(), "project": graph.project,
+            "sequence": graph.sequence, "target_track": graph.source_track,
+            "moved": observed_edit(&moved, "clips.move"), "undo": observed_edit(&undo, "history.undo"),
+            "placed": observed_edit(&placed, "clips.place"), "dragged_clip": first_id,
+            "moved_start": at, "placed_clip": placed_clip,
+            "relocated": observed_edit(&relocated, "clips.move"), "relocated_clip": moved_clip,
+            "undo_relocation": observed_edit(&undo_relocation, "history.undo"),
+            "geometry": {
+                "before": viewport_fact(&before), "after_move": viewport_fact(&after),
+                "after_move_undo": viewport_fact(&restored), "after_place": viewport_fact(&placed_page),
+                "after_relocation": viewport_fact(&after_relocation),
+                "after_relocation_undo": viewport_fact(&restored_relocation),
+            }
+        }),
+    );
 }

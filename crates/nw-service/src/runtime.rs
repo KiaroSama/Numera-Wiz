@@ -1,5 +1,6 @@
 //! The owner is the sole command authority, durable acceptor and scheduler.
 mod artifacts;
+mod asset_presets;
 mod batches;
 mod binary_interchange;
 mod configured_audio;
@@ -742,10 +743,12 @@ impl Service {
             | "markers.remove"
             | nw_domain::projects::notes::UPDATE
             | nw_domain::projects::asset_log::UPDATE
+            | nw_domain::projects::asset_labels::UPDATE
             | nw_domain::projects::relink::APPLY
             | nw_domain::projects::captions::UPDATE
             | nw_domain::projects::captions::SPLIT
             | nw_domain::projects::captions::RETIME
+            | nw_domain::projects::captions::MERGE
             | nw_domain::scene_analysis::APPLY_COMMAND
             | nw_domain::scene_analysis::PLACE_COMMAND
             | "timeline.remove_gap"
@@ -761,6 +764,12 @@ impl Service {
             | "interchange.fcpxml.import"
             | "interchange.aaf.import"
             | "interchange.omf.import" => self.project_receipt_readable(context, &response)?,
+            nw_domain::projects::asset_presets::SAVE
+            | nw_domain::projects::asset_presets::RENAME
+            | nw_domain::projects::asset_presets::REMOVE => {
+                profile.allows_command(nw_domain::projects::asset_presets::LIST)
+                    && profile.allows_command(&request.command.id)
+            }
             "assets.register_folder" => self.folder_receipt_readable(context, &response)?,
             "assets.register" => {
                 let asset: Asset = commands::parse(response.result.clone().ok_or_else(|| {
@@ -1288,6 +1297,7 @@ impl Service {
                 "media.analyze.stream",
                 nw_domain::scene_analysis::COMMAND,
                 "media.analyze.audio_tracks",
+                nw_domain::projects::reverse_match::COMMAND,
                 "media.preview_frame",
                 nw_domain::preview::OBSERVE_COMMAND,
                 "previews.source_segment",
@@ -1297,6 +1307,7 @@ impl Service {
                 "chapters.import",
                 "disposition.patch",
                 "metadata.patch",
+                nw_domain::video_signaling::COMMAND,
                 "assets.register",
                 nw_domain::projects::import_place::COMMAND,
                 "assets.register_folder",
@@ -1454,6 +1465,16 @@ impl Service {
                     commands::parse(params)?,
                 )?)?
             }
+            nw_domain::projects::reverse_match::COMMAND => {
+                drop(guard);
+                let found = self.project_reverse_match(
+                    &context,
+                    &request,
+                    commands::parse(params)?,
+                    &cancellation,
+                )?;
+                return Ok(Response::success(&request.request_id, value(&found)?).bounded());
+            }
             nw_domain::projects::through_edits::COMMAND => {
                 drop(guard);
                 return self.project_through_edits(
@@ -1476,9 +1497,19 @@ impl Service {
             | nw_domain::viewport::INSPECT
             | nw_domain::viewport::ATTACH
             | nw_domain::viewport::DETACH
-            | nw_domain::viewport::PAGE => {
+            | nw_domain::viewport::PAGE
+            | nw_domain::viewport::TRACK_HEIGHTS => {
                 let _mutation = self.mutation.lock().map_err(|_| lock_error())?;
                 return self.viewport_command(&context, &request, params, &cancellation);
+            }
+            nw_domain::projects::asset_presets::LIST => {
+                let _: Empty = commands::parse(params)?;
+                value(&self.read_asset_presets(&context)?)?
+            }
+            nw_domain::projects::asset_presets::SAVE
+            | nw_domain::projects::asset_presets::RENAME
+            | nw_domain::projects::asset_presets::REMOVE => {
+                return self.change_asset_preset(&context, &request, params);
             }
             nw_domain::shortcuts::INSPECT | nw_domain::shortcuts::UPDATE => {
                 use nw_domain::{projects::Revision, shortcuts};
@@ -1543,6 +1574,12 @@ impl Service {
                 read_model::InventoryKind::Projects,
                 &cancellation,
             )?,
+            nw_domain::projects::package_plan::COMMAND => value(&self.project_package_preview(
+                &context,
+                &request,
+                commands::parse(params)?,
+                &cancellation,
+            )?)?,
             nw_domain::projects::captions::EXPORT => {
                 value(&self.project_captions(&context, &request, commands::parse(params)?)?)?
             }
@@ -1597,10 +1634,12 @@ impl Service {
             | "markers.remove"
             | nw_domain::projects::notes::UPDATE
             | nw_domain::projects::asset_log::UPDATE
+            | nw_domain::projects::asset_labels::UPDATE
             | nw_domain::projects::relink::APPLY
             | nw_domain::projects::captions::UPDATE
             | nw_domain::projects::captions::SPLIT
             | nw_domain::projects::captions::RETIME
+            | nw_domain::projects::captions::MERGE
             | nw_domain::scene_analysis::APPLY_COMMAND
             | nw_domain::scene_analysis::PLACE_COMMAND
             | "timeline.remove_gap"
@@ -2623,12 +2662,13 @@ impl Service {
             }
             "jobs.plan" => {
                 let input: nw_domain::config_import::PlanInput = commands::parse(params.clone())?;
-                if input.job_document.selects_configured_duplicates() {
+                if let Some(mode) = input.job_document.configured_audio_mode() {
                     drop(guard);
-                    return self.review_configured_duplicates(
+                    return self.review_configured_audio(
                         &context,
                         &request.request_id,
                         input,
+                        mode,
                         cancellation,
                     );
                 }
@@ -2684,9 +2724,16 @@ impl Service {
                     &cancellation,
                 );
             }
-            "streams.clean" | "streams.add" | "streams.replace" | "streams.extract"
-            | "subtitles.burn" | "chapters.remove" | "chapters.import" | "disposition.patch"
-            | "metadata.patch" => {
+            "streams.clean"
+            | "streams.add"
+            | "streams.replace"
+            | "streams.extract"
+            | "subtitles.burn"
+            | "chapters.remove"
+            | "chapters.import"
+            | "disposition.patch"
+            | "metadata.patch"
+            | nw_domain::video_signaling::COMMAND => {
                 let plan = self.prepare_copy_review(&context, &request.command.id, params, now)?;
                 let response = Response::success(
                     &request.request_id,
@@ -2969,6 +3016,7 @@ impl Service {
                 let prepared = (|| -> Result<_> {
                     let engine = self.engine()?;
                     engine.validate_plan(&plan)?;
+                    self.revalidate_nvidia_binding(&plan, &cancellation)?;
                     let source =
                         files::SourceStamp::capture_resolved(Path::new(&plan.source.identity.path))
                             .map_err(|_| {
@@ -3051,6 +3099,7 @@ impl Service {
                     return Ok(replay);
                 }
                 let current = self.read_plan(&context, &input.plan_id, ObjectAction::Submit)?;
+                self.guard_nvidia_submission(&context, &current)?;
                 if current.hash != plan.hash
                     || nw_engine::plan_digest(&current)? != plan.hash
                     || plan.expires_at.parse::<u64>().unwrap_or(0) <= self.clock.now()?
@@ -3243,7 +3292,12 @@ impl Service {
         }
         Ok(())
     }
-    async fn run_legacy_scheduled(self: &Arc<Self>, id: String, token: CancellationToken) {
+    async fn run_legacy_scheduled(
+        self: &Arc<Self>,
+        id: String,
+        token: CancellationToken,
+        required_nvidia: bool,
+    ) -> bool {
         let service = self.clone();
         let start = service.clone();
         let job_id = id.clone();
@@ -3275,10 +3329,26 @@ impl Service {
                     })
                 });
                 match service.engine() {
-                    Ok(engine) => engine
-                        .execute_observed(&job.plan, token, &id, observer)
-                        .await
-                        .map(|_| ()),
+                    Ok(engine) => {
+                        if required_nvidia {
+                            #[cfg(all(windows, target_arch = "x86_64"))]
+                            {
+                                engine
+                                    .execute_nvidia_observed(&job.plan, token, &id, observer)
+                                    .await
+                                    .map(|_| ())
+                            }
+                            #[cfg(not(all(windows, target_arch = "x86_64")))]
+                            {
+                                Err(nw_domain::avc_export::unavailable_gpu_route())
+                            }
+                        } else {
+                            engine
+                                .execute_observed(&job.plan, token, &id, observer)
+                                .await
+                                .map(|_| ())
+                        }
+                    }
                     Err(error) => Err(error),
                 }
             }
@@ -3286,6 +3356,13 @@ impl Service {
             Ok(Err(error)) => Err(error),
             Err(error) => Err(DomainError::new("WORKER_FAILED", error.to_string())),
         };
+        let uncertain = required_nvidia
+            && outcome
+                .as_ref()
+                .is_err_and(scheduler::process_lifetime_uncertain);
+        if uncertain {
+            service.quarantine_execution();
+        }
         let finish = service.clone();
         let finish_id = id.clone();
         let _ = tokio::task::spawn_blocking(move || {
@@ -3293,10 +3370,19 @@ impl Service {
             let job = finish.store.inspect_job(&finish_id)?;
             if !job.state.terminal() {
                 if job.state == JobState::Publishing {
-                    finish.reconcile(&job)?;
+                    if !uncertain {
+                        finish.reconcile(&job)?;
+                    }
                 } else {
                     finish.store.update_job(&finish_id, |job| {
                         match outcome {
+                            Ok(()) if required_nvidia => {
+                                job.state = JobState::Failed;
+                                job.error = Some(DomainError::new(
+                                    "VERIFICATION_REQUIRED",
+                                    "NVIDIA execution produced no verified artifact",
+                                ));
+                            }
                             Ok(()) => {
                                 job.state = JobState::Skipped;
                                 job.verification =
@@ -3324,6 +3410,7 @@ impl Service {
             Ok::<_, DomainError>(())
         })
         .await;
+        uncertain
     }
     fn cancel_revoked(&self) -> Result<()> {
         let tokens = self
@@ -3392,6 +3479,24 @@ impl Service {
                     return Err(nw_domain::avc_export::unavailable_gpu_route());
                 }
                 return self.compile_encode(context, input, now);
+            }
+            nw_domain::video_signaling::COMMAND => {
+                let input: nw_domain::video_signaling::Input = commands::parse(params)?;
+                return self.prepare_native_copy(
+                    context,
+                    &input.asset_id,
+                    &input.output,
+                    Default::default(),
+                    |engine, source, output| {
+                        engine.video_signaling_plan_at(
+                            source,
+                            output,
+                            input.patch,
+                            &context.principal,
+                            now,
+                        )
+                    },
+                );
             }
             "subtitles.burn" => {
                 use nw_domain::subtitle_burn::{BurnInput, SubtitleInput, SubtitleSource};
@@ -4597,6 +4702,7 @@ mod tests {
             },
         };
         let plan = Plan {
+            video_signaling: None,
             audio_normalization: Vec::new(),
             packet_cut: None,
             subtitle_burn: None,

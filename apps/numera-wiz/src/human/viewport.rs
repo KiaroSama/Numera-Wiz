@@ -1,7 +1,7 @@
 //! Map named viewport controls to the same owner contract used by both GUIs.
 use super::*;
 use nw_domain::{
-    projects::{EntityId, Revision, validate_id},
+    projects::{EntityId, Revision, TrackKind, validate_id},
     time::TimeRange,
     viewport,
 };
@@ -65,6 +65,25 @@ pub enum Command {
         /// Exact seconds per logical viewport point.
         #[arg(long)]
         time_scale: String,
+    },
+    /// Make all picture or audio lanes in the live viewport taller or shorter.
+    ResizeTracks {
+        #[arg(long)]
+        session: String,
+        #[arg(long)]
+        generation: String,
+        #[arg(long)]
+        session_revision: String,
+        #[arg(long)]
+        control_stream: String,
+        #[arg(long)]
+        control_sequence: String,
+        #[arg(long)]
+        sequence: String,
+        #[arg(long, value_parser = ["video", "audio"])]
+        media_kind: String,
+        #[arg(long, value_parser = ["increase", "decrease"])]
+        direction: String,
     },
 }
 
@@ -146,6 +165,29 @@ impl Command {
                 input.validate()?;
                 Ok(query(viewport::PAGE, serde_json::to_value(input)?))
             }
+            Self::ResizeTracks {
+                session,
+                generation,
+                session_revision,
+                control_stream,
+                control_sequence,
+                sequence,
+                media_kind,
+                direction,
+            } => {
+                let input = viewport::ResizeTracks {
+                    session_id: EntityId::parse(session)?,
+                    session_generation: Revision::parse(&generation)?,
+                    expected_session_revision: Revision::parse(&session_revision)?,
+                    control_stream_id: EntityId::parse(control_stream)?,
+                    control_sequence: Revision::parse(&control_sequence)?,
+                    sequence_id: EntityId::parse(sequence)?,
+                    media_kind: commands::parse::<TrackKind>(json!(media_kind))?,
+                    direction: commands::parse(json!(direction))?,
+                };
+                input.validate()?;
+                Ok(query(viewport::TRACK_HEIGHTS, serde_json::to_value(input)?))
+            }
         }
     }
 }
@@ -201,6 +243,45 @@ pub(super) fn exercise_command_line() {
             "action":"page","direction":-1,"viewport_width":800,"time_scale":{"num":"1","den":"100"}
         })
     );
+    assert!(request.idempotency_key.is_none() && request.replay_scope.is_none());
+
+    let args = crate::Args::try_parse_from([
+        "numera-wiz",
+        "timeline",
+        "viewport",
+        "resize-tracks",
+        "--session",
+        session,
+        "--generation",
+        "4",
+        "--session-revision",
+        "2",
+        "--control-stream",
+        controller,
+        "--control-sequence",
+        "3",
+        "--sequence",
+        sequence,
+        "--media-kind",
+        "audio",
+        "--direction",
+        "decrease",
+    ])
+    .unwrap();
+    let Some(crate::Mode::Timeline { command }) = args.command else {
+        panic!("Expected the real typed viewport resize CLI");
+    };
+    let request = super::prepare(super::Command::Timeline(command)).unwrap();
+    assert_eq!(request.command.id, viewport::TRACK_HEIGHTS);
+    assert_eq!(
+        request.params,
+        json!({
+            "session_id":session,"session_generation":"4","expected_session_revision":"2",
+            "control_stream_id":controller,"control_sequence":"3","sequence_id":sequence,
+            "media_kind":"audio","direction":"decrease"
+        })
+    );
+    assert!(request.project.is_none());
     assert!(request.idempotency_key.is_none() && request.replay_scope.is_none());
 
     let args = crate::Args::try_parse_from([

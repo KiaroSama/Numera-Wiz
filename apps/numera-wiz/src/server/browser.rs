@@ -979,7 +979,8 @@ mod tests {
             )
             .await;
             // Center of the Choose media button in the 1440 × 861 Vazirmatn layout.
-            driver(&client,&base,reqwest::Method::POST,&format!("{route}/actions"),json!({"actions":[{"type":"pointer","id":"mouse","parameters":{"pointerType":"mouse"},"actions":[{"type":"pointerMove","duration":0,"origin":"viewport","x":322,"y":116},{"type":"pause","duration":150},{"type":"pointerDown","button":0},{"type":"pause","duration":150},{"type":"pointerUp","button":0}]}]})).await;
+            let (choose_media_x, choose_media_y) = (322, 116);
+            driver(&client,&base,reqwest::Method::POST,&format!("{route}/actions"),json!({"actions":[{"type":"pointer","id":"mouse","parameters":{"pointerType":"mouse"},"actions":[{"type":"pointerMove","duration":0,"origin":"viewport","x":choose_media_x,"y":choose_media_y},{"type":"pause","duration":150},{"type":"pointerDown","button":0},{"type":"pause","duration":150},{"type":"pointerUp","button":0}]}]})).await;
             tokio::time::sleep(Duration::from_millis(300)).await;
             let after_click = driver(
                 &client,
@@ -1075,7 +1076,7 @@ mod tests {
                 "cmd":"Network.enable",
                 "params":{"maxTotalBufferSize":1048576,"maxResourceBufferSize":262144,"maxPostDataSize":16384}
             })).await;
-            driver(&client,&base,reqwest::Method::POST,&format!("{route}/actions"),json!({"actions":[{"type":"pointer","id":"mouse","parameters":{"pointerType":"mouse"},"actions":[{"type":"pointerMove","duration":150,"origin":"viewport","x":331,"y":625},{"type":"pointerDown","button":0},{"type":"pause","duration":150},{"type":"pointerUp","button":0}]}]})).await;
+            driver(&client,&base,reqwest::Method::POST,&format!("{route}/actions"),json!({"actions":[{"type":"pointer","id":"mouse","parameters":{"pointerType":"mouse"},"actions":[{"type":"pointerMove","duration":150,"origin":"viewport","x":322,"y":721},{"type":"pointerDown","button":0},{"type":"pause","duration":150},{"type":"pointerUp","button":0}]}]})).await;
             let started = Instant::now();
             let mut report_request = None::<String>;
             let mut report_correlation = None::<String>;
@@ -1176,7 +1177,7 @@ mod tests {
                 // action while no report request is observed; UI guards remain.
                 if report_request.is_none() && last_report_input.elapsed() >= Duration::from_secs(1)
                 {
-                    driver(&client,&base,reqwest::Method::POST,&format!("{route}/actions"),json!({"actions":[{"type":"pointer","id":"mouse","parameters":{"pointerType":"mouse"},"actions":[{"type":"pointerMove","duration":150,"origin":"viewport","x":331,"y":625},{"type":"pointerDown","button":0},{"type":"pause","duration":150},{"type":"pointerUp","button":0}]}]})).await;
+                    driver(&client,&base,reqwest::Method::POST,&format!("{route}/actions"),json!({"actions":[{"type":"pointer","id":"mouse","parameters":{"pointerType":"mouse"},"actions":[{"type":"pointerMove","duration":150,"origin":"viewport","x":322,"y":721},{"type":"pointerDown","button":0},{"type":"pause","duration":150},{"type":"pointerUp","button":0}]}]})).await;
                     last_report_input = Instant::now();
                     report_input_attempts += 1;
                 }
@@ -1211,8 +1212,9 @@ mod tests {
             }
             driver(&client,&base,reqwest::Method::POST,&format!("{route}/actions"),json!({"actions":[{"type":"key","id":"keyboard","actions":[{"type":"keyDown","value":"\u{E00C}"},{"type":"keyUp","value":"\u{E00C}"}]}]})).await;
             tokio::time::sleep(Duration::from_millis(150)).await;
-            let (review_x, review_y) = project_journey::REVIEW_CLEANUP_BUTTON;
-            browser_click(&client, &base, &route, review_x, review_y).await;
+            // The Browser cleanup row is centered at y694 with the mandatory font.
+            let (review_x, _) = project_journey::REVIEW_CLEANUP_BUTTON;
+            browser_click(&client, &base, &route, review_x, 694).await;
             let start = Instant::now();
             loop {
                 if !fixture
@@ -1325,9 +1327,9 @@ mod tests {
                 if manifest_bytes.len() <= 256 * 1024 {
                     println!("NW_BROWSER_MANIFEST_IMAGE:{manifest_png}");
                 }
-                // The browser omits the native destination field; Save follows the four metadata rows.
+                // Center of Save verified copy after the manifest has painted.
                 driver(&client,&base,reqwest::Method::POST,&format!("{route}/actions"),
-                    json!({"actions":[{"type":"pointer","id":"mouse","parameters":{"pointerType":"mouse"},"actions":[{"type":"pointerMove","duration":150,"origin":"viewport","x":100,"y":381},{"type":"pointerDown","button":0},{"type":"pause","duration":150},{"type":"pointerUp","button":0}]}]})).await;
+                    json!({"actions":[{"type":"pointer","id":"mouse","parameters":{"pointerType":"mouse"},"actions":[{"type":"pointerMove","duration":150,"origin":"viewport","x":100,"y":406},{"type":"pointerDown","button":0},{"type":"pause","duration":150},{"type":"pointerUp","button":0}]}]})).await;
                 let started = Instant::now();
                 let dialog = loop {
                     let found = browser_xdo(&[
@@ -1522,7 +1524,7 @@ mod tests {
                 json!({"cmd":"Page.setInterceptFileChooserDialog","params":{"enabled":true}}),
             )
             .await;
-            browser_click(&client, &base, &route, 320, 94).await;
+            browser_click(&client, &base, &route, choose_media_x, choose_media_y).await;
             tokio::time::sleep(Duration::from_millis(300)).await;
             let selected = driver(
                 &client,
@@ -1563,11 +1565,11 @@ mod tests {
                 tokio::time::sleep(Duration::from_millis(100)).await;
             }
             tokio::time::sleep(Duration::from_millis(700)).await;
-            browser_click(&client, &base, &route, 16, 94).await;
+            browser_click(&client, &base, &route, 16, 111).await;
             tokio::time::sleep(Duration::from_millis(700)).await;
-            browser_click(&client, &base, &route, 16, 132).await;
+            browser_click(&client, &base, &route, 16, 155).await;
             tokio::time::sleep(Duration::from_millis(700)).await;
-            browser_click(&client, &base, &route, 158, 68).await;
+            browser_click(&client, &base, &route, 153, 77).await;
             tokio::time::sleep(Duration::from_millis(700)).await;
             let png = driver(
                 &client,
@@ -1584,7 +1586,7 @@ mod tests {
                     .unwrap(),
             )
             .unwrap();
-            browser_click(&client, &base, &route, 85, 199).await;
+            browser_click(&client, &base, &route, 77, 218).await;
             let started = Instant::now();
             let batch_plan = loop {
                 let plans = fixture
@@ -1630,7 +1632,7 @@ mod tests {
                 "Batch review must not create jobs"
             );
             tokio::time::sleep(Duration::from_millis(300)).await;
-            browser_click(&client, &base, &route, 215, 199).await;
+            browser_click(&client, &base, &route, 197, 218).await;
             let started = Instant::now();
             let batch = loop {
                 let batches = fixture

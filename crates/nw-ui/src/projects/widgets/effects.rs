@@ -1,11 +1,17 @@
 //! The shared clip Inspector edits a revision-bound draft through project commands.
+mod channel_matrix;
+
 use super::*;
 use nw_domain::projects::{
     EntityId,
     effects::{
-        AffinePlacement, ClipEffect, CropMargins, EnableKeyframe, InvertChannels,
+        AffinePlacement, ChannelMixSettings, ClipEffect, CropMargins, DEFAULT_POSTERIZE_LEVELS,
+        EnableKeyframe, IDENTITY_GAMMA_EXPONENT_TENTHS, InvertChannels, LevelsSettings,
         MAX_BRIGHTNESS_STEPS, MAX_CONTRAST_BASIS_POINTS, MAX_CROP_BASIS_POINTS, MAX_EFFECTS,
-        MAX_ENABLE_KEYS, MAX_POSITION_BASIS_POINTS, PictureEffect, QuarterTurn, SignalDomain,
+        MAX_ENABLE_KEYS, MAX_GAMMA_EXPONENT_TENTHS, MAX_LEVELS_GAMMA_HUNDREDTHS,
+        MAX_POSITION_BASIS_POINTS, MAX_TINT_AMOUNT_BASIS_POINTS, MIN_GAMMA_EXPONENT_TENTHS,
+        MIN_LEVELS_GAMMA_HUNDREDTHS, MIN_POSTERIZE_LEVELS, MonochromeMethod, MonochromeSignal,
+        PictureEffect, QuarterTurn, SignalDomain, SrgbTintSettings,
     },
     hash,
 };
@@ -13,6 +19,12 @@ use nw_domain::projects::{
 pub(in crate::projects) enum EffectEdit {
     Add,
     AddBrightnessContrast,
+    AddMonochrome,
+    AddPosterize,
+    AddGamma,
+    AddLevels,
+    AddTint,
+    AddChannelMix,
     AddHorizontalFlip,
     AddVerticalFlip,
     AddCrop,
@@ -124,6 +136,24 @@ impl EffectDraft {
             | PictureEffect::BrightnessContrast {
                 enable_keys: keys, ..
             }
+            | PictureEffect::Monochrome {
+                enable_keys: keys, ..
+            }
+            | PictureEffect::Posterize {
+                enable_keys: keys, ..
+            }
+            | PictureEffect::Gamma {
+                enable_keys: keys, ..
+            }
+            | PictureEffect::Levels {
+                enable_keys: keys, ..
+            }
+            | PictureEffect::TwoColorTint {
+                enable_keys: keys, ..
+            }
+            | PictureEffect::ChannelMix {
+                enable_keys: keys, ..
+            }
             | PictureEffect::FlipHorizontal {
                 enable_keys: keys, ..
             }
@@ -224,6 +254,86 @@ impl EffectDraft {
             }
             PictureEffect::FlipHorizontal { bypass, .. }
             | PictureEffect::FlipVertical { bypass, .. } => {
+                ui.checkbox(bypass, "Bypass");
+            }
+            PictureEffect::Monochrome { bypass, .. } => {
+                ui.small("sRGB input · Rec.709 linear luminance");
+                ui.checkbox(bypass, "Bypass");
+            }
+            PictureEffect::Posterize { levels, bypass, .. } => {
+                ui.horizontal(|ui| {
+                    let label = ui.label("Levels per RGB channel");
+                    ui.add(egui::DragValue::new(levels).range(MIN_POSTERIZE_LEVELS..=u8::MAX))
+                        .labelled_by(label.id);
+                });
+                ui.checkbox(bypass, "Bypass");
+            }
+            PictureEffect::Gamma {
+                exponent_tenths,
+                bypass,
+                ..
+            } => {
+                ui.horizontal(|ui| {
+                    let label = ui.label("Exponent in tenths (10 = unchanged)");
+                    ui.add(
+                        egui::DragValue::new(exponent_tenths)
+                            .range(MIN_GAMMA_EXPONENT_TENTHS..=MAX_GAMMA_EXPONENT_TENTHS),
+                    )
+                    .labelled_by(label.id);
+                });
+                ui.checkbox(bypass, "Bypass");
+            }
+            PictureEffect::Levels {
+                settings, bypass, ..
+            } => {
+                for (name, value) in [
+                    ("Input black", &mut settings.input_black),
+                    ("Input white", &mut settings.input_white),
+                    ("Output black", &mut settings.output_black),
+                    ("Output white", &mut settings.output_white),
+                ] {
+                    ui.horizontal(|ui| {
+                        let label = ui.label(name);
+                        ui.add(egui::DragValue::new(value).range(0..=u8::MAX))
+                            .labelled_by(label.id);
+                    });
+                }
+                ui.horizontal(|ui| {
+                    let label = ui.label("Midtone gamma (100 = 1.0)");
+                    ui.add(
+                        egui::DragValue::new(&mut settings.gamma_hundredths)
+                            .range(MIN_LEVELS_GAMMA_HUNDREDTHS..=MAX_LEVELS_GAMMA_HUNDREDTHS),
+                    )
+                    .labelled_by(label.id);
+                });
+                ui.checkbox(bypass, "Bypass");
+            }
+            PictureEffect::TwoColorTint {
+                settings, bypass, ..
+            } => {
+                for (name, value) in [
+                    ("Map black to", &mut settings.black_rgb),
+                    ("Map white to", &mut settings.white_rgb),
+                ] {
+                    ui.horizontal(|ui| {
+                        let label = ui.label(name);
+                        ui.color_edit_button_srgb(value).labelled_by(label.id);
+                    });
+                }
+                ui.horizontal(|ui| {
+                    let label = ui.label("Amount (basis points)");
+                    ui.add(
+                        egui::DragValue::new(&mut settings.amount_basis_points)
+                            .range(0..=MAX_TINT_AMOUNT_BASIS_POINTS),
+                    )
+                    .labelled_by(label.id);
+                });
+                ui.checkbox(bypass, "Bypass");
+            }
+            PictureEffect::ChannelMix {
+                settings, bypass, ..
+            } => {
+                channel_matrix::controls(ui, settings);
                 ui.checkbox(bypass, "Bypass");
             }
             PictureEffect::DipToBlack { .. } => {
@@ -346,6 +456,47 @@ impl WizApp {
                     contrast_basis_points:10_000,bypass:false,enable_keys:Vec::new()
                 }}),
             ),
+            EffectEdit::AddMonochrome => (
+                "effects.add",
+                json!({"clip_id":id,"effect":PictureEffect::Monochrome{
+                    method:MonochromeMethod::LuminanceMatrix,signal_domain:MonochromeSignal::Srgb8,
+                    bypass:false,enable_keys:Vec::new()
+                }}),
+            ),
+            EffectEdit::AddPosterize => (
+                "effects.add",
+                json!({"clip_id":id,"effect":PictureEffect::Posterize{
+                    signal_domain:SignalDomain::Rgb8,levels:DEFAULT_POSTERIZE_LEVELS,
+                    bypass:false,enable_keys:Vec::new()
+                }}),
+            ),
+            EffectEdit::AddGamma => (
+                "effects.add",
+                json!({"clip_id":id,"effect":PictureEffect::Gamma{
+                    signal_domain:SignalDomain::Rgb8,exponent_tenths:IDENTITY_GAMMA_EXPONENT_TENTHS,
+                    bypass:false,enable_keys:Vec::new()
+                }}),
+            ),
+            EffectEdit::AddLevels => (
+                "effects.add",
+                json!({"clip_id":id,"effect":PictureEffect::Levels{
+                    signal_domain:SignalDomain::Rgb8,settings:LevelsSettings::default(),
+                    bypass:false,enable_keys:Vec::new()
+                }}),
+            ),
+            EffectEdit::AddTint => (
+                "effects.add",
+                json!({"clip_id":id,"effect":PictureEffect::TwoColorTint{
+                    settings:SrgbTintSettings::default(),bypass:false,enable_keys:Vec::new()
+                }}),
+            ),
+            EffectEdit::AddChannelMix => (
+                "effects.add",
+                json!({"clip_id":id,"effect":PictureEffect::ChannelMix{
+                    signal_domain:SignalDomain::Rgb8,settings:ChannelMixSettings::default(),
+                    bypass:false,enable_keys:Vec::new()
+                }}),
+            ),
             EffectEdit::AddHorizontalFlip => (
                 "effects.add",
                 json!({"clip_id":id,"effect":PictureEffect::FlipHorizontal{
@@ -421,6 +572,18 @@ impl WizApp {
                             PictureEffect::BrightnessContrast { .. } => {
                                 "Brightness & contrast".into()
                             }
+                            PictureEffect::Monochrome { .. } => "Black & white (sRGB)".into(),
+                            PictureEffect::Posterize { levels, .. } => {
+                                format!("Posterize ({levels} levels)")
+                            }
+                            PictureEffect::Gamma {
+                                exponent_tenths, ..
+                            } => {
+                                format!("Gamma {}.{}", exponent_tenths / 10, exponent_tenths % 10)
+                            }
+                            PictureEffect::Levels { .. } => "Levels".into(),
+                            PictureEffect::TwoColorTint { .. } => "Tint (sRGB)".into(),
+                            PictureEffect::ChannelMix { .. } => "Channel Mix".into(),
                             PictureEffect::FlipHorizontal { .. } => "Horizontal flip".into(),
                             PictureEffect::FlipVertical { .. } => "Vertical flip".into(),
                             PictureEffect::DipToBlack { .. } => return,
@@ -488,6 +651,12 @@ impl WizApp {
                         ("Add vertical flip", EffectEdit::AddVerticalFlip),
                         ("Add crop", EffectEdit::AddCrop),
                         ("Add position and rotation", EffectEdit::AddTransform),
+                        ("Add black & white (sRGB)", EffectEdit::AddMonochrome),
+                        ("Add posterize", EffectEdit::AddPosterize),
+                        ("Add gamma", EffectEdit::AddGamma),
+                        ("Add levels", EffectEdit::AddLevels),
+                        ("Add tint (sRGB)", EffectEdit::AddTint),
+                        ("Add channel mix", EffectEdit::AddChannelMix),
                     ] {
                         if ui.add_enabled(can_add, egui::Button::new(label)).clicked() {
                             action = Some(edit);

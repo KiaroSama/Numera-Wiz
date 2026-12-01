@@ -16,6 +16,27 @@ pub(super) struct SourcePreview {
 }
 
 impl WizApp {
+    #[cfg(test)]
+    pub(super) fn fixture_project_source_frame(
+        &mut self,
+        asset_id: &str,
+        stream: u32,
+        frame: u32,
+        ctx: &egui::Context,
+    ) {
+        self.source_preview = SourcePreview {
+            asset_id: Some(asset_id.into()),
+            stream: Some(stream),
+            frame,
+            texture: Some(ctx.load_texture(
+                "source-frame-controller-fixture",
+                egui::ColorImage::from_rgba_unmultiplied([1, 1], &[0, 0, 0, 255]),
+                egui::TextureOptions::LINEAR,
+            )),
+            ..Default::default()
+        };
+    }
+
     pub(super) fn displayed_source_frame(&self, asset_id: &str, stream: u32) -> Option<u32> {
         let preview = &self.source_preview;
         (preview.asset_id.as_deref() == Some(asset_id)

@@ -351,6 +351,40 @@ pub(in crate::runtime::read_model) async fn exercise_real_snapshot_lifetime() {
     assert_eq!(whole_project["items"][0]["id"], child_id);
     assert_eq!(whole_project["total_count"], 1);
 
+    let mut descending = make_filter(Value::Null, 1);
+    descending.params["sort"] = json!("name_desc");
+    let last = service.dispatch(context.clone(), descending.clone()).await;
+    assert!(last.ok, "{:?}", last.error);
+    assert!(last.receipt_id.is_none());
+    let last = last.result.unwrap();
+    assert_eq!(last["project_revision"], "5");
+    assert_eq!(last["items"][0]["id"], parent_id);
+    assert_eq!(last["count_accuracy"], "lower_bound");
+    descending.params["cursor"] = last["next_cursor"].clone();
+    let mut wrong_sort = descending.clone();
+    wrong_sort.params["sort"] = json!("name_asc");
+    let wrong_sort = service.dispatch(context.clone(), wrong_sort).await;
+    assert_eq!(wrong_sort.error.unwrap().code, "SNAPSHOT_EXPIRED");
+    let previous = service.dispatch(context.clone(), descending.clone()).await;
+    assert!(previous.ok, "{:?}", previous.error);
+    let previous = previous.result.unwrap();
+    assert_eq!(previous["snapshot_id"], last["snapshot_id"]);
+    assert_eq!(previous["items"][0]["name"], "Sequence Édit 2");
+    assert_eq!(previous["total_count"], 2);
+    descending.params["bin_id"] = Value::Null;
+    descending.params["cursor"] = Value::Null;
+    let outside = service.dispatch(context.clone(), descending).await;
+    assert_eq!(outside.error.unwrap().code, "VALIDATION_ERROR");
+    let mut reversed_filter = make_filter(filter.clone(), 128);
+    reversed_filter.params["sort"] = json!("name_desc");
+    let reversed = service.dispatch(context.clone(), reversed_filter).await;
+    assert!(reversed.ok, "{:?}", reversed.error);
+    let reversed = reversed.result.unwrap();
+    assert_eq!(reversed["items"][0]["name"], "Sequence Édit 1");
+    assert_eq!(reversed["items"][1]["name"], "Sequence Édit 0");
+    assert_eq!(reversed["count_accuracy"], "exact");
+    assert_eq!(reversed["total_count"], 2);
+
     let mut invalid = filter;
     invalid["conditions"][0]["text"] = json!("É".repeat(65));
     let invalid = service

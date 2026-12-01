@@ -171,3 +171,4 @@ pub mod maintenance;
 pub mod projects;
 
 pub mod video_retime;
+pub mod video_signaling;

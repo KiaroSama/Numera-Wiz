@@ -2,7 +2,7 @@
 use super::*;
 use nw_domain::{
     projects::{EntityId, ProjectId, Revision, edit::ProjectRead},
-    viewport::{self, Ack, Attachment, Detach, Detached, Page, State},
+    viewport::{self, Ack, Attachment, Detach, Detached, Page, ResizeTracks, State},
 };
 use std::{
     collections::{BTreeMap, VecDeque},
@@ -84,45 +84,80 @@ impl Session {
     fn page(&mut self, input: Page, digest: String) -> Result<Ack> {
         input.validate()?;
         self.check_scope(input.session_generation, &input.sequence_id)?;
+        self.control(
+            input.control_stream_id.clone(),
+            input.control_sequence,
+            input.expected_session_revision,
+            digest,
+            |state| {
+                state.range = input.range_after(state)?;
+                Ok(())
+            },
+        )
+    }
+
+    fn resize_tracks(&mut self, input: ResizeTracks, digest: String) -> Result<Ack> {
+        input.validate()?;
+        self.check_scope(input.session_generation, &input.sequence_id)?;
+        self.control(
+            input.control_stream_id.clone(),
+            input.control_sequence,
+            input.expected_session_revision,
+            digest,
+            |state| {
+                state.track_heights = input.heights_after(state)?;
+                Ok(())
+            },
+        )
+    }
+
+    fn control(
+        &mut self,
+        stream: EntityId,
+        sequence: Revision,
+        expected: Revision,
+        digest: String,
+        edit: impl FnOnce(&mut State) -> Result<()>,
+    ) -> Result<Ack> {
         let controller = self
             .controllers
-            .get_mut(&input.control_stream_id)
+            .get_mut(&stream)
             .ok_or_else(sequence_conflict)?;
-        if input.control_sequence.0 <= controller.high {
+        if sequence.0 <= controller.high {
             return controller
                 .recent
                 .iter()
-                .find(|(hash, ack)| {
-                    *hash == digest && ack.applied_control_sequence == input.control_sequence
-                })
+                .find(|(hash, ack)| *hash == digest && ack.applied_control_sequence == sequence)
                 .map(|(_, ack)| ack.clone())
                 .ok_or_else(sequence_conflict);
         }
-        if controller.high.checked_add(1) != Some(input.control_sequence.0) {
+        if controller.high.checked_add(1) != Some(sequence.0) {
             return Err(sequence_conflict());
         }
-        if input.expected_session_revision != self.state.session_revision {
+        if expected != self.state.session_revision {
             return Err(DomainError::new(
                 "SESSION_REVISION_CONFLICT",
-                "Timeline viewport changed; inspect it before another page",
+                "Timeline viewport changed; inspect it before another control",
             ));
         }
-        let range = input.range_after(&self.state)?;
-        if range != self.state.range {
-            self.state.session_revision.0 = self
+        let mut candidate = self.state.clone();
+        edit(&mut candidate)?;
+        if candidate != self.state {
+            candidate.session_revision = self
                 .state
                 .session_revision
                 .0
                 .checked_add(1)
+                .map(Revision)
                 .ok_or_else(exhaustion)?;
-            self.state.range = range;
+            self.state = candidate;
         }
         let ack = Ack {
             state: self.state.clone(),
-            control_stream_id: input.control_stream_id,
-            applied_control_sequence: input.control_sequence,
+            control_stream_id: stream,
+            applied_control_sequence: sequence,
         };
-        controller.high = input.control_sequence.0;
+        controller.high = sequence.0;
         if controller.recent.len() == RECENT {
             controller.recent.pop_front();
         }
@@ -188,6 +223,7 @@ impl Service {
                     range: input.range,
                     viewport_width: input.viewport_width,
                     time_scale,
+                    track_heights: viewport::TrackHeights::default(),
                 };
                 sessions.sessions.insert(
                     state.session_id.clone(),
@@ -209,9 +245,13 @@ impl Service {
                 } else {
                     None
                 };
-                let id = match (&input, &detach) {
-                    (Some(input), _) => input.session_id.clone(),
-                    (_, Some(input)) => input.session_id.clone(),
+                let resize = (command == viewport::TRACK_HEIGHTS)
+                    .then(|| commands::parse::<ResizeTracks>(params.clone()))
+                    .transpose()?;
+                let id = match (&input, &detach, &resize) {
+                    (Some(input), _, _) => input.session_id.clone(),
+                    (_, Some(input), _) => input.session_id.clone(),
+                    (_, _, Some(input)) => input.session_id.clone(),
                     _ => commands::parse::<viewport::Target>(params)?.session_id,
                 };
                 let session = sessions
@@ -243,11 +283,14 @@ impl Service {
                     session.state.project_revision,
                     &session.state.sequence_id,
                 )?;
-                let view = match (command, input) {
-                    (viewport::INSPECT, None) => value(&session.state)?,
-                    (viewport::ATTACH, None) => value(&session.attach()?)?,
-                    (viewport::PAGE, Some(input)) => {
+                let view = match (command, input, resize) {
+                    (viewport::INSPECT, None, None) => value(&session.state)?,
+                    (viewport::ATTACH, None, None) => value(&session.attach()?)?,
+                    (viewport::PAGE, Some(input), None) => {
                         value(&session.page(input, request.structural_digest())?)?
+                    }
+                    (viewport::TRACK_HEIGHTS, None, Some(input)) => {
+                        value(&session.resize_tracks(input, request.structural_digest())?)?
                     }
                     _ => {
                         return Err(DomainError::new(

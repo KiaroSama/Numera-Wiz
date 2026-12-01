@@ -3,7 +3,7 @@ use super::*;
 use nw_domain::{
     commands,
     projects::EntityId,
-    viewport::{self, Ack, Attachment, State},
+    viewport::{self, Ack, Attachment, HeightDirection, State, TrackHeights},
 };
 use std::sync::Mutex;
 
@@ -57,10 +57,28 @@ impl LiveViewport {
             && state.project_revision.to_string() == group.key.revision
     }
 
+    fn heights(&self) -> TrackHeights {
+        self.state
+            .as_ref()
+            .map_or_else(TrackHeights::default, |state| state.track_heights)
+    }
+
+    pub(super) fn lane_height(&self, group: &Group, kind: TrackKind) -> f32 {
+        let height = self
+            .state
+            .as_ref()
+            .filter(|state| Self::valid_capture(group, state))
+            .map_or(viewport::DEFAULT_TRACK_HEIGHT, |state| {
+                state.track_heights.for_kind(kind)
+            });
+        f32::from(height)
+    }
+
     fn set_state(&mut self, group: &Group, state: State) -> Result<(), String> {
         if !Self::valid_capture(group, &state)
             || viewport::scale(state.range, state.viewport_width).ok() != Some(state.time_scale)
             || state.session_generation.0 == 0
+            || state.track_heights.validate().is_err()
         {
             return Err("Owner viewport does not match the captured timeline.".into());
         }
@@ -109,6 +127,7 @@ impl LiveViewport {
                 if state.range != input.range
                     || state.viewport_width != input.viewport_width
                     || state.session_revision != Revision(0)
+                    || state.track_heights != TrackHeights::default()
                 {
                     return Err("Owner changed the requested initial viewport.".into());
                 }
@@ -142,28 +161,34 @@ impl LiveViewport {
                     self.controller = controller;
                 }
             }
-            viewport::PAGE => {
+            command @ (viewport::PAGE | viewport::TRACK_HEIGHTS) => {
                 let ack: Ack = commands::parse(result).map_err(invalid)?;
                 let control = self
                     .controller
                     .as_ref()
                     .ok_or("Viewport controller was lost.")?;
-                let input: viewport::Page =
-                    commands::parse(request.params.clone()).map_err(invalid)?;
                 let previous = self.state.as_ref().ok_or("Viewport state was lost.")?;
-                let expected = input.range_after(previous).map_err(invalid)?;
-                let expected_revision = if previous.range != expected {
-                    previous.session_revision.next().map_err(invalid)?
+                let mut expected = previous.clone();
+                if command == viewport::PAGE {
+                    let input: viewport::Page =
+                        commands::parse(request.params.clone()).map_err(invalid)?;
+                    expected.range = input.range_after(previous).map_err(invalid)?;
                 } else {
-                    previous.session_revision
-                };
+                    let input: viewport::ResizeTracks =
+                        commands::parse(request.params.clone()).map_err(invalid)?;
+                    expected.track_heights = input.heights_after(previous).map_err(invalid)?;
+                }
+                if expected != *previous {
+                    expected.session_revision =
+                        previous.session_revision.next().map_err(invalid)?;
+                }
                 if ack.control_stream_id != control.id
                     || ack.applied_control_sequence != control.next
                 {
                     return Err("Owner acknowledged a different viewport control.".into());
                 }
-                if ack.state.range != expected || ack.state.session_revision != expected_revision {
-                    return Err("Owner acknowledged a different viewport range.".into());
+                if ack.state != expected {
+                    return Err("Owner acknowledged a different viewport state.".into());
                 }
                 let next = Revision(
                     control
@@ -268,6 +293,34 @@ impl WizApp {
         }
     }
 
+    fn resize_live_tracks(
+        &mut self,
+        kind: TrackKind,
+        direction: HeightDirection,
+        ctx: &egui::Context,
+    ) {
+        let active = &self.projects.viewport_session;
+        if !self.project_ready() || active.pending.is_some() || active.retry.is_some() {
+            return;
+        }
+        let (Some(state), Some(control)) = (&active.state, &active.controller) else {
+            return;
+        };
+        let input = viewport::ResizeTracks {
+            session_id: state.session_id.clone(),
+            session_generation: state.session_generation,
+            expected_session_revision: state.session_revision,
+            control_stream_id: control.id.clone(),
+            control_sequence: control.next,
+            sequence_id: state.sequence_id.clone(),
+            media_kind: kind,
+            direction,
+        };
+        if let Some(request) = self.new_request(viewport::TRACK_HEIGHTS, json!(input), None) {
+            self.send_viewport(request, ctx);
+        }
+    }
+
     pub(super) fn update_live_viewport(&mut self, group: &Group, ctx: &egui::Context) {
         if !self.project_ready() {
             return;
@@ -280,9 +333,11 @@ impl WizApp {
             .is_some_and(|state| !LiveViewport::valid_capture(group, state))
         {
             self.stop_live_viewport();
+            lanes::cancel_lane_drag(ctx);
             return;
         }
         let active = &mut self.projects.viewport_session;
+        let previous_heights = active.heights();
         if let Some(pending) = active.pending.take() {
             let reply = pending.inbox.lock().ok().and_then(|mut inbox| inbox.take());
             let reply = match reply {
@@ -304,12 +359,15 @@ impl WizApp {
                     if response.request_id == pending.request.request_id
                         && response.receipt_id.is_none() =>
                 {
-                    let uncertain_page =
-                        response.ok && pending.request.command.id == viewport::PAGE;
+                    let uncertain_control = response.ok
+                        && matches!(
+                            pending.request.command.id.as_str(),
+                            viewport::PAGE | viewport::TRACK_HEIGHTS
+                        );
                     let error_code = response.error.as_ref().map(|error| error.code.clone());
                     let accepted = active.accept(group, &pending.request, response);
                     if let Err(reason) = accepted {
-                        if uncertain_page {
+                        if uncertain_control {
                             active.retry = Some(pending.request);
                         } else {
                             match error_code.as_deref() {
@@ -331,7 +389,10 @@ impl WizApp {
                             .err()
                             .unwrap_or_else(|| "Unrelated viewport reply.".into()),
                     );
-                    if pending.request.command.id == viewport::PAGE {
+                    if matches!(
+                        pending.request.command.id.as_str(),
+                        viewport::PAGE | viewport::TRACK_HEIGHTS
+                    ) {
                         active.retry = Some(pending.request);
                     } else {
                         // An expired or interrupted session has no durable
@@ -341,6 +402,9 @@ impl WizApp {
                     }
                 }
             }
+        }
+        if active.heights() != previous_heights {
+            lanes::cancel_lane_drag(ctx);
         }
         let Some(state) = &active.state else { return };
         if state.range != group.view.range
@@ -392,6 +456,7 @@ impl WizApp {
                 let can_page = active.pending.is_none()
                     && active.controller.is_some()
                     && active.retry.is_none();
+                let heights = active.heights();
                 ui.horizontal_wrapped(|ui| {
                     if ui
                         .add_enabled(can_page, egui::Button::new("Previous screen"))
@@ -406,6 +471,29 @@ impl WizApp {
                         self.page_live_viewport(1, ui.ctx());
                     }
                 });
+                for (kind, label) in [(TrackKind::Video, "Video"), (TrackKind::Audio, "Audio")] {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(format!("{label} track height: {}", heights.for_kind(kind)));
+                        if ui
+                            .add_enabled(
+                                can_page,
+                                egui::Button::new(format!("Shorter {label} tracks")),
+                            )
+                            .clicked()
+                        {
+                            self.resize_live_tracks(kind, HeightDirection::Decrease, ui.ctx());
+                        }
+                        if ui
+                            .add_enabled(
+                                can_page,
+                                egui::Button::new(format!("Taller {label} tracks")),
+                            )
+                            .clicked()
+                        {
+                            self.resize_live_tracks(kind, HeightDirection::Increase, ui.ctx());
+                        }
+                    });
+                }
                 if self.projects.viewport_session.retry.is_some()
                     && ui.button("Retry exact viewport control").clicked()
                     && let Some(request) = self.projects.viewport_session.retry.take()
@@ -414,6 +502,7 @@ impl WizApp {
                 }
                 if ui.button("Stop following viewport").clicked() {
                     self.stop_live_viewport();
+                    lanes::cancel_lane_drag(ui.ctx());
                 }
             } else if active.pending.is_some() {
                 ui.spinner();

@@ -23,6 +23,7 @@ impl WizApp {
         if !ready {
             ui.small("Decode a frame from the selected video stream to set its in or out mark.");
         }
+        self.project_reverse_match_control(ui, asset);
     }
 
     pub(super) fn project_source_keys(&mut self, asset: &Asset, ctx: &egui::Context) {
@@ -147,7 +148,7 @@ impl WizApp {
     }
 }
 
-fn time_field(value: Rational) -> forms::ExactForm {
+pub(super) fn time_field(value: Rational) -> forms::ExactForm {
     forms::ExactForm::new(
         &value.numerator().to_string(),
         &value.denominator().to_string(),

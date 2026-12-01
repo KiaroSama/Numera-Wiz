@@ -1,13 +1,16 @@
 //! Progress for a required GPU run backed by the native seekable session.
 use super::{Parser, invalid, observe_process};
-use crate::{Observer, budget::Ticket};
+use crate::{Observer, budget::Ticket, strict_gpu::NvidiaInvocation};
 use nw_domain::{DomainError, Result, execution::DeadlinePolicy};
 use nw_platform::process::{
-    AsyncChunkSink, ClosedSession, MediaProcessSession, RunOutput, SeekableInvocationSpec,
-    SessionCharge, SessionFailure, SessionPolicy, Settlement, SinkFuture, StdoutMode,
+    AsyncChunkSink, ClosedSession, MediaProcessSession, RunOutput, SessionCharge, SessionPolicy,
+    SinkFuture, StdoutMode,
+};
+use nw_platform::{
+    claims::{NvidiaReservation, NvidiaReservationRequest},
+    files::PinnedMediaSource,
 };
 use std::{
-    fs::File,
     sync::{Arc, Mutex, TryLockError},
     time::Duration,
 };
@@ -63,25 +66,9 @@ impl SessionCharge for Charge {
     }
 }
 
-fn unsettled(cause: &str) -> DomainError {
-    DomainError::new(
-        "SESSION_SETTLEMENT_UNCERTAIN",
-        format!("The owned NVIDIA session retained resources after {cause}"),
-    )
-}
-
-fn session_error(failure: SessionFailure) -> DomainError {
-    match failure.settlement {
-        Settlement::Closed(closed) if !closed.child_spawned() || proved_closure(&closed) => {
-            failure.cause
-        }
-        _ => unsettled(&failure.cause.code),
-    }
-}
-
 pub(crate) async fn run(
-    invocation: SeekableInvocationSpec,
-    input: File,
+    invocation: NvidiaInvocation,
+    input: PinnedMediaSource,
     deadline: DeadlinePolicy,
     ticket: Ticket,
     cancel: CancellationToken,
@@ -97,23 +84,58 @@ pub(crate) async fn run(
         sink: Box::new(Sink(parser.clone())),
         byte_limit: SeekableInvocationSpec::STDOUT_LIMIT,
     };
-    let scope = owned_cancel.clone();
-    let process = async move {
-        let session = MediaProcessSession::spawn_seekable(
-            input,
-            invocation,
-            stdout,
-            policy,
-            Box::new(Charge(Box::new(ticket))),
-            scope,
-        )
-        .await
-        .map_err(session_error)?;
-        let result = session.finish().await.map_err(session_error)?;
-        if !proved_closure(&result.closed) {
-            return Err(unsettled("an incomplete closure receipt"));
-        }
-        Ok(result.output)
-    };
+    let NvidiaInvocation {
+        invocation,
+        reservation,
+    } = invocation;
+    let process = run_reserved(
+        Some(input),
+        invocation,
+        stdout,
+        policy,
+        NvidiaReservationRequest::Encode(reservation),
+        ticket,
+        owned_cancel.clone(),
+    );
     observe_process(parser, owned_cancel, process, observer).await
+}
+
+// The coordination namespace has a bounded initialization wait of five seconds.
+const RESERVATION_PREPARATION: Duration = Duration::from_secs(8);
+
+pub(crate) async fn run_reserved(
+    input: Option<PinnedMediaSource>,
+    invocation: SeekableInvocationSpec,
+    stdout: StdoutMode,
+    policy: SessionPolicy,
+    reservation: NvidiaReservationRequest,
+    ticket: Ticket,
+    cancel: CancellationToken,
+) -> Result<RunOutput> {
+    let claim_cancel = cancel.child_token();
+    let worker_cancel = claim_cancel.clone();
+    let worker = tokio::task::spawn_blocking(move || {
+        NvidiaReservation::acquire(reservation, &worker_cancel)
+    });
+    let claim = match tokio::time::timeout(RESERVATION_PREPARATION, worker).await {
+        Ok(Ok(Ok(claim))) => claim,
+        Ok(Ok(Err(error))) => return ticket.finish(Err(error)),
+        Ok(Err(_)) | Err(_) => {
+            claim_cancel.cancel();
+            return ticket.finish(Err(DomainError::new(
+                "GPU_RESERVATION_UNCERTAIN",
+                "The NVIDIA reservation preparation did not settle",
+            )));
+        }
+    };
+    MediaProcessSession::run_reserved_nvidia(
+        input,
+        invocation,
+        stdout,
+        policy,
+        claim,
+        Box::new(Charge(Box::new(ticket))),
+        cancel,
+    )
+    .await
 }

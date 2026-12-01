@@ -425,7 +425,9 @@ async fn consume_packets(
     let source = path.to_owned();
     let admission_cancel = cancel.clone();
     let input = crate::blocking(move || admission::open(&source, &admission_cancel)).await?;
-    consume_admitted_packets(engine, input, None, cancel, observer, deadline, consume).await
+    consume_admitted_packets(engine, input, None, cancel, observer, deadline, consume)
+        .await
+        .map(|_| ())
 }
 
 async fn consume_admitted_packets(
@@ -436,7 +438,7 @@ async fn consume_admitted_packets(
     observer: &Observer,
     deadline: nw_domain::execution::DeadlinePolicy,
     consume: impl FnMut(&[u8]) -> Result<()> + Send + 'static,
-) -> Result<()> {
+) -> Result<nw_platform::process::RunOutput> {
     let mut args = [
         "-v",
         "error",
@@ -470,12 +472,13 @@ async fn consume_admitted_packets(
         cancel,
     )
     .await;
-    ticket.finish(process).map(|_| ())
+    ticket.finish(process)
 }
 
 pub(super) struct AudioPacketFact {
     pub(super) bytes: i64,
     pub(super) fingerprint: Option<[u8; 32]>,
+    pub(super) duration: Option<Rational>,
 }
 
 pub(super) async fn audio_packet_facts(
@@ -483,6 +486,7 @@ pub(super) async fn audio_packet_facts(
     input: admission::Input,
     probe: &MediaProbe,
     indices: &[u32],
+    require_clean: bool,
     cancel: CancellationToken,
 ) -> Result<BTreeMap<u32, AudioPacketFact>> {
     let clocks = indices
@@ -492,7 +496,7 @@ pub(super) async fn audio_packet_facts(
     let observer: Observer = Arc::new(|_| Box::pin(async { Ok(()) }));
     let ledger = Arc::new(Mutex::new(Ledger::with_clocks(clocks, None)));
     let consumer = ledger.clone();
-    consume_admitted_packets(
+    let scan = consume_admitted_packets(
         engine,
         input,
         Some("a"),
@@ -507,6 +511,12 @@ pub(super) async fn audio_packet_facts(
         },
     )
     .await?;
+    if require_clean && scan.diagnostic_bytes != 0 {
+        return Err(DomainError::new(
+            "MEASUREMENT_UNAVAILABLE",
+            "The sparse audio packet scan reported a demuxer error",
+        ));
+    }
     let ledger = take_observation(ledger)?;
     ledger.finish()?;
     ledger
@@ -515,9 +525,21 @@ pub(super) async fn audio_packet_facts(
         .map(|(index, stream)| {
             let bytes = i64::try_from(stream.bytes)
                 .map_err(|_| invalid("Audio packet size exceeds signed range"))?;
-            let fingerprint = (!stream.irregular_clock && stream.packets > 0)
-                .then(|| stream.hash.finalize().into());
-            Ok((index, AudioPacketFact { bytes, fingerprint }))
+            let complete_clock = !stream.irregular_clock && stream.packets > 0;
+            let duration = stream
+                .first
+                .zip(stream.last_end)
+                .and_then(|((first, _), end)| end.checked_sub(first).ok())
+                .filter(|duration| complete_clock && *duration > Rational::ZERO);
+            let fingerprint = complete_clock.then(|| stream.hash.finalize().into());
+            Ok((
+                index,
+                AudioPacketFact {
+                    bytes,
+                    fingerprint,
+                    duration,
+                },
+            ))
         })
         .collect()
 }
@@ -1057,11 +1079,27 @@ pub async fn verify(
                     )));
                 }
             }
-            verify_codec(probe, stream.index, observed, output_index, &name)?;
+            let selected_range = slot == 0
+                && plan
+                    .video_signaling
+                    .is_some_and(|patch| patch.target().0 == stream.index);
+            verify_codec_fields(
+                probe,
+                stream.index,
+                observed,
+                output_index,
+                &name,
+                selected_range,
+            )?;
         }
     }
     if mapped_output.next().is_some() {
         return Err(invalid("Unmapped stream appeared in the verified output"));
+    }
+    if plan.video_signaling.is_some() {
+        return Ok(format!(
+            "Full packet read: {packets} retained packets and {bytes} payload bytes; SHA-256 payloads, exact original-clock timing, flags and ffprobe-exposed side data matched. All unselected codec parameters and extradata matched."
+        ));
     }
     Ok(format!(
         "Full packet read: {packets} retained packets and {bytes} payload bytes; SHA-256 payloads, exact original-clock PTS/DTS/duration, flags, codec parameters/extradata and ffprobe-exposed side data matched. No decoded fallback or unexposed raw side-data identity claim."
@@ -1074,6 +1112,24 @@ pub(super) fn verify_codec(
     output: &MediaProbe,
     output_index: u32,
     source_name: &str,
+) -> Result<()> {
+    verify_codec_fields(
+        source,
+        source_index,
+        output,
+        output_index,
+        source_name,
+        false,
+    )
+}
+
+fn verify_codec_fields(
+    source: &MediaProbe,
+    source_index: u32,
+    output: &MediaProbe,
+    output_index: u32,
+    source_name: &str,
+    selected_range: bool,
 ) -> Result<()> {
     let left = source
         .stream_details
@@ -1105,6 +1161,29 @@ pub(super) fn verify_codec(
         "extradata_hash",
         "side_data_list",
     ] {
+        if selected_range {
+            match field {
+                "color_range" => continue,
+                "pix_fmt"
+                    if [left, right]
+                        .into_iter()
+                        .all(|row| matches!(row[field].as_str(), Some("yuv420p" | "yuvj420p"))) =>
+                {
+                    continue;
+                }
+                "extradata_hash" => {
+                    let before = packet_sha256(&left[field])?;
+                    let after = packet_sha256(&right[field])?;
+                    if before == after {
+                        return Err(invalid(
+                            "The selected AVC decoder configuration did not change",
+                        ));
+                    }
+                    continue;
+                }
+                _ => {}
+            }
+        }
         if canonical(left[field].clone()) != canonical(right[field].clone()) {
             return Err(invalid(&format!(
                 "{source_name} codec parameter {field} changed; no decoded reframing oracle is admitted"

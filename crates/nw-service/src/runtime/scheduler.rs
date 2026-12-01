@@ -11,6 +11,7 @@ pub(super) fn process_lifetime_uncertain(error: &DomainError) -> bool {
             | "PROCESS_LAUNCH_FAILED"
             | "TREE_SETTLEMENT_UNCERTAIN"
             | "SESSION_SETTLEMENT_UNCERTAIN"
+            | "GPU_RESERVATION_UNCERTAIN"
             | "RELAY_SETTLEMENT_UNCERTAIN"
     )
 }
@@ -106,7 +107,16 @@ impl Service {
                     tokio::task::spawn_blocking(move || inspect.store.inspect_execution(&job_id))
                         .await;
                 match kind {
-                    Ok(Ok(StoredJob::Legacy(_))) => service.run_legacy_scheduled(id, token).await,
+                    Ok(Ok(StoredJob::Legacy(job))) => {
+                        let required_nvidia = nvidia::required_device(&job.plan).is_some();
+                        if service
+                            .run_legacy_scheduled(id, token, required_nvidia)
+                            .await
+                        {
+                            permit.forget();
+                            break;
+                        }
+                    }
                     Ok(Ok(StoredJob::MediaV1(_))) => {
                         let outcome = service.run_media_job(&id, token).await;
                         let uncertain = outcome.as_ref().is_err_and(process_lifetime_uncertain);
@@ -220,6 +230,7 @@ pub(super) async fn exercise_uncertain_cancellation() {
         "PROCESS_LAUNCH_FAILED",
         "TREE_SETTLEMENT_UNCERTAIN",
         "SESSION_SETTLEMENT_UNCERTAIN",
+        "GPU_RESERVATION_UNCERTAIN",
         "RELAY_SETTLEMENT_UNCERTAIN",
     ] {
         let error = DomainError::new(code, "deterministic supervisor lifetime result");

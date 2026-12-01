@@ -441,12 +441,13 @@ pub async fn run<D: Driver>(driver: &mut D, name: &str) {
     // Verified shared navigation target in retained185 native/browser Cleanup captures.
     driver.click(358, 13).await;
     let opening = driver.observed("projects.list").await;
+    let project_name_y = if driver.browser() { 106 } else { 82 };
     if driver.browser() {
         assert_eq!(opening.code, "PERMISSION_DENIED");
         evidence.push(opening.evidence("projects.list"));
         evidence.push(driver.policy(Policy::UpgradeCommands, None).await);
         driver.mark().await;
-        driver.click(220, 82).await;
+        driver.click(220, project_name_y).await;
         tab(driver, 2).await;
         driver.key(Key::Space).await;
         assert_eq!(driver.observed("projects.list").await.code, "OK");
@@ -454,7 +455,7 @@ pub async fn run<D: Driver>(driver: &mut D, name: &str) {
         assert_eq!(opening.code, "OK");
     }
     driver.screenshot("catalog").await;
-    driver.click(220, 82).await;
+    driver.click(220, project_name_y).await;
     driver.replace(name).await;
     driver.mark().await;
     driver.key(Key::CtrlEnter).await;

@@ -3,10 +3,16 @@ mod selector;
 mod sparse;
 use crate::{DomainError, Result, audio_analysis::MAX_TRACKS};
 
-pub fn nonsparse_positions(sizes: Vec<i64>, durations: Vec<f64>) -> Result<Vec<usize>> {
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum ConfiguredAudioMode {
+    Duplicates,
+    Sparse,
+}
+
+fn classify(sizes: Vec<i64>, durations: &[f64]) -> Result<Vec<i64>> {
     let rates = sizes
         .iter()
-        .zip(&durations)
+        .zip(durations)
         .map(|(&size, &seconds)| {
             if size < 0 || seconds <= 0.0 {
                 return -1;
@@ -16,13 +22,17 @@ pub fn nonsparse_positions(sizes: Vec<i64>, durations: Vec<f64>) -> Result<Vec<u
         .collect();
     let count = sizes.len();
     let policy =
-        sparse::classify_config_audio(sizes, durations.clone(), rates).map_err(unavailable)?;
+        sparse::classify_config_audio(sizes, durations.to_vec(), rates).map_err(unavailable)?;
     if policy.len() != count || durations.len() != count {
         return Err(unavailable(
             "Sparse classification omitted audio observations",
         ));
     }
-    Ok(policy
+    Ok(policy)
+}
+
+pub fn nonsparse_positions(sizes: Vec<i64>, durations: Vec<f64>) -> Result<Vec<usize>> {
+    Ok(classify(sizes, &durations)?
         .iter()
         .zip(durations)
         .enumerate()
@@ -31,17 +41,53 @@ pub fn nonsparse_positions(sizes: Vec<i64>, durations: Vec<f64>) -> Result<Vec<u
 }
 
 pub fn keep_original_ordinals(count: usize, pairs: Vec<i64>) -> Result<Vec<u32>> {
+    surviving_ordinals(count, "d", pairs, vec![], vec![])
+}
+
+pub fn keep_sparse_survivors(
+    sizes: Vec<i64>,
+    declared_durations: &[f64],
+    packet_durations: &[f64],
+) -> Result<Vec<u32>> {
+    let count = sizes.len();
+    let declared = classify(sizes.clone(), declared_durations)?;
+    let measured = classify(sizes, packet_durations)?;
+    let mut empty = Vec::new();
+    let mut near_empty = Vec::new();
+    for index in 0..count {
+        if declared_durations[index] > 0.0
+            && packet_durations[index] > 0.0
+            && declared[index] == measured[index]
+        {
+            match declared[index] {
+                1 => empty.push(index as i64),
+                2 => near_empty.push(index as i64),
+                _ => {}
+            }
+        }
+    }
+    surviving_ordinals(count, "e", vec![], empty, near_empty)
+}
+
+fn surviving_ordinals(
+    count: usize,
+    mode: &str,
+    pairs: Vec<i64>,
+    empty: Vec<i64>,
+    near_empty: Vec<i64>,
+) -> Result<Vec<u32>> {
     if count > MAX_TRACKS {
         return Err(DomainError::new(
             "RESOURCE_LIMIT",
             "Configured audio compares at most 16 original tracks",
         ));
     }
-    let positions = selector::select_config_audio(count as i64, "d".into(), pairs, vec![], vec![])
-        .map_err(unavailable)?;
+    let positions =
+        selector::select_config_audio(count as i64, mode.into(), pairs, empty, near_empty)
+            .map_err(unavailable)?;
     if count > 0 && positions.is_empty() {
         return Err(unavailable(
-            "Configured duplicate selector omitted every audio stream",
+            "Configured audio selector omitted every original stream",
         ));
     }
     positions

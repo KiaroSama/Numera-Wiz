@@ -54,6 +54,8 @@ pub(super) fn apply<R: ProjectRead>(
                         at,
                         length: Rational::ZERO,
                         color: MarkerColor::Orange,
+                        kind: MarkerKind::Standard,
+                        comment: None,
                     },
                 )?);
             }

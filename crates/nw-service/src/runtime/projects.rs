@@ -11,10 +11,12 @@ use nw_domain::projects::{
 use nw_store::projects::{HistoryAction, ProjectCommit, ProjectReadSnapshot};
 use std::collections::{BTreeMap, VecDeque};
 mod import_place;
+mod package_plan;
 mod project_asset_log;
 mod project_captions;
 mod project_notes;
 mod relink;
+mod reverse_match;
 mod scene_apply;
 
 pub(super) struct HeldSource {
@@ -555,9 +557,15 @@ impl Service {
                     captions::RETIME => {
                         ProjectEditIntent::RetimeCaption(commands::parse(request.params.clone())?)
                     }
+                    captions::MERGE => {
+                        ProjectEditIntent::MergeCaptions(commands::parse(request.params.clone())?)
+                    }
                     notes::UPDATE => {
                         ProjectEditIntent::UpdateNotes(commands::parse(request.params.clone())?)
                     }
+                    asset_labels::UPDATE => ProjectEditIntent::UpdateAssetLabels(commands::parse(
+                        request.params.clone(),
+                    )?),
                     asset_log::UPDATE => {
                         ProjectEditIntent::UpdateAssetLog(commands::parse(request.params.clone())?)
                     }
@@ -895,7 +903,9 @@ impl Service {
                     | ProjectEditIntent::UpdateCaptions(_)
                     | ProjectEditIntent::SplitCaption(_)
                     | ProjectEditIntent::RetimeCaption(_)
+                    | ProjectEditIntent::MergeCaptions(_)
                     | ProjectEditIntent::UpdateAssetLog(_)
+                    | ProjectEditIntent::UpdateAssetLabels(_)
                     | ProjectEditIntent::Relink(..)
                     | ProjectEditIntent::SetClipLocked(_)
                     | ProjectEditIntent::Trim(_)

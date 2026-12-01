@@ -11,7 +11,12 @@ pub struct Input {
     /// Omit the bin to search all project bins.
     #[serde(default)]
     pub bin_id: Option<EntityId>,
-    pub filter: Filter,
+    #[serde(default)]
+    pub filter: Option<Filter>,
+    #[serde(default)]
+    pub sort: Option<Sort>,
+    #[serde(default)]
+    pub preset_id: Option<EntityId>,
     #[serde(default)]
     pub revision: Option<Revision>,
     #[serde(default)]
@@ -22,6 +27,14 @@ pub struct Input {
     #[serde(default)]
     #[schemars(length(max = 2048))]
     pub cursor: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Sort {
+    #[default]
+    NameAsc,
+    NameDesc,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

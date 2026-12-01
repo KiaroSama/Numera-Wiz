@@ -1,6 +1,7 @@
 //! Native and browser share these controls; projections, never optimistic edits, draw the view.
 mod edit;
 pub(super) mod effects;
+mod markers;
 mod transitions;
 use super::forms::ExactForm;
 use super::*;
@@ -492,6 +493,9 @@ impl WizApp {
                 "Filtered bin items"
             });
         }
+        if group.view.asset_sort == asset_query::Sort::NameDesc {
+            ui.small("Display name descending");
+        }
         ui.small(page_label(&group.bins));
         if (group.view.bin_query.is_some() || group.view.asset_filter.is_some())
             && group.bins.items.is_empty()
@@ -542,8 +546,7 @@ impl WizApp {
             let mut view = group.view.clone();
             view.bin = None;
             view.bin_query = None;
-            view.asset_filter = None;
-            view.filter_all_bins = false;
+            view.clear_asset_view_options();
             self.project_reselect(view, ui.ctx());
             return;
         }
@@ -554,17 +557,20 @@ impl WizApp {
             .max_height(200.0)
             .show(ui, |ui| {
                 for item in &group.bins.items {
-                    let active = Some(item.id.as_str()) == group.view.sequence.as_deref();
-                    if ui
-                        .add_enabled(
-                            ready && matches!(item.kind.as_str(), "bin" | "sequence"),
-                            egui::Button::new(format!("{} · {}", item.name, item.kind))
-                                .selected(active),
-                        )
-                        .clicked()
-                    {
-                        selection = Some((item.id.to_string(), item.kind.clone()));
-                    }
+                    ui.horizontal_wrapped(|ui| {
+                        let active = Some(item.id.as_str()) == group.view.sequence.as_deref();
+                        if ui
+                            .add_enabled(
+                                ready && matches!(item.kind.as_str(), "bin" | "sequence"),
+                                egui::Button::new(format!("{} · {}", item.name, item.kind))
+                                    .selected(active),
+                            )
+                            .clicked()
+                        {
+                            selection = Some((item.id.to_string(), item.kind.clone()));
+                        }
+                        self.project_bin_item_label(ui, item);
+                    });
                     ui.small(item.id.as_str());
                     if let Some(range) = &item.scene_range {
                         ui.horizontal_wrapped(|ui| {
@@ -602,8 +608,7 @@ impl WizApp {
             if kind == "bin" {
                 view.bin = Some(id);
                 view.bin_query = None;
-                view.asset_filter = None;
-                view.filter_all_bins = false;
+                view.clear_asset_view_options();
             } else {
                 view.sequence = Some(id);
                 view.track = None;
@@ -871,12 +876,16 @@ impl WizApp {
                         continue;
                     };
                     let active = Some(clip.id.as_str()) == group.view.clip.as_deref();
-                    let label = format!(
+                    let mut label = format!(
                         "Clip {} · [{}, {})",
                         short(clip.id.as_str()),
                         exact(clip.sequence_start),
                         exact(clip_end)
                     );
+                    if let Some(color_label) = clip.label_id {
+                        label.push_str(" · ");
+                        label.push_str(color_label.name());
+                    }
                     ui.horizontal(|ui| {
                         if ui
                             .add_enabled(ready, egui::Button::new(&label).selected(active))
@@ -928,7 +937,9 @@ impl WizApp {
                     painter.rect_filled(
                         rect,
                         egui::CornerRadius::same(3),
-                        if active {
+                        if let Some(label_id) = clip.label_id {
+                            asset_labels::clip_color(label_id)
+                        } else if active {
                             egui::Color32::from_rgb(47, 107, 223)
                         } else {
                             egui::Color32::from_rgb(66, 86, 115)
@@ -975,147 +986,6 @@ impl WizApp {
             ),
             Err(error) => self.error = Some(error),
         }
-    }
-
-    fn timeline_markers(&mut self, ui: &mut egui::Ui, group: &Group) {
-        let Some(sequence) = &group.view.sequence else {
-            return;
-        };
-        ui.collapsing("Timeline markers", |ui| {
-            let idle = self.request_idle() && !self.projects.stale;
-            if let Some(clip) = &group.view.clip
-                && group.track.as_ref().is_some_and(|track| track.kind == TrackKind::Audio)
-                && group.source.as_ref().is_some_and(|source| source["asset_id"].is_string())
-                && ui.add_enabled(idle, egui::Button::new("Read WAVE cues in selected clip")).clicked()
-            {
-                self.query_with_project(
-                    "markers.wave_projection",
-                    json!({"clip_id":clip,"revision":group.key.revision}),
-                    Some(ProjectRef { id: group.key.project.clone(), expected_revision: None }),
-                    self.project_action(Phase::WaveProjection),
-                    ui.ctx(),
-                );
-            }
-            if let Some(projection) = &self.projects.wave_projection {
-                if projection.cues.is_empty() {
-                    ui.label("No WAVE cues in this clip");
-                }
-                egui::ScrollArea::vertical().id_salt("project_wave_cues").max_height(144.0)
-                    .show(ui, |ui| {
-                        for cue in &projection.cues {
-                            let position = if cue.sequence_start == cue.sequence_end {
-                                exact(cue.sequence_start)
-                            } else {
-                                format!("{} to {}", exact(cue.sequence_start), exact(cue.sequence_end))
-                            };
-                            let name = cue.original.label.as_deref()
-                                .map(str::to_owned)
-                                .unwrap_or_else(|| format!("Cue {}", cue.original.id));
-                            ui.label(format!("{position} · {name}"));
-                        }
-                    });
-            }
-            let browse = |app: &mut Self, cursor: Option<String>, ctx: &egui::Context| {
-                app.query_with_project(
-                    "sequences.inspect",
-                    json!({"sequence_id":sequence,"revision":group.key.revision,"projection":"marker_page","limit":32,"cursor":cursor}),
-                    Some(ProjectRef { id: group.key.project.clone(), expected_revision: None }),
-                    app.project_action(Phase::Markers),
-                    ctx,
-                );
-            };
-            if ui.add_enabled(idle, egui::Button::new("Load markers")).clicked() {
-                browse(self, None, ui.ctx());
-            }
-            let mut remove = None;
-            let mut chosen = None;
-            let mut next = None;
-            if let Some(page) = &self.projects.marker_page {
-                if page.items.is_empty() {
-                    ui.label("No markers on this page");
-                }
-                for marker in &page.items {
-                    ui.horizontal(|ui| {
-                        ui.label(format!("{} · {}", exact(marker.at), marker.name));
-                        if ui.add_enabled(idle, egui::Button::new("Edit")).clicked() {
-                            chosen = Some(marker.clone());
-                        }
-                        if ui.add_enabled(idle, egui::Button::new("Remove")).clicked() {
-                            remove = Some(marker.id.clone());
-                        }
-                    });
-                }
-                if let Some(cursor) = &page.next
-                    && ui.add_enabled(idle, egui::Button::new("Next markers")).clicked()
-                {
-                    next = Some(cursor.clone());
-                }
-            }
-            if let Some(marker) = remove {
-                self.mutate_project("markers.remove", json!({"sequence_id":sequence,"marker_id":marker}), ui.ctx());
-            }
-            if let Some(marker) = chosen {
-                self.projects.marker_edit = Some(marker.id);
-                self.projects.forms.marker_name = marker.name;
-                self.projects.forms.marker_comment = marker.comment.unwrap_or_default();
-                self.projects.forms.marker_at = ExactForm::from_time(marker.at);
-                self.projects.forms.marker_length = ExactForm::from_time(marker.length);
-                self.projects.forms.marker_color = match marker.color {
-                    nw_domain::projects::MarkerColor::Blue => "blue",
-                    nw_domain::projects::MarkerColor::Green => "green",
-                    nw_domain::projects::MarkerColor::Orange => "orange",
-                    nw_domain::projects::MarkerColor::Red => "red",
-                    nw_domain::projects::MarkerColor::Violet => "violet",
-                }.into();
-            }
-            if next.is_some() {
-                browse(self, next, ui.ctx());
-            }
-            ui.add_enabled_ui(idle, |ui| {
-                ui.label("Marker name");
-                ui.add(egui::TextEdit::singleline(&mut self.projects.forms.marker_name).char_limit(128));
-                rational(ui, "Position (seconds)", &mut self.projects.forms.marker_at);
-                rational(ui, "Length (seconds)", &mut self.projects.forms.marker_length);
-                let color = &mut self.projects.forms.marker_color;
-                egui::ComboBox::from_label("Marker color").selected_text(color.as_str()).show_ui(ui, |ui| {
-                    for name in ["blue", "green", "orange", "red", "violet"] {
-                        ui.selectable_value(color, name.to_owned(), name);
-                    }
-                });
-                let editing = self.projects.marker_edit.is_some();
-                if editing {
-                    ui.label("Marker comment");
-                    ui.add(
-                        egui::TextEdit::multiline(&mut self.projects.forms.marker_comment)
-                            .char_limit(nw_domain::projects::MAX_MARKER_COMMENT_BYTES)
-                            .desired_rows(2),
-                    );
-                    if ui.button("Cancel edit").clicked() {
-                        self.projects.clear_marker_edit();
-                        return;
-                    }
-                }
-                let submit = if editing { "Save marker" } else { "Add marker" };
-                if ui.button(submit).clicked() {
-                    let input = (self.projects.forms.marker_at.value(), self.projects.forms.marker_length.value());
-                    match input {
-                        (Ok(at), Ok(length)) => {
-                            let mut params = json!({"sequence_id":sequence,"name":self.projects.forms.marker_name,
-                                "at":at,"length":length,"color":self.projects.forms.marker_color});
-                            let command = if let Some(marker_id) = &self.projects.marker_edit {
-                                params["marker_id"] = json!(marker_id);
-                                params["comment"] = json!(self.projects.forms.marker_comment);
-                                nw_domain::projects::MARKER_UPDATE
-                            } else {
-                                "markers.place"
-                            };
-                            self.mutate_project(command, params, ui.ctx());
-                        }
-                        (Err(error), _) | (_, Err(error)) => self.error = Some(error),
-                    }
-                }
-            });
-        });
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -1559,6 +1429,7 @@ impl WizApp {
             }
         }
         self.timeline_export_controls(ui, group);
+        self.collection_preview_controls(ui, group, sequence);
     }
 
     fn project_link_controls(&mut self, ui: &mut egui::Ui, group: &Group) {

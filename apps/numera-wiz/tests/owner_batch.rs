@@ -6,6 +6,8 @@ mod fixture;
 mod nvenc_plan;
 #[path = "support/owner.rs"]
 mod owner;
+#[path = "support/video_signaling.rs"]
+mod video_signaling;
 use nw_domain::{execution::CleanupLimits, mux::Selector};
 use owner::Cli;
 use rmcp::{
@@ -1720,7 +1722,12 @@ async fn real_batches_preserve_members_retries_partial_results_and_confirmed_can
         cpu_avc_export(&path).await
     })
     .await;
+    let signaling_facts = run_media_fixture(parent, "AVC range signaling", |path| async move {
+        video_signaling::journey(&path).await
+    })
+    .await;
     let cases = [
+        ("avc_range_signal_only", &signaling_facts),
         ("caption_burn", &caption_facts),
         ("sample_edit", &sample_edit_facts),
         ("packet_join", &join_facts),
@@ -3208,7 +3215,7 @@ async fn real_batches_preserve_members_retries_partial_results_and_confirmed_can
         assert_eq!(appended_packets[&(output as u64)], expected);
     }
 
-    iso_track_addition::verify(&cli, &media, &scope, &append_captions).await;
+    iso_track_addition::verify(media.directory.path(), &append_captions).await;
 
     let gop_source = media.directory.path().join("cut-keyframe-grid.mkv");
     let mut gop_args = [
@@ -3760,6 +3767,7 @@ async fn real_batches_preserve_members_retries_partial_results_and_confirmed_can
         "accurate_picture_cut":{"job":accurate_job["job_id"],"clock_ms":[0,125,250,375],"decoded_picture_equality":true,"existing_hard_link_refused":true},
         "packet_split":{"batch":split_batch["batch_id"],"verified_parts":2,"original_clock_packets":16,"rejected_member_blocks_batch":true},
         "caption_burn":caption_facts,
+        "avc_range_signal_only":signaling_facts,
         "sample_edit":sample_edit_facts,
         "packet_join":join_facts,
         "picture_retime":retime_facts,

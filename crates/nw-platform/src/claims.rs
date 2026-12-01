@@ -1,5 +1,13 @@
 //! Bounded user-scoped destination publication coordination across data roots.
+#[cfg(all(windows, target_arch = "x86_64"))]
+mod nvidia;
 use crate::{files, security};
+#[cfg(all(test, windows, target_arch = "x86_64"))]
+pub(crate) use nvidia::reservation_cases;
+#[cfg(all(windows, target_arch = "x86_64"))]
+pub use nvidia::{
+    NvidiaCapabilityEncoder, NvidiaReservation, NvidiaReservationIdentity, NvidiaReservationRequest,
+};
 use nw_domain::{
     DomainError, Result,
     records::{NativeObjectIdentity, NativeObjectKind},

@@ -43,8 +43,14 @@ impl WizApp {
                     source["source_kind"].as_str().unwrap_or("opaque")
                 ));
                 ui.small(source["id"].as_str().unwrap_or(""));
+                if let Some(label) = source["label_id"]
+                    .as_str()
+                    .and_then(|id| nw_domain::projects::asset_labels::LabelId::parse(id).ok())
+                {
+                    ui.label(format!("Project source label: {}", label.name()));
+                }
                 if let Some(asset) = source["asset_id"].as_str() {
-                    ui.label(format!("Registered asset: {asset}"));
+                    ui.label(format!("Original registered asset: {asset}"));
                     ui.label(format!("Physical stream: {}", source["stream_index"]));
                 }
             }
@@ -157,6 +163,7 @@ impl WizApp {
             );
         });
         if group.clip.is_none() {
+            self.project_selected_clip_labels(ui, &group);
             self.project_through_edit_controls(ui, &group);
             return;
         }
@@ -200,6 +207,7 @@ impl WizApp {
         self.timeline_clipboard_controls(ui, &group);
         self.project_source_relink(ui, &group);
         self.project_through_edit_controls(ui, &group);
+        self.project_selected_clip_labels(ui, &group);
     }
 
     fn project_slide_controls(&mut self, ui: &mut egui::Ui, group: &Group) {

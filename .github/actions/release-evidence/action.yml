@@ -18,6 +18,9 @@ outputs:
   manifest_artifact:
     description: Verified candidate manifest artifact ID
     value: ${{ steps.evidence.outputs.manifest_artifact }}
+  package_smoke_artifact:
+    description: Verified candidate portable package smoke artifact ID
+    value: ${{ steps.evidence.outputs.package_smoke_artifact }}
   owner_payload_artifact:
     description: Verified Windows owner candidate artifact ID
     value: ${{ steps.evidence.outputs.owner_payload_artifact }}
@@ -185,6 +188,15 @@ runs:
           [[ "$bundle_attempt" =~ ^[1-9][0-9]{0,9}$ ]]
           printf 'manifest_artifact=%s\npreflight_bundle_artifact=%s\npreflight_bundle_sha256=%s\npreflight_bundle_attempt=%s\n' \
             "$manifest_artifact" "$bundle_artifact" "$bundle_sha" "$bundle_attempt" >> "$GITHUB_OUTPUT"
+        }
+
+        select_client_package() {
+          local id
+          require_owner_main
+          id=$(select_artifact "$CANDIDATE_RUN_ID" .github/workflows/initial-release.yml \
+            numera-candidate-package-smoke 131072)
+          [[ "$id" =~ ^[1-9][0-9]{0,19}$ ]] || fail 'The candidate package proof identifier is invalid.'
+          printf 'package_smoke_artifact=%s\n' "$id" >> "$GITHUB_OUTPUT"
         }
 
         read_blob() {
@@ -372,6 +384,7 @@ runs:
           select) select_runs ;;
           select-preflight) select_preflight ;;
           select-preflight-import) select_preflight_import ;;
+          select-client-package) select_client_package ;;
           fetch-preflight-receipt) fetch_preflight_receipt "$2" ;;
           import) import_evidence "$2" ;;
           *) fail 'Unknown release evidence operation.' ;;

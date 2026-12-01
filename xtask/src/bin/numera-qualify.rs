@@ -1,6 +1,10 @@
 //! Candidate-bound NVIDIA capability preflight for the owner's Windows x64 PC.
 
 #[cfg(all(windows, target_arch = "x86_64"))]
+#[path = "numera-qualify/application_nvenc.rs"]
+mod application_nvenc;
+
+#[cfg(all(windows, target_arch = "x86_64"))]
 #[path = "../preflight_contract.rs"]
 mod preflight_contract;
 
@@ -22,8 +26,9 @@ mod overlap;
 
 #[cfg(all(windows, target_arch = "x86_64"))]
 mod windows {
-    use crate::{compute, decode, nvenc, overlap, preflight_contract as policy};
+    use crate::{application_nvenc, compute, decode, nvenc, overlap, preflight_contract as policy};
     use anyhow::{Context, Result, ensure};
+    use nw_domain::avc_export::{NvidiaBinding, NvidiaDeviceId};
     use nw_domain::capabilities::{CapabilityReport, Observation};
     use serde_json::{Value, json};
     use sha2::{Digest, Sha256};
@@ -56,6 +61,7 @@ mod windows {
         manifest: Value,
         package: Value,
         executable: PathBuf,
+        executable_sha256: [u8; 32],
     }
 
     pub(super) fn hash_bytes(bytes: &[u8]) -> String {
@@ -138,10 +144,13 @@ mod windows {
                 && manifest["owner_target"]["application_sha256"] == sha256,
             "Numera Wiz executable checksum mismatch"
         );
+        let mut executable_sha256 = [0; 32];
+        hex::decode_to_slice(&sha256, &mut executable_sha256)?;
         Ok(Candidate {
             manifest,
             package,
             executable,
+            executable_sha256,
         })
     }
 
@@ -178,7 +187,7 @@ mod windows {
         Ok(nvidia)
     }
 
-    async fn device() -> Result<Value> {
+    async fn device() -> Result<(Value, NvidiaBinding)> {
         let system32 =
             PathBuf::from(env::var_os("SystemRoot").context("Missing Windows system root")?)
                 .join("System32");
@@ -195,7 +204,7 @@ mod windows {
         );
         let nvidia = nvidia_program()?;
         let args = [
-            "--query-gpu=name,memory.total,driver_version",
+            "--query-gpu=name,memory.total,driver_version,uuid",
             "--format=csv,noheader,nounits",
         ]
         .map(String::from);
@@ -207,7 +216,7 @@ mod windows {
             "The default NVIDIA device is ambiguous"
         );
         let fields: Vec<&str> = device.split(',').map(str::trim).collect();
-        let [name, memory, driver] = fields.as_slice() else {
+        let [name, memory, driver, uuid] = fields.as_slice() else {
             anyhow::bail!("Unexpected NVIDIA device observation");
         };
         let memory: u64 = memory.parse()?;
@@ -226,7 +235,12 @@ mod windows {
         identity["gpu"] = json!(name);
         identity["reported_vram_mib"] = json!(memory);
         identity["driver"] = json!(driver);
-        Ok(identity)
+        let binding = NvidiaBinding {
+            device: NvidiaDeviceId::parse(uuid)?,
+            driver: (*driver).to_owned(),
+            memory_mib: memory,
+        };
+        Ok((identity, binding))
     }
 
     fn match_component(candidate: &Candidate, name: &str, digest: &str) -> Result<()> {
@@ -460,7 +474,7 @@ mod windows {
                 && serde_json::from_slice::<Value>(&policy_bytes)? == policy::policy(),
             "Owner preflight policy differs from the compiled source"
         );
-        let device = device().await?;
+        let (device, nvidia_binding) = device().await?;
         let device_sha256 = hash_bytes(&serde_json::to_vec(&device)?);
 
         fs::create_dir(&output).context("Create a new preflight report directory")?;
@@ -547,6 +561,7 @@ mod windows {
         cases.extend(overlap_cases);
         let cpu = compute::exercise(
             &candidate.executable,
+            candidate.executable_sha256,
             &fixtures_root,
             &output,
             &bin.join("ffprobe.exe"),
@@ -557,6 +572,52 @@ mod windows {
             eprintln!("Native CPU preflight: {error:#}");
             json!({"status":"supported_but_failed","reason":"Native CPU export or independent verification failed"})
         });
+        let application_nvenc =
+            if nvenc.h264_nvenc == Observation::Exercised {
+                let fixture = decode::h264_fixture(&fixtures_root);
+                let fixture_sha256 = fixtures[0]["encoded"]["sha256"]
+                    .as_str()
+                    .context("Missing candidate H.264 fixture digest")?;
+                let route = application_nvenc::Route {
+                    app: &candidate.executable,
+                    application_sha256: candidate.executable_sha256,
+                    fixture: &fixture,
+                    fixture_sha256,
+                    output: &output,
+                    bin: &bin,
+                    ffmpeg_sha256: &report.ffmpeg.sha256,
+                    ffprobe_sha256: &report.ffprobe.sha256,
+                    device: nvidia_binding,
+                };
+                route.exercise().await.unwrap_or_else(|_| json!({
+                "status":"supported_but_failed",
+                "reason":"Packaged application NVENC review, submission, or verification failed"
+            }))
+            } else {
+                let (status, reason) = if nvenc.h264_nvenc == Observation::Unavailable {
+                    (
+                        "unavailable_on_this_device",
+                        "The H.264 NVENC prerequisite is unavailable",
+                    )
+                } else {
+                    ("not_run", "The H.264 NVENC prerequisite did not pass")
+                };
+                json!({"status":status,"reason":reason})
+            };
+        write_report(
+            &output.join("owner-application-nvenc-observation.json"),
+            &json!({
+                "schema_version":1,"scope":application_nvenc::SCOPE,"case_id":application_nvenc::CASE,
+                "candidate_sha256":expected,"bundle_manifest_sha256":bundle_digest,
+                "application_sha256":candidate.manifest["owner_target"]["application_sha256"],
+                "profile_sha256":candidate.manifest["owner_target"]["profile_sha256"],
+                "harness_sha256":harness,"fixtures_sha256":fixtures_digest,
+                "device_sha256":device_sha256,"device_policy_sha256":device_policy_sha256,
+                "ffmpeg_sha256":report.ffmpeg.sha256,"ffprobe_sha256":report.ffprobe.sha256,
+                "recorded_epoch_seconds":nw_platform::epoch_seconds(),"observation":application_nvenc,
+                "qualifies_release":false
+            }),
+        )?;
         let passed = cases
             .iter()
             .all(|case| case["status"] == "supported_and_passed")

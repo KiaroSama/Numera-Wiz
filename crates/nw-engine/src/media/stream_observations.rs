@@ -35,6 +35,8 @@ struct Scan {
     clock: Rational,
     window: Range<u64>,
     observed: u64,
+    strict_video_clock: bool,
+    previous_pts: Option<Rational>,
     rows: Vec<Row>,
 }
 
@@ -42,6 +44,19 @@ impl Scan {
     fn accept(&mut self, record: Value) -> Result<()> {
         if record["stream_index"].as_u64() != Some(u64::from(self.stream_index)) {
             return Err(malformed());
+        }
+        if self.strict_video_clock {
+            let refuse = || {
+                DomainError::new(
+                    "FRAME_MATCH_CLOCK_UNSUPPORTED",
+                    "Reverse match requires an exact, strictly increasing source presentation clock",
+                )
+            };
+            let pts = preservation::timestamp(&record["pts"], self.clock)?.ok_or_else(refuse)?;
+            if self.previous_pts.is_some_and(|last| pts <= last) {
+                return Err(refuse());
+            }
+            self.previous_pts = Some(pts);
         }
         if self.window.contains(&self.observed) {
             let row = self.row(&record)?;
@@ -112,6 +127,30 @@ impl Engine {
         selection: Input,
         cancel: CancellationToken,
     ) -> Result<Report> {
+        self.observe_captured_stream(asset, source, selection, cancel, false)
+            .await
+            .map(|(report, _)| report)
+    }
+
+    pub async fn observe_exact_video_clock(
+        &self,
+        asset: &Asset,
+        source: SourceStamp,
+        selection: Input,
+        cancel: CancellationToken,
+    ) -> Result<(Report, SourceStamp)> {
+        self.observe_captured_stream(asset, source, selection, cancel, true)
+            .await
+    }
+
+    async fn observe_captured_stream(
+        &self,
+        asset: &Asset,
+        source: SourceStamp,
+        selection: Input,
+        cancel: CancellationToken,
+        strict_video_clock: bool,
+    ) -> Result<(Report, SourceStamp)> {
         let window = selection.window()?;
         let role = asset
             .probe
@@ -120,6 +159,12 @@ impl Engine {
             .find(|stream| stream.index == selection.stream_index)
             .map(|stream| stream.kind.clone())
             .ok_or_else(malformed)?;
+        if strict_video_clock && (selection.kind != Kind::Frames || role != StreamKind::Video) {
+            return Err(DomainError::new(
+                "INPUT_DENIED",
+                "Exact source timing requires a video frame observation",
+            ));
+        }
         if role == StreamKind::Attachment {
             return Err(DomainError::new(
                 "INPUT_DENIED",
@@ -196,6 +241,8 @@ impl Engine {
                 clock,
                 window,
                 observed: 0,
+                strict_video_clock,
+                previous_pts: None,
                 rows: Vec::new(),
             },
         )));
@@ -242,23 +289,26 @@ impl Engine {
             ));
         }
         identities(self, cancel.clone()).await?;
-        blocking(move || {
+        let source = blocking(move || {
             if source.identity_with_limit(&cancel, length)? != expected {
                 return Err(DomainError::new(
                     "SOURCE_CHANGED",
                     "Registered source changed during observation",
                 ));
             }
-            Ok(())
+            Ok(source)
         })
         .await?;
-        Ok(Report {
-            selection,
-            source_sha256: asset.identity.sha256.clone(),
-            ffprobe_sha256: self.ffprobe.sha256.clone(),
-            time_base: clock,
-            observed: scan.observed.to_string(),
-            rows: scan.rows,
-        })
+        Ok((
+            Report {
+                selection,
+                source_sha256: asset.identity.sha256.clone(),
+                ffprobe_sha256: self.ffprobe.sha256.clone(),
+                time_base: clock,
+                observed: scan.observed.to_string(),
+                rows: scan.rows,
+            },
+            source,
+        ))
     }
 }

@@ -77,6 +77,7 @@ strict schemas and typed JSON responses as request/MCP. Run any command with
 | `chapters import --asset ID --out PATH --ffmetadata CHAPTERS.txt` | Review a chapter replacement in a new Matroska file. Add `--include-global-metadata` to apply authored container tags from the document. |
 | `chapters remove --asset ID --out PATH` | Review a stream-copy plan that removes chapters and preserves the retained streams and their metadata. |
 | `metadata patch --asset ID --out PATH --patch PATCH.json` | Review explicit changes to container tags or to one original stream in a new Matroska file. |
+| `video-signaling patch --asset ID --stream N --range full\|limited --out PATH.mkv` | Review a signal-only range change for one explicitly tagged 8-bit 4:2:0 H.264 stream in Matroska. |
 | `disposition patch --asset ID --out PATH --stream INDEX --exclusive-default` | Review a plan that makes an audio or subtitle stream the only default of its type. |
 | `assets register PATH --replay-scope SCOPE --idempotency-key KEY` | Register one source with durable retry identity. |
 | `assets list` / `assets inspect ID` / `assets output ID` | Page assets, inspect one, or suggest a new output. |
@@ -167,6 +168,9 @@ Ordinary inspection and refresh report hardware as `unknown`. An explicit
 frame and compares the samples returned by software decode. Results distinguish
 an absent encoder, a failed route and a verified round trip. These two results
 cover encoding on the default device and are measured again on every request.
+On Windows x64, these probes share one NVIDIA slot across Numera Wiz data roots
+for the current OS user. If a probe's process tree cannot be confirmed closed,
+subsequent NVIDIA requests retain the existing reservation and report an error.
 Clear accepts the exact fingerprint from a report and affects only that
 in-memory component entry. Restarting the owner resets the cache.
 
@@ -200,7 +204,14 @@ the first original track from each group with matching decoded signal, packet
 timing and content, codec, tags and dispositions. It retains small or
 uncertain tracks and tracks labeled for different languages. This review
 requires current audio analysis and Cleanup access and covers at most 16
-original audio streams. Sparse removal settings `e`, `de` and `ed` remain
+original audio streams.
+
+Use `audio_tracks=e` to remove a track only when the FFmWiz sparse rules agree
+using both the declared duration and the authenticated original packet span.
+This is a packet-size and bitrate check. The planner retains a track when its
+timing is unverified or the classifications differ. If every track qualifies
+for removal, it retains the first non-empty original track, or the first
+original track if all are empty. Combined `de` and `ed` settings remain
 available in import reports and receive an unsupported-profile error when
 planned.
 
@@ -973,8 +984,13 @@ if you want to restore the chapter clock later. To work with retained source
 ranges, save a JSON array of time windows such as
 `[{"start":{"num":"0","den":"1"},"end":{"num":"1","den":"2"}},{"start":{"num":"1","den":"1"},"end":{"num":"2","den":"1"}}]`.
 Run `chapters export --asset ID --keep-ranges ranges.json --out retimed.ffmetadata`.
-The shared cleanup workspace also accepts that array. The MCP request uses
-`keep_ranges` with the same array of exact times.
+The shared cleanup workspace also accepts that array under **Chapters → Retime
+chapter document**. Prepare the owner-verified export, then select **Copy
+FFmetadata**. Use **Read chapters** to inspect the registered inventory and
+**Include container tags in export** to request the same optional metadata as the
+CLI. The **Review chapter removal** control uses the selected output and the
+standard plan review. The MCP request uses `keep_ranges` with the same array
+of exact times.
 
 The export clips each chapter to the retained ranges, compresses removed gaps,
 and preserves its title and tags. A chapter spanning a gap remains one chapter
@@ -1226,3 +1242,17 @@ Unsupported combinations appear as per-file review errors. A fixed `mp4` or
 The output directory must already exist outside the intake tree. Inspect
 each proposed file and any excluded intake entry. Submit the returned batch
 plan ID and hash with `batches submit`, then inspect progress with `batches wait`.
+
+### Verify a signal-only AVC range change
+
+Run `video-signaling patch --asset ID --stream 1 --range full --out /exports/full.mkv`.
+The corresponding Cleanup control is **AVC video range signaling**. Both review the
+same typed `video-signaling.patch` request, including the original stream index
+and declared and requested ranges. The command only prepares a plan. Submit the
+reviewed plan and hash through the normal job flow.
+
+The output updates both Matroska and the selected AVC configuration. Publication
+requires matching packet payloads and timestamps across all streams and
+a SHA-256 match of the selected stream's native decoded YUV samples. The verifier
+also reads the coded range independently from the container. Sources with
+ambiguous input signaling or in-band changes that alter packet bytes are rejected.

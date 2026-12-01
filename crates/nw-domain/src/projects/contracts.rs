@@ -5,6 +5,7 @@
 //! read-only. Its typed projection may contain values that a new edit would reject.
 use serde_json::{Map, Value, json};
 mod inputs;
+mod picture_effects;
 pub use inputs::refine as input_schema;
 
 fn object(fields: impl IntoIterator<Item = (&'static str, Value)>) -> Value {
@@ -380,73 +381,6 @@ fn entity_definitions(defs: &mut Map<String, Value>) {
             ],
         ),
     );
-    use super::effects::{
-        MAX_BRIGHTNESS_STEPS, MAX_CONTRAST_BASIS_POINTS, MAX_CROP_BASIS_POINTS, MAX_EFFECTS,
-        MAX_ENABLE_KEYS, MAX_POSITION_BASIS_POINTS,
-    };
-    let enable_keys = array(
-        object([
-            ("id", reference("Id")),
-            ("source_time", reference("Rational")),
-            ("enabled", boolean()),
-        ]),
-        MAX_ENABLE_KEYS,
-    );
-    let variant = |id, fields| {
-        let mut schema = extend(
-            object([
-                ("capability_id", json!({"const":id})),
-                ("bypass", boolean()),
-            ]),
-            fields,
-        );
-        schema["properties"]["enable_keys"] = enable_keys.clone();
-        schema
-    };
-    defs.insert("ClipPictureEffect".into(), json!({"oneOf":[
-        variant("nw.video.color.invert_channels", vec![
-            ("channels", enumeration(&["rgb","red","green","blue"])),
-            ("mix_basis_points", json!({"type":"integer","minimum":0,"maximum":10000})),
-        ]),
-        variant("nw.video.color.brightness_contrast", vec![
-            ("signal_domain",json!({"const":"rgb8"})),
-            ("brightness_steps",json!({"type":"integer","minimum":-MAX_BRIGHTNESS_STEPS,"maximum":MAX_BRIGHTNESS_STEPS})),
-            ("contrast_basis_points",json!({"type":"integer","minimum":0,"maximum":MAX_CONTRAST_BASIS_POINTS})),
-        ]),
-        variant("nw.video.geometry.flip_horizontal", vec![]),
-        variant("nw.video.geometry.flip_vertical", vec![]),
-        variant("nw.video.geometry.transform", vec![("placement", object([
-            ("rotation", enumeration(&["none","clockwise_90","counterclockwise_90","half_turn"])),
-            ("horizontal_basis_points", json!({"type":"integer","minimum":-MAX_POSITION_BASIS_POINTS,"maximum":MAX_POSITION_BASIS_POINTS})),
-            ("vertical_basis_points", json!({"type":"integer","minimum":-MAX_POSITION_BASIS_POINTS,"maximum":MAX_POSITION_BASIS_POINTS})),
-        ]))]),
-        variant("nw.video.mask.crop", vec![("margins", object(
-            ["left_basis_points", "top_basis_points", "right_basis_points", "bottom_basis_points"]
-                .map(|edge| (edge, json!({"type":"integer","minimum":0,"maximum":MAX_CROP_BASIS_POINTS})))
-        ))]),
-        object([
-            ("capability_id", json!({"const":super::transitions::CAPABILITY})),
-            ("arm", object([
-                ("side", enumeration(&["outgoing", "incoming"])),
-                ("peer_clip", reference("Id")),
-                ("source_anchor", reference("Rational")),
-                ("source_frame_step", reference("Rational")),
-                ("frames_per_side", json!({"type":"integer","minimum":1,"maximum":120})),
-            ])),
-        ]),
-    ]}));
-    let mut effected_clip = extend(
-        defs["ClipEntity"].clone(),
-        [(
-            "picture_effects",
-            json!({"type":"array","minItems":1,"maxItems":MAX_EFFECTS,"items":object([
-                ("id", reference("Id")),
-                ("effect", reference("ClipPictureEffect")),
-            ])}),
-        )],
-    );
-    effected_clip["properties"]["kind_version"] = json!({"const":2});
-    defs.insert("EffectedClipEntity".into(), effected_clip);
     defs.insert(
         "SolidSourceEntity".into(),
         extend(
@@ -475,6 +409,18 @@ fn entity_definitions(defs: &mut Map<String, Value>) {
     );
     registered["properties"]["scene_range"] = reference("SourceSpan");
     defs.insert("RegisteredSourceEntity".into(), registered);
+    picture_effects::definitions(defs);
+    for name in [
+        "BinEntity",
+        "SequenceEntity",
+        "ClipEntity",
+        "EffectedClipEntity",
+        "SolidSourceEntity",
+        "RegisteredSourceEntity",
+    ] {
+        defs.get_mut(name).expect("Label target definition")["properties"]["label_id"] =
+            color_label();
+    }
     defs.insert("OpaqueEntity".into(), opaque_entity(false));
     let mut marker = extend(
         entity_common(json!({"const":"sequence_marker"}), true),
@@ -488,6 +434,7 @@ fn entity_definitions(defs: &mut Map<String, Value>) {
         ],
     );
     marker["properties"]["comment"] = marker_comment();
+    marker["properties"]["marker_kind"] = enumeration(&["standard", "cue"]);
     defs.insert("SequenceMarkerEntity".into(), marker);
     defs.insert("OpaqueSequenceEntity".into(), opaque_entity(true));
     defs.insert(
@@ -533,6 +480,7 @@ fn bin_collection(defs: &mut Map<String, Value>) -> Value {
         ("name", string()),
     ]);
     bin_item["properties"]["scene_range"] = reference("SourceSpan");
+    bin_item["properties"]["label_id"] = color_label();
     defs.insert("ProjectItemSummary".into(), bin_item);
     collection(
         super::asset_query::PROJECTION,
@@ -545,6 +493,10 @@ pub fn bin_page() -> Value {
     let mut defs = query_definitions();
     entity_definitions(&mut defs);
     document(bin_collection(&mut defs), defs)
+}
+
+fn color_label() -> Value {
+    enumeration(&super::asset_labels::LabelId::SCHEMA_NAMES[1..])
 }
 
 fn marker_comment() -> Value {
@@ -582,6 +534,7 @@ pub fn inspect(sequence_only: bool) -> Value {
             ),
         ]);
         marker["properties"]["comment"] = marker_comment();
+        marker["properties"]["marker_kind"] = enumeration(&["standard", "cue"]);
         defs.insert("MarkerSummary".into(), marker);
         let mut track = object([
             ("id", reference("Id")),
@@ -595,16 +548,15 @@ pub fn inspect(sequence_only: bool) -> Value {
         track["properties"]["gain_centidb"] =
             json!({"type":"integer","minimum":-9600,"maximum":2400});
         defs.insert("TrackSummary".into(), track);
-        defs.insert(
-            "ClipSummary".into(),
-            object([
-                ("id", reference("Id")),
-                ("track_id", reference("Id")),
-                ("source_id", reference("Id")),
-                ("sequence_start", reference("Rational")),
-                ("duration", reference("Rational")),
-            ]),
-        );
+        let mut clip = object([
+            ("id", reference("Id")),
+            ("track_id", reference("Id")),
+            ("source_id", reference("Id")),
+            ("sequence_start", reference("Rational")),
+            ("duration", reference("Rational")),
+        ]);
+        clip["properties"]["label_id"] = color_label();
+        defs.insert("ClipSummary".into(), clip);
         vec![
             entity,
             collection("track_page", "TrackSummary", json!({"const":"exact"})),

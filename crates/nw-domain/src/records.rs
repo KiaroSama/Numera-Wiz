@@ -59,6 +59,8 @@ pub struct Asset {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct Plan {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub video_signaling: Option<crate::video_signaling::Patch>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub avc_export: Option<crate::avc_export::Encode>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub nvidia_binding: Option<crate::avc_export::NvidiaBinding>,

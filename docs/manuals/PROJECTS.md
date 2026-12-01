@@ -16,9 +16,10 @@ continuous playback, general export and the complete editor remain required work
 | `projects.list` | `projects list` | Page authorized common project headers in ascending UUID order. |
 | `projects.create` | `projects create` | Create a project and root bin at revision `0`. |
 | `projects.inspect` | `projects inspect` | Read summary, one entity or a bin page. |
+| `projects.package_plan` | `projects package-plan` | Preview direct registered whole-file sources in one sequence at its exact current revision. |
 | `bins.add` | `bins add` | Create a child bin in the current project. |
 | `bins.update` | `bins rename` | Rename a bin without changing its identity or contents. |
-| `assets.query` | `assets query` | Filter a captured project or one bin by display name and item kind. |
+| `assets.query` | `assets query` | Filter project items and sort a selected bin by display name. |
 | `sequences.create` | `sequences create` | Create explicit sequence settings and video/audio tracks. |
 | `sequences.inspect` | `sequences inspect` | Read sequence detail, tracks or a bounded clip viewport. |
 | `markers.update` | `markers update` | Edit a sequence marker and preserve its ID. |
@@ -47,6 +48,13 @@ revision or source. Changing the expected revision on that retry changes the
 request and produces `IDEMPOTENCY_CONFLICT`. After `STALE_REVISION`, inspect the
 current state and deliberately submit a new operation identity.
 
+Open **Collection preview** for a selected sequence in the native or browser
+workspace, or run `numera-wiz projects package-plan --project PROJECT
+--sequence SEQUENCE --revision REVISION`. The same query takes `sequence_id`
+and `revision` through MCP. The result lists authorized whole-file size and
+SHA-256 values recorded at registration, with referenced stream indices.
+Collection execution, nested dependencies, and consolidation remain pending.
+
 Project/sequence inspection queries carry `project.id` without
 `project.expected_revision`; omit the latter entirely rather than setting it to
 null. The catalog query has no project context. A captured read revision belongs in
@@ -68,6 +76,22 @@ null. The catalog query has no project context. A captured read revision belongs
   }
 }
 ```
+
+## Preview collection dependencies
+
+Select a sequence and open **Collection preview**. **List registered sources**
+uses the recorded file identities. **Verify registered file contents** checks
+the whole available originals once per registered asset, up to 512 MiB in
+total. The result lists unresolved clips and source binding IDs for changed,
+unavailable, unsupported or over-budget dependencies. It omits native paths.
+
+```text
+numera-wiz projects package-plan --project PROJECT --sequence SEQUENCE --revision REVISION --verify-content
+```
+
+MCP uses `projects.package_plan` with `verify_content: true`. The preview
+covers direct registered files in one sequence. Nested dependency traversal,
+media copying and consolidation require additional project support.
 
 ## A small state-editing walkthrough
 
@@ -120,6 +144,26 @@ the edit is accepted. **Undo** restores the old name and ordering.
 ```text
 numera-wiz bins rename --project PROJECT --expected-revision REVISION --bin BIN --name "Édit selects" --replay-scope SCOPE --idempotency-key rename-bin-1
 ```
+
+## Label project items and timeline clips
+
+Open **Project label** beside a bin, sequence or source in the project panel.
+For timeline occurrences, select clips and open **Timeline clip label** or
+**Label selected timeline clips** in Selected detail. The timeline displays the
+label alongside the clip ID. In the Inspector, a source's project label and the
+original registered asset ID appear separately. Setting a label changes project
+metadata only. Source bytes, paths, stream identities and clip timing stay intact.
+
+```text
+numera-wiz assets update-labels --project PROJECT --expected-revision REVISION \
+  --target PROJECT_ITEM --target CLIP --label-id violet \
+  --replay-scope SCOPE --idempotency-key label-selection
+```
+
+MCP and Commands expose `assets.labels.update`. A request updates up to 64
+explicit targets as one undoable edit. Choose `none` or **None** to clear a
+label. Label changes use the project revision and the same lock checks as other
+edits. Splitting or duplicating a labeled clip retains its label.
 
 ## Project notes
 
@@ -413,7 +457,11 @@ track, timing and source range. [Command definitions](#commands-and-identity)
 Open **Visible sequence range → Live viewport session** and select **Open live
 viewport**. **Previous screen** and **Next screen** move by one visible time span.
 The first screen starts at zero. Paging uses the existing viewport projection and
-preserves the project revision and edits.
+preserves the project revision and edits. In the same panel, make the video or
+audio tracks taller or shorter. The change applies to all lanes of that kind in
+the live viewport, in 12-point steps between 24 and 240 logical points. All
+followers use the owner's acknowledged height, starting at 32 points for a new
+session. This setting lasts for the live viewport session.
 
 Copy the session ID and use the same access profile for the CLI. Attach once per
 controller. Take the generation, session revision, sequence, next control sequence,
@@ -428,9 +476,14 @@ as the session.
 ```text
 numera-wiz timeline viewport attach --session SESSION
 numera-wiz timeline viewport page --session SESSION --generation GENERATION --session-revision SESSION_REVISION --control-stream STREAM --control-sequence SEQUENCE_NUMBER --sequence SEQUENCE --direction next --viewport-width WIDTH --time-scale NUM/DEN
+numera-wiz timeline viewport resize-tracks --session SESSION --generation GENERATION --session-revision SESSION_REVISION --control-stream STREAM --control-sequence SEQUENCE_NUMBER --sequence SEQUENCE --media-kind video --direction increase
 numera-wiz timeline viewport inspect --session SESSION
 numera-wiz timeline viewport detach --session SESSION --generation GENERATION --control-stream STREAM --sequence SEQUENCE
 ```
+
+The corresponding MCP command is `ui.timeline.track_heights.update`. It uses
+`media_kind` and `direction` with the same session, sequence and controller
+identities as paging.
 
 For an interrupted command, retry with the same fields. Refresh the session
 state before choosing a new control sequence. A project edit requires a new
@@ -799,6 +852,121 @@ The channel models were reviewed in [FilmCraft](https://github.com/storytold/fil
 [EffectCraft](https://github.com/storytold/effectcraft/blob/9db7f3b21700fd821f215782ed1c82afe077880f/crates/effects/src/channel.rs#L666),
 and the [FFmpeg LUT implementation](https://github.com/FFmpeg/FFmpeg/blob/n9.0.2/libavfilter/vf_lut.c).
 
+### Black and white
+
+Open **Picture effects** and choose **Add black & white (sRGB)**. The effect
+interprets the current 8-bit RGB codes as sRGB. It decodes the sRGB transfer,
+computes Rec.709 luminance in linear RGB, and encodes that luminance back to
+sRGB for all three channels. It preserves alpha and rounds the result to
+the nearest code. Apply it to sRGB material or to a picture already converted
+to sRGB. Source-clock hold keys and bypass work as for other picture effects.
+
+```text
+numera-wiz clips add-monochrome --project PROJECT --expected-revision REVISION --clip CLIP --replay-scope SCOPE --idempotency-key monochrome-1
+```
+
+In the canonical request, use `nw.video.color.monochrome` with
+`method: "luminance_matrix"` and `signal_domain: "srgb8"`. The filter
+uses the luminance-matrix variant from the pinned FilmCraft operator.
+[FilmCraft Black & White](https://github.com/storytold/filmcraft/blob/d643a886650bfbf16f24762274054575aa1e8f20/crates/render/src/gpufx.rs#L207)
+
+### Posterize
+
+Open **Picture effects**, choose **Add posterize**, and set **Levels per RGB
+channel**. Choose 2 to 255 levels. Each display RGB code rounds to the
+nearest of the levels and back to the nearest 8-bit code. Alpha, frame
+timing, and sound are preserved. Stack order, bypass, and source-clock hold
+keys work as for other picture effects.
+
+```text
+numera-wiz clips add-posterize --project PROJECT --expected-revision REVISION --clip CLIP --levels 7 --replay-scope SCOPE --idempotency-key posterize-1
+```
+
+In the canonical request, use `nw.video.color.posterize`, set
+`signal_domain` to `rgb8`, and supply an integer `levels`. The CLI and
+Inspector default to seven levels. [Pinned FilmCraft Posterize operator](https://github.com/storytold/filmcraft/blob/d643a886650bfbf16f24762274054575aa1e8f20/crates/render/src/gpufx.rs#L216)
+
+### Gamma correction
+
+Open **Picture effects**, choose **Add gamma**, and set the exponent in
+tenths. The exponent ranges from 0.1 to 2.8. The effect raises each
+normalized display RGB code to that exponent and rounds to the nearest
+8-bit code. Values below 1.0 brighten midtones. Values above 1.0 darken
+them. The default 1.0 keeps the picture unchanged. Alpha, frame timing,
+and sound are preserved. Source-clock hold keys and bypass work as for
+other picture effects.
+
+```text
+numera-wiz clips add-gamma --project PROJECT --expected-revision REVISION --clip CLIP --exponent-tenths 20 --replay-scope SCOPE --idempotency-key gamma-1
+```
+
+In the canonical request, use `nw.video.color.gamma`, set `signal_domain`
+to `rgb8`, and supply an integer `exponent_tenths`. The example sets a
+power of 2.0. [Pinned FilmCraft Gamma Correction operator](https://github.com/storytold/filmcraft/blob/d643a886650bfbf16f24762274054575aa1e8f20/crates/render/src/gpufx.rs#L728)
+
+### Levels
+
+Open **Picture effects** and choose **Add levels**. Set input black and white
+to clip each display RGB channel at the chosen codes. Set output black and
+white to map the clipped signal into a new range. Crossing the output
+handles reverses that range. Equal or crossed input handles place the
+transition just above the input black code. Codes range from 0 to 255.
+
+The midpoint power is 100 divided by the gamma control, which ranges from
+10 to 1000. At 100 the change between the endpoints is linear. The default
+full input and output ranges preserve the original picture. Alpha and
+sound are preserved. Source-clock hold keys and bypass work as usual.
+
+```text
+numera-wiz clips add-levels --project PROJECT --expected-revision REVISION --clip CLIP --input-black 20 --input-white 200 --output-black 12 --output-white 230 --gamma-hundredths 200 --replay-scope SCOPE --idempotency-key levels-1
+```
+
+In the canonical request, use `nw.video.color.levels`, set `signal_domain`
+to `rgb8`, and supply the four endpoint codes and `gamma_hundredths` in
+`settings`. [Pinned FilmCraft Levels operator](https://github.com/storytold/filmcraft/blob/d643a886650bfbf16f24762274054575aa1e8f20/crates/render/src/gpufx.rs#L732)
+
+### Two-color tint
+
+Open **Picture effects** and choose **Add tint (sRGB)**. Choose the colors
+for black and white, then set the amount. The effect computes Rec.709
+luminance in linear RGB, encodes it to sRGB, and uses it to interpolate
+between the two colors. It mixes the result with the original picture in
+sRGB and rounds after the mix. Zero keeps the original
+picture and 10,000 applies the full tint. The default endpoints are black
+and white. Apply this control to sRGB material. Alpha, frame timing, and
+sound are preserved. Source-clock hold keys and bypass work as usual.
+
+```text
+numera-wiz clips add-tint --project PROJECT --expected-revision REVISION --clip CLIP --black-rgb 102040 --white-rgb E0C0A0 --amount-basis-points 2500 --replay-scope SCOPE --idempotency-key tint-1
+```
+
+In the canonical request, use `nw.video.color.two_color_tint` with
+`black_rgb`, `white_rgb`, and `amount_basis_points` in `settings`.
+Each endpoint is an array of three integer sRGB codes in red, green, blue
+order. [Pinned FilmCraft Tint operator](https://github.com/storytold/filmcraft/blob/d643a886650bfbf16f24762274054575aa1e8f20/crates/render/src/gpufx.rs#L658)
+
+### Channel Mix
+
+Open **Picture effects** and choose **Add channel mix**. Each output row
+has weights for the input red, green, and blue channels, followed by an
+offset. All four values are in basis points. A weight of 10,000 uses the
+input channel at full scale, and an offset of 10,000 adds one full-scale
+code range. Each value accepts −20,000 through 20,000. The sum clips to the
+8-bit output range and rounds to the nearest code. The default matrix
+passes the original picture through.
+
+Use **Use red row for all channels** for a monochrome mix. The green and
+blue rows stay saved for later edits. Alpha, frame timing, and sound are
+preserved. Source-clock hold keys and bypass work as usual.
+
+```text
+numera-wiz clips add-channel-mix --project PROJECT --expected-revision REVISION --clip CLIP --red 5000,3500,1500,1250 --green=-10000,10000,0,-500 --blue 0,0,20000,-2500 --replay-scope SCOPE --idempotency-key channel-mix-1
+```
+
+In the canonical request, use `nw.video.color.channel_matrix`, set
+`signal_domain` to `rgb8`, and supply the `red`, `green`, and `blue` rows
+and `monochrome` in `settings`. [Pinned FilmCraft Channel Mix operator](https://github.com/storytold/filmcraft/blob/d643a886650bfbf16f24762274054575aa1e8f20/crates/render/src/gpufx.rs#L845)
+
 ### Position and right-angle rotation
 
 Open **Picture effects** and choose **Add position and rotation**. Rotate
@@ -869,7 +1037,9 @@ The canonical commands are `transitions.add_dip_to_black` and
 
 Set the exact time under **Timeline frame**. Choose **Prepare frame export**,
 then **Save frame PNG**. The exporter uses the original-media picture graph
-and writes the PNG at the sequence width and height. The monitor's smaller
+and writes the PNG at the sequence width and height. Anamorphic originals fit
+the square-pixel sequence canvas using their display aspect before clip
+effects. The same geometry applies to the lossless sequence export. The monitor's smaller
 preview raster is independent. A frame in a gap renders as opaque black.
 
 ```text
@@ -1006,13 +1176,19 @@ file**, paste text, or edit cue numbers, times and text directly. Choose
 the current cues. Reload the committed sequence captions to use **Save
 committed sidecar**.
 
-Open **Edit cue timing** on the loaded committed captions and choose a cue.
+Open **Edit committed cues** on the loaded captions and choose a cue.
 **Split and keep text on both cues** creates two cues with the original text
 and a shared boundary at the chosen interior millisecond. **Set cue times**
 changes the start and end while preserving the original text. Both actions
 create undoable project edits. Reload after editing to see the new one-based
 cue numbers. Changing start times can reorder cues. Overlapping cues retain
 their exact intervals.
+
+Open **Merge consecutive cues** and choose the last cue. The merge keeps every
+cue's text in order, joined by a newline or a space. The result begins at the
+first cue's start and ends at the last cue's end. Choose **Show merged text
+during gaps** to keep it visible across gaps. Overlapping cues cannot merge.
+Undo restores the original individual cues, including their text and times.
 
 Use UTF-8 files up to 12 KiB with up to 128 cues in start-time order. Cue times
 have exact milliseconds in `HH:MM:SS,mmm` format. Export preserves cue text and
@@ -1025,11 +1201,13 @@ numera-wiz timeline update-captions --project PROJECT --expected-revision REVISI
 numera-wiz timeline export-captions --project PROJECT --revision ACCEPTED --sequence SEQUENCE --out captions.srt
 numera-wiz timeline split-caption --project PROJECT --expected-revision REVISION --sequence SEQUENCE --cue-number 1 --cue-start-ms 125 --cue-end-ms 625 --at-ms 375 --text-split-policy duplicate --replay-scope SCOPE --idempotency-key cue-split
 numera-wiz timeline retime-caption --project PROJECT --expected-revision REVISION --sequence SEQUENCE --cue-number 2 --cue-start-ms 375 --cue-end-ms 625 --start-ms 900 --end-ms 1375 --replay-scope SCOPE --idempotency-key cue-retime
+numera-wiz timeline merge-captions --project PROJECT --expected-revision REVISION --sequence SEQUENCE --cue 1:125:375 --cue 2:375:625 --join-text-policy newline --gap-policy require_contiguous --replay-scope SCOPE --idempotency-key cue-merge
 ```
 
 Use cue numbers and original intervals from the sidecar at the expected
-revision. MCP uses `captions.update_srt`, `captions.export_srt`, `captions.split`
-and `captions.update` with the same captured revision and caption data.
+revision. MCP uses `captions.update_srt`, `captions.export_srt`,
+`captions.split`, `captions.update` and `captions.merge` with the same
+captured revision and caption data.
 
 ### Embed selectable captions in Matroska
 
@@ -1064,12 +1242,20 @@ marks one point. Position and the end of a region must lie on the sequence
 frame grid. Markers stay at their sequence positions when unrelated clips
 move. Undo and Redo restore the marker and its original identity.
 
+Choose **Cue** as the marker kind to store a timed cue, such as a dialogue
+handoff. The name, color and optional comment belong to the project marker.
+
 Use `numera-wiz markers place` with `--project`, `--sequence`,
 `--expected-revision`, `--name`, `--at` and the retained mutation identity.
 `--length` defaults to zero and `--color` defaults to blue. `markers remove`
 takes the owning sequence and exact marker ID. The `marker_page` projection of
 `sequences.inspect` lists markers in frame order, then by ID. The CLI and MCP
 use the same project authority and replay rules.
+
+Pass `--kind cue` and an optional `--comment` to place a cue from the CLI, or
+send `kind: "cue"` and `comment` to `markers.place` from MCP. Marker updates
+preserve the kind when the request omits it. The sequence read reports cues
+as `marker_kind: "cue"`.
 
 Select a registered WAVE audio clip and choose **Read WAVE cues in selected
 clip**. The CLI equivalent is
@@ -1128,6 +1314,28 @@ current command permission and Project Edit at acceptance, but do not open sourc
 bytes, add a fresh Asset Read/path-grant check or establish current-byte validity
 or decoded extent. Registered placement and media-consuming operations retain
 their current source rights and held-source preflight requirements.
+
+### Find a source frame in the timeline
+
+Select a picture track, open a registered video in the Source Monitor and
+choose **Decode frame**. **Reverse Match Frame on selected track** selects the
+clip at that frame and moves the playhead. Your Source Monitor In and Out marks
+stay set. The query requires read access to both the project and the original.
+
+```text
+numera-wiz timeline reverse-match-frame --project PROJECT --revision REVISION \
+  --sequence SEQUENCE --track TRACK --asset ASSET --source-sha256 SHA256 \
+  --stream-index 0 --frame 2
+```
+
+Read the current digest with `assets inspect ASSET`. The CLI and MCP command
+`timeline.reverse_match_frame` return the clip ID, original source timestamp and
+exact timeline position at the requested revision. The frame number is a
+zero-based decoded ordinal. The lookup scans the selected picture track up to
+128 clip occurrences. It requires a verified zero source clock, a unit-rate
+clip and a timeline position on the picture grid. Repeated occurrences on the
+same track, unsupported clocks and frames outside every source span produce an
+error. The clip Out point is exclusive.
 
 ### Import and place a file
 
@@ -1389,8 +1597,10 @@ condition to match. Clear that checkbox to match any condition. **Match case**
 uses the original text; otherwise the match uses Unicode lowercase. The
 default scope is the selected bin's direct children. Enable **Search all
 project bins** to include nested items. Project-wide pages follow the bin ID,
-then the display name and item ID in each bin. The filter clears when you open
-a different bin.
+then the display name and item ID in each bin. In a selected bin, choose
+**Display name descending** to reverse the display name and item ID order.
+Leave the filter text blank to apply just the sort. Opening another bin resets
+these view options.
 
 Save the criteria as UTF-8 JSON to run the same filter from the CLI.
 
@@ -1407,12 +1617,41 @@ Save the criteria as UTF-8 JSON to run the same filter from the CLI.
 
 ```sh
 numera-wiz --data-dir DATA assets query --project PROJECT --bin BIN --filter filter.json
+numera-wiz --data-dir DATA assets query --project PROJECT --bin BIN --descending
 ```
 
 The stdio and HTTP MCP tools use `assets.query` with `bin_id` and `filter`
-under `params` and the project ID under `project`. Omit `bin_id` in MCP or
-`--bin` in the CLI to search all project bins. Pass an unchanged filter
-and limit when requesting a subsequent page.
+under `params` and the project ID under `project`. Set `sort` to `name_desc`
+with an explicit `bin_id` to reverse the order. The filter is optional. Omit
+`bin_id` in MCP or `--bin` in the CLI to search all project bins. Keep the bin,
+filter, sort and limit unchanged when requesting another page.
+
+In **Filter items**, open **Saved asset views** and select **Refresh presets**.
+Enter a name to save the current bin's filter and display order. Select a saved
+view to apply it to the currently open bin at the captured project revision.
+Use **Manage** beside an existing preset to rename or remove it. Each authorized
+principal has a private settings catalog with a separate revision. The catalog
+holds up to sixteen active presets and retains up to 1,024 catalog changes for
+restoration. Renaming preserves the preset ID and its saved filter and order.
+Removing a preset prevents fresh queries from applying it. Existing cursors
+use the options captured on their snapshot until its ordinary expiry.
+
+From the CLI, put `filter` and/or `sort` in a UTF-8 `options.json` file. Omit
+`filter` to save only an order. Use the catalog revision from the list response
+and a replay scope when saving a new preset.
+
+```sh
+numera-wiz assets view-presets list
+numera-wiz assets view-presets save --name "Assembly" --expected-revision REVISION --options options.json --replay-scope SCOPE --idempotency-key save-assembly
+numera-wiz assets view-presets rename --preset PRESET_ID --name "New name" --expected-revision REVISION --replay-scope SCOPE --idempotency-key rename-assembly
+numera-wiz assets view-presets remove --preset PRESET_ID --expected-revision REVISION --replay-scope SCOPE --idempotency-key remove-assembly
+numera-wiz assets query --project PROJECT --bin BIN --preset PRESET_ID
+```
+
+MCP uses `ui.asset_view_presets.list`, `ui.asset_view_presets.save`,
+`ui.asset_view_presets.rename` and `ui.asset_view_presets.remove` for the catalog.
+Apply a preset using `assets.query` with `bin_id` and `preset_id`. Profiles
+also need list permission to edit or apply presets.
 
 A filtered page can be empty while a cursor remains. Each request examines at
 most `limit` bin summaries within the existing byte budget, plus one index entry

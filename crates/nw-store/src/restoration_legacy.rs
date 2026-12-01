@@ -78,6 +78,10 @@ pub(crate) fn validate(
     }
     identifier(id)?;
     match namespace {
+        "asset-view-presets" => {
+            let state: nw_domain::projects::asset_presets::State = decode(raw)?;
+            state.catalog()?;
+        }
         "credential" => {
             hash(id)?;
             let value: Credential = decode(raw)?;
@@ -271,6 +275,14 @@ pub(crate) fn validate_removed(
 
 pub(crate) fn validate_transition(key: &str, before: &[u8], after: &[u8]) -> Result<()> {
     match key.split('/').next().ok_or_else(refused)? {
+        "asset-view-presets" => {
+            use nw_domain::projects::asset_presets::State;
+            let old: State = decode(before)?;
+            let new: State = decode(after)?;
+            if !new.is_append_of(&old)? {
+                return Err(refused());
+            }
+        }
         // These accepted objects have no legacy editing operation.
         "plan" | "asset" | "folder" | "batch-plan" | "batch" | "job-auth" | "cancel" => {
             return Err(refused());

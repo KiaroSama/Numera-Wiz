@@ -21,6 +21,8 @@ pub(super) struct Query {
     bin: Option<EntityId>,
     bin_query: Option<String>,
     asset_filter: Option<asset_query::Filter>,
+    asset_sort: Option<asset_query::Sort>,
+    pub(super) preset_id: Option<EntityId>,
     sequence: Option<EntityId>,
     tracks: Vec<EntityId>,
     range: Option<nw_domain::time::TimeRange>,
@@ -30,7 +32,21 @@ impl Query {
     pub(super) fn parse(request: &Request) -> Result<Self> {
         let mut query = if request.command.id == asset_query::COMMAND {
             let input: asset_query::Input = commands::parse(request.params.clone())?;
-            input.filter.validate()?;
+            if let Some(filter) = &input.filter {
+                filter.validate()?;
+            }
+            if input.preset_id.is_some()
+                && (input.bin_id.is_none() || input.filter.is_some() || input.sort.is_some())
+            {
+                return Err(domain::invalid(
+                    "A saved asset view requires a bin and no ad hoc filter or sort",
+                ));
+            }
+            if input.sort == Some(asset_query::Sort::NameDesc) && input.bin_id.is_none() {
+                return Err(domain::invalid(
+                    "Descending name sort requires an explicit bin",
+                ));
+            }
             Self {
                 projection: asset_query::PROJECTION.into(),
                 revision: input.revision,
@@ -40,7 +56,9 @@ impl Query {
                 entity: None,
                 bin: input.bin_id,
                 bin_query: None,
-                asset_filter: Some(input.filter),
+                asset_filter: input.filter,
+                asset_sort: Some(input.sort.unwrap_or_default()),
+                preset_id: input.preset_id,
                 sequence: None,
                 tracks: Vec::new(),
                 range: None,
@@ -82,6 +100,8 @@ impl Query {
                 bin: input.bin_id,
                 bin_query: input.query,
                 asset_filter: None,
+                asset_sort: None,
+                preset_id: None,
                 sequence: None,
                 tracks: Vec::new(),
                 range: None,
@@ -124,6 +144,8 @@ impl Query {
                 bin: None,
                 bin_query: None,
                 asset_filter: None,
+                asset_sort: None,
+                preset_id: None,
                 sequence: Some(input.sequence_id),
                 tracks,
                 range: input.range,
@@ -149,12 +171,25 @@ impl Query {
         if let Some(filter) = &query.asset_filter {
             binding["filter"] = json!(filter);
         }
+        if let Some(sort) = query
+            .asset_sort
+            .filter(|sort| *sort != asset_query::Sort::default())
+        {
+            binding["sort"] = json!(sort);
+        }
+        if let Some(preset) = &query.preset_id {
+            binding["preset_id"] = json!(preset);
+        }
         query.binding =
             serde_json::to_string(&binding).map_err(|e| domain::invalid(e.to_string()))?;
         if query.binding.len() > 8192 {
             return Err(domain::limit("Project query binding exceeds 8 KiB"));
         }
         Ok(query)
+    }
+    pub(super) fn use_preset(&mut self, options: asset_presets::Options) {
+        self.asset_filter = options.filter;
+        self.asset_sort = Some(options.sort);
     }
     pub(super) fn render(
         &self,
@@ -199,13 +234,18 @@ impl Query {
                 let page = match self.projection.as_str() {
                     "bin_page" => {
                         let budget = MAX_PAGE_BYTES - 8192;
-                        if let Some(filter) = self.asset_filter.as_ref() {
+                        if let Some(sort) = self.asset_sort {
+                            let matcher =
+                                self.asset_filter.as_ref().map(asset_query::Filter::matcher);
                             read.bin_filtered_page(
                                 self.bin.as_ref(),
                                 after,
                                 self.limit,
                                 budget,
-                                filter.matcher(),
+                                sort,
+                                |name, kind| {
+                                    matcher.as_ref().is_none_or(|matches| matches(name, kind))
+                                },
                             )?
                         } else {
                             let bin = self
@@ -258,7 +298,7 @@ impl Query {
                         .map(|key| ticket.cursor(id, binding, key, count))
                 );
                 result["total_count"] = json!(if self.bin_query.is_some()
-                    || self.asset_filter.is_some()
+                    || self.asset_sort.is_some()
                     || matches!(self.projection.as_str(), "viewport" | "marker_page")
                 {
                     count
@@ -313,6 +353,9 @@ fn entity_projection(entity: &EntityEnvelope) -> Result<Value> {
             .as_object_mut()
             .expect("Object projection")
             .extend(fields.clone());
+    }
+    if let Some(label_id) = asset_labels::read(entity)? {
+        result["label_id"] = json!(label_id);
     }
     Ok(result)
 }

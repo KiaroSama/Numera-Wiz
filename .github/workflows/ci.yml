@@ -178,6 +178,18 @@ jobs:
           name: numera-hosted-owner-fixtures
           path: ${{ runner.temp }}/numera-hosted-owner-fixtures/receipt.json
           if-no-files-found: error
+      - name: Retain Chrome track lane results
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: numera-track-lanes-browser
+          path: |
+            target/browser-evidence/browser-project-track-lanes.json
+            target/browser-evidence/browser-project-multitrack-before-drag.png
+            target/browser-evidence/browser-project-multitrack-source-placed.png
+            target/browser-evidence/browser-project-multitrack-clip-relocated.png
+            target/browser-evidence/browser-project-multitrack-relocation-restored.png
+          if-no-files-found: error
+          retention-days: 30
       - name: Retain actual browser evidence
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -278,6 +290,19 @@ jobs:
           printf '%s  %s\n' "$NW_DESKTOP_PORTABLE_SHA256" "$NW_DESKTOP_EXE" | sha256sum --check --status
           chmod 0500 -- "$NW_DESKTOP_EXE"
           xvfb-run -a -s '-screen 0 1600x1000x24 -nolisten tcp' dbus-run-session -- cargo test --locked -p numera-wiz --test native_ui -- --ignored --nocapture
+      - name: Retain packaged native track lane results
+        if: ${{ !cancelled() && steps.native-portable-journey.outcome == 'success' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: numera-track-lanes-native
+          path: |
+            target/native-portable-evidence/native-project-track-lanes.json
+            target/native-portable-evidence/native-project-multitrack-before-drag.png
+            target/native-portable-evidence/native-project-multitrack-source-placed.png
+            target/native-portable-evidence/native-project-multitrack-clip-relocated.png
+            target/native-portable-evidence/native-project-multitrack-relocation-restored.png
+          if-no-files-found: error
+          retention-days: 30
       - name: Retain packaged native window and execution evidence
         if: ${{ !cancelled() && (steps.native-portable-journey.outcome == 'success' || steps.native-portable-journey.outcome == 'failure') }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -795,10 +820,12 @@ jobs:
         if: ${{ !cancelled() }}
         run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - name: Build and verify the offline Linux ARM64 media component
+        id: linux-arm64-media
         if: ${{ !cancelled() && runner.os == 'Linux' && steps.arm64-build.outcome == 'success' }}
         run: cargo run --locked -p xtask -- build-standard-linux-arm64-profile
       - name: Stage the verified Linux ARM64 profile for portable assembly
-        if: runner.os == 'Linux'
+        id: linux-arm64-profile
+        if: ${{ !cancelled() && runner.os == 'Linux' && steps.linux-arm64-media.outcome == 'success' }}
         shell: bash
         run: |
           set -euo pipefail
@@ -809,7 +836,7 @@ jobs:
           cp -r -- "${profiles[0]}" target/qualified-linux-component/
       - name: Build the offline Linux ARM64 package and run its first export
         id: linux-arm64-portable
-        if: runner.os == 'Linux'
+        if: ${{ !cancelled() && runner.os == 'Linux' && steps.linux-arm64-profile.outcome == 'success' }}
         run: cargo run --locked -p xtask -- package-standard-linux-application
       - name: Retain the Linux ARM64 package with corresponding sources
         if: ${{ !cancelled() && steps.linux-arm64-portable.outcome == 'success' }}
@@ -1080,6 +1107,7 @@ jobs:
       NW_SCHEMA_VALIDATOR_EVIDENCE_DIR: ${{ github.workspace }}/target/owner-evidence/schema-validator
       NW_SCHEMA_VALIDATOR_SOURCE: ${{ github.event.pull_request.head.sha || github.sha }}
       NW_SCHEMA_VALIDATOR_TARGET: x86_64-unknown-linux-gnu
+      NW_HOSTED_FIXTURE_RECEIPT: ${{ github.workspace }}/target/owner-evidence/capability-cache-receipt.json
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

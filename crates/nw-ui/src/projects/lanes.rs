@@ -46,6 +46,12 @@ enum LaneEdit {
     },
 }
 
+pub(super) fn cancel_lane_drag(ctx: &egui::Context) {
+    if egui::DragAndDrop::has_payload_of_type::<LaneDrag>(ctx) {
+        drop(egui::DragAndDrop::take_payload::<LaneDrag>(ctx));
+    }
+}
+
 fn seconds(time: Rational) -> f64 {
     time.numerator() as f64 / time.denominator() as f64
 }
@@ -458,8 +464,12 @@ impl WizApp {
                     ui.visuals().text_color(),
                 );
                 for track in &group.tracks.items {
+                    let height = self
+                        .projects
+                        .viewport_session
+                        .lane_height(group, track.kind);
                     let (row, painter) =
-                        ui.allocate_painter(egui::vec2(width, 32.0), egui::Sense::hover());
+                        ui.allocate_painter(egui::vec2(width, height), egui::Sense::hover());
                     let split = row.rect.left() + label_width;
                     let rail = egui::Rect::from_min_max(
                         egui::pos2(split, row.rect.top()),
@@ -591,14 +601,28 @@ impl WizApp {
             ui.visuals().widgets.active.bg_fill
         };
         painter.rect_filled(rect, egui::CornerRadius::same(4), fill);
+        if let Some(label_id) = clip.label_id {
+            let band = egui::Rect::from_min_max(
+                rect.left_top(),
+                egui::pos2((rect.left() + 4.0).min(rect.right()), rect.bottom()),
+            );
+            painter.rect_filled(
+                band,
+                egui::CornerRadius::same(2),
+                asset_labels::clip_color(label_id),
+            );
+        }
         if rect.width() > 72.0 {
             painter.with_clip_rect(rect).text(
                 rect.left_center() + egui::vec2(5.0, 0.0),
                 egui::Align2::LEFT_CENTER,
-                format!(
-                    "Clip {}",
-                    clip.id.as_str().get(..8).unwrap_or(clip.id.as_str())
-                ),
+                {
+                    let short_id = clip.id.as_str().get(..8).unwrap_or(clip.id.as_str());
+                    clip.label_id.map_or_else(
+                        || format!("Clip {short_id}"),
+                        |label| format!("Clip {short_id} · {}", label.name()),
+                    )
+                },
                 egui::FontId::proportional(12.0),
                 ui.visuals().text_color(),
             );

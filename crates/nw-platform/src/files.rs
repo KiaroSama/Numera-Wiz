@@ -10,6 +10,11 @@ use std::{
 };
 use tokio_util::sync::CancellationToken;
 
+#[cfg(all(windows, target_arch = "x86_64"))]
+mod pinned_media;
+#[cfg(all(windows, target_arch = "x86_64"))]
+pub use pinned_media::PinnedMediaSource;
+
 pub fn io_error(error: impl std::fmt::Display) -> DomainError {
     DomainError::new("FILESYSTEM_ERROR", error.to_string())
 }
@@ -1421,6 +1426,8 @@ mod tests {
     }
     #[test]
     fn source_acceptance_stamp_rejects_replacement_even_when_bytes_are_identical() {
+        #[cfg(all(windows, target_arch = "x86_64"))]
+        super::pinned_media::exercise_sharing();
         let root = tempfile::tempdir().unwrap();
         let source = root.path().join("source.bin");
         fs::write(

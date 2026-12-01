@@ -83,7 +83,9 @@ async fn journey() {
     input(&["windowactivate", "--sync", &window]).await;
     tokio::time::sleep(Duration::from_millis(700)).await;
     screenshot(&window, &evidence.join("native-workspace.png")).await;
-    click(&window, "560", "116").await;
+    // The path input and Add media share this row in the 1440 × 861 layout.
+    let media_row_y = "143";
+    click(&window, "560", media_row_y).await;
     input(&["key", "--clearmodifiers", "ctrl+a"]).await;
     input(&[
         "type",
@@ -94,7 +96,7 @@ async fn journey() {
     ])
     .await;
     tokio::time::sleep(Duration::from_millis(200)).await;
-    click(&window, "995", "116").await;
+    click(&window, "995", media_row_y).await;
     let start = Instant::now();
     let assets = loop {
         if let Some(assets) = query(&root, "assets.list").await
@@ -446,7 +448,7 @@ async fn journey() {
     )
     .await
     .unwrap();
-    click(&window, "560", "116").await;
+    click(&window, "560", media_row_y).await;
     input(&["key", "--clearmodifiers", "ctrl+a"]).await;
     input(&[
         "type",
@@ -456,7 +458,7 @@ async fn journey() {
         second_source.to_str().unwrap(),
     ])
     .await;
-    click(&window, "995", "116").await;
+    click(&window, "995", media_row_y).await;
     let started = Instant::now();
     loop {
         if let Some(assets) = query(&root, "assets.list").await

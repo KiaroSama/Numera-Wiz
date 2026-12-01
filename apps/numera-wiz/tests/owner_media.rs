@@ -269,10 +269,14 @@ macro_rules! project_sdk {
         json!({"start":inspected["entity"]["sequence_start"],"duration":inspected["entity"]["duration"],"source_range":inspected["entity"]["source_range"],"content_sha256":source["entity"]["content_sha256"],"stream_index":source["entity"]["stream_index"],"media_kind":source["entity"]["media_kind"]})
     }};
 }
+#[path = "support/capability_cache.rs"]
+mod capability_cache;
 #[path = "support/chapter_roundtrip.rs"]
 mod chapter_roundtrip;
 #[path = "support/configured_audio.rs"]
 mod configured_audio;
+#[path = "support/configured_sparse_audio.rs"]
+mod configured_sparse_audio;
 #[path = "support/lost_ack.rs"]
 mod lost_ack;
 #[path = "support/project_captions.rs"]
@@ -283,6 +287,8 @@ mod project_import_place;
 mod project_render;
 #[path = "support/project_topology.rs"]
 mod project_topology;
+#[path = "support/reverse_match.rs"]
+mod reverse_match;
 
 const FFM_WIZ_CONFIG: &str = "input_path=source.mkv\noutput_path=converted.mkv\noutput_format=n\nvideo_codec=H265\nuse_gpu=y\ncrop=n\ncrop_top=0\ncrop_left=0\ncrop_right=0\ncrop_bottom=0\nvideo_bitrate_kbps=n\nvideo_bitrate_mode=quality_vbr\nresolution=n\nfps=n\nvideo_look=90cw,bright=-0.25,fadein=1.5\nvideo_quick=n\naudio_volume=n\nraw_ffmpeg_args=n\nraw_ffmpeg_valued_args=n\naudio_tracks=de\naudio_codec=aac\naudio_bitrate_kbps=n\naudio_sample_rate=n\nkeep_source_metadata=y\nsubtitle_tracks=none\nkeep_embedded_attachments=n\ndetect_duplicate_audio=y\nloudnorm=off\nloudnorm_target_i=-16\nnvenc_multipass=disabled\ncpu_two_pass=n\ncolor_range=source\nvideo_speed=n\nreverse_video=n\naudio_speed=n\nreverse_audio=n\nlogging_enabled=y\nlog_retention_days=0\nlog_level=debug\ngui_engine=classic\n";
 
@@ -372,6 +378,7 @@ async fn cli_and_both_official_mcp_transports_share_real_verified_jobs() {
     assert_eq!(doctor["media_components"]["status"], "identified");
     assert_eq!(doctor["media_components"]["report"], before["result"]);
     assert_eq!(doctor["media_gpu_initialized"], false);
+    let capability_boundary = capability_cache::LogBoundary::begin(&cli).await;
     let (observed, exit) = cli
         .human(&["media", "capabilities", "refresh", "--force"])
         .await;
@@ -400,6 +407,9 @@ async fn cli_and_both_official_mcp_transports_share_real_verified_jobs() {
             .contains(&json!("s16"))
     );
     let fingerprint = capabilities["fingerprint"].as_str().unwrap();
+    let cpu_capability = capability_boundary
+        .review_cpu_plan(&cli, &chapter_asset, &config_directory, capabilities)
+        .await;
     let devices = cli
         .query(
             "capabilities.refresh",
@@ -528,6 +538,16 @@ async fn cli_and_both_official_mcp_transports_share_real_verified_jobs() {
     let (empty, exit) = cli.human(&["media", "capabilities", "inspect"]).await;
     assert_eq!(exit, 0, "{empty}");
     assert_eq!(empty["result"], before["result"]);
+    cpu_capability
+        .retain(
+            &cli,
+            capabilities,
+            &devices,
+            &unrelated["result"],
+            &cleared["result"],
+            &empty["result"],
+        )
+        .await;
     let (schema, exit) = cli.human(&["commands", "schema", "streams.clean"]).await;
     assert_eq!(exit, 0, "{schema}");
     let (probe, exit) = cli
@@ -1264,6 +1284,32 @@ async fn cli_and_both_official_mcp_transports_share_real_verified_jobs() {
     assert_eq!(through_edits["result"]["selection"]["track_id"], track_id);
     assert_eq!(through_edits["result"]["selection"]["revision"], "2");
     assert_eq!(through_edits["result"]["candidates"], json!([]));
+    let (collected, exit) = cli
+        .human(&[
+            "projects",
+            "package-plan",
+            "--project",
+            cli_project,
+            "--sequence",
+            sequence_id,
+            "--revision",
+            "2",
+            "--verify-content",
+        ])
+        .await;
+    assert_eq!(exit, 0, "{collected}");
+    assert!(collected["receipt_id"].is_null());
+    let collected = &collected["result"];
+    assert_eq!(collected["sources"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        collected["sources"][0]["registered_sha256"],
+        asset["identity"]["sha256"]
+    );
+    assert_eq!(
+        collected["content_review"]["checked_bytes"],
+        asset["identity"]["bytes"]
+    );
+    assert_eq!(collected["content_review"]["issues"], json!([]));
     let (project_retried, exit) = cli.human(&place_args).await;
     assert_eq!(exit, 0, "{project_retried}");
     assert_eq!(project_placed["receipt_id"], project_retried["receipt_id"]);
@@ -1304,6 +1350,7 @@ async fn cli_and_both_official_mcp_transports_share_real_verified_jobs() {
         .await;
     assert_eq!(exit, 0, "{binding}");
     assert_eq!(binding["result"]["entity"]["asset_id"], asset["id"]);
+    reverse_match::verify(&cli, &scope, &asset).await;
     let cli_project_semantics = json!({"start":clip["result"]["entity"]["sequence_start"],"duration":clip["result"]["entity"]["duration"],"source_range":clip["result"]["entity"]["source_range"],"content_sha256":binding["result"]["entity"]["content_sha256"],"stream_index":binding["result"]["entity"]["stream_index"],"media_kind":binding["result"]["entity"]["media_kind"]});
     let reader = json!({"name":"project-only-reader","expected_revision":null,"enabled":true,"mode":"operate","owned_object_access":false,"allowed_command_ids":["projects.inspect","assets.inspect","media.probe"],"object_grants":[{"kind":"project","id":cli_project,"actions":["read"]}],"read_roots":[],"write_roots":[]});
     assert_eq!(
@@ -2660,6 +2707,7 @@ async fn cli_and_both_official_mcp_transports_share_real_verified_jobs() {
     assert_eq!(projected["streams"][1]["tags"]["language"], "fas");
     assert_eq!(projected["streams"][2]["tags"]["language"], "eng");
     configured_audio::verify(&cli, &media, &scope).await;
+    configured_sparse_audio::verify(&cli, &media, &scope).await;
 
     // Browser intake bytes use their own bounded route; canonical registration/job
     // acceptance still uses the same official SDK and durable receipt contracts.
@@ -2940,6 +2988,6 @@ async fn cli_and_both_official_mcp_transports_share_real_verified_jobs() {
     .await
     .expect("Whole finite compiler review exceeded 40 seconds");
     project_render::registered_timeline_frame(&cli, &scope, &media, &finite, &wave_asset).await;
-    project_import_place::verify(&cli, &media, &scope).await;
+    project_import_place::verify(&media, cli.request_timeout).await;
     project_captions::verify(&cli, &media, &scope).await;
 }

@@ -146,7 +146,7 @@ pub async fn verify(cli: &Cli, media: &fixture::Media, scope: &str) {
 
     let mut sparse = imported["result"]["job"].clone();
     sparse["settings"]["audio_tracks"]["value"] =
-        json!({"kind":"tracks","selection":{"kind":"analyze","duplicates":false,"silence":true}});
+        json!({"kind":"tracks","selection":{"kind":"analyze","duplicates":true,"silence":true}});
     let refused = cli
         .raw(&Request::query(
             "jobs.plan",

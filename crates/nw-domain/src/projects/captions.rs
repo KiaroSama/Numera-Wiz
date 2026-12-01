@@ -6,6 +6,7 @@ pub const EXPORT: &str = "captions.export_srt";
 pub const UPDATE: &str = "captions.update_srt";
 pub const SPLIT: &str = "captions.split";
 pub const RETIME: &str = "captions.update";
+pub const MERGE: &str = "captions.merge";
 pub const MAX_BYTES: usize = 12 * 1024;
 pub const MAX_CUES: usize = 128;
 pub const MAX_TIME_MS: u32 = 359_999_999;
@@ -64,6 +65,32 @@ pub struct RetimeInput {
     pub start_ms: u32,
     #[schemars(range(max = 359999999))]
     pub end_ms: u32,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum JoinTextPolicy {
+    #[default]
+    Newline,
+    Space,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum GapPolicy {
+    #[default]
+    RequireContiguous,
+    IncludeGaps,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MergeInput {
+    pub sequence_id: EntityId,
+    #[schemars(length(min = 2, max = 128))]
+    pub cues: Vec<CueTarget>,
+    pub join_text_policy: JoinTextPolicy,
+    pub gap_policy: GapPolicy,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -178,6 +205,47 @@ impl CaptionTrack {
         cue.start_ms = start_ms;
         cue.end_ms = end_ms;
         self.cues.sort_by_key(|cue| cue.start_ms);
+        Ok(())
+    }
+
+    pub(super) fn merge(&mut self, input: &MergeInput) -> Result<()> {
+        if !(2..=MAX_CUES).contains(&input.cues.len()) {
+            return Err(invalid("Select between 2 and 128 captured caption cues"));
+        }
+        let start = self.cue_index(&input.cues[0])?;
+        for (offset, target) in input.cues.iter().enumerate().skip(1) {
+            if self.cue_index(target)? != start + offset {
+                return Err(invalid("Select consecutive caption cues in sidecar order"));
+            }
+        }
+        let end = start + input.cues.len();
+        let cues = &self.cues[start..end];
+        for pair in cues.windows(2) {
+            if pair[0].end_ms > pair[1].start_ms {
+                return Err(invalid("Overlapping caption cues cannot be merged"));
+            }
+            if pair[0].end_ms < pair[1].start_ms && input.gap_policy == GapPolicy::RequireContiguous
+            {
+                return Err(DomainError::new(
+                    "CAPTION_GAP_REQUIRES_POLICY",
+                    "Choose Include gaps to display the merged caption during gaps",
+                ));
+            }
+        }
+        let separator = match input.join_text_policy {
+            JoinTextPolicy::Newline => "\n",
+            JoinTextPolicy::Space => " ",
+        };
+        let merged = Cue {
+            start_ms: cues[0].start_ms,
+            end_ms: cues[cues.len() - 1].end_ms,
+            text: cues
+                .iter()
+                .map(|cue| cue.text.as_str())
+                .collect::<Vec<_>>()
+                .join(separator),
+        };
+        drop(self.cues.splice(start..end, std::iter::once(merged)));
         Ok(())
     }
 

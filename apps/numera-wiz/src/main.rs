@@ -123,6 +123,11 @@ enum Mode {
         #[command(subcommand)]
         command: human::Metadata,
     },
+    /// Review changes to selected encoded video signals.
+    VideoSignaling {
+        #[command(subcommand)]
+        command: human::VideoSignaling,
+    },
     /// Review audio or subtitle disposition changes.
     Disposition {
         #[command(subcommand)]
@@ -411,6 +416,9 @@ async fn run() -> Result<()> {
                 }
                 Some(Mode::Metadata { command }) => {
                     human::run(&client, human::Command::Metadata(command)).await
+                }
+                Some(Mode::VideoSignaling { command }) => {
+                    human::run(&client, human::Command::VideoSignaling(command)).await
                 }
                 Some(Mode::Disposition { command }) => {
                     human::run(&client, human::Command::Disposition(command)).await

@@ -1,22 +1,24 @@
-//! Configure duplicate-only selection using complete packet and decoded-PCM evidence.
+//! Configure audio selection from the held original source.
 use super::{Engine, blocking, identities};
 use crate::{admission, preservation};
 use nw_domain::{
     DomainError, Result,
     audio_analysis::{AudioTrackReport, MAX_TRACKS},
-    config_import::audio_policy,
+    config_import::audio_policy::{self, ConfiguredAudioMode},
     mux::{Stream, StreamKind},
-    records::Asset,
+    records::{Asset, FileIdentity},
+    time::Rational,
 };
 use nw_platform::files::SourceStamp;
 use std::collections::BTreeMap;
 use tokio_util::sync::CancellationToken;
 
 impl Engine {
-    pub async fn configured_duplicate_ordinals(
+    pub async fn configured_audio_ordinals(
         &self,
         asset: &Asset,
         source: SourceStamp,
+        mode: ConfiguredAudioMode,
         cancel: CancellationToken,
     ) -> Result<(Vec<u32>, SourceStamp)> {
         let mut audio: Vec<_> = asset
@@ -56,6 +58,7 @@ impl Engine {
                 input,
                 &asset.probe,
                 &indices,
+                mode == ConfiguredAudioMode::Sparse,
                 cancel.clone(),
             )
             .await?;
@@ -63,10 +66,26 @@ impl Engine {
                 .iter()
                 .map(|index| packets.get(index).map_or(-1, |entry| entry.bytes))
                 .collect();
-            let durations = indices
+            let durations: Vec<_> = indices
                 .iter()
                 .map(|index| duration(asset, *index))
                 .collect();
+            if mode == ConfiguredAudioMode::Sparse {
+                let packet_durations: Vec<_> = indices
+                    .iter()
+                    .map(|index| {
+                        packets
+                            .get(index)
+                            .and_then(|fact| fact.duration)
+                            .map_or(-1.0, duration_as_seconds)
+                    })
+                    .collect();
+                let ordinals =
+                    audio_policy::keep_sparse_survivors(sizes, &durations, &packet_durations)?;
+                let source =
+                    revalidate_packet_source(self, source, expected, length, cancel).await?;
+                return Ok((ordinals, source));
+            }
             let eligible: Vec<_> = audio_policy::nonsparse_positions(sizes, durations)?
                 .into_iter()
                 .map(|position| indices[position])
@@ -83,18 +102,7 @@ impl Engine {
                 pairs = confirmed_pairs(asset, &audio, &eligible, &packets, report)?;
                 source
             } else {
-                identities(self, cancel.clone()).await?;
-                let cancel = cancel.clone();
-                blocking(move || {
-                    if source.identity_with_limit(&cancel, length)? != expected {
-                        return Err(DomainError::new(
-                            "SOURCE_CHANGED",
-                            "Registered bytes changed during audio scan",
-                        ));
-                    }
-                    Ok(source)
-                })
-                .await?
+                revalidate_packet_source(self, source, expected, length, cancel).await?
             }
         } else {
             source
@@ -106,6 +114,30 @@ impl Engine {
     }
 }
 
+async fn revalidate_packet_source(
+    engine: &Engine,
+    source: SourceStamp,
+    expected: FileIdentity,
+    length: u64,
+    cancel: CancellationToken,
+) -> Result<SourceStamp> {
+    identities(engine, cancel.clone()).await?;
+    blocking(move || {
+        if source.identity_with_limit(&cancel, length)? != expected {
+            return Err(DomainError::new(
+                "SOURCE_CHANGED",
+                "Registered bytes changed during audio scan",
+            ));
+        }
+        Ok(source)
+    })
+    .await
+}
+
+fn duration_as_seconds(time: Rational) -> f64 {
+    time.numerator() as f64 / time.denominator() as f64
+}
+
 fn duration(asset: &Asset, index: u32) -> f64 {
     asset
         .probe
@@ -114,12 +146,7 @@ fn duration(asset: &Asset, index: u32) -> f64 {
         .and_then(|details| details["duration"].as_str())
         .and_then(|duration| duration.parse::<f64>().ok())
         .filter(|duration| duration.is_finite() && *duration > 0.0)
-        .or_else(|| {
-            asset
-                .probe
-                .container_duration
-                .map(|time| time.numerator() as f64 / time.denominator() as f64)
-        })
+        .or_else(|| asset.probe.container_duration.map(duration_as_seconds))
         .filter(|duration| duration.is_finite() && *duration > 0.0)
         .unwrap_or(-1.0)
 }

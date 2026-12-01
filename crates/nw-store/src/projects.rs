@@ -118,6 +118,7 @@ fn bounded_range(
     after: Option<&str>,
     limit: usize,
     budget: usize,
+    sort: domain::asset_query::Sort,
 ) -> Result<(Vec<(String, Value)>, bool)> {
     if limit == 0 || limit > 513 || budget > PAGE_BYTES {
         return Err(domain::limit("Invalid indexed page budget"));
@@ -125,16 +126,25 @@ fn bounded_range(
     if after.is_some_and(|a| !a.starts_with(prefix)) {
         return Err(domain::invalid("Cursor key is outside the requested index"));
     }
+    use domain::asset_query::Sort::{NameAsc, NameDesc};
+    use std::ops::Bound::{Excluded, Included, Unbounded};
+    // Materialized index suffixes contain only ASCII hex, separators and IDs.
+    let upper = format!("{prefix}\u{10ffff}");
+    let bounds = match sort {
+        NameAsc => (after.map_or(Included(prefix), Excluded), Unbounded),
+        NameDesc => (Included(prefix), Excluded(after.unwrap_or(&upper))),
+    };
+    let mut indexed = table.range(bounds).map_err(storage)?;
     let mut rows = Vec::new();
     let mut bytes = 0;
-    for row in table.range(after.unwrap_or(prefix)..).map_err(storage)? {
+    while let Some(row) = match sort {
+        NameAsc => indexed.next(),
+        NameDesc => indexed.next_back(),
+    } {
         let (key, data) = row.map_err(storage)?;
         let key = key.value();
         if !key.starts_with(prefix) {
             break;
-        }
-        if after == Some(key) {
-            continue;
         }
         if rows.len() == limit || bytes + data.value().len() + 1 > budget {
             if rows.is_empty() {
@@ -481,6 +491,7 @@ fn index_rows(
                 id = entity.id
             ),
             encode(&ProjectItemSummary {
+                label_id: domain::asset_labels::read(entity)?,
                 id: entity.id.clone(),
                 kind: entity.kind.clone(),
                 name: entity.label.clone(),
@@ -540,6 +551,7 @@ fn index_rows(
                 at: marker.at,
                 length: marker.length,
                 color: marker.color,
+                kind: marker.kind,
                 comment: marker.comment,
             })?,
         ));
@@ -566,6 +578,7 @@ fn index_rows(
                 clip.sequence_id, clip.track_id, entity.id
             ),
             encode(&ClipSummary {
+                label_id: domain::asset_labels::read(entity)?,
                 id: entity.id.clone(),
                 track_id: clip.track_id,
                 source_id: clip.source_id,
@@ -723,6 +736,22 @@ impl ProjectReadSnapshot {
         limit: usize,
         budget: usize,
     ) -> Result<IndexedPage> {
+        self.bin_page_ordered(
+            bin,
+            after,
+            limit,
+            budget,
+            domain::asset_query::Sort::NameAsc,
+        )
+    }
+    fn bin_page_ordered(
+        &self,
+        bin: &EntityId,
+        after: Option<&str>,
+        limit: usize,
+        budget: usize,
+        sort: domain::asset_query::Sort,
+    ) -> Result<IndexedPage> {
         let owner: Bin = self.entity(bin)?.payload("bin")?;
         self.index_page(
             &format!("project-bin/{}/{bin}/", self.header.id),
@@ -730,6 +759,7 @@ impl ProjectReadSnapshot {
             limit,
             budget,
             owner.member_count,
+            sort,
         )
     }
     pub fn bin_search_page(
@@ -742,9 +772,14 @@ impl ProjectReadSnapshot {
     ) -> Result<IndexedPage> {
         domain::label(query)?;
         let needle = query.to_lowercase();
-        self.bin_filtered_page(Some(bin), after, limit, budget, |name, _| {
-            name.to_lowercase().contains(&needle)
-        })
+        self.bin_filtered_page(
+            Some(bin),
+            after,
+            limit,
+            budget,
+            domain::asset_query::Sort::NameAsc,
+            |name, _| name.to_lowercase().contains(&needle),
+        )
     }
     pub fn bin_filtered_page(
         &self,
@@ -752,10 +787,11 @@ impl ProjectReadSnapshot {
         after: Option<&str>,
         limit: usize,
         budget: usize,
+        sort: domain::asset_query::Sort,
         matches: impl Fn(&str, &str) -> bool,
     ) -> Result<IndexedPage> {
         let mut page = if let Some(bin) = bin {
-            self.bin_page(bin, after, limit, budget)?
+            self.bin_page_ordered(bin, after, limit, budget, sort)?
         } else {
             self.index_page(
                 &format!("project-bin/{}/", self.header.id),
@@ -763,6 +799,7 @@ impl ProjectReadSnapshot {
                 limit,
                 budget,
                 0,
+                domain::asset_query::Sort::NameAsc,
             )?
         };
         // Keep the original next key even when the scanned page has no match.
@@ -795,6 +832,7 @@ impl ProjectReadSnapshot {
             limit,
             budget,
             owner.track_count,
+            domain::asset_query::Sort::NameAsc,
         )?;
         for item in &mut page.items {
             if item.get("enabled").is_none() {
@@ -823,6 +861,7 @@ impl ProjectReadSnapshot {
             limit,
             budget,
             0,
+            domain::asset_query::Sort::NameAsc,
         )?;
         if page.next_key.is_some() {
             page.count_accuracy = "lower_bound".into();
@@ -836,9 +875,10 @@ impl ProjectReadSnapshot {
         limit: usize,
         budget: usize,
         total: usize,
+        sort: domain::asset_query::Sort,
     ) -> Result<IndexedPage> {
         let table = self.read.open_table(RECORDS).map_err(storage)?;
-        let (rows, more) = bounded_range(&table, prefix, after, limit, budget)?;
+        let (rows, more) = bounded_range(&table, prefix, after, limit, budget, sort)?;
         let next_key = if more {
             rows.last().map(|r| r.0.clone())
         } else {

@@ -324,7 +324,8 @@ impl Engine {
             ));
         }
         identities(self, cancel).await?;
-        let mut profile = b"NumeraWiz.MixedOpaqueFfv1Pcm.v2\0".to_vec();
+        // A revised profile binds approved plans to the proportional square-pixel fit.
+        let mut profile = b"NumeraWiz.MixedOpaqueFfv1Pcm.v3\0".to_vec();
         for name in MIXED_FILTERS {
             profile.extend_from_slice(name.as_bytes());
             profile.push(0);
@@ -994,6 +995,7 @@ impl Engine {
             || audio["time_base"] != "1/1000"
             || video["width"].as_u64() != Some(u64::from(settings.width))
             || video["height"].as_u64() != Some(u64::from(settings.height))
+            || video["sample_aspect_ratio"].as_str() != Some("1:1")
             || video["pix_fmt"].as_str() != Some("bgra")
             || audio["channels"].as_u64() != Some(channels)
             || audio["sample_rate"]
@@ -1563,7 +1565,7 @@ fn compose_picture_chains(
                     let speed_num = clip.rate.numerator();
                     let speed_den = clip.rate.denominator();
                     format!(
-                        "[{input}:{index}]settb={clock_num}/{clock_den},trim=start_pts={start}:end_pts={end},setpts=(PTS-STARTPTS)*{speed_den}/{speed_num},fps={fps}:round=near,scale={width}:{height}:force_original_aspect_ratio=decrease,pad={width}:{height}:(ow-iw)/2:(oh-ih)/2:color=black,setsar=1,format=bgr0,format=bgra"
+                        "[{input}:{index}]settb={clock_num}/{clock_den},trim=start_pts={start}:end_pts={end},setpts=(PTS-STARTPTS)*{speed_den}/{speed_num},fps={fps}:round=near,scale={width}:{height}:force_original_aspect_ratio=decrease:reset_sar=1,pad={width}:{height}:(ow-iw)/2:(oh-ih)/2:color=black,setsar=1,format=bgr0,format=bgra"
                     )
                 }
             }

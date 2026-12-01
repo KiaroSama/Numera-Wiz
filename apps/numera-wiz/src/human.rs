@@ -1,5 +1,6 @@
 //! Ordinary composable CLI commands lower to the existing canonical request port.
 use crate::{client::NativeClient, print_response};
+mod asset_presets;
 #[cfg(test)]
 mod bin_rename_tests;
 mod maintenance;
@@ -407,6 +408,27 @@ pub enum Metadata {
         patch: PathBuf,
     },
 }
+#[derive(Clone, Copy, clap::ValueEnum)]
+pub enum CliSignalRange {
+    Limited,
+    Full,
+}
+
+#[derive(Subcommand)]
+pub enum VideoSignaling {
+    /// Review a signal-only AVC range change on the selected Matroska stream.
+    Patch {
+        #[arg(long)]
+        asset: String,
+        #[arg(long)]
+        out: PathBuf,
+        #[arg(long)]
+        stream: u32,
+        #[arg(long, value_enum)]
+        range: CliSignalRange,
+    },
+}
+
 #[derive(Subcommand)]
 pub enum Disposition {
     /// Review explicit changes to the flags on a retained audio or subtitle stream.
@@ -487,7 +509,7 @@ pub enum Assets {
     Inspect {
         id: String,
     },
-    /// Filter a project's item names or kinds, optionally within one bin.
+    /// List or filter project items, optionally within one bin.
     Query {
         #[command(flatten)]
         context: projects::ReadContext,
@@ -495,11 +517,22 @@ pub enum Assets {
         bin: Option<String>,
         /// UTF-8 JSON with conditions, match_all and case_sensitive.
         #[arg(long)]
-        filter: PathBuf,
+        filter: Option<PathBuf>,
+        /// Reverse the display name and item ID order within the selected bin.
+        #[arg(long, requires = "bin")]
+        descending: bool,
+        /// Apply one saved view to the selected bin at this query's project revision.
+        #[arg(long, requires = "bin", conflicts_with_all = ["filter", "descending"])]
+        preset: Option<String>,
         #[arg(long, default_value_t = 128)]
         limit: usize,
         #[arg(long)]
         cursor: Option<String>,
+    },
+    /// List or save named asset query settings.
+    ViewPresets {
+        #[command(subcommand)]
+        command: asset_presets::AssetViewPresets,
     },
     /// Read authored asset logging fields in a project revision.
     Metadata {
@@ -509,6 +542,17 @@ pub enum Assets {
         revision: String,
         #[arg(long)]
         asset: String,
+    },
+    /// Apply one project color label to explicit bin items or timeline occurrences.
+    UpdateLabels {
+        #[command(flatten)]
+        context: projects::WriteContext,
+        /// Project entity ID. Repeat to label several targets together.
+        #[arg(long = "target", required = true)]
+        target_ids: Vec<String>,
+        /// Palette name, or none to remove the label.
+        #[arg(long = "label-id", value_parser = clap::builder::PossibleValuesParser::new(nw_domain::projects::asset_labels::LabelId::SCHEMA_NAMES.iter().copied()))]
+        label_id: String,
     },
     /// Save one undoable asset log from a UTF-8 JSON document.
     UpdateMetadata {
@@ -746,6 +790,7 @@ pub enum Command {
     Chapters(Chapters),
     Interchange(Interchange),
     Metadata(Metadata),
+    VideoSignaling(VideoSignaling),
     Disposition(Disposition),
     Assets(Assets),
     Streams(Streams),
@@ -867,6 +912,26 @@ pub fn prepare(command: Command) -> Result<Request> {
                 "metadata.patch",
                 json!({"asset_id":asset,"output":native_path(&out)?,"patch":patch}),
             )
+        }
+        Command::VideoSignaling(VideoSignaling::Patch {
+            asset,
+            out,
+            stream,
+            range,
+        }) => {
+            use nw_domain::video_signaling::{COMMAND, Input, Patch, Range};
+            let input = Input {
+                asset_id: asset,
+                output: native_path(&out)?,
+                patch: Patch::SignalOnly {
+                    stream_index: stream,
+                    range: match range {
+                        CliSignalRange::Limited => Range::Limited,
+                        CliSignalRange::Full => Range::Full,
+                    },
+                },
+            };
+            query(COMMAND, serde_json::to_value(input)?)
         }
         Command::Disposition(Disposition::Patch {
             asset,
@@ -1273,19 +1338,30 @@ pub fn prepare(command: Command) -> Result<Request> {
             context,
             bin,
             filter,
+            descending,
+            preset,
             limit,
             cursor,
         }) => {
             use nw_domain::projects::{EntityId, asset_query};
-            let filter: asset_query::Filter = commands::parse(document(&filter)?)?;
-            filter.validate()?;
-            projects::read_request(
-                context,
-                asset_query::COMMAND,
-                json!({"bin_id":bin.map(EntityId::parse).transpose()?,"filter":filter,
-                    "limit":limit,"cursor":cursor}),
-            )?
+            let filter = filter
+                .map(|file| -> Result<asset_query::Filter> {
+                    let filter: asset_query::Filter = commands::parse(document(&file)?)?;
+                    filter.validate()?;
+                    Ok(filter)
+                })
+                .transpose()?;
+            let mut params = json!({"bin_id":bin.map(EntityId::parse).transpose()?,
+                "filter":filter,"limit":limit,"cursor":cursor});
+            if descending {
+                params["sort"] = json!(asset_query::Sort::NameDesc);
+            }
+            if let Some(preset) = preset {
+                params["preset_id"] = json!(EntityId::parse(preset)?);
+            }
+            projects::read_request(context, asset_query::COMMAND, params)?
         }
+        Command::Assets(Assets::ViewPresets { command }) => asset_presets::prepare(command)?,
         Command::Assets(Assets::Metadata {
             project,
             revision,
@@ -1303,6 +1379,22 @@ pub fn prepare(command: Command) -> Result<Request> {
                 expected_revision: None,
             });
             request
+        }
+        Command::Assets(Assets::UpdateLabels {
+            context,
+            target_ids,
+            label_id,
+        }) => {
+            use nw_domain::projects::{EntityId, asset_labels};
+            let input = asset_labels::UpdateInput {
+                target_ids: target_ids
+                    .into_iter()
+                    .map(EntityId::parse)
+                    .collect::<nw_domain::Result<_>>()?,
+                label_id: asset_labels::LabelId::parse(&label_id)?,
+            };
+            input.validate()?;
+            context.request(asset_labels::UPDATE, json!(input))?
         }
         Command::Assets(Assets::UpdateMetadata {
             context,
@@ -1899,6 +1991,132 @@ mod tests {
         assert_eq!(fresh.project.as_ref().unwrap().id, project_id);
         assert!(fresh.project.unwrap().expected_revision.is_none());
         assert!(fresh.replay_scope.is_none() && fresh.idempotency_key.is_none());
+        let descending = request(parse(&["--descending", "--cursor", "opaque-cursor"]).unwrap());
+        assert_eq!(descending.params["sort"], "name_desc");
+        assert_eq!(descending.params["cursor"], "opaque-cursor");
+        let sort_only = request(
+            crate::Args::try_parse_from([
+                "numera-wiz",
+                "assets",
+                "query",
+                "--project",
+                project_id,
+                "--bin",
+                bin,
+                "--descending",
+            ])
+            .unwrap(),
+        );
+        assert_eq!(sort_only.params["sort"], "name_desc");
+        assert!(sort_only.params["filter"].is_null());
+        assert_eq!(
+            crate::Args::try_parse_from([
+                "numera-wiz",
+                "assets",
+                "query",
+                "--project",
+                project_id,
+                "--descending"
+            ])
+            .err()
+            .map(|error| error.kind()),
+            Some(ErrorKind::MissingRequiredArgument)
+        );
+        let preset_id = "11111111-1111-4111-8111-111111111113";
+        let restored = request(
+            crate::Args::try_parse_from([
+                "numera-wiz",
+                "assets",
+                "query",
+                "--project",
+                project_id,
+                "--bin",
+                bin,
+                "--preset",
+                preset_id,
+                "--revision",
+                "4",
+            ])
+            .unwrap(),
+        );
+        assert_eq!(restored.params["preset_id"], preset_id);
+        assert_eq!(restored.params["revision"], "4");
+        assert_eq!(
+            parse(&["--preset", preset_id])
+                .err()
+                .map(|error| error.kind()),
+            Some(ErrorKind::ArgumentConflict)
+        );
+        let options_file = root.path().join("options.json");
+        std::fs::write(
+            &options_file,
+            serde_json::to_vec(&json!({"filter":filter,"sort":"name_desc"})).unwrap(),
+        )
+        .unwrap();
+        let save = request(
+            crate::Args::try_parse_from([
+                "numera-wiz",
+                "assets",
+                "view-presets",
+                "save",
+                "--name",
+                "Assemblies",
+                "--expected-revision",
+                "0",
+                "--options",
+                options_file.to_str().unwrap(),
+                "--replay-scope",
+                "scope",
+                "--idempotency-key",
+                "assemblies",
+            ])
+            .unwrap(),
+        );
+        assert_eq!(save.command.id, nw_domain::projects::asset_presets::SAVE);
+        assert_eq!(save.params["options"]["sort"], "name_desc");
+        assert_eq!(save.idempotency_key.as_deref(), Some("assemblies"));
+        assert!(save.project.is_none());
+        for (verb, name, revision, expected) in [
+            (
+                "rename",
+                &["--name", "Cut review"][..],
+                "1",
+                nw_domain::projects::asset_presets::RENAME,
+            ),
+            (
+                "remove",
+                &[][..],
+                "2",
+                nw_domain::projects::asset_presets::REMOVE,
+            ),
+        ] {
+            let edited = request(
+                crate::Args::try_parse_from(
+                    [
+                        "numera-wiz",
+                        "assets",
+                        "view-presets",
+                        verb,
+                        "--preset",
+                        preset_id,
+                        "--expected-revision",
+                        revision,
+                        "--replay-scope",
+                        "scope",
+                        "--idempotency-key",
+                        verb,
+                    ]
+                    .into_iter()
+                    .chain(name.iter().copied()),
+                )
+                .unwrap(),
+            );
+            assert_eq!(edited.command.id, expected);
+            assert_eq!(edited.params["preset_id"], preset_id);
+            assert_eq!(edited.params["expected_revision"], revision);
+            assert_eq!(edited.idempotency_key.as_deref(), Some(verb));
+            assert!(edited.project.is_none());
+        }
         let next = request(parse(&["--cursor", "opaque-cursor"]).unwrap());
         assert_eq!(
             next.params,
@@ -2000,6 +2218,7 @@ mod tests {
     #[test]
     fn durable_cli_retry_keeps_identity_and_never_allocates_a_fresh_scope() {
         viewport::exercise_command_line();
+        projects::exercise_markers();
         scene_notes_checks::verify();
         verify_asset_query_cli();
         verify_relink_cli();
@@ -2192,6 +2411,187 @@ mod tests {
                 "clip_id":id, "effect":{"capability_id":"nw.video.geometry.transform","bypass":false,
                     "placement":{"rotation":"clockwise_90","horizontal_basis_points":0,"vertical_basis_points":-1250}},
             })
+        );
+        let monochrome = ClipCli::try_parse_from([
+            "test",
+            "add-monochrome",
+            "--project",
+            id,
+            "--expected-revision",
+            "4",
+            "--clip",
+            id,
+            "--replay-scope",
+            "retained-scope",
+            "--idempotency-key",
+            "monochrome-1",
+        ])
+        .unwrap();
+        let monochrome = prepare(Command::Clips(monochrome.command)).unwrap();
+        assert_eq!(monochrome.command.id, "effects.add");
+        assert_eq!(
+            monochrome.params,
+            json!({"clip_id":id,"effect":{"capability_id":"nw.video.color.monochrome",
+                "method":"luminance_matrix","signal_domain":"srgb8","bypass":false}})
+        );
+        let posterize = |levels| {
+            ClipCli::try_parse_from([
+                "test",
+                "add-posterize",
+                "--project",
+                id,
+                "--expected-revision",
+                "4",
+                "--clip",
+                id,
+                "--levels",
+                levels,
+                "--replay-scope",
+                "retained-scope",
+                "--idempotency-key",
+                "posterize-1",
+            ])
+        };
+        assert!(posterize("1").is_err());
+        assert!(posterize("256").is_err());
+        let posterize = prepare(Command::Clips(posterize("7").unwrap().command)).unwrap();
+        assert_eq!(posterize.command.id, "effects.add");
+        assert_eq!(
+            posterize.params,
+            json!({"clip_id":id,"effect":{"capability_id":"nw.video.color.posterize",
+                "signal_domain":"rgb8","levels":7,"bypass":false}})
+        );
+        let gamma = |exponent| {
+            ClipCli::try_parse_from([
+                "test",
+                "add-gamma",
+                "--project",
+                id,
+                "--expected-revision",
+                "4",
+                "--clip",
+                id,
+                "--exponent-tenths",
+                exponent,
+                "--replay-scope",
+                "retained-scope",
+                "--idempotency-key",
+                "gamma-1",
+            ])
+        };
+        assert!(gamma("0").is_err());
+        assert!(gamma("29").is_err());
+        let gamma = prepare(Command::Clips(gamma("20").unwrap().command)).unwrap();
+        assert_eq!(gamma.command.id, "effects.add");
+        assert_eq!(
+            gamma.params,
+            json!({"clip_id":id,"effect":{"capability_id":"nw.video.color.gamma",
+                "signal_domain":"rgb8","exponent_tenths":20,"bypass":false}})
+        );
+        let levels = |midpoint| {
+            ClipCli::try_parse_from([
+                "test",
+                "add-levels",
+                "--project",
+                id,
+                "--expected-revision",
+                "4",
+                "--clip",
+                id,
+                "--input-black",
+                "20",
+                "--input-white",
+                "200",
+                "--output-black",
+                "12",
+                "--output-white",
+                "230",
+                "--gamma-hundredths",
+                midpoint,
+                "--replay-scope",
+                "retained-scope",
+                "--idempotency-key",
+                "levels-1",
+            ])
+        };
+        assert!(levels("9").is_err());
+        assert!(levels("1001").is_err());
+        let levels = prepare(Command::Clips(levels("200").unwrap().command)).unwrap();
+        assert_eq!(levels.command.id, "effects.add");
+        assert_eq!(
+            levels.params,
+            json!({"clip_id":id,"effect":{"capability_id":"nw.video.color.levels",
+                "signal_domain":"rgb8","bypass":false,
+                "settings":{"input_black":20,"input_white":200,"output_black":12,
+                    "output_white":230,"gamma_hundredths":200}}})
+        );
+        let tint = |black_rgb| {
+            ClipCli::try_parse_from([
+                "test",
+                "add-tint",
+                "--project",
+                id,
+                "--expected-revision",
+                "4",
+                "--clip",
+                id,
+                "--black-rgb",
+                black_rgb,
+                "--white-rgb",
+                "E0C0A0",
+                "--amount-basis-points",
+                "2500",
+                "--replay-scope",
+                "retained-scope",
+                "--idempotency-key",
+                "tint-1",
+            ])
+        };
+        assert!(tint("1020").is_err());
+        assert!(tint("GG2040").is_err());
+        let tint = prepare(Command::Clips(tint("102040").unwrap().command)).unwrap();
+        assert_eq!(tint.command.id, "effects.add");
+        assert_eq!(
+            tint.params,
+            json!({"clip_id":id,"effect":{"capability_id":"nw.video.color.two_color_tint",
+                "bypass":false,"settings":{"black_rgb":[16,32,64],"white_rgb":[224,192,160],
+                    "amount_basis_points":2500}}})
+        );
+        let matrix = |red| {
+            ClipCli::try_parse_from([
+                "test",
+                "add-channel-mix",
+                "--project",
+                id,
+                "--expected-revision",
+                "4",
+                "--clip",
+                id,
+                "--red",
+                red,
+                "--green=-10000,10000,0,-500",
+                "--blue",
+                "0,0,20000,-2500",
+                "--monochrome",
+                "--replay-scope",
+                "retained-scope",
+                "--idempotency-key",
+                "channel-mix-1",
+            ])
+        };
+        assert!(matrix("5000,3500,1500").is_err());
+        assert!(prepare(Command::Clips(matrix("20001,0,0,0").unwrap().command)).is_err());
+        let matrix = prepare(Command::Clips(
+            matrix("5000,3500,1500,1250").unwrap().command,
+        ))
+        .unwrap();
+        assert_eq!(matrix.command.id, "effects.add");
+        assert_eq!(
+            matrix.params,
+            json!({"clip_id":id,"effect":{"capability_id":"nw.video.color.channel_matrix",
+                "signal_domain":"rgb8","bypass":false,
+                "settings":{"red":[5000,3500,1500,1250],"green":[-10000,10000,0,-500],
+                    "blue":[0,0,20000,-2500],"monochrome":true}}})
         );
         let make_move = || {
             ClipCli::try_parse_from([

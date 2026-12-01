@@ -1,5 +1,7 @@
 //! Shared project presentation and bounded immutable projection controller.
+mod asset_labels;
 mod asset_log;
+mod asset_presets;
 mod asset_search;
 mod bin_rename;
 mod captions;
@@ -11,8 +13,10 @@ mod frame_export;
 mod import_place;
 mod lanes;
 mod notes;
+mod package_plan;
 mod program_save;
 mod relink;
+mod reverse_match;
 mod scenes;
 mod shortcuts;
 mod signal_scopes;
@@ -101,6 +105,7 @@ pub(super) enum Phase {
     PreviewFrame,
     FrameExport,
     SourceMark(SourceMark),
+    ReverseMatch,
     CopyClips,
     RelinkReview,
     ScopeImage,
@@ -112,6 +117,7 @@ pub(super) enum Phase {
     ExportReview,
     ExportSubmit,
     Markers,
+    PackagePlan,
     WaveProjection,
     ThroughEdits,
     Captions,
@@ -130,6 +136,8 @@ struct View {
     bin: Option<String>,
     bin_query: Option<String>,
     asset_filter: Option<asset_query::Filter>,
+    asset_sort: asset_query::Sort,
+    asset_preset: Option<nw_domain::projects::EntityId>,
     filter_all_bins: bool,
     sequence: Option<String>,
     track: Option<String>,
@@ -145,6 +153,8 @@ impl View {
             bin: None,
             bin_query: None,
             asset_filter: None,
+            asset_sort: asset_query::Sort::default(),
+            asset_preset: None,
             filter_all_bins: false,
             sequence: None,
             track: None,
@@ -156,12 +166,29 @@ impl View {
             show_lanes: false,
         }
     }
+    fn has_asset_view_options(&self) -> bool {
+        self.asset_filter.is_some()
+            || self.asset_sort != asset_query::Sort::default()
+            || self.asset_preset.is_some()
+    }
+    fn clear_asset_view_options(&mut self) {
+        self.asset_filter = None;
+        self.asset_sort = asset_query::Sort::default();
+        self.asset_preset = None;
+        self.filter_all_bins = false;
+    }
     fn bin_page_request(&self) -> (&'static str, Value) {
-        if let Some(filter) = &self.asset_filter {
+        if let Some(preset) = &self.asset_preset {
+            return (
+                asset_query::COMMAND,
+                json!({"bin_id":self.bin,"preset_id":preset,"limit":PAGE}),
+            );
+        }
+        if self.has_asset_view_options() {
             return (
                 asset_query::COMMAND,
                 json!({"bin_id":if self.filter_all_bins { None } else { self.bin.as_deref() },
-                    "filter":filter,"limit":PAGE}),
+                    "filter":self.asset_filter,"sort":self.asset_sort,"limit":PAGE}),
             );
         }
         let mut params = json!({"projection":"bin_page","bin_id":self.bin,"limit":PAGE});
@@ -233,6 +260,7 @@ struct Group {
     viewport: Page<ClipSummary>,
     clip: Option<Clip>,
     clip_enabled: bool,
+    clip_label: Option<nw_domain::projects::asset_labels::LabelId>,
     picture_effects: Vec<ClipEffect>,
     source: Option<Value>,
     bytes: usize,
@@ -296,6 +324,7 @@ pub(super) struct ProjectsUi {
     forms: Forms,
     bin_query_input: String,
     asset_filter_draft: asset_search::Draft,
+    asset_presets: asset_presets::Draft,
     assets: Vec<AssetSummary>,
     assets_cursor: Option<String>,
     assets_snapshot: Option<String>,
@@ -325,6 +354,7 @@ pub(super) struct ProjectsUi {
     track_documents: BTreeMap<TrackExchange, TrackDocument>,
     export_mode: TimelineExportMode,
     export_review: Option<ReviewedMediaPlan>,
+    package_preview: Option<nw_domain::projects::package_plan::Preview>,
     marker_page: Option<Page<MarkerSummary>>,
     marker_edit: Option<nw_domain::projects::EntityId>,
     wave_projection: Option<nw_domain::projects::wave_projection::Projection>,
@@ -341,6 +371,7 @@ impl ProjectsUi {
         if self.marker_edit.take().is_some() {
             self.forms.marker_name.clear();
             self.forms.marker_comment.clear();
+            self.forms.marker_kind = nw_domain::projects::MarkerKind::default();
             self.forms.marker_at = forms::ExactForm::new("0", "1");
             self.forms.marker_length = forms::ExactForm::new("0", "1");
             self.forms.marker_color = "blue".into();
@@ -370,6 +401,7 @@ impl ProjectsUi {
         self.track_documents.clear();
         self.forms.track_imports.clear();
         self.export_review = None;
+        self.package_preview = None;
         self.armed_source = None;
         self.source_patch = source_patch::Draft::default();
         self.import_place = import_place::Draft::default();
@@ -640,10 +672,9 @@ impl WizApp {
             .expect("Ready group")
             .view
             .clone();
-        if view.bin_query != query || view.asset_filter.is_some() {
+        if view.bin_query != query || view.has_asset_view_options() {
             view.bin_query = query;
-            view.asset_filter = None;
-            view.filter_all_bins = false;
+            view.clear_asset_view_options();
             self.project_reselect(view, ctx);
         } else if query.is_none() {
             self.projects.bin_query_input.clear();
@@ -788,6 +819,7 @@ impl WizApp {
         }
         group.view.clip = None;
         group.clip = None;
+        group.clip_label = None;
         group.source = None;
         // Cleared payloads leave a conservative byte upper bound. The only new
         // read must equal the retained summary, so it adds no cached payload.
@@ -821,7 +853,9 @@ impl WizApp {
                     | Phase::ScopeStatistics
                     | Phase::EdlExport
                     | Phase::TrackExport(_)
+                    | Phase::PackagePlan
                     | Phase::SourceMark(_)
+                    | Phase::ReverseMatch
                     | Phase::ExportReview
                     | Phase::ExportSubmit
                     | Phase::Markers
@@ -1248,6 +1282,7 @@ impl WizApp {
                     .open_browser_playback(segment.playback, "Timeline preview");
                 return Ok(());
             }
+            Phase::PackagePlan => return self.accept_collection_preview(result, request, receipt),
             Phase::EdlExport => {
                 let edl: nw_domain::interchange::EdlExport =
                     serde_json::from_value(result).map_err(|error| error.to_string())?;
@@ -1332,6 +1367,9 @@ impl WizApp {
                 return Ok(());
             }
             Phase::ExportReview => return self.accept_timeline_export(result, request),
+            Phase::ReverseMatch => {
+                return self.accept_project_reverse_match(result, request, receipt, ctx);
+            }
             Phase::SourceMark(mark) => {
                 return self.accept_project_source_mark(mark, result, request);
             }
@@ -1468,6 +1506,7 @@ impl WizApp {
                 viewport: Page::empty(),
                 clip: None,
                 clip_enabled: false,
+                clip_label: None,
                 picture_effects: Vec::new(),
                 source: None,
                 bytes,
@@ -1645,6 +1684,11 @@ impl WizApp {
                 validate_stack(&effects).map_err(|error| error.message)?;
                 group.picture_effects = effects;
                 group.clip_enabled = entity["enabled"].as_bool().unwrap_or(true);
+                group.clip_label = entity
+                    .get("label_id")
+                    .map(|label| serde_json::from_value(label.clone()))
+                    .transpose()
+                    .map_err(|error| error.to_string())?;
                 next = Some((
                     Phase::Source,
                     "projects.inspect",
@@ -1769,6 +1813,7 @@ impl WizApp {
                 {
                     group.view.clip = None;
                     group.clip = None;
+                    group.clip_label = None;
                     group.source = None;
                 }
             }

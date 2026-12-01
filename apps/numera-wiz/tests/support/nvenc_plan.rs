@@ -118,7 +118,10 @@ pub(super) async fn strict_nvenc_plan(cli: &Cli, scope: &str, directory: &Path) 
         ["-pix_fmt", "cuda"],
         ["-rc", "constqp"],
         ["-qp", "18"],
-        ["-filter:v", "hflip,format=nv12,hwupload"],
+        [
+            "-filter:v",
+            "hflip,setsar=1/1:max=65535,format=nv12,hwupload",
+        ],
         ["-enc_time_base:v", "1/1000"],
     ] {
         assert!(
