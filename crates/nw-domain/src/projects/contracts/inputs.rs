@@ -208,7 +208,11 @@ pub fn refine(command: &str, mut schema: Value) -> Value {
         "markers.place" | super::super::MARKER_UPDATE => label(field(&mut schema, "name")),
         "markers.remove"
         | "markers.wave_projection"
+        | crate::projects::marker_csv::COMMAND
         | crate::projects::through_edits::COMMAND
+        | crate::projects::source_timecode::COMMAND
+        | crate::projects::source_availability::COMMAND
+        | crate::projects::source_timecode::UPDATE
         | crate::projects::captions::EXPORT
         | crate::projects::captions::UPDATE
         | crate::projects::captions::SPLIT

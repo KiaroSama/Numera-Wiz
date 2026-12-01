@@ -1,10 +1,16 @@
 //! User-wide reservation for one controlled NVIDIA invocation at a time.
+#[cfg(test)]
+mod cancellation_fixture;
 use super::{contended, namespace, open_lock};
 use crate::{
     files::{DirectoryStamp, SourceStamp},
     process::ClosedSession,
     security,
 };
+#[cfg(test)]
+use cancellation_fixture::exercise_active_cancellation;
+#[cfg(test)]
+pub(crate) use cancellation_fixture::run_cancellation_fixture_child;
 use nw_domain::{
     DomainError, Result, avc_export::NvidiaBinding, preview::nvdec, projects::validate_id,
 };
@@ -640,106 +646,4 @@ fn exercise_native_closure(
     assert!(String::from_utf8_lossy(&output.stdout).contains("test"));
     assert!(!path.join("nvidia-device-v1.active").exists());
     assert!(NvidiaReservation::acquire_in_directory(competing, cancel, &path).is_ok());
-}
-
-#[cfg(test)]
-fn exercise_active_cancellation(
-    temporary: &tempfile::TempDir,
-    request: NvidiaReservationRequest,
-    cancel: &CancellationToken,
-) {
-    use crate::process::{
-        AsyncChunkSink, ComputeEnvironment, MediaProcessSession, SeekableInvocationSpec,
-        SessionCharge, SessionPolicy, SinkFuture, StdoutMode,
-    };
-    use std::{sync::Arc, time::Duration};
-    struct FixtureCharge;
-    impl SessionCharge for FixtureCharge {
-        fn mark_uncertain(&mut self) {}
-        fn release(self: Box<Self>, _: &ClosedSession) {}
-    }
-    struct Spawned(Arc<tokio::sync::Notify>);
-    impl AsyncChunkSink for Spawned {
-        fn write<'a>(&'a mut self, _: &'a [u8]) -> SinkFuture<'a> {
-            self.0.notify_one();
-            Box::pin(std::future::ready(Ok(())))
-        }
-        fn finish(&mut self) -> SinkFuture<'_> {
-            Box::pin(std::future::ready(Ok(())))
-        }
-    }
-    let NvidiaReservationRequest::Encode(mut identity) = request else {
-        panic!("The cancellation fixture requires its held encode claim");
-    };
-    let path = security::private_directory(&temporary.path().join("active-closure")).unwrap();
-    let source = fs::canonicalize(&path).unwrap().join("fixture.bin");
-    fs::write(&source, b"held encode-style input").unwrap();
-    let input = crate::files::PinnedMediaSource::capture_resolved(&source).unwrap();
-    let system = PathBuf::from(std::env::var_os("SystemRoot").unwrap());
-    let program =
-        fs::canonicalize(system.join("System32/WindowsPowerShell/v1.0/powershell.exe")).unwrap();
-    let power_shell = crate::files::identity(&program, cancel).unwrap();
-    hex::decode_to_slice(power_shell.sha256, &mut identity.executable_sha256).unwrap();
-    let invocation = SeekableInvocationSpec {
-        program,
-        args: [
-            "-NoProfile",
-            "-NonInteractive",
-            "-Command",
-            "[Console]::Out.Write('ready'); [Console]::Out.Flush(); Start-Sleep -Seconds 30",
-        ]
-        .map(str::to_owned)
-        .into(),
-        executable_sha256: identity.executable_sha256,
-        profile_id: NvidiaReservationIdentity::PROFILE_ID.into(),
-        compute: Some(ComputeEnvironment::nvidia(identity.device.device.as_str()).unwrap()),
-    };
-    let (job, plan) = (identity.job_id.clone(), identity.plan_sha256.clone());
-    let reservation = NvidiaReservation::acquire_in_directory(
-        NvidiaReservationRequest::Encode(identity),
-        cancel,
-        &path,
-    )
-    .unwrap();
-    let ready = Arc::new(tokio::sync::Notify::new());
-    let owned_cancel = cancel.child_token();
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap();
-    let proof = runtime.block_on(async {
-        let process = MediaProcessSession::run_nvidia_lifecycle_fixture(
-            input,
-            invocation,
-            StdoutMode::Binary {
-                sink: Box::new(Spawned(ready.clone())),
-                byte_limit: 1024,
-            },
-            SessionPolicy::byte_fixture()
-                .with_stage_deadline(nw_domain::execution::DeadlinePolicy::Finite { seconds: 15 })
-                .unwrap(),
-            reservation,
-            Box::new(FixtureCharge),
-            owned_cancel.clone(),
-        );
-        let stop = async {
-            tokio::time::timeout(Duration::from_secs(10), ready.notified())
-                .await
-                .unwrap();
-            // Give the session client its separate admission observation before
-            // cancelling the verified active native child.
-            tokio::time::sleep(Duration::from_millis(100)).await;
-            assert!(path.join("nvidia-device-v1.active").is_file());
-            owned_cancel.cancel();
-        };
-        let (settled, ()) = tokio::join!(process, stop);
-        settled.unwrap()
-    });
-    assert_eq!(proof.output.err().unwrap().code, "CANCELLED");
-    let closure = proof.closure.unwrap();
-    assert_eq!((closure.job_id, closure.plan_sha256), (job, plan));
-    assert_eq!(closure.active_processes, 0);
-    assert!(closure.outputs_joined && closure.coordinator_joined && closure.reservation_released);
-    assert!(closure.native_cancellation);
-    assert!(!path.join("nvidia-device-v1.active").exists());
 }

@@ -33,6 +33,7 @@ use nw_domain::{
 pub use preparation::prepare;
 pub use projects::{Bins, Clips, History, Markers, Projects, Sequences, Tracks};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::{
     io::Read,
     path::{Path, PathBuf},

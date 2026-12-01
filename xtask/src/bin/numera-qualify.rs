@@ -511,6 +511,7 @@ mod windows {
         let bin = admitted_components(&candidate, &state, &report)?;
         let nvenc = report
             .nvenc
+            .as_ref()
             .context("Missing NVIDIA encode case observations")?;
         let mut cases = vec![
             json!({"id": policy::PROBES[0], "status": outcome(report.cpu_round_trip)}),

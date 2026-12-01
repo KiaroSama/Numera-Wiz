@@ -235,18 +235,23 @@ impl MediaProcessSession {
         policy: SessionPolicy,
         reservation: crate::claims::NvidiaReservation,
         charge: Box<dyn SessionCharge>,
-        cancel: CancellationToken,
+        fixture: (CancellationToken, tokio::sync::oneshot::Sender<()>),
     ) -> Result<ReservedNvidiaRun> {
-        Self::run_nvidia_session(
-            Some(input),
+        let (cancel, admitted) = fixture;
+        let session = Self::spawn_native(
+            Some(StandardInput::Frozen(Box::new(input))),
             invocation,
             stdout,
             policy,
-            reservation,
             charge,
             cancel,
+            true,
         )
-        .await
+        .await;
+        if session.is_ok() {
+            let _ = admitted.send(());
+        }
+        Self::finish_nvidia_session(session, reservation, policy).await
     }
 
     async fn run_nvidia_session(
@@ -261,6 +266,14 @@ impl MediaProcessSession {
         let input = input.map(|source| StandardInput::Frozen(Box::new(source)));
         let session =
             Self::spawn_native(input, invocation, stdout, policy, charge, cancel, true).await;
+        Self::finish_nvidia_session(session, reservation, policy).await
+    }
+
+    async fn finish_nvidia_session(
+        session: SessionResult<Self>,
+        reservation: crate::claims::NvidiaReservation,
+        policy: SessionPolicy,
+    ) -> Result<ReservedNvidiaRun> {
         let (admitted, outcome) = match session {
             Ok(session) => (true, session.finish().await),
             Err(failure) => (false, Err(failure)),

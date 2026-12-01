@@ -11,7 +11,7 @@ impl Service {
     ) -> Result<Value> {
         let _delivery = self.mutation.lock().map_err(|_| lock_error())?;
         if self
-            .policy(&context)?
+            .policy(context)?
             .as_ref()
             .is_some_and(|policy| !policy.allows_command(registered_inventory::COMMAND))
         {

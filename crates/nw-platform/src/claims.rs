@@ -4,13 +4,13 @@ mod nvidia;
 use crate::{files, security};
 #[cfg(all(windows, target_arch = "x86_64"))]
 pub(crate) use nvidia::ClosureIdentity;
-#[cfg(all(test, windows, target_arch = "x86_64"))]
-pub(crate) use nvidia::reservation_cases;
 #[cfg(all(windows, target_arch = "x86_64"))]
 pub use nvidia::{
     NvidiaCapabilityEncoder, NvidiaDecodeReservationIdentity, NvidiaReservation,
     NvidiaReservationIdentity, NvidiaReservationRequest,
 };
+#[cfg(all(test, windows, target_arch = "x86_64"))]
+pub(crate) use nvidia::{reservation_cases, run_cancellation_fixture_child};
 use nw_domain::{
     DomainError, Result,
     records::{NativeObjectIdentity, NativeObjectKind},
