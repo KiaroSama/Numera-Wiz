@@ -555,7 +555,7 @@ pub fn registry() -> Vec<Descriptor> {
 
 fn build_registry() -> Vec<Descriptor> {
     macro_rules! row {
-        ($id:literal,$label:literal,$class:ident,$params:ty) => {
+        ($id:expr,$label:literal,$class:ident,$params:ty) => {
             Descriptor {
                 descriptor_schema_version: 2,
                 id: $id.into(),

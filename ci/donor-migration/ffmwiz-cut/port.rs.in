@@ -98,10 +98,11 @@ pub fn plan_cut_intervals(
     }
 
     let duration = nonnegative(duration);
-    let pairs = cuts.chunks_exact(2).map(|pair| Interval {
-        start: pair[0],
-        end: pair[1],
-    });
+    let pairs = cuts
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|&[start, end]| Interval { start, end });
     let normalized = normalize(pairs, duration);
     let kept = invert(&normalized, duration);
     let segment = Interval {

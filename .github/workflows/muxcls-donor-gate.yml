@@ -109,8 +109,10 @@ jobs:
             --normalize 'muxcls-log-clock=[0-9]{4}-[0-9]{2}-[0-9]{2}_[0-9]{2}-[0-9]{2}-[0-9]{2}_UTC' \
             --json -- python3 MuxCls.py > "$evidence/original-app-record.json"
           rust-anything app replay "$donor" --json > "$evidence/original-app-replay.json"
-          jq -e '.ok and .passed == 4 and .total == 4 and .skipped == 0' \
-            "$evidence/original-app-replay.json" > /dev/null
+          jq -e '
+            .build == ["python3", "MuxCls.py"] and .passed == 4 and .total == 4
+            and .skipped == 0 and .failures == [] and has("fallback") and .fallback == null
+          ' "$evidence/original-app-replay.json" > /dev/null
           rust-anything build "$unit" 2>&1 | tee "$evidence/build.log"
           cp "$unit/Cargo.lock" "$evidence/Cargo.lock"
           rust-anything diff "$unit" --json > "$evidence/diff.json"

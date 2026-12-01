@@ -5,8 +5,11 @@ intersection with the unchanged `ffmwiz/core/timeline.py` at
 `661a0d240ee29ca7cda496b635ae8c50e43d916b`. The original adapter only
 exposes the donor's tuple arguments and responses as arrays of paired numbers;
 its empty response records malformed pairs and nonfinite coordinates. The
-adapter, PyO3 module and all build outputs live under the runner's temporary
-folder. None is needed by the Numera Wiz runtime.
+workflow embeds the three unchanged donor function definitions in the recorded
+unit and verifies their ASTs. Rust Anything counts the functions actually being
+ported in its size check. The workflow also checks the generated PyO3 conversion
+file's SHA-256 before updating one fixed-width UTF-16 iterator for Clippy 1.100.
+The adapter, PyO3 module and build outputs live under the runner's temporary folder.
 
 The original capture contains 295 admitted interval projections and 231
 boundary rejections. It includes disjoint cuts, reversed and out-of-range
