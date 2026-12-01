@@ -68,6 +68,11 @@ publication or compensation. Forced disconnects still leave outcome uncertainty.
 
 ## Typed calls and retries
 
+Call `cover.extract` with the registered `asset_id` and the absolute
+`stream_index` of a PNG or JPEG attached picture in Matroska or MP4-family
+media. The response includes up to 96 KiB of original encoded image bytes
+as Base64 and their SHA-256 digest.
+
 To read registered video signaling, call `video-signaling.inspect` with
 `{"asset_id":"REGISTERED_ID","stream_index":0}`. The original timed
 stream's response carries observed declarations and a source digest.
@@ -486,6 +491,8 @@ job cancellation. SDK request cancellation retains its independent lifetime.
 ## Project context
 
 The [project/edit/history commands](PROJECTS.md) use the same backend as CLI.
+Use [sequence marker navigation](SEQUENCE_MARKER_NAVIGATION.md) to resolve the
+previous or next marker without changing the project.
 `projects.list` is a context-free query, exposed by the same registry through
 stdio and HTTP. Call it with `{"params":{"limit":64}}`; omit `context.project`,
 `replay_scope` and `idempotency_key`. It returns no durable receipt. Optional
@@ -641,9 +648,10 @@ ID and hash with `jobs.submit`. Execution checks the staged cues and returns
 
 
 `audio.edit` reviews ordered sample intervals and per-piece reversal and
-tempo for one registered PCM s16le stream. It returns exact unity-tempo
-sample counts and a reviewed duration tolerance for tempo changes. It
-produces signed 16-bit WAVE or lossless FLAC in `.mka`. Use `commands.schema` to inspect
+tempo for one registered signed 16-bit stream. Inputs include PCM in WAVE
+or Matroska and original 16-bit FLAC in FLAC or Matroska. The plan returns
+exact unity-tempo sample counts and a duration tolerance for tempo changes.
+It produces signed 16-bit WAVE or lossless FLAC in `.mka`. Use `commands.schema` to inspect
 the typed input and `jobs.submit` to execute a reviewed plan.
 
 

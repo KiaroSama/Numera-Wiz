@@ -199,6 +199,39 @@ impl Service {
                     self.export_project_markers(&context, &request, commands::parse(params)?)?;
                 return Ok(Response::success(&request.request_id, value(&export)?).bounded());
             }
+            nw_domain::projects::marker_navigation::COMMAND => {
+                use nw_domain::projects::marker_navigation::{Input, Neighbor};
+                let input: Input = commands::parse(params)?;
+                let project = request.project.as_ref().ok_or_else(|| {
+                    domain::invalid("Marker navigation requires a project context")
+                })?;
+                let _acceptance = self.mutation.lock().map_err(|_| lock_error())?;
+                if self
+                    .policy(&context)?
+                    .is_some_and(|profile| !profile.allows_command(&request.command.id))
+                {
+                    return Err(DomainError::new(
+                        "PERMISSION_DENIED",
+                        "Marker navigation permission changed",
+                    ));
+                }
+                let read = self.read_project(&context, &project.id, ObjectAction::Read)?;
+                if read.header().revision != input.revision {
+                    return Err(DomainError::new(
+                        "STALE_REVISION",
+                        "The marker navigation project revision changed",
+                    ));
+                }
+                let (frame_rate, marker) =
+                    read.neighboring_marker(&input.sequence_id, input.at, input.direction)?;
+                let found = Neighbor {
+                    project_id: read.header().id.clone(),
+                    selection: input,
+                    frame_rate,
+                    marker,
+                };
+                return Ok(Response::success(&request.request_id, value(&found)?).bounded());
+            }
             "markers.wave_projection" => {
                 drop(guard);
                 return self.wave_marker_projection(

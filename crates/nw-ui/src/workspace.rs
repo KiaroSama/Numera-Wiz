@@ -4,6 +4,7 @@ use super::*;
 impl eframe::App for WizApp {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.projects.program_save.receive();
+        self.source_preview.save.receive();
         let saved = self.save_inbox.lock().ok().and_then(|mut slot| slot.take());
         if let Some(saved) = saved {
             self.save_control = None;

@@ -1,4 +1,4 @@
-//! Copy original attached-picture packets from the admitted held Matroska.
+//! Copy an original attached picture from a held Matroska or MP4-family source.
 use super::identities;
 use crate::{Engine, admission, blocking};
 use nw_domain::{
@@ -25,12 +25,6 @@ impl Engine {
             expected,
             length,
         } = admission::registered_asset(asset, source, cancel.clone()).await?;
-        if input.demuxer != "matroska" {
-            return Err(DomainError::new(
-                "SOURCE_CHANGED",
-                "The held source differs from the original Matroska container",
-            ));
-        }
         let mut args = [
             "-v",
             "error",

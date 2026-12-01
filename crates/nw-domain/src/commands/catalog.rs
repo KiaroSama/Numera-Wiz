@@ -158,6 +158,7 @@ pub const ACTIVE_COMMANDS: &[&str] = &[
     crate::projects::through_edits::COMMAND,
     "markers.wave_projection",
     crate::projects::marker_csv::COMMAND,
+    crate::projects::marker_navigation::COMMAND,
     "history.undo",
     "history.redo",
     "maintenance.plan",

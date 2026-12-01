@@ -1,10 +1,41 @@
 //! Sample-domain cuts, ordered edits and pitch-preserving tempo changes.
-use crate::{DomainError, Result};
+use crate::{
+    DomainError, Result,
+    mux::{Stream, StreamKind},
+    records::MediaProbe,
+};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 const MAX_OUTPUT_BYTES: u64 = 512 * 1024 * 1024;
 const MAX_REVERSE_BYTES: u64 = 64 * 1024 * 1024;
+
+pub fn original_s16_flac(probe: &MediaProbe, stream: &Stream) -> bool {
+    matches!(probe.format.as_str(), "flac" | "matroska" | "matroska,webm")
+        && stream.kind == StreamKind::Audio
+        && stream.codec == "flac"
+        && !stream.attached_picture()
+        && probe
+            .stream_details
+            .get(&stream.index)
+            .is_some_and(|details| {
+                details["sample_fmt"] == "s16"
+                    && details["bits_per_raw_sample"] == "16"
+                    && matches!(
+                        (
+                            details["channels"].as_u64(),
+                            details["channel_layout"].as_str()
+                        ),
+                        (Some(1), Some("mono"))
+                            | (Some(2), Some("stereo"))
+                            | (Some(6), Some("5.1"))
+                    )
+                    && details["sample_rate"]
+                        .as_str()
+                        .and_then(|value| value.parse::<u32>().ok())
+                        .is_some_and(|rate| (8000..=192000).contains(&rate))
+            })
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]

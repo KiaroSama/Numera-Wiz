@@ -62,6 +62,7 @@ impl WizApp {
                 self.timeline_preview(ui, &group);
                 self.timeline_clipboard_controls(ui, &group);
                 self.project_through_edit_controls(ui, &group);
+                self.sequence_marker_navigation_without_clip(ui, &group);
                 return;
             }
         }
@@ -165,6 +166,7 @@ impl WizApp {
         if group.clip.is_none() {
             self.project_selected_clip_labels(ui, &group);
             self.project_through_edit_controls(ui, &group);
+            self.sequence_marker_navigation_without_clip(ui, &group);
             return;
         }
         ui.add_enabled_ui(edit_ready, |ui| {

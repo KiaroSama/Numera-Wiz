@@ -380,7 +380,7 @@ pub(super) fn rows() -> Vec<Descriptor> {
         ),
         row!(
             "audio.edit",
-            "Review ordered PCM cuts, reversal and pitch-preserving tempo for WAVE or Matroska FLAC",
+            "Review ordered signed 16-bit PCM or FLAC cuts, reversal and tempo for WAVE or Matroska FLAC",
             Query,
             crate::audio_edit::EditInput
         ),
@@ -416,7 +416,7 @@ pub(super) fn rows() -> Vec<Descriptor> {
         ),
         row!(
             crate::cover_extract::COMMAND,
-            "Extract one original attached Matroska cover image",
+            "Extract one original cover from a Matroska or MP4-family source",
             Query,
             crate::cover_extract::Input
         ),

@@ -19,11 +19,13 @@ const BIN: &str = "10000000-0000-4000-8000-000000000002";
 const TICKET: &str = "10000000-0000-4000-8000-000000000003";
 
 type ProgramSaveCall = (Request, Arc<SaveControl>, DocumentReply);
+type SourceSaveCall = (Request, String, Arc<SaveControl>, DocumentReply);
 
 #[derive(Default)]
 struct MockJsonClient {
     requests: Mutex<VecDeque<(Request, Reply)>>,
     program_saves: Mutex<Vec<ProgramSaveCall>>,
+    source_saves: Mutex<Vec<SourceSaveCall>>,
     intake: Mutex<Option<Reply>>,
 }
 impl CommandClient for MockJsonClient {
@@ -41,6 +43,18 @@ impl CommandClient for MockJsonClient {
         _: SaveReply,
     ) {
         panic!("Controller fixture must not invoke artifact delivery");
+    }
+    fn save_source_preview(
+        &self,
+        request: Request,
+        source_sha256: String,
+        control: Arc<SaveControl>,
+        reply: DocumentReply,
+    ) {
+        self.source_saves
+            .lock()
+            .unwrap()
+            .push((request, source_sha256, control, reply));
     }
     fn save_program_preview(
         &self,

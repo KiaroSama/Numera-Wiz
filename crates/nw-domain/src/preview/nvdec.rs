@@ -9,9 +9,6 @@ use crate::{
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-/// Enabled only after the native held lifecycle passes on the exact candidate.
-pub const OWNER_ROUTE_ENABLED: bool = false;
-
 pub const PROFILE_ID: &str = "h264-nvdec-8bit-matroska-preview-v1";
 const MAX_SOURCE_BYTES: u64 = 1024 * 1024;
 pub const MAX_PIXELS: u64 = 1920 * 1080;

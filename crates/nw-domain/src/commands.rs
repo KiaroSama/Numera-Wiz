@@ -222,6 +222,7 @@ fn project_context(id: &str) -> ProjectContextRule {
         | crate::projects::clipboard::COPY
         | "markers.wave_projection"
         | crate::projects::marker_csv::COMMAND
+        | crate::projects::marker_navigation::COMMAND
         | crate::projects::through_edits::COMMAND
         | crate::projects::reverse_match::COMMAND
         | crate::projects::source_timecode::COMMAND

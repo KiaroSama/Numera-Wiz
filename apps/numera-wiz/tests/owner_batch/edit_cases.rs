@@ -1,6 +1,9 @@
 //! Verify finite audio edits, packet joins and variable picture clocks.
 use super::*;
 
+#[path = "edit_cases/flac_input.rs"]
+mod flac_input;
+
 pub(super) async fn multirange_audio_edits(parent: &Path) -> Value {
     let components = std::path::PathBuf::from(
         std::env::var_os("NW_CAPTION_COMPONENTS")
@@ -252,8 +255,10 @@ pub(super) async fn multirange_audio_edits(parent: &Path) -> Value {
             json!({"tempo_percent":percent,"observed_hz":measured,"output_samples":tones.len()}),
         );
     }
+    let flac_input = flac_input::exercise(&cli, &scope, &directory, &raw_path, &samples).await;
     json!({"job":job["job_id"],"samples":6588,"channel_layout":"5.1","bit_exact_expected_pcm":true,
-        "flac_matroska":{"job":flac_job["job_id"],"bit_exact_expected_pcm":true},"tempo":tempo_facts})
+        "flac_matroska":{"job":flac_job["job_id"],"bit_exact_expected_pcm":true},"tempo":tempo_facts,
+        "flac_input":flac_input})
 }
 
 pub(super) async fn packet_join(parent: &Path) -> Value {

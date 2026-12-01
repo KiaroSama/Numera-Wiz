@@ -69,6 +69,7 @@ pub(super) async fn sequence_markers(cli: &Cli, project: &str, sequence: &str) {
         &first["result"]["items"][0],
     )
     .await;
+    verify_marker_navigation(cli, project, sequence, id).await;
     edit(
         cli,
         scope,
@@ -107,6 +108,49 @@ pub(super) async fn sequence_markers(cli: &Cli, project: &str, sequence: &str) {
     )
     .await;
     assert_eq!(cli.raw(&query("8")).await["result"]["items"], json!([]));
+}
+
+async fn verify_marker_navigation(cli: &Cli, project: &str, sequence: &str, marker: &Value) {
+    let (typed, code) = cli
+        .human(&[
+            "markers",
+            "navigate",
+            "--project",
+            project,
+            "--sequence",
+            sequence,
+            "--revision",
+            "5",
+            "--at",
+            "1/8",
+            "--direction",
+            "next",
+        ])
+        .await;
+    assert_eq!(code, 0, "{}", typed["error"]);
+    assert!(typed["receipt_id"].is_null());
+    let selection = json!({
+        "sequence_id":sequence,"revision":"5","at":{"num":"1","den":"8"},"direction":"next",
+    });
+    let mut request = Request::query("markers.navigate", selection.clone());
+    request.project = Some(ProjectRef {
+        id: project.into(),
+        expected_revision: None,
+    });
+    let raw = cli.raw(&request).await;
+    assert_eq!(raw["ok"], true, "{}", raw["error"]);
+    assert_eq!(raw["result"], typed["result"]);
+    assert_eq!(
+        raw["result"],
+        json!({
+            "project_id":project,"selection":selection,"frame_rate":{"num":"4","den":"1"},
+            "marker":{"id":marker,"at":{"num":"1","den":"4"}},
+        })
+    );
+    request.params["at"] = json!({"num":"1","den":"4"});
+    let equal = cli.raw(&request).await;
+    assert_eq!(equal["ok"], true, "{}", equal["error"]);
+    assert!(equal["result"]["marker"].is_null());
 }
 
 async fn verify_marker_csv(cli: &Cli, project: &str, sequence: &str, marker: &str, item: &Value) {

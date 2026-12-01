@@ -208,42 +208,22 @@ impl nw_ui::CommandClient for NativeUiClient {
             reply(saved.map_err(|error| error.to_string()));
         });
     }
+    fn save_source_preview(
+        &self,
+        capture: Request,
+        source_sha256: String,
+        control: std::sync::Arc<nw_domain::download::SaveControl>,
+        reply: nw_ui::client::DocumentReply,
+    ) {
+        self.save_preview_file(capture, Some(source_sha256), control, reply);
+    }
     fn save_program_preview(
         &self,
         capture: Request,
         control: std::sync::Arc<nw_domain::download::SaveControl>,
         reply: nw_ui::client::DocumentReply,
     ) {
-        let Some(output) = rfd::FileDialog::new()
-            .set_title("Save program preview")
-            .set_file_name("program-preview.mp4")
-            .add_filter("MP4 video", &["mp4"])
-            .save_file()
-        else {
-            drop(nw_domain::download::SaveSession(control));
-            reply(Err("Save cancelled".into()));
-            return;
-        };
-        let client = self.client.clone();
-        self.runtime.spawn(async move {
-            let result = async {
-                let response = client.save_preview(&capture, &output, &control).await?;
-                if !response.ok {
-                    return Err(response
-                        .error
-                        .unwrap_or_else(|| {
-                            nw_domain::DomainError::new(
-                                "INVALID_RESPONSE",
-                                "The owner rejected the program manifest without an error",
-                            )
-                        })
-                        .into());
-                }
-                Ok::<_, anyhow::Error>(output.display().to_string())
-            }
-            .await;
-            reply(result.map_err(|error| error.to_string()));
-        });
+        self.save_preview_file(capture, None, control, reply);
     }
     fn can_select_owner_nvdec(&self) -> bool {
         cfg!(all(windows, target_arch = "x86_64")) && self.client.profile.is_none()
@@ -257,6 +237,54 @@ impl nw_ui::CommandClient for NativeUiClient {
                 .await
                 .map_err(|error| error.to_string());
             reply(response);
+        });
+    }
+}
+
+impl NativeUiClient {
+    fn save_preview_file(
+        &self,
+        capture: Request,
+        source_sha256: Option<String>,
+        control: std::sync::Arc<nw_domain::download::SaveControl>,
+        reply: nw_ui::client::DocumentReply,
+    ) {
+        let (title, filename) = if source_sha256.is_some() {
+            ("Save source preview", "source-preview.mp4")
+        } else {
+            ("Save program preview", "program-preview.mp4")
+        };
+        let Some(output) = rfd::FileDialog::new()
+            .set_title(title)
+            .set_file_name(filename)
+            .add_filter("MP4 video", &["mp4"])
+            .save_file()
+        else {
+            drop(nw_domain::download::SaveSession(control));
+            reply(Err("Save cancelled".into()));
+            return;
+        };
+        let client = self.client.clone();
+        self.runtime.spawn(async move {
+            let result = async {
+                let response = client
+                    .save_preview(&capture, &output, source_sha256.as_deref(), &control)
+                    .await?;
+                if !response.ok {
+                    return Err(response
+                        .error
+                        .unwrap_or_else(|| {
+                            nw_domain::DomainError::new(
+                                "INVALID_RESPONSE",
+                                "The owner rejected the preview without an error",
+                            )
+                        })
+                        .into());
+                }
+                Ok::<_, anyhow::Error>(output.display().to_string())
+            }
+            .await;
+            reply(result.map_err(|error| error.to_string()));
         });
     }
 }

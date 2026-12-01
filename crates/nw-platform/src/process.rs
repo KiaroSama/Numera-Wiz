@@ -13,6 +13,8 @@ pub use media_session::{
     SessionId, SessionOutput, SessionPolicy, SessionResult, Settlement, SinkFuture, StdoutMode,
     reconcile_finished_sessions, session_registry_status,
 };
+#[cfg(all(windows, target_arch = "x86_64"))]
+pub use media_session::{NativeWindowObservation, observe_native_window};
 #[cfg(test)]
 pub(crate) static RELAY_CASE_GATE: std::sync::Mutex<()> = std::sync::Mutex::new(());
 #[cfg(all(test, windows))]

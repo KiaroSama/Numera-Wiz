@@ -569,6 +569,12 @@ pub(super) fn rows() -> Vec<Descriptor> {
             crate::projects::marker_csv::Input
         ),
         row!(
+            crate::projects::marker_navigation::COMMAND,
+            "Find the previous or next marker start at an exact sequence playhead",
+            Query,
+            crate::projects::marker_navigation::Input
+        ),
+        row!(
             "markers.wave_projection",
             "Project original WAVE cues through a committed audio occurrence",
             Query,

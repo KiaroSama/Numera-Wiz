@@ -331,6 +331,7 @@ impl WizApp {
                     | Phase::ExportSubmit
                     | Phase::Markers
                     | Phase::MarkerCsv
+                    | Phase::MarkerNavigation
                     | Phase::WaveProjection
                     | Phase::ThroughEdits
                     | Phase::Captions,

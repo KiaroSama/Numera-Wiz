@@ -118,9 +118,9 @@ Scroll to the end of Stream Cleanup for these controls.
   contact sheet…**. The five tiles show the original frames containing 10, 25,
   50, 75, and 90 percent of the duration. Each row gives the frame index and
   exact presentation time.
-- **Attached cover** saves a supported original Matroska PNG or JPEG cover.
-  Select its original stream, choose **Prepare cover image**, then **Save
-  original cover…** to preserve the image bytes.
+- **Attached cover** saves an original PNG or JPEG cover from a registered
+  Matroska or MP4-family source. Select its original stream, choose **Prepare
+  cover image**, then **Save original cover…** to preserve the image bytes.
 - **Add cover** reviews a new Matroska output from a timed source and a
   separately registered PNG or JPEG. When the source has exactly one supported
   trailing cover, **Edit cover** offers **Review cover removal** and **Review
@@ -151,6 +151,13 @@ To remove chapters from an output, clear **Chapters** in **Preservation**
 before reviewing the cleanup plan.
 
 ## Source frame preview
+
+To keep the first two seconds of the selected video stream, choose **Save
+two-second source preview…** in **Source frame preview**. Choose **No sound**
+or a listed stereo 48 kHz audio stream. The saved MP4 uses the same source
+segment as `media preview-segment --out`. Choose a new path in the desktop app
+or an empty file in a browser with the File System Access save picker. The
+client verifies the saved bytes against the preview before reporting success.
 
 Open **Source frame preview** in the Stream Cleanup form. Select an original
 video stream and a zero-based frame index, then choose **Decode frame**. The
@@ -314,6 +321,11 @@ folder review. The
 folder-derived review awaits hosted interaction evidence.
 
 
+## Sequence marker navigation
+
+Use [Timeline markers](SEQUENCE_MARKER_NAVIGATION.md) to move the playhead
+to a previous or next marker in the active sequence.
+
 ## Project clip groups
 
 Open Projects and a sequence to use the shared native/browser timeline. Select
@@ -419,8 +431,9 @@ the BT.709 tone map and enter the source peak in nits. Enter a new
 Matroska destination, review the plan, and run the job.
 
 
-In **Edit PCM audio samples**, select the original audio stream and a new
-`.wav` or `.mka` destination. Enter the sample intervals in playback order.
+In **Edit audio samples**, select an original signed 16-bit PCM or FLAC
+stream and a new `.wav` or `.mka` destination. Enter the sample intervals
+in playback order.
 Choose reverse and tempo for each interval. Review the output sample count
 and run the job. `.mka` saves the result as lossless FLAC.
 

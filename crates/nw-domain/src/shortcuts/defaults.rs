@@ -127,6 +127,22 @@ pub const DEFAULTS: &[DefaultBinding] = &[
         None,
     ),
     binding(
+        PreviousMarker,
+        "Go to previous marker",
+        Timeline,
+        chord(M, true, false, true),
+        Some(chord(M, false, true, false)),
+        Some(crate::projects::marker_navigation::COMMAND),
+    ),
+    binding(
+        NextMarker,
+        "Go to next marker",
+        Timeline,
+        chord(M, false, false, true),
+        None,
+        Some(crate::projects::marker_navigation::COMMAND),
+    ),
+    binding(
         BackFrame,
         "Previous frame",
         Timeline,

@@ -216,7 +216,11 @@ pub(super) async fn exercise_admission_boundaries(service: &Arc<Service>, scope:
         (
             service.owner(),
             required_decode.clone(),
-            "GPU_ROUTE_UNAVAILABLE",
+            if cfg!(all(windows, target_arch = "x86_64")) {
+                "OBJECT_NOT_FOUND"
+            } else {
+                "GPU_ROUTE_UNAVAILABLE"
+            },
         ),
         (
             service.owner(),

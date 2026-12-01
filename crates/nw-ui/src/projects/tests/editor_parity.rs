@@ -7,6 +7,7 @@ pub(super) fn cases() {
     clip_rename_captures_one_committed_clip();
     timeline_export_modes_match_canonical_requests();
     program_save_keeps_the_selected_range();
+    source_save_keeps_the_selected_streams_and_digest();
     #[cfg(not(target_arch = "wasm32"))]
     native_monitor_lease_discards_expired_pixels();
     picture_effect_controls_match_canonical_requests();
@@ -205,6 +206,42 @@ fn program_save_keeps_the_selected_range() {
     app.mark_project_command_stale(PROJECT);
     app.start_project_program_save(&ctx);
     assert!(app.projects.stale && port.program_saves.lock().unwrap().is_empty());
+}
+
+fn source_save_keeps_the_selected_streams_and_digest() {
+    let (mut app, port, ctx) = boot();
+    let mut asset = fixture_asset();
+    asset.identity.sha256 = "19".repeat(32);
+    asset.probe.streams.push(nw_domain::mux::Stream {
+        index: 11,
+        kind: nw_domain::mux::StreamKind::Audio,
+        codec: "flac".into(),
+        tags: Default::default(),
+        dispositions: Default::default(),
+    });
+    asset
+        .probe
+        .stream_details
+        .insert(11, json!({"sample_rate":"48000","channel_layout":"stereo"}));
+    app.start_source_preview_save(&asset, 7, Some(11), &ctx);
+    app.start_source_preview_save(&asset, 8, None, &ctx);
+    let (request, source_sha256, control, reply) = {
+        let mut saves = port.source_saves.lock().unwrap();
+        assert_eq!(saves.len(), 1);
+        saves.pop().unwrap()
+    };
+    assert_eq!(request.command.id, "previews.source_segment");
+    assert_eq!(
+        request.params,
+        json!({"asset_id":asset.id,"video_stream":7,"audio_stream":11})
+    );
+    assert_eq!(source_sha256, asset.identity.sha256);
+    assert!(request.project.is_none() && request.idempotency_key.is_none() && port.empty());
+    app.source_preview = Default::default();
+    assert!(control.is_cancelling());
+    reply(Err("Source selection changed".into()));
+    app.source_preview.save.receive();
+    assert!(!app.source_preview.save.active());
 }
 
 fn picture_effect_controls_match_canonical_requests() {

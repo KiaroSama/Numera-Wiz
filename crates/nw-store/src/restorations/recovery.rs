@@ -6,7 +6,7 @@ use super::{
 };
 use crate::{
     RECORDS, Store, decode, encode,
-    generations::{self, Activation, RootLease},
+    generations::{self, RootLease},
     media_generations::LifecycleTiming,
     restoration_control::{self as control, ExposureBarrier},
     storage, versions,

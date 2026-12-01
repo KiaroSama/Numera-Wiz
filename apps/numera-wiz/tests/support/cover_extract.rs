@@ -1,6 +1,9 @@
 //! Exercise original cover extraction through the human CLI and canonical MCP query.
 
-use super::{Cli, accepted, packets};
+#[path = "cover_extract/mp4.rs"]
+mod mp4;
+
+use super::{Cli, Peer, accepted, packets};
 use nw_domain::{commands::Request, cover_extract::COMMAND, projects::hash};
 use rmcp::{ServiceExt, model::CallToolRequestParams, transport::TokioChildProcess};
 use serde_json::{Value, json};
@@ -106,7 +109,6 @@ pub(super) async fn journey(parent: &Path) -> Value {
     )
     .await;
     let original_source = std::fs::read(&media).unwrap();
-    let physical = packets(&components, &media).await;
     let cli = Cli {
         data: root.join("state"),
         components,
@@ -135,6 +137,54 @@ pub(super) async fn journey(parent: &Path) -> Value {
         json!({"replay_scope":scope["replay_scope"],"idempotency_key":"register-attachment-fixture"})
     );
     let id = asset["id"].as_str().unwrap();
+    let images = check_images(&cli, &mcp, id, &media, &root, &originals).await;
+    let mp4_facts = mp4::exercise(
+        &cli,
+        &mcp,
+        scope["replay_scope"].as_str().unwrap(),
+        &root,
+        [&png, &jpeg, &large],
+        &originals,
+    )
+    .await;
+    mcp.cancel().await.unwrap();
+
+    for (index, code) in [
+        (0, "COVER_UNSUPPORTED"),
+        (4, "COVER_UNSUPPORTED"),
+        (3, "RESOURCE_LIMIT"),
+    ] {
+        assert_rejected(&cli, id, index, code).await;
+    }
+    assert_eq!(std::fs::read(&media).unwrap(), original_source);
+    let mut changed_source = original_source;
+    changed_source.push(0);
+    std::fs::write(&media, changed_source).unwrap();
+    let rejected = cli
+        .raw(&Request::query(
+            COMMAND,
+            json!({"asset_id":id,"stream_index":1}),
+        ))
+        .await;
+    assert_eq!(rejected["ok"], false, "{rejected}");
+    assert_eq!(rejected["error"]["code"], "SOURCE_CHANGED", "{rejected}");
+
+    json!({"images":images,"expected_absolute_indices":[1,2],"timed_video_rejected":true,
+        "oversized_image_rejected":true,"ordinary_attachment_rejected":true,
+        "original_bytes_unchanged":true,"changed_original_rejected":true,"cli_and_mcp_identical":true,
+        "mp4":mp4_facts})
+}
+
+async fn check_images(
+    cli: &Cli,
+    mcp: &Peer,
+    id: &str,
+    source: &Path,
+    root: &Path,
+    originals: &[Vec<u8>],
+) -> Vec<Value> {
+    let physical = packets(&cli.components, source).await;
+    let source_digest = hash(&std::fs::read(source).unwrap());
     let mut images = Vec::new();
     for (index, extension, expected) in [(1, "png", &originals[0]), (2, "jpg", &originals[1])] {
         let output = root.join(format!("original.{extension}"));
@@ -163,39 +213,19 @@ pub(super) async fn journey(parent: &Path) -> Value {
         assert_eq!(&sdk, image);
         assert_eq!(image["selection"], selection);
         assert_eq!(image["encoded_sha256"], digest);
-        assert_eq!(image["source_sha256"], hash(&original_source));
+        assert_eq!(image["source_sha256"], source_digest);
         assert_eq!(
             image["component_sha256"],
             hash(&std::fs::read(cli.components.join("ffmpeg")).unwrap())
         );
         images.push(json!({"index":index,"bytes":expected.len(),"sha256":digest}));
     }
-    mcp.cancel().await.unwrap();
+    images
+}
 
-    for (index, code) in [
-        (0, "COVER_UNSUPPORTED"),
-        (4, "COVER_UNSUPPORTED"),
-        (3, "RESOURCE_LIMIT"),
-    ] {
-        let params = json!({"asset_id":id,"stream_index":index});
-        let rejected = cli.raw(&Request::query(COMMAND, params)).await;
-        assert_eq!(rejected["ok"], false, "{rejected}");
-        assert_eq!(rejected["error"]["code"], code, "{rejected}");
-    }
-    assert_eq!(std::fs::read(&media).unwrap(), original_source);
-    let mut changed_source = original_source;
-    changed_source.push(0);
-    std::fs::write(&media, changed_source).unwrap();
-    let rejected = cli
-        .raw(&Request::query(
-            COMMAND,
-            json!({"asset_id":id,"stream_index":1}),
-        ))
-        .await;
+async fn assert_rejected(cli: &Cli, asset_id: &str, stream_index: u32, code: &str) {
+    let params = json!({"asset_id":asset_id,"stream_index":stream_index});
+    let rejected = cli.raw(&Request::query(COMMAND, params)).await;
     assert_eq!(rejected["ok"], false, "{rejected}");
-    assert_eq!(rejected["error"]["code"], "SOURCE_CHANGED", "{rejected}");
-
-    json!({"images":images,"expected_absolute_indices":[1,2],"timed_video_rejected":true,
-        "oversized_image_rejected":true,"ordinary_attachment_rejected":true,
-        "original_bytes_unchanged":true,"changed_original_rejected":true,"cli_and_mcp_identical":true})
+    assert_eq!(rejected["error"]["code"], code, "{rejected}");
 }

@@ -35,11 +35,11 @@ impl Input {
             .streams
             .iter()
             .find(|stream| stream.index == self.stream_index)
-            .and_then(|stream| ImageFormat::for_stream(&asset.probe.format, stream))
+            .and_then(|stream| ImageFormat::for_extraction(&asset.probe.format, stream))
             .ok_or_else(|| {
                 DomainError::new(
                     "COVER_UNSUPPORTED",
-                    "Select a PNG or JPEG attached picture in the registered Matroska original",
+                    "Select a PNG or JPEG attached picture in a registered Matroska or MP4-family source",
                 )
             })
     }
@@ -53,11 +53,24 @@ pub enum ImageFormat {
 }
 
 impl ImageFormat {
+    /// The cover editing route admits only Matroska sources.
     pub fn for_stream(container: &str, stream: &Stream) -> Option<Self> {
-        if !matches!(container, "matroska" | "matroska,webm")
-            || stream.kind != StreamKind::Video
-            || !stream.attached_picture()
-        {
+        if !matches!(container, "matroska" | "matroska,webm") {
+            return None;
+        }
+        Self::attached_image(stream)
+    }
+
+    pub fn for_extraction(container: &str, stream: &Stream) -> Option<Self> {
+        if matches!(container, "mov" | "mov,mp4,m4a,3gp,3g2,mj2") {
+            Self::attached_image(stream)
+        } else {
+            Self::for_stream(container, stream)
+        }
+    }
+
+    fn attached_image(stream: &Stream) -> Option<Self> {
+        if stream.kind != StreamKind::Video || !stream.attached_picture() {
             return None;
         }
         match stream.codec.as_str() {

@@ -55,7 +55,7 @@ pub(super) async fn save_response(
     path: &Path,
 ) -> Result<()> {
     let control = Arc::new(SaveControl::default());
-    let mut transfer = std::pin::pin!(client.save_preview(&request, path, &control));
+    let mut transfer = std::pin::pin!(client.save_preview(&request, path, None, &control));
     let outcome = tokio::select! {
         biased;
         result = &mut transfer => result,

@@ -15,6 +15,7 @@ mod gif_export;
 mod import_place;
 mod lanes;
 mod marker_csv;
+mod marker_navigation;
 mod navigation;
 mod notes;
 mod owner_responses;
@@ -128,6 +129,7 @@ pub(super) enum Phase {
     ExportSubmit,
     Markers,
     MarkerCsv,
+    MarkerNavigation,
     PackagePlan,
     WaveProjection,
     ThroughEdits,
@@ -362,7 +364,7 @@ pub(super) struct ProjectsUi {
     scope_statistics: Option<nw_domain::scopes::StatisticsResult>,
     #[cfg(not(target_arch = "wasm32"))]
     native_picture: Option<NativePictureView>,
-    pub(super) program_save: program_save::ProgramSave,
+    pub(super) program_save: crate::preview_save::PreviewSave,
     edl: Option<nw_domain::interchange::EdlExport>,
     track_documents: BTreeMap<TrackExchange, TrackDocument>,
     export_mode: TimelineExportMode,

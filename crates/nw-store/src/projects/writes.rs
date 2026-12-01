@@ -230,7 +230,6 @@ fn patch_sources(patch: &ProjectPatch) -> Result<Vec<EntityId>> {
     }
     Ok(ids.into_iter().collect())
 }
-type EntityPair = (Option<EntityEnvelope>, Option<EntityEnvelope>);
 pub(super) fn index_rows(
     table: &impl ReadableTable<&'static str, &'static [u8]>,
     header: &ProjectHeader,

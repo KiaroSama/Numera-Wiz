@@ -117,6 +117,63 @@ pub(super) async fn verify_cli_preview_saves(
         assert_eq!(manifest["bytes"].as_u64(), Some(bytes.len() as u64));
         reports.push(json!({"bytes":bytes.len(),"sha256":sha256}));
     }
+    let native =
+        crate::client::NativeClient::for_test_owner(record.clone(), Some("browser".into()), true)
+            .unwrap();
+    let source_request = nw_domain::commands::Request::query(
+        "previews.source_segment",
+        json!({"asset_id":asset["id"],"video_stream":0,"audio_stream":1}),
+    );
+    let source_sha256 = asset["identity"]["sha256"].as_str().unwrap();
+    let native_output = fixture.root.path().join("native-source-preview.mp4");
+    let control = || std::sync::Arc::new(nw_domain::download::SaveControl::default());
+    let rejected = native
+        .save_preview(
+            &source_request,
+            &native_output,
+            Some(&"0".repeat(64)),
+            &control(),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(
+        rejected
+            .downcast_ref::<nw_domain::DomainError>()
+            .unwrap()
+            .code,
+        "INVALID_RESPONSE"
+    );
+    assert!(!native_output.exists());
+    let accepted = native
+        .save_preview(
+            &source_request,
+            &native_output,
+            Some(source_sha256),
+            &control(),
+        )
+        .await
+        .unwrap();
+    assert!(accepted.ok && accepted.receipt_id.is_none(), "{accepted:?}");
+    let native_bytes = std::fs::read(&native_output).unwrap();
+    assert_eq!(native_bytes, std::fs::read(&source).unwrap());
+    let refused = native
+        .save_preview(
+            &source_request,
+            &native_output,
+            Some(source_sha256),
+            &control(),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(
+        refused
+            .downcast_ref::<nw_domain::DomainError>()
+            .unwrap()
+            .code,
+        "OUTPUT_COLLISION"
+    );
+    assert_eq!(native_bytes, std::fs::read(&native_output).unwrap());
+    assert_eq!(native.finish().await.code, "complete");
     let discovery =
         crate::client::NativeClient::for_test_owner(record, Some("agent".into()), true).unwrap();
     let denial = crate::human::run(&discovery, parse(denied_args))
@@ -131,5 +188,5 @@ pub(super) async fn verify_cli_preview_saves(
     );
     assert!(!denied_output.exists());
     assert_eq!(discovery.finish().await.released, 1);
-    json!({"saved": reports, "discovery_profile_denied": true})
+    json!({"saved": reports, "discovery_profile_denied": true, "native_source_adapter_verified": true})
 }

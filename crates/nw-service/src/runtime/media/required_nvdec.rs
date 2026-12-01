@@ -25,7 +25,7 @@ impl Service {
                 "Required NVIDIA decode admits only the first original frame",
             ));
         }
-        if !nvdec::OWNER_ROUTE_ENABLED || self.execution_quarantined.load(Ordering::Acquire) {
+        if self.execution_quarantined.load(Ordering::Acquire) {
             return Err(nvdec::unavailable());
         }
 

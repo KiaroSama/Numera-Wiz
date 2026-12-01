@@ -21,7 +21,7 @@ impl WizApp {
             .streams
             .iter()
             .filter_map(|stream| {
-                ImageFormat::for_stream(&asset.probe.format, stream)
+                ImageFormat::for_extraction(&asset.probe.format, stream)
                     .map(|format| (stream.index, format))
             })
             .collect();

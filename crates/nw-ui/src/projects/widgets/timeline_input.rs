@@ -1,5 +1,6 @@
 //! Handle the captured timeline and project history keyboard actions.
 use super::*;
+use nw_domain::projects::marker_navigation::Direction;
 use nw_domain::shortcuts::Action as EditKey;
 
 fn adjacent_edit(
@@ -164,6 +165,17 @@ impl WizApp {
                     Err(message) => self.status = message.into(),
                 }
                 return;
+            }
+        }
+        if group.sequence.is_some() {
+            for (key, direction) in [
+                (EditKey::NextMarker, Direction::Next),
+                (EditKey::PreviousMarker, Direction::Previous),
+            ] {
+                if self.projects.shortcuts.pressed(ctx, key) {
+                    self.request_project_marker_navigation(group, direction, ctx);
+                    return;
+                }
             }
         }
         let Ok(at) = self.projects.forms.preview_at.value() else {

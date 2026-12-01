@@ -429,6 +429,9 @@ impl WizApp {
                 return Ok(());
             }
             Phase::MarkerCsv => return self.accept_project_marker_csv(request, result, receipt),
+            Phase::MarkerNavigation => {
+                return self.accept_project_marker_navigation(request, result, receipt);
+            }
             Phase::Markers => {
                 let group = self
                     .projects

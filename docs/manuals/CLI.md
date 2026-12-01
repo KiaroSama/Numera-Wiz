@@ -56,7 +56,7 @@ strict schemas and typed JSON responses as request/MCP. Run any command with
 | `media probe PATH` | Probe an authorized source. |
 | `media report --asset ID [--out PATH.html]` | Prepare an escaped HTML inventory from the registered probe and optionally save a verified new file. |
 | `media contact-sheet --asset ID --stream-index INDEX [--out PATH.png]` | Verify a short registered video clock and prepare five percentage samples as a PNG. |
-| `media extract-cover --asset ID --stream-index INDEX [--out PATH]` | Extract one original attached Matroska PNG or JPEG up to 96 KiB and optionally save a verified new file. |
+| `media extract-cover --asset ID --stream-index INDEX [--out PATH]` | Extract one original PNG or JPEG cover up to 96 KiB from Matroska or MP4-family media and optionally save a verified new file. |
 | `media add-cover --asset ID --image ID --out PATH` | Review a new Matroska output with one separately registered PNG or JPEG cover. |
 | `media remove-cover --asset ID --stream-index INDEX --out PATH` | Review removing the original trailing Matroska cover. |
 | `media replace-cover --asset ID --stream-index INDEX --image ID --out PATH` | Review replacing the original trailing cover with a registered PNG or JPEG. |
@@ -252,8 +252,8 @@ desktop or browser app, open **Attached cover** below **Original stream
 inventory**, choose the matching PNG or JPEG stream, then prepare and save
 the image. The MCP query `cover.extract` returns the same encoded bytes and
 SHA-256. The operation reads the verified registered original without
-changing it. Timed picture, ordinary file attachments, and font attachments
-are outside this command's scope.
+changing it. The selected stream must be marked as an attached picture in
+the registered Matroska or MP4-family source.
 
 Run `media add-cover --asset VIDEO_ID --image IMAGE_ID --out new.mkv`, or
 open **Add cover** on the registered video's cleanup panel in the desktop or
@@ -1111,11 +1111,14 @@ mapping before encoding limited-range BT.709. Inspect the plan and submit
 its ID and hash through the usual job commands.
 
 
-### Edit PCM audio in sample order
+### Edit audio in sample order
 
 Use `numera-wiz media edit-audio --file edit.json` with a registered
-WAVE or Matroska source and a new `.wav` or `.mka` destination. The ordered
-pieces use zero-based sample positions and exclusive ends.
+signed 16-bit PCM stream in WAVE or Matroska, or an original signed 16-bit
+FLAC stream in FLAC or Matroska. Choose a new `.wav` or `.mka` destination.
+The ordered pieces use zero-based sample positions and exclusive ends.
+The original FLAC stream must declare mono, stereo or standard 5.1. The source
+file and its decoded sample bytes are each limited to 1 GiB for FLAC input.
 
 ```json
 {
@@ -1131,8 +1134,9 @@ pieces use zero-based sample positions and exclusive ends.
 
 WAVE stores one signed 16-bit PCM stream at the original rate and preserves
 mono, stereo or explicitly labeled 5.1 layouts. Matroska audio (`.mka`) stores
-16-bit FLAC at the original rate for mono, stereo and standard 5.1. The plan
-requires a FLAC encoder and decoder. Standard tempo is 100.
+16-bit FLAC at the original rate for mono, stereo and standard 5.1. FLAC
+input requires a decoder, and `.mka` output requires an encoder and decoder.
+Standard tempo is 100.
 A tempo change requires a source interval of at least one second. Review
 the expected output frame count and the declared tolerance for
 pitch-preserving tempo processing. Use the returned plan ID and hash

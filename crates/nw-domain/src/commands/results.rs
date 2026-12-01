@@ -287,6 +287,10 @@ pub(super) fn result_schema(id: &str) -> Option<Value> {
         crate::projects::marker_csv::COMMAND => Some(
             serde_json::to_value(schema_for!(crate::projects::marker_csv::Export)).expect("schema"),
         ),
+        crate::projects::marker_navigation::COMMAND => Some(
+            serde_json::to_value(schema_for!(crate::projects::marker_navigation::Neighbor))
+                .expect("schema"),
+        ),
         "markers.wave_projection" => Some(
             serde_json::to_value(schema_for!(crate::projects::wave_projection::Projection))
                 .expect("schema"),

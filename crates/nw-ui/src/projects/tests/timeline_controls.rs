@@ -43,9 +43,177 @@ pub(super) fn structured_shortcuts_use_the_cli_request() {
     assert!(port.empty());
 }
 
+fn marker_key_events(modifiers: egui::Modifiers) -> Vec<egui::Event> {
+    [true, false]
+        .into_iter()
+        .map(|pressed| egui::Event::Key {
+            key: egui::Key::M,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers,
+        })
+        .collect()
+}
+
+fn marker_shortcuts_select_the_platform_chord() {
+    use nw_domain::shortcuts::Action::{NextMarker, PreviousMarker};
+    let shortcuts = crate::projects::shortcuts::ProjectShortcuts::default();
+    let ctx = egui::Context::default();
+    let ctrl_shift = egui::Modifiers {
+        ctrl: true,
+        command: true,
+        shift: true,
+        ..egui::Modifiers::NONE
+    };
+    let command_shift = egui::Modifiers {
+        mac_cmd: true,
+        command: true,
+        shift: true,
+        ..egui::Modifiers::NONE
+    };
+    for (browser, modifiers, next, previous) in [
+        (false, egui::Modifiers::NONE, false, false),
+        (false, egui::Modifiers::SHIFT, true, false),
+        (false, egui::Modifiers::ALT, false, false),
+        (false, ctrl_shift, false, true),
+        (false, command_shift, false, true),
+        (true, egui::Modifiers::SHIFT, true, false),
+        (true, egui::Modifiers::ALT, false, true),
+    ] {
+        widget_frame(&ctx, marker_key_events(modifiers), |ui| {
+            assert_eq!(
+                shortcuts.pressed_for_target(ui.ctx(), NextMarker, browser),
+                next
+            );
+            assert_eq!(
+                shortcuts.pressed_for_target(ui.ctx(), PreviousMarker, browser),
+                previous
+            );
+        });
+    }
+}
+
+fn marker_navigation_uses_the_current_playhead() {
+    use nw_domain::projects::marker_navigation::{COMMAND, Direction};
+    let (mut app, port, ctx) = group_selection_ready(2);
+    let group = Arc::make_mut(app.projects.group.as_mut().unwrap());
+    group.clip = None;
+    group.view.clip = None;
+    let group = group.clone();
+    let between_frames = Rational::new(1, 50).unwrap();
+    let marker_time = Rational::new(1, 25).unwrap();
+    let moved_elsewhere = Rational::new(2, 25).unwrap();
+    let at = |app: &WizApp| app.projects.forms.preview_at.value().unwrap();
+    let reply = |request: &Request, marker: Value| {
+        json!({
+            "project_id":group.key.project, "selection":request.params,
+            "frame_rate":{"num":"25","den":"1"}, "marker":marker,
+        })
+    };
+    let target = json!({"id":"10000000-0000-4000-8000-000000000057","at":marker_time});
+
+    app.set_project_playhead(between_frames);
+    let press = |app: &mut WizApp, modifiers| {
+        widget_frame(&ctx, marker_key_events(modifiers), |ui| {
+            app.timeline_keys(ui, &group)
+        });
+    };
+    let next = egui::Modifiers::SHIFT;
+    let previous = if cfg!(target_arch = "wasm32") {
+        egui::Modifiers::ALT
+    } else {
+        egui::Modifiers {
+            ctrl: true,
+            command: true,
+            shift: true,
+            ..egui::Modifiers::NONE
+        }
+    };
+    app.projects.timeline_key_scope = false;
+    press(&mut app, next);
+    assert!(port.empty());
+    app.projects.timeline_key_scope = true;
+    app.projects.source_form = true;
+    press(&mut app, next);
+    assert!(port.empty());
+    app.projects.source_form = false;
+    app.projects.sequence_form = true;
+    press(&mut app, previous);
+    assert!(port.empty());
+    app.projects.sequence_form = false;
+    app.projects.shortcuts.open = true;
+    press(&mut app, next);
+    assert!(port.empty());
+    app.projects.shortcuts.open = false;
+
+    app.request_project_marker_navigation(&group, Direction::Next, &ctx);
+    let (request, completion) = port.pop();
+    assert_eq!(request.command.id, COMMAND);
+    assert_eq!(request.project.as_ref().unwrap().id, group.key.project);
+    assert!(
+        request
+            .project
+            .as_ref()
+            .unwrap()
+            .expected_revision
+            .is_none()
+    );
+    assert!(request.idempotency_key.is_none());
+    assert_eq!(
+        request.params,
+        json!({
+            "sequence_id":group.view.sequence, "revision":group.key.revision,
+            "at":between_frames, "direction":"next",
+        })
+    );
+
+    app.set_project_playhead(moved_elsewhere);
+    completion(Ok(Response::success(
+        &request.request_id,
+        reply(&request, target.clone()),
+    )));
+    app.receive(&ctx);
+    assert_eq!(at(&app), moved_elsewhere);
+
+    app.set_project_playhead(between_frames);
+    press(&mut app, next);
+    let (request, completion) = port.pop();
+    assert_eq!(request.command.id, COMMAND);
+    assert_eq!(request.params["at"], json!(between_frames));
+    assert_eq!(request.params["direction"], "next");
+    completion(Ok(Response::success(
+        &request.request_id,
+        reply(&request, target),
+    )));
+    app.receive(&ctx);
+    assert_eq!(at(&app), marker_time);
+
+    press(&mut app, previous);
+    let (request, completion) = port.pop();
+    assert_eq!(request.command.id, COMMAND);
+    assert_eq!(request.params["at"], json!(marker_time));
+    assert_eq!(request.params["direction"], "previous");
+    completion(Ok(Response::success(
+        &request.request_id,
+        reply(&request, Value::Null),
+    )));
+    app.receive(&ctx);
+    assert_eq!(at(&app), marker_time);
+    assert_eq!(app.status, "No earlier marker on this sequence.");
+    let mut text = "Keep marker keys in the field".to_owned();
+    text_frame(&ctx, &mut text, Vec::new(), true);
+    assert!(ctx.text_edit_focused());
+    press(&mut app, next);
+    press(&mut app, previous);
+    assert!(port.empty());
+}
+
 pub(super) fn targeted_edit_point_keys() {
     verify_source_relink_controller();
     retained_shortcuts_follow_current_capture();
+    marker_shortcuts_select_the_platform_chord();
+    marker_navigation_uses_the_current_playhead();
     let (mut app, port, ctx) = group_selection_ready(2);
     let group = app.projects.group.as_ref().unwrap().clone();
     let press = |app: &mut WizApp, key, expected| {

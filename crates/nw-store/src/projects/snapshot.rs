@@ -1,5 +1,7 @@
 //! Read indexed entities and time windows from one retained snapshot.
 use super::*;
+use nw_domain::projects::marker_navigation::{Direction, Target};
+use nw_domain::time::Rational;
 
 impl ProjectReadSnapshot {
     pub fn header(&self) -> &ProjectHeader {
@@ -167,6 +169,86 @@ impl ProjectReadSnapshot {
             page.count_accuracy = "lower_bound".into();
         }
         Ok(page)
+    }
+    pub fn neighboring_marker(
+        &self,
+        sequence: &EntityId,
+        at: Rational,
+        direction: Direction,
+    ) -> Result<(Rational, Option<Target>)> {
+        use std::ops::Bound::{Excluded, Included};
+        let sequence_entity = self.entity(sequence)?;
+        sequence_entity.semantics()?;
+        let rate = sequence_entity
+            .payload::<Sequence>("sequence")?
+            .settings
+            .frame_rate;
+        if at < Rational::ZERO || rate <= Rational::ZERO {
+            return Err(domain::invalid(
+                "Marker navigation needs a nonnegative playhead and positive sequence rate",
+            ));
+        }
+        let ticks_num = i128::from(at.numerator()) * i128::from(rate.numerator());
+        let ticks_den = i128::from(at.denominator()) * i128::from(rate.denominator());
+        let floor = ticks_num / ticks_den;
+        let ceiling = if ticks_num % ticks_den == 0 {
+            floor
+        } else {
+            floor + 1
+        };
+
+        let prefix = format!("project-marker/{}/{sequence}/", self.header.id);
+        let index_end = format!("{prefix}\u{10ffff}");
+        let boundary = match direction {
+            Direction::Previous => ceiling,
+            Direction::Next => floor + 1,
+        };
+        let boundary = u64::try_from(boundary).map_or_else(
+            |_| index_end.clone(),
+            |tick| format!("{prefix}{tick:016x}/"),
+        );
+        if (direction == Direction::Previous && at == Rational::ZERO)
+            || (direction == Direction::Next && boundary == index_end)
+        {
+            return Ok((rate, None));
+        }
+
+        let table = self.read.open_table(RECORDS).map_err(storage)?;
+        let bounds = match direction {
+            Direction::Previous => (Included(prefix.as_str()), Excluded(boundary.as_str())),
+            Direction::Next => (Included(boundary.as_str()), Excluded(index_end.as_str())),
+        };
+        let mut rows = table.range(bounds).map_err(storage)?;
+        let row = match direction {
+            Direction::Previous => rows.next_back(),
+            Direction::Next => rows.next(),
+        };
+        let Some(row) = row else {
+            return Ok((rate, None));
+        };
+        let (key, raw) = row.map_err(storage)?;
+        if raw.value().len() > PAGE_BYTES {
+            return Err(domain::limit(
+                "The indexed marker exceeds the page byte budget",
+            ));
+        }
+        let summary: MarkerSummary = decode(raw.value())?;
+        let tick = grid_tick(summary.at, rate)?;
+        if key.value() != format!("{prefix}{tick:016x}/{}", summary.id)
+            || !direction.includes(summary.at, at)
+        {
+            return Err(DomainError::new(
+                "PROJECT_CORRUPT",
+                "Sequence marker index differs",
+            ));
+        }
+        Ok((
+            rate,
+            Some(Target {
+                id: summary.id,
+                at: summary.at,
+            }),
+        ))
     }
     fn index_page(
         &self,

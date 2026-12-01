@@ -12,17 +12,24 @@ use crate::{
     security,
 };
 use nw_domain::preview::nvdec;
-use std::{fs, path::Path, time::Duration};
+use std::{
+    fs,
+    path::Path,
+    time::{Duration, Instant},
+};
 use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
 
 const FIXTURE_STDIN: &[u8] = b"Numera reviewed held cancellation fixture";
 const FIXTURE_READY: &[u8] = b"NW_ACTIVE_HELD_FIXTURE_V1\n";
+const FAILURE_SIGNAL: &str = "fail-after-native-admission";
+const FAILURE_ACK: &[u8] = b"exit 23";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Exit {
     Complete,
     Cancel,
+    Fail,
 }
 
 impl Exit {
@@ -35,6 +42,7 @@ impl Exit {
             match self {
                 Self::Complete => "numera-owned-completion-fixture-child",
                 Self::Cancel => "numera-owned-cancellation-fixture-child",
+                Self::Fail => "numera-owned-failure-fixture-child",
             },
         ]
     }
@@ -45,12 +53,32 @@ pub(crate) fn run_cancellation_fixture_child() -> bool {
 
     // The test runner accepts the inert skip pattern as a private fixture mode.
     // The exact invocation and inherited input prevent activating it in normal tests.
-    let Some(mode) = [Exit::Complete, Exit::Cancel].into_iter().find(|mode| {
-        std::env::args_os()
-            .skip(1)
-            .eq(mode.arguments().map(std::ffi::OsString::from))
-    }) else {
+    let arguments = std::env::args_os().skip(1).collect::<Vec<_>>();
+    let Some(mode) = [Exit::Complete, Exit::Cancel, Exit::Fail]
+        .into_iter()
+        .find(|mode| {
+            arguments
+                .iter()
+                .take(5)
+                .map(std::ffi::OsString::as_os_str)
+                .eq(mode.arguments().map(std::ffi::OsStr::new))
+        })
+    else {
         return false;
+    };
+    let failure_signal = match (mode, arguments.get(5..)) {
+        (Exit::Fail, Some([flag, signal]))
+            if flag.as_os_str() == std::ffi::OsStr::new("--skip") =>
+        {
+            let path = Path::new(signal);
+            if !path.is_absolute() || path.file_name() != Some(std::ffi::OsStr::new(FAILURE_SIGNAL))
+            {
+                return false;
+            }
+            Some(path)
+        }
+        (Exit::Complete | Exit::Cancel, Some([])) => None,
+        _ => return false,
     };
     let mut input = [0; FIXTURE_STDIN.len()];
     let mut stdin = std::io::stdin().lock();
@@ -64,6 +92,18 @@ pub(crate) fn run_cancellation_fixture_child() -> bool {
     drop(output);
     if mode == Exit::Complete {
         return true;
+    }
+    if let Some(signal) = failure_signal {
+        let deadline = Instant::now() + Duration::from_secs(12);
+        while !signal.is_file() {
+            assert!(
+                Instant::now() < deadline,
+                "The parent did not signal the admitted failure fixture"
+            );
+            std::thread::park_timeout(Duration::from_millis(20));
+        }
+        fs::write(signal, FAILURE_ACK).expect("Write the controlled exit acknowledgement");
+        std::process::exit(23);
     }
     // A normal return would not demonstrate cancellation.
     std::thread::park_timeout(Duration::from_secs(30));
@@ -143,9 +183,18 @@ fn run_fixture(
     };
     hex::decode_to_slice(binary.sha256, component).unwrap();
     let device = binding.device.as_str().to_owned();
+    let failure_signal = source.with_file_name(FAILURE_SIGNAL);
+    let mut arguments = mode.arguments().map(str::to_owned).to_vec();
+    if mode == Exit::Fail {
+        assert!(!failure_signal.exists());
+        arguments.push("--skip".into());
+        arguments.push(
+            crate::files::path_text(&failure_signal).expect("Encode the owned failure signal path"),
+        );
+    }
     let invocation = SeekableInvocationSpec {
         program,
-        args: mode.arguments().map(str::to_owned).into(),
+        args: arguments,
         executable_sha256: *component,
         profile_id: profile.into(),
         compute: Some(ComputeEnvironment::nvidia(&device).unwrap()),
@@ -195,7 +244,7 @@ fn run_fixture(
                 assert!(matches!(start.await, Ok(Ok(()))), "Completed child lacked native admission or held-stdin proof: {:?}", settled.output);
                 settled
             }
-            Exit::Cancel => {
+            Exit::Cancel | Exit::Fail => {
                 let started = tokio::select! {
                     result = &mut process => {
                         match result {
@@ -205,20 +254,23 @@ fn run_fixture(
                     }
                     result = start => matches!(result, Ok(Ok(()))),
                 };
-                let marker_is_held = marker.is_file();
-                owned_cancel.cancel();
-                let settled = process.await.expect("The owned fixture must settle after cancellation");
-                assert!(
-                    started && marker_is_held,
-                    "The resumed fixture did not prove both native admission and held-stdin readiness: {:?}",
-                    settled.output,
-                );
-                settled
+                assert!(started && marker.is_file(), "The fixture must own the reservation and read the held input before it exits");
+                if mode == Exit::Fail {
+                    drop(fs::File::create_new(&failure_signal).expect("Signal the controlled nonzero exit"));
+                } else {
+                    owned_cancel.cancel();
+                }
+                process.await.expect("The owned fixture must settle after the controlled stop")
             }
         };
         assert_eq!(released.try_recv().ok(), Some(true), "The native Job and both outputs must have joined before release");
         settled
     });
+    if mode == Exit::Fail {
+        let acknowledgement =
+            fs::read(&failure_signal).expect("Read the controlled exit acknowledgement");
+        assert_eq!(acknowledgement.as_slice(), FAILURE_ACK);
+    }
     assert!(!marker.exists());
     proof
 }
@@ -241,6 +293,54 @@ pub(super) fn exercise_active_cancellation(
     assert!(closure.outputs_joined && closure.coordinator_joined && closure.reservation_released);
     assert!(closure.native_cancellation);
     assert!(!path.join("nvidia-device-v1.active").exists());
+}
+
+pub(super) fn exercise_settled_failure(
+    temporary: &tempfile::TempDir,
+    request: NvidiaReservationRequest,
+    mut successor: NvidiaReservationRequest,
+    cancel: &CancellationToken,
+) {
+    let NvidiaReservationRequest::Encode(identity) = &request else {
+        panic!("The failure fixture requires its held encode claim");
+    };
+    let (job, plan) = (identity.job_id.clone(), identity.plan_sha256.clone());
+    let path = security::private_directory(&temporary.path().join("failed-closure"))
+        .expect("Create the private native failure fixture directory");
+    let failed = run_fixture(&path, request, Exit::Fail, cancel);
+    let error = failed
+        .output
+        .expect_err("A nonzero native exit must remain a failed encode");
+    assert_eq!(error.code, "PROCESS_FAILED");
+    assert_eq!(error.message, "Owned byte child exited unsuccessfully");
+    assert!(failed.decode_closure.is_none());
+    let closure = failed
+        .closure
+        .expect("An admitted failed encode must retain its proven Job closure");
+    assert_eq!((closure.job_id, closure.plan_sha256), (job, plan));
+    assert_eq!(closure.active_processes, 0);
+    assert!(closure.outputs_joined && closure.coordinator_joined && closure.reservation_released);
+    assert!(!closure.native_cancellation);
+
+    let NvidiaReservationRequest::Encode(identity) = &mut successor else {
+        panic!("The successor fixture requires its own encode claim");
+    };
+    identity.job_id = "6e16b8e9-b6b0-427c-9b67-5d0671c487b3".into();
+    identity.plan_sha256 = "d".repeat(64);
+    let next_job = identity.job_id.clone();
+    let next_plan = identity.plan_sha256.clone();
+    let completed = run_fixture(&path, successor, Exit::Complete, cancel);
+    assert_eq!(
+        completed
+            .output
+            .expect("The successor can run in the same slot")
+            .exit_code,
+        Some(0)
+    );
+    let next = completed
+        .closure
+        .expect("A new attempt has a separate closure identity");
+    assert_eq!((next.job_id, next.plan_sha256), (next_job, next_plan));
 }
 
 pub(super) fn exercise_decode_lifecycle(
@@ -280,6 +380,7 @@ pub(super) fn exercise_decode_lifecycle(
                 assert_eq!(proof.output.err().unwrap().code, "CANCELLED");
                 assert!(proof.decode_closure.is_none());
             }
+            Exit::Fail => unreachable!("Decode lifecycle uses completion and cancellation only"),
         }
     }
 }

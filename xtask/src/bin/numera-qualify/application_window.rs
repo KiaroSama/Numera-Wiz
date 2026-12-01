@@ -1,7 +1,7 @@
 //! Record a private, candidate-bound Windows startup observation.
 use crate::windows::write_report;
 use anyhow::Result;
-use nw_platform::process::media_session::{NativeWindowObservation, observe_native_window};
+use nw_platform::process::{NativeWindowObservation, observe_native_window};
 use serde_json::{Value, json};
 use std::path::Path;
 

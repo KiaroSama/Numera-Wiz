@@ -9,6 +9,7 @@ pub use defaults::DEFAULTS;
 
 pub const INSPECT: &str = "shortcuts.inspect";
 pub const UPDATE: &str = "shortcuts.update";
+const MAX_BINDINGS: usize = DEFAULTS.len();
 
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, JsonSchema,
@@ -27,6 +28,8 @@ pub enum Action {
     NextEdit,
     PreviousAnyEdit,
     NextAnyEdit,
+    PreviousMarker,
+    NextMarker,
     BackFrame,
     ForwardFrame,
     BackFiveFrames,
@@ -158,7 +161,7 @@ pub struct Override {
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Keymap {
-    #[schemars(length(max = 32))]
+    #[schemars(length(max = MAX_BINDINGS))]
     pub overrides: Vec<Override>,
 }
 impl Keymap {
@@ -167,20 +170,27 @@ impl Keymap {
             return (row.chord, None);
         }
         let default = default_binding(action);
-        // Keep explicit settings saved before the clipboard defaults existed.
-        if matches!(action, Action::CopyClips | Action::PasteClips)
-            && self.overrides.iter().any(|row| {
-                row.chord == Some(default.chord)
-                    && default_binding(row.action).scope != Scope::Source
-            })
-        {
-            return (None, None);
+        // Preserve explicit assignments when a release adds timeline defaults.
+        if matches!(
+            action,
+            Action::CopyClips | Action::PasteClips | Action::PreviousMarker | Action::NextMarker
+        ) {
+            let available = |chord: &Chord| {
+                !self.overrides.iter().any(|row| {
+                    row.chord.as_ref() == Some(chord)
+                        && default_binding(row.action).scope != Scope::Source
+                })
+            };
+            return (
+                Some(default.chord).filter(available),
+                default.browser_alternative.filter(available),
+            );
         }
         (Some(default.chord), default.browser_alternative)
     }
 
     pub fn validate(&self) -> Result<()> {
-        if self.overrides.len() > DEFAULTS.len() {
+        if self.overrides.len() > MAX_BINDINGS {
             return Err(crate::projects::limit(
                 "Shortcut override count exceeds the action table",
             ));
@@ -240,7 +250,7 @@ pub struct Update {
 pub struct View {
     pub revision: Revision,
     pub keymap: Keymap,
-    #[schemars(length(max = 32))]
+    #[schemars(length(max = MAX_BINDINGS))]
     pub effective: Vec<Binding>,
 }
 impl View {

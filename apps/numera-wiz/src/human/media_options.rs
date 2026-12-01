@@ -60,7 +60,7 @@ pub enum Media {
         #[arg(long)]
         file: PathBuf,
     },
-    /// Review an ordered sample-domain edit for one original PCM audio stream.
+    /// Review an ordered sample edit for one original signed 16-bit PCM or FLAC stream.
     EditAudio {
         #[arg(long)]
         file: PathBuf,
@@ -110,7 +110,7 @@ pub enum Media {
         #[arg(long)]
         out: Option<PathBuf>,
     },
-    /// Extract one original attached PNG or JPEG from a registered Matroska file.
+    /// Extract one original PNG or JPEG cover from a registered Matroska or MP4-family file.
     ExtractCover {
         #[arg(long)]
         asset: String,

@@ -1,6 +1,6 @@
 //! Observe the packaged first-frame NVIDIA route through its normal CLI.
 use crate::{
-    application_lifecycle::owner::{Owner, Refusal},
+    application_lifecycle::owner::Owner,
     application_nvenc::Route,
     compute::{string, text, with_owner},
     preflight_contract::{DECODE_CASES, FRAMES},
@@ -353,24 +353,26 @@ impl Observation<'_> {
         );
         let gpu = ["--gpu-device", self.device.device.as_str()];
         ensure!(
-            matches!(
-                owner
-                    .call(
-                        &[scoped.as_slice(), &preview_args(&scoped_asset, "0"), &gpu].concat(),
-                        12
-                    )
-                    .await?,
-                Err(Refusal::RestrictedPreviewDevice)
-            ),
+            owner
+                .call_preview(
+                    &[scoped.as_slice(), &preview_args(&scoped_asset, "0"), &gpu].concat(),
+                    12,
+                )
+                .await?
+                .error
+                .is_some_and(|error| error.code == "PERMISSION_DENIED"
+                    && error.message
+                        == "Required NVIDIA decode must be selected by the local owner"),
             "Scoped preview did not reach local-owner device authorization"
         );
         ensure!(
-            matches!(
-                owner
-                    .call(&[preview_args(asset, "1").as_slice(), &gpu].concat(), 12)
-                    .await?,
-                Err(Refusal::PreviewFrameOutsideProfile)
-            ),
+            owner
+                .call_preview(&[preview_args(asset, "1").as_slice(), &gpu].concat(), 12)
+                .await?
+                .error
+                .is_some_and(|error| error.code == "INVALID_RANGE"
+                    && error.message
+                        == "Required NVIDIA decode admits only the first original frame"),
             "Required preview accepted a frame outside its reviewed profile"
         );
         Ok(())
@@ -384,7 +386,7 @@ impl Observation<'_> {
         rgba: &[u8],
         component_passed: bool,
     ) -> Result<Value> {
-        if nvdec::OWNER_ROUTE_ENABLED && !component_passed {
+        if !component_passed {
             return Ok(
                 json!({"status":"not_run","reason":"Independent component decode did not pass"}),
             );
@@ -394,22 +396,19 @@ impl Observation<'_> {
             &["--gpu-device", self.device.device.as_str()],
         ]
         .concat();
-        let result = owner.call(&args, 42).await?;
-        if !nvdec::OWNER_ROUTE_ENABLED {
-            ensure!(
-                matches!(result, Err(Refusal::PreviewUnavailable)),
-                "Packaged preview did not report its closed hardware gate"
-            );
-            return Ok(
-                json!({"status":"not_run","reason":"Packaged NVDEC execution remains gated",
-                "owner_required_error_code":"GPU_ROUTE_UNAVAILABLE"}),
-            );
+        let reply = owner.call_preview(&args, 42).await?;
+        if reply
+            .error
+            .as_ref()
+            .is_some_and(|error| error.code == "GPU_ROUTE_UNAVAILABLE")
+        {
+            return Ok(json!({"status":"supported_but_failed",
+                "reason":"The packaged owner could not admit the selected NVIDIA decode route",
+                "owner_required_error_code":"GPU_ROUTE_UNAVAILABLE"}));
         }
-        let reply =
-            result.map_err(|why| anyhow::anyhow!("Required preview was refused ({why:?})"))?;
         ensure!(
-            reply.receipt_id.is_none(),
-            "Required preview recorded a durable mutation"
+            reply.ok,
+            "The packaged owner failed the required NVIDIA decode"
         );
         let mut value = reply.result.context("Missing required preview result")?;
         let (frame, pixels) = self.frame(&value, asset)?;

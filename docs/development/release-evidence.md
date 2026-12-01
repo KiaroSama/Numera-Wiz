@@ -145,9 +145,17 @@ The report is limited to 256 KiB and eight attachments of up to 512 KiB each.
 
 The report contains `schema_version`, `candidate_sha256`, the matching
 `identities`, `scope: "owner_gpu_product_qualification"`, and `device` with
-`os`, `os_build`, `cpu`, `ram_bytes`, `gpu`, `vram_mib` and `driver`. It lists
-every planned case by `id`, with the planned `input_sha256` and the matching
-`scope: "packaged_application"`. A
+`os`, `os_sku`, `os_build`, `cpu`, `ram_bytes`, `gpu`, `vram_mib`,
+`reported_vram_mib` and `driver`. Windows 11 Enterprise uses numeric
+`os_sku` 4 and an integer `os_build` of at least 22000. The `os` field
+records a trimmed localized caption up to 128 UTF-8 bytes and rejects
+control characters. The exact GPU name is `NVIDIA GeForce RTX 4070 Ti`.
+For that card, `vram_mib` is the
+nominal 12288 MiB and `reported_vram_mib` is the driver's integer reading
+from 11500 through 12288 MiB inclusive.
+
+The report lists every planned case by `id`, with the planned `input_sha256`
+and the matching `scope: "packaged_application"`. A
 `supported_and_passed` result includes `assertions`, `command_plan_sha256`
 and `samples` (`elapsed_ms`, `peak_rss_bytes`, `peak_vram_bytes`). Optional
 `unavailable_on_this_device` and `not_run` cases require a `reason`. A failed

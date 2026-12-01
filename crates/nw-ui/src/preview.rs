@@ -1,23 +1,22 @@
 //! Shared native/browser display of an authenticated registered-source frame.
-use super::{Action, WizApp};
+use super::{Action, WizApp, preview_save::PreviewSave};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use eframe::egui;
 use nw_domain::{commands::Request, mux::StreamKind, preview, records::Asset};
-use preview::nvdec::{ComputePolicy, OWNER_ROUTE_ENABLED};
-use serde_json::Value;
-#[cfg(target_arch = "wasm32")]
-use serde_json::json;
+use preview::nvdec::ComputePolicy;
+use serde_json::{Value, json};
 
 #[derive(Default)]
 pub(super) struct SourcePreview {
     asset_id: Option<String>,
+    asset_sha256: Option<String>,
     stream: Option<u32>,
     frame: u32,
     texture: Option<egui::TextureHandle>,
     nvidia_device: String,
     native_nvdec: bool,
-    #[cfg(target_arch = "wasm32")]
     audio_stream: Option<u32>,
+    pub(super) save: PreviewSave,
 }
 
 impl WizApp {
@@ -51,9 +50,12 @@ impl WizApp {
     }
 
     pub(super) fn preview_source_panel(&mut self, ui: &mut egui::Ui, asset: &Asset) {
-        if self.source_preview.asset_id.as_deref() != Some(asset.id.as_str()) {
+        if self.source_preview.asset_id.as_deref() != Some(asset.id.as_str())
+            || self.source_preview.asset_sha256.as_deref() != Some(asset.identity.sha256.as_str())
+        {
             self.source_preview = SourcePreview {
                 asset_id: Some(asset.id.clone()),
+                asset_sha256: Some(asset.identity.sha256.clone()),
                 ..Default::default()
             };
             #[cfg(target_arch = "wasm32")]
@@ -67,10 +69,11 @@ impl WizApp {
         let Some(first) = videos.next() else {
             return;
         };
-        let idle = self.request_idle();
+        let idle = self.request_idle() && !self.source_preview.save.active();
         let local_gpu_owner = self.client.can_select_owner_nvdec();
         let still_image = asset.probe.is_still_image();
         let mut request = None;
+        let mut save = None;
         #[cfg(target_arch = "wasm32")]
         let mut playback = None;
         ui.collapsing("Source frame preview", |ui| {
@@ -115,8 +118,6 @@ impl WizApp {
                             ui.small("NVIDIA decode requires the local Windows x64 owner.");
                         } else if let Err(error) = preview::nvdec::source_bytes(asset, *stream) {
                             ui.small(error.message);
-                        } else if !OWNER_ROUTE_ENABLED {
-                            ui.small("NVIDIA decode is pending Windows process verification.");
                         } else {
                             let label = ui.label("NVIDIA GPU UUID");
                             ui.text_edit_singleline(&mut state.nvidia_device)
@@ -134,8 +135,7 @@ impl WizApp {
                         }
                     });
                 }
-                #[cfg(target_arch = "wasm32")]
-                if !still_image && crate::web::source_segment::supported() {
+                if !still_image {
                     ui.horizontal_wrapped(|ui| {
                         egui::ComboBox::from_id_salt("source-playback-audio")
                             .selected_text(state.audio_stream.map_or_else(
@@ -162,7 +162,10 @@ impl WizApp {
                                     );
                                 }
                             });
-                        if ui.button("Open two-second video preview").clicked() {
+                        #[cfg(target_arch = "wasm32")]
+                        if crate::web::source_segment::supported()
+                            && ui.button("Open two-second video preview").clicked()
+                        {
                             playback = Some((*stream, state.audio_stream));
                         }
                     });
@@ -180,6 +183,16 @@ impl WizApp {
                 let height = width * preview::HEIGHT as f32 / preview::WIDTH as f32;
                 ui.image((texture.id(), egui::vec2(width, height)));
             }
+            if !still_image {
+                state.save.show(ui, "source");
+                if !state.save.active()
+                    && ui
+                        .add_enabled(idle, egui::Button::new("Save two-second source preview…"))
+                        .clicked()
+                {
+                    save = Some((*stream, state.audio_stream));
+                }
+            }
         });
         if let Some((stream_index, frame, compute)) = request {
             let input = preview::FrameInput {
@@ -195,6 +208,9 @@ impl WizApp {
                 ui.ctx(),
             );
         }
+        if let Some((video_stream, audio_stream)) = save {
+            self.start_source_preview_save(asset, video_stream, audio_stream, ui.ctx());
+        }
         #[cfg(target_arch = "wasm32")]
         if let Some((video_stream, audio_stream)) = playback {
             self.client.close_browser_playback();
@@ -205,6 +221,33 @@ impl WizApp {
                 ui.ctx(),
             );
         }
+    }
+
+    pub(crate) fn start_source_preview_save(
+        &mut self,
+        asset: &Asset,
+        video_stream: u32,
+        audio_stream: Option<u32>,
+        ctx: &egui::Context,
+    ) {
+        if !self.request_idle() || self.source_preview.save.active() || asset.probe.is_still_image()
+        {
+            return;
+        }
+        let selection = preview::SourceSegmentInput {
+            asset_id: asset.id.clone(),
+            video_stream,
+            audio_stream,
+        };
+        let Some(request) = self.new_request("previews.source_segment", json!(selection), None)
+        else {
+            return;
+        };
+        let source_sha256 = asset.identity.sha256.clone();
+        let client = &self.client;
+        self.source_preview.save.start(ctx, |control, reply| {
+            client.save_source_preview(request, source_sha256, control, reply);
+        });
     }
 
     #[cfg(target_arch = "wasm32")]

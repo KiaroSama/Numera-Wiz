@@ -66,6 +66,19 @@ pub enum Markers {
         #[arg(long)]
         out: Option<PathBuf>,
     },
+    /// Find a marker start strictly before or after an exact sequence playhead.
+    Navigate {
+        #[arg(long)]
+        project: String,
+        #[arg(long)]
+        sequence: String,
+        #[arg(long)]
+        revision: String,
+        #[arg(long)]
+        at: String,
+        #[arg(long, value_parser = ["previous", "next"])]
+        direction: String,
+    },
     WaveProjection {
         #[arg(long)]
         project: String,
@@ -200,6 +213,27 @@ impl Markers {
                 input.validate()?;
                 model::validate_id(&project)?;
                 let mut request = query(model::marker_csv::COMMAND, json!(input));
+                request.project = Some(commands::ProjectRef {
+                    id: project,
+                    expected_revision: None,
+                });
+                Ok(request)
+            }
+            Self::Navigate {
+                project,
+                sequence,
+                revision,
+                at,
+                direction,
+            } => {
+                let input = model::marker_navigation::Input {
+                    sequence_id: model::EntityId::parse(sequence)?,
+                    revision: model::Revision::parse(&revision)?,
+                    at: rational(&at)?,
+                    direction: serde_json::from_value(json!(direction))?,
+                };
+                model::validate_id(&project)?;
+                let mut request = query(model::marker_navigation::COMMAND, json!(input));
                 request.project = Some(commands::ProjectRef {
                     id: project,
                     expected_revision: None,

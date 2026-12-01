@@ -353,9 +353,13 @@ runs:
             select(length == 1) | .[0] |
             select(.schema_version == 1 and .candidate_sha256 == $candidate
               and .scope == $policy.scope and .identities == $policy.identities
-              and (.device | .os == "Windows 11 Enterprise" and (.os_build | text) and (.cpu | text)
-                and (.ram_bytes | type == "number" and . > 0)
-                and .gpu == "NVIDIA GeForce RTX 4070 Ti" and .vram_mib == 12288 and (.driver | text))
+              # Match the OS and reported VRAM thresholds in xtask/src/preflight_contract.rs.
+              and (.device | .os_sku == 4 and (.os_build | nonnegative_integer and . >= 22000)
+                and (.os | text and utf8bytelength <= 128 and (test("^[[:space:]]|[[:space:]]$") | not))
+                and (.cpu | text) and (.ram_bytes | type == "number" and . > 0)
+                and .gpu == "NVIDIA GeForce RTX 4070 Ti" and .vram_mib == 12288
+                and (.reported_vram_mib | nonnegative_integer and . >= 11500 and . <= 12288)
+                and (.driver | text))
               and (.cases | type == "array" and length == ($policy.cases | length)
                 and (map(.id) | sort) == ($policy.cases | map(.id) | sort)
                 and all(.[];

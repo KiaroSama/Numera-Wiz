@@ -79,12 +79,21 @@ impl ProjectShortcuts {
     }
 
     pub(super) fn pressed(&self, ctx: &egui::Context, action: EditKey) -> bool {
+        self.pressed_for_target(ctx, action, cfg!(target_arch = "wasm32"))
+    }
+
+    pub(super) fn pressed_for_target(
+        &self,
+        ctx: &egui::Context,
+        action: EditKey,
+        browser: bool,
+    ) -> bool {
         let (primary, alternative) = self.view.as_ref().map_or_else(
             || Keymap::default().binding(action),
             |state| state.keymap.binding(action),
         );
         primary.is_some_and(|chord| consume(ctx, chord))
-            || cfg!(target_arch = "wasm32") && alternative.is_some_and(|chord| consume(ctx, chord))
+            || browser && alternative.is_some_and(|chord| consume(ctx, chord))
     }
 }
 

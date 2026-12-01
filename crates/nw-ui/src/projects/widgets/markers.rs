@@ -158,6 +158,7 @@ impl WizApp {
                     }
                 }
             });
+            self.project_marker_navigation_buttons(ui, group);
         });
     }
 }

@@ -5,9 +5,18 @@ use crate::{
     compute::{string, text},
 };
 use anyhow::{Context, Result, ensure};
-use nw_domain::{commands::Response, projects::validate_id, views::JobView};
+use nw_domain::{
+    DomainError,
+    commands::{self, Response},
+    projects::validate_id,
+    views::JobView,
+};
 use serde_json::{Value, json};
-use std::{path::Path, time::Duration};
+use std::{
+    path::Path,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 use tokio_util::sync::CancellationToken;
 
 #[derive(PartialEq, Eq)]
@@ -40,9 +49,6 @@ pub(crate) enum Refusal {
     CancellationTooLate,
     ArtifactUnavailable,
     RestrictedDevice,
-    RestrictedPreviewDevice,
-    PreviewFrameOutsideProfile,
-    PreviewUnavailable,
 }
 
 impl Refusal {
@@ -56,24 +62,7 @@ impl Refusal {
             .find(|line| line.contains("[ERROR] Operation failed code="))?;
         line = line.split_once("[ERROR] Operation failed code=")?.1;
         match line.split_whitespace().next()? {
-            "GPU_ROUTE_UNAVAILABLE"
-                if line.contains(
-                    "Required NVIDIA decode needs verified Windows process-tree settlement",
-                ) =>
-            {
-                Some(Self::PreviewUnavailable)
-            }
             "GPU_ROUTE_UNAVAILABLE" => Some(Self::SubmissionUnavailable),
-            "INVALID_RANGE"
-                if line.contains("Required NVIDIA decode admits only the first original frame") =>
-            {
-                Some(Self::PreviewFrameOutsideProfile)
-            }
-            "PERMISSION_DENIED"
-                if line.contains("Required NVIDIA decode must be selected by the local owner") =>
-            {
-                Some(Self::RestrictedPreviewDevice)
-            }
             "CANCELLATION_TOO_LATE" => Some(Self::CancellationTooLate),
             "ARTIFACT_UNAVAILABLE" => Some(Self::ArtifactUnavailable),
             "PERMISSION_DENIED"
@@ -153,6 +142,61 @@ impl<'a> Owner<'a> {
                 ),
             },
         }
+    }
+
+    /// Read the normal CLI response on success and refusal. Diagnostic stderr
+    /// omits error details and does not establish which request was refused.
+    pub(crate) async fn call_preview(&self, args: &[&str], seconds: u64) -> Result<Response> {
+        const RESPONSE_LIMIT: usize = 256 * 1024;
+        self.check()?;
+        let args = ["--data-dir", text(self.state)?]
+            .into_iter()
+            .chain(args.iter().copied())
+            .map(String::from)
+            .collect::<Vec<_>>();
+        let bytes = Arc::new(Mutex::new(Vec::new()));
+        let captured = bytes.clone();
+        let process = nw_platform::process::stream_with_output_limits(
+            self.app,
+            &args,
+            Duration::from_secs(seconds),
+            8192,
+            Box::new(move |chunk| {
+                let mut captured = captured.lock().map_err(|_| {
+                    DomainError::new("PROCESS_CAPTURE_FAILED", "Preview output lock failed")
+                })?;
+                if captured.len().saturating_add(chunk.len()) > RESPONSE_LIMIT {
+                    return Err(DomainError::new(
+                        "RESOURCE_LIMIT",
+                        "The packaged preview CLI output exceeded its byte limit",
+                    ));
+                }
+                captured.extend_from_slice(chunk);
+                Ok(())
+            }),
+            CancellationToken::new(),
+        )
+        .await;
+        self.check()?;
+        let succeeded = match process {
+            Ok(_) => true,
+            Err(cause) if cause.code == "PROCESS_FAILED" => false,
+            Err(cause) => return Err(cause.into()),
+        };
+        let bytes = Arc::try_unwrap(bytes)
+            .map_err(|_| anyhow::anyhow!("The packaged preview CLI output did not settle"))?
+            .into_inner()
+            .map_err(|_| anyhow::anyhow!("The packaged preview CLI output lock failed"))?;
+        let response: Response = serde_json::from_value(commands::decode_json(&bytes)?)?;
+        ensure!(
+            !response.request_id.is_empty()
+                && response.receipt_id.is_none()
+                && response.ok == succeeded
+                && response.result.is_some() == succeeded
+                && response.error.is_none() == succeeded,
+            "The packaged preview CLI exit and typed result differ"
+        );
+        Ok(response)
     }
 
     pub(crate) async fn required(&self, args: &[&str]) -> Result<Value> {

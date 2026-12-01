@@ -13,6 +13,7 @@ pub mod effects;
 pub mod import_place;
 mod json;
 pub mod marker_csv;
+pub mod marker_navigation;
 mod markers;
 pub use markers::*;
 pub mod notes;

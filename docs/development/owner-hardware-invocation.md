@@ -9,6 +9,14 @@ It writes the report and receipt
 under a new directory in your Documents folder. The template below is the
 source used to generate that block.
 
+When the packaged H.264 component passes the independent NVDEC comparison,
+the harness requests its first frame through the ordinary CLI with the
+selected GPU UUID. The local Windows x64 owner must admit the original source,
+installed device and pinned components. The decoded frame needs a matching
+native process closure receipt. If the component comparison fails, the
+packaged decode is recorded as `not_run`. A refusal from the packaged owner
+after a component pass is recorded as `supported_but_failed`.
+
 ```powershell
 & {
     param(

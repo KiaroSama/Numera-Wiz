@@ -2,7 +2,7 @@
 use super::{Action, WizApp};
 use eframe::egui;
 use nw_domain::{
-    audio_edit::{EditInput, Piece},
+    audio_edit::{EditInput, Piece, original_s16_flac},
     mux::StreamKind,
     records::Asset,
 };
@@ -36,7 +36,10 @@ impl WizApp {
             .probe
             .streams
             .iter()
-            .filter(|stream| stream.kind == StreamKind::Audio && stream.codec == "pcm_s16le")
+            .filter(|stream| {
+                (stream.kind == StreamKind::Audio && stream.codec == "pcm_s16le")
+                    || original_s16_flac(&asset.probe, stream)
+            })
             .collect();
         if streams.is_empty() {
             return;
@@ -44,7 +47,7 @@ impl WizApp {
         let idle = self.request_idle();
         let mut changed = false;
         let mut review = false;
-        ui.collapsing("Edit PCM audio samples", |ui| {
+        ui.collapsing("Edit audio samples", |ui| {
             ui.add_enabled_ui(idle, |ui| {
                 let stream = self.audio_edit.stream.get_or_insert(streams[0].index);
                 egui::ComboBox::from_id_salt("audio-edit-stream").selected_text(format!("Audio {stream}"))

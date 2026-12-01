@@ -82,7 +82,7 @@ impl OutputProfile {
         if self == Self::WavePcm {
             return if matches!(
                 admission::frozen_demuxer(&source.probe.format)?,
-                "matroska" | "wav"
+                "matroska" | "wav" | "flac"
             ) && matches!(outcome.streams.as_slice(), [stream] if stream.kind == StreamKind::Audio && stream.codec == "pcm_s16le")
                 && !outcome.preservation.global_tags
                 && !outcome.preservation.stream_tags

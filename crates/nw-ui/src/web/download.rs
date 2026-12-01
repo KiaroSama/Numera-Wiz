@@ -1,11 +1,13 @@
 //! Bounded authenticated browser delivery through a real user-selected writable file.
 mod program;
+mod source;
 use super::*;
 use nw_domain::{
     artifacts::{ARTIFACT_CHUNK_BYTES, ArtifactManifest},
     download::{DownloadVerifier, SaveControl, SaveReceipt},
 };
 pub(super) use program::{save_program, select_program_destination};
+pub(super) use source::{save_source, select_source_destination};
 
 fn call(this: &JsValue, name: &str, argument: Option<&JsValue>) -> Result<js_sys::Promise, String> {
     let method = js_sys::Reflect::get(this, &JsValue::from_str(name))
@@ -230,24 +232,7 @@ pub(super) async fn save_inline_document(
         return Err(error);
     }
 
-    let verified = async {
-        let file = JsFuture::from(call(&handle, "getFile", None)?)
-            .await
-            .map_err(js_error)?
-            .dyn_into::<web_sys::File>()
-            .map_err(js_error)?;
-        if file.size() != document.bytes.len() as f64 {
-            return Ok(false);
-        }
-        let contents = JsFuture::from(file.array_buffer())
-            .await
-            .map_err(js_error)?;
-        let bytes = js_sys::Uint8Array::new(&contents);
-        Ok::<bool, String>(
-            bytes.length() as usize == document.bytes.len() && bytes.to_vec() == document.bytes,
-        )
-    }
-    .await;
+    let verified = readback_matches(&handle, &document.bytes).await;
     match verified {
         Ok(true) => Ok(name),
         Ok(false) => Err(
@@ -259,6 +244,26 @@ pub(super) async fn save_inline_document(
         )),
     }
 }
+async fn selected_file(handle: &JsValue) -> Result<web_sys::File, String> {
+    JsFuture::from(call(handle, "getFile", None)?)
+        .await
+        .map_err(js_error)?
+        .dyn_into::<web_sys::File>()
+        .map_err(js_error)
+}
+
+async fn readback_matches(handle: &JsValue, expected: &[u8]) -> Result<bool, String> {
+    let file = selected_file(handle).await?;
+    if file.size() != expected.len() as f64 {
+        return Ok(false);
+    }
+    let contents = JsFuture::from(file.array_buffer())
+        .await
+        .map_err(js_error)?;
+    let bytes = js_sys::Uint8Array::new(&contents);
+    Ok(bytes.length() as usize == expected.len() && bytes.to_vec().as_slice() == expected)
+}
+
 async fn copy(
     origin: &str,
     bearer: &str,

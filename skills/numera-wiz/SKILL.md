@@ -1,6 +1,6 @@
 ---
 name: numera-wiz
-description: Use when working with local media in Numera Wiz to inspect sources, edit project clips, review exports, or save verified files.
+description: Use when working with local media in Numera Wiz to inspect sources, edit project clips, review exports, or save verified previews and output files.
 license: GPL-3.0-or-later
 compatibility: Requires a Numera Wiz executable on the same machine. MCP use requires a client that can launch local stdio servers or connect to a configured local HTTP bridge.
 metadata:
@@ -38,7 +38,16 @@ proposing a media plan.
 Click the timeline to activate its shortcuts. Down and Up move the playhead
 between clip boundaries on the selected track within the captured range. For
 a paginated range, apply a smaller range first. Select **Decode timeline
-frame** to view the new position.
+frame** to view the new position. Under **Timeline markers**, use **Go to
+previous marker** or **Go to next marker** to move on the current captured
+sequence. The equivalent `markers.navigate` query returns the destination and
+requires the same project read grant and captured revision.
+
+In **Source frame preview**, select the original video stream and optional
+admitted stereo audio. Choose **Save two-second source preview…** to save the
+verified MP4. Use a fresh desktop destination or an empty file selected through
+a supported browser picker. The CLI's `media preview-segment --out` saves the
+same authorized source segment.
 
 ## Run a registered command in the editor
 

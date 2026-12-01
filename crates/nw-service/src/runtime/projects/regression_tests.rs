@@ -17,6 +17,8 @@ mod link_producer;
 mod linked_geometry;
 #[path = "regression_tests/linked_operations.rs"]
 mod linked_operations;
+#[path = "regression_tests/marker_navigation.rs"]
+mod marker_navigation;
 #[path = "regression_tests/package_plan.rs"]
 mod package_plan;
 #[path = "regression_tests/picture_effect_contracts.rs"]
@@ -339,6 +341,7 @@ pub(in crate::runtime) async fn compatibility_and_zero_delta() {
 
 pub(in crate::runtime) async fn linked_edits() {
     linked_operations::linked_edits().await;
+    marker_navigation::cases().await;
 }
 
 pub(in crate::runtime) async fn public_link_producer() {

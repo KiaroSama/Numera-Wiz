@@ -1,9 +1,9 @@
-//! Render one original PCM track with ordered sample-domain edits.
+//! Render one registered signed 16-bit PCM or FLAC track with ordered sample edits.
 use crate::output_profile::OutputProfile;
-use crate::{Engine, blocking, lower_remux, plan_digest, registered_object};
+use crate::{Engine, admission, blocking, lower_remux, plan_digest, registered_object};
 use nw_domain::{
     DomainError, Result,
-    audio_edit::{Edit, Piece},
+    audio_edit::{Edit, Piece, original_s16_flac},
     mux::{CleanResolution, Stream, StreamKind},
     records::{Asset, MediaProbe, Plan},
 };
@@ -77,6 +77,22 @@ fn audio_format<'a>(probe: &'a MediaProbe, index: u32, codec: &str) -> Result<(u
     Ok((rate, channels, layout))
 }
 
+fn source_codec(probe: &MediaProbe, index: u32) -> Result<&'static str> {
+    if let Some(stream) = probe
+        .streams
+        .iter()
+        .find(|stream| stream.index == index && stream.codec == "flac")
+    {
+        if !original_s16_flac(probe, stream) {
+            return Err(unavailable(
+                "Choose an original signed 16-bit mono, stereo or standard 5.1 FLAC stream in FLAC or Matroska",
+            ));
+        }
+        return Ok("flac");
+    }
+    Ok("pcm_s16le")
+}
+
 fn resolution(streams: &[Stream], index: u32, flac: bool) -> Result<CleanResolution> {
     let mut resolution = nw_domain::mux::extract_one(streams, index)?;
     resolution.preservation.global_tags = false;
@@ -92,6 +108,7 @@ fn resolution(streams: &[Stream], index: u32, flac: bool) -> Result<CleanResolut
         resolution.reasons =
             vec!["Render the ordered sample intervals as FLAC in Matroska audio".into()];
     } else {
+        resolution.streams[0].codec = "pcm_s16le".into();
         resolution.reasons =
             vec!["Render the ordered sample intervals into a PCM WAVE file".into()];
     }
@@ -121,8 +138,8 @@ impl Engine {
             ));
         }
         if !matches!(
-            crate::admission::frozen_demuxer(&source.probe.format)?,
-            "wav" | "matroska"
+            admission::frozen_demuxer(&source.probe.format)?,
+            "wav" | "matroska" | "flac"
         ) || !source
             .identity
             .bytes
@@ -130,7 +147,7 @@ impl Engine {
             .is_ok_and(|bytes| bytes <= MAX_SOURCE_BYTES)
         {
             return Err(unavailable(
-                "Sample edits admit registered WAVE or Matroska sources up to 1 GiB",
+                "Sample edits admit registered WAVE, Matroska or FLAC sources up to 1 GiB",
             ));
         }
         let flac = is_matroska_audio(output);
@@ -148,28 +165,36 @@ impl Engine {
                 ));
             }
         }
-        let (sample_rate, channels, layout) = format(&source.probe, index)?;
+        let codec = source_codec(&source.probe, index)?;
+        let source_format = audio_format(&source.probe, index, codec)?;
+        let (sample_rate, channels, layout) = source_format;
         if flac && layout == "5.1(side)" {
             return Err(unavailable(
                 "FLAC output requires mono, stereo or standard 5.1 layout",
             ));
         }
-        let path = Path::new(&source.identity.path);
-        let identity = source.identity.clone();
-        let object = registered_object(source)?.clone();
-        let token = cancel.clone();
-        let stamp = blocking(move || {
-            let stamp = files::SourceStamp::capture_resolved(Path::new(&identity.path))?;
-            stamp.require_object(&object)?;
-            files::revalidate(&identity, &token)?;
+        let (stamp, source_samples) = if codec == "flac" {
+            self.inspect_original_flac(source, index, source_format, cancel)
+                .await?
+        } else {
+            let path = Path::new(&source.identity.path);
+            let identity = source.identity.clone();
+            let object = registered_object(source)?.clone();
+            let token = cancel.clone();
+            let stamp = blocking(move || {
+                let stamp = files::SourceStamp::capture_resolved(Path::new(&identity.path))?;
+                stamp.require_object(&object)?;
+                files::revalidate(&identity, &token)?;
+                stamp.revalidate()?;
+                Ok(stamp)
+            })
+            .await?;
+            let source_samples =
+                crate::preservation::pcm_frames(self, path, &source.probe, index, channels, cancel)
+                    .await?;
             stamp.revalidate()?;
-            Ok(stamp)
-        })
-        .await?;
-        let source_samples =
-            crate::preservation::pcm_frames(self, path, &source.probe, index, channels, cancel)
-                .await?;
-        stamp.revalidate()?;
+            (stamp, source_samples)
+        };
         let edit = Edit {
             stream_index: index,
             source_samples,
@@ -246,8 +271,13 @@ impl Engine {
             return Err(failed());
         }
         let samples = if flac {
-            self.verify_flac_samples(path, channels, nominal + tolerance, cancel)
-                .await?
+            let source = files::SourceStamp::capture_resolved(path)?;
+            let input = admission::from_file(source.try_clone_file()?, &cancel)?;
+            let samples = self
+                .count_flac_samples(input, channels, nominal + tolerance, None, cancel)
+                .await?;
+            source.revalidate()?;
+            samples
         } else {
             u64::from(
                 crate::preservation::pcm_frames(self, path, probe, 0, channels, cancel).await?,
@@ -266,15 +296,58 @@ impl Engine {
         ))
     }
 
-    async fn verify_flac_samples(
+    async fn inspect_original_flac(
         &self,
-        path: &Path,
+        asset: &Asset,
+        index: u32,
+        (rate, channels, layout): (u32, u8, &str),
+        cancel: CancellationToken,
+    ) -> Result<(files::SourceStamp, u32)> {
+        let path = asset.identity.path.clone();
+        let stamp =
+            blocking(move || files::SourceStamp::capture_resolved(Path::new(&path))).await?;
+        let admission::RegisteredInput {
+            input,
+            source,
+            expected,
+            length,
+        } = admission::registered_stream(asset, stamp, index, StreamKind::Audio, cancel.clone())
+            .await?;
+        let max_samples = MAX_SOURCE_BYTES / (u64::from(channels) * 2);
+        crate::media::identities(self, cancel.clone()).await?;
+        let samples = self
+            .count_flac_samples(
+                input,
+                channels,
+                max_samples,
+                Some((index, rate, layout)),
+                cancel.clone(),
+            )
+            .await?;
+        crate::media::identities(self, cancel.clone()).await?;
+        let source = blocking(move || {
+            if source.identity_with_limit(&cancel, length)? != expected {
+                return Err(DomainError::new(
+                    "SOURCE_CHANGED",
+                    "Registered FLAC changed during sample inspection",
+                ));
+            }
+            Ok(source)
+        })
+        .await?;
+        let samples = u32::try_from(samples)
+            .map_err(|_| unavailable("FLAC sample count exceeds the admitted range"))?;
+        Ok((source, samples))
+    }
+
+    async fn count_flac_samples(
+        &self,
+        input: admission::Input,
         channels: u8,
         max_samples: u64,
+        original: Option<(u32, u32, &str)>,
         cancel: CancellationToken,
     ) -> Result<u64> {
-        let source = files::SourceStamp::capture_resolved(path)?;
-        let input = crate::admission::from_file(source.try_clone_file()?, &cancel)?;
         let mut args = [
             "-hide_banner",
             "-nostdin",
@@ -288,21 +361,28 @@ impl Engine {
         ]
         .map(String::from)
         .to_vec();
+        if original.is_some() {
+            args.extend(
+                [
+                    "-noauto_conversion_filters",
+                    "-err_detect",
+                    "crccheck+explode",
+                ]
+                .map(str::to_owned),
+            );
+        }
         args.extend(input.options());
-        args.extend(
-            [
-                "-i",
-                "fd:",
-                "-map",
-                "0:a:0",
-                "-c:a",
-                "pcm_s16le",
-                "-f",
-                "s16le",
-                "pipe:1",
-            ]
-            .map(String::from),
-        );
+        args.extend(["-i", "fd:", "-map"].map(str::to_owned));
+        if let Some((index, rate, layout)) = original {
+            args.extend([
+                format!("0:{index}"),
+                "-af".into(),
+                format!("aformat=sample_fmts=s16:sample_rates={rate}:channel_layouts={layout}"),
+            ]);
+        } else {
+            args.push("0:a:0".into());
+        }
+        args.extend(["-c:a", "pcm_s16le", "-f", "s16le", "pipe:1"].map(String::from));
         let frame_bytes = u64::from(channels) * 2;
         let total = Arc::new(AtomicU64::new(0));
         let counter = Arc::clone(&total);
@@ -323,10 +403,12 @@ impl Engine {
             cancel,
         )
         .await;
-        ticket.finish(result)?;
-        source.revalidate()?;
+        let execution = ticket.finish(result)?;
         let bytes = total.load(Ordering::Relaxed);
-        if bytes == 0 || !bytes.is_multiple_of(frame_bytes) {
+        if (original.is_some() && execution.diagnostic_bytes != 0)
+            || bytes == 0
+            || !bytes.is_multiple_of(frame_bytes)
+        {
             return Err(DomainError::new(
                 "VERIFICATION_FAILED",
                 "Decoded FLAC does not contain complete sample frames",
@@ -399,7 +481,8 @@ pub(super) fn invocation(plan: &Plan, profile: OutputProfile) -> Result<Vec<Stri
         .audio_edit
         .as_ref()
         .ok_or_else(|| unavailable("Missing reviewed audio edit"))?;
-    let (rate, channels, layout) = format(&plan.source.probe, edit.stream_index)?;
+    let codec = source_codec(&plan.source.probe, edit.stream_index)?;
+    let (rate, channels, layout) = audio_format(&plan.source.probe, edit.stream_index, codec)?;
     let flac = is_matroska_audio(Path::new(&plan.output));
     let target = if flac {
         OutputProfile::Matroska

@@ -317,47 +317,46 @@ impl MediaProcessSession {
                 },
             };
             let identity = reservation.release(&closed)?;
-            // Only the admitted seekable session has resumed under its private
-            // Job. Windows settled() requires Job accounting ActiveProcesses=0.
-            // A suspended preparation failure may be safely reaped without
-            // proving admission, and a synthetic probe never owns an encode ID.
+            // For a spawned child, reservation release requires both output
+            // workers, which start only after a successful native launch.
+            // This also proves admission when a quick failure reaches the
+            // spawn waiter before it returns the session handle.
             let native_cancellation = output
                 .as_ref()
                 .is_err_and(|cause| cause.code == "CANCELLED");
             use crate::claims::ClosureIdentity;
-            let (closure, decode_closure) =
-                match identity.filter(|_| admitted && closed.child_spawned()) {
-                    Some(ClosureIdentity::Encode {
+            let (closure, decode_closure) = match identity.filter(|_| closed.child_spawned()) {
+                Some(ClosureIdentity::Encode {
+                    job_id,
+                    plan_sha256,
+                }) => (
+                    Some(nw_domain::execution::NativeNvidiaClosure {
                         job_id,
                         plan_sha256,
-                    }) if output.is_ok() || native_cancellation => (
-                        Some(nw_domain::execution::NativeNvidiaClosure {
-                            job_id,
-                            plan_sha256,
-                            active_processes: 0,
-                            outputs_joined: closed.outputs_joined(),
-                            coordinator_joined: closed.coordinator_joined(),
-                            reservation_released: true,
-                            native_cancellation,
-                        }),
-                        None,
-                    ),
-                    Some(ClosureIdentity::DecodePreview {
+                        active_processes: 0,
+                        outputs_joined: closed.outputs_joined(),
+                        coordinator_joined: closed.coordinator_joined(),
+                        reservation_released: true,
+                        native_cancellation,
+                    }),
+                    None,
+                ),
+                Some(ClosureIdentity::DecodePreview {
+                    observation_id,
+                    graph_sha256,
+                }) if admitted && output.is_ok() => (
+                    None,
+                    Some(nw_domain::preview::nvdec::NativeClosure {
                         observation_id,
                         graph_sha256,
-                    }) if output.is_ok() => (
-                        None,
-                        Some(nw_domain::preview::nvdec::NativeClosure {
-                            observation_id,
-                            graph_sha256,
-                            active_processes: 0,
-                            outputs_joined: closed.outputs_joined(),
-                            coordinator_joined: closed.coordinator_joined(),
-                            reservation_released: true,
-                        }),
-                    ),
-                    _ => (None, None),
-                };
+                        active_processes: 0,
+                        outputs_joined: closed.outputs_joined(),
+                        coordinator_joined: closed.coordinator_joined(),
+                        reservation_released: true,
+                    }),
+                ),
+                _ => (None, None),
+            };
             Ok(ReservedNvidiaRun {
                 output,
                 closure,

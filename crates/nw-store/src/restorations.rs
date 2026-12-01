@@ -15,7 +15,7 @@ use nw_domain::{
     DomainError, Result,
     commands::{Request, Response},
     maintenance::media_lifecycle::{
-        GenerationRestorationPlan, GenerationRestorationRecord, RestorationKind,
+        EnablementPhase, GenerationRestorationPlan, GenerationRestorationRecord, RestorationKind,
         RestorationSubmitInput,
     },
 };

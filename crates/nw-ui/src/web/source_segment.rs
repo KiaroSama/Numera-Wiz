@@ -157,7 +157,7 @@ async fn transition(
     Ok(())
 }
 
-async fn fetch_segment(
+pub(super) async fn fetch_segment(
     window: &web_sys::Window,
     origin: &str,
     bearer: &str,
@@ -179,6 +179,7 @@ async fn fetch_segment(
     options.set_method("GET");
     options.set_mode(RequestMode::SameOrigin);
     options.set_redirect(RequestRedirect::Error);
+    options.set_credentials(web_sys::RequestCredentials::Omit);
     options.set_signal(Some(signal));
     let request = Request::new_with_str_and_init(
         &format!("{origin}/api/v1/previews/{}/mp4", manifest.segment_id),
@@ -190,12 +191,17 @@ async fn fetch_segment(
     let response: Response = JsFuture::from(window.fetch_with_request(&request))
         .await?
         .dyn_into()?;
-    if !response.ok() {
+    if response.status() != 200 {
         return Err(JsValue::from_str(
             "Preview bytes are unavailable or the grant expired",
         ));
     }
     if response.headers().get("Content-Type")?.as_deref() != Some("video/mp4")
+        || response.headers().has("Content-Range")?
+        || response
+            .headers()
+            .get("Content-Encoding")?
+            .is_some_and(|value| value != "identity")
         || response
             .headers()
             .get("Content-Length")?

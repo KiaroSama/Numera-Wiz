@@ -7,6 +7,7 @@ use crate::{
 };
 pub mod native_wire;
 pub mod program_delivery;
+pub mod source_delivery;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 

@@ -76,6 +76,8 @@ pub struct IndexedPage {
     pub count_accuracy: String,
     pub scanned: usize,
 }
+type EntityPair = (Option<EntityEnvelope>, Option<EntityEnvelope>);
+
 fn entity_key(project: &ProjectId, entity: &EntityId) -> String {
     format!("project-entity/{project}/{entity}")
 }

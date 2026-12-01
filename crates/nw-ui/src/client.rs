@@ -63,6 +63,18 @@ pub trait CommandClient: Send + Sync {
     fn save_inline_document(&self, _document: InlineDocument, reply: DocumentReply) {
         reply(Err("Document saving is unavailable in this client".into()));
     }
+    fn save_source_preview(
+        &self,
+        _capture: Request,
+        _source_sha256: String,
+        control: std::sync::Arc<nw_domain::download::SaveControl>,
+        reply: DocumentReply,
+    ) {
+        drop(nw_domain::download::SaveSession(control));
+        reply(Err(
+            "Source preview saving is unavailable in this client".into()
+        ));
+    }
     fn save_program_preview(
         &self,
         _capture: Request,
