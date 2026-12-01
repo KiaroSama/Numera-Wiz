@@ -8,11 +8,12 @@ license.workspace = true
 workspace = true
 [features]
 default = []
-desktop = ["dep:nw-ui", "dep:eframe", "dep:rfd", "dep:cpal"]
+desktop = ["dep:nw-ui", "dep:nw-engine", "dep:eframe", "dep:rfd", "dep:cpal"]
 embedded-web = []
 embedded-media = []
 [dependencies]
 nw-domain.workspace = true
+nw-engine = { workspace = true, optional = true }
 nw-platform.workspace = true
 nw-store.workspace = true
 nw-service.workspace = true
@@ -40,6 +41,7 @@ base64 = "=0.22.1"
 rfd = { version = "=0.17.2", optional = true }
 cpal = { version = "=0.18.2", default-features = false, optional = true }
 [dev-dependencies]
+nw-engine.workspace = true
 redb.workspace = true
 rmcp = { workspace = true, features = ["client", "transport-child-process", "transport-streamable-http-client-reqwest"] }
 reqwest.workspace = true

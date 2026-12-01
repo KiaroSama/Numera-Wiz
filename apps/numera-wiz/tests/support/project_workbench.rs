@@ -1,4 +1,6 @@
 //! Shared actual-input journey. Adapters send OS/WebDriver input; queries only observe.
+#[path = "project_workbench/track_lanes.rs"]
+mod track_lanes;
 use nw_domain::commands::{ProjectRef, Request, Response};
 use serde_json::{Value, json};
 use std::{future::Future, time::Instant};
@@ -79,6 +81,7 @@ pub trait Driver {
     fn metadata(&self) -> Value;
     fn mark(&mut self) -> impl Future<Output = ()>;
     fn click(&mut self, x: u32, y: u32) -> impl Future<Output = ()>;
+    fn drag(&mut self, from: (u32, u32), to: (u32, u32)) -> impl Future<Output = ()>;
     fn reveal_sources(&mut self) -> impl Future<Output = ()> {
         async {}
     }
@@ -365,9 +368,15 @@ async fn place_registered<D: Driver>(driver: &mut D) -> Observation {
         .into_iter()
         .zip(values)
         {
+            // Focusing a field scrolls it into view. Reset before the next
+            // independent pointer hit so its coordinates use the same form origin.
+            driver.reveal_sources().await;
             driver.click(x, y).await;
             driver.replace(value).await;
         }
+        driver.reveal_sources().await;
+        driver.screenshot("registered-source-form").await;
+        driver.click(350, 461).await;
     } else {
         // The native picker shows the first field here before focus scrolls.
         driver.click(445, 392).await;
@@ -375,12 +384,11 @@ async fn place_registered<D: Driver>(driver: &mut D) -> Observation {
         for value in &values[1..] {
             field(driver, value).await;
         }
+        driver.screenshot("registered-source-form").await;
+        // The native denominator still owns focus when the form has scrolled.
+        driver.key(Key::Tab).await;
+        driver.key(Key::Space).await;
     }
-    driver.screenshot("registered-source-form").await;
-    // The final denominator has focus. Use the next control because revealing
-    // the focused field can scroll the submit button while entering values.
-    driver.key(Key::Tab).await;
-    driver.key(Key::Space).await;
     driver.observed("clips.place").await
 }
 async fn external_move<D: Driver>(driver: &mut D, graph: &Graph) -> Response {
@@ -968,4 +976,5 @@ async fn clip_group_journey<D: Driver>(driver: &mut D, graph: &mut Graph, name: 
     driver.screenshot("group-reopened-unlinked").await;
     assert!(evidence.len() <= 8);
     driver.write("link-unlink", &json!({"schema_version":1,"identity":driver.metadata(),"elapsed_ms":started.elapsed().as_millis().to_string(),"project_id":graph.project,"revision":graph.revision,"sequence_id":graph.sequence,"track_id":graph.solid_track,"clips_before":clips,"source_bindings":bindings,"group_id_restored_exactly_by_undo":group,"observations":evidence,"input_targets":{"selection_rows":[[1048,184],[1048,278]],"link":"split numerator then five Tabs and Space","unlink":"split numerator then four Tabs and Space"},"oracle":"Actual OS/WebDriver placements, selection, Link, Unlink, Undo and Redo; independent canonical entity/source queries; actual application/page reopen","source_variant":"two finite solid_color bindings on one video track","not_qualified":["mixed registered audio/video","direct-link components","cross-track selection input","full C_M1","decoded preview","full editor","full v1"]}));
+    track_lanes::run(driver, graph, &clips[0]).await;
 }

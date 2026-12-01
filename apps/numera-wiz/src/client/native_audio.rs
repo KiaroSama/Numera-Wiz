@@ -52,8 +52,20 @@ pub(super) struct AudioClock {
 
 impl AudioPlayout {
     pub async fn open(expected: u64) -> Result<Self> {
+        Self::open_bounded(expected, 120).await
+    }
+
+    pub(super) async fn open_retained(expected: u64) -> Result<Self> {
+        Self::open_bounded(
+            expected,
+            nw_domain::preview::PROGRAM_PLAYBACK_MAX_SECONDS as u64,
+        )
+        .await
+    }
+
+    async fn open_bounded(expected: u64, seconds: u64) -> Result<Self> {
         ensure!(
-            (1..=120 * u64::from(RATE)).contains(&expected),
+            (1..=seconds * u64::from(RATE)).contains(&expected),
             "Native audio range exceeds its budget"
         );
         let (samples, receiver) = mpsc::channel(QUEUED_PACKETS);

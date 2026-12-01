@@ -108,6 +108,37 @@ projection for its exact source range. A zero-delta move or supported boundary
 split returns an accepted `no_change:true` receipt without changing revision,
 entity bytes, history or redo. Locks, grids and compatibility still apply.
 
+## Project notes
+
+Open **Project notes** in the project panel and select **Load project note**.
+Edit the note and choose **Save note** to create one undoable project revision.
+An empty note clears the text. A failed save leaves the committed note intact.
+
+```sh
+numera-wiz projects notes --project PROJECT --revision REVISION
+numera-wiz projects update-notes --project PROJECT --expected-revision REVISION \
+  --file note.txt --replay-scope SCOPE --idempotency-key KEY
+```
+
+Notes preserve UTF-8 text, tabs and line endings up to 8192 bytes and travel
+with the project history. The canonical operations are `projects.notes.get`
+and `projects.notes.update`.
+
+To log an asset in a project, select one of its registered clips and open
+**Asset logging fields** in **Selected detail**. Load the fields and enter a
+description, tape, scene, take or comment. Each field accepts up to 256 UTF-8
+bytes. Saving commits the fields as one Undo step in the current project.
+
+```sh
+numera-wiz assets metadata --project PROJECT --revision REVISION --asset ASSET
+numera-wiz assets update-metadata --project PROJECT --expected-revision REVISION \
+  --asset ASSET --file fields.json --replay-scope SCOPE --idempotency-key KEY
+```
+
+The JSON document contains `description`, `tape`, `scene`, `take`, and
+`comment`. Use empty strings to clear fields. The owner verifies current access
+to the registered asset and preserves the original media bytes.
+
 ## Link and unlink topology
 
 The native and browser workspaces share the same Rust Link/Unlink controls.
@@ -306,6 +337,35 @@ numera-wiz clips slide --left LEFT --clip CENTER --right RIGHT --delta -1/24 --p
 MCP `clips.slide` takes `left_id`, `clip_id`, `right_id`, `delta` and
 `link_policy:"expand"`.
 
+## Edit the track lanes
+
+Open a sequence and select **Track lanes**. The shared time rail displays the
+captured video and audio tracks against the same visible range. Click a track
+name or clip to inspect it. Shift-click a clip to add it to the group selection.
+
+Drag a clip along its track to move it on that track's exact frame or sample grid.
+Dragging a member of the group moves the captured selection by one common delta.
+The owner checks the current revision, linked clips, locks and collisions before
+one history edit commits. **Undo** restores the original positions.
+
+Drag an individual clip into another unlocked track of the same media kind to
+change tracks. The clip keeps its identity, duration and source window. Its
+linked companions retain their tracks and move by the same signed time delta.
+For the same edit from the CLI, name one `--clip` and add `--target-track TRACK`
+to the `clips move` command. A zero `--delta` changes tracks at the same time.
+
+Open **Place source…**, choose a source and its physical stream, then set its
+source range. For a video stream, decode its frame in the source monitor.
+**Mark In** takes the observed presentation time and **Mark Out** uses the
+verified end of the presented frame. Both are expressed on the asset's exact
+source clock. You can also enter the time range directly.
+
+Select **Use source in track lanes**, then drag the captured source to an unlocked
+lane of the matching media kind. The highlighted destination stays provisional
+until the owner accepts the exact `clips.place` request. The command-line
+equivalents are `clips move` and `clips place` with the same project revision,
+track, timing and source range. [Command definitions](#commands-and-identity)
+
 ## Project keyboard shortcuts
 
 Use Command on macOS and Ctrl on Windows or Linux. Command/Ctrl+Z undoes
@@ -314,9 +374,12 @@ same revision and access checks as the buttons.
 
 Click the timeline to activate its shortcuts. Down and Up move the playhead
 to the next and previous clip boundary on the selected track within the
-captured range. Apply a smaller range if the viewport has another page. The
-new position appears in **Timeline frame** and the status bar. To see that
-frame, choose **Decode timeline frame**. [FilmCraft Default bindings](https://github.com/storytold/filmcraft/blob/d643a886650bfbf16f24762274054575aa1e8f20/crates/engine/src/shortcut_presets.rs#L158)
+captured range. With track lanes shown, Shift+Down and Shift+Up search every
+captured track. Left and Right step one frame, or five with Shift.
+Shift+Home and Shift+End seek to the selected clips' first and final frames.
+Apply a smaller range if the viewport has another page. The new position
+appears in **Timeline frame** and the status bar. Choose **Decode timeline
+frame** to display that frame. [FilmCraft Default bindings](https://github.com/storytold/filmcraft/blob/d643a886650bfbf16f24762274054575aa1e8f20/crates/engine/src/shortcut_presets.rs#L158)
 
 `D` selects the clip under the exact time shown in **Timeline frame**.
 Command/Ctrl+K splits there when the position is inside an editable clip.
@@ -324,12 +387,39 @@ Backspace or Delete lifts the selected clip. Edit fields retain their
 keyboard input. If the browser captures the split shortcut, **Split selected clip**
 accepts the same exact time.
 
+Command/Ctrl+Left or Right moves the selected clips one frame, or five with
+Shift. Add Alt to slip the source window by those frame counts. The left slip
+chooses later source content while the clip keeps its timeline position.
+Alt+Up or Down moves one selected clip to the adjoining compatible track.
+The CLI equivalents are `clips move --delta`, `clips move --target-track`, and
+`clips slip --delta` with explicit clip IDs and the same expected revision.
+
+In the Source Monitor, I and O mark the verified frame's In or Out. Comma
+inserts patched streams at the playhead and period overwrites there. The
+corresponding commands are `previews observe` for verified timing and
+`clips place-patched` with `insert` or `overwrite` and the same source marks.
+
+Open **Keyboard shortcuts** in the project status pane to see effective bindings
+and browser alternatives. Saved overrides load when the editor opens a project.
+Reload them before editing their JSON if another client has changed the keymap.
+A repeated key in an overlapping context causes the
+whole save to fail. Independent contexts may reuse a key. Use a null chord to
+unassign a binding or remove the override to restore its default. Text fields,
+active input composition and other dialogs retain keyboard input.
+
+CLI `shortcuts inspect` and MCP `shortcuts.inspect` return the current
+configuration and effective bindings. CLI `shortcuts update KEYMAP.json
+--expected-revision N` and MCP `shortcuts.update` save the same override document
+using an explicit mutation identity. The editor uses the preferences retained
+for the current principal. If it cannot read those settings, the default
+bindings remain available.
+
 ## Play a continuous range
 
 Set the visible range and choose **Timeline frame → Play visible range**.
 One local FFmpeg process produces the selected picture and sound. The desktop
-monitor starts playback immediately and accepts up to two minutes. In a browser,
-click Play in the monitor. It accepts up to ten minutes at once, keeps a few
+monitor verifies the encoded stream before playing it in the workspace. The
+browser starts playback after you click Play in the monitor and keeps a few
 seconds buffered and releases older frames. Close the monitor or select a new
 range to start at a different position. Playback follows the selected project
 revision and source permissions.
@@ -339,6 +429,20 @@ return the request for a selected project revision. An authenticated
 `POST /api/v1/previews/program` returns the AVC/AAC fragmented MP4 stream.
 Grant `previews.program_segment` to the paired reader and
 `previews.program_playback` to clients that request the stream description.
+In the CLI, add `--out program-preview.mp4` to consume that stream and save a
+verified new file for the same exact revision and range. In the desktop and
+browser workspaces, choose **Timeline frame → Save visible-range preview…**
+for the same file. The save requires both playback permissions and verifies the
+written bytes. Choose a new destination on desktop. The browser requires a
+File System Access save picker and asks for consent before replacing a file.
+
+**Play visible range** accepts up to ten minutes in both workspaces. On
+desktop, the selected range must be on a frame grid of no more than 60 fps.
+Sound also needs both endpoints on the 48 kHz sample grid. Turn off **Sound**
+for picture-only playback when the sample grid differs. The portable release
+includes its desktop decoder. Development builds can select one with
+`--components-dir`. **Play timeline window** uses the separate local-owner
+monitor for immediate short-range playback.
 
 ## Export a CMX 3600 cut list
 
@@ -517,6 +621,117 @@ to +2,400. The track page includes the gain for tracks with an adjustment.
 Current mixed exports use the FFmpeg `volume` filter for an adjusted track.
 The track record carries a codec version that requires gain support from the reader.
 
+## Clip picture effects
+
+Add an inversion to an enabled video clip with `effects.add`. Use
+`effects.update` with the returned `created.effect_id` to change the settings.
+Set `index` on an update to move the effect to a zero-based position in the stack.
+Use `effects.remove` with `clip_id` and `effect_id` to delete one. Undo and redo
+restore the complete stack, including its ordering and keys. A split gives each
+half the same source-clock settings. Joining the halves requires matching stacks.
+
+Use the canonical request below with
+`numera-wiz --data-dir DATA request --file invert.json` or open
+**Commands** in the desktop or browser workspace and select `effects.add`.
+MCP uses the same command and parameters. Replace the example UUIDs, revision,
+and replay scope with the clip and project values.
+
+To edit directly, select a clip on a video track and open **Picture effects**
+at the bottom of **Selected detail**. Add an effect, then select it to edit its
+parameters, bypass, or hold keys. Enter
+source-clock times as a numerator and denominator, then choose **Apply effect
+settings**. The stack's move and remove buttons apply immediately and appear
+in the project's undo history.
+
+```json
+{
+  "api_version": 1,
+  "request_id": "invert-clip-1",
+  "command": {"id": "effects.add", "version": 1},
+  "project": {"id": "<project-uuid>", "expected_revision": "5"},
+  "replay_scope": "<retained-scope>",
+  "idempotency_key": "invert-clip-1",
+  "params": {
+    "clip_id": "<clip-uuid>",
+    "effect": {
+      "capability_id": "nw.video.color.invert_channels",
+      "channels": "red",
+      "mix_basis_points": 10000,
+      "bypass": false,
+      "enable_keys": [
+        {"id": "e59ca8aa-c571-439b-aa0d-79a0c64001e2", "source_time": {"num": "0", "den": "1"}, "enabled": false},
+        {"id": "77b0bd6a-f7e3-4b3b-9b9c-4fb69262808e", "source_time": {"num": "1", "den": "2"}, "enabled": true}
+      ]
+    }
+  }
+}
+```
+
+This profile inverts `rgb`, `red`, `green`, or `blue` in normalized opaque
+8-bit picture. `mix_basis_points` ranges from 0 to 10000. An effect may be
+bypassed, and an empty key list applies the effect throughout the clip. Up to 16
+keys per effect hold their value on the exact source clock. The first and last
+keys extend to the ends of the source. A clip admits up to four effects.
+
+For brightness and contrast, set `capability_id` to
+`nw.video.color.brightness_contrast` and `signal_domain` to `rgb8`. Replace
+`channels` and `mix_basis_points` with `brightness_steps` and
+`contrast_basis_points`. Brightness adds −255 to +255 code steps after
+contrast scales each channel about 127.5. Contrast ranges from 0 to 40000,
+with 10000 preserving the difference from the midpoint. Each step rounds
+half up and clamps to the 8-bit range. Effects apply in the displayed order,
+so changing the order can change the picture. The reference contracts are
+[FilmCraft Brightness & Contrast](https://github.com/storytold/filmcraft/blob/d643a886650bfbf16f24762274054575aa1e8f20/crates/project/src/effect.rs#L344)
+and [EffectCraft Brightness & Contrast](https://github.com/storytold/effectcraft/blob/9db7f3b21700fd821f215782ed1c82afe077880f/crates/effects/src/color_fx.rs#L907).
+
+**Add horizontal flip** reflects the picture left to right. **Add vertical
+flip** reflects it top to bottom. Both keep the same frame size and timing.
+In a canonical request use `nw.video.geometry.flip_horizontal` or
+`nw.video.geometry.flip_vertical` as the `capability_id`, with `bypass` and
+optional `enable_keys`. [FilmCraft flip definitions](https://github.com/storytold/filmcraft/blob/d643a886650bfbf16f24762274054575aa1e8f20/crates/project/src/effect.rs#L605-L606)
+
+Timeline frame observation, program playback, and mixed export use the same
+channel calculation. Choose mixed media export to retain the picture result.
+Cut-only interchange and the original finite render contract reject a selected
+picture effect they cannot carry.
+The channel models were reviewed in [FilmCraft](https://github.com/storytold/filmcraft/blob/d643a886650bfbf16f24762274054575aa1e8f20/crates/project/src/effect.rs#L511),
+[EffectCraft](https://github.com/storytold/effectcraft/blob/9db7f3b21700fd821f215782ed1c82afe077880f/crates/effects/src/channel.rs#L666),
+and the [FFmpeg LUT implementation](https://github.com/FFmpeg/FFmpeg/blob/n9.0.2/libavfilter/vf_lut.c).
+
+## Signal scopes
+
+Use **Signal scopes** under **Timeline frame** to render the luma histogram,
+luma waveform, RGB parade, or chroma vectorscope for the selected exact frame.
+The scopes read the picture after enabled clip effects, including matte or
+gap pixels. The luma and chroma scopes analyze the displayed 8-bit picture
+after conversion to limited-range BT.709. The RGB parade plots full-range
+RGB code values in three panels ordered red, green, and blue. The waveform
+plots luma codes by image column, and the vectorscope plots Cb horizontally
+and Cr vertically in a reduced preview raster.
+
+```text
+numera-wiz --data-dir DATA previews scope --project PROJECT --sequence SEQUENCE --revision REVISION --at 1/25 --kind waveform --out /absolute/path/scope.pam
+```
+
+The same command is available through the shared registry as
+`analysis.scopes.request`. Its result records the project, revision, interval,
+source identity, filter graph, component, and input/output hashes. The CLI
+and Commands workspace can save the verified RGBA scope as a lossless PAM
+image. Accepted CLI kinds are `histogram`, `waveform`, `rgb-parade`, and
+`vectorscope`.
+
+Use **Signal statistics** to read the minimum, 10th percentile, mean, 90th
+percentile, and maximum code values for Y, Cb, and Cr in the same captured
+frame. The displayed picture is converted to 8-bit limited-range BT.709
+before FFmpeg measures it.
+
+```text
+numera-wiz --data-dir DATA previews signal-statistics --project PROJECT --sequence SEQUENCE --revision REVISION --at 1/25
+```
+
+The CLI and MCP return these measurements and their frame provenance through
+`analysis.scopes.statistics`.
+
 ## Native timeline playback
 
 Open **Timeline frame**, set the exact sequence time, then choose **Play
@@ -562,6 +777,24 @@ Open **Place source**, choose **Registered media**, then select **Inspect
 source** for the asset. Open **Source frame preview** to decode a frame before
 setting the source in/out and placement time. This uses the same registered
 source and `media.preview_frame` request as the CLI and the cleanup workspace.
+
+## Detect and apply scene changes
+
+Select a registered video clip. In **Selected detail**, open **Scene changes in
+source clip** and enter the original stream's start and exclusive end as exact
+seconds. Select **Preview scene candidates** to see the detected source ticks
+and scores. Check the boundaries you want to use.
+
+- **Cut selected scenes** splits the selected clip and its linked clips.
+- **Mark selected scenes** adds sequence markers at the matching program times.
+- **Create scene subclips** saves reusable source ranges in the root bin.
+  Choose a video track and set the program time, then use **Place at program
+  time** on the subclip row.
+
+The owner repeats the scan on the original file and checks its identity and the
+current project revision. Boundaries must fall inside the clip and on the exact
+sequence grid. All selected edits commit together and can be undone together.
+The same options are available from the CLI. [Scene commands](CLI.md#inspect-scene-changes)
 
 ## Export an exact timeline range
 
@@ -610,7 +843,12 @@ expand together; a linked interior split must be interior to every member.
 
 For registered media, replace `--rgba`/`--source-duration` with
 `--asset ASSET --stream-index INDEX`. Use the physical original stream index,
-including valid index `0`. Registration and placement require the current asset
+including valid index `0`. Source Monitor marks use asset-relative seconds from
+the earliest audio or picture start. For manual entry, choose **Source times
+relative to asset start**, pass `--asset-relative` in the CLI, or supply
+`source_clock: "asset_relative"` to `clips.place`. With the setting off, manual
+entry uses the original presentation clock and accepts signed timestamps.
+Registration and placement require the current asset
 and native source rights. The binding captures asset ID, content/probe digests,
 physical index and media kind; `extent_verification:"pending"` is not decoded
 coverage proof. Project reads expose no copied native source path or full probe.
@@ -621,6 +859,37 @@ current command permission and Project Edit at acceptance, but do not open sourc
 bytes, add a fresh Asset Read/path-grant check or establish current-byte validity
 or decoded extent. Registered placement and media-consuming operations retain
 their current source rights and held-source preflight requirements.
+
+### Source patches, insert and overwrite
+
+In the Source Monitor, select and patch each stream you want to place. Choose
+its destination track, asset-relative In and Out, and sequence offset. A video
+and audio pair forms one linked edit, including when an offset creates a J- or
+L-cut. Choose the policy before dragging to a patched lane or placing at the
+exact position in the source form.
+
+- **Place in empty space** rejects overlap. Each patch keeps its exact source
+  window and destination.
+- **Insert** opens time through the end of the last patch. Clips spanning the
+  insert point split, following clips move together, and any additional selected
+  tracks and markers participate. Other tracks and markers keep their times.
+- **Overwrite** replaces each patched destination interval, retaining any
+  surviving clip sections with their original source-time mappings. Following
+  clips and markers keep their sequence positions.
+
+The owner checks all affected tracks, sources, locks and linked clips before
+accepting one revision. If a linked group cannot undergo the same complete
+transformation, adjust the patches or the explicit sync track selection. Undo
+restores the previous clips, clip counts, link groups and markers together.
+
+Use `numera-wiz clips place-patched` or MCP `clips.place_patched` with one
+registered asset, a sequence, exact sequence start, and a collision policy of
+`reject`, `insert`, or `overwrite`. Add one CLI `--patch` JSON object per
+stream with `stream_index`, `track_id`, `source_range` and `offset`. The same
+objects form the `patches` array in MCP. Optional `--sync-track` and
+`--shift-marker` values apply to inserts and correspond to `sync_track_ids`
+and `shift_marker_ids`. All intervals are half-open and each destination must
+land on its frame or sample grid.
 
 Command permission and Project Read/Edit are separate. Native owner and browser
 profiles are different principals. A browser's owned-object access does not grant

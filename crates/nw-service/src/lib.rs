@@ -5,8 +5,8 @@ use nw_domain::{
 };
 mod runtime;
 pub use runtime::{
-    ArtifactTransfer, BrowserProgramTransfer, Context, NativePreviewTrack, NativePreviewTransfer,
-    Service,
+    ArtifactTransfer, BrowserProgramMonitorCapture, BrowserProgramTransfer, Context,
+    NativePreviewTrack, NativePreviewTransfer, Service,
 };
 
 pub use nw_domain::commands::ACTIVE_COMMANDS;
@@ -552,6 +552,8 @@ mod tests {
         for query in [
             "timeline.render",
             "timeline.preview_frame",
+            nw_domain::scopes::COMMAND,
+            nw_domain::scopes::STATISTICS_COMMAND,
             nw_domain::preview::PROGRAM_SEGMENT_COMMAND,
             nw_domain::preview::PROGRAM_PLAYBACK_COMMAND,
         ] {
@@ -573,6 +575,8 @@ mod tests {
                 id,
                 "timeline.render"
                     | "timeline.preview_frame"
+                    | nw_domain::scopes::COMMAND
+                    | nw_domain::scopes::STATISTICS_COMMAND
                     | nw_domain::preview::PROGRAM_SEGMENT_COMMAND
                     | nw_domain::preview::PROGRAM_PLAYBACK_COMMAND
                     | "timeline.render_mixed"
@@ -599,6 +603,8 @@ mod tests {
                 if matches!(
                     id,
                     "timeline.preview_frame"
+                        | nw_domain::scopes::COMMAND
+                        | nw_domain::scopes::STATISTICS_COMMAND
                         | "interchange.aaf.export"
                         | "interchange.omf.export"
                         | nw_domain::preview::PROGRAM_SEGMENT_COMMAND
@@ -753,6 +759,7 @@ mod tests {
             "sequences.create",
             "sequences.inspect",
             "clips.place",
+            "clips.place_patched",
             "clips.move",
             "clips.link",
             "clips.unlink",
@@ -1372,6 +1379,11 @@ mod tests {
             ("bins.add", vec!["bin_id"], false),
             ("sequences.create", vec!["sequence_id", "tracks"], false),
             ("clips.place", vec!["source_id", "clip_ids"], false),
+            (
+                "clips.place_patched",
+                vec!["source_ids", "clip_ids", "link_group_id"],
+                false,
+            ),
             ("clips.move", vec![], true),
             ("clips.link", vec!["link_group_id", "clip_ids"], true),
             ("clips.unlink", vec!["clip_ids"], true),

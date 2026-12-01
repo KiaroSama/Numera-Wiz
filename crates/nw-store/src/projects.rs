@@ -452,6 +452,14 @@ fn index_rows(
                 id: entity.id.clone(),
                 kind: entity.kind.clone(),
                 name: entity.label.clone(),
+                scene_range: if entity.kind == "source_binding" && entity.known() {
+                    match entity.payload::<SourceBinding>("source_binding")? {
+                        SourceBinding::Registered { scene_range, .. } => scene_range,
+                        SourceBinding::SolidColor { .. } => None,
+                    }
+                } else {
+                    None
+                },
             })?,
         ));
     }

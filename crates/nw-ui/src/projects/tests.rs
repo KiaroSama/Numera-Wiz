@@ -1,16 +1,22 @@
 //! Plain cases within the original shared UI controller test; no actual GUI claims.
 mod editor_parity;
+mod lane_gestures;
 use super::*;
+use crate::client::DocumentReply;
 use crate::{CommandClient, Preservation, Reply, Response, SaveReply};
+use nw_domain::download::SaveControl;
 use std::{collections::VecDeque, sync::Mutex};
 
 const PROJECT: &str = "10000000-0000-4000-8000-000000000001";
 const BIN: &str = "10000000-0000-4000-8000-000000000002";
 const TICKET: &str = "10000000-0000-4000-8000-000000000003";
 
+type ProgramSaveCall = (Request, Arc<SaveControl>, DocumentReply);
+
 #[derive(Default)]
 struct MockJsonClient {
     requests: Mutex<VecDeque<(Request, Reply)>>,
+    program_saves: Mutex<Vec<ProgramSaveCall>>,
 }
 impl CommandClient for MockJsonClient {
     fn send(&self, request: Request, reply: Reply) {
@@ -27,6 +33,17 @@ impl CommandClient for MockJsonClient {
         _: SaveReply,
     ) {
         panic!("Controller fixture must not invoke artifact delivery");
+    }
+    fn save_program_preview(
+        &self,
+        request: Request,
+        control: Arc<SaveControl>,
+        reply: DocumentReply,
+    ) {
+        self.program_saves
+            .lock()
+            .unwrap()
+            .push((request, control, reply));
     }
 }
 impl MockJsonClient {
@@ -135,6 +152,7 @@ pub(crate) fn controller_cases() {
     selection_recovery_rejects_other_failures();
     clip_group_selection_and_requests();
     editor_parity::cases();
+    lane_gestures::cases();
 }
 fn filtered_bin_pages_keep_the_captured_query() {
     let (mut app, port, ctx) = ready();
@@ -999,6 +1017,19 @@ fn full_projection_and_exact_forms() {
         registered["source"],
         json!({"kind":"registered","asset_id":"registered-fixture","stream_index":7})
     );
+    assert!(registered.get("source_clock").is_none());
+    app.projects.forms.asset_relative = true;
+    let relative = app
+        .projects
+        .forms
+        .place(
+            app.projects.group.as_ref().unwrap(),
+            Some(&fixture_asset()),
+            Some(7),
+        )
+        .unwrap();
+    assert_eq!(relative["source_clock"], "asset_relative");
+    assert_eq!(relative["source_range"], registered["source_range"]);
     app.project_next_page(Phase::NextViewport, &ctx);
     assert_eq!(
         app.projects.handles[0].bindings.len(),
@@ -1763,6 +1794,7 @@ fn group_selection_ready(count: usize) -> (WizApp, Arc<MockJsonClient>, egui::Co
 }
 
 fn targeted_edit_point_keys() {
+    retained_shortcuts_follow_current_capture();
     let (mut app, port, ctx) = group_selection_ready(2);
     let group = app.projects.group.as_ref().unwrap().clone();
     let press = |app: &mut WizApp, key, expected| {
@@ -1786,11 +1818,160 @@ fn targeted_edit_point_keys() {
     press(&mut app, up, cut);
     press(&mut app, up, Rational::ZERO);
     press(&mut app, up, Rational::ZERO);
+    press(&mut app, egui::Key::ArrowRight, cut);
+    press(&mut app, egui::Key::ArrowLeft, Rational::ZERO);
 
     let mut text = "Keep the edit-field focus".to_owned();
     text_frame(&ctx, &mut text, Vec::new(), true);
     assert!(ctx.text_edit_focused());
     press(&mut app, down, Rational::ZERO);
+
+    let (mut app, port, ctx) = group_selection_ready(2);
+    let group = app.projects.group.as_ref().unwrap().clone();
+    app.projects.timeline_key_scope = true;
+    let nudge = || {
+        [true, false].into_iter().map(|pressed| egui::Event::Key {
+            key: egui::Key::ArrowRight,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers: egui::Modifiers {
+                shift: true,
+                ..egui::Modifiers::COMMAND
+            },
+        })
+    };
+    let composing = egui::Event::Ime(egui::ImeEvent::Preedit {
+        text: "かな".into(),
+        active_range_chars: Some(0..2),
+    });
+    widget_frame(
+        &ctx,
+        std::iter::once(composing).chain(nudge()).collect(),
+        |ui| app.timeline_keys(ui, &group),
+    );
+    widget_frame(&ctx, nudge().collect(), |ui| app.timeline_keys(ui, &group));
+    assert!(
+        port.empty(),
+        "IME composition protects even after input has kept its pending key"
+    );
+    widget_frame(
+        &ctx,
+        vec![egui::Event::Ime(egui::ImeEvent::Commit("仮名".into()))],
+        |ui| app.timeline_keys(ui, &group),
+    );
+    widget_frame(&ctx, nudge().collect(), |ui| app.timeline_keys(ui, &group));
+    let (request, _) = port.pop();
+    assert_eq!(request.command.id, "clips.move");
+    assert_eq!(
+        request.params,
+        json!({"clip_ids":[selected_clip_id(0)],"delta":{"num":"1","den":"5"},"collision":"reject","link_policy":"expand"})
+    );
+    assert_eq!(
+        request.project.unwrap().expected_revision.as_deref(),
+        Some("1")
+    );
+}
+
+fn retained_shortcuts_follow_current_capture() {
+    use nw_domain::shortcuts;
+    let (mut empty, port, ctx) = boot();
+    empty.load_retained_project_shortcuts(&ctx);
+    assert!(
+        port.empty(),
+        "Opening the application must not start a shortcut read"
+    );
+
+    let (mut app, port, ctx) = group_selection_ready(2);
+    app.projects.timeline_key_scope = true;
+    let initial_sequence = app.sequence;
+    app.load_retained_project_shortcuts(&ctx);
+    let (request, reply) = port.pop();
+    assert_eq!(request.command.id, shortcuts::INSPECT);
+    assert!(request.project.is_none());
+    assert_eq!(app.sequence, initial_sequence);
+    assert!(app.pending.is_none() && !app.waiting);
+    let group = app.projects.group.clone().unwrap();
+    widget_frame(&ctx, key_events(egui::Key::ArrowDown), |ui| {
+        app.timeline_keys(ui, &group)
+    });
+    assert_eq!(
+        app.projects.forms.preview_at.value().unwrap(),
+        Rational::ZERO
+    );
+
+    let overrides = shortcuts::Keymap {
+        overrides: vec![shortcuts::Override {
+            action: shortcuts::Action::NextEdit,
+            chord: Some(shortcuts::Chord {
+                key: shortcuts::Key::M,
+                command: false,
+                alt: false,
+                shift: false,
+            }),
+        }],
+    };
+    let view = |revision| {
+        serde_json::to_value(shortcuts::View::new(Revision(revision), overrides.clone())).unwrap()
+    };
+    reply(Ok(Response::success(&request.request_id, view(1))));
+    app.load_retained_project_shortcuts(&ctx);
+    widget_frame(&ctx, key_events(egui::Key::M), |ui| {
+        app.timeline_keys(ui, &group)
+    });
+    assert_eq!(
+        app.projects.forms.preview_at.value().unwrap(),
+        Rational::new(1, 25).unwrap()
+    );
+    assert!(
+        port.empty(),
+        "An accepted keymap is loaded once and key navigation needs no write"
+    );
+
+    let (mut app, port, ctx) = group_selection_ready(2);
+    app.projects.timeline_key_scope = true;
+    app.load_retained_project_shortcuts(&ctx);
+    let (old_request, old_reply) = port.pop();
+    let current = Arc::make_mut(app.projects.group.as_mut().unwrap());
+    current.key.generation += 1;
+    old_reply(Ok(Response::success(&old_request.request_id, view(7))));
+    app.load_retained_project_shortcuts(&ctx);
+    let (current_request, current_reply) = port.pop();
+    assert_ne!(old_request.request_id, current_request.request_id);
+    current_reply(Ok(Response::error(
+        &current_request.request_id,
+        nw_domain::DomainError::new("PERMISSION_DENIED", "Fixture denies shortcuts"),
+    )));
+    app.load_retained_project_shortcuts(&ctx);
+    app.load_retained_project_shortcuts(&ctx);
+    let group = app.projects.group.clone().unwrap();
+    widget_frame(&ctx, key_events(egui::Key::M), |ui| {
+        app.timeline_keys(ui, &group)
+    });
+    assert_eq!(
+        app.projects.forms.preview_at.value().unwrap(),
+        Rational::ZERO
+    );
+    widget_frame(&ctx, key_events(egui::Key::ArrowDown), |ui| {
+        app.timeline_keys(ui, &group)
+    });
+    assert_eq!(
+        app.projects.forms.preview_at.value().unwrap(),
+        Rational::new(1, 25).unwrap()
+    );
+    assert!(port.empty());
+
+    let (mut app, port, ctx) = group_selection_ready(2);
+    app.load_retained_project_shortcuts(&ctx);
+    let (request, reply) = port.pop();
+    app.projects
+        .shortcuts
+        .accept(view(2), Some("accepted-settings"), true)
+        .unwrap();
+    reply(Ok(Response::success(&request.request_id, view(1))));
+    app.load_retained_project_shortcuts(&ctx);
+    assert!(app.projects.shortcuts.accept(view(1), None, false).is_err());
+    assert!(port.empty());
 }
 
 fn clip_group_selection_and_requests() {

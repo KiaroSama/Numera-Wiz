@@ -1,4 +1,4 @@
-//! Decode inline owner results without changing their recorded file identity.
+//! Verify inline owner results and prepare them for local file delivery.
 use crate::{
     DomainError, Result,
     commands::MAX_RESULT_BYTES,
@@ -15,6 +15,21 @@ pub struct InlineDocument {
 }
 
 pub fn inline_document(command: &str, result: &Value) -> Result<Option<InlineDocument>> {
+    if command == crate::scopes::COMMAND {
+        let scope: crate::scopes::ScopeResult = crate::commands::parse(result.clone())?;
+        let rgba = scope.verified_rgba()?;
+        let mut bytes = format!(
+            "P7\nWIDTH {}\nHEIGHT {}\nDEPTH 4\nMAXVAL 255\nTUPLTYPE RGB_ALPHA\nENDHDR\n",
+            scope.width, scope.height
+        )
+        .into_bytes();
+        bytes.extend(rgba);
+        return Ok(Some(InlineDocument {
+            filename: "signal-scope.pam".into(),
+            sha256: hash(&bytes),
+            bytes,
+        }));
+    }
     let filename = match command {
         "interchange.edl.export" => "timeline.edl",
         "interchange.otio.export" => "timeline.otio",

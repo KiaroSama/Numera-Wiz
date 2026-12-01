@@ -4,6 +4,7 @@ mod download;
 mod native_audio;
 #[cfg(feature = "desktop")]
 mod native_picture;
+mod preview_delivery;
 use anyhow::{Context as _, Result};
 use nw_domain::commands::{Request, Response};
 use serde::{Deserialize, Serialize};
@@ -897,6 +898,7 @@ mod binding_tests {
         assert_eq!(binding.root_id.as_deref(), Some("root-original"));
         assert_eq!(binding.principal.as_deref(), Some("principal-original"));
         credential_lifecycle_bookkeeping();
+        super::preview_delivery::tests::verify_preview_contracts();
         #[cfg(feature = "desktop")]
         super::native_audio::exercise_device_clock();
 

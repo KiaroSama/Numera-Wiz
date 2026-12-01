@@ -8,6 +8,10 @@ mod fixture;
 mod mixed_render;
 #[path = "support/native_preview.rs"]
 mod native_preview;
+#[path = "support/scene_analysis.rs"]
+mod scene_analysis;
+#[path = "support/signal_scopes.rs"]
+mod signal_scopes;
 use fixture::rules;
 
 async fn check_registered_stills(
@@ -566,8 +570,10 @@ async fn actual_copy_and_order_metadata_remux() {
     let engine = Engine::new(ffmpeg.clone(), ffprobe.clone()).await.unwrap();
     let token = CancellationToken::new();
     check_registered_stills(&engine, &media, &token).await;
+    scene_analysis::exercise(&engine, directory.path(), &token).await;
     check_normalized_pair(&engine, &media, &token).await;
     mixed_render::exercise(&engine, &media, &token).await;
+    signal_scopes::exercise(&engine, directory.path(), &token).await;
     native_preview::exercise(&engine, &token).await;
     let seek_source = directory.path().join("seek-index-é-索引.mp4");
     nw_platform::process::run(

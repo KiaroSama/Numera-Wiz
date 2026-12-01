@@ -1,9 +1,11 @@
 //! Bounded authenticated browser delivery through a real user-selected writable file.
+mod program;
 use super::*;
 use nw_domain::{
     artifacts::{ARTIFACT_CHUNK_BYTES, ArtifactManifest},
     download::{DownloadVerifier, SaveControl, SaveReceipt},
 };
+pub(super) use program::{save_program, select_program_destination};
 
 fn call(this: &JsValue, name: &str, argument: Option<&JsValue>) -> Result<js_sys::Promise, String> {
     let method = js_sys::Reflect::get(this, &JsValue::from_str(name))

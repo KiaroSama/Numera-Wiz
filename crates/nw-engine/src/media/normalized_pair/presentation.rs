@@ -38,14 +38,24 @@ pub struct NativePreviewProfile {
 
 impl NativePreviewProfile {
     pub(in crate::media) fn validate(self) -> Result<usize> {
+        self.validate_with_limit(120)
+    }
+
+    pub(in crate::media) fn validate_retained(self) -> Result<usize> {
+        nw_domain::preview::program_delivery::validate_native_monitor_timing(
+            self.range,
+            self.frame_rate,
+            self.audio,
+        )?;
+        self.picture_size()
+    }
+
+    fn validate_with_limit(self, max_seconds: i64) -> Result<usize> {
         self.range.validate()?;
         let duration = self.range.end.checked_sub(self.range.start)?;
-        if self.generation == 0
-            || !(1..=1280).contains(&self.width)
-            || !(1..=720).contains(&self.height)
-            || self.frame_rate <= Rational::ZERO
+        if self.frame_rate <= Rational::ZERO
             || self.frame_rate > Rational::new(60, 1)?
-            || duration > Rational::new(120, 1)?
+            || duration > Rational::new(max_seconds, 1)?
         {
             return Err(reject("Native preview profile exceeds its bounds"));
         }
@@ -54,6 +64,18 @@ impl NativePreviewProfile {
             if self.audio {
                 grid_tick(point, Rational::new(AUDIO_RATE, 1)?)?;
             }
+        }
+        self.picture_size()
+    }
+
+    fn picture_size(self) -> Result<usize> {
+        if self.generation == 0
+            || !(1..=1280).contains(&self.width)
+            || !(1..=720).contains(&self.height)
+        {
+            return Err(reject(
+                "Native preview dimensions or generation are invalid",
+            ));
         }
         Ok((self.width * self.height * 4) as usize)
     }
@@ -175,6 +197,23 @@ impl NativePreviewPipe {
         parent: &CancellationToken,
     ) -> Result<(Self, Box<dyn AsyncChunkSink>)> {
         let picture_bytes = profile.validate()?;
+        Self::start_profile(profile, picture_bytes, parent)
+    }
+
+    /// Use the already authorized encoded playback range, independent of the raw owner route.
+    pub fn start_retained(
+        profile: NativePreviewProfile,
+        parent: &CancellationToken,
+    ) -> Result<(Self, Box<dyn AsyncChunkSink>)> {
+        let picture_bytes = profile.validate_retained()?;
+        Self::start_profile(profile, picture_bytes, parent)
+    }
+
+    fn start_profile(
+        profile: NativePreviewProfile,
+        picture_bytes: usize,
+        parent: &CancellationToken,
+    ) -> Result<(Self, Box<dyn AsyncChunkSink>)> {
         let runtime =
             Handle::try_current().map_err(|_| reject("Native preview needs the media runtime"))?;
         let cancel = parent.child_token();

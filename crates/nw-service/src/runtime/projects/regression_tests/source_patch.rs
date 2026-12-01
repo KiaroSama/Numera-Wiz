@@ -1,0 +1,312 @@
+//! Verify linked placement and destination changes through the same durable owner command.
+use super::*;
+use nw_domain::{
+    mux::{Stream, StreamKind},
+    time::Rational,
+};
+
+fn time(num: i64, den: i64) -> Rational {
+    Rational::new(num, den).unwrap()
+}
+
+fn id(value: &Value) -> EntityId {
+    EntityId::parse(value.as_str().unwrap()).unwrap()
+}
+
+fn created(result: &Value) -> Vec<EntityId> {
+    result["created"]["clip_ids"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(id)
+        .collect()
+}
+
+fn registered_asset(fixture: &Fixture) -> String {
+    let path = fixture._root.path().join("linked-source-model");
+    std::fs::write(&path, b"held linked source model").unwrap();
+    let asset = Asset {
+        id: Uuid::new_v4().to_string(),
+        creator: fixture.context.principal.clone(),
+        identity: files::identity(&path, &CancellationToken::new()).unwrap(),
+        source_object: Some(files::source_object(&path).unwrap()),
+        display_name: "Linked source model".into(),
+        probe: nw_domain::records::MediaProbe {
+            probe_timeout: None,
+            streams: [(2, StreamKind::Video), (5, StreamKind::Audio)]
+                .into_iter()
+                .map(|(index, kind)| Stream {
+                    index,
+                    kind,
+                    codec: "model-only".into(),
+                    tags: Default::default(),
+                    dispositions: Default::default(),
+                })
+                .collect(),
+            stream_details: [2, 5]
+                .into_iter()
+                .map(|index| {
+                    (
+                        index,
+                        json!({"time_base":"1/4","start_pts":0,"duration_ts":32}),
+                    )
+                })
+                .collect(),
+            format: "model-only".into(),
+            container_duration: None,
+            global_tags: Default::default(),
+            chapters: json!([]),
+            verification_scope: "Placement clock and rights fixture".into(),
+        },
+    };
+    fixture
+        .service
+        .store
+        .put(&format!("asset/{}", asset.id), &asset)
+        .unwrap();
+    asset.id
+}
+
+pub(super) async fn cases() {
+    let fixture = Fixture::new().await;
+    let graph = fixture.accept(fixture.request("sequences.create", "patch-sequence", json!({
+        "name":"Source patch sequence",
+        "settings":{"width":64,"height":48,"frame_rate":time(4,1),"sample_rate":48000,"audio_layout":"stereo"},
+        "tracks":[{"kind":"video","name":"Picture"},{"kind":"audio","name":"Sound"},{"kind":"video","name":"Sync"}]
+    }))).await;
+    let sequence = id(&graph["created"]["sequence_id"]);
+    let tracks: Vec<_> = graph["created"]["tracks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|track| id(&track["id"]))
+        .collect();
+    let clip = |id: &EntityId| fixture.entity(id).payload::<Clip>("clip").unwrap();
+    let count = |id: &EntityId| {
+        fixture
+            .entity(id)
+            .payload::<Track>("track")
+            .unwrap()
+            .clip_count
+    };
+    let asset = registered_asset(&fixture);
+    let patch = |slot: usize, start: Rational, end: Rational, offset: Rational| {
+        json!({
+            "track_id": tracks[slot],
+            "stream_index":[2,5][slot],
+            "source_range": {"start":start,"end":end},
+            "offset":offset,
+        })
+    };
+    let request = |key: &str, at: Rational, collision: &str, patches: Vec<Value>| {
+        fixture.request("clips.place_patched",key,json!({
+        "sequence_id":sequence,"asset_id":asset,"sequence_start":at,"patches":patches,"collision":collision
+    }))
+    };
+    let baseline = fixture
+        .accept(request(
+            "patch-link",
+            time(0, 1),
+            "reject",
+            (0..2)
+                .map(|slot| patch(slot, time(1, 1), time(4, 1), time(0, 1)))
+                .collect(),
+        ))
+        .await;
+    let originals = created(&baseline);
+    let group = id(&baseline["created"]["link_group_id"]);
+    assert_eq!(originals.len(), 2);
+    for original in &originals {
+        assert_eq!(clip(original).link_group_id.as_ref(), Some(&group));
+    }
+    assert_eq!(tracks.iter().map(count).collect::<Vec<_>>(), [1, 1, 0]);
+    fixture
+        .reject_unchanged(
+            request(
+                "patch-collision",
+                time(1, 1),
+                "reject",
+                vec![patch(0, time(0, 1), time(1, 1), time(0, 1))],
+            ),
+            "CLIP_COLLISION",
+        )
+        .await;
+    fixture
+        .reject_unchanged(
+            request(
+                "patch-incomplete-link",
+                time(1, 1),
+                "insert",
+                vec![patch(0, time(0, 1), time(1, 1), time(0, 1))],
+            ),
+            "LINKED_TRACKS_REQUIRED",
+        )
+        .await;
+
+    let sync = fixture.accept(fixture.request("clips.place","patch-unrelated",json!({
+        "sequence_id":sequence,"track_id":tracks[2],"source":{"kind":"solid_color","rgba":[0,0,0,1],"duration":time(2,1)},
+        "source_range":{"start":time(0,1),"end":time(1,1)},"sequence_start":time(4,1),"collision":"reject"
+    }))).await;
+    let sync_clip = &created(&sync)[0];
+    let marker = fixture.accept(fixture.request("markers.place","patch-marker",json!({
+        "sequence_id":sequence,"name":"Cut note","at":time(3,1),"length":time(0,1),"color":"blue"
+    }))).await;
+    let marker = id(&marker["created"]["marker_id"]);
+    let read_marker = || {
+        fixture
+            .entity(&marker)
+            .payload::<SequenceMarker>("sequence_marker")
+            .unwrap()
+    };
+    let plan = |key, mode| {
+        request(
+            key,
+            time(1, 1),
+            mode,
+            vec![
+                patch(0, time(0, 1), time(1, 1), time(0, 1)),
+                patch(1, time(0, 1), time(1, 2), time(1, 2)),
+            ],
+        )
+    };
+    let capture_insert = |key| {
+        let mut request = plan(key, "insert");
+        request.params["sync_track_ids"] = json!([tracks[2]]);
+        request.params["shift_marker_ids"] = json!([marker]);
+        request
+    };
+    let stale = capture_insert("patch-stale");
+    fixture
+        .accept(fixture.request(
+            "tracks.set_locked",
+            "patch-lock",
+            json!({"track_id":tracks[2],"locked":true}),
+        ))
+        .await;
+    fixture
+        .reject_unchanged(capture_insert("patch-locked"), "ENTITY_LOCKED")
+        .await;
+    fixture
+        .accept(fixture.request(
+            "tracks.set_locked",
+            "patch-unlock",
+            json!({"track_id":tracks[2],"locked":false}),
+        ))
+        .await;
+    fixture.reject_unchanged(stale, "STALE_REVISION").await;
+
+    let insert = capture_insert("patch-insert");
+    let insert_result = fixture.accept(insert.clone()).await;
+    assert_eq!(fixture.accept(insert).await, insert_result);
+    let inserted = created(&insert_result);
+    assert_eq!(clip(&inserted[0]).sequence_start, time(1, 1));
+    assert_eq!(clip(&inserted[1]).sequence_start, time(3, 2));
+    assert_eq!(clip(&inserted[1]).duration, time(1, 2));
+    assert_eq!(
+        clip(&inserted[0]).link_group_id,
+        clip(&inserted[1]).link_group_id
+    );
+    assert_eq!(clip(sync_clip).sequence_start, time(5, 1));
+    assert_eq!(read_marker().at, time(4, 1));
+    let mut rights = Vec::new();
+    for (slot, original) in originals.iter().enumerate() {
+        let left = clip(original);
+        assert_eq!(left.duration, time(1, 1));
+        assert_eq!(
+            left.source_range,
+            SourceSpan {
+                start: time(1, 1),
+                end: time(2, 1)
+            }
+        );
+        assert_eq!(left.link_group_id.as_ref(), Some(&group));
+        let read = fixture
+            .service
+            .store
+            .project_read(fixture.project.as_str())
+            .unwrap();
+        let rows = read
+            .intersecting(&sequence, &tracks[slot], time(2, 1), time(4, 1), 8)
+            .unwrap();
+        assert_eq!(rows.len(), 1);
+        let right = rows[0].payload::<Clip>("clip").unwrap();
+        assert_eq!(right.sequence_start, time(2, 1));
+        assert_eq!(
+            right.source_range,
+            SourceSpan {
+                start: time(2, 1),
+                end: time(4, 1)
+            }
+        );
+        assert_ne!(right.link_group_id.as_ref(), Some(&group));
+        rights.push((rows[0].id.clone(), right.link_group_id));
+    }
+    assert!(rights[0].1.is_some());
+    assert_eq!(rights[0].1, rights[1].1);
+    fixture
+        .accept(fixture.request("history.undo", "patch-undo", json!({})))
+        .await;
+    assert_eq!(clip(sync_clip).sequence_start, time(4, 1));
+    assert_eq!(read_marker().at, time(3, 1));
+    assert_eq!(clip(&originals[0]).duration, time(3, 1));
+    fixture
+        .accept(fixture.request("history.redo", "patch-redo", json!({})))
+        .await;
+    assert_eq!(clip(sync_clip).sequence_start, time(5, 1));
+    assert_eq!(read_marker().at, time(4, 1));
+
+    let overwrite = fixture
+        .accept(request(
+            "patch-middle-overwrite",
+            time(5, 2),
+            "overwrite",
+            (0..2)
+                .map(|slot| patch(slot, time(0, 1), time(1, 2), time(0, 1)))
+                .collect(),
+        ))
+        .await;
+    let overwritten = created(&overwrite);
+    assert_eq!(clip(&overwritten[0]).sequence_start, time(5, 2));
+    assert_eq!(clip(&overwritten[1]).sequence_start, time(5, 2));
+    assert_eq!(clip(sync_clip).sequence_start, time(5, 1));
+    assert_eq!(read_marker().at, time(4, 1));
+    for (slot, (right, _)) in rights.iter().enumerate() {
+        let left = clip(right);
+        assert_eq!(
+            left.source_range,
+            SourceSpan {
+                start: time(2, 1),
+                end: time(5, 2)
+            }
+        );
+        let read = fixture
+            .service
+            .store
+            .project_read(fixture.project.as_str())
+            .unwrap();
+        let rows = read
+            .intersecting(&sequence, &tracks[slot], time(3, 1), time(4, 1), 8)
+            .unwrap();
+        assert_eq!(rows.len(), 1);
+        let tail = rows[0].payload::<Clip>("clip").unwrap();
+        assert_eq!(tail.sequence_start, time(3, 1));
+        assert_eq!(
+            tail.source_range,
+            SourceSpan {
+                start: time(3, 1),
+                end: time(4, 1)
+            }
+        );
+    }
+    let counts = tracks.iter().map(count).collect::<Vec<_>>();
+    assert_eq!(counts, [5, 5, 1]);
+    fixture
+        .accept(plan("patch-whole-overwrite", "overwrite"))
+        .await;
+    assert_eq!(tracks.iter().map(count).collect::<Vec<_>>(), counts);
+    fixture
+        .accept(fixture.request("history.undo", "patch-overwrite-undo", json!({})))
+        .await;
+    assert_eq!(clip(&inserted[0]).sequence_start, time(1, 1));
+    assert_eq!(clip(&inserted[1]).sequence_start, time(3, 2));
+}

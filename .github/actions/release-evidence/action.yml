@@ -1,0 +1,287 @@
+name: Numera Wiz release evidence
+description: Bind candidate and qualification evidence to the exact immutable GitHub build
+inputs:
+  operation:
+    description: Evidence operation
+    required: true
+  directory:
+    description: Runner-owned candidate or evidence staging directory
+    required: false
+    default: ''
+outputs:
+  candidate_id:
+    description: Verified candidate archive ID
+    value: ${{ steps.evidence.outputs.candidate_id }}
+  evidence_id:
+    description: Verified qualification archive ID
+    value: ${{ steps.evidence.outputs.evidence_id }}
+  manifest_artifact:
+    description: Verified candidate manifest artifact ID
+    value: ${{ steps.evidence.outputs.manifest_artifact }}
+  owner_payload_artifact:
+    description: Verified Windows owner candidate artifact ID
+    value: ${{ steps.evidence.outputs.owner_payload_artifact }}
+runs:
+  using: composite
+  steps:
+    - id: evidence
+      shell: bash
+      env:
+        RELEASE_EVIDENCE_OPERATION: ${{ inputs.operation }}
+        RELEASE_EVIDENCE_DIRECTORY: ${{ inputs.directory }}
+      run: |
+        set -euo pipefail
+        umask 077
+        export LC_ALL=C
+
+        fail() {
+          printf '%s\n' "$1" >&2
+          exit 1
+        }
+
+        file_sha256() {
+          local digest
+          digest=$(sha256sum < "$1")
+          printf '%s\n' "${digest%% *}"
+        }
+
+        candidate_manifest() {
+          local assets=$1 manifest=$2 prefix label extension file package_digest profile_digest
+          local -a files arguments
+          prefix="numera-wiz-${RELEASE_TAG#v}"
+          files=(SHA256SUMS.txt)
+          for label in linux-x64 linux-arm64 windows-x64 windows-arm64; do
+            extension=zip
+            if [[ "$label" == linux-* ]]; then
+              extension=tar.gz
+            fi
+            files+=("$prefix-$label.$extension" "$prefix-$label-verification.json" "$prefix-$label-ffmpeg-source.tar")
+          done
+
+          package_digest=$(jq -er '.executable.sha256 | select(type == "string" and test("^[0-9a-f]{64}$"))' \
+            "$assets/$prefix-windows-x64-verification.json")
+          profile_digest=$(jq -eSc '.component | objects' "$assets/$prefix-windows-x64-verification.json" | sha256sum)
+          profile_digest=${profile_digest%% *}
+          arguments=()
+          for file in "${files[@]}"; do
+            test -f "$assets/$file" && test ! -L "$assets/$file" && test -s "$assets/$file" ||
+              fail 'Candidate asset is missing or invalid.'
+            arguments+=("$file" "$(file_sha256 "$assets/$file")" "$(stat -c '%s' -- "$assets/$file")")
+          done
+          jq -nS --arg source "$GITHUB_SHA" --arg run "$CI_RUN_ID" --arg attempt "$CI_ATTEMPT" \
+            --arg release "$RELEASE_TAG" --arg app "$package_digest" --arg profile "$profile_digest" '
+              {
+                schema_version: 1, source_sha: $source, release_tag: $release, rust_ci_run_id: $run,
+                rust_ci_attempt: $attempt, signing: "unsigned",
+                owner_target: {
+                  platform: "windows-x64", application_sha256: $app, profile_sha256: $profile
+                },
+                assets: [
+                  range(0; $ARGS.positional | length; 3) as $i |
+                  {name: $ARGS.positional[$i], sha256: $ARGS.positional[$i + 1],
+                    bytes: ($ARGS.positional[$i + 2] | tonumber)}
+                ]
+              }
+            ' --args "${arguments[@]}" > "$manifest"
+        }
+
+        select_artifact() {
+          local run=$1 workflow=$2 name=$3 limit=$4 attempt started
+          [[ "$run" =~ ^[1-9][0-9]{0,19}$ ]] || fail 'A required artifact run ID is missing or invalid.'
+          attempt=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run" |
+            jq -er --arg source "$GITHUB_SHA" --arg repo "$GITHUB_REPOSITORY" --arg path "$workflow" '
+              select(.status == "completed" and .conclusion == "success" and .event == "workflow_dispatch"
+                and .head_sha == $source and .head_branch == "main" and .path == $path
+                and .repository.full_name == $repo and .head_repository.full_name == $repo)
+              | .run_attempt | numbers
+            ')
+          started=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run/attempts/$attempt" --jq '.run_started_at')
+          [[ "$started" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T ]] || fail 'The artifact attempt timestamp is invalid.'
+          gh api -X GET "repos/$GITHUB_REPOSITORY/actions/runs/$run/artifacts" -f name="$name" -f per_page=100 |
+            jq -er --arg name "$name" --arg start "$started" --arg sha "$GITHUB_SHA" \
+              --arg run "$run" --argjson limit "$limit" '
+              [
+                .artifacts[] | select(.name == $name and .expired == false
+                  and (.size_in_bytes > 0 and .size_in_bytes <= $limit)
+                  and .created_at >= $start and (.digest | test("^sha256:[0-9a-f]{64}$"))
+                  and .workflow_run.head_sha == $sha and .workflow_run.head_branch == "main"
+                  and (.workflow_run.id | tostring) == $run)
+              ] | if length == 1 then .[0].id else error("missing or ambiguous qualification artifact") end
+            '
+        }
+
+        select_runs() {
+          local owner=${GITHUB_REPOSITORY%%/*} candidate_id evidence_id
+          test "$GITHUB_ACTOR" = "$owner" && test "$GITHUB_TRIGGERING_ACTOR" = "$owner" ||
+            fail 'Only the repository owner can promote this qualification evidence.'
+          [[ "$OWNER_REPORT_COMMIT" =~ ^[0-9a-f]{40}$ && "$OWNER_REPORT_SHA256" =~ ^[0-9a-f]{64}$ ]] ||
+            fail 'A pinned owner report commit and SHA-256 are required.'
+          candidate_id=$(select_artifact "$CANDIDATE_RUN_ID" .github/workflows/initial-release.yml \
+            numera-release-candidate 12884901888)
+          evidence_id=$(select_artifact "$EVIDENCE_RUN_ID" .github/workflows/candidate.yml \
+            numera-release-evidence 8388608)
+          [[ "$candidate_id" =~ ^[1-9][0-9]{0,19}$ && "$evidence_id" =~ ^[1-9][0-9]{0,19}$ ]] ||
+            fail 'The artifact identifiers are invalid.'
+          printf 'candidate_id=%s\nevidence_id=%s\n' "$candidate_id" "$evidence_id" >> "$GITHUB_OUTPUT"
+        }
+
+        select_preflight() {
+          local owner=${GITHUB_REPOSITORY%%/*} manifest_artifact owner_payload_artifact
+          test "$GITHUB_REPOSITORY" = KiaroSama/Numera-Wiz && test "$GITHUB_REF" = refs/heads/main &&
+            test "$GITHUB_ACTOR" = "$owner" && test "$GITHUB_TRIGGERING_ACTOR" = "$owner" ||
+            fail 'Only the repository owner can prepare a main candidate for owner preflight.'
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq '.object.sha')" = "$GITHUB_SHA" ||
+            fail 'Main no longer matches the candidate source.'
+          manifest_artifact=$(select_artifact "$CANDIDATE_RUN_ID" .github/workflows/initial-release.yml \
+            numera-release-candidate-manifest 1048576)
+          owner_payload_artifact=$(select_artifact "$CANDIDATE_RUN_ID" .github/workflows/initial-release.yml \
+            numera-release-owner-payload 2147483648)
+          [[ "$manifest_artifact" =~ ^[1-9][0-9]{0,19}$ && "$owner_payload_artifact" =~ ^[1-9][0-9]{0,19}$ ]] ||
+            fail 'The owner candidate artifact identifiers are invalid.'
+          printf 'manifest_artifact=%s\nowner_payload_artifact=%s\n' \
+            "$manifest_artifact" "$owner_payload_artifact" >> "$GITHUB_OUTPUT"
+        }
+
+        read_blob() {
+          local path=$1 output=$2 limit=$3 expected=$4 blob size
+          blob="$output.api"
+          gh api -X GET "repos/$GITHUB_REPOSITORY/contents/$path" -f ref="$OWNER_REPORT_COMMIT" > "$blob"
+          size=$(jq -er --arg path "$path" --argjson limit "$limit" '
+            select(.type == "file" and .path == $path and .encoding == "base64"
+              and (.size | type == "number" and . > 0 and . <= $limit))
+            | .size
+          ' "$blob")
+          jq -er '.content | strings' "$blob" | base64 --decode > "$output"
+          test "$(stat -c '%s' -- "$output")" = "$size" &&
+            test "$(file_sha256 "$output")" = "$expected" ||
+            fail 'The owner evidence bytes do not match the reviewed digest.'
+          rm -- "$blob"
+        }
+
+        import_owner() {
+          local staging=$1 candidate=$2 assets=$3 path output name digest
+          local plan="$staging/owner-qualification-plan.json"
+          path=".github/owner-evidence/$candidate"
+          output="$staging/owner-qualification.json"
+          read_blob "$path/owner-qualification.json" "$output" 262144 "$OWNER_REPORT_SHA256"
+
+          jq -es --arg candidate "$candidate" --slurpfile manifest "$assets/candidate-manifest.json" '
+            def hash: type == "string" and test("^[0-9a-f]{64}$") and . != ("0" * 64);
+            def case_id: type == "string" and test("^[a-z0-9][a-z0-9._-]{0,95}$");
+            select(length == 1) | .[0] |
+            select(.schema_version == 1 and .candidate_sha256 == $candidate
+              and (.identities | keys == ["application_sha256", "device_policy_sha256", "fixture_manifest_sha256",
+                "harness_sha256", "profile_sha256", "settings_sha256"] and all(.[]; hash))
+              and .identities.application_sha256 == $manifest[0].owner_target.application_sha256
+              and .identities.profile_sha256 == $manifest[0].owner_target.profile_sha256
+              and (.cases | type == "array" and length > 0 and length <= 1024
+                and all(.[]; (.id | case_id) and (.required | type == "boolean"))
+                and (map(.id) | length == (unique | length)) and any(.[]; .required)))
+          ' "$plan" >/dev/null
+
+          jq -es --arg candidate "$candidate" --slurpfile plan "$plan" '
+            def text: type == "string" and length > 0 and length <= 512 and (test("[[:cntrl:]]") | not);
+            def hash: type == "string" and test("^[0-9a-f]{64}$") and . != ("0" * 64);
+            def nonnegative_integer: type == "number" and . >= 0 and . == floor;
+            def attachment_name: type == "string" and test("^[A-Za-z0-9][A-Za-z0-9._-]{0,95}$")
+              and . != "owner-qualification.json";
+            $plan[0] as $policy |
+            select(length == 1) | .[0] |
+            select(.schema_version == 1 and .candidate_sha256 == $candidate and .identities == $policy.identities
+              and (.device | .os == "Windows 11 Enterprise" and (.os_build | text) and (.cpu | text)
+                and (.ram_bytes | type == "number" and . > 0)
+                and .gpu == "NVIDIA GeForce RTX 4070 Ti" and .vram_mib == 12288 and (.driver | text))
+              and (.cases | type == "array" and length == ($policy.cases | length)
+                and (map(.id) | sort) == ($policy.cases | map(.id) | sort)
+                and all(.[];
+                  . as $case |
+                  if .status == "supported_and_passed" then
+                    (.assertions | type == "array" and length > 0 and length <= 64 and all(.[]; text))
+                      and (.command_plan_sha256 | hash)
+                      and (.samples | (.elapsed_ms | nonnegative_integer)
+                        and (.peak_rss_bytes | nonnegative_integer) and (.peak_vram_bytes | nonnegative_integer))
+                  else
+                    (.status == "unavailable_on_this_device" or .status == "not_run")
+                      and ($policy.cases[] | select(.id == $case.id) | .required == false)
+                      and (.reason | text)
+                  end))
+              and (.attachments | type == "array" and length <= 8
+                and all(.[]; (.name | attachment_name) and (.sha256 | hash))
+                and (map(.name) | length == (unique | length))))
+          ' "$output" >/dev/null
+
+          mkdir -- "$staging/attachments"
+          while IFS=$'\t' read -r name digest; do
+            read_blob "$path/attachments/$name" "$staging/attachments/$name" 524288 "$digest"
+          done < <(jq -r '.attachments[] | [.name, .sha256] | @tsv' "$output")
+        }
+
+        import_evidence() {
+          local work=$1 assets staging archive candidate member
+          local -a entries
+          assets="$work/assets"
+          staging="$work/import"
+          mkdir -- "$staging"
+
+          shopt -s dotglob nullglob
+          entries=("$assets"/*)
+          test "${#entries[@]}" -eq 14 || fail 'Unexpected candidate asset inventory.'
+          test -f "$assets/candidate-manifest.json" && test ! -L "$assets/candidate-manifest.json" ||
+            fail 'The candidate manifest is missing or invalid.'
+          candidate_manifest "$assets" "$staging/candidate-manifest.json"
+          cmp -s "$assets/candidate-manifest.json" "$staging/candidate-manifest.json" ||
+            fail 'The candidate bytes or Rust CI attempt do not match its manifest.'
+          candidate=$(file_sha256 "$staging/candidate-manifest.json")
+
+          entries=("$work/evidence"/*)
+          test "${#entries[@]}" -eq 1 || fail 'Expected one hosted qualification archive.'
+          archive=${entries[0]}
+          test -f "$archive" && test ! -L "$archive" && test "$(stat -c '%s' -- "$archive")" -le 8388608 ||
+            fail 'The hosted evidence archive has an invalid type or size.'
+          zipinfo -1 "$archive" | head -c 1025 > "$staging/archive-entries"
+          test "$(stat -c '%s' -- "$staging/archive-entries")" -le 1024 ||
+            fail 'The hosted evidence archive contains too many entries.'
+          diff -q <(sort "$staging/archive-entries") \
+            <(printf '%s\n' observed-evidence.json owner-qualification-plan.json qualification-ledger.json required-evidence.json) >/dev/null ||
+            fail 'The hosted evidence archive contains unexpected entries.'
+          for member in observed-evidence.json required-evidence.json owner-qualification-plan.json qualification-ledger.json; do
+            # Read fixed root entries only. Never extract externally supplied paths.
+            unzip -p "$archive" "$member" | head -c 8388609 > "$staging/$member"
+            test "$(stat -c '%s' -- "$staging/$member")" -le 8388608 ||
+              fail 'A hosted evidence entry exceeds the byte limit.'
+            jq -es --arg digest "$candidate" '
+              select(length == 1) | .[0] |
+              type == "object" and .schema_version == 1 and .candidate_sha256 == $digest
+            ' "$staging/$member" >/dev/null
+          done
+          import_owner "$staging" "$candidate" "$assets"
+          jq -e 'any(.cases[]; .key.suite == "owner-gpu-qualification" and .required_outcome == "pass")' \
+            "$staging/required-evidence.json" >/dev/null ||
+            fail 'The required evidence does not contain an owner GPU case.'
+          jq -e --arg report "$OWNER_REPORT_SHA256" \
+            --arg run "https://github.com/$GITHUB_REPOSITORY/actions/runs/$EVIDENCE_RUN_ID" \
+            --arg location "https://github.com/$GITHUB_REPOSITORY/blob/$OWNER_REPORT_COMMIT/.github/owner-evidence/$candidate/owner-qualification.json" '
+            [.cases[] | select(.key.suite == "owner-gpu-qualification")] |
+            any(.[]; .status == "pass" and .outcome == "pass")
+              and all(.[]; .artifact_sha256 == $report and .ci_run_url == $run and .evidence_location == $location)
+          ' "$staging/observed-evidence.json" >/dev/null ||
+            fail 'The joined owner GPU evidence does not identify the reviewed report.'
+
+          mkdir -p target
+          install -m 0600 "$staging/required-evidence.json" "$staging/observed-evidence.json" \
+            "$staging/qualification-ledger.json" target/
+          printf 'Verified candidate %s and imported owner-reviewed report %s.\n' \
+            "$candidate" "$OWNER_REPORT_SHA256" >> "$GITHUB_STEP_SUMMARY"
+        }
+
+        set -- "$RELEASE_EVIDENCE_OPERATION" "$RELEASE_EVIDENCE_DIRECTORY"
+        case "$1" in
+          record)
+            candidate_manifest "$2" "$2/candidate-manifest.json"
+            printf 'Candidate manifest SHA-256 is %s.\n' "$(file_sha256 "$2/candidate-manifest.json")" >> "$GITHUB_STEP_SUMMARY"
+            ;;
+          select) select_runs ;;
+          select-preflight) select_preflight ;;
+          import) import_evidence "$2" ;;
+          *) fail 'Unknown release evidence operation.' ;;
+        esac

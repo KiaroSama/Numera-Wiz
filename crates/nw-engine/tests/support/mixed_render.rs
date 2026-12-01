@@ -4,7 +4,10 @@ use nw_domain::{
         AudioLayout, CapturedOccurrence, CapturedTrack, MediaPlanV2, MediaSettings, MixedCapture,
         MixedReview, OccurrenceSource, RawFact, RenderContractV2, bind_mixed_source,
     },
-    projects::{self, EntityId, ProjectId, Revision, TrackKind},
+    projects::{
+        self, EntityId, ProjectId, Revision, TrackKind,
+        effects::{ClipEffect, EnableKeyframe, InvertChannels, PictureEffect, SignalDomain},
+    },
     records::Asset,
     time::{Rational, TimeRange},
 };
@@ -69,6 +72,7 @@ fn clip(source: OccurrenceSource, start: i64, end: i64, placement: i64) -> Captu
         },
         rate: point(4),
         source,
+        picture_effects: Vec::new(),
     }
 }
 
@@ -80,6 +84,26 @@ fn registered(asset: &Asset, stream_index: u32, media_kind: TrackKind) -> Occurr
         stream_index,
         media_kind,
     }
+}
+
+fn reflected(
+    pixels: &[u8],
+    width: usize,
+    height: usize,
+    horizontal: bool,
+    vertical: bool,
+) -> Vec<u8> {
+    let stride = width * 4;
+    let mut result = vec![0; pixels.len()];
+    for (y, row) in result.chunks_exact_mut(stride).enumerate() {
+        let source_y = if vertical { height - 1 - y } else { y };
+        for (x, pixel) in row.chunks_exact_mut(4).enumerate() {
+            let source_x = if horizontal { width - 1 - x } else { x };
+            let offset = source_y * stride + source_x * 4;
+            pixel.copy_from_slice(&pixels[offset..offset + 4]);
+        }
+    }
+    result
 }
 
 pub(crate) async fn exercise(engine: &Engine, media: &fixture::Media, token: &CancellationToken) {
@@ -239,14 +263,15 @@ pub(crate) async fn exercise(engine: &Engine, media: &fixture::Media, token: &Ca
         "contract_kind":"media_v2","sequence_id":sequence,"revision":"4","range":capture.range,
         "output":{"container":"matroska","video_codec":"ffv1","audio_codec":"pcm_s16le","destination":{"kind":"download"}},
     })).unwrap();
+    let tools = engine
+        .qualify_mixed_compiler(false, &capture, token.clone())
+        .await
+        .unwrap();
     let plan = MediaPlanV2::compile(
         &request,
         capture,
         bindings,
-        engine
-            .qualify_mixed_compiler(false, token.clone())
-            .await
-            .unwrap(),
+        tools,
         MixedReview {
             root_id: id().as_str(),
             application_build: &"c".repeat(64),
@@ -351,16 +376,252 @@ pub(crate) async fn exercise(engine: &Engine, media: &fixture::Media, token: &Ca
     assert_eq!(proof.pcm_sha256, hex::encode(Sha256::digest(&expected_pcm)));
     drop(result);
 
+    let stack = vec![ClipEffect {
+        id: id(),
+        effect: PictureEffect::Invert {
+            channels: InvertChannels::Red,
+            mix_basis_points: 10_000,
+            bypass: false,
+            enable_keys: vec![
+                EnableKeyframe {
+                    id: id(),
+                    source_time: point(0),
+                    enabled: false,
+                },
+                EnableKeyframe {
+                    id: id(),
+                    source_time: point(1),
+                    enabled: true,
+                },
+            ],
+        },
+    }];
+    let mut inverted_capture = plan.payload.capture.clone();
+    inverted_capture.tracks[0].clips[0].picture_effects = stack.clone();
+    assert!(
+        nw_domain::interchange::export_otio(&inverted_capture, &inverted_capture.tracks[0].id)
+            .unwrap_err()
+            .message
+            .contains("picture effects")
+    );
+    let tools = engine
+        .qualify_mixed_compiler(false, &inverted_capture, token.clone())
+        .await
+        .unwrap();
+    let inverted = MediaPlanV2::compile(
+        &request,
+        inverted_capture,
+        plan.payload.sources.clone(),
+        tools,
+        MixedReview {
+            root_id: id().as_str(),
+            application_build: &"c".repeat(64),
+            principal: "fixture",
+            id: id().as_str(),
+            now: 10,
+        },
+    )
+    .unwrap();
+    let inverted_result = engine
+        .verify_mixed_candidate(&inverted, &originals, &staged, limits())
+        .await
+        .unwrap();
+    for pixel in expected_pixels
+        .chunks_exact_mut(4)
+        .skip(64 * 48)
+        .take(64 * 48)
+    {
+        pixel[2] = 255 - pixel[2];
+    }
+    assert_eq!(
+        inverted_result.proof().video_sha256,
+        hex::encode(Sha256::digest(&expected_pixels))
+    );
+    assert_eq!(
+        inverted_result.proof().pcm_sha256,
+        hex::encode(Sha256::digest(&expected_pcm))
+    );
+    drop(inverted_result);
+    for (at, red, processed) in [(point(0), 0x11, false), (point(1), 0xee, true)] {
+        let pixels = [0x11, 0x22, 0x33, 255].repeat(nw_domain::preview::RGBA_BYTES / 4);
+        let (monitor, graph_hash) = engine
+            .effect_monitor_rgba(pixels, &stack, at, workspace.clone(), token.clone())
+            .await
+            .unwrap();
+        assert_eq!(
+            monitor,
+            [red, 0x22, 0x33, 255].repeat(nw_domain::preview::RGBA_BYTES / 4)
+        );
+        assert_eq!(graph_hash.is_some(), processed);
+    }
+
+    let correction = ClipEffect {
+        id: id(),
+        effect: PictureEffect::BrightnessContrast {
+            signal_domain: SignalDomain::Rgb8,
+            brightness_steps: 75,
+            contrast_basis_points: 15_000,
+            bypass: false,
+            enable_keys: stack[0].effect.enable_keys().to_vec(),
+        },
+    };
+    for (effects, red) in [
+        (vec![correction.clone(), stack[0].clone()], 218),
+        (vec![stack[0].clone(), correction], 255),
+    ] {
+        let mut capture = inverted.payload.capture.clone();
+        capture.tracks[0].clips[0].picture_effects = effects.clone();
+        let composed = MediaPlanV2::compile(
+            &request,
+            capture,
+            inverted.payload.sources.clone(),
+            inverted.payload.tools.clone(),
+            MixedReview {
+                root_id: id().as_str(),
+                application_build: &"c".repeat(64),
+                principal: "fixture",
+                id: id().as_str(),
+                now: 10,
+            },
+        )
+        .unwrap();
+        let rendered = engine
+            .verify_mixed_candidate(&composed, &originals, &staged, limits())
+            .await
+            .unwrap();
+        let mut pixels = expected_pixels.clone();
+        for pixel in pixels.chunks_exact_mut(4).skip(64 * 48).take(64 * 48) {
+            // The selected frame has source RGB 17,34,51. Before the red
+            // inversion, the contrast and offset yield 37,62,88.
+            pixel.copy_from_slice(&[88, 62, red, 255]);
+        }
+        assert_eq!(
+            rendered.proof().video_sha256,
+            hex::encode(Sha256::digest(&pixels))
+        );
+        assert_eq!(
+            rendered.proof().pcm_sha256,
+            hex::encode(Sha256::digest(&expected_pcm))
+        );
+        drop(rendered);
+        for (at, rgb) in [
+            (point(0), [17, 34, 51, 255]),
+            (point(1), [red, 62, 88, 255]),
+        ] {
+            let original = [17, 34, 51, 255].repeat(nw_domain::preview::RGBA_BYTES / 4);
+            let monitor = engine
+                .effect_monitor_rgba(original, &effects, at, workspace.clone(), token.clone())
+                .await
+                .unwrap();
+            assert_eq!(monitor.0, rgb.repeat(nw_domain::preview::RGBA_BYTES / 4));
+        }
+    }
+
+    let holds = |at| {
+        vec![
+            EnableKeyframe {
+                id: id(),
+                source_time: point(5),
+                enabled: false,
+            },
+            EnableKeyframe {
+                id: id(),
+                source_time: point(at),
+                enabled: true,
+            },
+        ]
+    };
+    let reflections = vec![
+        ClipEffect {
+            id: id(),
+            effect: PictureEffect::FlipHorizontal {
+                bypass: false,
+                enable_keys: holds(6),
+            },
+        },
+        ClipEffect {
+            id: id(),
+            effect: PictureEffect::FlipVertical {
+                bypass: false,
+                enable_keys: holds(7),
+            },
+        },
+    ];
+    let mut mirror_capture = inverted.payload.capture.clone();
+    mirror_capture.tracks[0].clips[1].picture_effects = reflections.clone();
+    let tools = engine
+        .qualify_mixed_compiler(false, &mirror_capture, token.clone())
+        .await
+        .unwrap();
+    assert_ne!(tools.profile_sha256, inverted.payload.tools.profile_sha256);
+    let mirror = MediaPlanV2::compile(
+        &request,
+        mirror_capture,
+        inverted.payload.sources.clone(),
+        tools,
+        MixedReview {
+            root_id: id().as_str(),
+            application_build: &"c".repeat(64),
+            principal: "fixture",
+            id: id().as_str(),
+            now: 10,
+        },
+    )
+    .unwrap();
+    let mut expected_mirror = expected_pixels.clone();
+    let frame_bytes = 64 * 48 * 4;
+    for (frame, vertical) in [(3, false), (4, true)] {
+        let frame = &mut expected_mirror[frame * frame_bytes..(frame + 1) * frame_bytes];
+        let processed = reflected(frame, 64, 48, true, vertical);
+        assert_ne!(&*frame, processed.as_slice());
+        frame.copy_from_slice(&processed);
+    }
+    let rendered_mirror = engine
+        .verify_mixed_candidate(&mirror, &originals, &staged, limits())
+        .await
+        .unwrap();
+    assert_eq!(
+        rendered_mirror.proof().video_sha256,
+        hex::encode(Sha256::digest(&expected_mirror))
+    );
+    assert_eq!(
+        rendered_mirror.proof().pcm_sha256,
+        hex::encode(Sha256::digest(&expected_pcm))
+    );
+    drop(rendered_mirror);
+    let (width, height) = (nw_domain::preview::WIDTH, nw_domain::preview::HEIGHT);
+    let monitor: Vec<u8> = (0..height)
+        .flat_map(|y| (0..width).flat_map(move |x| [x as u8, y as u8, 47, 163]))
+        .collect();
+    for (at, horizontal, vertical) in [(5, false, false), (6, true, false), (7, true, true)] {
+        let processed = engine
+            .effect_monitor_rgba(
+                monitor.clone(),
+                &reflections,
+                point(at),
+                workspace.clone(),
+                token.clone(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            processed.0,
+            reflected(&monitor, width, height, horizontal, vertical)
+        );
+        assert_eq!(processed.1.is_some(), horizontal || vertical);
+    }
+
     let mut gained = plan.payload.capture.clone();
     gained.tracks[1].gain_centidb = -2000;
+    let tools = engine
+        .qualify_mixed_compiler(true, &gained, token.clone())
+        .await
+        .unwrap();
     let gained = MediaPlanV2::compile(
         &request,
         gained,
         plan.payload.sources.clone(),
-        engine
-            .qualify_mixed_compiler(true, token.clone())
-            .await
-            .unwrap(),
+        tools,
         MixedReview {
             root_id: id().as_str(),
             application_build: &"c".repeat(64),
@@ -426,8 +687,8 @@ pub(crate) async fn exercise(engine: &Engine, media: &fixture::Media, token: &Ca
     };
     let (mut pipe, sink) = NativePreviewPipe::start(profile, token).unwrap();
     let preview = engine.stream_native_program(
-        &plan.payload.capture,
-        &plan.payload.sources,
+        &inverted.payload.capture,
+        &inverted.payload.sources,
         &originals,
         staged,
         NativePreviewOutput {

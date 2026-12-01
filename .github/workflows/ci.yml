@@ -761,6 +761,28 @@ jobs:
         id: windows-arm64-portable
         if: ${{ !cancelled() && runner.os == 'Windows' && steps.arm64-build.outcome == 'success' }}
         run: cargo run --locked -p xtask -- build-standard-windows-arm64-profile
+      - name: Retain fault module and offset if a native Windows helper crashed
+        if: ${{ !cancelled() && steps.windows-arm64-portable.outcome == 'failure' }}
+        shell: pwsh
+        run: |
+          $rows = @(Get-WinEvent -FilterHashtable @{
+            LogName = 'Application'; Id = 1000; StartTime = (Get-Date).AddMinutes(-10)
+          } -MaxEvents 32 -ErrorAction SilentlyContinue | ForEach-Object {
+            $xml = [xml]$_.ToXml()
+            $values = @{}
+            foreach ($datum in $xml.Event.EventData.Data) {
+              $values[$datum.Name] = [string]$datum.'#text'
+            }
+            if ($values.AppName -in @('ffmpeg.exe', 'ffprobe.exe', 'numera-wiz.exe') -and
+                $values.ModuleName -match '^[\w.-]{1,120}$' -and
+                $values.ExceptionCode -match '^(?:0x)?[0-9a-f]{8}$' -and
+                $values.FaultingOffset -match '^(?:0x)?[0-9a-f]{1,16}$') {
+              [ordered]@{application = $values.AppName; module = $values.ModuleName;
+                exception = '0x' + ($values.ExceptionCode -replace '^0x', '');
+                offset = '0x' + ($values.FaultingOffset -replace '^0x', '')}
+            }
+          })
+          ConvertTo-Json -InputObject $rows -Depth 3 | Set-Content target/arm64-faults.json -Encoding utf8
       - name: Retain the Windows ARM64 package with corresponding sources
         if: ${{ !cancelled() && steps.windows-arm64-portable.outcome == 'success' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -777,6 +799,7 @@ jobs:
           name: native-proof-${{ matrix.target }}
           path: |
             target/arm64-*.log
+            target/arm64-faults.json
             target/toolchain-bootstrap/*-failure.json
             target/linux-portable/build-*/failure.json
             target/windows-component/build-*/failure.json

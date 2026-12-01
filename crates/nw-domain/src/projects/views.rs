@@ -95,6 +95,8 @@ pub struct ProjectItemSummary {
     pub id: EntityId,
     pub kind: String,
     pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scene_range: Option<super::SourceSpan>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TrackSummary {

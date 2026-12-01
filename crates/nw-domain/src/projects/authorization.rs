@@ -87,10 +87,14 @@ pub fn requirements(command: &str) -> Option<AuthorizationRequirements> {
     let project_action = match command {
         "projects.create" | "projects.list" => None,
         "projects.inspect"
+        | crate::projects::notes::GET
+        | crate::projects::asset_log::INSPECT
         | "sequences.inspect"
         | "markers.wave_projection"
         | "timeline.render"
         | "timeline.preview_frame"
+        | crate::scopes::COMMAND
+        | crate::scopes::STATISTICS_COMMAND
         | crate::preview::PROGRAM_SEGMENT_COMMAND
         | crate::preview::PROGRAM_PLAYBACK_COMMAND
         | "timeline.render_mixed"
@@ -101,8 +105,11 @@ pub fn requirements(command: &str) -> Option<AuthorizationRequirements> {
         | "interchange.aaf.export"
         | "interchange.omf.export" => Some(ProjectAction::Read),
         "bins.add"
+        | crate::projects::notes::UPDATE
+        | crate::projects::asset_log::UPDATE
         | "sequences.create"
         | "clips.place"
+        | "clips.place_patched"
         | "clips.move"
         | "clips.link"
         | "clips.unlink"
@@ -118,8 +125,13 @@ pub fn requirements(command: &str) -> Option<AuthorizationRequirements> {
         | "tracks.set_locked"
         | "markers.place"
         | "markers.remove"
+        | crate::scene_analysis::APPLY_COMMAND
+        | crate::scene_analysis::PLACE_COMMAND
         | "timeline.remove_gap"
         | "mixer.set_track_gain"
+        | "effects.add"
+        | "effects.update"
+        | "effects.remove"
         | "interchange.edl.import"
         | "interchange.fcp7.import"
         | "interchange.fcpxml.import"
@@ -142,7 +154,11 @@ pub fn requirements(command: &str) -> Option<AuthorizationRequirements> {
     let timeline_query = matches!(
         command,
         "timeline.render"
+            | crate::projects::notes::GET
+            | crate::projects::asset_log::INSPECT
             | "timeline.preview_frame"
+            | crate::scopes::COMMAND
+            | crate::scopes::STATISTICS_COMMAND
             | crate::preview::PROGRAM_SEGMENT_COMMAND
             | crate::preview::PROGRAM_PLAYBACK_COMMAND
             | "timeline.render_mixed"
@@ -169,6 +185,11 @@ pub fn requirements(command: &str) -> Option<AuthorizationRequirements> {
     if matches!(
         command,
         "clips.place"
+            | crate::projects::asset_log::INSPECT
+            | crate::projects::asset_log::UPDATE
+            | crate::scene_analysis::APPLY_COMMAND
+            | crate::scene_analysis::PLACE_COMMAND
+            | "clips.place_patched"
             | "interchange.aaf.export"
             | "interchange.omf.export"
             | "interchange.edl.import"
@@ -181,6 +202,8 @@ pub fn requirements(command: &str) -> Option<AuthorizationRequirements> {
             | "clips.roll"
             | "clips.slide"
             | "timeline.preview_frame"
+            | crate::scopes::COMMAND
+            | crate::scopes::STATISTICS_COMMAND
             | crate::preview::PROGRAM_SEGMENT_COMMAND
             | "timeline.render_mixed"
             | "markers.wave_projection"

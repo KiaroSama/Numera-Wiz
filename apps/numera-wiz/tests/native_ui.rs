@@ -963,6 +963,29 @@ impl project_workbench::Driver for NativeProjects<'_> {
     async fn click(&mut self, x: u32, y: u32) {
         click(self.window, &x.to_string(), &y.to_string()).await;
     }
+    async fn drag(&mut self, from: (u32, u32), to: (u32, u32)) {
+        input(&[
+            "mousemove",
+            "--window",
+            self.window,
+            &from.0.to_string(),
+            &from.1.to_string(),
+        ])
+        .await;
+        tokio::time::sleep(Duration::from_millis(80)).await;
+        input(&["mousedown", "1"]).await;
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        input(&[
+            "mousemove",
+            "--window",
+            self.window,
+            &to.0.to_string(),
+            &to.1.to_string(),
+        ])
+        .await;
+        tokio::time::sleep(Duration::from_millis(160)).await;
+        input(&["mouseup", "1"]).await;
+    }
     async fn key(&mut self, key: project_workbench::Key) {
         let key = match key {
             project_workbench::Key::Tab => "Tab",

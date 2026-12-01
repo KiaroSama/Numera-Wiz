@@ -1,6 +1,7 @@
 //! Ordinary composable CLI commands lower to the existing canonical request port.
 use crate::{client::NativeClient, print_response};
 mod maintenance;
+mod preview_export;
 mod projects;
 mod timeline;
 use anyhow::Result;
@@ -162,14 +163,7 @@ pub enum Media {
         frame: u32,
     },
     /// Prepare a temporary browser-playable excerpt from a registered source.
-    PreviewSegment {
-        #[arg(long)]
-        asset: String,
-        #[arg(long)]
-        video_stream: u32,
-        #[arg(long)]
-        audio_stream: Option<u32>,
-    },
+    PreviewSegment(preview_export::SourcePreview),
     /// Measure peak and RMS for one registered audio stream.
     AnalyzeVolume {
         #[arg(long)]
@@ -196,6 +190,19 @@ pub enum Media {
         first: u32,
         #[arg(long, default_value_t = 16, value_parser = clap::value_parser!(u32).range(1..=64))]
         limit: u32,
+    },
+    /// Inspect FFmpeg scene candidates between two original presentation times.
+    AnalyzeScenes {
+        #[arg(long)]
+        asset: String,
+        #[arg(long)]
+        stream: u32,
+        #[arg(long)]
+        start: String,
+        #[arg(long)]
+        end: String,
+        #[arg(long, default_value_t = 10_000, value_parser = clap::value_parser!(u32).range(1..=100_000))]
+        threshold_milli_percent: u32,
     },
     /// Compare matched video frame windows and report PSNR and SSIM.
     CompareVideo {
@@ -251,6 +258,37 @@ pub enum Previews {
         #[arg(long)]
         out: Option<PathBuf>,
     },
+    /// Render a signal scope for one exact committed timeline frame.
+    Scope {
+        #[arg(long)]
+        project: String,
+        #[arg(long)]
+        sequence: String,
+        #[arg(long)]
+        revision: String,
+        #[arg(long)]
+        at: String,
+        #[arg(long, value_enum)]
+        kind: SignalScope,
+        #[arg(long, default_value_t = 0)]
+        generation: u32,
+        /// Save the verified scope as a new portable RGBA PAM file.
+        #[arg(long)]
+        out: Option<PathBuf>,
+    },
+    /// Measure limited-range BT.709 code levels for one exact timeline frame.
+    SignalStatistics {
+        #[arg(long)]
+        project: String,
+        #[arg(long)]
+        sequence: String,
+        #[arg(long)]
+        revision: String,
+        #[arg(long)]
+        at: String,
+        #[arg(long, default_value_t = 0)]
+        generation: u32,
+    },
     /// Observe a half-open interval of the selected registered PCM track.
     ObserveAudio {
         #[arg(long)]
@@ -274,6 +312,14 @@ pub enum Previews {
 pub enum ObservationKind {
     Packets,
     Frames,
+}
+
+#[derive(Clone, Copy, clap::ValueEnum)]
+pub enum SignalScope {
+    Histogram,
+    Waveform,
+    RgbParade,
+    Vectorscope,
 }
 
 #[derive(Subcommand)]
@@ -399,6 +445,24 @@ pub enum Assets {
     },
     Inspect {
         id: String,
+    },
+    /// Read authored asset logging fields in a project revision.
+    Metadata {
+        #[arg(long)]
+        project: String,
+        #[arg(long)]
+        revision: String,
+        #[arg(long)]
+        asset: String,
+    },
+    /// Save one undoable asset log from a UTF-8 JSON document.
+    UpdateMetadata {
+        #[command(flatten)]
+        context: projects::WriteContext,
+        #[arg(long)]
+        asset: String,
+        #[arg(long)]
+        file: PathBuf,
     },
     /// Suggest a new output without creating it.
     Output {
@@ -579,6 +643,20 @@ pub enum Interchange {
     },
 }
 
+#[derive(Subcommand)]
+pub enum Shortcuts {
+    /// Inspect the retained keymap, effective bindings and browser alternatives.
+    Inspect,
+    /// Replace overrides from a JSON keymap with explicit revision and replay identity.
+    Update {
+        keymap: PathBuf,
+        #[arg(long)]
+        expected_revision: String,
+        #[command(flatten)]
+        identity: MutationIdentity,
+    },
+}
+
 pub enum Command {
     Projects(Projects),
     Bins(Bins),
@@ -588,6 +666,7 @@ pub enum Command {
     Tracks(Tracks),
     Markers(Markers),
     History(History),
+    Shortcuts(Shortcuts),
     Media(Media),
     Previews(Previews),
     Chapters(Chapters),
@@ -635,6 +714,22 @@ pub fn prepare(command: Command) -> Result<Request> {
         Command::Tracks(command) => command.prepare()?,
         Command::Markers(command) => command.prepare()?,
         Command::History(command) => command.prepare()?,
+        Command::Shortcuts(Shortcuts::Inspect) => query(nw_domain::shortcuts::INSPECT, json!({})),
+        Command::Shortcuts(Shortcuts::Update {
+            keymap,
+            expected_revision,
+            identity,
+        }) => {
+            let keymap: nw_domain::shortcuts::Keymap = commands::parse(document(&keymap)?)?;
+            keymap.validate()?;
+            let input = nw_domain::shortcuts::Update {
+                keymap,
+                expected_revision: nw_domain::projects::Revision::parse(&expected_revision)?,
+            };
+            let mut request = query(nw_domain::shortcuts::UPDATE, serde_json::to_value(input)?);
+            identity.apply(&mut request)?;
+            request
+        }
         Command::Interchange(Interchange::ExportAle {
             asset, frame_rate, ..
         }) => query(
@@ -873,18 +968,58 @@ pub fn prepare(command: Command) -> Result<Request> {
                 serde_json::to_value(ObserveInput::Audio(input))?,
             )
         }
-        Command::Media(Media::PreviewSegment {
-            asset,
-            video_stream,
-            audio_stream,
-        }) => query(
-            "previews.source_segment",
-            json!(nw_domain::preview::SourceSegmentInput {
-                asset_id: asset,
-                video_stream,
-                audio_stream
-            }),
-        ),
+        Command::Previews(Previews::Scope {
+            project,
+            sequence,
+            revision,
+            at,
+            kind,
+            generation,
+            ..
+        }) => {
+            use nw_domain::scopes::{COMMAND, ScopeKind, ScopeRequest};
+            let kind = match kind {
+                SignalScope::Histogram => ScopeKind::LumaHistogram,
+                SignalScope::Waveform => ScopeKind::LumaWaveform,
+                SignalScope::RgbParade => ScopeKind::RgbParade,
+                SignalScope::Vectorscope => ScopeKind::ChromaVectorscope,
+            };
+            let input = ScopeRequest {
+                sequence_id: nw_domain::projects::EntityId::parse(sequence)?,
+                revision: nw_domain::projects::Revision::parse(&revision)?,
+                at: projects::rational(&at)?,
+                kind,
+                generation,
+            };
+            let mut request = query(COMMAND, serde_json::to_value(input)?);
+            request.project = Some(commands::ProjectRef {
+                id: nw_domain::projects::ProjectId::parse(project)?.to_string(),
+                expected_revision: None,
+            });
+            request
+        }
+        Command::Media(Media::PreviewSegment(input)) => input.prepare(),
+        Command::Previews(Previews::SignalStatistics {
+            project,
+            sequence,
+            revision,
+            at,
+            generation,
+        }) => {
+            use nw_domain::scopes::{STATISTICS_COMMAND, StatisticsRequest};
+            let input = StatisticsRequest {
+                sequence_id: nw_domain::projects::EntityId::parse(sequence)?,
+                revision: nw_domain::projects::Revision::parse(&revision)?,
+                at: projects::rational(&at)?,
+                generation,
+            };
+            let mut request = query(STATISTICS_COMMAND, serde_json::to_value(input)?);
+            request.project = Some(commands::ProjectRef {
+                id: nw_domain::projects::ProjectId::parse(project)?.to_string(),
+                expected_revision: None,
+            });
+            request
+        }
         Command::Media(Media::AnalyzeVolume { asset, stream }) => query(
             "media.analyze.volume",
             json!({"asset_id":asset,"stream_index":stream}),
@@ -892,6 +1027,18 @@ pub fn prepare(command: Command) -> Result<Request> {
         Command::Media(Media::AnalyzeLoudness { asset, stream }) => query(
             "media.analyze.loudness",
             json!({"asset_id":asset,"stream_index":stream}),
+        ),
+        Command::Media(Media::AnalyzeScenes {
+            asset,
+            stream,
+            start,
+            end,
+            threshold_milli_percent,
+        }) => query(
+            nw_domain::scene_analysis::COMMAND,
+            json!({"asset_id": asset, "stream_index": stream, "threshold_milli_percent": threshold_milli_percent,
+                "range": {"start": nw_domain::scene_analysis::parse_time(&start)?,
+                    "end": nw_domain::scene_analysis::parse_time(&end)?}}),
         ),
         Command::Media(Media::AnalyzeStream {
             asset,
@@ -989,6 +1136,40 @@ pub fn prepare(command: Command) -> Result<Request> {
         }
         Command::Assets(Assets::List { page }) => query("assets.list", page.params()),
         Command::Assets(Assets::Inspect { id }) => query("assets.inspect", json!({"id":id})),
+        Command::Assets(Assets::Metadata {
+            project,
+            revision,
+            asset,
+        }) => {
+            use nw_domain::projects::{self as model, asset_log};
+            model::validate_id(&project)?;
+            let selection = asset_log::InspectInput {
+                asset_id: model::EntityId::parse(asset)?,
+                revision: model::Revision::parse(&revision)?,
+            };
+            let mut request = query(asset_log::INSPECT, json!(selection));
+            request.project = Some(commands::ProjectRef {
+                id: project,
+                expected_revision: None,
+            });
+            request
+        }
+        Command::Assets(Assets::UpdateMetadata {
+            context,
+            asset,
+            file,
+        }) => {
+            use nw_domain::projects::{EntityId, asset_log};
+            let fields: asset_log::Fields = commands::parse(document(&file)?)?;
+            fields.validate()?;
+            context.request(
+                asset_log::UPDATE,
+                json!(asset_log::UpdateInput {
+                    asset_id: EntityId::parse(asset)?,
+                    fields
+                }),
+            )?
+        }
         Command::Assets(Assets::Output { id }) => query("assets.output_suggest", json!({"id":id})),
         Command::Streams(Streams::Resolve {
             streams_file,
@@ -1200,6 +1381,7 @@ fn inline_destination(command: &Command) -> Option<&Path> {
         | Command::Previews(
             Previews::Observe { out, .. }
             | Previews::ObserveTimeline { out, .. }
+            | Previews::Scope { out, .. }
             | Previews::ObserveAudio { out, .. },
         ) => out.as_deref(),
         _ => None,
@@ -1238,8 +1420,12 @@ pub async fn run(client: &NativeClient, command: Command) -> Result<()> {
         return wait_batch(client, id).await;
     }
     let destination = inline_destination(&command).map(Path::to_path_buf);
+    let preview = preview_export::destination(&command).map(Path::to_path_buf);
     match prepare(command) {
         Ok(request) => {
+            if let Some(path) = preview {
+                return preview_export::save_response(client, request, &path).await;
+            }
             if let Some(path) = destination {
                 return save_inline_response(client, request, &path).await;
             }
@@ -1454,10 +1640,14 @@ async fn wait_batch(client: &NativeClient, id: &str) -> Result<()> {
     }
 }
 #[cfg(test)]
+#[path = "human/scene_notes_checks.rs"]
+mod scene_notes_checks;
+#[cfg(test)]
 mod tests {
     use super::*;
     #[test]
     fn durable_cli_retry_keeps_identity_and_never_allocates_a_fresh_scope() {
+        scene_notes_checks::verify();
         let make = || {
             Command::Jobs(Jobs::Submit {
                 plan: "reviewed-plan".into(),
@@ -1490,6 +1680,41 @@ mod tests {
             command: Projects,
         }
         let id = "11111111-1111-4111-8111-111111111111";
+        let scope = prepare(Command::Previews(Previews::Scope {
+            project: id.into(),
+            sequence: id.into(),
+            revision: "7".into(),
+            at: "1/25".into(),
+            kind: SignalScope::Vectorscope,
+            generation: 3,
+            out: None,
+        }))
+        .unwrap();
+        assert_eq!(scope.command.id, nw_domain::scopes::COMMAND);
+        let levels = prepare(Command::Previews(Previews::SignalStatistics {
+            project: id.into(),
+            sequence: id.into(),
+            revision: "7".into(),
+            at: "1/25".into(),
+            generation: 4,
+        }))
+        .unwrap();
+        assert_eq!(levels.command.id, nw_domain::scopes::STATISTICS_COMMAND);
+        assert_eq!(levels.project.unwrap().id, id);
+        assert_eq!(
+            levels.params,
+            json!({
+                "sequence_id":id,"revision":"7","at":{"num":"1","den":"25"},"generation":4,
+            })
+        );
+        assert_eq!(scope.project.unwrap().id, id);
+        assert_eq!(
+            scope.params,
+            json!({
+                "sequence_id":id,"revision":"7","at":{"num":"1","den":"25"},
+                "kind":"chroma_vectorscope","generation":3,
+            })
+        );
         let inspected = ProjectCli::try_parse_from(["test", "inspect", "--project", id]).unwrap();
         let inspected = prepare(Command::Projects(inspected.command)).unwrap();
         assert_eq!(inspected.command.id, "projects.inspect");
@@ -1550,6 +1775,7 @@ mod tests {
             Some("4")
         );
         assert_eq!(moved.params["delta"], json!({"num":"-1","den":"4"}));
+        projects::verify_move_destination();
         let listed = ProjectCli::try_parse_from([
             "test",
             "list",
@@ -1707,6 +1933,7 @@ mod tests {
             .is_err()
         );
         verify_inline_destinations(id);
+        super::preview_export::tests::verify_preview_destinations();
     }
 
     fn verify_inline_destinations(id: &str) {

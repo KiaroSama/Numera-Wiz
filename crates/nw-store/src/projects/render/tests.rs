@@ -191,6 +191,7 @@ impl<'a> Fixture<'a> {
                         end: one,
                     },
                     sequence_start: Rational::new(start, 1).unwrap(),
+                    source_clock: None,
                     collision: "reject".into(),
                 }),
                 SourceBinding::SolidColor {
@@ -518,6 +519,7 @@ fn mixed_track_capture_preserves_original_clocks_and_rows() {
                         end: time(origin + 2, 1),
                     },
                     sequence_start: Rational::ZERO,
+                    source_clock: None,
                     collision: "reject".into(),
                 }),
                 SourceBinding::Registered {
@@ -527,6 +529,7 @@ fn mixed_track_capture_preserves_original_clocks_and_rows() {
                     stream_index: physical_stream,
                     media_kind: kind,
                     extent_verification: "pending".into(),
+                    scene_range: None,
                 },
             ),
             false,

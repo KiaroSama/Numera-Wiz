@@ -95,6 +95,11 @@ pub fn export(capture: &MixedCapture, track_id: &EntityId) -> Result<OtioExport>
         .iter()
         .find(|track| track.id == *track_id && track.gain_centidb == 0)
         .ok_or_else(|| unsupported("Select an enabled unity-gain video or audio track"))?;
+    if track.has_picture_effects() {
+        return Err(unsupported(
+            "FCPXML cannot preserve picture effects on the selected track",
+        ));
+    }
     if track.clips.is_empty() || track.clips.len() > MAX_CUTS {
         return Err(unsupported("FCPXML exports one track with one to 63 cuts"));
     }
@@ -401,6 +406,7 @@ pub fn import(input: OtioImportInput) -> Result<ImportedOtio> {
                     end: source_end,
                 },
                 sequence_start: base.checked_add(start)?,
+                source_clock: None,
                 collision: "reject".into(),
             },
             Some(binding.content_sha256.clone()),

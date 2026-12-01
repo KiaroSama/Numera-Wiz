@@ -854,4 +854,79 @@ pub(in crate::runtime) async fn held_source_current_grants() {
         v["entity"]["stream_index"] = json!(4294967296u64);
     });
     conformance.finish().await;
+
+    // The asset starts at 3/2 seconds; its picture starts at 2 seconds.
+    // The new explicit clock therefore accepts picture at 1/2, but never at zero.
+    std::fs::write(&file, b"held delayed-source test content").unwrap();
+    profile.read_roots = vec![files::path_text(&grant_root).unwrap()];
+    profile.revision += 1;
+    service.store.put("profile/browser", &profile).unwrap();
+    let mut delayed = asset;
+    delayed.id = Uuid::new_v4().to_string();
+    delayed.identity = files::identity(&file, &cancel).unwrap();
+    delayed.source_object = Some(files::source_object(&file).unwrap());
+    delayed.probe.stream_details.get_mut(&7).unwrap()["start_pts"] = json!(8);
+    delayed.probe.streams.push(nw_domain::mux::Stream {
+        index: 8,
+        kind: nw_domain::mux::StreamKind::Audio,
+        codec: "model-only".into(),
+        tags: Default::default(),
+        dispositions: Default::default(),
+    });
+    delayed
+        .probe
+        .stream_details
+        .insert(8, json!({"time_base":"1/4","start_pts":6,"duration_ts":16}));
+    service
+        .store
+        .put(&format!("asset/{}", delayed.id), &delayed)
+        .unwrap();
+    let delayed_params = json!({"sequence_id":sequence["created"]["sequence_id"],"track_id":sequence["created"]["tracks"][0]["id"],
+        "source":{"kind":"registered","asset_id":delayed.id,"stream_index":7},"source_clock":"asset_relative",
+        "source_range":{"start":{"num":"1","den":"2"},"end":{"num":"3","den":"2"}},
+        "sequence_start":{"num":"2","den":"1"},"collision":"reject"});
+    let mut before_picture = delayed_params.clone();
+    before_picture["source_range"]["start"] = json!({"num":"0","den":"1"});
+    failed(
+        write(
+            &service,
+            &actor,
+            &scope,
+            Some((project, "6")),
+            "clips.place",
+            "delayed-outside",
+            before_picture,
+        )
+        .await,
+        "VALIDATION_ERROR",
+    );
+    let result = good(
+        write(
+            &service,
+            &actor,
+            &scope,
+            Some((project, "6")),
+            "clips.place",
+            "delayed-picture",
+            delayed_params,
+        )
+        .await,
+    );
+    let delayed_id = EntityId::parse(result["created"]["clip_ids"][0].as_str().unwrap()).unwrap();
+    let retained: Clip = service
+        .store
+        .project_read(project)
+        .unwrap()
+        .entity(&delayed_id)
+        .unwrap()
+        .payload("clip")
+        .unwrap();
+    assert_eq!(
+        retained.source_range.start,
+        nw_domain::time::Rational::new(1, 2).unwrap()
+    );
+    assert_eq!(
+        retained.source_range.end,
+        nw_domain::time::Rational::new(3, 2).unwrap()
+    );
 }

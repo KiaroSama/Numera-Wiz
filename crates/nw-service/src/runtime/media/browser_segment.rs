@@ -1,4 +1,5 @@
 //! Short browser audition bytes remain tied to the current source and project authority.
+mod program_monitor;
 use super::*;
 use nw_domain::{
     media::{MixedCapture, OccurrenceSource, capture_mixed},
@@ -11,6 +12,8 @@ use nw_domain::{
     time::{Rational, TimeRange},
 };
 use nw_engine::{BrowserMp4Part, MixedProcessLimits};
+pub use program_monitor::BrowserProgramMonitorCapture;
+pub(in crate::runtime) use program_monitor::ProgramMonitorLease;
 use std::{collections::BTreeSet, ops::Range};
 
 const SOURCE_COMMAND: &str = "previews.source_segment";
@@ -36,6 +39,7 @@ pub struct BrowserProgramTransfer {
     receive: tokio::sync::mpsc::Receiver<BrowserMp4Part>,
     worker: Option<tokio::task::JoinHandle<Result<()>>>,
     cancel: CancellationToken,
+    monitored: bool,
 }
 
 impl BrowserProgramTransfer {
@@ -51,7 +55,9 @@ impl BrowserProgramTransfer {
                     DomainError::new("WORKER_FAILED", "Program playback worker failed")
                 })??;
             }
-            return Ok(None);
+            if !self.monitored {
+                return Ok(None);
+            }
         }
         let service = Arc::clone(&self.service);
         let context = self.context.clone();
@@ -204,6 +210,7 @@ impl Service {
             receive,
             worker: Some(worker),
             cancel: startup.disarm(),
+            monitored: false,
         })
     }
 

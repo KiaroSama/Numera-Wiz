@@ -25,6 +25,22 @@ pub trait CommandClient: Send + Sync {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
+    fn supports_retained_program(&self) -> bool {
+        false
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn play_retained_program(
+        &self,
+        _capture: Request,
+        _frame_rate: nw_domain::time::Rational,
+        _audio: bool,
+        _mailbox: crate::NativePictureMailbox,
+        _ctx: eframe::egui::Context,
+    ) {
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
     fn play_native_picture(
         &self,
         _request: nw_domain::preview::native_wire::OpenRequest,
@@ -41,6 +57,17 @@ pub trait CommandClient: Send + Sync {
     );
     fn save_inline_document(&self, _document: InlineDocument, reply: DocumentReply) {
         reply(Err("Document saving is unavailable in this client".into()));
+    }
+    fn save_program_preview(
+        &self,
+        _capture: Request,
+        control: std::sync::Arc<nw_domain::download::SaveControl>,
+        reply: DocumentReply,
+    ) {
+        drop(nw_domain::download::SaveSession(control));
+        reply(Err(
+            "Program preview saving is unavailable in this client".into()
+        ));
     }
     fn send(&self, request: Request, reply: Reply);
 }

@@ -204,6 +204,7 @@ pub(crate) fn import(
                         },
                         source_range,
                         sequence_start: cursor,
+                        source_clock: None,
                         collision: "reject".into(),
                     },
                     Some(binding.content_sha256.clone()),
@@ -499,6 +500,11 @@ pub(crate) fn export(
         .iter()
         .find(|track| track.id == *track_id && track.gain_centidb == 0)
         .ok_or_else(|| format.unsupported("Select an enabled unity-gain track"))?;
+    if track.has_picture_effects() {
+        return Err(
+            format.unsupported("Interchange cannot preserve picture effects on the selected track")
+        );
+    }
     if track.clips.is_empty() || track.clips.len() > MAX_CUTS {
         return Err(format.unsupported("Export requires one to 63 registered media cuts"));
     }

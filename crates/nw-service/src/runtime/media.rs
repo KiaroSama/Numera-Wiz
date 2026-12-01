@@ -161,6 +161,26 @@ impl Service {
         Ok(report)
     }
 
+    pub(super) fn source_scene_candidates(
+        &self,
+        context: &Context,
+        input: nw_domain::scene_analysis::Input,
+        cancel: CancellationToken,
+    ) -> Result<nw_domain::scene_analysis::Report> {
+        let (asset, source) = self.analysis_source(context, &input.asset_id)?;
+        let report = tokio::runtime::Handle::current().block_on(
+            self.engine()?
+                .discover_source_scenes(&asset, source, input, cancel.clone()),
+        )?;
+        self.complete_analysis(
+            context,
+            &[&asset],
+            nw_domain::scene_analysis::COMMAND,
+            &cancel,
+        )?;
+        Ok(report)
+    }
+
     pub(super) fn source_preview(
         &self,
         context: &Context,

@@ -100,6 +100,7 @@ pub fn refine(command: &str, mut schema: Value) -> Value {
                 | "markers.place"
                 | "markers.remove"
                 | "markers.wave_projection"
+                | "clips.place_patched"
                 | "clips.slip"
                 | "clips.roll"
                 | "clips.slide"
@@ -167,6 +168,9 @@ pub fn refine(command: &str, mut schema: Value) -> Value {
         }
         "clips.place" => {
             enumeration(&mut schema, "collision", &["reject"]);
+            schema["if"] = json!({"required":["source_clock"],"properties":{"source_clock":{"const":"asset_relative"}}});
+            schema["then"] =
+                json!({"properties":{"source":{"properties":{"kind":{"const":"registered"}}}}});
             let branches = schema["$defs"]["PlaceSource"]["oneOf"]
                 .as_array_mut()
                 .expect("Generated source variants");
@@ -188,6 +192,13 @@ pub fn refine(command: &str, mut schema: Value) -> Value {
             bounded_array(&mut schema, "clip_ids", 1, 128);
             enumeration(&mut schema, "collision", &["reject"]);
             enumeration(&mut schema, "link_policy", &["expand"]);
+            schema["if"] = json!({"required":["target_track_id"],"properties":{"target_track_id":{"type":"string"}}});
+            schema["then"] = json!({"properties":{"clip_ids":{"maxItems":1}}});
+        }
+        "clips.place_patched" => {
+            field(&mut schema, "asset_id")["pattern"] = json!(UUID);
+            schema["if"] = json!({"properties":{"collision":{"enum":["reject","overwrite"]}}});
+            schema["then"] = json!({"properties":{"sync_track_ids":{"maxItems":0},"shift_marker_ids":{"maxItems":0}}});
         }
         "interchange.edl.import" => {
             schema["properties"]["frames_per_second"]["enum"] = json!([24, 25, 30]);

@@ -55,6 +55,20 @@ fn read_request(context: ReadContext, id: &str, mut params: Value) -> Result<Req
 }
 #[derive(Subcommand)]
 pub enum Projects {
+    /// Read project notes at an exact committed revision.
+    Notes {
+        #[arg(long)]
+        project: String,
+        #[arg(long)]
+        revision: String,
+    },
+    /// Replace project notes with a bounded UTF-8 text file.
+    UpdateNotes {
+        #[command(flatten)]
+        context: WriteContext,
+        #[arg(long)]
+        file: PathBuf,
+    },
     List {
         #[command(flatten)]
         page: Page,
@@ -86,6 +100,24 @@ pub enum Projects {
 impl Projects {
     pub(super) fn prepare(self) -> Result<Request> {
         match self {
+            Self::Notes { project, revision } => {
+                model::validate_id(&project)?;
+                let revision = model::Revision::parse(&revision)?;
+                let mut request = query(model::notes::GET, json!({"revision":revision}));
+                request.project = Some(commands::ProjectRef {
+                    id: project,
+                    expected_revision: None,
+                });
+                Ok(request)
+            }
+            Self::UpdateNotes { context, file } => {
+                let mut body = String::new();
+                std::fs::File::open(file)?
+                    .take((model::notes::MAX_BYTES + 1) as u64)
+                    .read_to_string(&mut body)?;
+                model::notes::validate(&body)?;
+                context.request(model::notes::UPDATE, json!({"body":body}))
+            }
             Self::List { page } => Ok(query("projects.list", page.params())),
             Self::Create { name, identity } => {
                 model::label(&name)?;
@@ -362,6 +394,9 @@ pub enum Clips {
         asset: Option<String>,
         #[arg(long, requires = "asset")]
         stream_index: Option<u32>,
+        /// Interpret the registered source interval relative to the asset's earliest A/V start.
+        #[arg(long, requires = "asset")]
+        asset_relative: bool,
         /// Four comma-separated normalized finite channels.
         #[arg(long, conflicts_with = "asset", requires = "source_duration")]
         rgba: Option<String>,
@@ -374,6 +409,26 @@ pub enum Clips {
         #[arg(long)]
         sequence_start: String,
     },
+    /// Place physical streams from one asset with independently patched source windows.
+    PlacePatched {
+        #[command(flatten)]
+        context: WriteContext,
+        #[arg(long)]
+        sequence: String,
+        #[arg(long)]
+        asset: String,
+        #[arg(long)]
+        sequence_start: String,
+        /// One JSON object per track with stream_index, track_id, source_range and offset.
+        #[arg(long = "patch", required = true)]
+        patches: Vec<String>,
+        #[arg(long, value_parser = ["reject", "insert", "overwrite"])]
+        collision: String,
+        #[arg(long = "sync-track")]
+        sync_tracks: Vec<String>,
+        #[arg(long = "shift-marker")]
+        shift_markers: Vec<String>,
+    },
     Move {
         #[command(flatten)]
         context: WriteContext,
@@ -381,6 +436,9 @@ pub enum Clips {
         clips: Vec<String>,
         #[arg(long, allow_hyphen_values = true)]
         delta: String,
+        /// Move one explicitly selected clip to a compatible track in the same sequence.
+        #[arg(long = "target-track")]
+        target_track_id: Option<String>,
     },
     Split {
         #[command(flatten)]
@@ -462,7 +520,7 @@ pub enum Clips {
 impl Clips {
     pub(super) fn prepare(self) -> Result<Request> {
         match self {
-            Self::Place { context, sequence, track, asset, stream_index, rgba, source_duration, source_start, source_end, sequence_start } => {
+            Self::Place { context, sequence, track, asset, stream_index, asset_relative, rgba, source_duration, source_start, source_end, sequence_start } => {
                 let source = match (asset, stream_index, rgba, source_duration) {
                     (Some(asset_id), Some(stream_index), None, None) => model::PlaceSource::Registered { asset_id, stream_index },
                     (None, None, Some(rgba), Some(duration)) => {
@@ -473,11 +531,36 @@ impl Clips {
                     }
                     _ => return Err(model::invalid("Choose an asset/stream or finite solid-color source").into()),
                 };
-                context.request("clips.place", json!({"sequence_id":sequence,"track_id":track,"source":source,"source_range":{"start":rational(&source_start)?,"end":rational(&source_end)?},"sequence_start":rational(&sequence_start)?,"collision":"reject"}))
+                let mut params = json!({"sequence_id":sequence,"track_id":track,"source":source,"source_range":{"start":rational(&source_start)?,"end":rational(&source_end)?},"sequence_start":rational(&sequence_start)?,"collision":"reject"});
+                if asset_relative {
+                    params["source_clock"] = json!(model::PlaceSourceClock::AssetRelative);
+                }
+                context.request("clips.place", params)
             }
             Self::Link { context, clips } => context.request("clips.link", json!({"clip_ids":clips,"link_policy":"expand"})),
             Self::Unlink { context, clips } => context.request("clips.unlink", json!({"clip_ids":clips,"link_policy":"expand"})),
-            Self::Move { context, clips, delta } => context.request("clips.move", json!({"clip_ids":clips,"delta":rational(&delta)?,"collision":"reject","link_policy":"expand"})),
+            Self::PlacePatched { context, sequence, asset, sequence_start, patches, collision, sync_tracks, shift_markers } => {
+                if !(1..=8).contains(&patches.len()) || sync_tracks.len() > 16 || shift_markers.len() > 16 {
+                    return Err(model::limit("Choose 1–8 source patches and at most 16 sync tracks or markers").into());
+                }
+                let patches = patches.iter().map(|row| serde_json::from_str::<model::SourcePatch>(row)).collect::<std::result::Result<Vec<_>,_>>()?;
+                let input = model::PlacePatchedInput {
+                    sequence_id:model::EntityId::parse(sequence)?, asset_id:asset, sequence_start:rational(&sequence_start)?, patches,
+                    collision:serde_json::from_value(json!(collision))?,
+                    sync_track_ids:sync_tracks.into_iter().map(model::EntityId::parse).collect::<nw_domain::Result<_>>()?,
+                    shift_marker_ids:shift_markers.into_iter().map(model::EntityId::parse).collect::<nw_domain::Result<_>>()?,
+                };
+                input.validate()?;
+                context.request("clips.place_patched", serde_json::to_value(input)?)
+            }
+            Self::Move { context, clips, delta, target_track_id } => {
+                let mut params = json!({"clip_ids":clips,"delta":rational(&delta)?,"collision":"reject","link_policy":"expand"});
+                if let Some(track) = target_track_id {
+                    model::validate_id(&track)?;
+                    params["target_track_id"] = json!(track);
+                }
+                context.request("clips.move", params)
+            }
             Self::Split { context, clip, at } => context.request("clips.split", json!({"clip_id":clip,"at_sequence":rational(&at)?,"link_policy":"expand"})),
             Self::JoinThroughEdit { context, left, right } => context.request("clips.join_through_edit", json!({"left_id":left,"right_id":right})),
             Self::Roll { context, left, right, delta } => context.request("clips.roll", json!({
@@ -578,4 +661,127 @@ impl History {
             Self::Redo { context } => context.request("history.redo", json!({})),
         }
     }
+}
+
+#[cfg(test)]
+pub(super) fn verify_move_destination() {
+    #[derive(clap::Parser)]
+    struct ClipCommand {
+        #[command(subcommand)]
+        edit: Clips,
+    }
+    use clap::Parser as _;
+    let source = "00000000-0000-4000-8000-000000000001";
+    let target = "00000000-0000-4000-8000-000000000002";
+    let args = [
+        "numera-wiz",
+        "move",
+        "--project",
+        source,
+        "--expected-revision",
+        "4",
+        "--clip",
+        source,
+        "--delta",
+        "0",
+        "--replay-scope",
+        "retained-scope",
+        "--idempotency-key",
+        "move-source",
+    ];
+    let legacy = ClipCommand::try_parse_from(args)
+        .unwrap()
+        .edit
+        .prepare()
+        .unwrap();
+    assert!(legacy.params.get("target_track_id").is_none());
+    let relocated = ClipCommand::try_parse_from(args.into_iter().chain(["--target-track", target]))
+        .unwrap()
+        .edit
+        .prepare()
+        .unwrap();
+    assert_eq!(
+        relocated.params,
+        json!({"clip_ids":[source],"delta":{"num":"0","den":"1"},
+        "collision":"reject","link_policy":"expand","target_track_id":target})
+    );
+    assert_eq!(
+        relocated.project.unwrap().expected_revision.as_deref(),
+        Some("4")
+    );
+    let placement = [
+        "numera-wiz",
+        "place",
+        "--project",
+        source,
+        "--expected-revision",
+        "4",
+        "--sequence",
+        source,
+        "--track",
+        target,
+        "--asset",
+        source,
+        "--stream-index",
+        "0",
+        "--source-start",
+        "1/2",
+        "--source-end",
+        "3/2",
+        "--sequence-start",
+        "0",
+        "--replay-scope",
+        "retained-scope",
+        "--idempotency-key",
+        "place-source",
+    ];
+    let original = ClipCommand::try_parse_from(placement)
+        .unwrap()
+        .edit
+        .prepare()
+        .unwrap();
+    assert!(original.params.get("source_clock").is_none());
+    let relative = ClipCommand::try_parse_from(placement.into_iter().chain(["--asset-relative"]))
+        .unwrap()
+        .edit
+        .prepare()
+        .unwrap();
+    assert_eq!(relative.params["source_clock"], "asset_relative");
+    assert_eq!(
+        relative.params["source_range"],
+        original.params["source_range"]
+    );
+    let first = json!({"stream_index":0,"track_id":target,"source_range":original.params["source_range"],"offset":{"num":"0","den":"1"}});
+    let encoded = first.to_string();
+    let patched = ClipCommand::try_parse_from([
+        "numera-wiz",
+        "place-patched",
+        "--project",
+        source,
+        "--expected-revision",
+        "4",
+        "--sequence",
+        source,
+        "--asset",
+        source,
+        "--sequence-start",
+        "0",
+        "--collision",
+        "insert",
+        "--patch",
+        encoded.as_str(),
+        "--sync-track",
+        source,
+        "--replay-scope",
+        "retained-scope",
+        "--idempotency-key",
+        "patch-source",
+    ])
+    .unwrap()
+    .edit
+    .prepare()
+    .unwrap();
+    assert_eq!(patched.command.id, "clips.place_patched");
+    assert_eq!(patched.params["patches"], json!([first]));
+    assert_eq!(patched.params["sync_track_ids"], json!([source]));
 }

@@ -1,0 +1,565 @@
+//! Candidate-bound NVIDIA capability preflight for the owner's Windows x64 PC.
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+#[path = "numera-qualify/decode.rs"]
+mod decode;
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+#[path = "numera-qualify/compute.rs"]
+mod compute;
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+#[path = "numera-qualify/nvenc.rs"]
+mod nvenc;
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+mod windows {
+    use crate::{compute, decode, nvenc};
+    use anyhow::{Context, Result, ensure};
+    use nw_domain::capabilities::{CapabilityReport, Observation};
+    use serde_json::{Value, json};
+    use sha2::{Digest, Sha256};
+    use std::{
+        env,
+        fs::{self, File, OpenOptions},
+        io::{Read, Write},
+        path::{Path, PathBuf},
+        time::{Duration, Instant},
+    };
+    use tokio_util::sync::CancellationToken;
+
+    const PROBE: [&str; 5] = ["media", "capabilities", "refresh", "--force", "--devices"];
+    const MIB: u64 = 1024 * 1024;
+    const OS_QUERY: &str = r#"
+        $ErrorActionPreference = 'Stop'
+        $os = Get-CimInstance Win32_OperatingSystem
+        $system = Get-CimInstance Win32_ComputerSystem
+        [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+        [ordered]@{
+            os = $os.Caption
+            os_build = [int]$os.BuildNumber
+            os_sku = [int]$os.OperatingSystemSKU
+            cpu = (Get-CimInstance Win32_Processor | ForEach-Object Name) -join '; '
+            ram_bytes = $system.TotalPhysicalMemory
+        } | ConvertTo-Json -Compress
+    "#;
+
+    struct Candidate {
+        manifest: Value,
+        package: Value,
+        executable: PathBuf,
+    }
+
+    pub(super) fn hash_bytes(bytes: &[u8]) -> String {
+        hex::encode(Sha256::digest(bytes))
+    }
+
+    pub(super) fn hash_file(path: &Path) -> Result<(u64, String)> {
+        ensure!(
+            fs::symlink_metadata(path)?.is_file(),
+            "Expected a regular file"
+        );
+        let mut reader = File::open(path)?.take(2 * 1024 * MIB + 1);
+        let mut digest = Sha256::new();
+        let bytes = std::io::copy(&mut reader, &mut digest)?;
+        ensure!(
+            bytes > 0 && bytes <= 2 * 1024 * MIB,
+            "File exceeds the preflight size bound"
+        );
+        Ok((bytes, hex::encode(digest.finalize())))
+    }
+
+    pub(super) fn read_document(path: &Path) -> Result<Vec<u8>> {
+        ensure!(
+            fs::symlink_metadata(path)?.is_file(),
+            "Expected a regular JSON file"
+        );
+        let mut data = Vec::new();
+        File::open(path)?.take(MIB + 1).read_to_end(&mut data)?;
+        ensure!(
+            data.len() as u64 <= MIB,
+            "JSON document exceeds the preflight size bound"
+        );
+        Ok(data)
+    }
+
+    fn candidate(manifest_path: &Path, expected: &str, application: &Path) -> Result<Candidate> {
+        let manifest_bytes = read_document(manifest_path)?;
+        ensure!(
+            hash_bytes(&manifest_bytes) == expected,
+            "Candidate manifest checksum mismatch"
+        );
+        let manifest: Value = serde_json::from_slice(&manifest_bytes)?;
+        ensure!(
+            manifest["schema_version"] == 1
+                && manifest["owner_target"]["platform"] == "windows-x64",
+            "Candidate manifest does not name a Windows x64 owner payload"
+        );
+        let assets = manifest["assets"]
+            .as_array()
+            .context("Missing candidate assets")?;
+        let mut packages = assets.iter().filter(|asset| {
+            asset["name"]
+                .as_str()
+                .is_some_and(|name| name.ends_with("-windows-x64-verification.json"))
+        });
+        let verified = packages
+            .next()
+            .context("Missing Windows x64 verification identity")?;
+        ensure!(
+            packages.next().is_none(),
+            "Ambiguous Windows x64 verification identity"
+        );
+        let package_bytes = read_document(&application.join("portable-package.json"))?;
+        ensure!(
+            verified["bytes"] == package_bytes.len() as u64
+                && verified["sha256"] == hash_bytes(&package_bytes),
+            "Windows x64 verification file checksum mismatch"
+        );
+        let package: Value = serde_json::from_slice(&package_bytes)?;
+        ensure!(
+            package["source"] == manifest["source_sha"]
+                && package["target"] == "x86_64-pc-windows-msvc",
+            "Windows package does not match the candidate source or target"
+        );
+        let executable = application.join("numera-wiz.exe");
+        let (bytes, sha256) = hash_file(&executable)?;
+        ensure!(
+            package["executable"]["bytes"] == bytes
+                && package["executable"]["sha256"] == sha256
+                && manifest["owner_target"]["application_sha256"] == sha256,
+            "Numera Wiz executable checksum mismatch"
+        );
+        Ok(Candidate {
+            manifest,
+            package,
+            executable,
+        })
+    }
+
+    pub(super) async fn run(
+        program: &Path,
+        args: &[String],
+        seconds: u64,
+        limit: usize,
+    ) -> Result<Vec<u8>> {
+        let output = nw_platform::process::run(
+            program,
+            args,
+            Duration::from_secs(seconds),
+            limit,
+            CancellationToken::new(),
+        )
+        .await
+        .map_err(|error| anyhow::anyhow!("Bounded command failed ({})", error.code))?;
+        Ok(output.stdout)
+    }
+
+    async fn device() -> Result<Value> {
+        let system32 =
+            PathBuf::from(env::var_os("SystemRoot").context("Missing Windows system root")?)
+                .join("System32");
+        let powershell = system32.join("WindowsPowerShell/v1.0/powershell.exe");
+        let args = ["-NoProfile", "-NonInteractive", "-Command", OS_QUERY].map(String::from);
+        let mut identity: Value =
+            serde_json::from_slice(&run(&powershell, &args, 30, 8192).await?)?;
+        ensure!(
+            identity["os_build"]
+                .as_u64()
+                .is_some_and(|build| build >= 22000)
+                && identity["os_sku"] == 4,
+            "This preflight requires Windows 11 Enterprise"
+        );
+        let nvidia = system32.join("nvidia-smi.exe");
+        let nvidia = if nvidia.is_file() {
+            nvidia
+        } else {
+            PathBuf::from(env::var_os("ProgramW6432").context("Missing native Program Files path")?)
+                .join("NVIDIA Corporation/NVSMI/nvidia-smi.exe")
+        };
+        ensure!(nvidia.is_file(), "NVIDIA driver's nvidia-smi was not found");
+        let args = [
+            "--query-gpu=name,memory.total,driver_version",
+            "--format=csv,noheader,nounits",
+        ]
+        .map(String::from);
+        let devices = String::from_utf8(run(&nvidia, &args, 15, 8192).await?)?;
+        let mut lines = devices.lines().filter(|line| !line.trim().is_empty());
+        let device = lines.next().context("No NVIDIA device was reported")?;
+        ensure!(
+            lines.next().is_none(),
+            "The default NVIDIA device is ambiguous"
+        );
+        let fields: Vec<&str> = device.split(',').map(str::trim).collect();
+        let [name, memory, driver] = fields.as_slice() else {
+            anyhow::bail!("Unexpected NVIDIA device observation");
+        };
+        let memory: u64 = memory.parse()?;
+        ensure!(
+            *name == "NVIDIA GeForce RTX 4070 Ti" && (11_500..=12_288).contains(&memory),
+            "The NVIDIA device does not match the RTX 4070 Ti 12 GB owner policy"
+        );
+        ensure!(
+            !driver.is_empty()
+                && driver.len() <= 32
+                && driver
+                    .bytes()
+                    .all(|byte| byte.is_ascii_digit() || byte == b'.'),
+            "Invalid NVIDIA driver identity"
+        );
+        identity["gpu"] = json!(name);
+        identity["reported_vram_mib"] = json!(memory);
+        identity["driver"] = json!(driver);
+        Ok(identity)
+    }
+
+    fn match_component(candidate: &Candidate, name: &str, digest: &str) -> Result<()> {
+        let files = candidate.package["component"]["files"]
+            .as_array()
+            .context("Missing component bundle identities")?;
+        let path = format!("bin/{name}.exe");
+        let mut matches = files.iter().filter(|item| item["path"] == path);
+        let identity = matches
+            .next()
+            .context("Missing expected runtime component")?;
+        ensure!(
+            matches.next().is_none() && identity["sha256"] == digest,
+            "Runtime component checksum does not match the candidate"
+        );
+        Ok(())
+    }
+
+    fn outcome(observation: Observation) -> &'static str {
+        match observation {
+            Observation::Exercised => "supported_and_passed",
+            Observation::Failed => "supported_but_failed",
+            Observation::Unavailable => "unavailable_on_this_device",
+            Observation::Unknown => "not_run",
+        }
+    }
+
+    fn path_arg(
+        args: &mut impl Iterator<Item = std::ffi::OsString>,
+        name: &str,
+    ) -> Result<PathBuf> {
+        Ok(PathBuf::from(
+            args.next().with_context(|| format!("Missing {name}"))?,
+        ))
+    }
+
+    fn digest_arg(args: &mut impl Iterator<Item = std::ffi::OsString>) -> Result<String> {
+        let digest = args
+            .next()
+            .context("Missing expected manifest SHA-256")?
+            .into_string()
+            .map_err(|_| anyhow::anyhow!("Manifest SHA-256 must use UTF-8"))?;
+        ensure!(
+            digest.len() == 64
+                && digest
+                    .bytes()
+                    .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f')),
+            "Expected a lowercase SHA-256 digest"
+        );
+        Ok(digest)
+    }
+
+    pub(super) async fn run_app(app: &Path, root: &Path, command: &[&str]) -> Result<Value> {
+        let root = root
+            .to_str()
+            .context("Application root must have a UTF-8 path")?;
+        let args = ["--data-dir", root]
+            .into_iter()
+            .chain(command.iter().copied())
+            .map(String::from)
+            .collect::<Vec<_>>();
+        let response: Value = serde_json::from_slice(&run(app, &args, 180, MIB as usize).await?)?;
+        ensure!(
+            response["ok"] == true,
+            "Candidate application boundary returned an error"
+        );
+        response
+            .get("result")
+            .cloned()
+            .context("Missing candidate response")
+    }
+
+    fn admitted_components(
+        candidate: &Candidate,
+        root: &Path,
+        report: &CapabilityReport,
+    ) -> Result<PathBuf> {
+        match_component(candidate, "ffmpeg", &report.ffmpeg.sha256)?;
+        match_component(candidate, "ffprobe", &report.ffprobe.sha256)?;
+        let files = candidate.package["component"]["files"]
+            .as_array()
+            .context("Missing exact component files")?;
+        ensure!(
+            !files.is_empty() && files.len() <= 128,
+            "Invalid runtime component count"
+        );
+        let mut records = Vec::with_capacity(files.len());
+        for file in files {
+            let path = file["path"]
+                .as_str()
+                .context("Missing relative runtime component path")?;
+            let (group, name) = path
+                .split_once('/')
+                .context("Invalid runtime component path")?;
+            ensure!(
+                matches!(group, "bin" | "fonts")
+                    && !name.is_empty()
+                    && name
+                        .bytes()
+                        .all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(&byte))
+                    && name != "."
+                    && name != "..",
+                "Invalid embedded component filename"
+            );
+            let bytes = file["bytes"]
+                .as_u64()
+                .context("Invalid runtime component length")?;
+            let digest = file["sha256"]
+                .as_str()
+                .context("Invalid runtime component digest")?;
+            records.push((path, bytes, digest));
+        }
+        records.sort_unstable();
+        let identity = records
+            .iter()
+            .map(|(path, bytes, digest)| format!("{path}\t{bytes}\t{digest}\n"))
+            .collect::<String>();
+        let profile = root
+            .join("embedded-media")
+            .join(hash_bytes(identity.as_bytes()));
+        ensure!(
+            profile.canonicalize()? == profile,
+            "Embedded runtime profile path was redirected"
+        );
+        for (path, size, expected) in records {
+            let (bytes, actual) = hash_file(&profile.join(path))?;
+            ensure!(
+                bytes == size && actual == expected,
+                "Materialized runtime component identity changed"
+            );
+        }
+        Ok(profile.join("bin"))
+    }
+
+    pub async fn prepare_fixtures() -> Result<()> {
+        ensure!(
+            env::var("GITHUB_ACTIONS").as_deref() == Ok("true"),
+            "Fixture production belongs in GitHub Actions"
+        );
+        let mut args = env::args_os().skip(2);
+        let manifest = path_arg(&mut args, "candidate manifest")?;
+        let expected = digest_arg(&mut args)?;
+        let application = path_arg(&mut args, "extracted Windows package")?;
+        let output = path_arg(&mut args, "new fixture directory")?;
+        let state = path_arg(&mut args, "new fixture build data root")?;
+        ensure!(
+            args.next().is_none(),
+            "Unexpected fixture preparation argument"
+        );
+        let candidate = candidate(&manifest, &expected, &application.canonicalize()?)?;
+        fs::create_dir(&state)?;
+        let state = state.canonicalize()?;
+        let report: CapabilityReport =
+            serde_json::from_value(run_app(&candidate.executable, &state, &PROBE[..4]).await?)?;
+        ensure!(
+            report.cpu_round_trip == Observation::Exercised,
+            "Packaged CPU baseline did not pass"
+        );
+        let bin = admitted_components(&candidate, &state, &report)?;
+        fs::create_dir(&output)?;
+        decode::prepare(
+            &bin.join("ffmpeg.exe"),
+            &bin.join("ffprobe.exe"),
+            &output.canonicalize()?,
+            &expected,
+        )
+        .await
+    }
+
+    fn write_report(path: &Path, report: &Value) -> Result<()> {
+        let mut file = OpenOptions::new().write(true).create_new(true).open(path)?;
+        serde_json::to_writer_pretty(&mut file, report)?;
+        file.write_all(b"\n")?;
+        file.sync_all()?;
+        Ok(())
+    }
+
+    pub async fn run_preflight() -> Result<()> {
+        let mut args = env::args_os().skip(1);
+        let manifest = path_arg(&mut args, "owner bundle manifest")?;
+        let bundle_digest = digest_arg(&mut args)?;
+        let application = path_arg(&mut args, "extracted Windows package")?;
+        let output = path_arg(&mut args, "new report directory")?;
+        ensure!(args.next().is_none(), "Unexpected preflight argument");
+        let bundle_root = manifest
+            .parent()
+            .context("Missing owner bundle directory")?;
+        let bundle_bytes = read_document(&manifest)?;
+        ensure!(
+            hash_bytes(&bundle_bytes) == bundle_digest,
+            "Owner bundle manifest checksum mismatch"
+        );
+        let bundle: Value = serde_json::from_slice(&bundle_bytes)?;
+        ensure!(
+            bundle["schema_version"] == 1 && bundle["scope"] == "owner_nvenc_nvdec_preflight",
+            "Unexpected owner bundle manifest"
+        );
+        let expected = bundle["candidate_sha256"]
+            .as_str()
+            .context("Missing candidate manifest digest")?;
+        let candidate = candidate(
+            &bundle_root.join("candidate-manifest.json"),
+            expected,
+            &application.canonicalize()?,
+        )?;
+        let (_, harness) = hash_file(&env::current_exe()?)?;
+        ensure!(
+            bundle["harness_sha256"] == harness
+                && bundle["source_sha"] == candidate.manifest["source_sha"],
+            "Owner harness identity does not match the candidate"
+        );
+        let fixtures_root = bundle_root.join("fixtures").canonicalize()?;
+        let fixtures_digest = bundle["decode_fixtures_sha256"]
+            .as_str()
+            .context("Missing decode fixture manifest digest")?;
+        let fixtures = decode::load_fixtures(&fixtures_root, expected, fixtures_digest)?;
+        let device = device().await?;
+
+        fs::create_dir(&output).context("Create a new preflight report directory")?;
+        let output = output.canonicalize()?;
+        let state = output.join("application-state");
+        let clock = Instant::now();
+        let report: CapabilityReport =
+            serde_json::from_value(run_app(&candidate.executable, &state, &PROBE).await?)?;
+        let bin = admitted_components(&candidate, &state, &report)?;
+        let nvenc = report
+            .nvenc
+            .context("Missing NVIDIA encode case observations")?;
+        let mut cases = vec![
+            json!({"id": "cpu_ffv1_round_trip", "status": outcome(report.cpu_round_trip)}),
+            json!({"id": "h264_nvenc_round_trip", "status": outcome(nvenc.h264_nvenc)}),
+            json!({"id": "hevc_nvenc_round_trip", "status": outcome(nvenc.hevc_nvenc)}),
+        ];
+        cases.extend(
+            decode::exercise(
+                decode::Runtime {
+                    app: &candidate.executable,
+                    state: &state,
+                    ffmpeg: &bin.join("ffmpeg.exe"),
+                    ffprobe: &bin.join("ffprobe.exe"),
+                },
+                &fixtures_root,
+                &fixtures,
+            )
+            .await?,
+        );
+        let gpu_encode = if nvenc.h264_nvenc == Observation::Exercised {
+            nvenc::exercise(
+                &bin.join("ffmpeg.exe"),
+                &bin.join("ffprobe.exe"),
+                &fixtures_root,
+                &output,
+            )
+            .await
+            .unwrap_or_else(|error| {
+                json!({
+                    "id":"component_h264_cpu_filter_cuda_nvenc_cqp18",
+                    "status":"supported_but_failed","reason":error.to_string()
+                })
+            })
+        } else {
+            json!({
+                "id":"component_h264_cpu_filter_cuda_nvenc_cqp18",
+                "status":"not_run","reason":"The prerequisite application NVENC availability probe did not pass"
+            })
+        };
+        cases.push(gpu_encode);
+        let cpu = compute::exercise(
+            &candidate.executable,
+            &fixtures_root,
+            &output,
+            &bin.join("ffprobe.exe"),
+            &report.ffmpeg.sha256,
+        )
+        .await
+        .unwrap_or_else(
+            |error| json!({"status":"supported_but_failed","reason":error.to_string()}),
+        );
+        let passed = cases
+            .iter()
+            .all(|case| case["status"] == "supported_and_passed")
+            && cpu["status"] == "supported_and_passed";
+        let report_path = output.join("owner-preflight.json");
+        write_report(
+            &report_path,
+            &json!({
+                "schema_version": 1,
+                "scope": "owner_nvenc_nvdec_preflight",
+                "candidate_sha256": expected,
+                "bundle_manifest_sha256": bundle_digest,
+                "application_sha256": candidate.manifest["owner_target"]["application_sha256"],
+                "profile_sha256": candidate.manifest["owner_target"]["profile_sha256"],
+                "harness_sha256": harness,
+                "decode_fixtures_sha256": fixtures_digest,
+                "device": device,
+                "recorded_epoch_seconds": nw_platform::epoch_seconds(),
+                "elapsed_ms": clock.elapsed().as_millis(),
+                "ffmpeg": report.ffmpeg,
+                "ffprobe": report.ffprobe,
+                "cases": cases,
+            "native_cpu_compute": cpu
+            }),
+        )?;
+        let (report_bytes, report_digest) = hash_file(&report_path)?;
+        write_report(
+            &output.join("owner-preflight-receipt.json"),
+            &json!({
+                "schema_version": 1, "scope": "owner_nvenc_nvdec_preflight",
+                "candidate_sha256": expected, "bundle_manifest_sha256": bundle_digest,
+                "report": {"name": "owner-preflight.json", "bytes": report_bytes, "sha256": report_digest},
+                "all_observed_cases_passed": passed
+            }),
+        )?;
+        ensure!(
+            passed,
+            "A preflight route did not pass; observations are in owner-preflight.json"
+        );
+        Ok(())
+    }
+}
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+#[tokio::main(flavor = "current_thread")]
+async fn main() -> std::process::ExitCode {
+    let mut args = std::env::args_os().skip(1);
+    let mode = args.next();
+    if mode.as_deref() == Some(std::ffi::OsStr::new("--version")) && args.next().is_none() {
+        println!("numera-qualify {}", env!("CARGO_PKG_VERSION"));
+        return std::process::ExitCode::SUCCESS;
+    }
+    let result = if mode.as_deref() == Some(std::ffi::OsStr::new("--prepare-decode-fixtures")) {
+        windows::prepare_fixtures().await
+    } else {
+        windows::run_preflight().await
+    };
+    match result {
+        Ok(()) => {
+            println!("Completed the requested qualification step.");
+            std::process::ExitCode::SUCCESS
+        }
+        Err(error) => {
+            eprintln!("Qualification preflight failed: {error:#}");
+            std::process::ExitCode::FAILURE
+        }
+    }
+}
+
+#[cfg(not(all(windows, target_arch = "x86_64")))]
+fn main() -> std::process::ExitCode {
+    eprintln!("Numera Wiz's owner qualification preflight requires Windows x64.");
+    std::process::ExitCode::FAILURE
+}

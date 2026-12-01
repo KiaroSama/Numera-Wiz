@@ -284,6 +284,46 @@ pub async fn stream_with_sink(
     sink: Box<dyn AsyncChunkSink>,
     cancel: CancellationToken,
 ) -> Result<RunOutput> {
+    stream_input_to_sink(program, args, deadline, limits, Stdio::null(), sink, cancel).await
+}
+
+/// Pass only the verified seekable input descriptor to the supervised producer.
+pub async fn stream_readonly_with_sink(
+    program: &Path,
+    args: &[String],
+    deadline: Duration,
+    limits: StreamLimits,
+    input: std::fs::File,
+    sink: Box<dyn AsyncChunkSink>,
+    cancel: CancellationToken,
+) -> Result<RunOutput> {
+    if !input.metadata().map_err(crate::files::io_error)?.is_file() {
+        return Err(DomainError::new(
+            "INPUT_DENIED",
+            "A regular input file is required",
+        ));
+    }
+    stream_input_to_sink(
+        program,
+        args,
+        deadline,
+        limits,
+        Stdio::from(input),
+        sink,
+        cancel,
+    )
+    .await
+}
+
+async fn stream_input_to_sink(
+    program: &Path,
+    args: &[String],
+    deadline: Duration,
+    limits: StreamLimits,
+    input: Stdio,
+    sink: Box<dyn AsyncChunkSink>,
+    cancel: CancellationToken,
+) -> Result<RunOutput> {
     if !(1..=MAX_VERIFIED_STREAM_BYTES).contains(&limits.stdout_bytes) {
         return Err(DomainError::new(
             "RESOURCE_LIMIT",
@@ -298,7 +338,7 @@ pub async fn stream_with_sink(
             stdout: 0,
             stderr: limits.stderr_bytes,
         },
-        Stdio::null(),
+        input,
         Some(StreamedOutput {
             max_bytes: limits.stdout_bytes,
             consumer: StreamConsumer::Asynchronous(sink),

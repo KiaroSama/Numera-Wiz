@@ -1,4 +1,4 @@
-name: Numera Wiz initial preview
+name: Numera Wiz initial release
 
 on:
   workflow_dispatch:
@@ -7,17 +7,29 @@ on:
         description: Successful Rust CI push run ID for this exact main commit
         type: string
         required: true
+      candidate_run_id:
+        description: Successful unpublished candidate run for these exact release bytes
+        type: string
+      evidence_run_id:
+        description: Successful candidate qualification run for these exact release bytes
+        type: string
+      owner_report_commit:
+        description: Commit containing the owner-reviewed report and its attachments
+        type: string
+      owner_report_sha256:
+        description: SHA-256 of the owner-reviewed report
+        type: string
       publish:
-        description: Publish the verified unsigned preview
+        description: Publish the qualified unsigned initial release
         type: boolean
         default: false
 
 permissions:
   actions: read
-  contents: write
+  contents: read
 
 concurrency:
-  group: numera-wiz-initial-preview
+  group: numera-wiz-initial-release
   cancel-in-progress: false
 
 env:
@@ -25,9 +37,13 @@ env:
   CI_RUN_ID: ${{ inputs.ci_run_id }}
 
 jobs:
-  release:
+  verify:
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 5
+    outputs:
+      artifact_ids: ${{ steps.evidence.outputs.artifact_ids }}
+      ci_attempt: ${{ steps.evidence.outputs.ci_attempt }}
+      scan_run_id: ${{ steps.evidence.outputs.scan_run_id }}
     steps:
       - name: Verify main and identify exact-run release artifacts
         id: evidence
@@ -91,13 +107,25 @@ jobs:
             artifact_ids+=("$id")
           done
           printf 'artifact_ids=%s\n' "$(IFS=,; printf '%s' "${artifact_ids[*]}")" >> "$GITHUB_OUTPUT"
-          printf 'scan_run_id=%s\n' "$scan_id" >> "$GITHUB_OUTPUT"
+          printf 'scan_run_id=%s\nci_attempt=%s\n' "$scan_id" "$attempt" >> "$GITHUB_OUTPUT"
           printf 'Verified Rust CI run %s, attempt %s, and push secret scan %s.\n'             "$CI_RUN_ID" "$attempt" "$scan_id"
+
+  candidate:
+    if: ${{ !inputs.publish }}
+    needs: verify
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Check out the exact release source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
 
       - name: Download the four verified portable artifacts
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          artifact-ids: ${{ steps.evidence.outputs.artifact_ids }}
+          artifact-ids: ${{ needs.verify.outputs.artifact_ids }}
           github-token: ${{ github.token }}
           run-id: ${{ inputs.ci_run_id }}
           path: ${{ runner.temp }}/numera-initial-release/downloads
@@ -207,11 +235,108 @@ jobs:
           sha256sum --check --strict SHA256SUMS.txt
           printf 'Verified 4 native packages, 4 corresponding-source archives and 4 evidence manifests.\n' >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Publish the unsigned initial preview
-        if: inputs.publish
+      - name: Record immutable candidate identity
+        uses: ./.github/actions/release-evidence
+        env:
+          CI_ATTEMPT: ${{ needs.verify.outputs.ci_attempt }}
+        with:
+          operation: record
+          directory: ${{ runner.temp }}/numera-initial-release/assets
+
+      - name: Retain the exact distribution bytes for qualification
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: numera-release-candidate
+          path: ${{ runner.temp }}/numera-initial-release/assets/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 30
+
+      - name: Retain the small candidate manifest for the owner bundle
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: numera-release-candidate-manifest
+          path: ${{ runner.temp }}/numera-initial-release/assets/candidate-manifest.json
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Retain the exact Windows x64 owner payload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: numera-release-owner-payload
+          path: ${{ runner.temp }}/numera-initial-release/assets/numera-wiz-*-windows-x64.zip
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 30
+
+  release:
+    if: inputs.publish
+    needs: verify
+    environment: initial-release
+    permissions:
+      actions: read
+      contents: write
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      CI_ATTEMPT: ${{ needs.verify.outputs.ci_attempt }}
+      CANDIDATE_RUN_ID: ${{ inputs.candidate_run_id }}
+      EVIDENCE_RUN_ID: ${{ inputs.evidence_run_id }}
+      OWNER_REPORT_COMMIT: ${{ inputs.owner_report_commit }}
+      OWNER_REPORT_SHA256: ${{ inputs.owner_report_sha256 }}
+    steps:
+      - name: Check out the exact release source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Locate exact candidate and hosted qualification artifacts
+        id: artifacts
+        uses: ./.github/actions/release-evidence
         env:
           GH_TOKEN: ${{ github.token }}
-          SCAN_RUN_ID: ${{ steps.evidence.outputs.scan_run_id }}
+        with:
+          operation: select
+
+      - name: Download the previously assembled candidate
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ steps.artifacts.outputs.candidate_id }}
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.candidate_run_id }}
+          path: ${{ runner.temp }}/numera-initial-release/assets
+          digest-mismatch: error
+
+      - name: Download the immutable hosted evidence archive
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ steps.artifacts.outputs.evidence_id }}
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.evidence_run_id }}
+          path: ${{ runner.temp }}/numera-initial-release/evidence
+          skip-decompress: true
+          digest-mismatch: error
+
+      - name: Verify candidate bytes and import bounded evidence
+        uses: ./.github/actions/release-evidence
+        env:
+          GH_TOKEN: ${{ github.token }}
+        with:
+          operation: import
+          directory: ${{ runner.temp }}/numera-initial-release
+
+      - name: Require complete product qualification before publication
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          cargo run --locked -p xtask -- release-gate
+
+      - name: Publish the unsigned initial release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SCAN_RUN_ID: ${{ needs.verify.outputs.scan_run_id }}
         shell: bash
         run: |
           set -euo pipefail
@@ -227,9 +352,9 @@ jobs:
 
           work="$RUNNER_TEMP/numera-initial-release"
           cat > "$work/release-notes.md" <<NOTES
-          This unsigned initial preview contains portable Windows and Linux builds for x64 and ARM64.
+          This unsigned initial release contains portable Windows and Linux builds for x64 and ARM64.
 
-          Hosted tests used each packaged executable and its embedded FFmpeg to open the bundled sample and export it to H.264. The preview provides the development workflows listed in the README. Full editing, the remaining media workflows and GPU acceptance are tracked in the completion ledger and remain in development.
+          Hosted tests used each packaged executable and its embedded FFmpeg to open the bundled sample and export it to H.264. Qualified application and hardware workflows are recorded in the [completion ledger](https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_SHA/docs/development/completion.json).
 
           Verify the downloads against SHA256SUMS.txt. The separate source archives contain the corresponding sources for the bundled FFmpeg components.
 
@@ -239,5 +364,5 @@ jobs:
           NOTES
 
           gh release create "$RELEASE_TAG" "$work"/assets/* --repo "$GITHUB_REPOSITORY" \
-            --target "$GITHUB_SHA" --prerelease --title 'Numera Wiz 0.1.0 Preview' \
+            --target "$GITHUB_SHA" --title 'Numera Wiz 0.1.0' \
             --notes-file "$work/release-notes.md"

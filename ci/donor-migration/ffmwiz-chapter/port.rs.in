@@ -1,0 +1,47 @@
+//! The pinned FFmWiz chapter remapping policy, with typed paired intervals.
+
+#![forbid(unsafe_code)]
+
+const EDGE_TOLERANCE_SECONDS: f64 = 0.000_001;
+
+pub fn chapter_offset(start: f64, end: f64, keep_ranges: Vec<f64>) -> Result<Vec<f64>, String> {
+    if !keep_ranges.len().is_multiple_of(2)
+        || [start, end]
+            .into_iter()
+            .chain(keep_ranges.iter().copied())
+            .any(|value| !value.is_finite())
+    {
+        return Ok(Vec::new());
+    }
+
+    let mut offset = 0.0;
+    for range in keep_ranges.chunks_exact(2) {
+        let keep_start = range[0];
+        let keep_end = range[1];
+        if start >= keep_start - EDGE_TOLERANCE_SECONDS && end <= keep_end + EDGE_TOLERANCE_SECONDS
+        {
+            let new_start = offset + (start - keep_start).max(0.0);
+            let new_end = offset + (end - keep_start).max(0.0);
+            return Ok(if new_end > new_start {
+                vec![new_start, new_end]
+            } else {
+                Vec::new()
+            });
+        }
+        offset += (keep_end - keep_start).max(0.0);
+    }
+    Ok(Vec::new())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn original_remaps_an_intact_later_chapter_and_omits_a_crossing_chapter() {
+        let keeps = vec![0.0, 4.0, 8.0, 12.0];
+        assert_eq!(chapter_offset(0.0, 2.0, keeps.clone()), Ok(vec![0.0, 2.0]));
+        assert_eq!(chapter_offset(8.0, 10.0, keeps.clone()), Ok(vec![4.0, 6.0]));
+        assert_eq!(chapter_offset(3.0, 9.0, keeps), Ok(Vec::new()));
+    }
+}

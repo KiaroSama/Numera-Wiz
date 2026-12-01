@@ -59,7 +59,7 @@ strict schemas and typed JSON responses as request/MCP. Run any command with
 | `previews observe --asset ID --stream INDEX --frame N` | Return an inline PNG from the registered source monitor with exact observation metadata. |
 | `previews observe-timeline --project ID --revision REV --sequence ID --at NUM/DEN` | Return the selected committed timeline frame as an inline PNG with sequence and source timing. |
 | `previews observe-audio --asset ID --stream INDEX --start-sample START --end-sample END --sample-rate RATE --channel-layout mono` | Return a half-open interval of an original PCM track as inline WAVE with its original sample rate and layout. |
-| `media preview-segment --asset ID --video-stream INDEX [--audio-stream INDEX]` | Prepare a temporary two-second browser preview and return its delivery manifest. |
+| `media preview-segment --asset ID --video-stream INDEX [--audio-stream INDEX] [--out MP4]` | Prepare a temporary two-second source preview and optionally save its verified MP4. |
 | `timeline preview-frame --project PROJECT --sequence SEQUENCE --revision REV --at TIME` | Decode the visible picture at one exact sequence-frame boundary, with `TIME` as an integer or fraction. |
 | `media capabilities inspect` | Read the FFmpeg/ffprobe fingerprints and cached component observations. |
 | `media analyze-volume --asset ID --stream INDEX` | Measure peak, RMS and decoded samples per channel for one registered audio stream. |
@@ -216,8 +216,22 @@ preview area and fills any remaining space with black.
 
 `media preview-segment` takes original stream indices and returns the byte
 digest, MIME codec string and fragment offsets for an admitted SDR source. The
-manifest expires after 45 seconds. Use the paired browser or the authenticated
-same-origin delivery route described in the [MCP manual](MCP.md#source-frame-preview).
+manifest expires after 45 seconds. Add `--out source-preview.mp4` to prepare
+and save the same bytes the browser plays. The client verifies the byte count
+and SHA-256 before publishing a new file. See [preview delivery](MCP.md#source-frame-preview).
+
+For a committed sequence, `timeline preview-segment --project PROJECT --sequence
+SEQUENCE --revision REVISION --start 0 --end 2 --out program-preview.mp4`
+saves the verified short preview for that exact range. The range can be up to
+two seconds and must align with both sequence clocks. Use the exact project and
+source grants. The output is a client file and does not create an export job.
+
+Add `--continuous` to save the program stream for a longer aligned range.
+The bound is ten minutes and 256 MiB. The owner verifies the media fragments
+and rechecks source and project access as it sends them. The CLI verifies all
+delivered bytes against the staged file before publishing the new MP4. Ctrl+C
+can stop the copy before publication. The scoped profile needs both
+`previews.program_playback` and `previews.program_segment`.
 
 `timeline export-edl` writes a non-drop picture cut list and returns its reel
 map. `timeline import-edl` takes a UTF-8 file and optional JSON reel map, then
@@ -256,6 +270,38 @@ and `--remove` for individual FFmpeg flags such as `comment`, `original` or
 `forced`. `--clear-all` clears flags on the selected stream before any additions.
 `--exclusive-default` changes the default bit on that stream and its peers of
 the same type. Review the resolved stream flags before submitting the plan.
+
+### Inspect scene changes
+
+Run `numera-wiz media analyze-scenes --asset ID --stream INDEX --start 0/1 --end 2/1`.
+Start and end are original presentation timestamps on the stream's exact
+time base. Use `--start=-1/4` for a negative source timestamp. The endpoint
+is exclusive. The default threshold is 10 percent.
+Set the same value explicitly with `--threshold-milli-percent 10000`. The
+report shows the FFmpeg candidates, their original ticks and the arguments used.
+The [GUI Commands workspace](GUI.md#shared-commands) and MCP expose the same
+`analysis.scenes.plan` operation. Redirect its result to a UTF-8 JSON file.
+
+```sh
+numera-wiz timeline apply-scenes --project PROJECT --expected-revision 2 \
+  --clip CLIP --mode markers --report scenes.json --tick 1000 \
+  --replay-scope SCOPE --idempotency-key KEY
+```
+
+Repeat `--tick` for each chosen boundary. The owner repeats the scan against
+the original source and exact FFmpeg identity, then checks the saved project
+revision and frame grid. `cuts` splits the clip and its linked companions.
+`subclips` saves all the resulting ranges as reusable sources in the root bin.
+
+```sh
+numera-wiz timeline place-scene-subclip --project PROJECT --expected-revision 3 \
+  --subclip SUBCLIP --sequence SEQUENCE --track VIDEO_TRACK --at 4/1 \
+  --replay-scope SCOPE --idempotency-key KEY
+```
+
+The destination must be a compatible unlocked track with room for the full
+subclip. Each application and placement is a separate Undo step. The canonical
+commands are `scenes.apply` and `scenes.place_subclip`.
 
 ### Append audio and subtitles
 

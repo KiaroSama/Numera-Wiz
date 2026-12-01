@@ -132,6 +132,16 @@ impl shared::Driver for BrowserProjects<'_> {
     async fn click(&mut self, x: u32, y: u32) {
         browser_click(self.client, self.base, self.route, x, y).await;
     }
+    async fn drag(&mut self, from: (u32, u32), to: (u32, u32)) {
+        self.painted().await;
+        driver(self.client, self.base, reqwest::Method::POST, &format!("{}/actions", self.route),
+            json!({"actions":[{"type":"pointer","id":"mouse","parameters":{"pointerType":"mouse"},"actions":[
+                {"type":"pointerMove","x":from.0,"y":from.1,"duration":140,"origin":"viewport"},
+                {"type":"pointerDown","button":0}, {"type":"pause","duration":100},
+                {"type":"pointerMove","x":to.0,"y":to.1,"duration":200,"origin":"viewport"},
+                {"type":"pause","duration":160}, {"type":"pointerUp","button":0}
+            ]}]})).await;
+    }
     async fn reveal_sources(&mut self) {
         self.painted().await;
         driver(
@@ -193,6 +203,9 @@ impl shared::Driver for BrowserProjects<'_> {
         }
     }
     async fn replace(&mut self, text: &str) {
+        // Let the canvas process the pointer focus and activate its text agent
+        // before sending Control+A, which otherwise selects the browser page.
+        self.painted().await;
         let mut actions = vec![
             json!({"type":"keyDown","value":"\u{E009}"}),
             json!({"type":"keyDown","value":"a"}),

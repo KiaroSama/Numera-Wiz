@@ -82,6 +82,11 @@ fn validate_entity(
     match entity.kind.as_str() {
         "bin" => {
             let value: Bin = entity.payload("bin")?;
+            if entity.id == header.root_bin_id {
+                let note: notes::RootField = entity.payload("bin")?;
+                notes::validate(&note.project_note)?;
+                entity.payload::<asset_log::RootField>("bin")?.validate()?;
+            }
             if value.member_count > MAX_ENTITIES {
                 return Err(refused());
             }
@@ -198,11 +203,19 @@ fn validate_entity(
                 asset_id,
                 content_sha256,
                 probe_sha256,
+                scene_range,
+                media_kind,
                 ..
             } => {
                 domain::validate_id(&asset_id)?;
                 nw_domain::media_execution::hash(&content_sha256)?;
                 nw_domain::media_execution::hash(&probe_sha256)?;
+                if let Some(range) = scene_range {
+                    if media_kind != TrackKind::Video {
+                        return Err(refused());
+                    }
+                    range.duration()?;
+                }
             }
         },
         _ => return Err(refused()),

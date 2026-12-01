@@ -28,7 +28,9 @@ pub use media::normalized_pair::{
     },
 };
 pub use media::preview::ObservedPng;
-pub use media::{BrowserMp4Part, BrowserSegment, browser_mp4_stream};
+pub use media::{
+    BrowserMp4Part, BrowserSegment, MeasuredSignal, RenderedScope, browser_mp4_stream,
+};
 use nw_domain::{
     DomainError, Result,
     mux::{self, CleanAction, CleanIntent, Stream, StreamKind},

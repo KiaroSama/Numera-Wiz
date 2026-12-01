@@ -1,5 +1,6 @@
 [package]
 name = "xtask"
+default-run = "xtask"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -16,6 +17,17 @@ hex.workspace = true
 anyhow.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
+
+[[bin]]
+name = "numera-qualify"
+path = "src/bin/numera-qualify.rs"
+test = false
+bench = false
+
+[target.'cfg(all(windows, target_arch = "x86_64"))'.dependencies]
+base64 = "=0.22.1"
+tokio.workspace = true
+tokio-util.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 rustix = { version = "=1.1.6", features = ["fs", "process"] }

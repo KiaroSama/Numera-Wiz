@@ -1,4 +1,5 @@
 //! A user-selected artifact transfer is a client copy, never a new producer job.
+mod program;
 use crate::{
     files::{DirectoryStamp, io_error, output_path, path_text},
     publication::RetainedStaging,
@@ -8,6 +9,7 @@ use nw_domain::{
     artifacts::ArtifactManifest,
     download::{DownloadVerifier, SaveControl, SaveReceipt},
 };
+pub use program::{ProgramPreviewCopy, VerifiedProgramInput};
 use sha2::{Digest, Sha256};
 use std::{
     io::{Read, Seek, SeekFrom, Write},
@@ -16,20 +18,50 @@ use std::{
 
 /// Save a bounded client document after checking its digest and the flushed bytes.
 pub fn save_verified_document(output: &Path, bytes: &[u8], sha256: &str) -> Result<()> {
-    if bytes.is_empty()
-        || bytes.len() > nw_domain::commands::MAX_RESULT_BYTES
-        || hex::encode(Sha256::digest(bytes)) != sha256
-    {
+    save_verified_bytes(
+        output,
+        bytes,
+        sha256,
+        nw_domain::commands::MAX_RESULT_BYTES,
+        None,
+    )
+}
+
+/// Save a complete retained preview using its owner-recorded SHA-256.
+pub fn save_verified_preview(
+    output: &Path,
+    bytes: &[u8],
+    sha256: &str,
+    control: &SaveControl,
+) -> Result<()> {
+    control.check()?;
+    save_verified_bytes(
+        output,
+        bytes,
+        sha256,
+        nw_domain::preview::MAX_SOURCE_SEGMENT_BYTES,
+        Some(control),
+    )
+}
+
+fn save_verified_bytes(
+    output: &Path,
+    bytes: &[u8],
+    sha256: &str,
+    limit: usize,
+    control: Option<&SaveControl>,
+) -> Result<()> {
+    if bytes.is_empty() || bytes.len() > limit || hex::encode(Sha256::digest(bytes)) != sha256 {
         return Err(DomainError::new(
             "ARTIFACT_CHANGED",
-            "Client document differs from its accepted digest",
+            "Client file differs from its accepted digest or byte limit",
         ));
     }
     let output = output_path(output)?;
     let parent =
         DirectoryStamp::capture_resolved(output.parent().expect("Resolved output parent"))?;
     let mut file = tempfile::Builder::new()
-        .prefix(".numera-wiz-document-")
+        .prefix(".numera-wiz-verified-")
         .tempfile_in(parent.path())
         .map_err(io_error)?;
     file.write_all(bytes).map_err(io_error)?;
@@ -43,17 +75,20 @@ pub fn save_verified_document(output: &Path, bytes: &[u8], sha256: &str) -> Resu
     if checked != bytes {
         return Err(DomainError::new(
             "ARTIFACT_CHANGED",
-            "Flushed client document differs from its accepted bytes",
+            "Flushed client file differs from its accepted bytes",
         ));
     }
     let destination = crate::claims::Destination::reviewed(&output, &parent.object_identity()?)?;
     let claims = crate::claims::DestinationClaims::try_acquire(vec![destination])?;
     let staging = RetainedStaging::new(file)?;
-    let publication = claims
-        .revalidate()
-        .and_then(|()| staging.publish_no_replace(&parent, &output));
+    let publication = claims.revalidate().and_then(|()| {
+        if let Some(control) = control {
+            control.begin_commit()?;
+        }
+        staging.publish_no_replace(&parent, &output)
+    });
     if staging.remove_owned_name().is_err() {
-        tracing::warn!("Client document staging cleanup pending");
+        tracing::warn!("Client file staging cleanup pending");
     }
     publication
 }
@@ -309,6 +344,7 @@ mod tests {
         assert_eq!(copy.finish(&control).unwrap_err().code, "CANCELLED");
         assert!(!cancelled.exists());
         assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 0);
+        super::program::tests::verify_program_copy();
     }
     #[cfg(unix)]
     #[test]

@@ -1,4 +1,11 @@
 //! Hosted Chrome decodes real source and program windows served by the protected Rust owner.
+#[path = "browser_preview_journey/cli.rs"]
+mod cli;
+#[path = "browser_preview_journey/native_decode.rs"]
+mod native_decode;
+#[path = "browser_preview_journey/scenes.rs"]
+mod scenes;
+use self::cli::verify_cli_preview_saves;
 use super::tests::{driver, fixture_with_components, pairing};
 use nw_domain::commands::{ProjectRef, Request};
 use nw_service::{Context, Service};
@@ -298,6 +305,7 @@ pub(super) async fn run(client: &reqwest::Client, base: &str, route: &str, evide
     }
 
     let selected = program_fixture(service, &browser, &scope, &asset["id"]).await;
+    let scene_edits = scenes::verify(service, &program, fixture.root.path()).await;
     let program_report = driver(
         client,
         base,
@@ -411,6 +419,16 @@ pub(super) async fn run(client: &reqwest::Client, base: &str, route: &str, evide
     );
     let streamed = streamed.bytes().await.unwrap();
     assert!((1..=2 * 1024 * 1024).contains(&streamed.len()));
+    let native_stream = native_decode::exercise(Path::new(&components), &streamed).await;
+    let cli_saves = verify_cli_preview_saves(
+        &fixture,
+        &asset,
+        reports.last().unwrap(),
+        &selected,
+        &program_report,
+        &streamed,
+    )
+    .await;
     let long = fixture.root.path().join("checked-browser-continuous.mp4");
     std::fs::write(&long, &streamed).unwrap();
     let mut extract_late = ["-hide_banner", "-nostdin", "-v", "error", "-i"]
@@ -468,6 +486,34 @@ pub(super) async fn run(client: &reqwest::Client, base: &str, route: &str, evide
             .all(|channel| channel.as_u64().unwrap() <= 8)
     );
 
+    use nw_domain::preview::program_delivery::{PROGRAM_MONITOR_HEADER, PROGRAM_MONITOR_REQUEST};
+    let response = client
+        .post(&playback_url)
+        .bearer_auth(bearer)
+        .header(PROGRAM_MONITOR_HEADER, PROGRAM_MONITOR_REQUEST)
+        .json(&playback_input)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    let monitor = response.headers()[PROGRAM_MONITOR_HEADER].to_str().unwrap();
+    let monitor_url = format!("{playback_url}/{monitor}/monitor");
+    assert_eq!(response.bytes().await.unwrap(), streamed);
+    assert_eq!(
+        client.head(&monitor_url).send().await.unwrap().status(),
+        reqwest::StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        client
+            .head(&monitor_url)
+            .bearer_auth(bearer)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        reqwest::StatusCode::NO_CONTENT
+    );
     let revision = project_edit(
         service,
         &browser,
@@ -487,6 +533,26 @@ pub(super) async fn run(client: &reqwest::Client, base: &str, route: &str, evide
     )
     .await;
     assert_eq!(revision["revision"], "5", "{revision}");
+    assert_eq!(
+        client
+            .head(&monitor_url)
+            .bearer_auth(bearer)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        reqwest::StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        client
+            .head(&monitor_url)
+            .bearer_auth(bearer)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        reqwest::StatusCode::NOT_FOUND
+    );
     let stale = client
         .get(program_url)
         .bearer_auth(bearer)
@@ -540,8 +606,10 @@ pub(super) async fn run(client: &reqwest::Client, base: &str, route: &str, evide
         evidence.join("source-preview-chrome.json"),
         serde_json::to_vec_pretty(
             &json!({"cases":reports,"missing_bearer_denied":true,"changed_source_denied":true,
+                    "typed_cli":cli_saves,"scene_edits":scene_edits,
                     "program":{"chrome":program_report,"decoded_audio_window_peaks":peaks,"stale_revision_denied":true,
-                        "continuous":{"bytes":streamed.len(),"verified_frame_index":132,"stale_revision_denied":true,"chrome":long_browser}}}),
+                        "continuous":{"bytes":streamed.len(),"verified_frame_index":132,"stale_revision_denied":true,
+                            "monitor_bearer_and_revision_checked":true,"chrome":long_browser,"retained_native_decoder":native_stream}}}),
         )
         .unwrap(),
     )

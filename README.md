@@ -20,7 +20,7 @@ Edit projects, inspect streams, remux and encode media with a local FFmpeg engin
 [![Rust and FFmpeg runtime](https://img.shields.io/badge/runtime-Rust%20%7C%20FFmpeg-059669?style=flat-square)](#architecture)
 [![Media editing and utilities](https://img.shields.io/badge/scope-editing%20%7C%20remux%20%7C%20encoding-e11d48?style=flat-square)](#implemented-workflows)
 [![MCP stdio and HTTP](https://img.shields.io/badge/MCP-stdio%20%7C%20HTTP-7c3aed?style=flat-square)](#skills-plugins-and-mcp)
-[![Unsigned preview packages](https://img.shields.io/badge/releases-unsigned%20preview-b45309?style=flat-square)](#releases-and-tags)
+[![Unsigned initial release](https://img.shields.io/badge/releases-unsigned%20initial-b45309?style=flat-square)](#releases-and-tags)
 [![Support donations](https://img.shields.io/badge/Support-donations-d04a9a?style=flat-square)](#donate)
 
 </div>
@@ -252,7 +252,8 @@ requirement and identifies work still pending.
 [Tags](https://github.com/KiaroSama/Numera-Wiz/tags) are source snapshots.
 [Releases](https://github.com/KiaroSama/Numera-Wiz/releases) attach the four
 portable packages, verification manifests, corresponding sources and
-`SHA256SUMS.txt`. The first preview is unsigned.
+`SHA256SUMS.txt`. Publication of the unsigned initial release requires the
+complete product qualification gate.
 
 Verify the specific asset on Linux with `sha256sum <archive>` or on Windows
 with `Get-FileHash -Algorithm SHA256 <archive>`. Compare the result with
@@ -260,9 +261,9 @@ the line for that filename in `SHA256SUMS.txt`.
 
 ## Current limits
 
-The initial preview covers the workflows listed above. Full editing, the
-rest of the FFmWiz utility baseline and full MuxCls migration remain in
-development. Available codecs and filters vary by package. See
+The development build covers the workflows listed above. The completion ledger
+tracks editing, the FFmWiz utility baseline and the MuxCls migration. Available
+codecs and filters vary by package. See
 `media capabilities` for your installed profile. GPU qualification
 requires a supported physical device and matching artifact.
 

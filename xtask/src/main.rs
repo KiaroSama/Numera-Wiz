@@ -11,6 +11,7 @@ mod linux_portable;
 mod macos_component;
 mod package;
 mod project_compatibility;
+mod release_evidence;
 mod toolchain_capture;
 mod web;
 #[cfg(windows)]
@@ -44,6 +45,7 @@ fn run() -> Result<()> {
         "verify-research" => verify_research(root),
         "schemas" => schemas(root),
         "release-gate" => release_gate(root),
+        "release-source-obligations" => release_evidence::write_source_obligations(root),
         "build-fixture-profile" => build_fixture_profile(root),
         "build-web" => web::build(root),
         "package-development" => package::development(root),
@@ -72,7 +74,7 @@ fn run() -> Result<()> {
         "build-standard-windows-arm64-profile" => windows_component::arm64::build(root),
         "help" => {
             println!(
-                "xtask verify-research | schemas | release-gate | build-fixture-profile | build-web | package-development | prepare-project-compatibility | record-ci-evidence | ci-linux-dependencies <desktop|browser|native> | capture-linux-toolchain [--self-check] | build-standard-linux-profile"
+                "xtask verify-research | schemas | release-gate | release-source-obligations | build-fixture-profile | build-web | package-development | prepare-project-compatibility | record-ci-evidence | ci-linux-dependencies <desktop|browser|native> | capture-linux-toolchain [--self-check] | build-standard-linux-profile"
             );
             #[cfg(windows)]
             println!("xtask build-standard-windows-profile");
@@ -96,6 +98,7 @@ fn run() -> Result<()> {
 }
 fn verify_research(root: &Path) -> Result<()> {
     hygiene::verify(root)?;
+    release_evidence::self_check()?;
     let pack = root.join("docs/research-pack");
     let manifest: serde_json::Value =
         serde_json::from_slice(&fs::read(pack.join("research-pack-manifest.json"))?)?;
@@ -221,51 +224,7 @@ fn release_gate(root: &Path) -> Result<()> {
             }
         }
     }
-    for row in rows.iter().filter(|row| row["status"] == "qualified") {
-        let evidence = row["evidence"]
-            .as_array()
-            .context("Qualified record requires actual evidence")?;
-        if evidence.is_empty() {
-            bail!("Qualified record has no evidence: {}", row["subject_id"]);
-        }
-        for item in evidence {
-            let run = item["ci_run_url"]
-                .as_str()
-                .context("Actual CI run URL required")?;
-            if !run.starts_with("https://github.com/KiaroSama/Numera-Wiz/actions/runs/") {
-                bail!("Invalid CI evidence origin");
-            }
-            let hash = item["artifact_sha256"]
-                .as_str()
-                .context("Exact artifact hash required")?;
-            if hash.len() != 64
-                || !hash.bytes().all(|b| b.is_ascii_hexdigit())
-                || hash == "0".repeat(64)
-            {
-                bail!("Invalid artifact hash");
-            }
-            if item["asserted_domain"].as_str().is_none_or(str::is_empty)
-                || item["observed_outcome"].as_str().is_none_or(str::is_empty)
-            {
-                bail!("Evidence requires domain and observed outcome");
-            }
-        }
-    }
-    let pending = rows
-        .iter()
-        .filter(|row| row["status"] != "qualified")
-        .count();
-    if pending > 0 {
-        tracing::warn!(
-            pending,
-            "WARNING: Required release evidence remains incomplete"
-        );
-        bail!("Release blocked by {pending} incomplete requirement/workflow records");
-    }
-    if rows.is_empty() {
-        bail!("An empty ledger cannot qualify a release");
-    }
-    Ok(())
+    release_evidence::validate(root, rows)
 }
 
 fn build_fixture_profile(root: &Path) -> Result<()> {
@@ -292,7 +251,7 @@ fn build_fixture_profile(root: &Path) -> Result<()> {
         "--enable-bsf=pcm_rechunk",
         "--enable-parser=png,mjpeg",
         "--enable-indev=lavfi",
-        "--enable-filter=testsrc2,sine,anull,null,aformat,format,aresample,scale,pad,setsar,select,color,trim,setpts,settb,concat,anullsrc,atrim,asettb,asetpts,setparams,adelay,amix,fps,astats,loudnorm,volume,split,psnr,ssim,showinfo,sidedata",
+        "--enable-filter=testsrc2,sine,anull,null,aformat,format,aresample,scale,pad,setsar,select,color,trim,setpts,settb,concat,anullsrc,atrim,asettb,asetpts,setparams,adelay,amix,fps,astats,loudnorm,volume,split,psnr,ssim,showinfo,sidedata,metadata,scdet,lutrgb,hflip,vflip,histogram,waveform,vectorscope,signalstats",
         "--enable-swscale",
         "--enable-swresample",
     ];

@@ -102,6 +102,11 @@ pub fn export(capture: &MixedCapture, track_id: &EntityId) -> Result<OtioExport>
         .iter()
         .find(|track| track.id == *track_id && track.gain_centidb == 0)
         .ok_or_else(|| unsupported("Select an enabled unity-gain video or audio track"))?;
+    if track.has_picture_effects() {
+        return Err(unsupported(
+            "xmeml cannot preserve picture effects on the selected track",
+        ));
+    }
     if track.clips.is_empty() || track.clips.len() > MAX_CUTS {
         return Err(unsupported("xmeml exports one track with one to 63 cuts"));
     }
@@ -343,6 +348,7 @@ pub fn import(input: OtioImportInput) -> Result<ImportedOtio> {
                 },
                 source_range,
                 sequence_start: record_start,
+                source_clock: None,
                 collision: "reject".into(),
             },
             Some(binding.content_sha256.clone()),

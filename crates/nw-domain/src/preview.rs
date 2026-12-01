@@ -6,6 +6,7 @@ use crate::{
     time::{Rational, TimeRange},
 };
 pub mod native_wire;
+pub mod program_delivery;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 

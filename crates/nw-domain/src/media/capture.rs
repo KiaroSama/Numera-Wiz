@@ -90,11 +90,13 @@ fn strict_references(raw: &str) -> Result<()> {
     Ok(())
 }
 // Legacy payload codecs preserve unknown fields. Rendering admits an explicit closed projection.
-fn closed(entity: &EntityEnvelope) -> Result<()> {
+fn closed(entity: &EntityEnvelope, allow_picture_effects: bool) -> Result<()> {
     if !entity.enabled || entity.semantic_scope == "annotation" {
         return Ok(());
     }
-    if !entity.extensions.is_empty() {
+    if !(entity.extensions.is_empty()
+        || (allow_picture_effects && entity.clip_effects_codec() && entity.extensions.len() == 1))
+    {
         return Err(unsupported(
             "Compiler does not admit entity envelope extensions",
         ));
@@ -198,6 +200,7 @@ struct Closure<'a, R> {
     entities: BTreeMap<EntityId, EntityEnvelope>,
     facts: Vec<RawFact>,
     bytes: usize,
+    allow_picture_effects: bool,
 }
 impl<R: RenderRead> Closure<'_, R> {
     fn queue(&mut self, id: &EntityId) -> Result<()> {
@@ -250,7 +253,7 @@ impl<R: RenderRead> Closure<'_, R> {
         }
         entity.validate()?;
         entity.semantics()?;
-        closed(&entity)?;
+        closed(&entity, self.allow_picture_effects)?;
         self.facts.push(RawFact {
             id: id.clone(),
             sha256: projects::hash(raw.as_bytes()),
@@ -364,6 +367,7 @@ fn capture_sequence<'a, R: RenderRead>(
     header_bytes: usize,
     sequence_id: &EntityId,
     selection: CaptureRange,
+    allow_picture_effects: bool,
 ) -> Result<CaptureSequence<'a, R>> {
     let mut closure = Closure {
         read,
@@ -372,6 +376,7 @@ fn capture_sequence<'a, R: RenderRead>(
         entities: BTreeMap::new(),
         facts: Vec::new(),
         bytes: header_bytes,
+        allow_picture_effects,
     };
     closure.queue(root)?;
     closure.load(sequence_id)?;
@@ -485,6 +490,7 @@ pub fn capture<R: RenderRead>(read: &R, input: &RenderInput) -> Result<Capture> 
         header_raw.len(),
         &input.sequence_id,
         CaptureRange::Interval(input.range),
+        false,
     )?;
     let mut unique_tracks = BTreeSet::new();
     let mut orders = BTreeSet::new();

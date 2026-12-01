@@ -286,7 +286,14 @@ impl Query {
 }
 fn entity_projection(entity: &EntityEnvelope) -> Result<Value> {
     let mut result = json!({"id":entity.id,"kind":entity.kind,"kind_version":entity.kind_version,"envelope_version":entity.envelope_version,"owner_id":entity.owner_id,"enabled":entity.enabled,"references":entity.references,"semantic_scope":entity.semantic_scope,"name":entity.label,"payload_sha256":entity.payload_sha256,"compatibility":if entity.semantics().is_ok() { "supported_or_optional_annotation" } else { "read_only_affected_scope" }});
-    let payload = if entity.envelope_version == 1 && entity.kind_version == 1 {
+    let payload = if entity.envelope_version == 1
+        && entity.clip_effects_codec()
+        && entity.semantics().is_ok()
+    {
+        let mut payload = value(&entity.payload::<Clip>("clip")?)?;
+        payload["picture_effects"] = value(&entity.clip_effects()?)?;
+        payload
+    } else if entity.envelope_version == 1 && entity.kind_version == 1 {
         match entity.kind.as_str() {
             "clip" => value(&entity.payload::<Clip>("clip")?)?,
             "sequence" => value(&entity.payload::<Sequence>("sequence")?)?,

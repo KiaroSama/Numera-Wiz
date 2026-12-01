@@ -177,6 +177,7 @@ pub fn parse_cmx3600(input: EdlImportInput) -> Result<ImportedEdl> {
                 source,
                 source_range,
                 sequence_start,
+                source_clock: None,
                 collision: "reject".into(),
             },
             content_sha256,

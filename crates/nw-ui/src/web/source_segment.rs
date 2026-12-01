@@ -4,6 +4,7 @@ use js_sys::{Promise, Reflect, Uint8Array};
 use nw_domain::preview::{
     MAX_PROGRAM_PLAYBACK_BYTES, MAX_SOURCE_SEGMENT_BYTES, MAX_SOURCE_SEGMENT_FRAGMENTS,
     ProgramPlaybackRequest, SegmentBytes, SegmentPlayback,
+    program_delivery::{PROGRAM_PATH, mp4_mime},
 };
 use std::{cell::RefCell, rc::Rc};
 use wasm_bindgen::{JsCast, prelude::*};
@@ -242,9 +243,6 @@ async fn fetch_program(
     input: ProgramPlaybackRequest,
     signal: &AbortSignal,
 ) -> Result<(String, PlaybackBytes), JsValue> {
-    if window.location().origin()? != origin {
-        return Err(JsValue::from_str("Foreign program playback origin"));
-    }
     let duration = input
         .selection
         .range
@@ -252,7 +250,21 @@ async fn fetch_program(
         .checked_sub(input.selection.range.start)
         .map_err(|error| JsValue::from_str(&error.message))?;
     let duration = duration.numerator() as f64 / duration.denominator() as f64;
-    let data = serde_json::to_vec(&input)
+    let (mime, reader) = fetch_program_stream(window, origin, bearer, &input, signal).await?;
+    Ok((mime, PlaybackBytes::Program { reader, duration }))
+}
+
+pub(super) async fn fetch_program_stream(
+    window: &web_sys::Window,
+    origin: &str,
+    bearer: &str,
+    input: &ProgramPlaybackRequest,
+    signal: &AbortSignal,
+) -> Result<(String, ReadableStreamDefaultReader), JsValue> {
+    if window.location().origin()? != origin {
+        return Err(JsValue::from_str("Foreign program playback origin"));
+    }
+    let data = serde_json::to_vec(input)
         .map_err(|_| JsValue::from_str("Could not serialize the program range"))?;
     let body = Uint8Array::from(data.as_slice());
     let options = RequestInit::new();
@@ -262,8 +274,7 @@ async fn fetch_program(
     options.set_credentials(RequestCredentials::Omit);
     options.set_signal(Some(signal));
     options.set_body(body.as_ref());
-    let request =
-        Request::new_with_str_and_init(&format!("{origin}/api/v1/previews/program"), &options)?;
+    let request = Request::new_with_str_and_init(&format!("{origin}{PROGRAM_PATH}"), &options)?;
     request
         .headers()
         .set("Authorization", &format!("Bearer {bearer}"))?;
@@ -271,7 +282,7 @@ async fn fetch_program(
     let response: Response = JsFuture::from(window.fetch_with_request(&request))
         .await?
         .dyn_into()?;
-    if !response.ok() {
+    if response.status() != 200 {
         return Err(JsValue::from_str(&format!(
             "Program playback returned HTTP {}",
             response.status()
@@ -280,21 +291,27 @@ async fn fetch_program(
     let mime = response
         .headers()
         .get("Content-Type")?
-        .filter(|mime| {
-            mime.starts_with("video/mp4; codecs=\"avc1.")
-                && mime.ends_with(", mp4a.40.2\"")
-                && mime.len() < 100
-        })
+        .filter(|mime| mp4_mime(mime, true))
         .ok_or_else(|| {
             JsValue::from_str("The owner did not return the admitted program media profile")
         })?;
+    if response.headers().has("Content-Range")?
+        || response
+            .headers()
+            .get("Content-Encoding")?
+            .is_some_and(|value| value != "identity")
+    {
+        return Err(JsValue::from_str(
+            "Program playback returned an unexpected range or encoding",
+        ));
+    }
     let reader = response
         .body()
         .ok_or_else(|| JsValue::from_str("Program media stream is missing"))?
         .get_reader()
         .dyn_into()
         .map_err(JsValue::from)?;
-    Ok((mime, PlaybackBytes::Program { reader, duration }))
+    Ok((mime, reader))
 }
 
 async fn stream_program(

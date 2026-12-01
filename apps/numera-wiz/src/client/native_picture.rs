@@ -1,4 +1,5 @@
 //! Native picture scheduling against the monotonic display clock.
+mod retained;
 use super::{
     native_audio::{AudioClock, AudioFeed, AudioPlayout},
     *,

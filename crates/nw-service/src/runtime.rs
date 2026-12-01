@@ -83,6 +83,7 @@ pub struct Service {
     batch_preflights: Arc<Semaphore>,
     transfers: Arc<Semaphore>,
     browser_segments: Mutex<HashMap<String, media::BrowserSegmentLease>>,
+    program_monitors: Mutex<HashMap<Uuid, media::browser_segment::ProgramMonitorLease>>,
     browser_captures: Arc<Semaphore>,
     native_preview_slot: Arc<Semaphore>,
     native_preview_generation: AtomicU64,
@@ -99,7 +100,7 @@ pub struct Service {
     #[cfg(test)]
     catalog_hook: Mutex<Option<read_model::CatalogHook>>,
 }
-pub use media::browser_segment::BrowserProgramTransfer;
+pub use media::browser_segment::{BrowserProgramMonitorCapture, BrowserProgramTransfer};
 pub use media::native_preview::{NativePreviewTrack, NativePreviewTransfer};
 
 fn lock_error() -> DomainError {
@@ -346,6 +347,7 @@ impl Service {
             batch_preflights: Arc::new(Semaphore::new(2)),
             transfers: Arc::new(Semaphore::new(2)),
             browser_segments: Mutex::new(HashMap::new()),
+            program_monitors: Mutex::new(HashMap::new()),
             browser_captures: Arc::new(Semaphore::new(2)),
             native_preview_slot: Arc::new(Semaphore::new(1)),
             native_preview_generation: AtomicU64::new(0),
@@ -690,6 +692,7 @@ impl Service {
             | "sequences.create"
             | "bins.add"
             | "clips.place"
+            | "clips.place_patched"
             | "clips.move"
             | "clips.link"
             | "clips.unlink"
@@ -707,8 +710,15 @@ impl Service {
             | "history.redo"
             | "markers.place"
             | "markers.remove"
+            | nw_domain::projects::notes::UPDATE
+            | nw_domain::projects::asset_log::UPDATE
+            | nw_domain::scene_analysis::APPLY_COMMAND
+            | nw_domain::scene_analysis::PLACE_COMMAND
             | "timeline.remove_gap"
             | "mixer.set_track_gain"
+            | "effects.add"
+            | "effects.update"
+            | "effects.remove"
             | "interchange.edl.import"
             | "interchange.otio.import"
             | "interchange.fcp7.import"
@@ -1217,6 +1227,8 @@ impl Service {
                 "timeline.render",
                 "timeline.render_mixed",
                 "timeline.preview_frame",
+                nw_domain::scopes::COMMAND,
+                nw_domain::scopes::STATISTICS_COMMAND,
                 "media.probe",
                 "media.cut",
                 "media.encode",
@@ -1231,6 +1243,7 @@ impl Service {
                 "audio.normalize",
                 "media.analyze.reference",
                 "media.analyze.stream",
+                nw_domain::scene_analysis::COMMAND,
                 "media.analyze.audio_tracks",
                 "media.preview_frame",
                 nw_domain::preview::OBSERVE_COMMAND,
@@ -1338,6 +1351,26 @@ impl Service {
                 )?;
                 return Ok(Response::success(&request.request_id, value(&frame)?).bounded());
             }
+            nw_domain::scopes::COMMAND => {
+                drop(guard);
+                let frame = self.timeline_scope(
+                    &context,
+                    &request,
+                    commands::parse(params)?,
+                    cancellation,
+                )?;
+                return Ok(Response::success(&request.request_id, value(&frame)?).bounded());
+            }
+            nw_domain::scopes::STATISTICS_COMMAND => {
+                drop(guard);
+                let result = self.timeline_signal_statistics(
+                    &context,
+                    &request,
+                    commands::parse(params)?,
+                    cancellation,
+                )?;
+                return Ok(Response::success(&request.request_id, value(&result)?).bounded());
+            }
             nw_domain::preview::PROGRAM_SEGMENT_COMMAND => {
                 drop(guard);
                 let project = request.project.as_ref().ok_or_else(|| {
@@ -1376,18 +1409,59 @@ impl Service {
                     &cancellation,
                 );
             }
+            nw_domain::shortcuts::INSPECT | nw_domain::shortcuts::UPDATE => {
+                use nw_domain::{projects::Revision, shortcuts};
+                let key = named("shortcut-map", &context.principal)?;
+                let (revision, current): (Revision, shortcuts::Keymap) = self
+                    .store
+                    .get(&key)?
+                    .unwrap_or((Revision(0), shortcuts::Keymap::default()));
+                if request.command.id == shortcuts::INSPECT {
+                    let _: Empty = commands::parse(params)?;
+                    value(&shortcuts::View::new(revision, current))?
+                } else {
+                    let input: shortcuts::Update = commands::parse(params)?;
+                    if input.expected_revision != revision {
+                        return Err(DomainError::new(
+                            "STALE_REVISION",
+                            "Shortcut settings changed; reload before saving",
+                        ));
+                    }
+                    input.keymap.validate()?;
+                    let next = if input.keymap == current {
+                        revision
+                    } else {
+                        revision.next()?
+                    };
+                    let result = shortcuts::View::new(next, input.keymap);
+                    return self.store.commit_with_clock(
+                        &context.principal,
+                        &request,
+                        || self.clock.now(),
+                        value(&result)?,
+                        &[(key, value(&(next, &result.keymap))?)],
+                    );
+                }
+            }
             "projects.list" => self.inventory_page(
                 &context,
                 commands::parse(params)?,
                 read_model::InventoryKind::Projects,
                 &cancellation,
             )?,
+            nw_domain::projects::notes::GET => {
+                value(&self.project_note(&context, &request, commands::parse(params)?)?)?
+            }
+            nw_domain::projects::asset_log::INSPECT => {
+                value(&self.project_asset_log(&context, &request, commands::parse(params)?)?)?
+            }
             "projects.create"
             | "projects.inspect"
             | "sequences.create"
             | "bins.add"
             | "sequences.inspect"
             | "clips.place"
+            | "clips.place_patched"
             | "clips.move"
             | "clips.link"
             | "clips.unlink"
@@ -1403,8 +1477,15 @@ impl Service {
             | "tracks.set_locked"
             | "markers.place"
             | "markers.remove"
+            | nw_domain::projects::notes::UPDATE
+            | nw_domain::projects::asset_log::UPDATE
+            | nw_domain::scene_analysis::APPLY_COMMAND
+            | nw_domain::scene_analysis::PLACE_COMMAND
             | "timeline.remove_gap"
             | "mixer.set_track_gain"
+            | "effects.add"
+            | "effects.update"
+            | "effects.remove"
             | "interchange.edl.import"
             | "interchange.otio.import"
             | "interchange.fcp7.import"
@@ -1743,6 +1824,15 @@ impl Service {
             "media.analyze.stream" => {
                 drop(guard);
                 let report = self.observe_source_stream(
+                    &context,
+                    commands::parse(params)?,
+                    cancellation.clone(),
+                )?;
+                return Ok(Response::success(&request.request_id, value(&report)?).bounded());
+            }
+            nw_domain::scene_analysis::COMMAND => {
+                drop(guard);
+                let report = self.source_scene_candidates(
                     &context,
                     commands::parse(params)?,
                     cancellation.clone(),

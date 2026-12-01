@@ -10,6 +10,9 @@ use nw_domain::projects::{
 };
 use nw_store::projects::{HistoryAction, ProjectCommit, ProjectReadSnapshot};
 use std::collections::{BTreeMap, VecDeque};
+mod project_asset_log;
+mod project_notes;
+mod scene_apply;
 
 pub(super) struct HeldSource {
     pub(super) asset: Asset,
@@ -72,21 +75,7 @@ impl Service {
                 "Registered source path no longer resolves to its frozen identity",
             ));
         }
-        let stream = asset
-            .probe
-            .streams
-            .iter()
-            .find(|s| s.index == index)
-            .ok_or_else(|| domain::invalid("Physical source stream index is absent"))?;
-        let kind = match stream.kind {
-            nw_domain::mux::StreamKind::Video if !stream.attached_picture() => TrackKind::Video,
-            nw_domain::mux::StreamKind::Audio => TrackKind::Audio,
-            _ => {
-                return Err(domain::invalid(
-                    "Project placement requires a physical video/audio stream",
-                ));
-            }
-        };
+        let source = registered_binding(&asset, index)?;
         let stamp = files::SourceStamp::capture_resolved(&path)?;
         if let Some(object) = &asset.source_object {
             stamp.require_object(object)?;
@@ -109,16 +98,6 @@ impl Service {
             ));
         }
         stamp.revalidate()?;
-        let source = SourceBinding::Registered {
-            asset_id: asset.id.clone(),
-            content_sha256: asset.identity.sha256.clone(),
-            probe_sha256: domain::hash(
-                &serde_json::to_vec(&asset.probe).map_err(|e| domain::invalid(e.to_string()))?,
-            ),
-            stream_index: index,
-            media_kind: kind,
-            extent_verification: "pending".into(),
-        };
         Ok((
             source,
             HeldSource {
@@ -469,9 +448,12 @@ impl Service {
             let source_permit = if matches!(
                 request.command.id.as_str(),
                 "clips.place"
+                    | "clips.place_patched"
                     | "clips.slip"
                     | "clips.roll"
                     | "clips.slide"
+                    | nw_domain::scene_analysis::APPLY_COMMAND
+                    | nw_domain::scene_analysis::PLACE_COMMAND
                     | "interchange.edl.import"
                     | "interchange.otio.import"
                     | "interchange.fcp7.import"
@@ -499,6 +481,12 @@ impl Service {
                 Some(match request.command.id.as_str() {
                     "bins.add" => {
                         ProjectEditIntent::CreateBin(commands::parse(request.params.clone())?)
+                    }
+                    notes::UPDATE => {
+                        ProjectEditIntent::UpdateNotes(commands::parse(request.params.clone())?)
+                    }
+                    asset_log::UPDATE => {
+                        ProjectEditIntent::UpdateAssetLog(commands::parse(request.params.clone())?)
                     }
                     "sequences.create" => {
                         ProjectEditIntent::Sequence(commands::parse(request.params.clone())?)
@@ -531,9 +519,45 @@ impl Service {
                                 &held_source.asset,
                                 &input.source_range,
                                 &input.source,
+                                input.source_clock,
                             )?;
+                        } else if input.source_clock.is_some() {
+                            return Err(domain::invalid(
+                                "An asset-relative source clock requires registered media",
+                            ));
                         }
                         ProjectEditIntent::Place(Box::new(input), source)
+                    }
+                    "clips.place_patched" => {
+                        let input: PlacePatchedInput = commands::parse(request.params.clone())?;
+                        input.validate()?;
+                        let (first, source) = self.registered_project_source(
+                            context,
+                            &input.asset_id,
+                            input.patches[0].stream_index,
+                            cancel,
+                        )?;
+                        let mut bindings = Vec::with_capacity(input.patches.len());
+                        for (index, patch) in input.patches.iter().enumerate() {
+                            if cancel.is_cancelled() {
+                                return Err(DomainError::new(
+                                    "CANCELLED",
+                                    "Source patch preparation cancelled",
+                                ));
+                            }
+                            validate_asset_relative_place_window(
+                                &source.asset,
+                                patch.stream_index,
+                                &patch.source_range,
+                            )?;
+                            bindings.push(if index == 0 {
+                                first.clone()
+                            } else {
+                                registered_binding(&source.asset, patch.stream_index)?
+                            });
+                        }
+                        held.push(source);
+                        ProjectEditIntent::PlacePatched(input, bindings)
                     }
                     "interchange.edl.import"
                     | "interchange.otio.import"
@@ -642,6 +666,7 @@ impl Service {
                                         asset,
                                         &input.source_range,
                                         &input.source,
+                                        input.source_clock,
                                     )?;
                                     binding.clone()
                                 }
@@ -672,6 +697,26 @@ impl Service {
                     "clips.split" => {
                         ProjectEditIntent::Split(commands::parse(request.params.clone())?)
                     }
+                    nw_domain::scene_analysis::APPLY_COMMAND => {
+                        let (intent, source) = self.prepare_scene_edit(
+                            context,
+                            reference,
+                            expected,
+                            commands::parse(request.params.clone())?,
+                            cancel,
+                        )?;
+                        held.push(source);
+                        intent
+                    }
+                    nw_domain::scene_analysis::PLACE_COMMAND => {
+                        let input = commands::parse(request.params.clone())?;
+                        held.push(
+                            self.prepare_scene_subclip(
+                                context, reference, expected, &input, cancel,
+                            )?,
+                        );
+                        ProjectEditIntent::PlaceSceneSubclip(input)
+                    }
                     "clips.join_through_edit" => {
                         ProjectEditIntent::JoinThroughEdit(commands::parse(request.params.clone())?)
                     }
@@ -695,6 +740,15 @@ impl Service {
                     }
                     "mixer.set_track_gain" => {
                         ProjectEditIntent::SetTrackGain(commands::parse(request.params.clone())?)
+                    }
+                    "effects.add" => {
+                        ProjectEditIntent::AddEffect(commands::parse(request.params.clone())?)
+                    }
+                    "effects.update" => {
+                        ProjectEditIntent::UpdateEffect(commands::parse(request.params.clone())?)
+                    }
+                    "effects.remove" => {
+                        ProjectEditIntent::RemoveEffect(commands::parse(request.params.clone())?)
                     }
                     "tracks.set_locked" => {
                         ProjectEditIntent::SetTrackLocked(commands::parse(request.params.clone())?)
@@ -723,6 +777,8 @@ impl Service {
             let (patch, created, history_action) = if let Some(intent) = intent {
                 let id_budget = match &intent {
                     ProjectEditIntent::Unlink(_)
+                    | ProjectEditIntent::UpdateNotes(_)
+                    | ProjectEditIntent::UpdateAssetLog(_)
                     | ProjectEditIntent::SetClipLocked(_)
                     | ProjectEditIntent::Trim(_)
                     | ProjectEditIntent::JoinThroughEdit(_)
@@ -731,10 +787,15 @@ impl Service {
                     | ProjectEditIntent::Slide(_)
                     | ProjectEditIntent::RemoveGap(_)
                     | ProjectEditIntent::SetTrackGain(_)
+                    | ProjectEditIntent::UpdateEffect(_)
+                    | ProjectEditIntent::RemoveEffect(_)
                     | ProjectEditIntent::SetTrackEnabled(_)
                     | ProjectEditIntent::SetTrackLocked(_) => 0,
-                    ProjectEditIntent::Link(_) | ProjectEditIntent::CreateBin(_) => 1,
+                    ProjectEditIntent::Link(_)
+                    | ProjectEditIntent::CreateBin(_)
+                    | ProjectEditIntent::AddEffect(_) => 1,
                     ProjectEditIntent::ImportCuts { placements, .. } => placements.len() * 3,
+                    ProjectEditIntent::PlaceSceneSubclip(_) => 2,
                     _ => MAX_CHANGES * 2,
                 };
                 let ids = (0..id_budget)
@@ -812,7 +873,7 @@ impl Service {
         if let Some(replay) = self.refresh_acceptance(context, request, cancel, &guard)? {
             return Ok(replay);
         }
-        let (prepared, held, _source_permit) = preparation?;
+        let (mut prepared, held, _source_permit) = preparation?;
         let current = self.read_project(context, &reference.id, ObjectAction::Edit)?;
         if current.header().revision != expected {
             return Err(DomainError::new(
@@ -821,6 +882,12 @@ impl Service {
             ));
         }
         drop(current);
+        if request.command.id == asset_log::UPDATE {
+            let input: asset_log::UpdateInput = commands::parse(request.params.clone())?;
+            prepared
+                .expected_records
+                .push(self.authorized_logging_asset(context, &input.asset_id)?);
+        }
         for source in &held {
             self.object(context, &source.asset.id, &source.asset.creator)?;
             self.root_authority(context, Path::new(&source.asset.identity.path), false)?;
@@ -955,6 +1022,35 @@ fn source_window_checks(
     Ok(checks)
 }
 
+fn registered_binding(asset: &Asset, index: u32) -> Result<SourceBinding> {
+    let stream = asset
+        .probe
+        .streams
+        .iter()
+        .find(|s| s.index == index)
+        .ok_or_else(|| domain::invalid("Physical source stream index is absent"))?;
+    let kind = match stream.kind {
+        nw_domain::mux::StreamKind::Video if !stream.attached_picture() => TrackKind::Video,
+        nw_domain::mux::StreamKind::Audio => TrackKind::Audio,
+        _ => {
+            return Err(domain::invalid(
+                "Project placement requires a physical video/audio stream",
+            ));
+        }
+    };
+    Ok(SourceBinding::Registered {
+        asset_id: asset.id.clone(),
+        content_sha256: asset.identity.sha256.clone(),
+        probe_sha256: domain::hash(
+            &serde_json::to_vec(&asset.probe).map_err(|e| domain::invalid(e.to_string()))?,
+        ),
+        stream_index: index,
+        media_kind: kind,
+        extent_verification: "pending".into(),
+        scene_range: None,
+    })
+}
+
 #[cfg(test)]
 #[path = "projects/tests.rs"]
 pub(super) mod tests;
@@ -964,10 +1060,14 @@ fn validate_declared_source_extent(
     asset: &Asset,
     range: &SourceSpan,
     source: &PlaceSource,
+    source_clock: Option<PlaceSourceClock>,
 ) -> Result<()> {
     let PlaceSource::Registered { stream_index, .. } = source else {
         return Ok(());
     };
+    if matches!(source_clock, Some(PlaceSourceClock::AssetRelative)) {
+        return validate_asset_relative_place_window(asset, *stream_index, range);
+    }
     let Some(details) = asset.probe.stream_details.get(stream_index) else {
         return Ok(());
     };
@@ -1001,6 +1101,22 @@ fn validate_declared_source_extent(
     if range.start < start || range.end > end {
         return Err(domain::invalid(
             "Requested source span exceeds established probe-declared bounds",
+        ));
+    }
+    Ok(())
+}
+
+fn validate_asset_relative_place_window(
+    asset: &Asset,
+    index: u32,
+    range: &SourceSpan,
+) -> Result<()> {
+    if range.start < nw_domain::time::Rational::ZERO
+        || nw_domain::media::declared_relative_stream_window(asset, index)?
+            .is_some_and(|window| range.start < window.start || range.end > window.end)
+    {
+        return Err(domain::invalid(
+            "Requested asset-relative source span exceeds established probe-declared bounds",
         ));
     }
     Ok(())

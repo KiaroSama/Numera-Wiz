@@ -457,6 +457,88 @@ fn verify_media_configuration(executable: &str, version: &str) -> Result<()> {
     Ok(())
 }
 
+fn verify_relocated_helper(
+    binary: &Path,
+    installed: &Path,
+    system32: &Path,
+    private_temp: &Path,
+) -> Result<()> {
+    let name = binary
+        .file_name()
+        .and_then(|name| name.to_str())
+        .context("Media helper name")?;
+    let system = system32.parent().context("Windows system root")?;
+    let strict = Command::new(binary)
+        .current_dir(binary.parent().context("Relocated media directory")?)
+        .env_clear()
+        .env("PATH", system32)
+        .env("SYSTEMROOT", system)
+        .env("WINDIR", system)
+        .env("TEMP", private_temp)
+        .env("TMP", private_temp)
+        .arg("-version")
+        .stdin(Stdio::null())
+        .output()
+        .with_context(|| format!("Start relocated ARM64 {name}"))?;
+    if !strict.status.success() {
+        let diagnostic = |path: &Path| -> Result<String> {
+            Ok(Command::new(path)
+                .current_dir(path.parent().context("Media diagnostic directory")?)
+                .arg("-version")
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()
+                .map(|status| status.to_string())
+                .unwrap_or_else(|_| "process could not start".into()))
+        };
+        let relocated_normal = diagnostic(binary)?;
+        let installed_normal = diagnostic(installed)?;
+        anyhow::bail!(
+            "Native ARM64 {name} did not start with the offline release environment ({}; stderr bytes {}). Inherited environment: relocated {relocated_normal}, installed {installed_normal}",
+            strict.status,
+            strict.stderr.len()
+        );
+    }
+    verify_media_configuration(name, std::str::from_utf8(&strict.stdout)?)
+}
+
+fn stage_media_helper(
+    installed: &Path,
+    linked: &Path,
+    binary: &Path,
+    system32: &Path,
+    private_temp: &Path,
+) -> Result<()> {
+    fs::copy(installed, binary)?;
+    require_arm64_image(binary)?;
+    let packaged_identity = digest(binary)?;
+    let linked_identity = linked.is_file().then(|| digest(linked)).transpose()?;
+    if let Err(error) = verify_relocated_helper(binary, installed, system32, private_temp) {
+        let differs = linked_identity
+            .as_ref()
+            .is_some_and(|identity| *identity != packaged_identity);
+        if !differs {
+            return Err(error).context(match linked_identity {
+                Some(_) => "Installed helper matches the native link output byte for byte",
+                None => "The native link output was absent from its expected build directory",
+            });
+        }
+        // Probe the original link output only when a real post-link byte change is present.
+        // The exact same relocation, architecture and configuration checks still apply.
+        require_arm64_image(linked)?;
+        fs::copy(linked, binary)?;
+        ensure!(
+            Some(digest(binary)?) == linked_identity,
+            "Relocated native link output changed"
+        );
+        verify_relocated_helper(binary, linked, system32, private_temp)
+            .with_context(|| format!("Both the installed helper and its distinct native link output failed; installed helper: {error:#}"))?;
+        tracing::warn!(helper = ?binary.file_name(), "Used the verified native link output after a post-link byte change");
+    }
+    Ok(())
+}
+
 fn assemble(root: &Path, work: &Path, system32: &Path, app_source: &str) -> Result<()> {
     let recipe: Value = serde_json::from_slice(&fs::read(root.join(MANIFEST).join("vcpkg.json"))?)?;
     let baseline = field(&recipe, "builtin-baseline")?;
@@ -471,22 +553,19 @@ fn assemble(root: &Path, work: &Path, system32: &Path, app_source: &str) -> Resu
     fs::create_dir_all(&bin)?;
     fs::create_dir(&fonts)?;
     let media = installed.join(TRIPLET).join("tools/ffmpeg");
+    let links = work
+        .join("vcpkg/buildtrees/ffmpeg")
+        .join(format!("{TRIPLET}-rel"));
+    let private_temp = work.join("temp");
     let mut records = Vec::new();
     for executable in APPS {
         let binary = bin.join(executable);
-        fs::copy(media.join(executable), &binary)?;
-        require_arm64_image(&binary)?;
-        let runtime = execute(
-            Command::new(&binary)
-                .env_clear()
-                .env("PATH", system32)
-                .env(
-                    "SYSTEMROOT",
-                    system32.parent().context("Windows system root")?,
-                )
-                .arg("-version"),
-        )?;
-        verify_media_configuration(executable, std::str::from_utf8(&runtime.stdout)?)?;
+        let installed = media.join(executable);
+        let stem = executable
+            .strip_suffix(".exe")
+            .context("Media executable suffix")?;
+        let linked = links.join(format!("{stem}_g.exe"));
+        stage_media_helper(&installed, &linked, &binary, system32, &private_temp)?;
         let mut record = digest(&binary)?;
         record["path"] = json!(format!("bin/{executable}"));
         records.push(record);

@@ -206,6 +206,9 @@ impl WizApp {
             }
             self.project_slide_controls(ui, &group);
         });
+        self.project_clip_effects(ui, &group);
+        self.project_scenes(ui, &group, edit_ready);
+        self.project_asset_log(ui, &group);
     }
 
     fn project_slide_controls(&mut self, ui: &mut egui::Ui, group: &Group) {

@@ -43,6 +43,17 @@ impl RetainedStaging {
     pub(crate) fn client_write_handle(&mut self) -> &mut File {
         &mut self.file
     }
+    pub(crate) fn client_read_handle(&self) -> Result<File> {
+        self.revalidate()?;
+        let reader = open_relative(&self.directory, &self.name)?;
+        if native_object(&reader)? != self.object {
+            return Err(DomainError::new(
+                "TARGET_CHANGED",
+                "The opened client file differs from the retained staging object",
+            ));
+        }
+        Ok(reader)
+    }
     /// Remove exactly this owned payload name, never its parent tree or a destination.
     pub(crate) fn remove_owned_name(self) -> Result<()> {
         self.revalidate()?;

@@ -184,6 +184,11 @@ pub fn export_cmx3600(capture: &MixedCapture, track_id: &EntityId) -> Result<Edl
         .iter()
         .find(|track| track.id == *track_id && track.kind == TrackKind::Video)
         .ok_or_else(|| unsupported("Select an enabled picture track in the captured sequence"))?;
+    if track.has_picture_effects() {
+        return Err(unsupported(
+            "CMX cannot preserve picture effects on the selected track",
+        ));
+    }
     if track.clips.len() > crate::media::MAX_CLIPS {
         return Err(crate::projects::limit("EDL exceeds the bounded clip count"));
     }

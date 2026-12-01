@@ -16,6 +16,14 @@ pub(super) struct SourcePreview {
 }
 
 impl WizApp {
+    pub(super) fn displayed_source_frame(&self, asset_id: &str, stream: u32) -> Option<u32> {
+        let preview = &self.source_preview;
+        (preview.asset_id.as_deref() == Some(asset_id)
+            && preview.stream == Some(stream)
+            && preview.texture.is_some())
+        .then_some(preview.frame)
+    }
+
     pub(super) fn preview_source_panel(&mut self, ui: &mut egui::Ui, asset: &Asset) {
         if self.source_preview.asset_id.as_deref() != Some(asset.id.as_str()) {
             self.source_preview = SourcePreview {

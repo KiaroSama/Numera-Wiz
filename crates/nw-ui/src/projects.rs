@@ -1,7 +1,16 @@
 //! Shared project presentation and bounded immutable projection controller.
+mod asset_log;
 mod clip_selection;
 mod export;
 mod forms;
+mod lanes;
+mod notes;
+mod program_save;
+mod scenes;
+mod shortcuts;
+mod signal_scopes;
+mod source_marks;
+mod source_patch;
 #[cfg(test)]
 pub(super) mod tests;
 mod widgets;
@@ -15,6 +24,7 @@ use nw_domain::{
     media_execution::ReviewedMediaPlan,
     projects::{
         Clip, Revision, Sequence, Track, TrackKind,
+        effects::{ClipEffect, validate_stack},
         views::{ClipSummary, MarkerSummary, ProjectItemSummary, ProjectSummary, TrackSummary},
     },
     time::{Rational, TimeRange},
@@ -57,6 +67,12 @@ struct TrackDocument {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum SourceMark {
+    In,
+    Out,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Phase {
     Catalog,
     Summary,
@@ -74,6 +90,9 @@ pub(super) enum Phase {
     Assets,
     Asset,
     PreviewFrame,
+    SourceMark(SourceMark),
+    ScopeImage,
+    ScopeStatistics,
     #[cfg(target_arch = "wasm32")]
     ProgramSegment,
     EdlExport,
@@ -100,6 +119,7 @@ struct View {
     track: Option<String>,
     clip: Option<String>,
     range: TimeRange,
+    show_lanes: bool,
 }
 impl View {
     fn new(project: String) -> Self {
@@ -115,6 +135,7 @@ impl View {
                 start: Rational::ZERO,
                 end: Rational::new(8, 1).expect("Constant rational"),
             },
+            show_lanes: false,
         }
     }
     fn bin_page_params(&self) -> Value {
@@ -186,6 +207,8 @@ struct Group {
     track: Option<Track>,
     viewport: Page<ClipSummary>,
     clip: Option<Clip>,
+    clip_enabled: bool,
+    picture_effects: Vec<ClipEffect>,
     source: Option<Value>,
     bytes: usize,
     page_bytes: [usize; 3],
@@ -220,7 +243,7 @@ impl ClipSelection {
 #[cfg(not(target_arch = "wasm32"))]
 struct NativePictureView {
     mailbox: crate::NativePictureMailbox,
-    requested_time: Rational,
+    requested_time: Option<Rational>,
     picture: Option<(Rational, egui::TextureHandle)>,
     active: bool,
 }
@@ -257,16 +280,27 @@ pub(super) struct ProjectsUi {
     acceptance: Option<String>,
     focus_catalog: bool,
     clip_selection: Option<ClipSelection>,
+    armed_source: Option<lanes::ArmedSource>,
+    source_patch: source_patch::Draft,
     timeline_key_scope: bool,
+    pub(super) shortcuts: shortcuts::ProjectShortcuts,
     preview_frame: Option<(Rational, egui::TextureHandle)>,
+    scope_generation: u32,
+    scope_image: Option<signal_scopes::ScopeImage>,
+    scope_statistics: Option<nw_domain::scopes::StatisticsResult>,
     #[cfg(not(target_arch = "wasm32"))]
     native_picture: Option<NativePictureView>,
+    pub(super) program_save: program_save::ProgramSave,
     edl: Option<nw_domain::interchange::EdlExport>,
     track_documents: BTreeMap<TrackExchange, TrackDocument>,
     export_mode: TimelineExportMode,
     export_review: Option<ReviewedMediaPlan>,
     marker_page: Option<Page<MarkerSummary>>,
     wave_projection: Option<nw_domain::projects::wave_projection::Projection>,
+    effect_draft: Option<widgets::effects::EffectDraft>,
+    scene_edit: scenes::State,
+    note: Option<notes::Draft>,
+    asset_log: Option<asset_log::Draft>,
 }
 impl ProjectsUi {
     fn restored_view(&self, group: &Group) -> View {
@@ -280,6 +314,8 @@ impl ProjectsUi {
     }
     fn advance(&mut self) -> Result<u64, String> {
         self.preview_frame = None;
+        self.scope_image = None;
+        self.scope_statistics = None;
         #[cfg(not(target_arch = "wasm32"))]
         {
             self.native_picture = None;
@@ -290,6 +326,8 @@ impl ProjectsUi {
         self.track_documents.clear();
         self.forms.track_imports.clear();
         self.export_review = None;
+        self.armed_source = None;
+        self.source_patch = source_patch::Draft::default();
         self.marker_page = None;
         self.wave_projection = None;
         self.generation = self
@@ -585,6 +623,7 @@ impl WizApp {
             self.projects.stale = true;
             self.projects.preview_frame = None;
             self.projects.export_review = None;
+            self.projects.armed_source = None;
             self.stop_project_playback();
         }
     }
@@ -713,8 +752,11 @@ impl WizApp {
             action,
             Action::Project(ProjectAction {
                 phase: Phase::PreviewFrame
+                    | Phase::ScopeImage
+                    | Phase::ScopeStatistics
                     | Phase::EdlExport
                     | Phase::TrackExport(_)
+                    | Phase::SourceMark(_)
                     | Phase::ExportReview
                     | Phase::ExportSubmit
                     | Phase::Markers
@@ -996,8 +1038,26 @@ impl WizApp {
                 if request.command.id == "sequences.create" {
                     self.projects.sequence_form = false;
                 }
-                if request.command.id == "clips.place" {
+                if matches!(
+                    request.command.id.as_str(),
+                    "clips.place" | nw_domain::scene_analysis::PLACE_COMMAND
+                ) {
+                    view.track = Some(identifier(&request.params, "track_id")?);
                     self.projects.source_form = false;
+                }
+                if request.command.id == "clips.place_patched" {
+                    view.track = Some(identifier(&request.params["patches"][0], "track_id")?);
+                    self.projects.source_form = false;
+                }
+                if request.command.id == "clips.move"
+                    && request.params["target_track_id"].is_string()
+                {
+                    let clip = request.params["clip_ids"][0]
+                        .as_str()
+                        .ok_or("Accepted relocation has no primary clip")?;
+                    nw_domain::projects::validate_id(clip).map_err(|error| error.message)?;
+                    view.track = Some(identifier(&request.params, "target_track_id")?);
+                    view.clip = Some(clip.into());
                 }
                 self.project_navigate(Navigation::Open(view), ctx);
                 return Ok(());
@@ -1078,6 +1138,8 @@ impl WizApp {
                 self.projects.preview_frame = Some((frame.at, texture));
                 return Ok(());
             }
+            Phase::ScopeImage => return self.accept_timeline_scope(request, result, ctx),
+            Phase::ScopeStatistics => return self.accept_signal_statistics(request, result),
             #[cfg(target_arch = "wasm32")]
             Phase::ProgramSegment => {
                 use nw_domain::preview::{ProgramSegment, ProgramSegmentInput};
@@ -1190,6 +1252,9 @@ impl WizApp {
                 return Ok(());
             }
             Phase::ExportReview => return self.accept_timeline_export(result, request),
+            Phase::SourceMark(mark) => {
+                return self.accept_project_source_mark(mark, result, request);
+            }
             Phase::ExportSubmit => {
                 let id = result["job_id"]
                     .as_str()
@@ -1316,6 +1381,8 @@ impl WizApp {
                 track: None,
                 viewport: Page::empty(),
                 clip: None,
+                clip_enabled: false,
+                picture_effects: Vec::new(),
                 source: None,
                 bytes,
                 page_bytes: [0; 3],
@@ -1396,12 +1463,14 @@ impl WizApp {
                 if group.view.track.is_none() {
                     group.view.track = group.tracks.items.first().map(|track| track.id.to_string());
                 }
-                if let Some(track) = &group.view.track {
+                if group.view.show_lanes && group.view.track.is_some() {
                     next = Some((
-                        Phase::Track,
-                        "projects.inspect",
-                        json!({"projection":"entity","entity_id":track,"limit":PAGE}),
+                        Phase::Viewport,
+                        "sequences.inspect",
+                        group.viewport_params()?,
                     ));
+                } else {
+                    next = group.current_track_query();
                 }
             }
             Phase::Track => {
@@ -1417,38 +1486,40 @@ impl WizApp {
                     return Err("Track sequence or rate grid changed".into());
                 }
                 group.track = Some(track);
-                next = Some((
-                    Phase::Viewport,
-                    "sequences.inspect",
-                    json!({"projection":"viewport","sequence_id":group.view.sequence,"track_ids":[group.view.track],"range":group.view.range,"limit":PAGE}),
-                ));
+                next = if group.view.show_lanes {
+                    group.current_clip_query()
+                } else {
+                    Some((
+                        Phase::Viewport,
+                        "sequences.inspect",
+                        group.viewport_params()?,
+                    ))
+                };
             }
             Phase::Viewport => {
                 group.page_bytes[2] = bytes;
-                group.viewport = Page::parse(
+                let viewport = Page::parse(
                     serde_json::from_value::<SnapshotPage<ClipSummary>>(result)
                         .map_err(|error| error.to_string())?,
                 )?;
-                if group.viewport.items.iter().any(|clip| {
-                    Some(clip.track_id.as_str()) != group.view.track.as_deref()
-                        || clip.sequence_start < Rational::ZERO
-                        || clip.duration <= Rational::ZERO
-                }) {
+                if !group.accepts_viewport(&viewport)? {
                     return Err(
-                        "Viewport contains a different track or invalid exact interval".into(),
+                        "Viewport contains an uncaptured track or invalid exact interval".into(),
                     );
                 }
-                // A bounded first page cannot disprove an explicit selection from
-                // another page. Its canonical detail read resolves that exact ID.
-                if group.view.clip.is_none() {
-                    group.view.clip = group.viewport.items.first().map(|clip| clip.id.to_string());
-                }
-                if let Some(clip) = &group.view.clip {
-                    next = Some((
-                        Phase::Clip,
-                        "projects.inspect",
-                        json!({"projection":"entity","entity_id":clip,"limit":PAGE}),
-                    ));
+                group.viewport = viewport;
+                if group.view.show_lanes {
+                    if let Some(clip) = group
+                        .viewport
+                        .items
+                        .iter()
+                        .find(|clip| Some(clip.id.as_str()) == group.view.clip.as_deref())
+                    {
+                        group.view.track = Some(clip.track_id.to_string());
+                    }
+                    next = group.current_track_query();
+                } else {
+                    next = group.current_clip_query();
                 }
             }
             Phase::Clip => {
@@ -1458,11 +1529,36 @@ impl WizApp {
                 }
                 let clip: Clip =
                     serde_json::from_value(entity.clone()).map_err(|error| error.to_string())?;
-                if Some(clip.track_id.as_str()) != group.view.track.as_deref()
-                    || Some(clip.sequence_id.as_str()) != group.view.sequence.as_deref()
-                {
-                    return Err("Clip selection changed track or sequence".into());
+                if Some(clip.sequence_id.as_str()) != group.view.sequence.as_deref() {
+                    return Err("Clip selection changed sequence".into());
                 }
+                if Some(clip.track_id.as_str()) != group.view.track.as_deref() {
+                    if !group
+                        .tracks
+                        .items
+                        .iter()
+                        .any(|track| track.id == clip.track_id)
+                    {
+                        return Err(
+                            "The clip moved to an uncaptured track; explicitly Refresh".into()
+                        );
+                    }
+                    // An off-screen relocatable clip is authoritative by ID and revision. Reload
+                    // the destination track with a fresh ticket to retain the eight-binding cap.
+                    let mut view = group.view.clone();
+                    view.track = Some(clip.track_id.to_string());
+                    self.project_navigate(Navigation::Open(view), ctx);
+                    return Ok(());
+                }
+                let effects: Vec<ClipEffect> = entity
+                    .get("picture_effects")
+                    .map(|stack| serde_json::from_value(stack.clone()))
+                    .transpose()
+                    .map_err(|error| error.to_string())?
+                    .unwrap_or_default();
+                validate_stack(&effects).map_err(|error| error.message)?;
+                group.picture_effects = effects;
+                group.clip_enabled = entity["enabled"].as_bool().unwrap_or(true);
                 next = Some((
                     Phase::Source,
                     "projects.inspect",
@@ -1502,10 +1598,17 @@ impl WizApp {
                 "sequences.inspect",
                 json!({"projection":"track_page","sequence_id":group.view.sequence,"limit":PAGE,"cursor":group.tracks.next,"revision":group.key.revision}),
             ),
-            Phase::NextViewport => (
-                "sequences.inspect",
-                json!({"projection":"viewport","sequence_id":group.view.sequence,"track_ids":[group.view.track],"range":group.view.range,"limit":PAGE,"cursor":group.viewport.next,"revision":group.key.revision}),
-            ),
+            Phase::NextViewport => match group.viewport_params() {
+                Ok(mut params) => {
+                    params["cursor"] = json!(group.viewport.next);
+                    params["revision"] = json!(group.key.revision);
+                    ("sequences.inspect", params)
+                }
+                Err(error) => {
+                    self.error = Some(error);
+                    return;
+                }
+            },
             _ => return,
         };
         if !params["cursor"].is_string() {
@@ -1565,16 +1668,13 @@ impl WizApp {
                     Page::parse(serde_json::from_value(result).map_err(|error| error.to_string())?)?
             }
             Phase::NextViewport => {
-                group.viewport = Page::parse(
+                let viewport = Page::parse(
                     serde_json::from_value(result).map_err(|error| error.to_string())?,
                 )?;
-                if group.viewport.items.iter().any(|clip| {
-                    Some(clip.track_id.as_str()) != group.view.track.as_deref()
-                        || clip.sequence_start < Rational::ZERO
-                        || clip.duration <= Rational::ZERO
-                }) {
+                if !group.accepts_viewport(&viewport)? {
                     return Err("Continued viewport changed track or exact interval".into());
                 }
+                group.viewport = viewport;
                 if !group
                     .viewport
                     .items

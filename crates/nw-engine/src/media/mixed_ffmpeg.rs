@@ -4,6 +4,7 @@ use super::{
     browser_preview::{append_browser_audio, append_browser_output},
     identities, listing,
     normalized_pair::presentation::NativePreviewProfile,
+    picture_effects,
 };
 use crate::{
     Engine, Observer, OutputDestination, PublicationStaging, VerifiedOutput, admission, blocking,
@@ -295,12 +296,17 @@ impl Engine {
     pub async fn qualify_mixed_compiler(
         &self,
         gain_required: bool,
+        capture: &MixedCapture,
         cancel: CancellationToken,
     ) -> Result<MixedTools> {
         let qualified = self.qualify_media_compiler(cancel.clone()).await?;
         let available = listing(self, "-filters", Listing::Filters, cancel.clone()).await?;
+        let picture_filters = picture_effects::required_capture_filters(capture);
         if MIXED_FILTERS.iter().any(|name| !available.contains(*name))
             || (gain_required && !available.contains("volume"))
+            || picture_filters
+                .iter()
+                .any(|name| !available.contains(*name))
         {
             return Err(DomainError::new(
                 "COMPONENT_UNAVAILABLE",
@@ -315,6 +321,10 @@ impl Engine {
         }
         if gain_required {
             profile.extend_from_slice(b"volume\0");
+        }
+        for name in picture_filters {
+            profile.extend_from_slice(name.as_bytes());
+            profile.push(0);
         }
         Ok(MixedTools {
             ffmpeg: qualified.ffmpeg,
@@ -500,6 +510,11 @@ impl Engine {
             ));
         }
         let graph = compile_mixed_graph(capture)?;
+        self.require_picture_effect_filters(
+            picture_effects::required_capture_filters(capture),
+            cancel.clone(),
+        )
+        .await?;
         validate_staged_inputs(sources, assets, &staged, &cancel).await?;
         let MixedFiltergraph {
             script,
@@ -577,6 +592,11 @@ impl Engine {
             ));
         }
         let graph = compile_mixed_graph(capture)?;
+        self.require_picture_effect_filters(
+            picture_effects::required_capture_filters(capture),
+            cancel.clone(),
+        )
+        .await?;
         validate_staged_inputs(sources, assets, &staged, &cancel).await?;
         let MixedFiltergraph {
             script,
@@ -673,6 +693,11 @@ impl Engine {
             ));
         }
         let stdout_bytes = (decoded_bytes + 1024 * 1024).min(max_bytes);
+        self.require_picture_effect_filters(
+            picture_effects::required_capture_filters(capture),
+            cancel.clone(),
+        )
+        .await?;
         validate_staged_inputs(sources, assets, &staged, &cancel).await?;
         let MixedFiltergraph {
             mut script,
@@ -804,7 +829,7 @@ impl Engine {
             .iter()
             .any(|span| span.gain_centidb != 0);
         let current = self
-            .qualify_mixed_compiler(gain_required, cancel.clone())
+            .qualify_mixed_compiler(gain_required, &plan.payload.capture, cancel.clone())
             .await?;
         if current != plan.payload.tools
             || max_bytes == 0
@@ -1455,8 +1480,20 @@ fn compose_filtergraph(
                 rgb[0], rgb[1], rgb[2]
             )
         };
+        let mut effects = String::new();
         let source = if let Some(window) = &span.window {
             let clip = inputs.clip(window.occurrence_id.as_str())?;
+            if !clip.picture_effects.is_empty() {
+                let source_step = clip
+                    .rate
+                    .checked_mul(Rational::new(rate.denominator(), rate.numerator())?)?;
+                effects = picture_effects::filters(
+                    &clip.picture_effects,
+                    window.range.start,
+                    source_step,
+                    nw_domain::media_execution::exact(count)?,
+                )?;
+            }
             match &clip.source {
                 OccurrenceSource::SolidColor { rgb } => color(rgb),
                 OccurrenceSource::Registered { .. } => {
@@ -1476,7 +1513,7 @@ fn compose_filtergraph(
             color(&[0, 0, 0])
         };
         chains.push(format!(
-            "{source},trim=end_frame={count},settb={clock},setpts=N{label}"
+            "{source},trim=end_frame={count},settb={clock},setpts=N{effects}{label}"
         ));
         video_labels.push_str(&label);
     }

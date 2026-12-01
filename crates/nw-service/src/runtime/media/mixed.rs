@@ -143,8 +143,11 @@ impl Service {
             .tracks
             .iter()
             .any(|track| track.gain_centidb != 0 && !track.clips.is_empty());
-        let tools = tokio::runtime::Handle::current()
-            .block_on(engine.qualify_mixed_compiler(gain_required, cancel.clone()))?;
+        let tools = tokio::runtime::Handle::current().block_on(engine.qualify_mixed_compiler(
+            gain_required,
+            &capture,
+            cancel.clone(),
+        ))?;
         let build =
             files::identity(&std::env::current_exe().map_err(files::io_error)?, cancel)?.sha256;
         let id = Uuid::new_v4().to_string();

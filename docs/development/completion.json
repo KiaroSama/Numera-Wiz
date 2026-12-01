@@ -586,7 +586,7 @@
     {
       "subject_id": "CD18",
       "subject_kind": "command_domain",
-      "status": "planned",
+      "status": "in_progress",
       "evidence": []
     },
     {
@@ -640,7 +640,7 @@
     {
       "subject_id": "CD27",
       "subject_kind": "command_domain",
-      "status": "planned",
+      "status": "implemented_unqualified",
       "evidence": []
     },
     {
@@ -754,7 +754,7 @@
     {
       "subject_id": "WP12",
       "subject_kind": "work_package",
-      "status": "planned",
+      "status": "in_progress",
       "evidence": []
     },
     {

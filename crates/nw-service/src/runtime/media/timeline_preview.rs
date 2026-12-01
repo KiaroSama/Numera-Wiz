@@ -1,4 +1,5 @@
 //! Decode and deliver an authorized frame from a committed sequence.
+mod scopes;
 use super::*;
 use nw_domain::{
     media::{OccurrenceSource, bind_mixed_source, capture_mixed_frame, visible_occurrence},
@@ -21,6 +22,16 @@ struct EncodedTimeline {
     component_sha256: String,
     graph_sha256: String,
     observation: TimelineObservation,
+    monitor_rgba_sha256: Option<String>,
+    statistics: Option<nw_domain::scopes::SignalStatistics>,
+}
+
+#[derive(Clone, Copy)]
+enum FrameOutput {
+    Rgba,
+    Png,
+    Scope(nw_domain::scopes::ScopeKind),
+    Statistics,
 }
 
 impl Service {
@@ -42,7 +53,7 @@ impl Service {
             })?
             .id;
         let (revision, at) = (input.revision, input.at);
-        let data = self.timeline_frame_data(context, project, input, false, cancel)?;
+        let data = self.timeline_frame_data(context, project, input, FrameOutput::Rgba, cancel)?;
         Ok(TimelineFrame {
             project_id: data.project_id,
             sequence_id: data.sequence_id,
@@ -62,7 +73,8 @@ impl Service {
         input: TimelineFrameInput,
         cancel: CancellationToken,
     ) -> Result<StillFile> {
-        let data = self.timeline_frame_data(context, project.as_str(), input, true, cancel)?;
+        let data =
+            self.timeline_frame_data(context, project.as_str(), input, FrameOutput::Png, cancel)?;
         let encoded = data.encoded.expect("Encoded timeline frame");
         let range = encoded.observation.interval;
         let duration = range.end.checked_sub(range.start)?;
@@ -90,15 +102,16 @@ impl Service {
         context: &Context,
         project: &str,
         input: TimelineFrameInput,
-        encode_png: bool,
+        output: FrameOutput,
         cancel: CancellationToken,
     ) -> Result<TimelineFrameData> {
         let read = self.read_project(context, project, ObjectAction::Read)?;
         let capture = capture_mixed_frame(&read, &input.sequence_id, input.revision, input.at)?;
         drop(read);
+        let occurrence = visible_occurrence(&capture, input.at);
         let mut held_source = None;
         let mut original_source_pts: Option<Rational> = None;
-        let (origin, pixels) = match visible_occurrence(&capture, input.at) {
+        let (origin, pixels) = match occurrence {
             Some(clip) => match &clip.source {
                 OccurrenceSource::Registered {
                     asset_id,
@@ -129,7 +142,7 @@ impl Service {
                             cancel.clone(),
                         ),
                     )?;
-                    if encode_png {
+                    if !matches!(output, FrameOutput::Rgba) {
                         original_source_pts =
                             Some(binding.asset_origin.checked_add(clip.source_range.start)?);
                     }
@@ -158,14 +171,69 @@ impl Service {
                 [0, 0, 0, 255].repeat(preview::WIDTH * preview::HEIGHT),
             ),
         };
-        let (bytes, encoded) = if encode_png {
-            let engine = self.engine()?;
-            let png = tokio::runtime::Handle::current().block_on(engine.encode_monitor_png(
+        let (pixels, effect_graph) = if let Some(clip) = occurrence
+            && !clip.picture_effects.is_empty()
+        {
+            tokio::runtime::Handle::current().block_on(self.engine()?.effect_monitor_rgba(
                 pixels,
+                &clip.picture_effects,
+                clip.source_range.start,
                 self.root.join("runtime").join("timeline-monitor"),
                 cancel.clone(),
-            ))?;
-            let graph = serde_json::to_vec(&(&capture, png.graph_sha256)).map_err(|_| {
+            ))?
+        } else {
+            (pixels, None)
+        };
+        let (bytes, encoded) = if matches!(output, FrameOutput::Rgba) {
+            (pixels, None)
+        } else {
+            let engine = self.engine()?;
+            let runtime = tokio::runtime::Handle::current();
+            let scratch = self.root.join("runtime").join("timeline-monitor");
+            let (bytes, graph_sha256, monitor_rgba_sha256, statistics) = match output {
+                FrameOutput::Rgba => unreachable!("RGBA output does not launch an encoder"),
+                FrameOutput::Png => {
+                    let png = runtime.block_on(engine.encode_monitor_png(
+                        pixels,
+                        scratch,
+                        cancel.clone(),
+                    ))?;
+                    (png.bytes, png.graph_sha256, None, None)
+                }
+                FrameOutput::Scope(kind) => {
+                    let scope = runtime.block_on(engine.monitor_scope(
+                        pixels,
+                        kind,
+                        scratch,
+                        cancel.clone(),
+                    ))?;
+                    (
+                        scope.rgba,
+                        scope.graph_sha256,
+                        Some(scope.monitor_rgba_sha256),
+                        None,
+                    )
+                }
+                FrameOutput::Statistics => {
+                    let measured = runtime.block_on(engine.monitor_signal_statistics(
+                        pixels,
+                        scratch,
+                        cancel.clone(),
+                    ))?;
+                    (
+                        Vec::new(),
+                        measured.graph_sha256,
+                        Some(measured.monitor_rgba_sha256),
+                        Some(measured.statistics),
+                    )
+                }
+            };
+            let graph = if let Some(effect_graph) = effect_graph {
+                serde_json::to_vec(&(&capture, graph_sha256, effect_graph))
+            } else {
+                serde_json::to_vec(&(&capture, graph_sha256))
+            }
+            .map_err(|_| {
                 DomainError::new(
                     "SERIALIZATION_FAILED",
                     "Timeline observation graph identity is unavailable",
@@ -177,15 +245,15 @@ impl Service {
                 original_source_pts,
             };
             (
-                png.bytes,
+                bytes,
                 Some(EncodedTimeline {
                     component_sha256: engine.ffmpeg.sha256.clone(),
                     graph_sha256: nw_domain::projects::hash(&graph),
                     observation,
+                    monitor_rgba_sha256,
+                    statistics,
                 }),
             )
-        } else {
-            (pixels, None)
         };
         let _guard = self.mutation.lock().map_err(|_| lock_error())?;
         if cancel.is_cancelled() {
@@ -194,10 +262,11 @@ impl Service {
                 "Timeline preview cancelled before delivery",
             ));
         }
-        let command = if encode_png {
-            preview::OBSERVE_COMMAND
-        } else {
-            "timeline.preview_frame"
+        let command = match output {
+            FrameOutput::Rgba => "timeline.preview_frame",
+            FrameOutput::Png => preview::OBSERVE_COMMAND,
+            FrameOutput::Scope(_) => nw_domain::scopes::COMMAND,
+            FrameOutput::Statistics => nw_domain::scopes::STATISTICS_COMMAND,
         };
         if self
             .policy(context)?

@@ -92,6 +92,10 @@ enum Mode {
         #[command(subcommand)]
         command: human::History,
     },
+    Shortcuts {
+        #[command(subcommand)]
+        command: human::Shortcuts,
+    },
     Media {
         #[command(subcommand)]
         command: human::Media,
@@ -389,6 +393,9 @@ async fn run() -> Result<()> {
                 Some(Mode::History { command }) => {
                     human::run(&client, human::Command::History(command)).await
                 }
+                Some(Mode::Shortcuts { command }) => {
+                    human::run(&client, human::Command::Shortcuts(command)).await
+                }
                 Some(Mode::Media { command }) => human::run(&client, human::Command::Media(command)).await,
                 Some(Mode::Previews { command }) => human::run(&client, human::Command::Previews(command)).await,
                 Some(Mode::Chapters { command }) => {
@@ -593,6 +600,29 @@ impl nw_ui::CommandClient for NativeUiClient {
         self.client.profile.is_none()
     }
 
+    fn supports_retained_program(&self) -> bool {
+        self.client.components.is_some() || cfg!(feature = "embedded-media")
+    }
+
+    fn play_retained_program(
+        &self,
+        capture: Request,
+        frame_rate: nw_domain::time::Rational,
+        audio: bool,
+        mailbox: nw_ui::NativePictureMailbox,
+        ctx: eframe::egui::Context,
+    ) {
+        let client = self.client.clone();
+        self.runtime.spawn(async move {
+            let result = client
+                .play_retained_program(capture, frame_rate, audio, &mailbox, &ctx)
+                .await;
+            mailbox.set_display_deadline(std::time::Instant::now());
+            mailbox.finish(result.map_err(|error| error.to_string()));
+            ctx.request_repaint();
+        });
+    }
+
     fn play_native_picture(
         &self,
         request: nw_domain::preview::native_wire::OpenRequest,
@@ -679,6 +709,43 @@ impl nw_ui::CommandClient for NativeUiClient {
                 .map(|()| path)
             });
             reply(saved.map_err(|error| error.to_string()));
+        });
+    }
+    fn save_program_preview(
+        &self,
+        capture: Request,
+        control: std::sync::Arc<nw_domain::download::SaveControl>,
+        reply: nw_ui::client::DocumentReply,
+    ) {
+        let Some(output) = rfd::FileDialog::new()
+            .set_title("Save program preview")
+            .set_file_name("program-preview.mp4")
+            .add_filter("MP4 video", &["mp4"])
+            .save_file()
+        else {
+            drop(nw_domain::download::SaveSession(control));
+            reply(Err("Save cancelled".into()));
+            return;
+        };
+        let client = self.client.clone();
+        self.runtime.spawn(async move {
+            let result = async {
+                let response = client.save_preview(&capture, &output, &control).await?;
+                if !response.ok {
+                    return Err(response
+                        .error
+                        .unwrap_or_else(|| {
+                            nw_domain::DomainError::new(
+                                "INVALID_RESPONSE",
+                                "The owner rejected the program manifest without an error",
+                            )
+                        })
+                        .into());
+                }
+                Ok::<_, anyhow::Error>(output.display().to_string())
+            }
+            .await;
+            reply(result.map_err(|error| error.to_string()));
         });
     }
     fn send(&self, request: Request, reply: nw_ui::Reply) {

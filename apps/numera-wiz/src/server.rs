@@ -531,6 +531,11 @@ fn router(owner: Arc<Owner>, port: u16, private: bool, listener_stop: Cancellati
         .route("/api/v1/artifacts/{id}/bytes", get(artifacts::receive))
         .route("/api/v1/previews/{id}/mp4", get(artifacts::preview_segment))
         .route("/api/v1/previews/program", post(program_preview::open))
+        .route(
+            "/api/v1/previews/program/{id}/monitor",
+            axum::routing::head(program_preview::refresh_monitor)
+                .delete(program_preview::close_monitor),
+        )
         .route("/api/v1/uploads", post(uploads::create))
         .route("/api/v1/uploads/{id}", axum::routing::put(uploads::receive))
         .route("/api/v1/lease", post(lease))

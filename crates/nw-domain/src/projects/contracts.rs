@@ -296,17 +296,18 @@ fn opaque_entity(sequence_only: bool) -> Value {
     schema
 }
 
+fn exact_time() -> Value {
+    object([
+        (
+            "num",
+            json!({"type":"string","pattern":"^(0|-?[1-9][0-9]*)$"}),
+        ),
+        ("den", json!({"type":"string","pattern":"^[1-9][0-9]*$"})),
+    ])
+}
+
 fn entity_definitions(defs: &mut Map<String, Value>) {
-    defs.insert(
-        "Rational".into(),
-        object([
-            (
-                "num",
-                json!({"type":"string","pattern":"^(0|-?[1-9][0-9]*)$"}),
-            ),
-            ("den", json!({"type":"string","pattern":"^[1-9][0-9]*$"})),
-        ]),
-    );
+    defs.insert("Rational".into(), exact_time());
     defs.insert(
         "SourceSpan".into(),
         object([
@@ -379,6 +380,53 @@ fn entity_definitions(defs: &mut Map<String, Value>) {
             ],
         ),
     );
+    use super::effects::{
+        MAX_BRIGHTNESS_STEPS, MAX_CONTRAST_BASIS_POINTS, MAX_EFFECTS, MAX_ENABLE_KEYS,
+    };
+    let enable_keys = array(
+        object([
+            ("id", reference("Id")),
+            ("source_time", reference("Rational")),
+            ("enabled", boolean()),
+        ]),
+        MAX_ENABLE_KEYS,
+    );
+    let variant = |id, fields| {
+        let mut schema = extend(
+            object([
+                ("capability_id", json!({"const":id})),
+                ("bypass", boolean()),
+            ]),
+            fields,
+        );
+        schema["properties"]["enable_keys"] = enable_keys.clone();
+        schema
+    };
+    defs.insert("ClipPictureEffect".into(), json!({"oneOf":[
+        variant("nw.video.color.invert_channels", vec![
+            ("channels", enumeration(&["rgb","red","green","blue"])),
+            ("mix_basis_points", json!({"type":"integer","minimum":0,"maximum":10000})),
+        ]),
+        variant("nw.video.color.brightness_contrast", vec![
+            ("signal_domain",json!({"const":"rgb8"})),
+            ("brightness_steps",json!({"type":"integer","minimum":-MAX_BRIGHTNESS_STEPS,"maximum":MAX_BRIGHTNESS_STEPS})),
+            ("contrast_basis_points",json!({"type":"integer","minimum":0,"maximum":MAX_CONTRAST_BASIS_POINTS})),
+        ]),
+        variant("nw.video.geometry.flip_horizontal", vec![]),
+        variant("nw.video.geometry.flip_vertical", vec![]),
+    ]}));
+    let mut effected_clip = extend(
+        defs["ClipEntity"].clone(),
+        [(
+            "picture_effects",
+            json!({"type":"array","minItems":1,"maxItems":MAX_EFFECTS,"items":object([
+                ("id", reference("Id")),
+                ("effect", reference("ClipPictureEffect")),
+            ])}),
+        )],
+    );
+    effected_clip["properties"]["kind_version"] = json!({"const":2});
+    defs.insert("EffectedClipEntity".into(), effected_clip);
     defs.insert(
         "SolidSourceEntity".into(),
         extend(
@@ -393,21 +441,20 @@ fn entity_definitions(defs: &mut Map<String, Value>) {
             ],
         ),
     );
-    defs.insert(
-        "RegisteredSourceEntity".into(),
-        extend(
-            entity_common(json!({"const":"source_binding"}), true),
-            [
-                ("source_kind", json!({"const":"registered"})),
-                ("asset_id", string()),
-                ("content_sha256", string()),
-                ("probe_sha256", string()),
-                ("stream_index", uint32()),
-                ("media_kind", enumeration(&["video", "audio"])),
-                ("extent_verification", string()),
-            ],
-        ),
+    let mut registered = extend(
+        entity_common(json!({"const":"source_binding"}), true),
+        [
+            ("source_kind", json!({"const":"registered"})),
+            ("asset_id", string()),
+            ("content_sha256", string()),
+            ("probe_sha256", string()),
+            ("stream_index", uint32()),
+            ("media_kind", enumeration(&["video", "audio"])),
+            ("extent_verification", string()),
+        ],
     );
+    registered["properties"]["scene_range"] = reference("SourceSpan");
+    defs.insert("RegisteredSourceEntity".into(), registered);
     defs.insert("OpaqueEntity".into(), opaque_entity(false));
     defs.insert(
         "SequenceMarkerEntity".into(),
@@ -427,7 +474,7 @@ fn entity_definitions(defs: &mut Map<String, Value>) {
     defs.insert(
         "Entity".into(),
         json!({"anyOf":[reference("BinEntity"),reference("SequenceEntity"),
-            reference("TrackEntity"),reference("ClipEntity"),reference("SolidSourceEntity"),
+            reference("TrackEntity"),reference("ClipEntity"),reference("EffectedClipEntity"),reference("SolidSourceEntity"),
             reference("RegisteredSourceEntity"),reference("SequenceMarkerEntity"),reference("OpaqueEntity")]}),
     );
     defs.insert(
@@ -526,14 +573,13 @@ pub fn inspect(sequence_only: bool) -> Value {
             ),
         ]
     } else {
-        defs.insert(
-            "ProjectItemSummary".into(),
-            object([
-                ("id", reference("Id")),
-                ("kind", string()),
-                ("name", string()),
-            ]),
-        );
+        let mut bin_item = object([
+            ("id", reference("Id")),
+            ("kind", string()),
+            ("name", string()),
+        ]);
+        bin_item["properties"]["scene_range"] = reference("SourceSpan");
+        defs.insert("ProjectItemSummary".into(), bin_item);
         let summary = extend(
             detail("summary"),
             [
@@ -580,12 +626,15 @@ pub enum EditResult {
     Bin,
     Sequence,
     Marker,
+    Effect,
     Place,
+    PlacePatched,
     ImportCuts,
     Move,
     Link,
     Unlink,
     Split,
+    Scenes,
     Remove,
     History,
 }
@@ -606,6 +655,7 @@ pub fn edit(kind: EditResult) -> Value {
         ]),
         EditResult::Bin => object([("bin_id", reference("Id"))]),
         EditResult::Marker => object([("marker_id", reference("Id"))]),
+        EditResult::Effect => object([("effect_id", reference("Id"))]),
         EditResult::Place => object([
             ("source_id", reference("Id")),
             (
@@ -613,6 +663,17 @@ pub fn edit(kind: EditResult) -> Value {
                 json!({"type":"array","items":reference("Id"),"minItems":1,"maxItems":1}),
             ),
         ]),
+        EditResult::PlacePatched => {
+            let patches = json!({"type":"array","items":reference("Id"),"minItems":1,"maxItems":8,"uniqueItems":true});
+            object([
+                ("source_ids", patches.clone()),
+                ("clip_ids", patches),
+                (
+                    "link_group_id",
+                    json!({"anyOf":[reference("Id"),{"type":"null"}]}),
+                ),
+            ])
+        }
         EditResult::ImportCuts => object([
             (
                 "document_sha256",
@@ -648,6 +709,15 @@ pub fn edit(kind: EditResult) -> Value {
             object([("clip_ids", clips)])
         }
         EditResult::Split => object([("clip_ids", ids()), ("no_change", boolean())]),
+        EditResult::Scenes => object([
+            ("clip_ids", ids()),
+            ("marker_ids", ids()),
+            ("subclip_ids", ids()),
+            (
+                "positions",
+                array(exact_time(), crate::scene_analysis::MAX_CANDIDATES),
+            ),
+        ]),
         EditResult::Move | EditResult::Remove | EditResult::History => object([]),
     };
     defs.insert("Created".into(), created);

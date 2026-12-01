@@ -1,0 +1,159 @@
+name: Numera Wiz owner qualification candidate
+
+on:
+  workflow_dispatch:
+    inputs:
+      candidate_run_id:
+        description: Successful unpublished initial release candidate run
+        type: string
+        required: true
+
+permissions:
+  actions: read
+  contents: read
+
+concurrency:
+  group: numera-owner-preflight-${{ inputs.candidate_run_id }}
+  cancel-in-progress: false
+
+jobs:
+  identify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      manifest_artifact: ${{ steps.source.outputs.manifest_artifact }}
+      owner_payload_artifact: ${{ steps.source.outputs.owner_payload_artifact }}
+    steps:
+      - name: Check out the exact candidate source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Identify the exact release candidate manifest
+        id: source
+        uses: ./.github/actions/release-evidence
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CANDIDATE_RUN_ID: ${{ inputs.candidate_run_id }}
+        with:
+          operation: select-preflight
+
+  owner-preflight-bundle:
+    needs: identify
+    environment: owner-qualification
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - name: Check out the exact candidate source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Retrieve the immutable candidate manifest
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.identify.outputs.manifest_artifact }}
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.candidate_run_id }}
+          path: ${{ runner.temp }}/numera-owner-preflight
+          digest-mismatch: error
+
+      - name: Retrieve the exact Windows x64 candidate ZIP
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.identify.outputs.owner_payload_artifact }}
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.candidate_run_id }}
+          path: ${{ runner.temp }}/numera-owner-payload
+          digest-mismatch: error
+
+      - name: Build the Windows x64 preflight harness
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ((git rev-parse HEAD) -cne $env:GITHUB_SHA) {
+            throw 'The checkout does not match the candidate source.'
+          }
+          $bundle = Join-Path $env:RUNNER_TEMP 'numera-owner-preflight'
+          $candidatePath = Join-Path $bundle 'candidate-manifest.json'
+          $candidate = Get-Content $candidatePath -Raw -Encoding utf8 | ConvertFrom-Json
+          if ($candidate.schema_version -ne 1 -or $candidate.source_sha -cne $env:GITHUB_SHA -or
+              $candidate.owner_target.platform -cne 'windows-x64') {
+            throw 'The candidate manifest does not identify this Windows x64 owner payload.'
+          }
+
+          cargo rustc --locked -p xtask --bin numera-qualify -- -C strip=debuginfo
+          if ($LASTEXITCODE -ne 0) {
+            throw 'Could not build the preflight harness.'
+          }
+          $harness = Join-Path $bundle 'numera-qualify.exe'
+          Copy-Item 'target/debug/numera-qualify.exe' $harness
+          & $harness --version
+          if ($LASTEXITCODE -ne 0) {
+            throw 'The prebuilt harness could not start.'
+          }
+
+          $candidateDigest = (Get-FileHash $candidatePath -Algorithm SHA256).Hash.ToLowerInvariant()
+          $harnessDigest = (Get-FileHash $harness -Algorithm SHA256).Hash.ToLowerInvariant()
+          $windows = @($candidate.assets | Where-Object { $_.name -cmatch '^numera-wiz-[0-9]+\.[0-9]+\.[0-9]+-windows-x64\.zip$' })
+          if ($windows.Count -ne 1) {
+            throw 'The candidate does not identify one Windows x64 archive.'
+          }
+          $zip = Get-Item -LiteralPath (Join-Path (Join-Path $env:RUNNER_TEMP 'numera-owner-payload') $windows[0].name)
+          if ($zip.Length -ne $windows[0].bytes -or (Get-FileHash -LiteralPath $zip.FullName -Algorithm SHA256).Hash.ToLowerInvariant() -cne $windows[0].sha256) {
+            throw 'The Windows x64 ZIP differs from the verified candidate bytes.'
+          }
+          $application = Join-Path $env:RUNNER_TEMP 'numera-owner-application'
+          $fixtureRoot = Join-Path $bundle 'fixtures'
+          Expand-Archive -LiteralPath $zip.FullName -DestinationPath $application
+          & $harness --prepare-decode-fixtures $candidatePath $candidateDigest $application $fixtureRoot (Join-Path $env:RUNNER_TEMP 'numera-fixture-state')
+          if ($LASTEXITCODE -ne 0) {
+            throw 'The packaged CPU reference or fixture inspection failed.'
+          }
+          $fixtureDigest = (Get-FileHash (Join-Path $fixtureRoot 'decode-fixtures.json') -Algorithm SHA256).Hash.ToLowerInvariant()
+          [ordered]@{
+            schema_version = 1
+            source_sha = $env:GITHUB_SHA
+            candidate_sha256 = $candidateDigest
+            harness_sha256 = $harnessDigest
+            decode_fixtures_sha256 = $fixtureDigest
+            scope = 'owner_nvenc_nvdec_preflight'
+          } | ConvertTo-Json | Set-Content (Join-Path $bundle 'owner-preflight-manifest.json') -Encoding utf8
+          $bundleDigest = (Get-FileHash (Join-Path $bundle 'owner-preflight-manifest.json') -Algorithm SHA256).Hash.ToLowerInvariant()
+          "Prepared owner NVENC/NVDEC preflight for candidate $candidateDigest. Owner bundle manifest SHA-256: $bundleDigest." |
+            Add-Content $env:GITHUB_STEP_SUMMARY -Encoding utf8
+
+      - name: Retain the prebuilt preflight bundle
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: numera-owner-hardware-preflight
+          path: ${{ runner.temp }}/numera-owner-preflight/
+          if-no-files-found: error
+          retention-days: 30
+
+  source-obligations:
+    needs: identify
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Check out the exact candidate source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Derive required obligations from the original research files
+        shell: bash
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          cargo run --locked -p xtask -- release-source-obligations
+
+      - name: Retain required source coverage for qualification
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: numera-release-source-obligations
+          path: target/required-evidence-source-scope.json
+          if-no-files-found: error
+          retention-days: 30

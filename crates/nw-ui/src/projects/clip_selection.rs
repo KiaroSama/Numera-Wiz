@@ -4,6 +4,7 @@ use super::*;
 #[derive(Clone, Copy)]
 pub(super) enum ClipEdit {
     Move(Rational),
+    Slip(Rational),
     Trim { head: Rational, tail: Rational },
     Lift,
     SetLocked(bool),
@@ -17,34 +18,14 @@ impl WizApp {
             .is_some_and(|selection| selection.matches(group) && !selection.seeds.is_empty())
     }
     pub(super) fn project_edit_clips(&mut self, edit: ClipEdit, ctx: &egui::Context) {
-        if !self.project_ready() {
+        let Some(clip_ids) = self.project_clip_targets(matches!(edit, ClipEdit::SetLocked(_)))
+        else {
             return;
-        }
-        let group = self.projects.group.as_ref().expect("Ready group");
-        let clip_ids: Vec<String> = match &self.projects.clip_selection {
-            Some(selection) if !selection.matches(group) => return,
-            Some(selection) if !selection.seeds.is_empty() => {
-                selection.seeds.iter().cloned().collect()
-            }
-            _ => {
-                let (Some(id), Some(clip)) = (&group.view.clip, &group.clip) else {
-                    return;
-                };
-                if group.track.as_ref().is_none_or(|track| track.locked)
-                    || group
-                        .sequence
-                        .as_ref()
-                        .is_none_or(|sequence| sequence.locked)
-                    || (clip.locked && !matches!(edit, ClipEdit::SetLocked(_)))
-                {
-                    return;
-                }
-                vec![id.clone()]
-            }
         };
         // The owner validates the exact track and link closure for the captured IDs.
         let (command, mut params) = match edit {
             ClipEdit::Move(delta) => ("clips.move", json!({"delta":delta,"collision":"reject"})),
+            ClipEdit::Slip(delta) => ("clips.slip", json!({"delta":delta})),
             ClipEdit::Trim { head, tail } => ("clips.trim", json!({"head":head,"tail":tail})),
             ClipEdit::Lift => ("clips.remove", json!({"mode":"lift"})),
             ClipEdit::SetLocked(locked) => ("clips.set_locked", json!({"locked":locked})),
@@ -52,6 +33,36 @@ impl WizApp {
         params["clip_ids"] = json!(clip_ids);
         params["link_policy"] = json!("expand");
         self.mutate_project(command, params, ctx);
+    }
+    pub(super) fn project_clip_targets(&self, allow_clip_lock: bool) -> Option<Vec<String>> {
+        if !self.project_ready() {
+            return None;
+        }
+        let group = self.projects.group.as_ref()?;
+        if self.has_project_clip_selection(group) {
+            return self.project_clip_ids_for_navigation(group);
+        }
+        let clip = group.clip.as_ref()?;
+        if group.track.as_ref().is_none_or(|track| track.locked)
+            || group
+                .sequence
+                .as_ref()
+                .is_none_or(|sequence| sequence.locked)
+            || (clip.locked && !allow_clip_lock)
+        {
+            return None;
+        }
+        self.project_clip_ids_for_navigation(group)
+    }
+    pub(super) fn project_clip_ids_for_navigation(&self, group: &Group) -> Option<Vec<String>> {
+        match &self.projects.clip_selection {
+            Some(selection) if !selection.matches(group) => None,
+            Some(selection) if !selection.seeds.is_empty() => {
+                Some(selection.seeds.iter().cloned().collect())
+            }
+            _ if group.clip.is_some() => group.view.clip.clone().map(|id| vec![id]),
+            _ => None,
+        }
     }
     pub(super) fn project_toggle_clip_seed(&mut self, id: &str) {
         if !self.project_ready() {

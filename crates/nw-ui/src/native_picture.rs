@@ -4,6 +4,7 @@ use std::sync::{
     Arc, Mutex,
     atomic::{AtomicBool, Ordering},
 };
+use std::time::Instant;
 
 pub struct NativePictureFrame {
     pub width: usize,
@@ -16,6 +17,14 @@ pub struct NativePictureFrame {
 struct Slot {
     frame: Option<NativePictureFrame>,
     outcome: Option<Result<(), String>>,
+    display_until: Option<Instant>,
+}
+
+impl Slot {
+    fn display_allowed(&self) -> bool {
+        self.display_until
+            .is_none_or(|until| Instant::now() < until)
+    }
 }
 
 #[derive(Clone, Default)]
@@ -27,11 +36,32 @@ pub struct NativePictureMailbox {
 impl NativePictureMailbox {
     pub fn publish(&self, frame: NativePictureFrame) {
         if !self.cancelled() {
-            self.slot
+            let mut slot = self
+                .slot
                 .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .frame = Some(frame);
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if slot.display_allowed() {
+                slot.frame = Some(frame);
+            }
         }
+    }
+
+    pub fn set_display_deadline(&self, until: Instant) {
+        let mut slot = self
+            .slot
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        slot.display_until = Some(until);
+        if !slot.display_allowed() {
+            slot.frame = None;
+        }
+    }
+
+    pub fn display_allowed(&self) -> bool {
+        self.slot
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .display_allowed()
     }
 
     pub fn finish(&self, result: Result<(), String>) {
@@ -46,7 +76,8 @@ impl NativePictureMailbox {
             .slot
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        (slot.frame.take(), slot.outcome.take())
+        let frame = slot.frame.take().filter(|_| slot.display_allowed());
+        (frame, slot.outcome.take())
     }
 
     pub fn cancelled(&self) -> bool {

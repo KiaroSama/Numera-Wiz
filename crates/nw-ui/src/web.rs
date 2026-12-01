@@ -89,6 +89,26 @@ impl CommandClient for BrowserClient {
             reply(result);
         });
     }
+    fn save_program_preview(
+        &self,
+        capture: Request,
+        control: Arc<nw_domain::download::SaveControl>,
+        reply: DocumentReply,
+    ) {
+        let picker = download::select_program_destination();
+        let origin = self.origin.clone();
+        let bearer = self.bearer.clone();
+        wasm_bindgen_futures::spawn_local(async move {
+            let _session = nw_domain::download::SaveSession(control.clone());
+            let result = match picker {
+                Ok(picker) => {
+                    download::save_program(&origin, &bearer, capture, picker, &control).await
+                }
+                Err(error) => Err(error),
+            };
+            reply(result);
+        });
+    }
     fn send(&self, request: Request, reply: Reply) {
         let origin = self.origin.clone();
         let bearer = self.bearer.clone();

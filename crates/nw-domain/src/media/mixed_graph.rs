@@ -112,6 +112,10 @@ fn validate_capture(capture: &MixedCapture) -> Result<()> {
         for clip in &track.clips {
             clip.sequence_range.validate()?;
             clip.source_range.validate()?;
+            projects::effects::validate_stack(&clip.picture_effects)?;
+            if track.kind != TrackKind::Video && !clip.picture_effects.is_empty() {
+                return Err(invalid("Picture effects require a video occurrence"));
+            }
             if !facts.contains(&clip.id)
                 || !facts.contains(&clip.source_id)
                 || !clip_ids.insert(&clip.id)

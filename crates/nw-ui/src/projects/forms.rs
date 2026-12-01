@@ -1,6 +1,8 @@
 //! Human input strings become exact canonical parameters once, at the click.
 use super::*;
-use nw_domain::projects::{SequenceInput, SequenceSettings, TrackInput, TrackKind};
+use nw_domain::projects::{
+    PlaceSourceClock, SequenceInput, SequenceSettings, TrackInput, TrackKind,
+};
 
 #[derive(Clone)]
 pub(super) struct ExactForm {
@@ -59,6 +61,7 @@ pub(super) struct Forms {
     pub duration: ExactForm,
     pub source_start: ExactForm,
     pub source_end: ExactForm,
+    pub asset_relative: bool,
     pub sequence_start: ExactForm,
     pub delta: ExactForm,
     pub split: ExactForm,
@@ -99,6 +102,7 @@ impl Default for Forms {
             duration: ExactForm::new("4", "1"),
             source_start: ExactForm::new("0", "1"),
             source_end: ExactForm::new("4", "1"),
+            asset_relative: false,
             sequence_start: ExactForm::new("0", "1"),
             delta: ExactForm::new("2", "1"),
             split: ExactForm::new("4", "1"),
@@ -206,10 +210,12 @@ impl Forms {
             }
             json!({"kind":"solid_color","rgba":rgba,"duration":self.duration.value()?})
         };
-        Ok(
-            json!({"sequence_id":sequence,"track_id":track,"source":source,
+        let mut params = json!({"sequence_id":sequence,"track_id":track,"source":source,
             "source_range":{"start":self.source_start.value()?,"end":self.source_end.value()?},
-            "sequence_start":self.sequence_start.value()?,"collision":"reject"}),
-        )
+            "sequence_start":self.sequence_start.value()?,"collision":"reject"});
+        if self.registered && self.asset_relative {
+            params["source_clock"] = json!(PlaceSourceClock::AssetRelative);
+        }
+        Ok(params)
     }
 }

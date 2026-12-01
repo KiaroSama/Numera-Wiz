@@ -20,6 +20,7 @@ mod packet_cut;
 mod preview;
 mod projects;
 mod reference;
+mod scenes;
 mod subtitle_burn;
 mod track_append;
 mod video_retime;
@@ -73,6 +74,11 @@ enum Action {
     AleDocument,
     ClearCapabilities,
     ProbePath,
+    SceneCandidates,
+    ProjectSceneCandidates(u64),
+    ProjectNote,
+    ProjectAssetLog,
+    ShortcutMap,
     ArtifactManifest,
     SelectionReport(u64),
     BatchOutput(u64, usize),
@@ -147,6 +153,7 @@ pub struct WizApp {
     selected: Option<String>,
     source: String,
     source_probe: Option<SourceProbe>,
+    scenes: scenes::Scenes,
     output: String,
     output_needed: bool,
     intent: CleanIntent,
@@ -334,6 +341,7 @@ impl WizApp {
             selected: None,
             source: String::new(),
             source_probe: None,
+            scenes: scenes::Scenes::default(),
             output: String::new(),
             output_needed: false,
             file_times: nw_domain::file_times::FileTimeRequest::default(),
@@ -562,7 +570,11 @@ impl WizApp {
             }
             Action::Scope => self.deferred.is_some(),
             _ if self.command_workspace.open => false,
-            Action::Project(_) => self.projects.active,
+            Action::Project(_)
+            | Action::ProjectSceneCandidates(_)
+            | Action::ProjectNote
+            | Action::ProjectAssetLog
+            | Action::ShortcutMap => self.projects.active,
             Action::SourcePreview if self.projects.active => self.project_monitor_asset().is_some(),
             #[cfg(target_arch = "wasm32")]
             Action::SourceSegment if self.projects.active => self.project_monitor_asset().is_some(),
@@ -799,6 +811,13 @@ impl WizApp {
                     self.receive_project(action, result, request, receipt.as_deref(), ctx)?;
                 }
                 Action::CommandCatalog => self.command_workspace.accept_catalog(result)?,
+                Action::ShortcutMap => self.projects.shortcuts.accept(
+                    result,
+                    receipt.as_deref(),
+                    completed.as_ref().is_some_and(|pending| {
+                        pending.request.command.id == nw_domain::shortcuts::UPDATE
+                    }),
+                )?,
                 Action::CommandSchema => self.command_workspace.accept_schema(result)?,
                 Action::CommandOutput => {
                     let request = &completed
@@ -829,6 +848,34 @@ impl WizApp {
                         report: serde_json::to_string_pretty(&result)
                             .map_err(|error| error.to_string())?,
                     });
+                }
+                Action::SceneCandidates => {
+                    let request = &completed
+                        .as_ref()
+                        .ok_or("Scene response has no captured request")?
+                        .request;
+                    self.receive_scenes(result, request)?;
+                }
+                Action::ProjectSceneCandidates(generation) => {
+                    let request = &completed
+                        .as_ref()
+                        .ok_or("Scene response has no captured request")?
+                        .request;
+                    self.receive_project_scenes(generation, result, request)?;
+                }
+                Action::ProjectNote => {
+                    let request = &completed
+                        .as_ref()
+                        .ok_or("Project note has no captured request")?
+                        .request;
+                    self.receive_project_note(result, request)?;
+                }
+                Action::ProjectAssetLog => {
+                    let request = &completed
+                        .as_ref()
+                        .ok_or("Asset log has no captured request")?
+                        .request;
+                    self.receive_project_asset_log(result, request)?;
                 }
                 Action::Assets => {
                     let page: SnapshotPage<AssetSummary> =
@@ -1520,6 +1567,7 @@ impl Drop for WizApp {
 }
 impl eframe::App for WizApp {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.projects.program_save.receive();
         let saved = self.save_inbox.lock().ok().and_then(|mut slot| slot.take());
         if let Some(saved) = saved {
             self.save_control = None;
@@ -1790,6 +1838,7 @@ impl eframe::App for WizApp {
                 self.media_join_panel(ui, &asset);
                 self.video_retime_panel(ui, &asset);
                 self.avc_export_panel(ui, &asset);
+                self.scenes_panel(ui, &asset);
             }
         });
         if !self.folder.open {

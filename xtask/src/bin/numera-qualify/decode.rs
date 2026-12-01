@@ -1,0 +1,500 @@
+//! Fixed NVDEC/CPU decode comparison and native application admission checks.
+use crate::windows::{hash_bytes, hash_file, read_document, run, run_app};
+use anyhow::{Context, Result, ensure};
+use base64::{Engine as _, engine::general_purpose::STANDARD};
+use serde_json::{Value, json};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    time::{Duration, Instant},
+};
+use tokio_util::sync::CancellationToken;
+
+pub(super) const WIDTH: usize = 256;
+pub(super) const HEIGHT: usize = 256;
+const FRAMES: usize = 6;
+const FILE_LIMIT: u64 = 1024 * 1024;
+const VIDEO_SOURCE: &str = "testsrc2=size=256x256:rate=24:duration=1";
+
+struct Case {
+    id: &'static str,
+    codec: &'static str,
+    encoder: &'static str,
+    cpu_decoder: &'static str,
+    depth: usize,
+}
+
+const CASES: [Case; 5] = [
+    Case {
+        id: "h264_8bit",
+        codec: "h264",
+        encoder: "libx264",
+        cpu_decoder: "h264",
+        depth: 8,
+    },
+    Case {
+        id: "hevc_8bit",
+        codec: "hevc",
+        encoder: "libx265",
+        cpu_decoder: "hevc",
+        depth: 8,
+    },
+    Case {
+        id: "hevc_10bit",
+        codec: "hevc",
+        encoder: "libx265",
+        cpu_decoder: "hevc",
+        depth: 10,
+    },
+    Case {
+        id: "av1_8bit",
+        codec: "av1",
+        encoder: "libsvtav1",
+        cpu_decoder: "libdav1d",
+        depth: 8,
+    },
+    Case {
+        id: "av1_10bit",
+        codec: "av1",
+        encoder: "libsvtav1",
+        cpu_decoder: "libdav1d",
+        depth: 10,
+    },
+];
+
+impl Case {
+    fn path(&self, root: &Path) -> PathBuf {
+        root.join(format!("{}.mkv", self.id))
+    }
+    fn planar(&self) -> &'static str {
+        match self.depth {
+            8 => "yuv420p",
+            _ => "yuv420p10le",
+        }
+    }
+    fn download_filter(&self) -> &'static str {
+        match self.depth {
+            8 => "hwdownload,format=nv12,format=yuv420p",
+            _ => "hwdownload,format=p010le,format=yuv420p10le",
+        }
+    }
+    fn byte_count(&self) -> usize {
+        WIDTH * HEIGHT * 3 / 2 * FRAMES * self.depth.div_ceil(8)
+    }
+}
+
+fn path_text(path: &Path) -> Result<&str> {
+    path.to_str().context("Fixture path must use UTF-8")
+}
+
+fn identity(path: &Path) -> Result<Value> {
+    let (bytes, digest) = hash_file(path)?;
+    ensure!(bytes <= FILE_LIMIT, "Decode fixture exceeds its size bound");
+    Ok(json!({"bytes": bytes, "sha256": digest}))
+}
+
+async fn probe(ffprobe: &Path, input: &Path, case: &Case) -> Result<Value> {
+    let args = [
+        "-v", "error", "-count_packets", "-show_entries",
+        "stream=codec_name,codec_type,profile,width,height,pix_fmt,avg_frame_rate,nb_read_packets,color_range,color_space,color_transfer,color_primaries",
+        "-of", "json", "-i", path_text(input)?,
+    ].map(String::from);
+    let probe: Value = serde_json::from_slice(&run(ffprobe, &args, 15, 16 * 1024).await?)?;
+    let streams = probe["streams"]
+        .as_array()
+        .context("Fixture stream inventory missing")?;
+    ensure!(streams.len() == 1, "Fixture must contain one video stream");
+    let stream = &streams[0];
+    ensure!(
+        stream["codec_name"] == case.codec
+            && stream["codec_type"] == "video"
+            && stream["width"] == WIDTH
+            && stream["height"] == HEIGHT
+            && stream["pix_fmt"] == case.planar()
+            && stream["avg_frame_rate"] == "24/1"
+            && stream["nb_read_packets"] == FRAMES.to_string()
+            && stream["color_range"] == "tv"
+            && stream["color_space"] == "bt709"
+            && stream["color_transfer"] == "bt709"
+            && stream["color_primaries"] == "bt709",
+        "Fixture codec, bit depth, packet count, cadence or color metadata differs"
+    );
+    Ok(stream.clone())
+}
+
+#[derive(Clone, Copy)]
+enum PathKind {
+    Cpu,
+    Cuda,
+    CpuWithCudaFilter,
+}
+
+fn decode_args(case: &Case, input: &Path, path: PathKind) -> Result<Vec<String>> {
+    let mut args = vec![
+        "-hide_banner",
+        "-nostdin",
+        "-v",
+        "error",
+        "-xerror",
+        "-filter_threads",
+        "1",
+    ];
+    let decoder = match path {
+        PathKind::Cuda => {
+            args.extend([
+                "-init_hw_device",
+                "cuda=qualified:0",
+                "-hwaccel",
+                "cuda",
+                "-hwaccel_device",
+                "qualified",
+                "-hwaccel_output_format",
+                "cuda",
+            ]);
+            case.codec
+        }
+        PathKind::Cpu | PathKind::CpuWithCudaFilter => {
+            args.extend(["-hwaccel", "none"]);
+            case.cpu_decoder
+        }
+    };
+    args.extend([
+        "-threads",
+        "2",
+        "-c:v",
+        decoder,
+        "-i",
+        path_text(input)?,
+        "-map",
+        "0:v:0",
+        "-an",
+    ]);
+    if !matches!(path, PathKind::Cpu) {
+        args.extend(["-vf", case.download_filter()]);
+    }
+    args.extend([
+        "-frames:v",
+        "6",
+        "-fps_mode",
+        "passthrough",
+        "-pix_fmt",
+        case.planar(),
+        "-threads",
+        "1",
+        "-c:v",
+        "rawvideo",
+        "-f",
+        "rawvideo",
+        "pipe:1",
+    ]);
+    Ok(args.into_iter().map(String::from).collect())
+}
+
+async fn decode(ffmpeg: &Path, case: &Case, input: &Path, path: PathKind) -> Result<Vec<u8>> {
+    let args = decode_args(case, input, path)?;
+    let frames = run(ffmpeg, &args, 30, case.byte_count()).await?;
+    ensure!(
+        frames.len() == case.byte_count(),
+        "Decoded frame count or pixel layout differs"
+    );
+    Ok(frames)
+}
+
+pub(super) fn h264_fixture(root: &Path) -> PathBuf {
+    CASES[0].path(root)
+}
+
+pub(super) async fn h264_stream(ffprobe: &Path, input: &Path) -> Result<Value> {
+    let stream = probe(ffprobe, input, &CASES[0]).await?;
+    ensure!(
+        stream["profile"] == "High",
+        "GPU output did not use the reviewed H.264 High profile"
+    );
+    Ok(stream)
+}
+
+pub(super) async fn h264_pixels(ffmpeg: &Path, input: &Path) -> Result<Vec<u8>> {
+    decode(ffmpeg, &CASES[0], input, PathKind::Cpu).await
+}
+
+async fn reject_software_surface(ffmpeg: &Path, case: &Case, input: &Path) -> Result<()> {
+    let args = decode_args(case, input, PathKind::CpuWithCudaFilter)?;
+    let failure = nw_platform::process::run(
+        ffmpeg,
+        &args,
+        Duration::from_secs(20),
+        case.byte_count(),
+        CancellationToken::new(),
+    )
+    .await
+    .err()
+    .context("Software decoder unexpectedly met CUDA-only filter policy")?;
+    ensure!(
+        failure.code == "PROCESS_FAILED"
+            && (failure
+                .message
+                .contains("Impossible to convert between the formats")
+                || failure
+                    .message
+                    .contains("input must have a hardware frame reference")),
+        "Software negative control failed outside the CUDA-only filter boundary"
+    );
+    Ok(())
+}
+
+pub(super) async fn prepare(
+    ffmpeg: &Path,
+    ffprobe: &Path,
+    output: &Path,
+    candidate: &str,
+) -> Result<()> {
+    let mut fixtures = Vec::with_capacity(CASES.len());
+    for case in &CASES {
+        let input = case.path(output);
+        let mut args = vec![
+            "-hide_banner",
+            "-nostdin",
+            "-v",
+            "error",
+            "-xerror",
+            "-n",
+            "-filter_threads",
+            "1",
+            "-f",
+            "lavfi",
+            "-i",
+            VIDEO_SOURCE,
+            "-an",
+            "-frames:v",
+            "6",
+            "-c:v",
+            case.encoder,
+            "-threads",
+            "2",
+            "-pix_fmt",
+            case.planar(),
+            "-colorspace",
+            "bt709",
+            "-color_trc",
+            "bt709",
+            "-color_primaries",
+            "bt709",
+            "-color_range",
+            "tv",
+        ];
+        match case.encoder {
+            "libsvtav1" => args.extend(["-preset", "12", "-svtav1-params", "lp=1"]),
+            "libx264" | "libx265" => args.extend(["-preset", "ultrafast"]),
+            _ => anyhow::bail!("Unexpected synthetic fixture encoder"),
+        }
+        args.push(path_text(&input)?);
+        let args = args.into_iter().map(String::from).collect::<Vec<_>>();
+        run(ffmpeg, &args, 60, 8192).await?;
+        let stream = probe(ffprobe, &input, case).await?;
+        let reference = decode(ffmpeg, case, &input, PathKind::Cpu).await?;
+        fixtures.push(json!({
+            "id": case.id, "encoded": identity(&input)?, "stream": stream,
+            "cpu_reference_sha256": hash_bytes(&reference), "decoded_bytes": reference.len()
+        }));
+    }
+    let manifest =
+        json!({"schema_version": 1, "candidate_sha256": candidate, "fixtures": fixtures});
+    fs::write(
+        output.join("decode-fixtures.json"),
+        serde_json::to_vec_pretty(&manifest)?,
+    )?;
+    Ok(())
+}
+
+pub(super) fn load_fixtures(root: &Path, candidate: &str, expected: &str) -> Result<Vec<Value>> {
+    let bytes = read_document(&root.join("decode-fixtures.json"))?;
+    ensure!(
+        hash_bytes(&bytes) == expected,
+        "Decode corpus manifest checksum mismatch"
+    );
+    let manifest: Value = serde_json::from_slice(&bytes)?;
+    ensure!(
+        manifest["schema_version"] == 1 && manifest["candidate_sha256"] == candidate,
+        "Decode corpus belongs to a different candidate"
+    );
+    let rows = manifest["fixtures"]
+        .as_array()
+        .context("Missing decode fixtures")?;
+    ensure!(rows.len() == CASES.len(), "Unexpected decode fixture count");
+    for (case, fixture) in CASES.iter().zip(rows) {
+        let input = case.path(root);
+        ensure!(
+            fixture["id"] == case.id
+                && fixture["encoded"] == identity(&input)?
+                && fixture["decoded_bytes"] == case.byte_count(),
+            "Fixture does not match the identified case or encoded digest"
+        );
+    }
+    Ok(rows.clone())
+}
+
+async fn check_native_boundaries(
+    app: &Path,
+    state: &Path,
+    case: &Case,
+    input: &Path,
+    scope: &str,
+    expected: &Value,
+) -> Result<String> {
+    let registered = run_app(
+        app,
+        state,
+        &[
+            "assets",
+            "register",
+            path_text(input)?,
+            "--replay-scope",
+            scope,
+            "--idempotency-key",
+            case.id,
+        ],
+    )
+    .await?;
+    let streams = &registered["probe"]["streams"];
+    let stream = &streams[0];
+    ensure!(
+        registered["identity"]["sha256"] == *expected
+            && stream["codec"] == case.codec
+            && stream["kind"] == "video"
+            && stream["index"] == 0
+            && streams.as_array().is_some_and(|streams| streams.len() == 1),
+        "Native source admission returned a different fixture or video codec"
+    );
+    let id = registered["id"]
+        .as_str()
+        .context("Missing registered asset ID")?;
+    let preview = run_app(
+        app,
+        state,
+        &[
+            "media",
+            "preview-frame",
+            "--asset",
+            id,
+            "--stream",
+            "0",
+            "--frame",
+            "0",
+        ],
+    )
+    .await?;
+    let bytes = STANDARD.decode(
+        preview["rgba_base64"]
+            .as_str()
+            .context("Missing native preview pixels")?,
+    )?;
+    let width = nw_domain::preview::WIDTH;
+    let height = nw_domain::preview::HEIGHT;
+    ensure!(
+        preview["asset_id"] == id
+            && preview["source_sha256"] == *expected
+            && preview["stream_index"] == 0
+            && preview["frame"] == 0
+            && preview["width"] == width
+            && preview["height"] == height
+            && bytes.len() == width * height * 4,
+        "Native preview differs from the registered fixture or expected output geometry"
+    );
+    let first_row = bytes.chunks_exact(4).take(width);
+    ensure!(
+        first_row
+            .clone()
+            .take(10)
+            .all(|pixel| pixel == [0, 0, 0, 255])
+            && first_row
+                .skip(width - 10)
+                .all(|pixel| pixel == [0, 0, 0, 255])
+            && bytes.chunks_exact(4).all(|pixel| pixel[3] == 255)
+            && bytes
+                .chunks_exact(4)
+                .any(|pixel| pixel[0].abs_diff(pixel[1]) >= 16),
+        "Native square fixture is missing opaque padding or colored test pixels"
+    );
+    Ok(hash_bytes(&bytes))
+}
+
+pub(super) struct Runtime<'a> {
+    pub app: &'a Path,
+    pub state: &'a Path,
+    pub ffmpeg: &'a Path,
+    pub ffprobe: &'a Path,
+}
+
+pub(super) async fn exercise(
+    runtime: Runtime<'_>,
+    root: &Path,
+    fixtures: &[Value],
+) -> Result<Vec<Value>> {
+    let scope = run_app(
+        runtime.app,
+        runtime.state,
+        &["access", "replay-scope", "create", "--json"],
+    )
+    .await?;
+    let scope = scope["replay_scope"]
+        .as_str()
+        .context("Missing qualification replay scope")?;
+    let mut outcomes = Vec::with_capacity(CASES.len());
+    for (case, fixture) in CASES.iter().zip(fixtures) {
+        let started = Instant::now();
+        let input = case.path(root);
+        let mut attempted_cuda = false;
+        let result: Result<Value> = async {
+            let stream = probe(runtime.ffprobe, &input, case).await?;
+            ensure!(
+                fixture["stream"] == stream,
+                "Fixture stream metadata changed"
+            );
+            let preview = check_native_boundaries(
+                runtime.app,
+                runtime.state,
+                case,
+                &input,
+                scope,
+                &fixture["encoded"]["sha256"],
+            )
+            .await?;
+            let reference = decode(runtime.ffmpeg, case, &input, PathKind::Cpu).await?;
+            let reference_digest = hash_bytes(&reference);
+            ensure!(
+                fixture["cpu_reference_sha256"] == reference_digest,
+                "CPU reference changed"
+            );
+            reject_software_surface(runtime.ffmpeg, case, &input).await?;
+            attempted_cuda = true;
+            let native = decode(runtime.ffmpeg, case, &input, PathKind::Cuda).await?;
+            let native_digest = hash_bytes(&native);
+            ensure!(
+                native == reference,
+                "CUDA NVDEC frame digest {native_digest} differs from CPU reference {reference_digest}"
+            );
+            let plan = decode_args(case, Path::new("<verified-fixture>"), PathKind::Cuda)?;
+            Ok(json!({
+                "status": "supported_and_passed", "codec": case.codec, "bit_depth": case.depth,
+                "stream": stream, "native_preview_rgba_sha256": preview,
+                "cpu_reference_sha256": reference_digest, "cuda_frame_sha256": native_digest,
+                "decoded_bytes": native.len(), "software_surface_rejected": true,
+                "cuda_command_plan_sha256": hash_bytes(&serde_json::to_vec(&plan)?)
+            }))
+        }
+        .await;
+        let mut observation = result.unwrap_or_else(|error| {
+            let status = if attempted_cuda {
+                "supported_but_failed"
+            } else {
+                "not_run"
+            };
+            json!({"status": status, "reason": error.to_string()})
+        });
+        observation["id"] = json!(case.id);
+        observation["fixture_sha256"] = fixture["encoded"]["sha256"].clone();
+        observation["elapsed_ms"] = json!(started.elapsed().as_millis());
+        outcomes.push(observation);
+    }
+    Ok(outcomes)
+}

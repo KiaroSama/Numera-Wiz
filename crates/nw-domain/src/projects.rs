@@ -1,8 +1,11 @@
 //! Exact, bounded project records. Payload JSON remains opaque until a known codec is needed.
+pub mod asset_log;
 pub mod authorization;
 pub mod contracts;
 pub mod edit;
+pub mod effects;
 mod json;
+pub mod notes;
 pub mod views;
 pub mod wave_projection;
 use crate::{DomainError, Result, time::Rational};
@@ -558,8 +561,54 @@ impl EntityEnvelope {
     }
     pub fn known(&self) -> bool {
         self.envelope_version == 1
-            && (self.kind_version == 1 || self.gain_track_codec())
+            && (self.kind_version == 1 || self.gain_track_codec() || self.clip_effects_codec())
             && KNOWN_ENTITY_KINDS.contains(&self.kind.as_str())
+    }
+    pub fn clip_effects_codec(&self) -> bool {
+        self.kind == "clip"
+            && self.kind_version == 2
+            && self
+                .extensions
+                .contains_key(effects::CLIP_EFFECTS_EXTENSION)
+    }
+    pub fn clip_effects(&self) -> Result<Vec<effects::ClipEffect>> {
+        let Some(raw) = self.extensions.get(effects::CLIP_EFFECTS_EXTENSION) else {
+            return Ok(Vec::new());
+        };
+        if !self.clip_effects_codec() {
+            return Err(invalid(
+                "Clip effect stack requires the version 2 clip codec",
+            ));
+        }
+        let stack: Vec<effects::ClipEffect> =
+            serde_json::from_str(raw.get()).map_err(|error| invalid(error.to_string()))?;
+        if stack.is_empty() {
+            return Err(invalid(
+                "An empty effect stack uses the original clip codec",
+            ));
+        }
+        effects::validate_stack(&stack)?;
+        Ok(stack)
+    }
+    pub fn set_clip_effects(&mut self, stack: &[effects::ClipEffect]) -> Result<()> {
+        if self.kind != "clip" || !self.known() {
+            return Err(invalid(
+                "A supported clip entity is required for an effect stack",
+            ));
+        }
+        effects::validate_stack(stack)?;
+        if stack.is_empty() {
+            self.kind_version = 1;
+            self.extensions.remove(effects::CLIP_EFFECTS_EXTENSION);
+        } else {
+            self.kind_version = 2;
+            self.extensions.insert(
+                effects::CLIP_EFFECTS_EXTENSION.into(),
+                serde_json::value::to_raw_value(stack)
+                    .map_err(|error| invalid(error.to_string()))?,
+            );
+        }
+        Ok(())
     }
     fn gain_track_codec(&self) -> bool {
         self.kind == "track"
@@ -612,6 +661,13 @@ impl EntityEnvelope {
         if self.gain_track_codec() {
             self.track_gain_centidb()?;
         }
+        if self.kind == "clip"
+            && self
+                .extensions
+                .contains_key(effects::CLIP_EFFECTS_EXTENSION)
+        {
+            self.clip_effects()?;
+        }
         if self.enabled && !self.known() && self.semantic_scope != "annotation" {
             return Err(DomainError::new(
                 "UNSUPPORTED_SEMANTIC_NODE",
@@ -623,7 +679,7 @@ impl EntityEnvelope {
     pub fn payload<T: DeserializeOwned>(&self, kind: &str) -> Result<T> {
         self.validate()?;
         if self.envelope_version != 1
-            || (self.kind_version != 1 && !self.gain_track_codec())
+            || (self.kind_version != 1 && !self.gain_track_codec() && !self.clip_effects_codec())
             || self.kind != kind
         {
             return Err(DomainError::new(
@@ -766,6 +822,8 @@ pub enum SourceBinding {
         stream_index: u32,
         media_kind: TrackKind,
         extent_verification: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        scene_range: Option<SourceSpan>,
     },
 }
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -792,6 +850,11 @@ pub enum PlaceSource {
     SolidColor { rgba: [f64; 4], duration: Rational },
     Registered { asset_id: String, stream_index: u32 },
 }
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum PlaceSourceClock {
+    AssetRelative,
+}
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct PlaceInput {
@@ -799,8 +862,96 @@ pub struct PlaceInput {
     pub track_id: EntityId,
     pub source: PlaceSource,
     pub source_range: SourceSpan,
+    /// Asset-relative seconds for registered media. Omission preserves the original presentation clock.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_clock: Option<PlaceSourceClock>,
     pub sequence_start: Rational,
     pub collision: String,
+}
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum SourcePatchCollision {
+    Reject,
+    Insert,
+    Overwrite,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SourcePatch {
+    pub stream_index: u32,
+    pub track_id: EntityId,
+    pub source_range: SourceSpan,
+    pub offset: Rational,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PlacePatchedInput {
+    pub sequence_id: EntityId,
+    pub asset_id: String,
+    pub sequence_start: Rational,
+    #[schemars(length(min = 1, max = 8))]
+    pub patches: Vec<SourcePatch>,
+    pub collision: SourcePatchCollision,
+    /// Additional captured tracks to open together in an insert.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(length(max = 16), extend("uniqueItems" = true))]
+    pub sync_track_ids: Vec<EntityId>,
+    /// Exact sequence markers participating in an insert. Other markers stay fixed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(length(max = 16), extend("uniqueItems" = true))]
+    pub shift_marker_ids: Vec<EntityId>,
+}
+impl PlacePatchedInput {
+    pub fn validate(&self) -> Result<()> {
+        validate_id(&self.asset_id)?;
+        if !(1..=8).contains(&self.patches.len())
+            || self.sync_track_ids.len() > 16
+            || self.shift_marker_ids.len() > 16
+        {
+            return Err(limit(
+                "Choose 1–8 source patches and at most 16 sync tracks or markers",
+            ));
+        }
+        if self.sequence_start < Rational::ZERO
+            || (self.collision != SourcePatchCollision::Insert
+                && (!self.sync_track_ids.is_empty() || !self.shift_marker_ids.is_empty()))
+        {
+            return Err(invalid(
+                "Sync tracks and shifted markers apply only to insert at a nonnegative position",
+            ));
+        }
+        let mut tracks = std::collections::BTreeSet::new();
+        let mut streams = std::collections::BTreeSet::new();
+        for patch in &self.patches {
+            if patch.offset < Rational::ZERO || patch.source_range.start < Rational::ZERO {
+                return Err(invalid(
+                    "Source ranges and offsets use nonnegative asset-relative seconds",
+                ));
+            }
+            patch.source_range.duration()?;
+            if !tracks.insert(&patch.track_id) || !streams.insert(patch.stream_index) {
+                return Err(invalid(
+                    "Each source patch needs a distinct stream and destination track",
+                ));
+            }
+        }
+        if self
+            .sync_track_ids
+            .iter()
+            .any(|track| !tracks.insert(track))
+            || self
+                .shift_marker_ids
+                .iter()
+                .collect::<std::collections::BTreeSet<_>>()
+                .len()
+                != self.shift_marker_ids.len()
+        {
+            return Err(invalid(
+                "Additional sync tracks and shifted markers must be distinct",
+            ));
+        }
+        Ok(())
+    }
 }
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -809,6 +960,9 @@ pub struct MoveInput {
     pub delta: Rational,
     pub collision: String,
     pub link_policy: String,
+    /// Relocate one explicitly selected clip within this sequence. Linked companions keep their tracks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_track_id: Option<EntityId>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]

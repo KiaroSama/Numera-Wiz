@@ -104,6 +104,21 @@ fn asset_clock(asset: &Asset, selected_index: u32) -> Result<(Rational, Rational
     Ok((time_base, stream_start, asset_origin))
 }
 
+/// Translate an independently observed original timestamp onto the existing clip source clock.
+pub fn asset_relative_source_time(
+    asset: &Asset,
+    stream_index: u32,
+    original: Rational,
+) -> Result<Rational> {
+    let (_, stream_start, asset_origin) = asset_clock(asset, stream_index)?;
+    if original < stream_start {
+        return Err(incompatible(
+            "The observed point precedes the selected stream",
+        ));
+    }
+    original.checked_sub(asset_origin)
+}
+
 /// Return the probe-declared interval on the same asset clock used by timeline renders.
 pub fn declared_relative_stream_window(
     asset: &Asset,

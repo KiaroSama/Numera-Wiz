@@ -325,6 +325,7 @@ fn retained_reference_branch() {
                     end: duration,
                 },
                 sequence_start: Rational::new(index * 4, 1).unwrap(),
+                source_clock: None,
                 collision: "reject".into(),
             }),
             SourceBinding::SolidColor {
@@ -342,6 +343,7 @@ fn retained_reference_branch() {
             delta: Rational::new(1, 4).unwrap(),
             collision: "reject".into(),
             link_policy: "expand".into(),
+            target_track_id: None,
         }));
     }
     let history = store
@@ -379,6 +381,7 @@ fn retained_reference_branch() {
         delta: Rational::new(1, 4).unwrap(),
         collision: "reject".into(),
         link_policy: "expand".into(),
+        target_track_id: None,
     };
     let (request, prepared) = fixture.prepare(ProjectEditIntent::Move(intent.clone()));
     let result =

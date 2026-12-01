@@ -47,6 +47,32 @@ impl TrackExport {
 
 #[derive(Subcommand)]
 pub enum Timeline {
+    /// Apply selected original source ticks from a reviewed scene scan.
+    ApplyScenes {
+        #[command(flatten)]
+        context: super::projects::WriteContext,
+        #[arg(long)]
+        clip: String,
+        #[arg(long, value_parser = ["cuts", "markers", "subclips"])]
+        mode: String,
+        #[arg(long)]
+        report: PathBuf,
+        #[arg(long = "tick", required = true, allow_negative_numbers = true)]
+        ticks: Vec<String>,
+    },
+    /// Place a retained scene subclip on the selected track.
+    PlaceSceneSubclip {
+        #[command(flatten)]
+        context: super::projects::WriteContext,
+        #[arg(long)]
+        subclip: String,
+        #[arg(long)]
+        sequence: String,
+        #[arg(long)]
+        track: String,
+        #[arg(long)]
+        at: String,
+    },
     /// Close an empty range on the selected tracks and move the later clips left.
     RemoveGap {
         #[command(flatten)]
@@ -121,9 +147,12 @@ pub enum Timeline {
         start: String,
         #[arg(long)]
         end: String,
-        /// Return the continuous playback request for the visible range.
+        /// Select continuous playback for the requested range.
         #[arg(long)]
         continuous: bool,
+        /// Save the verified preview to a new client file.
+        #[arg(long, value_name = "MP4")]
+        out: Option<PathBuf>,
     },
     /// Review a lossless FFV1/PCM export.
     Render {
@@ -148,6 +177,48 @@ pub enum Timeline {
 impl Timeline {
     pub(super) fn prepare(self) -> Result<Request> {
         match self {
+            Self::PlaceSceneSubclip {
+                context,
+                subclip,
+                sequence,
+                track,
+                at,
+            } => {
+                use nw_domain::scene_analysis::{self, PlaceSubclip};
+                let input = PlaceSubclip {
+                    subclip_id: model::EntityId::parse(subclip)?,
+                    sequence_id: model::EntityId::parse(sequence)?,
+                    track_id: model::EntityId::parse(track)?,
+                    sequence_start: scene_analysis::parse_time(&at)?,
+                };
+                context.request(scene_analysis::PLACE_COMMAND, serde_json::to_value(input)?)
+            }
+            Self::ApplyScenes {
+                context,
+                clip,
+                mode,
+                report,
+                ticks,
+            } => {
+                use nw_domain::scene_analysis::{self, ApplyInput, Report};
+                let raw = read_cut_file(
+                    report,
+                    commands::MAX_COMMAND_BYTES,
+                    "Scene report exceeds 1 MiB",
+                )?;
+                let json = commands::decode_json(&raw)?;
+                let report: Report = commands::parse(json.get("result").cloned().unwrap_or(json))?;
+                let input = ApplyInput {
+                    clip_id: model::EntityId::parse(clip)?,
+                    mode: commands::parse(json!(mode))?,
+                    selection: report.selection.clone(),
+                    source_sha256: report.source_sha256.clone(),
+                    ffmpeg_sha256: report.ffmpeg_sha256.clone(),
+                    ticks,
+                };
+                input.verified_points(&report)?;
+                context.request(scene_analysis::APPLY_COMMAND, serde_json::to_value(input)?)
+            }
             Self::RemoveGap {
                 context,
                 sequence,
@@ -207,6 +278,7 @@ impl Timeline {
                 start,
                 end,
                 continuous,
+                ..
             } => {
                 model::validate_id(&project)?;
                 let input = nw_domain::preview::ProgramSegmentInput {

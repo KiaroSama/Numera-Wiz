@@ -26,6 +26,14 @@ pub struct CapturedTrack {
     pub clips: Vec<CapturedOccurrence>,
 }
 
+impl CapturedTrack {
+    pub fn has_picture_effects(&self) -> bool {
+        self.clips
+            .iter()
+            .any(|clip| !clip.picture_effects.is_empty())
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CapturedOccurrence {
@@ -36,6 +44,8 @@ pub struct CapturedOccurrence {
     pub source_range: TimeRange,
     pub rate: Rational,
     pub source: OccurrenceSource,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub picture_effects: Vec<projects::effects::ClipEffect>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -166,6 +176,10 @@ fn occurrence<R: RenderRead>(
             }
         }
     };
+    let picture_effects = entity.clip_effects()?;
+    if track.kind != TrackKind::Video && !picture_effects.is_empty() {
+        return Err(corrupt("Picture effect stack is attached to an audio clip"));
+    }
     let sequence_range = TimeRange {
         start: range.start.max(clip.sequence_start),
         end: range.end.min(end),
@@ -188,6 +202,7 @@ fn occurrence<R: RenderRead>(
         },
         rate: clip.rate,
         source,
+        picture_effects,
     }))
 }
 
@@ -229,6 +244,7 @@ fn capture_mixed_range<R: RenderRead>(
         header_raw.len(),
         sequence_id,
         selection,
+        true,
     )?;
     let mut tracks = Vec::new();
     let mut unique_tracks = BTreeSet::new();

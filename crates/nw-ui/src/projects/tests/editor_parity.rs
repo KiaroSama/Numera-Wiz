@@ -4,6 +4,235 @@ use super::*;
 pub(super) fn cases() {
     selected_clips_drive_shared_edits();
     timeline_export_modes_match_canonical_requests();
+    program_save_keeps_the_selected_range();
+    #[cfg(not(target_arch = "wasm32"))]
+    native_monitor_lease_discards_expired_pixels();
+    picture_effect_controls_match_canonical_requests();
+    signal_scope_requests_match_the_captured_frame();
+    signal_statistics_discard_an_older_frame();
+}
+
+fn signal_scope_requests_match_the_captured_frame() {
+    use crate::projects::signal_scopes::ScopeMode;
+    use nw_domain::scopes::{COMMAND, ScopeKind, ScopeRequest};
+    let (mut app, port, ctx) = group_selection_ready(1);
+    let at = Rational::new(1, 25).unwrap();
+    app.projects.forms.preview_at = forms::ExactForm::new("1", "25");
+    app.request_timeline_scope(ScopeMode::Raster(ScopeKind::LumaHistogram), &ctx)
+        .unwrap();
+    let (request, _) = port.pop();
+    let expected: ScopeRequest = serde_json::from_value(request.params.clone()).unwrap();
+    assert_eq!(request.command.id, COMMAND);
+    assert_eq!(request.project.as_ref().unwrap().id, PROJECT);
+    assert_eq!(expected.sequence_id.as_str(), SELECT_SEQUENCE);
+    assert_eq!(expected.at, at);
+    let pixels = vec![0; expected.kind.rgba_bytes()];
+    let result = json!({
+        "project_id":PROJECT,"selection":expected,
+        "interval":{"start":at,"end":Rational::new(2,25).unwrap()},
+        "origin":{"kind":"gap"},"original_source_pts":null,"signal_profile":"monitor_rgb8_to_bt709_limited",
+        "component_sha256":"a".repeat(64),"graph_sha256":"b".repeat(64),"monitor_rgba_sha256":"c".repeat(64),
+        "rgba_sha256":nw_domain::projects::hash(&pixels),"width":256,"height":128,"rgba_base64":STANDARD.encode(pixels),
+    });
+    app.accept_timeline_scope(&request, result.clone(), &ctx)
+        .unwrap();
+    assert!(app.projects.scope_image.is_some());
+    app.projects.scope_generation += 1;
+    assert!(
+        app.accept_timeline_scope(&request, result.clone(), &ctx)
+            .is_err()
+    );
+    let document = nw_domain::download::inline_document(COMMAND, &result)
+        .unwrap()
+        .unwrap();
+    assert!(document.bytes.starts_with(b"P7\nWIDTH 256\nHEIGHT 128\n"));
+}
+
+fn signal_statistics_discard_an_older_frame() {
+    use crate::projects::signal_scopes::ScopeMode;
+    use nw_domain::scopes::{STATISTICS_COMMAND, StatisticsRequest};
+    let (mut app, port, ctx) = group_selection_ready(1);
+    app.projects.forms.preview_at = forms::ExactForm::new("1", "25");
+    app.request_timeline_scope(ScopeMode::Statistics, &ctx)
+        .unwrap();
+    let (request, _) = port.pop();
+    assert_eq!(request.command.id, STATISTICS_COMMAND);
+    assert_eq!(request.project.as_ref().unwrap().id, PROJECT);
+    let selected: StatisticsRequest = serde_json::from_value(request.params.clone()).unwrap();
+    let result = json!({
+        "project_id":PROJECT, "selection":selected,
+        "interval":{"start":selected.at,"end":Rational::new(2,25).unwrap()},
+        "origin":{"kind":"gap"}, "original_source_pts":null,"signal_profile":"monitor_rgb8_to_bt709_limited",
+        "component_sha256":"a".repeat(64), "graph_sha256":"b".repeat(64),"monitor_rgba_sha256":"c".repeat(64),
+        "statistics":{
+            "y":{"min":16,"p10":16,"mean":16.0,"p90":16,"max":16},
+            "cb":{"min":128,"p10":128,"mean":128.0,"p90":128,"max":128},
+            "cr":{"min":128,"p10":128,"mean":128.0,"p90":128,"max":128},
+        },
+    });
+    app.accept_signal_statistics(&request, result.clone())
+        .unwrap();
+    assert!(app.projects.scope_statistics.is_some());
+    app.projects.forms.preview_at = forms::ExactForm::new("2", "25");
+    assert!(
+        app.accept_signal_statistics(&request, result.clone())
+            .is_err()
+    );
+    app.projects.forms.preview_at = forms::ExactForm::new("1", "25");
+    app.projects.scope_generation += 1;
+    assert!(app.accept_signal_statistics(&request, result).is_err());
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn native_monitor_lease_discards_expired_pixels() {
+    use crate::{NativePictureFrame, NativePictureMailbox};
+    use std::time::{Duration, Instant};
+
+    let frame = || NativePictureFrame {
+        width: 1,
+        height: 1,
+        at: Rational::ZERO,
+        rgba: vec![0, 0, 0, 255],
+    };
+    let mailbox = NativePictureMailbox::default();
+    mailbox.set_display_deadline(Instant::now());
+    mailbox.publish(frame());
+    assert!(!mailbox.display_allowed() && mailbox.take().0.is_none());
+    mailbox.set_display_deadline(Instant::now() + Duration::from_secs(4));
+    mailbox.publish(frame());
+    assert!(mailbox.display_allowed() && mailbox.take().0.is_some());
+    mailbox.publish(frame());
+    mailbox.set_display_deadline(Instant::now());
+    assert!(!mailbox.display_allowed() && mailbox.take().0.is_none());
+}
+
+fn program_save_keeps_the_selected_range() {
+    let (mut app, port, ctx) = group_selection_ready(2);
+    let group = Arc::make_mut(app.projects.group.as_mut().unwrap());
+    group.view.range = TimeRange {
+        start: Rational::new(2, 5).unwrap(),
+        end: Rational::new(6, 5).unwrap(),
+    };
+    app.start_project_program_save(&ctx);
+    app.start_project_program_save(&ctx);
+    let (request, control, reply) = {
+        let mut saves = port.program_saves.lock().unwrap();
+        assert_eq!(saves.len(), 1);
+        saves.pop().unwrap()
+    };
+    assert_eq!(request.command.id, "previews.program_playback");
+    assert_eq!(
+        request.params,
+        json!({
+            "sequence_id":SELECT_SEQUENCE,
+            "revision":"1",
+            "range":{"start":{"num":"2","den":"5"},"end":{"num":"6","den":"5"}}
+        })
+    );
+    let project = request.project.unwrap();
+    assert_eq!(project.id, PROJECT);
+    assert!(project.expected_revision.is_none());
+    assert!(request.idempotency_key.is_none() && port.empty());
+    drop(nw_domain::download::SaveSession(control));
+    reply(Ok("program-preview.mp4".into()));
+    app.projects.program_save.receive();
+    app.mark_project_command_stale(PROJECT);
+    app.start_project_program_save(&ctx);
+    assert!(app.projects.stale && port.program_saves.lock().unwrap().is_empty());
+}
+
+fn picture_effect_controls_match_canonical_requests() {
+    use crate::projects::widgets::effects::EffectEdit;
+    use nw_domain::projects::{
+        EntityId,
+        effects::{ClipEffect, EnableKeyframe, InvertChannels, PictureEffect},
+    };
+    let id = EntityId::parse("36f09254-96be-4da5-9ccb-9c1525e35919").unwrap();
+    let effect = PictureEffect::Invert {
+        channels: InvertChannels::Blue,
+        mix_basis_points: 5000,
+        bypass: false,
+        enable_keys: vec![EnableKeyframe {
+            id: EntityId::parse("b15b891e-7a8e-42cd-8cf8-7c60c38a2197").unwrap(),
+            source_time: Rational::new(1, 4).unwrap(),
+            enabled: false,
+        }],
+    };
+    let clip = selected_clip_id(0);
+    let item = ClipEffect {
+        id: id.clone(),
+        effect: effect.clone(),
+    };
+    for (action, command, expected) in [
+        (
+            EffectEdit::Add,
+            "effects.add",
+            json!({
+                "clip_id":clip,
+                "effect":{"capability_id":"nw.video.color.invert_channels","channels":"rgb","mix_basis_points":10000,"bypass":false}
+            }),
+        ),
+        (
+            EffectEdit::AddBrightnessContrast,
+            "effects.add",
+            json!({
+                "clip_id":clip,
+                "effect":{
+                    "capability_id":"nw.video.color.brightness_contrast","signal_domain":"rgb8",
+                    "brightness_steps":0,"contrast_basis_points":10000,"bypass":false
+                }
+            }),
+        ),
+        (
+            EffectEdit::AddHorizontalFlip,
+            "effects.add",
+            json!({"clip_id":clip,"effect":{"capability_id":"nw.video.geometry.flip_horizontal","bypass":false}}),
+        ),
+        (
+            EffectEdit::AddVerticalFlip,
+            "effects.add",
+            json!({"clip_id":clip,"effect":{"capability_id":"nw.video.geometry.flip_vertical","bypass":false}}),
+        ),
+        (
+            EffectEdit::Update {
+                item: item.clone(),
+                index: Some(1),
+            },
+            "effects.update",
+            json!({"clip_id":clip,"effect_id":id,"effect":effect,"index":1}),
+        ),
+        (
+            EffectEdit::Remove(id.clone()),
+            "effects.remove",
+            json!({"clip_id":clip,"effect_id":id}),
+        ),
+    ] {
+        let (mut app, port, ctx) = group_selection_ready(2);
+        let group = Arc::make_mut(app.projects.group.as_mut().unwrap());
+        let second = ClipEffect {
+            id: EntityId::parse("b73515ba-a093-4828-a5cf-3b53da6c93f8").unwrap(),
+            effect: effect.clone(),
+        };
+        let stack = vec![item.clone(), second];
+        group.picture_effects = stack.clone();
+        app.project_edit_effect(action, &ctx);
+        let (request, _) = port.pop();
+        assert_eq!(request.command.id, command);
+        assert_eq!(request.params, expected);
+        let project = request.project.unwrap();
+        assert_eq!(project.id, PROJECT);
+        assert_eq!(project.expected_revision.as_deref(), Some("1"));
+        assert_eq!(request.idempotency_key, Some(request.request_id));
+        assert!(app.projects.stale);
+        assert_eq!(app.projects.group.as_ref().unwrap().picture_effects, stack);
+        assert!(port.empty());
+    }
+
+    let (mut app, port, ctx) = group_selection_ready(2);
+    let group = Arc::make_mut(app.projects.group.as_mut().unwrap());
+    group.clip.as_mut().unwrap().locked = true;
+    app.project_edit_effect(EffectEdit::Add, &ctx);
+    assert!(port.empty());
 }
 
 fn selected_clips_drive_shared_edits() {

@@ -135,6 +135,11 @@ pub fn export_otio(capture: &MixedCapture, track_id: &EntityId) -> Result<OtioEx
         .ok_or_else(|| {
             unsupported("Select an enabled unity-gain track in the captured sequence")
         })?;
+    if track.has_picture_effects() {
+        return Err(unsupported(
+            "OTIO cannot preserve picture effects on the selected track",
+        ));
+    }
     if track.clips.len() > MAX_CUTS {
         return Err(crate::projects::limit(
             "OTIO exceeds the reversible cut count",
@@ -439,6 +444,7 @@ pub fn parse_otio(input: OtioImportInput) -> Result<ImportedOtio> {
                 source,
                 source_range,
                 sequence_start: cursor,
+                source_clock: None,
                 collision: "reject".into(),
             },
             expected_sha256,
