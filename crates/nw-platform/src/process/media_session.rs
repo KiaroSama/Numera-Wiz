@@ -287,7 +287,7 @@ enum PreparationControl {
     AfterFirst(bool),
 }
 enum Preparation {
-    Relays([ByteInput; 2], DirectoryStamp),
+    Relays(Box<[ByteInput; 2]>, DirectoryStamp),
     #[cfg(windows)]
     Seekable(held::Preparation),
 }
@@ -459,7 +459,12 @@ impl PreparedRelays {
         charge: Box<dyn SessionCharge>,
         cancel: CancellationToken,
     ) -> SessionResult<Self> {
-        let client = registry::admit(Preparation::Relays(inputs, parent), policy, charge, cancel)?;
+        let client = registry::admit(
+            Preparation::Relays(Box::new(inputs), parent),
+            policy,
+            charge,
+            cancel,
+        )?;
         Self::from_client(client).await
     }
     async fn from_client(client: Client) -> SessionResult<Self> {
@@ -748,7 +753,7 @@ async fn drive(shared: &Arc<Shared>, state: &mut CoordinatorState) -> Result<()>
         .take()
         .ok_or_else(|| error("SESSION_STATE_FAILED", "Preparation ownership missing"))?;
     let (inputs, parent) = match preparation {
-        Preparation::Relays(inputs, parent) => (inputs, parent),
+        Preparation::Relays(inputs, parent) => (*inputs, parent),
         #[cfg(windows)]
         Preparation::Seekable(preparation) => return held::drive(shared, state, preparation).await,
     };

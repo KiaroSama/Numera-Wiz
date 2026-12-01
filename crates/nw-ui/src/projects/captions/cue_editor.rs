@@ -1,5 +1,6 @@
 //! Edit a cue from the exact committed SubRip sidecar shown in the panel.
 use super::{EntityId, Value, model};
+use eframe::egui;
 
 pub(super) enum Edit {
     Split(model::SplitInput),

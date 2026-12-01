@@ -1,6 +1,6 @@
 //! Verify the committed bin label, index, replay, and inverse.
 use super::*;
-use nw_domain::commands::ProjectRef;
+use nw_domain::{commands::ProjectRef, projects::edit::ProjectRead};
 
 pub(super) async fn exercise(
     service: &Arc<Service>,

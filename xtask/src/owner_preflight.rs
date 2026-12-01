@@ -279,9 +279,10 @@ fn exact_family(work: &Path, origin: &Origin) -> Result<Value> {
             .as_u64()
             .filter(|bytes| *bytes > 0)
             .context("Missing packaged component size")?;
+        let expected_bytes = bytes.to_string();
         fields(&report[tool], &["bytes", "sha256"])?;
         ensure!(
-            report[tool]["bytes"] == bytes.to_string()
+            report[tool]["bytes"].as_str() == Some(expected_bytes.as_str())
                 && digest(&report[tool], "sha256")? == digest(file, "sha256")?,
             "Owner report does not bind the exact packaged component"
         );

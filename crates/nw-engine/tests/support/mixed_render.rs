@@ -423,7 +423,8 @@ pub(crate) async fn exercise(engine: &Engine, media: &fixture::Media, token: &Ca
         .await
         .unwrap();
     let mut dip_pixels = expected_pixels.clone();
-    for (frame, pixels) in dip_pixels.chunks_exact_mut(64 * 48 * 4).enumerate() {
+    let (dip_frames, _) = dip_pixels.as_chunks_mut::<{ 64 * 48 * 4 }>();
+    for (frame, pixels) in dip_frames.iter_mut().enumerate() {
         if matches!(frame, 1..=3) {
             for pixel in pixels.as_chunks_mut::<4>().0 {
                 for channel in &mut pixel[..3] {

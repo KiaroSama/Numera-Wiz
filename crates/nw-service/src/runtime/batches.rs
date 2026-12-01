@@ -741,7 +741,7 @@ impl Service {
                 Ok(plan)
             },
         )?;
-        if let Some(folder) = &folder {
+        if let Some(folder) = folder {
             folder.source.revalidate()?;
             folder.output.revalidate()?;
             self.root_authority(context, folder.source.path(), false)?;

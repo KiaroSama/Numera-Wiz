@@ -104,9 +104,9 @@ pub(crate) async fn exercise(engine: &Engine, scratch: &Path, token: &Cancellati
                 json!(channels)
             }
             ScopeKind::ChromaVectorscope => {
-                // Neutral chroma maps to 96,96. Red is close to Cb 102,
-                // Cr 240 before area reduction from 256 to 192 pixels.
-                let peaks = [(96, 96), (76, 180)].map(|(x, y)| {
+                // Cr increases upward. Neutral and red start at (128,127)
+                // and (102,15) before area reduction to the 192-pixel raster.
+                let peaks = [(96, 95), (76, 11)].map(|(x, y)| {
                     let mut peak = 0;
                     for u in x - 2..=x + 2 {
                         for v in y - 2..=y + 2 {
@@ -118,6 +118,7 @@ pub(crate) async fn exercise(engine: &Engine, scratch: &Path, token: &Cancellati
                 });
                 let empty = sample(40, 40);
                 assert!(empty < 48);
+                assert!(sample(76, 180) < 48, "Unexpected vertical mirror");
                 json!({"peaks": peaks, "empty": empty})
             }
         };

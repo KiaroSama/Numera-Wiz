@@ -577,14 +577,17 @@ async fn actual_copy_and_order_metadata_remux() {
     let scenes = scene_analysis::exercise(&engine, directory.path(), &token).await;
     check_normalized_pair(&engine, &media, &token).await;
     mixed_render::exercise(&engine, &media, &token).await;
-    let scopes = signal_scopes::exercise(&engine, directory.path(), &token).await;
+    let monitor_workspace =
+        nw_platform::security::private_directory(&directory.path().join("monitor-fixture"))
+            .unwrap();
+    let scopes = signal_scopes::exercise(&engine, &monitor_workspace, &token).await;
     hosted_fixture_receipt::emit(
         "media-engine",
         &ffmpeg,
         &ffprobe,
         serde_json::json!({"scene-scan": scenes, "signal-scopes": scopes}),
     );
-    affine_picture::exercise(&engine, directory.path(), &token).await;
+    affine_picture::exercise(&engine, &monitor_workspace, &token).await;
     native_preview::exercise(&engine, &token).await;
     let seek_source = directory.path().join("seek-index-é-索引.mp4");
     nw_platform::process::run(

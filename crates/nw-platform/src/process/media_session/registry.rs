@@ -65,7 +65,7 @@ pub(super) fn admit_started(
     start: impl FnOnce(Arc<Shared>) -> std::io::Result<std::thread::JoinHandle<CoordinatorDone>>,
 ) -> SessionResult<Client> {
     admit_preparation(
-        Preparation::Relays(inputs, parent),
+        Preparation::Relays(Box::new(inputs), parent),
         policy,
         charge,
         cancel,
@@ -447,8 +447,10 @@ pub(super) fn foundation_cases() {
     assert_eq!(status().charged_bytes(), 50 * 1024 * 1024);
     let rejected_charge = Arc::new(AtomicUsize::new(1));
     let rejected = admit(
-        inputs(),
-        DirectoryStamp::capture_resolved(&parent_path).unwrap(),
+        Preparation::Relays(
+            Box::new(inputs()),
+            DirectoryStamp::capture_resolved(&parent_path).unwrap(),
+        ),
         SessionPolicy::byte_fixture(),
         Box::new(TestCharge(rejected_charge.clone())),
         CancellationToken::new(),

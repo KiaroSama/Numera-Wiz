@@ -1,6 +1,6 @@
 //! One absolute-lifetime MVCC ticket serves bounded, authenticated project projections.
 use super::*;
-use nw_domain::projects::{self as domain, edit::ProjectRead, *};
+use nw_domain::projects::{self as domain, *};
 use nw_store::projects::ProjectReadSnapshot;
 use std::collections::BTreeMap;
 #[cfg(test)]
