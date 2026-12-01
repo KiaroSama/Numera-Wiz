@@ -28,6 +28,30 @@ impl Service {
         Ok(())
     }
 
+    fn observe_required_nvidia(
+        &self,
+        device: &NvidiaDeviceId,
+        cancel: &CancellationToken,
+    ) -> Result<nw_platform::process::NvidiaDeviceObservation> {
+        let observed = tokio::runtime::Handle::current().block_on(
+            nw_platform::process::observe_nvidia_device(device.as_str(), cancel.clone()),
+        );
+        if observed
+            .as_ref()
+            .is_err_and(scheduler::process_lifetime_uncertain)
+        {
+            self.quarantine_execution();
+        }
+        observed.map_err(|error| {
+            if error.code == "COMPUTE_UNAVAILABLE" {
+                DomainError::new("GPU_ROUTE_UNAVAILABLE", error.message)
+                    .field("settings.compute.device")
+            } else {
+                error
+            }
+        })
+    }
+
     pub(super) fn compile_encode(
         &self,
         context: &Context,
@@ -61,19 +85,7 @@ impl Service {
         let _retain_guard = if let Some(device) = requested {
             // This query has no mutation guard. Device I/O must finish before
             // taking the short lock used to retain the observed review.
-            let observation = tokio::runtime::Handle::current()
-                .block_on(nw_platform::process::observe_nvidia_device(
-                    device.as_str(),
-                    cancel.clone(),
-                ))
-                .map_err(|error| {
-                    if error.code == "COMPUTE_UNAVAILABLE" {
-                        DomainError::new("GPU_ROUTE_UNAVAILABLE", error.message)
-                            .field("settings.compute.device")
-                    } else {
-                        error
-                    }
-                })?;
+            let observation = self.observe_required_nvidia(&device, cancel)?;
             let binding = NvidiaBinding {
                 device: NvidiaDeviceId::parse(&observation.uuid)?,
                 driver: observation.driver,
@@ -125,19 +137,7 @@ impl Service {
             .as_ref()
             .ok_or_else(unavailable_submission)?;
         approved.validate_for(device)?;
-        let current = tokio::runtime::Handle::current()
-            .block_on(nw_platform::process::observe_nvidia_device(
-                device.as_str(),
-                cancel.clone(),
-            ))
-            .map_err(|error| {
-                if error.code == "COMPUTE_UNAVAILABLE" {
-                    DomainError::new("GPU_ROUTE_UNAVAILABLE", error.message)
-                        .field("settings.compute.device")
-                } else {
-                    error
-                }
-            })?;
+        let current = self.observe_required_nvidia(device, cancel)?;
         if current.uuid != approved.device.as_str()
             || current.driver != approved.driver
             || current.memory_mib != approved.memory_mib

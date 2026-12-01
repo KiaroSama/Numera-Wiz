@@ -8,6 +8,7 @@ use nw_domain::{
 use std::time::{Duration, Instant};
 
 pub(super) mod browser_segment;
+mod contact_sheet;
 mod cover_extract;
 pub(super) mod mixed;
 pub(super) use browser_segment::BrowserSegmentLease;

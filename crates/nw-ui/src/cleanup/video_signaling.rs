@@ -1,4 +1,6 @@
 mod estimate;
+mod inspect;
+mod sar;
 
 use crate::{Action, WizApp};
 use eframe::egui;
@@ -11,6 +13,8 @@ use nw_domain::{
 pub(crate) struct VideoSignalForm {
     stream: Option<u32>,
     estimate: estimate::RangeForm,
+    inspection: inspect::DeclarationForm,
+    aspect: sar::AspectForm,
 }
 
 impl WizApp {
@@ -72,5 +76,6 @@ impl WizApp {
             }
         });
         self.original_range_estimate_panel(ui, asset);
+        self.sample_aspect_ratio_panel(ui, asset);
     }
 }

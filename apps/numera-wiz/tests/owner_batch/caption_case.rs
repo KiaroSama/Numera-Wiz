@@ -1,0 +1,297 @@
+//! Verify native caption and style rendering with authentic output.
+use super::*;
+
+pub(super) async fn caption_burn(parent: &Path) -> Value {
+    let components = std::path::PathBuf::from(
+        std::env::var_os("NW_CAPTION_COMPONENTS")
+            .expect("Hosted caption proof needs the same-source authenticated CPU media profile"),
+    );
+    let directory = parent.join("caption 'unicode [راست]:0");
+    std::fs::create_dir(&directory).unwrap();
+    let subtitles = directory.join("ترجمه فارسی.srt");
+    std::fs::write(
+        &subtitles,
+        "1\n00:00:00,375 --> 00:00:01,125\nسلام دنیا و العربية!\n\n",
+    )
+    .unwrap();
+    let cli = Cli {
+        data: directory.join("state"),
+        components: components.clone(),
+        request_timeout: Duration::from_secs(60),
+    };
+    let scope = cli.query("access.replay_scope.create", json!({})).await["replay_scope"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let external = accepted(
+        &cli,
+        &scope,
+        "register-external-caption",
+        "assets.register",
+        json!({"path":subtitles}),
+    )
+    .await;
+    let mut cases = Vec::new();
+    for transfer in ["bt709", "smpte2084", "arib-std-b67"] {
+        let hdr = transfer != "bt709";
+        let input = directory.join(format!("original-{transfer}.mkv"));
+        let output = directory.join(format!("burned-{transfer}.mkv"));
+        let (matrix, primaries, pixel_format) = if hdr {
+            ("bt2020nc", "bt2020", "yuv420p10le")
+        } else {
+            ("bt709", "bt709", "yuv420p")
+        };
+        let filter = format!(
+            "setsar=4/3,format={pixel_format},setparams=range=limited:color_primaries={primaries}:color_trc={transfer}:colorspace={matrix}"
+        );
+        let args = [
+            "-v",
+            "error",
+            "-filter_threads",
+            "1",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=size=96x64:rate=8:duration=2",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=330:sample_rate=48000:duration=2",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=550:sample_rate=48000:duration=2",
+            "-i",
+            subtitles.to_str().unwrap(),
+            "-map",
+            "0:v",
+            "-map",
+            "1:a",
+            "-map",
+            "2:a",
+            "-map",
+            "3:s",
+            "-vf",
+            &filter,
+            "-c:v",
+            "ffv1",
+            "-pix_fmt",
+            pixel_format,
+            "-color_range",
+            "tv",
+            "-colorspace",
+            matrix,
+            "-color_primaries",
+            primaries,
+            "-color_trc",
+            transfer,
+            "-c:a:0",
+            "pcm_s16le",
+            "-c:a:1",
+            "flac",
+            "-c:s",
+            "copy",
+            input.to_str().unwrap(),
+        ]
+        .map(str::to_owned);
+        nw_platform::process::run(
+            &components.join("ffmpeg"),
+            &args,
+            Duration::from_secs(30),
+            4096,
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+        let original_probe = fixture::probe(&components, &input).await;
+        let original_picture = &original_probe["streams"][0];
+        assert_eq!(
+            original_picture["color_transfer"], transfer,
+            "{original_picture}"
+        );
+        assert_eq!(original_picture["color_primaries"], primaries);
+        assert_eq!(original_picture["color_space"], matrix);
+        assert_eq!(original_picture["color_range"], "tv");
+        assert_eq!(original_picture["pix_fmt"], pixel_format);
+        let registered = accepted(
+            &cli,
+            &scope,
+            &format!("register-caption-{transfer}"),
+            "assets.register",
+            json!({"path":input}),
+        )
+        .await;
+        let subtitle = if hdr {
+            json!({"kind":"embedded","stream_index":3})
+        } else {
+            json!({"kind":"external","asset_id":external["id"]})
+        };
+        let color = if hdr {
+            json!({"kind":"tone_map_bt709","peak_nits":1000})
+        } else {
+            json!({"kind":"preserve_sdr"})
+        };
+        let params = json!({"asset_id":registered["id"],"output":output,"video_stream":0,"subtitle":subtitle,
+            "color":color,"audio":{"kind":"copy_selected","indices":[2,1]},"quality":"lossless_ffv1"});
+        let review = cli.query("subtitles.burn", params.clone()).await;
+        let document = directory.join(format!("burn-{transfer}.json"));
+        std::fs::write(&document, serde_json::to_vec(&params).unwrap()).unwrap();
+        let (typed, code) = cli
+            .human(&[
+                "media",
+                "burn-subtitles",
+                "--file",
+                document.to_str().unwrap(),
+            ])
+            .await;
+        assert_eq!(code, 0, "{typed}");
+        assert_eq!(typed["result"]["hash"], review["hash"]);
+        assert_eq!(
+            review["subtitle_burn"]["font_sha256"]
+                .as_str()
+                .unwrap()
+                .len(),
+            64
+        );
+        let job = accepted(
+            &cli,
+            &scope,
+            &format!("burn-caption-{transfer}"),
+            "jobs.submit",
+            json!({"plan_id":review["id"],"plan_hash":review["hash"]}),
+        )
+        .await;
+        succeeded(&cli, &job).await;
+        let probe = fixture::probe(&components, &output).await;
+        assert_eq!(probe["streams"].as_array().unwrap().len(), 3);
+        let video = &probe["streams"][0];
+        assert_eq!(video["sample_aspect_ratio"], "4:3");
+        assert_eq!(video["pix_fmt"], "yuv420p");
+        assert_eq!(video["color_range"], "tv");
+        for key in ["color_primaries", "color_space", "color_transfer"] {
+            if hdr {
+                assert_eq!(video[key], "bt709");
+            } else {
+                assert_eq!(video[key], original_probe["streams"][0][key]);
+            }
+        }
+        assert!(video.get("side_data_list").is_none());
+        assert_eq!(probe["streams"][1]["codec_name"], "flac");
+        assert_eq!(probe["streams"][2]["codec_name"], "pcm_s16le");
+        let original_packets = packets(&components, &input).await;
+        let burned_packets = packets(&components, &output).await;
+        for (input_index, output_index) in [(2, 1), (1, 2)] {
+            let expected: Vec<_> = original_packets[&input_index]
+                .iter()
+                .cloned()
+                .map(|mut packet| {
+                    packet["stream_index"] = json!(output_index);
+                    packet
+                })
+                .collect();
+            assert_eq!(burned_packets[&output_index], expected);
+        }
+        let frame = caption_frame(&components, &output, "0.500").await;
+        assert_eq!(frame.len(), 96 * 64 * 3);
+        let original = caption_frame(&components, &input, "0.500").await;
+        assert_ne!(frame, original);
+        if !hdr {
+            assert_eq!(
+                caption_frame(&components, &output, "0").await,
+                caption_frame(&components, &input, "0").await
+            );
+            assert_eq!(
+                caption_frame(&components, &output, "1.500").await,
+                caption_frame(&components, &input, "1.500").await
+            );
+        }
+        cases.push(
+            json!({"job":job["job_id"],"source_transfer":transfer,"correct_sdr_tags":true,
+            "non_square_sar_preserved":true,"independent_audio_packet_equality":true,
+            "caption_picture_sha256":hex::encode(<sha2::Sha256 as sha2::Digest>::digest(&frame))}),
+        );
+    }
+    let black = directory.join("punctuation-reference.mkv");
+    let generate = [
+        "-v",
+        "error",
+        "-f",
+        "lavfi",
+        "-i",
+        "color=black:s=320x160:r=8:d=2",
+        "-c:v",
+        "ffv1",
+        black.to_str().unwrap(),
+    ]
+    .map(str::to_owned);
+    nw_platform::process::run(
+        &components.join("ffmpeg"),
+        &generate,
+        Duration::from_secs(30),
+        4096,
+        CancellationToken::new(),
+    )
+    .await
+    .unwrap();
+    let picture = accepted(
+        &cli,
+        &scope,
+        "register-punctuation-reference",
+        "assets.register",
+        json!({"path":black}),
+    )
+    .await;
+    for (language, caption, mark) in [
+        ("fa", "سلام این آزمون است؟", '\u{200f}'),
+        ("he", "שלום זה מבחן?", '\u{200f}'),
+        ("en", "Hello, is 2 < 3?", '\u{200e}'),
+    ] {
+        let sidecar = directory.join(format!("reading-order-{language}.srt"));
+        let content = format!(
+            "1\n00:00:00,000 --> 00:00:00,950\n{caption}\n\n2\n00:00:01,000 --> 00:00:01,950\n{mark}{caption}{mark}\n"
+        );
+        std::fs::write(&sidecar, content).unwrap();
+        let captions = accepted(
+            &cli,
+            &scope,
+            &format!("register-punctuation-{language}"),
+            "assets.register",
+            json!({"path":sidecar}),
+        )
+        .await;
+        let output = directory.join(format!("reading-order-{language}.mkv"));
+        let params = json!({"asset_id":picture["id"],"video_stream":0,"output":output,
+            "subtitle":{"kind":"external","asset_id":captions["id"]},"audio":{"kind":"none"},
+            "color":{"kind":"preserve_sdr"},"quality":"lossless_ffv1"});
+        let plan = cli.query("subtitles.burn", params).await;
+        let job = accepted(
+            &cli,
+            &scope,
+            &format!("render-punctuation-{language}"),
+            "jobs.submit",
+            json!({"plan_id":plan["id"],"plan_hash":plan["hash"]}),
+        )
+        .await;
+        succeeded(&cli, &job).await;
+        let plain = caption_frame(&components, &output, "0.5").await;
+        let explicit = caption_frame(&components, &output, "1.5").await;
+        let black_frame = caption_frame(&components, &black, "0.5").await;
+        assert!(
+            plain != black_frame && plain == explicit,
+            "Punctuation placement differs in {language}"
+        );
+        cases.push(json!({"language":language,"reading_order":"whole_event","matched_direction_mark_reference":true}));
+    }
+    cases.extend(
+        subtitle_burn_styles::rejects_styled_cues(
+            &components,
+            &directory,
+            &cli,
+            &scope,
+            &black,
+            &picture,
+        )
+        .await,
+    );
+    json!(cases)
+}

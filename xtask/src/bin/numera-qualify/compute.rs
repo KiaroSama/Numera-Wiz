@@ -5,9 +5,9 @@ use crate::{
     windows::{hash_file, run, run_app},
 };
 use anyhow::{Context, Result, ensure};
-use nw_domain::execution::DeadlinePolicy;
+use nw_domain::{capabilities::CapabilityReport, execution::DeadlinePolicy};
 use nw_platform::process::{
-    MediaProcessSession, SeekableInvocationSpec, SessionPolicy, StdoutMode,
+    ClosedSession, MediaProcessSession, SeekableInvocationSpec, SessionPolicy, StdoutMode,
 };
 use serde_json::{Value, json};
 use std::{
@@ -17,6 +17,10 @@ use std::{
     time::Duration,
 };
 use tokio_util::sync::CancellationToken;
+
+#[path = "compute/reference.rs"]
+mod reference;
+pub(super) use reference::record as record_reference;
 
 const CPU_FIXTURE: &str = "h264_8bit.mkv";
 const JSON_LIMIT: usize = 1024 * 1024;
@@ -43,6 +47,7 @@ struct Plan {
     id: String,
     hash: String,
     output: PathBuf,
+    reviewed: Value,
 }
 
 impl Queue<'_> {
@@ -106,12 +111,14 @@ impl Queue<'_> {
     async fn plan(&self, directory: &Path, name: &str) -> Result<Plan> {
         let output = directory.join(format!("{name}.mp4"));
         let request = directory.join(format!("{name}.json"));
-        fs::write(
-            &request,
-            serde_json::to_vec(&self.encode_request(&output)?)?,
-        )?;
+        let body = self.encode_request(&output)?;
+        self.reviewed_plan(output, &request, &body).await
+    }
+
+    async fn reviewed_plan(&self, output: PathBuf, request: &Path, body: &Value) -> Result<Plan> {
+        fs::write(request, serde_json::to_vec(body)?)?;
         let planned = self
-            .request(&["media", "encode", "--file", text(&request)?])
+            .request(&["media", "encode", "--file", text(request)?])
             .await?;
         let id = string(&planned, "id")?.to_owned();
         let reviewed = self.request(&["plans", "inspect", &id]).await?;
@@ -132,6 +139,7 @@ impl Queue<'_> {
             id,
             hash: string(&reviewed, "hash")?.to_owned(),
             output,
+            reviewed,
         })
     }
 
@@ -254,14 +262,13 @@ impl Queue<'_> {
     }
 }
 
-async fn run_cases(
-    app: &Path,
-    state: &Path,
-    fixture: &Path,
-    directory: &Path,
-    ffprobe: &Path,
-    component: &str,
-) -> Result<Value> {
+struct Registered {
+    scope: String,
+    id: String,
+    fixture_sha256: String,
+}
+
+async fn register(app: &Path, state: &Path, fixture: &Path, key: &str) -> Result<Registered> {
     let scope = run_app(app, state, &["access", "replay-scope", "create", "--json"]).await?;
     let scope = string(&scope, "replay_scope")?;
     let registered = run_app(
@@ -274,7 +281,7 @@ async fn run_cases(
             "--replay-scope",
             scope,
             "--idempotency-key",
-            "cpu-source",
+            key,
         ],
     )
     .await?;
@@ -283,11 +290,27 @@ async fn run_cases(
         registered["identity"]["sha256"] == fixture_digest,
         "CPU admission changed the fixture"
     );
+    Ok(Registered {
+        scope: scope.into(),
+        id: string(&registered, "id")?.into(),
+        fixture_sha256: fixture_digest,
+    })
+}
+
+async fn run_cases(
+    app: &Path,
+    state: &Path,
+    fixture: &Path,
+    directory: &Path,
+    ffprobe: &Path,
+    component: &str,
+) -> Result<Value> {
+    let registered = register(app, state, fixture, "cpu-source").await?;
     let queue = Queue {
         app,
         state,
-        scope,
-        asset: string(&registered, "id")?,
+        scope: &registered.scope,
+        asset: &registered.id,
         component,
     };
     queue.gpu_request_is_rejected(directory).await?;
@@ -339,7 +362,7 @@ async fn run_cases(
     );
     Ok(json!({
         "status": "supported_and_passed",
-        "fixture_sha256": fixture_digest,
+        "fixture_sha256": registered.fixture_sha256,
         "canonical_route": "media.encode",
         "reviewed_encoder": "libx264",
         "cpu_output": primary,
@@ -361,18 +384,45 @@ pub(super) async fn exercise(
     application_sha256: [u8; 32],
     fixture_root: &Path,
     output: &Path,
+    bin: &Path,
+    components: &CapabilityReport,
+    fixture_manifest: &Value,
+) -> (Value, Value) {
+    let input = fixture_root.join(CPU_FIXTURE);
+    let reference = reference::exercise(
+        app, application_sha256, &input, output, bin, components, fixture_manifest,
+    )
+    .await
+    .unwrap_or_else(|_| {
+        json!({"status":"supported_but_failed","reason":"CPU-only reference or native owner closure failed"})
+    });
+    let controls = exercise_controls(
+        app, application_sha256, &input, output, &bin.join("ffprobe.exe"), &components.ffmpeg.sha256,
+    )
+    .await
+    .unwrap_or_else(|error| {
+        eprintln!("Native CPU preflight: {error:#}");
+        json!({"status":"supported_but_failed","reason":"Native CPU export or independent verification failed"})
+    });
+    (controls, reference)
+}
+
+async fn exercise_controls(
+    app: &Path,
+    application_sha256: [u8; 32],
+    fixture: &Path,
+    output: &Path,
     ffprobe: &Path,
     component: &str,
 ) -> Result<Value> {
     let state = output.join("compute-state");
     let directory = output.join("cpu-compute");
     fs::create_dir(&directory)?;
-    let fixture = fixture_root.join(CPU_FIXTURE);
     with_owner(
         app,
         application_sha256,
         &state,
-        run_cases(app, &state, &fixture, &directory, ffprobe, component),
+        run_cases(app, &state, fixture, &directory, ffprobe, component),
     )
     .await
 }
@@ -383,6 +433,17 @@ pub(super) async fn with_owner(
     state: &Path,
     observe: impl Future<Output = Result<Value>>,
 ) -> Result<Value> {
+    with_owner_closed(app, application_sha256, state, observe)
+        .await
+        .map(|(observed, _)| observed)
+}
+
+async fn with_owner_closed<T>(
+    app: &Path,
+    application_sha256: [u8; 32],
+    state: &Path,
+    observe: impl Future<Output = Result<T>>,
+) -> Result<(T, ClosedSession)> {
     fs::create_dir(state)?;
     let stdin_path = state.join("qualification-owner-stdin");
     let stdin = fs::OpenOptions::new()
@@ -433,7 +494,7 @@ pub(super) async fn with_owner(
         }
         terminal = &mut service => (None, terminal),
     };
-    let (status, _) = witnessed_result(terminal)?;
+    let (status, closed) = witnessed_result(terminal)?;
     fs::remove_file(stdin_path)?;
     let observed =
         observed.context("The candidate owner ended before the application cases completed")?;
@@ -441,5 +502,5 @@ pub(super) async fn with_owner(
         matches!(status, Err(error) if error.code == "CANCELLED"),
         "Could not confirm the candidate owner was cancelled"
     );
-    observed
+    Ok((observed?, closed))
 }

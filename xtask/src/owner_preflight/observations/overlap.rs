@@ -5,6 +5,7 @@ use super::{
     stream, text,
 };
 use anyhow::{Context, Result, ensure};
+use nw_domain::avc_export::H264Profile;
 use serde_json::Value;
 
 const MIB: u64 = 1024 * 1024;
@@ -91,7 +92,7 @@ fn component(row: &Value, fixture: &Value, report: &Value) -> Result<()> {
             && frames.contains(&size(cancellation, "control_frames_observed")?)
             && (1..=policy::OVERLAP_FILE_LIMIT).contains(&size(control, "bytes")?)
             && control["packet_count"] == policy::OVERLAP_FRAMES
-            && control["stream"]["profile"] == "High",
+            && H264Profile::from_probe(&control["stream"]["profile"]) == Some(H264Profile::High),
         "An overlap observation differs from its fixed fixture, process route or output boundaries"
     );
     size(cancellation, "requested_ms")?;

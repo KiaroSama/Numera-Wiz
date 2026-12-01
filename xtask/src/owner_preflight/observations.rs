@@ -1,5 +1,6 @@
 use super::{digest, fields, policy, read_file, sha256, text};
 use anyhow::{Context, Result, ensure};
+use nw_domain::avc_export::H264Profile;
 use serde_json::{Value, json};
 use std::path::Path;
 
@@ -246,7 +247,7 @@ fn component_case(row: &Value, fixture: &Value) -> Result<()> {
             && oracle["max_frame_mse"] == policy::MAX_FRAME_MSE
             && oracle["max_sample_error"] == policy::MAX_SAMPLE_ERROR
             && row["missing_cuda_device_rejected"] == true
-            && output["stream"]["profile"] == "High"
+            && H264Profile::from_probe(&output["stream"]["profile"]) == Some(H264Profile::High)
             && size(output, "bytes")? > 0,
         "Component encode pass differs from its fixed scope or bounded oracle"
     );

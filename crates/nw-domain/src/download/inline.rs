@@ -33,6 +33,14 @@ pub fn inline_document(command: &str, result: &Value) -> Result<Option<InlineDoc
             sha256: sidecar.document_sha256,
         }));
     }
+    if command == crate::contact_sheet::COMMAND {
+        let sheet: crate::contact_sheet::Export = crate::commands::parse(result.clone())?;
+        return Ok(Some(InlineDocument {
+            filename: "contact-sheet.png".into(),
+            bytes: sheet.bytes()?,
+            sha256: sheet.encoded_sha256,
+        }));
+    }
     if command == crate::cover_extract::COMMAND {
         let cover: crate::cover_extract::Export = crate::commands::parse(result.clone())?;
         return Ok(Some(InlineDocument {

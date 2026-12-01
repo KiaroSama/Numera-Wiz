@@ -1,9 +1,9 @@
 //! Freeze and validate reviewed stream-copy plans and their authorization.
 use super::{
-    Engine, admit_matroska, audio_edit, audio_normalization, avc_export, lower_remux,
-    lower_with_additions, media_join, output_profile::OutputProfile, packet_cut, plan_digest,
-    publication::reviewed_parent, registered_object, subtitle_burn, track_append, video_retime,
-    video_signaling,
+    Engine, admit_matroska, audio_edit, audio_normalization, avc_export, cover_add, cover_edit,
+    lower_remux, lower_with_additions, media_join, output_profile::OutputProfile, packet_cut,
+    plan_digest, publication::reviewed_parent, registered_object, subtitle_burn, track_append,
+    video_retime, video_signaling,
 };
 use nw_domain::{
     DomainError, Result,
@@ -206,7 +206,10 @@ impl Engine {
         }
         source_stamp.revalidate()?;
         let mut plan = Plan {
+            cover_add: None,
+            cover_edit: None,
             video_signaling: None,
+            video_sample_aspect_ratio: None,
             audio_normalization: Vec::new(),
             packet_cut: None,
             subtitle_burn: None,
@@ -276,8 +279,14 @@ impl Engine {
             "retained_folder_companion_verified_bytes"
         } else if let Some(settings) = &plan.avc_export {
             avc_export::scope(settings.codec)
+        } else if plan.cover_add.is_some() {
+            cover_add::SCOPE
+        } else if plan.cover_edit.is_some() {
+            cover_edit::SCOPE
         } else if plan.video_signaling.is_some() {
             video_signaling::SCOPE
+        } else if plan.video_sample_aspect_ratio.is_some() {
+            video_signaling::sar::SCOPE
         } else if plan.video_retime.is_some() {
             video_retime::SCOPE
         } else if plan.media_join.is_some() {
@@ -313,8 +322,12 @@ impl Engine {
         if plan.resolution.action == CleanAction::Remux {
             let expected = if plan.avc_export.is_some() {
                 avc_export::invocation(plan, profile)?
+            } else if plan.cover_add.is_some() || plan.cover_edit.is_some() {
+                cover_add::invocation(plan, profile)?
             } else if plan.video_signaling.is_some() {
                 video_signaling::invocation(plan, profile)?
+            } else if plan.video_sample_aspect_ratio.is_some() {
+                video_signaling::sar::invocation(plan, profile)?
             } else if plan.video_retime.is_some() {
                 video_retime::invocation(plan, profile)?
             } else if plan.media_join.is_some() {

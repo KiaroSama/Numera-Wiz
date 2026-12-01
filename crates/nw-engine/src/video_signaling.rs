@@ -1,5 +1,6 @@
 use super::{Engine, Result, lower_remux, plan_digest};
 mod inspection;
+pub(super) mod sar;
 use crate::output_profile::OutputProfile;
 use inspection::inspect;
 use nw_domain::{

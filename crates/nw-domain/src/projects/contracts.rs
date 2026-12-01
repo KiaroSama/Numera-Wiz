@@ -611,6 +611,7 @@ pub enum EditResult {
     Sequence,
     Marker,
     MarkerUpdate,
+    ClipRename,
     Effect,
     Transition,
     Place,
@@ -643,6 +644,7 @@ pub fn edit(kind: EditResult) -> Value {
             ),
         ]),
         EditResult::Bin => object([("bin_id", reference("Id"))]),
+        EditResult::ClipRename => object([("clip_id", reference("Id"))]),
         EditResult::Marker | EditResult::MarkerUpdate => object([("marker_id", reference("Id"))]),
         EditResult::Effect => object([("effect_id", reference("Id"))]),
         EditResult::Transition => object([("transition_id", reference("Id"))]),
@@ -750,6 +752,7 @@ pub fn edit(kind: EditResult) -> Value {
             | EditResult::Unlink
             | EditResult::Split
             | EditResult::MarkerUpdate
+            | EditResult::ClipRename
     );
     let mut changed = common.clone();
     changed["properties"]["changed_ids"]["minItems"] = json!(1);

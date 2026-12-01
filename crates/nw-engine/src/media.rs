@@ -3,6 +3,7 @@ mod affine_picture;
 mod audio_tracks;
 mod browser_preview;
 mod configured_audio;
+mod contact_sheet;
 mod cover_extract;
 mod crop_matte;
 mod dip_to_black;

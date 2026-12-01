@@ -43,12 +43,11 @@ fn source_pixels(width: usize, height: usize, alpha: bool) -> Vec<u8> {
 
 fn independent_average(input: &[u8], actual: &[u8], width: usize, radius: usize) {
     assert_eq!(input.len(), actual.len());
+    let (input, input_tail) = input.as_chunks::<4>();
+    let (actual, actual_tail) = actual.as_chunks::<4>();
+    assert!(input_tail.is_empty() && actual_tail.is_empty());
     let taps = 2 * radius + 1;
-    for (index, (original, observed)) in input
-        .chunks_exact(4)
-        .zip(actual.chunks_exact(4))
-        .enumerate()
-    {
+    for (index, (original, observed)) in input.iter().zip(actual).enumerate() {
         let x = index % width;
         let right = (x + radius + 1).saturating_sub(width / 2).min(taps);
         for channel in 0..3 {

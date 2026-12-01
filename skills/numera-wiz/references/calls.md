@@ -30,9 +30,13 @@ After obtaining a scope, durable `assets.register` arguments look like:
 ```
 
 Replace illustrative values with the selected real values. `params` contains
-only the current command's parameters; `context` accepts only `request_id`,
-`replay_scope`, `idempotency_key`. Incoming params cannot change launch profile,
-root or principal. Query/bootstrap calls omit durable mutation fields.
+only the current command's parameters. The separate `context` can carry
+`request_id`, `replay_scope`, `idempotency_key` and `project` as admitted by the
+command. When the schema requires a project, use `{"project":{"id":"PROJECT"}}`
+inside `context`. Include a string `"expected_revision":"3"` inside `project`
+for a project write. Omit it for project reads. Incoming params cannot change
+launch profile, root or principal. Query/bootstrap calls omit durable mutation
+fields.
 
 MCP domain responses use `structuredContent` with `ok`, typed result/error and
 optional receipt. The short text content only points to that structured object;
@@ -78,7 +82,9 @@ Typed mutation commands derive stable request IDs from command/scope/key when
 `request --file FILE` is the canonical fallback for commands without a shorthand;
 the JSON request includes `api_version:1`, `request_id`,
 `command:{"id":"COMMAND_ID","version":1}`, `params`, and durable fields only
-when admitted. Strict JSON rejects duplicate/unknown keys. Request/input budget
+when admitted. When the command needs project context, put `project` at the
+top level with the same fields as the MCP example above. Strict JSON rejects
+duplicate or unknown keys. Request/input budget
 is 1 MiB, ordinary result budget 256 KiB. Do not print raw credential responses;
 use file-delivered access CLI commands.
 

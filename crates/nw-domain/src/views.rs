@@ -66,7 +66,13 @@ pub struct JobSummary {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct PlanReview {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cover_add: Option<crate::cover_add::Review>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cover_edit: Option<crate::cover_edit::Review>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub video_signaling: Option<crate::video_signaling::Review>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub video_sample_aspect_ratio: Option<crate::video_signaling::sar::Review>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub avc_export: Option<crate::avc_export::Encode>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -145,6 +151,8 @@ impl PlanReview {
         effective_actions: BTreeSet<ObjectAction>,
     ) -> Self {
         Self {
+            cover_add: None,
+            cover_edit: None,
             video_signaling: plan
                 .video_signaling
                 .filter(|_| source_visible)
@@ -156,6 +164,22 @@ impl PlanReview {
                             source_range,
                             patch,
                         })
+                }),
+            video_sample_aspect_ratio: plan
+                .video_sample_aspect_ratio
+                .filter(|_| source_visible)
+                .and_then(|patch| {
+                    crate::video_signaling::sar::declared_ratio(
+                        &plan.source.probe,
+                        patch.target().0,
+                    )
+                    .ok()
+                    .map(|source_sample_aspect_ratio| {
+                        crate::video_signaling::sar::Review {
+                            source_sample_aspect_ratio,
+                            patch,
+                        }
+                    })
                 }),
             packet_cut: plan.packet_cut,
             subtitle_burn: None,

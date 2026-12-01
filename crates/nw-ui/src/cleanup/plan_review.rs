@@ -22,6 +22,31 @@ impl WizApp {
                 );
                 ui.label("Destination");
                 ui.label(plan.output_path.as_deref().unwrap_or(&plan.output_name));
+                if let Some(cover) = &plan.cover_add {
+                    ui.label(format!(
+                        "Cover {} · output stream {}",
+                        cover.filename, cover.output_index
+                    ));
+                    ui.monospace(&cover.image_sha256);
+                }
+                if let Some(cover) = &plan.cover_edit {
+                    use nw_domain::cover_edit::Review;
+                    match cover {
+                        Review::Remove { stream_index } => {
+                            ui.label(format!("Remove original cover stream {stream_index}"));
+                        }
+                        Review::Replace {
+                            stream_index,
+                            replacement,
+                        } => {
+                            ui.label(format!("Replace original cover stream {stream_index}"));
+                            if let Some(image) = replacement {
+                                ui.label(&image.filename);
+                                ui.monospace(&image.image_sha256);
+                            }
+                        }
+                    }
+                }
                 if let Some(range) = plan.packet_cut {
                     ui.label(format!(
                         "Source packets from {}/{} to {}/{} seconds, end exclusive",
@@ -240,6 +265,17 @@ impl WizApp {
                         "Stream {index} range signal: {} → {}",
                         review.source_range.label(),
                         target.label(),
+                    ));
+                }
+                if let Some(review) = plan.video_sample_aspect_ratio {
+                    let (index, target) = review.patch.target();
+                    let source = review.source_sample_aspect_ratio;
+                    ui.label(format!(
+                        "Stream {index} sample aspect ratio signal: {}/{} → {}/{}",
+                        source.numerator(),
+                        source.denominator(),
+                        target.numerator(),
+                        target.denominator(),
                     ));
                 }
                 ui.label(&plan.verification_scope);

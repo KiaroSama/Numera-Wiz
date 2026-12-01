@@ -2,6 +2,8 @@
 use anyhow::{Context, Result, bail};
 use std::{collections::BTreeSet, fs, path::Path, process::Command};
 
+const MAX_SOURCE_LINES: usize = 800;
+
 pub fn verify(root: &Path) -> Result<()> {
     let output = Command::new("git")
         .current_dir(root)
@@ -59,6 +61,10 @@ pub fn verify(root: &Path) -> Result<()> {
             }
             let source = fs::read_to_string(root.join(path))
                 .with_context(|| format!("Read UTF-8 Rust source {name}"))?;
+            let lines = source.lines().count();
+            if lines > MAX_SOURCE_LINES {
+                bail!("Rust source exceeds {MAX_SOURCE_LINES} lines: {name} ({lines} lines)");
+            }
             collect_tests(name, &source, &mut tests)?;
         }
     }

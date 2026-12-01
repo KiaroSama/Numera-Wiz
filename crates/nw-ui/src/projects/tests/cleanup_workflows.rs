@@ -1,0 +1,372 @@
+//! Cleanup review guards and folder intake workflows.
+use super::*;
+
+fn reviewed_cleanup() -> (WizApp, Arc<MockJsonClient>, egui::Context) {
+    let (mut app, port, ctx) = boot();
+    let source = json!({"id":"asset","display_name":"Fixture","bytes":"0","stream_count":0});
+    app.plan = Some(Arc::new(serde_json::from_value(json!({"schema_version":1,"required_rights":null,"rights_redacted":false,
+        "id":"reviewed","hash":"00","source":source,"source_sha256":"00","ffmpeg":{"file_name":"ffmpeg","bytes":"0","sha256":"00"},"ffprobe":{"file_name":"ffprobe","bytes":"0","sha256":"00"},
+        "source_path":null,"output_name":"out","output_path":null,"resolution":{"action":"copy_unchanged","streams":[],"outcomes":[],"reasons":[],"warnings":[],"preservation":Preservation::default()},"argv_template":null,
+        "created_at":"0","expires_at":"999","verification_scope":"Controller only","policy_revision":0,"effective_actions":["submit"]})).unwrap()));
+    let asset = fixture_asset();
+    app.selected = Some(asset.id.clone());
+    app.asset_detail = Some(Arc::new(asset.clone()));
+    app.output_needed = true;
+    app.batch_select(&AssetSummary::from(&asset), true);
+    app.receive_batch(Action::BatchPlan(1), json!({"schema_version":1,"id":"batch","hash":"00","created_at":"0","expires_at":"999","failure_policy":"reject_all","unresolved_policy":"reject","unresolved":[],"items":[]})).unwrap();
+    app.scope = Some(scope());
+    (app, port, ctx)
+}
+
+fn exercise_cleanup_actions(app: &mut WizApp, ctx: &egui::Context) {
+    app.run_reviewed(ctx);
+    app.run_reviewed_batch(ctx);
+    app.query("streams.clean", json!({}), Action::Plan(0), ctx);
+    app.mutate(
+        "assets.register",
+        json!({"path":"/must-not-register"}),
+        Action::Register,
+        ctx,
+    );
+    app.schedule_output(ctx);
+    app.schedule_batch(ctx);
+    app.choose_media(ctx);
+}
+
+pub(super) fn cleanup_guards() {
+    let (mut app, port, ctx) = reviewed_cleanup();
+    app.projects.active = true;
+    app.run_reviewed(&ctx);
+    app.run_reviewed_batch(&ctx);
+    app.query("streams.clean", json!({}), Action::Plan(0), &ctx);
+    app.mutate(
+        "assets.register",
+        json!({"path":"/must-not-register"}),
+        Action::Register,
+        &ctx,
+    );
+    app.schedule_output(&ctx);
+    app.schedule_batch(&ctx);
+    app.choose_media(&ctx);
+    assert!(
+        port.empty(),
+        "Hidden Cleanup actions cannot steal the project slot"
+    );
+    app.projects.active = false;
+    let mut text = String::new();
+    text_frame(&ctx, &mut text, Vec::new(), true);
+    text_frame(&ctx, &mut text, Vec::new(), false);
+    assert!(ctx.egui_wants_keyboard_input());
+    assert!(
+        ctx.text_edit_focused(),
+        "The fixture must focus a rendered TextEdit, not an arbitrary ID"
+    );
+    app.run_reviewed(&ctx);
+    app.run_reviewed_batch(&ctx);
+    app.query("streams.clean", json!({}), Action::Plan(0), &ctx);
+    app.schedule_output(&ctx);
+    app.schedule_batch(&ctx);
+    app.choose_media(&ctx);
+    assert!(
+        port.empty(),
+        "Text/IME focus suppresses actual review and submit paths"
+    );
+    text_frame(
+        &ctx,
+        &mut text,
+        vec![egui::Event::Ime(egui::ImeEvent::Preedit {
+            text: "かな".into(),
+            active_range_chars: Some(0..2),
+        })],
+        false,
+    );
+    assert_eq!(
+        text, "かな",
+        "The genuine TextEdit must process its IME preedit"
+    );
+    assert!(ctx.text_edit_focused());
+    exercise_cleanup_actions(&mut app, &ctx);
+    assert!(
+        port.empty(),
+        "Active text composition must not submit or schedule Cleanup work"
+    );
+    text_frame(
+        &ctx,
+        &mut text,
+        vec![egui::Event::Ime(egui::ImeEvent::Commit("仮名".into()))],
+        false,
+    );
+    assert_eq!(text, "仮名", "Commit must replace the actual composition");
+    assert!(ctx.text_edit_focused());
+    exercise_cleanup_actions(&mut app, &ctx);
+    assert!(
+        port.empty(),
+        "Committed text still owns focus until it is transferred"
+    );
+}
+
+fn review_button_frame(
+    app: &mut WizApp,
+    ctx: &egui::Context,
+    events: Vec<egui::Event>,
+    focus: bool,
+) -> (egui::Rect, bool) {
+    let mut rect = egui::Rect::NOTHING;
+    let mut clicked = false;
+    widget_frame(ctx, events, |ui| {
+        let button = ui.button("Run reviewed fixture");
+        rect = button.rect;
+        if focus {
+            button.request_focus();
+        }
+        if button.clicked() {
+            clicked = true;
+            app.run_reviewed(ui.ctx());
+        }
+    });
+    (rect, clicked)
+}
+
+fn activate_review_button(app: &mut WizApp, ctx: &egui::Context, rect: egui::Rect, pointer: bool) {
+    let clicked = if pointer {
+        let pos = rect.center();
+        let events = |pressed| {
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ]
+        };
+        let (_, down) = review_button_frame(app, ctx, events(true), false);
+        assert!(!down, "A press alone must not activate the normal button");
+        review_button_frame(app, ctx, events(false), false).1
+    } else {
+        review_button_frame(app, ctx, key_events(egui::Key::Space), false).1
+    };
+    assert!(
+        clicked,
+        "Real egui button input must activate before checking dispatch"
+    );
+}
+
+pub(super) fn focused_button_actions() {
+    for pointer in [false, true] {
+        let (mut app, port, ctx) = reviewed_cleanup();
+        review_button_frame(&mut app, &ctx, Vec::new(), true);
+        let (rect, _) = review_button_frame(&mut app, &ctx, Vec::new(), false);
+        assert!(
+            ctx.egui_wants_keyboard_input(),
+            "A focused normal button wants keyboard input too"
+        );
+        assert!(!ctx.text_edit_focused());
+        assert!(app.request_idle());
+        app.projects.active = true;
+        activate_review_button(&mut app, &ctx, rect, pointer);
+        exercise_cleanup_actions(&mut app, &ctx);
+        assert!(
+            port.empty() && app.request_idle(),
+            "Button focus cannot bypass Projects mode"
+        );
+        app.projects.active = false;
+        activate_review_button(&mut app, &ctx, rect, pointer);
+        let (request, reply) = port.pop();
+        assert_eq!(request.command.id, "jobs.submit");
+        assert_eq!(
+            request.params,
+            json!({"plan_id":"reviewed","plan_hash":"00"})
+        );
+        assert!(request.project.is_none());
+        assert_eq!(request.replay_scope.as_deref(), Some(scope().as_str()));
+        assert_eq!(
+            request.idempotency_key.as_deref(),
+            Some(request.request_id.as_str())
+        );
+        assert!(
+            port.empty(),
+            "One input activation must send exactly one canonical request"
+        );
+        let captured = serde_json::to_vec(&request).unwrap();
+        reply(Err(
+            "Unknown acceptance after focused button activation".into()
+        ));
+        app.receive(&ctx);
+        assert!(!app.waiting && app.pending.is_some());
+        activate_review_button(&mut app, &ctx, rect, pointer);
+        exercise_cleanup_actions(&mut app, &ctx);
+        assert!(
+            port.empty(),
+            "A focused button cannot replace unresolved Pending"
+        );
+        assert_eq!(
+            serde_json::to_vec(&app.pending.as_ref().unwrap().request).unwrap(),
+            captured
+        );
+        app.retry_pending(&ctx);
+        let (retry, _) = port.pop();
+        assert_eq!(serde_json::to_vec(&retry).unwrap(), captured);
+        assert!(port.empty());
+    }
+}
+
+fn folder_frame(app: &mut WizApp, ctx: &egui::Context, events: Vec<egui::Event>) {
+    widget_frame(ctx, events, |ui| app.folder_window(ui.ctx()));
+}
+
+pub(super) fn focused_folder_scan() {
+    let (mut app, port, ctx) = boot();
+    app.scope = Some(scope());
+    app.folder.open = true;
+    folder_frame(&mut app, &ctx, Vec::new());
+    let path_id = egui::Id::unique("folder-intake-path");
+    assert!(
+        egui::TextEdit::load_state(&ctx, path_id).is_some(),
+        "Focus must target the real rendered folder path"
+    );
+    ctx.memory_mut(|memory| memory.request_focus(path_id));
+    let path = "/controller-fixture/authorized-folder";
+    folder_frame(&mut app, &ctx, vec![egui::Event::Text(path.into())]);
+    assert!(ctx.text_edit_focused());
+    for _ in 0..4 {
+        folder_frame(&mut app, &ctx, key_events(egui::Key::Tab));
+        folder_frame(&mut app, &ctx, Vec::new());
+    }
+    assert!(ctx.egui_wants_keyboard_input());
+    assert!(
+        !ctx.text_edit_focused(),
+        "Four real Tab events must leave the path/exclusions TextEdits"
+    );
+    assert!(app.request_idle() && port.empty());
+    folder_frame(&mut app, &ctx, key_events(egui::Key::Space));
+    let (request, reply) = port.pop();
+    assert_eq!(
+        request.command.id, "assets.register_folder",
+        "The actual focused Scan control must dispatch"
+    );
+    assert_eq!(request.params["path"], path);
+    assert!(request.project.is_none());
+    assert_eq!(request.replay_scope.as_deref(), Some(scope().as_str()));
+    assert_eq!(
+        request.idempotency_key.as_deref(),
+        Some(request.request_id.as_str())
+    );
+    assert!(port.empty());
+    folder_frame(&mut app, &ctx, Vec::new());
+    assert!(
+        port.empty(),
+        "A repeated frame must not duplicate an in-flight Scan"
+    );
+    reply(Ok(Response::error(
+        &request.request_id,
+        nw_domain::DomainError::new(
+            "PERMISSION_DENIED",
+            "Fixture response; no filesystem scan runs",
+        ),
+    )));
+    app.receive(&ctx);
+    assert!(app.request_idle());
+    folder_frame(&mut app, &ctx, Vec::new());
+    folder_frame(&mut app, &ctx, Vec::new());
+    assert!(
+        port.empty(),
+        "Restored Scan focus without new input must not resubmit"
+    );
+}
+
+pub(super) fn folder_batch_review_and_submit() {
+    let (mut app, port, ctx) = boot();
+    app.scope = Some(scope());
+    app.folder.open = true;
+    let folder_hash = "ab".repeat(32);
+    let source = "/controller-fixture/intake";
+    let output = "/controller-fixture/export";
+    let snapshot = json!({
+        "schema_version":1,"id":"folder","hash":folder_hash,"created_at":"0","root":source,
+        "input":{"path":source,"recursive":false,"exclude_relative":[],"companion_policy":"inventory"},
+        "limits":nw_domain::ingest::FolderIntakeLimits::default(),"complete":true,
+        "visited_entries":2,"visited_directories":1,"scan_error":null,
+        "entries":[
+            {"index":0,"relative_path":"example.mkv","kind":"media","outcome":"registered",
+                "identity":null,"source_object":null,"asset_id":"asset","error":null},
+            {"index":1,"relative_path":"notes.txt","kind":"companion","outcome":"companion_inventoried",
+                "identity":null,"source_object":null,"asset_id":null,"error":null}
+        ]
+    });
+    app.query(
+        "assets.folder_inspect",
+        json!({"id":"folder"}),
+        Action::FolderInspect,
+        &ctx,
+    );
+    port.complete(snapshot.clone());
+    app.receive(&ctx);
+    let snapshot = serde_json::from_value(snapshot).unwrap();
+    app.review_folder_batch(
+        &snapshot,
+        output,
+        nw_domain::batches::FolderOutputLayout::PreserveTree,
+        false,
+        &ctx,
+    );
+    let (review, reply) = port.pop();
+    assert_eq!(review.command.id, "streams.clean.folder_batch_plan");
+    assert_eq!(review.params["snapshot_id"], "folder");
+    assert_eq!(review.params["snapshot_hash"], folder_hash);
+    assert_eq!(review.params["output_root"], output);
+    assert_eq!(review.params["output_layout"], "preserve_tree");
+    assert_eq!(review.params["copy_companions"], false);
+    assert!(review.replay_scope.is_none() && review.idempotency_key.is_none());
+    assert!(port.empty(), "Folder review must not submit a batch");
+    let plan_hash = "cd".repeat(32);
+    reply(Ok(Response::success(
+        &review.request_id,
+        json!({
+            "snapshot_id":"folder","snapshot_hash":folder_hash,
+            "excluded":[{"index":1,"outcome":"companion_inventoried"}],
+            "plan":{"schema_version":1,"id":"folder-plan","hash":plan_hash,"created_at":"0",
+                "expires_at":"999","failure_policy":"reject_all","unresolved_policy":"reject",
+                "unresolved":[],"items":[{
+                    "index":0,"asset_id":"asset","source_sha256":"ab","source_bytes":"1",
+                    "output_name":"media-01-example.mkv","output_path":format!("{output}/media-01-example.mkv"),
+                    "plan":{"id":"child","hash":"cd"},"action":"copy_unchanged","error":null
+                }]}
+        }),
+    )));
+    app.receive(&ctx);
+    assert!(app.batch.open && app.batch.is_folder_review() && !app.folder.open);
+    app.batch_select(&AssetSummary::from(&fixture_asset()), true);
+    assert!(app.batch.candidates.is_empty());
+    assert!(port.empty(), "Opening the folder review must not submit");
+    app.run_reviewed_batch(&ctx);
+    let (submit, reply) = port.pop();
+    assert_eq!(submit.command.id, "batches.submit");
+    assert_eq!(
+        submit.params,
+        json!({"plan_id":"folder-plan","plan_hash":plan_hash})
+    );
+    assert_eq!(submit.replay_scope.as_deref(), Some(scope().as_str()));
+    assert_eq!(
+        submit.idempotency_key.as_deref(),
+        Some(submit.request_id.as_str())
+    );
+    reply(Err("Unknown folder batch acknowledgement".into()));
+    app.receive(&ctx);
+    app.run_reviewed_batch(&ctx);
+    assert!(port.empty());
+    app.retry_pending(&ctx);
+    let retried = port.accept(json!({"batch_id":"folder-batch"}));
+    assert_eq!(
+        serde_json::to_vec(&retried).unwrap(),
+        serde_json::to_vec(&submit).unwrap()
+    );
+    app.receive(&ctx);
+    assert!(app.request_idle() && port.empty());
+    app.run_reviewed_batch(&ctx);
+    assert!(
+        port.empty(),
+        "Accepted folder plan must not be submitted again"
+    );
+}

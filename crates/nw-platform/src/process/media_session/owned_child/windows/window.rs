@@ -1,0 +1,473 @@
+//! Candidate qualification on the signed-in Windows desktop.
+use super::{Attributes, failure, last_code, launch_text};
+use crate::{
+    files::DirectoryStamp,
+    process::media_session::{error, held::ExecutablePin},
+};
+use nw_domain::Result;
+use std::{
+    mem::{size_of, size_of_val},
+    os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
+    path::Path,
+    ptr, thread,
+    time::{Duration, Instant},
+};
+use windows_sys::Win32::{
+    Foundation::{HANDLE, HWND, LPARAM, RECT, WAIT_OBJECT_0, WAIT_TIMEOUT},
+    Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute},
+    System::{
+        JobObjects::{
+            CreateJobObjectW, IsProcessInJob, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+            JOBOBJECT_BASIC_ACCOUNTING_INFORMATION, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+            JobObjectBasicAccountingInformation, JobObjectExtendedLimitInformation,
+            QueryInformationJobObject, SetInformationJobObject, TerminateJobObject,
+        },
+        RemoteDesktop::{
+            ProcessIdToSessionId, WTSActive, WTSConnectState, WTSFreeMemory,
+            WTSQuerySessionInformationW,
+        },
+        StationsAndDesktops::{
+            CloseDesktop, DESKTOP_READOBJECTS, GetProcessWindowStation, GetThreadDesktop,
+            GetUserObjectInformationW, OpenInputDesktop, UOI_NAME,
+        },
+        Threading::{
+            CREATE_NO_WINDOW, CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, CreateProcessW,
+            EXTENDED_STARTUPINFO_PRESENT, GetCurrentProcessId, GetCurrentThreadId,
+            PROC_THREAD_ATTRIBUTE_JOB_LIST, PROCESS_INFORMATION, ResumeThread, STARTUPINFOEXW,
+            WaitForSingleObject,
+        },
+    },
+    UI::WindowsAndMessaging::{
+        EnumThreadWindows, GW_OWNER, GetClientRect, GetWindow, GetWindowThreadProcessId, IsIconic,
+        IsWindowVisible,
+    },
+};
+
+const STARTUP_LIMIT: Duration = Duration::from_secs(30);
+const CLOSURE_LIMIT: Duration = Duration::from_secs(5);
+const SAMPLE_INTERVAL: Duration = Duration::from_millis(100);
+
+/// Kept separate from normal process, media, and release qualification.
+pub enum NativeWindowObservation {
+    NoInteractiveDesktop,
+    DesktopBecameUnavailable,
+    NoOwnedWindow,
+    ApplicationExited,
+    WindowAndJobClosed { startup_ms: u64, closure_ms: u64 },
+}
+
+enum Startup {
+    DesktopDisconnected,
+    TimedOut,
+    Exited,
+    Window(u64),
+}
+
+#[expect(
+    unsafe_code,
+    reason = "Read only the fixed Windows object name for the current session check"
+)]
+fn object_named(object: HANDLE, expected: &str) -> bool {
+    if object.is_null() {
+        return false;
+    }
+    let mut name = [0u16; 32];
+    let mut needed = 0;
+    // SAFETY: the caller supplies a live desktop or station. The buffer is writable.
+    if unsafe {
+        GetUserObjectInformationW(
+            object,
+            UOI_NAME,
+            name.as_mut_ptr().cast(),
+            size_of_val(&name) as u32,
+            &mut needed,
+        )
+    } == 0
+    {
+        return false;
+    }
+    name.iter()
+        .copied()
+        .take_while(|unit| *unit != 0)
+        .eq(expected.encode_utf16())
+}
+
+#[expect(
+    unsafe_code,
+    reason = "Observe only WTS connection state and the default input desktop, without changing desktops"
+)]
+fn active_desktop(session: u32) -> bool {
+    let mut information = ptr::null_mut();
+    let mut bytes = 0;
+    // SAFETY: the API returns an owned WTS buffer with the requested enum value.
+    let active = unsafe {
+        let queried = WTSQuerySessionInformationW(
+            ptr::null_mut(),
+            session,
+            WTSConnectState,
+            &mut information,
+            &mut bytes,
+        );
+        let active = queried != 0
+            && !information.is_null()
+            && bytes as usize == size_of::<i32>()
+            && information.cast::<i32>().read_unaligned() == WTSActive;
+        if !information.is_null() {
+            WTSFreeMemory(information.cast());
+        }
+        active
+    };
+    if !active {
+        return false;
+    }
+    // SAFETY: current station and thread desktop are borrowed from this process.
+    if !unsafe {
+        object_named(GetProcessWindowStation(), "WinSta0")
+            && object_named(GetThreadDesktop(GetCurrentThreadId()), "Default")
+    } {
+        return false;
+    }
+    // SAFETY: read the input desktop name and close only the handle opened here.
+    unsafe {
+        let input = OpenInputDesktop(0, 0, DESKTOP_READOBJECTS);
+        if input.is_null() {
+            return false;
+        }
+        let default = object_named(input, "Default");
+        let closed = CloseDesktop(input) != 0;
+        default && closed
+    }
+}
+
+#[expect(
+    unsafe_code,
+    reason = "Query the numeric session of an owned or current PID"
+)]
+fn process_session(process: u32) -> Option<u32> {
+    let mut session = 0;
+    // SAFETY: a writable session ID stays live for the documented synchronous call.
+    (unsafe { ProcessIdToSessionId(process, &mut session) } != 0 && session != 0).then_some(session)
+}
+
+#[expect(
+    unsafe_code,
+    reason = "Read this process ID before checking its interactive session"
+)]
+fn current_session() -> Option<u32> {
+    // SAFETY: the current process ID accessor has no caller-owned storage.
+    process_session(unsafe { GetCurrentProcessId() })
+}
+
+struct Scan {
+    process: u32,
+    thread: u32,
+    visible: HWND,
+}
+
+#[expect(
+    unsafe_code,
+    reason = "Inspect only windows belonging to the retained GUI primary process and thread"
+)]
+unsafe extern "system" fn inspect_window(window: HWND, state: LPARAM) -> i32 {
+    // SAFETY: EnumThreadWindows invokes this synchronously with the live mutable Scan.
+    let state = unsafe { &mut *(state as *mut Scan) };
+    let mut process = 0;
+    // SAFETY: only ask about visibility and bounds after exact lifetime IDs match.
+    if unsafe { GetWindowThreadProcessId(window, &mut process) } == state.thread
+        && process == state.process
+    {
+        let mut client = RECT::default();
+        let mut cloaked = 0_u32;
+        // SAFETY: User32 owns the HWND; it is used only for read-only checks.
+        if unsafe {
+            IsWindowVisible(window) != 0
+                && IsIconic(window) == 0
+                && GetWindow(window, GW_OWNER).is_null()
+                && GetClientRect(window, &mut client) != 0
+                && client.right > client.left
+                && client.bottom > client.top
+                && DwmGetWindowAttribute(
+                    window,
+                    DWMWA_CLOAKED as u32,
+                    (&mut cloaked as *mut u32).cast(),
+                    size_of::<u32>() as u32,
+                ) == 0
+                && cloaked == 0
+        } {
+            state.visible = window;
+        }
+    }
+    1
+}
+
+struct GuiJob {
+    job: OwnedHandle,
+    primary: OwnedHandle,
+    thread: OwnedHandle,
+    process_id: u32,
+    thread_id: u32,
+}
+
+impl GuiJob {
+    #[expect(
+        unsafe_code,
+        reason = "Atomically launch the verified suspended primary in an unnamed private kill-on-close Job"
+    )]
+    fn create(program: &Path, data: &Path) -> Result<Self> {
+        let application = launch_text::wide(program.as_os_str())?;
+        let program_parent = program
+            .parent()
+            .ok_or_else(|| error("INVOCATION_DENIED", "Package executable parent is absent"))?;
+        let cwd = launch_text::wide(program_parent.as_os_str())?;
+        let data = data
+            .to_str()
+            .ok_or_else(|| error("INVOCATION_DENIED", "Qualification root is not UTF-8"))?;
+        let mut command_line =
+            launch_text::command_line(program, &["--data-dir".into(), data.into()])?;
+        let environment = launch_text::environment(None)?;
+        // SAFETY: no name, inherited handle, or custom security descriptor is supplied.
+        let raw = unsafe { CreateJobObjectW(ptr::null(), ptr::null()) };
+        if raw.is_null() {
+            return Err(failure("CreateJobObjectW", last_code()));
+        }
+        // SAFETY: the successful create transferred one unique closeable Job handle.
+        let job = unsafe { OwnedHandle::from_raw_handle(raw) };
+        let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+        limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        // SAFETY: the exact typed limit is readable for the synchronous call.
+        if unsafe {
+            SetInformationJobObject(
+                raw,
+                JobObjectExtendedLimitInformation,
+                (&limits as *const JOBOBJECT_EXTENDED_LIMIT_INFORMATION).cast(),
+                size_of_val(&limits) as u32,
+            )
+        } == 0
+        {
+            return Err(failure("job limits", last_code()));
+        }
+        let jobs = [raw];
+        let mut attributes = Attributes::with_handles(PROC_THREAD_ATTRIBUTE_JOB_LIST, &jobs)?;
+        let mut startup = STARTUPINFOEXW::default();
+        startup.StartupInfo.cb = size_of_val(&startup) as u32;
+        startup.lpAttributeList = attributes.pointer();
+        let mut information = PROCESS_INFORMATION::default();
+        // SAFETY: exact host strings are live. The atomic Job attribute prevents
+        // an untracked suspended process, and the inherited handle list is empty.
+        if unsafe {
+            CreateProcessW(
+                application.as_ptr(),
+                command_line.as_mut_ptr(),
+                ptr::null(),
+                ptr::null(),
+                0,
+                CREATE_SUSPENDED
+                    | CREATE_NO_WINDOW
+                    | CREATE_UNICODE_ENVIRONMENT
+                    | EXTENDED_STARTUPINFO_PRESENT,
+                environment.as_ptr().cast(),
+                cwd.as_ptr(),
+                &startup.StartupInfo,
+                &mut information,
+            )
+        } == 0
+        {
+            return Err(failure("CreateProcessW", last_code()));
+        }
+        // SAFETY: on success CreateProcessW returns two new unique handles.
+        Ok(Self {
+            job,
+            primary: unsafe { OwnedHandle::from_raw_handle(information.hProcess) },
+            thread: unsafe { OwnedHandle::from_raw_handle(information.hThread) },
+            process_id: information.dwProcessId,
+            thread_id: information.dwThreadId,
+        })
+    }
+
+    #[expect(
+        unsafe_code,
+        reason = "Verify private Job membership before resuming the exact primary"
+    )]
+    fn resume(&self, session: u32) -> Result<()> {
+        let mut member = 0;
+        // SAFETY: this Job and primary remain owned; the result is writable.
+        if unsafe {
+            IsProcessInJob(
+                self.primary.as_raw_handle(),
+                self.job.as_raw_handle(),
+                &mut member,
+            )
+        } == 0
+            || member == 0
+            || process_session(self.process_id) != Some(session)
+        {
+            return Err(error(
+                "SESSION_NATIVE_FAILED",
+                "GUI primary ownership differs",
+            ));
+        }
+        // SAFETY: the exact successfully created primary is still suspended.
+        if unsafe { ResumeThread(self.thread.as_raw_handle()) } != 1 {
+            return Err(failure("ResumeThread", last_code()));
+        }
+        Ok(())
+    }
+
+    #[expect(
+        unsafe_code,
+        reason = "Poll the exact held primary without a cached process result"
+    )]
+    fn primary_exited(&self) -> Result<bool> {
+        // SAFETY: the exact primary remains owned during the nonblocking wait.
+        match unsafe { WaitForSingleObject(self.primary.as_raw_handle(), 0) } {
+            WAIT_OBJECT_0 => Ok(true),
+            WAIT_TIMEOUT => Ok(false),
+            _ => Err(failure("GUI primary wait", last_code())),
+        }
+    }
+
+    #[expect(
+        unsafe_code,
+        reason = "Enumerate only the exact retained application GUI thread synchronously"
+    )]
+    fn owned_visible_window(&self) -> Option<HWND> {
+        let mut scan = Scan {
+            process: self.process_id,
+            thread: self.thread_id,
+            visible: ptr::null_mut(),
+        };
+        // SAFETY: the callback is synchronous and borrows only scan for the call.
+        unsafe {
+            EnumThreadWindows(
+                self.thread_id,
+                Some(inspect_window),
+                (&mut scan as *mut Scan) as LPARAM,
+            );
+        }
+        (!scan.visible.is_null()).then_some(scan.visible)
+    }
+
+    #[expect(
+        unsafe_code,
+        reason = "Read the active process count from the original private Job"
+    )]
+    fn active_processes(&self) -> Result<u32> {
+        let mut accounting = JOBOBJECT_BASIC_ACCOUNTING_INFORMATION::default();
+        let mut returned = 0;
+        // SAFETY: typed writable structure and length remain live for the call.
+        if unsafe {
+            QueryInformationJobObject(
+                self.job.as_raw_handle(),
+                JobObjectBasicAccountingInformation,
+                (&mut accounting as *mut JOBOBJECT_BASIC_ACCOUNTING_INFORMATION).cast(),
+                size_of_val(&accounting) as u32,
+                &mut returned,
+            )
+        } == 0
+            || returned as usize != size_of_val(&accounting)
+        {
+            return Err(failure("GUI Job accounting", last_code()));
+        }
+        Ok(accounting.ActiveProcesses)
+    }
+
+    #[expect(
+        unsafe_code,
+        reason = "Terminate only the retained private Job and observe it empty"
+    )]
+    fn close(&self) -> Result<u64> {
+        let started = Instant::now();
+        // SAFETY: this qualification owns the unnamed Job and its only children.
+        if self.active_processes()? != 0
+            && unsafe { TerminateJobObject(self.job.as_raw_handle(), 1) } == 0
+            && self.active_processes()? != 0
+        {
+            return Err(failure("GUI Job termination", last_code()));
+        }
+        while started.elapsed() < CLOSURE_LIMIT {
+            if self.primary_exited()?
+                && self.active_processes()? == 0
+                && self.owned_visible_window().is_none()
+            {
+                return Ok(started.elapsed().as_millis() as u64);
+            }
+            thread::sleep(SAMPLE_INTERVAL);
+        }
+        Err(error(
+            "TREE_SETTLEMENT_UNCERTAIN",
+            "GUI Job closure remained uncertain",
+        ))
+    }
+
+    fn startup(&self, session: u32) -> Result<Startup> {
+        let started = Instant::now();
+        let mut previous = None;
+        while started.elapsed() < STARTUP_LIMIT {
+            if !active_desktop(session) {
+                return Ok(Startup::DesktopDisconnected);
+            }
+            if self.primary_exited()? {
+                return Ok(Startup::Exited);
+            }
+            let visible = self.owned_visible_window();
+            if visible.is_some()
+                && previous == visible
+                && !self.primary_exited()?
+                && active_desktop(session)
+            {
+                return Ok(Startup::Window(started.elapsed().as_millis() as u64));
+            }
+            previous = visible;
+            thread::sleep(SAMPLE_INTERVAL);
+        }
+        Ok(Startup::TimedOut)
+    }
+}
+
+/// Start only the held candidate in its own interactive Windows data root.
+/// The receipt exposes neither window content nor reusable native identities.
+pub fn observe_native_window(
+    program: &Path,
+    expected_sha256: &[u8; 32],
+    reports: &Path,
+) -> Result<NativeWindowObservation> {
+    if std::env::var_os("GITHUB_ACTIONS").is_some() {
+        return Ok(NativeWindowObservation::NoInteractiveDesktop);
+    }
+    let Some(session) = current_session().filter(|session| active_desktop(*session)) else {
+        return Ok(NativeWindowObservation::NoInteractiveDesktop);
+    };
+    let pin = ExecutablePin::capture(program)?;
+    pin.require_sha256(expected_sha256)?;
+    let new = reports.join(format!("native-window-{}", uuid::Uuid::new_v4().simple()));
+    let root = DirectoryStamp::capture_resolved(&crate::security::private_directory(&new)?)?;
+    root.for_each_entry(|_| {
+        Err(error(
+            "TARGET_CHANGED",
+            "GUI qualification root is not empty",
+        ))
+    })?;
+    if !active_desktop(session) {
+        return Ok(NativeWindowObservation::DesktopBecameUnavailable);
+    }
+    let child = GuiJob::create(program, root.path())?;
+    let observation = (|| {
+        pin.revalidate()?;
+        root.revalidate()?;
+        if !active_desktop(session) {
+            return Ok(Startup::DesktopDisconnected);
+        }
+        child.resume(session)?;
+        child.startup(session)
+    })();
+    let closure_ms = child.close()?;
+    Ok(match observation? {
+        Startup::Window(startup_ms) => NativeWindowObservation::WindowAndJobClosed {
+            startup_ms,
+            closure_ms,
+        },
+        Startup::DesktopDisconnected => NativeWindowObservation::DesktopBecameUnavailable,
+        Startup::TimedOut => NativeWindowObservation::NoOwnedWindow,
+        Startup::Exited => NativeWindowObservation::ApplicationExited,
+    })
+}

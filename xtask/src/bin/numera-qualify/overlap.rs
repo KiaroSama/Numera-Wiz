@@ -251,7 +251,7 @@ pub(super) fn witnessed_result(
     Ok((output, closed))
 }
 
-fn closure_receipt(closed: &ClosedSession) -> Value {
+pub(super) fn closure_receipt(closed: &ClosedSession) -> Value {
     json!({
         "session_id": closed.id().get(),
         "child_spawned": closed.child_spawned(),

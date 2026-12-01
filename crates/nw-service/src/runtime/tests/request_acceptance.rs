@@ -1,0 +1,337 @@
+//! Exercise request admission, limits and races at the durable owner boundary.
+use super::super::*;
+use super::{mutate, preflight_fixture};
+
+pub(super) async fn disabled_deadlines_require_owner_at_review_and_submission() {
+    use nw_domain::execution::{CleanupLimits, DeadlinePolicy};
+    let (_root, service, context, request, _source) = preflight_fixture().await;
+    let limits = CleanupLimits {
+        operation: DeadlinePolicy::Disabled,
+        ..CleanupLimits::default()
+    };
+    assert_eq!(
+        service
+            .admit_execution_limits(&context, &limits)
+            .unwrap_err()
+            .code,
+        "PERMISSION_DENIED"
+    );
+    service
+        .admit_execution_limits(&service.owner(), &limits)
+        .unwrap();
+    let id = request.params["plan_id"].as_str().unwrap();
+    let mut plan: Plan = service
+        .store
+        .get(&named("plan", id).unwrap())
+        .unwrap()
+        .unwrap();
+    plan.execution_limits = Some(limits);
+    plan.hash = nw_engine::plan_digest(&plan).unwrap();
+    service
+        .store
+        .put(&named("plan", id).unwrap(), &plan)
+        .unwrap();
+    let mut request = request;
+    request.params["plan_hash"] = json!(plan.hash);
+    let response = service.dispatch(context, request).await;
+    assert!(!response.ok);
+    assert_eq!(response.error.unwrap().code, "PERMISSION_DENIED");
+    assert!(service.store.list::<Job>("job/", 8).unwrap().is_empty());
+}
+
+pub(super) async fn parameter_errors_obey_the_result_budget_as_well_as_successful_queries() {
+    let root = tempfile::tempdir().unwrap();
+    let service = Service::open(root.path().join("data"), None).await.unwrap();
+    let request = Request::query("logs.status", json!({("x".repeat(600 * 1024)):true}));
+    let encoded = serde_json::to_vec(&request).unwrap();
+    assert!(encoded.len() < commands::MAX_COMMAND_BYTES);
+    commands::decode_json(&encoded).unwrap();
+    let response = service.dispatch(service.owner(), request).await;
+    assert!(!response.ok);
+    assert_eq!(response.error.as_ref().unwrap().code, "RESOURCE_LIMIT");
+    assert!(serde_json::to_vec(&response).unwrap().len() <= commands::MAX_RESULT_BYTES);
+}
+
+#[cfg(unix)]
+pub(super) async fn output_directory_replacement_during_preflight_cannot_accept_a_job() {
+    let (root, service, context, mut request, _) = preflight_fixture().await;
+    let parent = root.path().join("reviewed-exports");
+    std::fs::create_dir(&parent).unwrap();
+    let parent = std::fs::canonicalize(parent).unwrap();
+    let output = parent.join("output.mkv");
+    let mut plan = service
+        .store
+        .get_plan(request.params["plan_id"].as_str().unwrap())
+        .unwrap()
+        .unwrap();
+    plan.output = files::path_text(&output).unwrap();
+    let rights = plan.required_rights.as_mut().unwrap();
+    rights.output_create.path = plan.output.clone();
+    rights.output_create.parent_object = Some(
+        files::DirectoryStamp::capture_resolved(&parent)
+            .unwrap()
+            .object_identity()
+            .unwrap(),
+    );
+    plan.hash = nw_engine::plan_digest(&plan).unwrap();
+    request.params["plan_hash"] = json!(plan.hash);
+    service
+        .store
+        .put(&named("plan", &plan.id).unwrap(), &plan)
+        .unwrap();
+    let (started, ready) = std::sync::mpsc::channel();
+    let (resume, waiting) = std::sync::mpsc::channel();
+    let waiting = Mutex::new(waiting);
+    *service.preflight_hook.lock().unwrap() = Some(Arc::new(move || {
+        started.send(()).unwrap();
+        waiting
+            .lock()
+            .unwrap()
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .unwrap();
+    }));
+    let worker = service.clone();
+    let task = tokio::spawn(async move { worker.dispatch(context, request).await });
+    tokio::task::spawn_blocking(move || {
+        ready
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .unwrap()
+    })
+    .await
+    .unwrap();
+    std::fs::rename(&parent, parent.with_file_name("retained-exports")).unwrap();
+    std::fs::create_dir(&parent).unwrap();
+    resume.send(()).unwrap();
+    let rejected = task.await.unwrap();
+    assert!(!rejected.ok);
+    assert_eq!(rejected.error.unwrap().code, "TARGET_CHANGED");
+    assert!(service.store.list::<Job>("job/", 4096).unwrap().is_empty());
+    assert!(!output.exists());
+}
+
+pub(super) async fn policy_revocation_is_not_held_behind_expensive_preflight() {
+    let (_root, service, context, request, output) = preflight_fixture().await;
+    let (started, ready) = std::sync::mpsc::channel();
+    let (resume, waiting) = std::sync::mpsc::channel();
+    let waiting = Mutex::new(waiting);
+    *service.preflight_hook.lock().unwrap() = Some(Arc::new(move || {
+        started.send(()).unwrap();
+        waiting
+            .lock()
+            .unwrap()
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .unwrap();
+    }));
+    let worker = service.clone();
+    let task = tokio::spawn(async move { worker.dispatch(context, request).await });
+    tokio::task::spawn_blocking(move || {
+        ready
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .unwrap()
+    })
+    .await
+    .unwrap();
+    let owner = service.owner();
+    let scope = service
+        .store
+        .issue_scope(&owner.principal, service.clock.now().unwrap())
+        .unwrap();
+    let changed = tokio::time::timeout(std::time::Duration::from_secs(5), mutate(&service, &owner, &scope, "access.profiles.update", json!({"name":"preflight","expected_revision":1,"enabled":false,"mode":"operate","owned_object_access":true,"allowed_command_ids":[],"object_grants":[],"read_roots":[],"write_roots":[]}))).await;
+    resume.send(()).unwrap();
+    let response = task.await.unwrap();
+    assert!(changed.expect("Revocation was blocked by preflight").ok);
+    assert_eq!(response.error.unwrap().code, "PERMISSION_DENIED");
+    assert!(service.store.list::<Job>("job/", 4096).unwrap().is_empty());
+    assert!(!output.exists());
+}
+
+pub(super) async fn a_receipt_accepted_during_preflight_wins_over_its_later_source_failure() {
+    let (root, service, context, request, _output) = preflight_fixture().await;
+    let (started, ready) = std::sync::mpsc::channel();
+    let (resume, waiting) = std::sync::mpsc::channel();
+    let waiting = Mutex::new(waiting);
+    let entered = AtomicUsize::new(0);
+    *service.preflight_hook.lock().unwrap() = Some(Arc::new(move || {
+        if entered.fetch_add(1, Ordering::AcqRel) == 0 {
+            started.send(()).unwrap();
+            waiting
+                .lock()
+                .unwrap()
+                .recv_timeout(std::time::Duration::from_secs(10))
+                .unwrap();
+        }
+    }));
+    let worker = service.clone();
+    let effective = context.clone();
+    let original = request.clone();
+    let first = tokio::spawn(async move { worker.dispatch(effective, original).await });
+    tokio::task::spawn_blocking(move || {
+        ready
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .unwrap()
+    })
+    .await
+    .unwrap();
+    let accepted = service.dispatch(context, request).await;
+    assert!(accepted.ok, "{accepted:?}");
+    std::fs::remove_file(root.path().join("source.mkv")).unwrap();
+    resume.send(()).unwrap();
+    let repeated = first.await.unwrap();
+    assert!(repeated.ok, "{repeated:?}");
+    assert_eq!(accepted.receipt_id, repeated.receipt_id);
+    assert_eq!(accepted.result, repeated.result);
+    assert_eq!(service.store.list::<Job>("job/", 4096).unwrap().len(), 1);
+    let id = accepted.result.unwrap()["job_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while !service.store.inspect_job(&id).unwrap().state.terminal() {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+}
+
+pub(super) async fn an_oversized_plan_response_does_not_fill_retained_plan_history() {
+    use nw_domain::mux::*;
+    let root = tempfile::tempdir().unwrap();
+    let component = std::env::current_exe().unwrap();
+    // This fixture only plans; neither synthetic executable is launched as media software.
+    let service = Service::open(
+        root.path().join("data"),
+        Some((component.clone(), component)),
+    )
+    .await
+    .unwrap();
+    let owner = service.owner();
+    let source = root.path().join("source.mkv");
+    std::fs::write(&source, b"Plan response budget fixture").unwrap();
+    let mut streams = vec![Stream {
+        index: 0,
+        kind: StreamKind::Video,
+        codec: "ffv1".into(),
+        tags: Default::default(),
+        dispositions: Default::default(),
+    }];
+    streams.extend((1..=64).map(|index| Stream {
+        index,
+        kind: StreamKind::Audio,
+        codec: "pcm_s16le".into(),
+        tags: Default::default(),
+        dispositions: Default::default(),
+    }));
+    let asset = Asset {
+        source_object: Some(files::source_object(&source).unwrap()),
+        id: "plan-budget-asset".into(),
+        creator: owner.principal.clone(),
+        display_name: "source.mkv".into(),
+        identity: files::identity(&source, &CancellationToken::new()).unwrap(),
+        probe: nw_domain::records::MediaProbe {
+            probe_timeout: None,
+            streams,
+            stream_details: Default::default(),
+            format: "matroska,webm".into(),
+            container_duration: None,
+            global_tags: Default::default(),
+            chapters: json!([]),
+            verification_scope: "Synthetic planner-only fixture".into(),
+        },
+    };
+    service
+        .store
+        .put("asset/plan-budget-asset", &asset)
+        .unwrap();
+    let intent = CleanIntent {
+        audio_selection: Selection {
+            selector: Selector::All,
+            no_match: NoMatch::SkipFile,
+        },
+        subtitle_selection: Selection {
+            selector: Selector::All,
+            no_match: NoMatch::AllowEmpty,
+        },
+        audio_order: Vec::new(),
+        subtitle_order: Vec::new(),
+        preservation: Preservation::default(),
+        disposition_patches: Vec::new(),
+        metadata_patch: None,
+        chapter_import: None,
+        stream_tag_patches: (1..=64)
+            .map(|index| StreamTagPatch {
+                kind: StreamKind::Audio,
+                source_indices: vec![index],
+                original_languages: Vec::new(),
+                language: TagPatch::Keep,
+                title: TagPatch::Set {
+                    value: "x".repeat(4000),
+                },
+            })
+            .collect(),
+    };
+    let request = Request::query(
+        "streams.clean",
+        json!({"asset_id":asset.id,"output":root.path().join("output.mkv"),"intent":intent}),
+    );
+    assert!(serde_json::to_vec(&request).unwrap().len() < commands::MAX_COMMAND_BYTES);
+    let response = service.dispatch(owner, request).await;
+    assert_eq!(response.error.unwrap().code, "RESOURCE_LIMIT");
+    assert!(service.store.list::<Plan>("plan/", 512).unwrap().is_empty());
+    assert!(!root.path().join("output.mkv").exists());
+}
+
+pub(super) async fn a_waiting_request_cannot_accept_a_profile_snapshot_from_before_revocation() {
+    let directory = tempfile::tempdir().unwrap();
+    let service = Service::open(directory.path().to_owned(), None)
+        .await
+        .unwrap();
+    let mut profile = AccessProfile {
+        schema_version: 2,
+        id: "waiting-reader".into(),
+        name: "waiting-reader".into(),
+        principal: "waiting-principal".into(),
+        revision: 1,
+        enabled: true,
+        client_sessions: false,
+        mode: ProfileMode::Operate,
+        owned_object_access: true,
+        allowed_command_ids: ["access.replay_scope.create".into()].into(),
+        object_grants: Default::default(),
+        read_roots: Vec::new(),
+        write_roots: Vec::new(),
+    };
+    service
+        .store
+        .put("profile/waiting-reader", &profile)
+        .unwrap();
+    let context = service.profile_context("waiting-reader").unwrap();
+    let guard = service.mutation.lock().unwrap();
+    let (started, ready) = std::sync::mpsc::channel();
+    let request_service = service.clone();
+    let runtime = tokio::runtime::Handle::current();
+    let worker = std::thread::spawn(move || {
+        let _entered = runtime.enter();
+        started.send(()).unwrap();
+        request_service.dispatch_sync(
+            context,
+            Request::query("access.replay_scope.create", json!({})),
+            CancellationToken::new(),
+        )
+    });
+    ready
+        .recv_timeout(std::time::Duration::from_secs(5))
+        .unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    profile.enabled = false;
+    profile.revision = 2;
+    service
+        .store
+        .put("profile/waiting-reader", &profile)
+        .unwrap();
+    drop(guard);
+    assert_eq!(
+        worker.join().unwrap().unwrap_err().code,
+        "PERMISSION_DENIED"
+    );
+}

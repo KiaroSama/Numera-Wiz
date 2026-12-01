@@ -457,7 +457,6 @@ impl WizApp {
                 });
                 if asset.probe.streams.len() > 64 { ui.horizontal(|ui| {if ui.add_enabled(self.stream_page>0,egui::Button::new("Previous streams")).clicked(){self.stream_page-=1;}ui.label(format!("Page {}",self.stream_page+1));if ui.add_enabled(first+64<asset.probe.streams.len(),egui::Button::new("Next streams")).clicked(){self.stream_page+=1;}}); }
             });
-            self.cover_extract_panel(ui, asset);
             self.chapter_controls(ui, asset);
             if asset.probe.format == "wav" {
                 ui.collapsing("WAVE cues", |ui| {
@@ -576,6 +575,10 @@ impl WizApp {
                 }
             });
             self.inventory_report_panel(ui, asset);
+            self.cover_extract_panel(ui, asset);
+            self.source_contact_sheet_panel(ui, asset);
+            self.cover_add_panel(ui, asset);
+            self.declared_video_panel(ui, asset);
         });
     }
 }

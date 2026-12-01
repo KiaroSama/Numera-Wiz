@@ -73,13 +73,13 @@ impl Input {
     }
 }
 
-struct ExecutablePin {
+pub(super) struct ExecutablePin {
     directories: Vec<DirectoryStamp>,
     file: SourceStamp,
 }
 
 impl ExecutablePin {
-    fn capture(program: &Path) -> Result<Self> {
+    pub(super) fn capture(program: &Path) -> Result<Self> {
         let parent = program
             .parent()
             .ok_or_else(|| error("PROCESS_LAUNCH_FAILED", "Executable parent missing"))?;
@@ -113,11 +113,25 @@ impl ExecutablePin {
         Ok(pin)
     }
 
-    fn revalidate(&self) -> Result<()> {
+    pub(super) fn revalidate(&self) -> Result<()> {
         for directory in &self.directories {
             directory.revalidate()?;
         }
         self.file.revalidate()
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    pub(super) fn require_sha256(&self, expected: &[u8; 32]) -> Result<()> {
+        let identity = self
+            .file
+            .identity_with_limit(&CancellationToken::new(), 2 * 1024 * 1024 * 1024)?;
+        if identity.bytes == "0" || identity.sha256 != hex::encode(expected) {
+            return Err(error(
+                "INVOCATION_DENIED",
+                "Pinned executable digest differs",
+            ));
+        }
+        self.revalidate()
     }
 }
 

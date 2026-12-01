@@ -233,6 +233,9 @@ impl ProjectRead for ObservedRead<'_> {
     fn dependents(&self, id: &EntityId, limit: usize) -> Result<Vec<EntityId>> {
         self.read.dependents(id, limit)
     }
+    fn source_clip_ids(&self, _: &EntityId, _: usize) -> Result<Vec<EntityId>> {
+        panic!("Compiler expanded an edit-only source binding")
+    }
     fn intersecting(
         &self,
         _: &EntityId,

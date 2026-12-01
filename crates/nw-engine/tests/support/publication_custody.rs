@@ -1,0 +1,328 @@
+//! Source identity, destination claims, and verified file times.
+use super::{fixture, rules};
+use nw_domain::{mux::*, records::Plan};
+use nw_engine::Engine;
+use std::path::PathBuf;
+use tokio_util::sync::CancellationToken;
+
+pub(super) async fn check_reviewed_sources_and_destinations(
+    engine: &Engine,
+    media: &fixture::Media,
+    ffmpeg: PathBuf,
+    ffprobe: PathBuf,
+    plan: Plan,
+    clean: CleanIntent,
+) {
+    let source = media.source.clone();
+    let directory = &media.directory;
+    let persisted_source = directory.path().join("registered-source.mkv");
+    std::fs::copy(&source, &persisted_source).unwrap();
+    let registered = engine
+        .register(
+            persisted_source.clone(),
+            "fixture-owner".into(),
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    let persisted_output = directory.path().join("registered-copy.mkv");
+    let reviewed = engine
+        .clean_plan(
+            registered.clone(),
+            &persisted_output,
+            &rules(),
+            "fixture-owner",
+        )
+        .unwrap();
+    let retained = directory.path().join("registered-original.mkv");
+    std::fs::rename(&persisted_source, &retained).unwrap();
+    std::fs::copy(&retained, &persisted_source).unwrap();
+    assert_eq!(
+        std::fs::read(&retained).unwrap(),
+        std::fs::read(&persisted_source).unwrap()
+    );
+    assert_eq!(
+        engine
+            .clean_plan(registered, &persisted_output, &rules(), "fixture-owner")
+            .unwrap_err()
+            .code,
+        "SOURCE_CHANGED"
+    );
+    let restarted_engine = Engine::new(ffmpeg.clone(), ffprobe.clone()).await.unwrap();
+    assert_eq!(
+        restarted_engine
+            .execute(&reviewed, CancellationToken::new())
+            .await
+            .unwrap_err()
+            .code,
+        "SOURCE_CHANGED"
+    );
+    assert!(!persisted_output.exists());
+    let fresh = restarted_engine
+        .register(
+            persisted_source.clone(),
+            "fixture-owner".into(),
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(fresh.identity, reviewed.source.identity);
+    assert_ne!(fresh.source_object, reviewed.source.source_object);
+    let fresh_plan = restarted_engine
+        .clean_plan(fresh, &persisted_output, &rules(), "fixture-owner")
+        .unwrap();
+    assert_ne!(fresh_plan.hash, reviewed.hash);
+    restarted_engine
+        .execute(&fresh_plan, CancellationToken::new())
+        .await
+        .unwrap();
+    assert_eq!(
+        std::fs::read(&persisted_source).unwrap(),
+        std::fs::read(&persisted_output).unwrap()
+    );
+    let reviewed_parent = directory.path().join("reviewed-exports");
+    std::fs::create_dir(&reviewed_parent).unwrap();
+    let parent_output = reviewed_parent.join("original-parent-copy.mkv");
+    let parent_plan = engine
+        .clean_plan(
+            plan.source.clone(),
+            &parent_output,
+            &rules(),
+            "fixture-owner",
+        )
+        .unwrap();
+    let retained_parent = directory.path().join("original-reviewed-exports");
+    std::fs::rename(&reviewed_parent, &retained_parent).unwrap();
+    let missing_parent = engine
+        .execute(&parent_plan, CancellationToken::new())
+        .await
+        .unwrap_err();
+    assert_eq!(missing_parent.code, "TARGET_CHANGED");
+    std::fs::create_dir(&reviewed_parent).unwrap();
+    let changed_parent = engine
+        .execute(&parent_plan, CancellationToken::new())
+        .await
+        .unwrap_err();
+    assert_eq!(changed_parent.code, "TARGET_CHANGED");
+    assert!(!parent_output.exists());
+    assert!(
+        std::fs::read_dir(&reviewed_parent)
+            .unwrap()
+            .next()
+            .is_none()
+    );
+    assert!(
+        std::fs::read_dir(&retained_parent)
+            .unwrap()
+            .next()
+            .is_none()
+    );
+    let fresh_parent_plan = engine
+        .clean_plan(
+            plan.source.clone(),
+            &parent_output,
+            &rules(),
+            "fixture-owner",
+        )
+        .unwrap();
+    assert_ne!(fresh_parent_plan.hash, parent_plan.hash);
+    engine
+        .execute(&fresh_parent_plan, CancellationToken::new())
+        .await
+        .unwrap();
+    assert_eq!(
+        std::fs::read(&source).unwrap(),
+        std::fs::read(&parent_output).unwrap()
+    );
+
+    let claim_output = reviewed_parent.join("claim-race.mkv");
+    let claim_plan = engine
+        .clean_plan(
+            plan.source.clone(),
+            &claim_output,
+            &rules(),
+            "fixture-owner",
+        )
+        .unwrap();
+    let fence_entered = std::sync::Arc::new(tokio::sync::Notify::new());
+    let resume = std::sync::Arc::new(tokio::sync::Notify::new());
+    let entered = fence_entered.clone();
+    let resume_first = resume.clone();
+    let observer: nw_engine::Observer = std::sync::Arc::new(move |event| {
+        let entered = entered.clone();
+        let resume = resume_first.clone();
+        Box::pin(async move {
+            if matches!(event, nw_engine::ExecutionEvent::Fence(_)) {
+                entered.notify_one();
+                resume.notified().await;
+            }
+            Ok(())
+        })
+    });
+    let first_engine = engine.clone();
+    let first_plan = claim_plan.clone();
+    let first = tokio::spawn(async move {
+        first_engine
+            .execute_observed(
+                &first_plan,
+                CancellationToken::new(),
+                "claim-owner-a",
+                observer,
+            )
+            .await
+    });
+    tokio::time::timeout(std::time::Duration::from_secs(10), fence_entered.notified())
+        .await
+        .expect("First publication fence deadline");
+    let expected_parent = claim_plan
+        .required_rights
+        .as_ref()
+        .unwrap()
+        .output_create
+        .parent_object
+        .as_ref()
+        .unwrap();
+    let probe = nw_platform::claims::Destination::reviewed(&claim_output, expected_parent).unwrap();
+    match nw_platform::claims::DestinationClaims::try_acquire(vec![probe]) {
+        Err(error) => assert_eq!(error.code, "PUBLICATION_BUSY"),
+        Ok(_) => panic!("The first publication fence must retain its cross-root destination claim"),
+    }
+    let second_verifying = std::sync::Arc::new(tokio::sync::Notify::new());
+    let reached = second_verifying.clone();
+    let fences = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let second_fences = fences.clone();
+    let observer: nw_engine::Observer = std::sync::Arc::new(move |event| {
+        let reached = reached.clone();
+        let fences = second_fences.clone();
+        Box::pin(async move {
+            match event {
+                nw_engine::ExecutionEvent::Verifying => reached.notify_one(),
+                nw_engine::ExecutionEvent::Fence(_) => {
+                    fences.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+                }
+                _ => {}
+            }
+            Ok(())
+        })
+    });
+    let second_engine = engine.clone();
+    let second_plan = claim_plan.clone();
+    let cancellation = CancellationToken::new();
+    let second_token = cancellation.clone();
+    let second = tokio::spawn(async move {
+        second_engine
+            .execute_observed(&second_plan, second_token, "claim-owner-b", observer)
+            .await
+    });
+    tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        second_verifying.notified(),
+    )
+    .await
+    .expect("Contending verification deadline");
+    cancellation.cancel();
+    let cancelled = tokio::time::timeout(std::time::Duration::from_secs(5), second)
+        .await
+        .expect("Contending publication cancellation deadline")
+        .unwrap()
+        .unwrap_err();
+    assert_eq!(cancelled.code, "CANCELLED");
+    assert_eq!(fences.load(std::sync::atomic::Ordering::Acquire), 0);
+    assert!(!claim_output.exists());
+    resume.notify_one();
+    tokio::time::timeout(std::time::Duration::from_secs(10), first)
+        .await
+        .expect("Winning publication deadline")
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        std::fs::read(&source).unwrap(),
+        std::fs::read(&claim_output).unwrap()
+    );
+
+    for (label, mut intent) in [("copy", rules()), ("remux", rules())] {
+        if label == "remux" {
+            intent.stream_tag_patches = vec![StreamTagPatch {
+                kind: StreamKind::Audio,
+                source_indices: vec![2],
+                original_languages: vec![],
+                language: TagPatch::Keep,
+                title: TagPatch::Set {
+                    value: "Reviewed file times remux".into(),
+                },
+            }];
+        }
+        let output = reviewed_parent.join(format!("required-times-{label}.mkv"));
+        let time_plan = engine
+            .clean_plan_with_file_times_at(
+                plan.source.clone(),
+                &output,
+                &intent,
+                nw_domain::file_times::FileTimeRequest::RequireReviewed,
+                "fixture-owner",
+                nw_platform::epoch_seconds(),
+            )
+            .unwrap();
+        let expected = match time_plan.file_times.as_ref().unwrap() {
+            nw_domain::file_times::FileTimePlan::RequireReviewed { times } => times.clone(),
+            _ => unreachable!(),
+        };
+        engine
+            .execute(&time_plan, CancellationToken::new())
+            .await
+            .unwrap();
+        assert_eq!(
+            nw_platform::file_times::capture_metadata(&std::fs::metadata(&output).unwrap())
+                .unwrap(),
+            expected,
+        );
+        if label == "copy" {
+            assert_eq!(
+                std::fs::read(&source).unwrap(),
+                std::fs::read(&output).unwrap()
+            );
+        }
+    }
+    let replaced_output = directory.path().join("physical-replacement.mkv");
+    let replacement_plan = engine
+        .clean_plan(
+            plan.source.clone(),
+            &replaced_output,
+            &clean,
+            "fixture-owner",
+        )
+        .unwrap();
+    let original_source = source.clone();
+    let retained_source = directory.path().join("retained-original.mkv");
+    let observer: nw_engine::Observer = std::sync::Arc::new(move |event| {
+        let source = original_source.clone();
+        let retained = retained_source.clone();
+        Box::pin(async move {
+            if let nw_engine::ExecutionEvent::Prepared(_) = event {
+                std::fs::rename(&source, &retained).unwrap();
+                std::fs::copy(&retained, &source).unwrap();
+                assert_eq!(
+                    std::fs::read(&source).unwrap(),
+                    std::fs::read(&retained).unwrap()
+                );
+            }
+            Ok(())
+        })
+    });
+    let rejected = engine
+        .execute_observed(
+            &replacement_plan,
+            CancellationToken::new(),
+            "source-replacement-fixture",
+            observer,
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(rejected.code, "SOURCE_CHANGED");
+    assert!(!replaced_output.exists());
+    assert_eq!(
+        engine.media_process_capacity(),
+        (2, 2, 0),
+        "No process was spawned; changed-input admission must return capacity"
+    );
+}

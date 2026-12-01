@@ -101,6 +101,15 @@ pub enum Media {
         #[arg(long)]
         stream: u32,
     },
+    /// Measure five source percentages and prepare a verified PNG contact sheet.
+    ContactSheet {
+        #[arg(long)]
+        asset: String,
+        #[arg(long)]
+        stream_index: u32,
+        #[arg(long)]
+        out: Option<PathBuf>,
+    },
     /// Extract one original attached PNG or JPEG from a registered Matroska file.
     ExtractCover {
         #[arg(long)]
@@ -109,6 +118,35 @@ pub enum Media {
         stream_index: u32,
         #[arg(long)]
         out: Option<PathBuf>,
+    },
+    /// Review adding one registered PNG or JPEG as the cover of a new Matroska output.
+    AddCover {
+        #[arg(long)]
+        asset: String,
+        #[arg(long)]
+        image: String,
+        #[arg(long)]
+        out: PathBuf,
+    },
+    /// Review removing the selected original trailing Matroska cover.
+    RemoveCover {
+        #[arg(long)]
+        asset: String,
+        #[arg(long)]
+        stream_index: u32,
+        #[arg(long)]
+        out: PathBuf,
+    },
+    /// Review replacing the selected original trailing Matroska cover.
+    ReplaceCover {
+        #[arg(long)]
+        asset: String,
+        #[arg(long)]
+        stream_index: u32,
+        #[arg(long)]
+        image: String,
+        #[arg(long)]
+        out: PathBuf,
     },
     /// Inspect measured packet or decoded frame observations for a registered stream.
     AnalyzeStream {
@@ -336,6 +374,13 @@ pub enum CliSignalRange {
 
 #[derive(Subcommand)]
 pub enum VideoSignaling {
+    /// Read the registered declarations for one original timed video stream.
+    Inspect {
+        #[arg(long)]
+        asset: String,
+        #[arg(long)]
+        stream: u32,
+    },
     /// Estimate range evidence from original decoded YUV samples.
     Estimate {
         #[arg(long)]
@@ -355,6 +400,17 @@ pub enum VideoSignaling {
         stream: u32,
         #[arg(long, value_enum)]
         range: CliSignalRange,
+    },
+    /// Review a signal-only AVC sample aspect ratio change on one Matroska stream.
+    PatchSar {
+        #[arg(long)]
+        asset: String,
+        #[arg(long)]
+        out: PathBuf,
+        #[arg(long)]
+        stream: u32,
+        #[arg(long, value_name = "NUM/DEN")]
+        sar: String,
     },
 }
 

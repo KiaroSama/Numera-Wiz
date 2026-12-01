@@ -7,6 +7,8 @@ mod cleanup;
 pub mod client;
 mod command_workspace;
 mod config_import;
+mod contact_sheet;
+mod cover_add;
 mod cover_extract;
 mod folders;
 mod job_controls;
@@ -71,6 +73,7 @@ enum Action {
     Capabilities,
     ImportConfig(u64),
     SourcePreview,
+    ContactSheet,
     CoverExtract,
     #[cfg(target_arch = "wasm32")]
     SourceSegment,
@@ -80,6 +83,7 @@ enum Action {
     CompareVideo,
     StreamObservations,
     VideoRangeEstimate,
+    VideoSignalInspect,
     WaveCues,
     ChapterExchange,
     InventoryReport,
@@ -172,7 +176,9 @@ pub struct WizApp {
     capability_report: Option<nw_domain::capabilities::CapabilityReport>,
     config_import: config_import::ConfigImportUi,
     source_preview: preview::SourcePreview,
+    contact_sheet: contact_sheet::Draft,
     cover_extract: cover_extract::Draft,
+    cover_add_asset: Option<String>,
     volume_measurement: Option<VolumeMeasurement>,
     loudness_measurement: Option<LoudnessMeasurement>,
     compare_audio_indices: BTreeSet<u32>,
@@ -305,7 +311,9 @@ impl WizApp {
             capability_report: None,
             config_import: Default::default(),
             source_preview: Default::default(),
+            contact_sheet: Default::default(),
             cover_extract: Default::default(),
+            cover_add_asset: None,
             volume_measurement: None,
             loudness_measurement: None,
             compare_audio_indices: BTreeSet::new(),

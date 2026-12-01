@@ -17,6 +17,27 @@ pub(super) async fn inspect(
     deadline: DeadlinePolicy,
     cancel: &CancellationToken,
 ) -> Result<(Range, String)> {
+    inspect_signal(
+        engine,
+        file,
+        index,
+        deadline,
+        cancel,
+        "stream=codec_name,color_range",
+        parse_range,
+    )
+    .await
+}
+
+pub(super) async fn inspect_signal<T>(
+    engine: &Engine,
+    file: File,
+    index: u32,
+    deadline: DeadlinePolicy,
+    cancel: &CancellationToken,
+    entries: &str,
+    parse: impl FnOnce(&[u8]) -> Result<T>,
+) -> Result<(T, String)> {
     let token = cancel.clone();
     let (input, decode_input) = blocking(move || {
         let decode_input = file.try_clone().map_err(io_error)?;
@@ -85,17 +106,7 @@ pub(super) async fn inspect(
         .map(str::to_owned)
         .to_vec();
     probe.extend(admission::options("h264"));
-    probe.extend(
-        [
-            "-i",
-            "fd:",
-            "-show_entries",
-            "stream=codec_name,color_range",
-            "-of",
-            "json",
-        ]
-        .map(str::to_owned),
-    );
+    probe.extend(["-i", "fd:", "-show_entries", entries, "-of", "json"].map(str::to_owned));
     let ticket = engine.process_budget.acquire(cancel).await?;
     let result = ticket.finish(
         process::run_readonly_with_policy(
@@ -108,26 +119,7 @@ pub(super) async fn inspect(
         )
         .await,
     )?;
-    #[derive(Deserialize)]
-    struct CodecRange {
-        codec_name: String,
-        color_range: String,
-    }
-    #[derive(Deserialize)]
-    struct CodecProbe {
-        streams: [CodecRange; 1],
-    }
-    let CodecProbe {
-        streams: [coded_range],
-    } = serde_json::from_slice(&result.stdout)
-        .map_err(|_| failed("Cannot verify the selected AVC bitstream range"))?;
-    if coded_range.codec_name != "h264" {
-        return Err(failed(
-            "Expected a single raw AVC stream for range inspection",
-        ));
-    }
-    let range = Range::from_probe(&coded_range.color_range)
-        .ok_or_else(|| failed("The selected AVC bitstream has no verifiable range"))?;
+    let properties = parse(&result.stdout)?;
 
     let decode_input = blocking(move || {
         let mut file = decode_input;
@@ -173,5 +165,28 @@ pub(super) async fn inspect(
         .filter(|text| text.len() == 64 && text.bytes().all(|byte| byte.is_ascii_hexdigit()))
         .filter(|text| *text != "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855")
         .ok_or_else(|| failed("Expected one non-empty native AVC decoded sample inventory"))?;
-    Ok((range, digest.to_owned()))
+    Ok((properties, digest.to_owned()))
+}
+
+fn parse_range(bytes: &[u8]) -> Result<Range> {
+    #[derive(Deserialize)]
+    struct CodecRange {
+        codec_name: String,
+        color_range: String,
+    }
+    #[derive(Deserialize)]
+    struct CodecProbe {
+        streams: [CodecRange; 1],
+    }
+    let CodecProbe {
+        streams: [coded_range],
+    } = serde_json::from_slice(bytes)
+        .map_err(|_| failed("Cannot verify the selected AVC bitstream range"))?;
+    if coded_range.codec_name != "h264" {
+        return Err(failed(
+            "Expected a single raw AVC stream for range inspection",
+        ));
+    }
+    Range::from_probe(&coded_range.color_range)
+        .ok_or_else(|| failed("The selected AVC bitstream has no verifiable range"))
 }

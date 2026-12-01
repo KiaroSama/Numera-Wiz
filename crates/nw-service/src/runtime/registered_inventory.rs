@@ -1,6 +1,6 @@
-//! Owner authorization and immutable delivery for the registered media inventory.
+//! Authorize and render bounded reports from one registered media probe.
 use super::*;
-use nw_domain::reports::registered_inventory;
+use nw_domain::{reports::registered_inventory, video_signaling::inspect};
 
 impl Service {
     pub(super) fn registered_inventory(
@@ -9,11 +9,43 @@ impl Service {
         input: registered_inventory::Input,
         cancellation: &CancellationToken,
     ) -> Result<Value> {
+        self.registered_probe(
+            context,
+            &input.asset_id,
+            registered_inventory::COMMAND,
+            cancellation,
+            |asset| value(&registered_inventory::render(asset)?),
+        )
+    }
+
+    pub(super) fn declared_video_signaling(
+        &self,
+        context: &Context,
+        input: inspect::Input,
+        cancellation: &CancellationToken,
+    ) -> Result<Value> {
+        self.registered_probe(
+            context,
+            &input.asset_id,
+            inspect::COMMAND,
+            cancellation,
+            |asset| value(&inspect::read(asset, input.stream_index)?),
+        )
+    }
+
+    fn registered_probe(
+        &self,
+        context: &Context,
+        asset_id: &str,
+        command: &str,
+        cancellation: &CancellationToken,
+        render: impl FnOnce(&Asset) -> Result<Value>,
+    ) -> Result<Value> {
         let _delivery = self.mutation.lock().map_err(|_| lock_error())?;
         if self
             .policy(context)?
             .as_ref()
-            .is_some_and(|policy| !policy.allows_command(registered_inventory::COMMAND))
+            .is_some_and(|policy| !policy.allows_command(command))
         {
             return Err(DomainError::new(
                 "PERMISSION_DENIED",
@@ -22,7 +54,7 @@ impl Service {
         }
         let asset: Asset = self
             .store
-            .get(&named("asset", &input.asset_id)?)?
+            .get(&named("asset", asset_id)?)?
             .ok_or_else(DomainError::object_not_found)?;
         self.object(context, &asset.id, &asset.creator)?;
         let registered = Path::new(&asset.identity.path);
@@ -32,13 +64,13 @@ impl Service {
                 "The registered media location resolved to a different path",
             ));
         }
-        let report = registered_inventory::render(&asset)?;
+        let report = render(&asset)?;
         if cancellation.is_cancelled() {
             return Err(DomainError::new(
                 "CANCELLED",
                 "Media report cancelled before delivery",
             ));
         }
-        value(&report)
+        Ok(report)
     }
 }

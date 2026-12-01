@@ -522,23 +522,28 @@ jobs:
           capture_dir=target/toolchain-capture
           report="$capture_dir/report/report.json"
           snapshot=$(jq -er '.snapshot' "$lock")
-          jq -e --arg sha "$NW_SOURCE_SHA" --arg snapshot "$snapshot" '
-            .source_head == $sha and .snapshot == $snapshot and .complete_snapshot_lock == false
-            and .cleanup.status == "exact_private_container_removed_and_absence_observed"
-            and (.metadata_capture.releases | length) == 0
-            and (.metadata_capture.indices | length) == 0
-            and (.metadata_capture.unresolved_reasons | length) == 1
-            and (.metadata_capture.unresolved_reasons[0] | startswith("strict APT update failed"))
-            and .metadata_capture.apt_update_status == "signal: 9 (SIGKILL)"
-            and .metadata_capture.apt_update_supervision_failure == "native output failure or deadline exceeded; no truncation accepted"
-          ' "$report" >/dev/null
-          # The supervisor only reports this status when it obtained both complete pipes.
+          capture_kind=$(jq -er --arg sha "$NW_SOURCE_SHA" --arg snapshot "$snapshot" '
+            select(.source_head == $sha and .snapshot == $snapshot and .complete_snapshot_lock == false
+              and .cleanup.status == "exact_private_container_removed_and_absence_observed")
+            | .metadata_capture
+            | select((.unresolved_reasons | length) == 1)
+            | if (.releases | length) == 0 and (.indices | length) == 0
+                and (.unresolved_reasons[0] | startswith("strict APT update failed"))
+                and .apt_update_status == "signal: 9 (SIGKILL)"
+                and .apt_update_supervision_failure == "native output failure or deadline exceeded; no truncation accepted"
+              then "strict-update"
+              elif .apt_update_status == "exit status: 0" and .apt_update_supervision_failure == null
+              then "package-index"
+              else error("Capture lacks evidence of an admitted snapshot transport interruption")
+              end
+          ' "$report")
+          # Use only complete captured streams whose byte identities match the raw manifest.
           manifest="$capture_dir/report/raw-manifest.json"
           manifest_sha=$(jq -er '.raw_manifest.sha256 | select(test("^[0-9a-f]{64}$"))' "$report")
           printf '%s  %s\n' "$manifest_sha" "$manifest" | sha256sum --check --strict >/dev/null
           apt_evidence() {
             local row path digest
-            row=$(jq -er --arg name "commands/strict-update.$1" '
+            row=$(jq -er --arg name "commands/$1.$2" '
               [.files[] | select(.logical_path == $name and .capture_status == "complete"
                 and .expected_bytes == .bytes and .expected_sha256 == .sha256 and .bytes <= 262144)] |
               select(length == 1) | .[0] |
@@ -556,31 +561,83 @@ jobs:
             printf '%s  %s\n' "$digest" "$path" | sha256sum --check --strict >/dev/null || return 1
             printf '%s\n' "$path"
           }
-          update_out=$(apt_evidence stdout)
-          update_err=$(apt_evidence stderr)
-          update_status=$(apt_evidence status)
-          [[ $(<"$update_status") == 'signal: 9 (SIGKILL)' ]]
+          update_out=$(apt_evidence strict-update stdout)
+          update_err=$(apt_evidence strict-update stderr)
+          update_status=$(apt_evidence strict-update status)
           if LC_ALL=C grep -Eiq '^(E|W):|BADSIG|ERRSIG|NO_PUBKEY|REVKEYSIG|EXPKEYSIG|EXPSIG|KEYEXPIRED|NODATA: yes|hash sum mismatch|unexpected size|certificate.*(failed|invalid|expired|not trusted)|could not handshake|(TLS|SSL).*(error|failed)|not signed|authentication required|unauthori[sz]ed|^[[:space:]]+(401|403)[[:space:]]|gpgv exited with status [1-9]' "$update_out" "$update_err"; then
             printf '%s\n' 'APT diagnostics contain an integrity, signing or authorization failure.' >&2
             exit 1
           else
             [[ $? -eq 1 ]]
           fi
-          verified_releases=0
-          if ! awk -v snapshot="$snapshot" '
-            $1 ~ /^(Get|Ign|Err):[0-9]+$/ && $2 != snapshot { unexpected = 1 }
-            /^Err:[0-9]+ / { matches_snapshot = ($2 == snapshot); next }
-            matches_snapshot && /^[[:space:]]+(408|429|500|502|503|504)[[:space:]]/ { found = 1 }
-            { matches_snapshot = 0 }
-            END { exit !(found && !unexpected) }
-          ' "$update_out"; then
-            # A hung transfer can be stopped before APT emits an HTTP error.
-            awk -v snapshot="$snapshot" '
-              $1 ~ /^Get:[0-9]+$/ && $2 == snapshot && $4 == "InRelease" && $3 ~ /^noble(-updates|-security|-backports)?$/ { releases[$3] = 1; next }
-              $1 ~ /^Get:[0-9]+$/ && $2 == snapshot && $4 == "amd64" && $5 == "Packages" { packages++; next }
-              NF { unexpected = 1 }
-              END { exit !(length(releases) == 4 && packages > 0 && !unexpected) }
-            ' "$update_out"
+          if [[ "$capture_kind" == strict-update ]]; then
+            [[ $(<"$update_status") == 'signal: 9 (SIGKILL)' ]]
+            verified_releases=0
+            if ! awk -v snapshot="$snapshot" '
+              $1 ~ /^(Get|Ign|Err):[0-9]+$/ && $2 != snapshot { unexpected = 1 }
+              /^Err:[0-9]+ / { matches_snapshot = ($2 == snapshot); next }
+              matches_snapshot && /^[[:space:]]+(408|429|500|502|503|504)[[:space:]]/ { found = 1 }
+              { matches_snapshot = 0 }
+              END { exit !(found && !unexpected) }
+            ' "$update_out"; then
+              # A hung transfer can be stopped before APT emits an HTTP error.
+              awk -v snapshot="$snapshot" '
+                $1 ~ /^Get:[0-9]+$/ && $2 == snapshot && $4 == "InRelease" && $3 ~ /^noble(-updates|-security|-backports)?$/ { releases[$3] = 1; next }
+                $1 ~ /^Get:[0-9]+$/ && $2 == snapshot && $4 == "amd64" && $5 == "Packages" { packages++; next }
+                NF { unexpected = 1 }
+                END { exit !(length(releases) == 4 && packages > 0 && !unexpected) }
+              ' "$update_out"
+              verified_releases=4
+            fi
+          else
+            [[ $(<"$update_status") == 'exit status: 0' ]]
+            interrupted=$(jq -er --arg snapshot "$snapshot" --slurpfile lock "$lock" '
+              .metadata_capture as $capture
+              | select(($capture.releases | map(.pocket) | sort)
+                == ["noble", "noble-backports", "noble-security", "noble-updates"])
+              | select(all($capture.releases[]; .signature_verified == true
+                and (.requested_url == ($snapshot + "/dists/" + .pocket + "/InRelease"))
+                and (.signer_fingerprints | length > 0 and all(.[]; . as $fingerprint
+                  | $lock[0].source.archive_signers | index($fingerprint) != null))))
+              | select(all($capture.indices[]; .signature_verified == true and .metadata_hash_match == true))
+              | "native command failed (exit status: 100): E: Failed to fetch " as $prefix
+              | ($capture.unresolved_reasons[0]
+                | select(startswith($prefix))
+                | ltrimstr($prefix)
+                | split("  503  Service Unavailable")
+                | select(length == 2) | .[0]) as $url
+              | [ $capture.index_targets[] | select(
+                .Release as $release | .Component as $component
+                | ($release | test("^noble(-updates|-security|-backports)?$"))
+                  and ($component | test("^(main|restricted|universe|multiverse)$"))
+                  and .Architecture == "amd64" and .Identifier == "Packages" and .Trusted == "yes"
+                  and .URI == ($snapshot + "/dists/" + $release + "/" + $component + "/binary-amd64/Packages")
+                  and ($url == (.URI + ".xz"))
+                  and all($capture.indices[]; .id != ($release + "/" + $component + "/amd64"))) ]
+              | select(length == 1) | .[0]
+              | ["download-" + .Release + "-" + .Component, $url] | @tsv
+            ' "$report")
+            IFS=$'\t' read -r command uri <<< "$interrupted"
+            failed_out=$(apt_evidence "$command" stdout)
+            failed_err=$(apt_evidence "$command" stderr)
+            failed_status=$(apt_evidence "$command" status)
+            [[ $(<"$failed_status") == 'exit status: 100' ]]
+            awk -v uri="$uri" '
+              NR == 1 && $0 == "Err:1 " uri { next }
+              NR == 2 && /^  503  Service Unavailable( \[IP: [0-9A-Fa-f:.]+ [0-9]+\])?$/ { next }
+              { bad = 1 }
+              END { exit !(NR == 2 && !bad) }
+            ' "$failed_out"
+            awk -v uri="$uri" '
+              NR == 1 {
+                expected = "E: Failed to fetch " uri "  503  Service Unavailable"
+                if (index($0, expected) != 1 || substr($0, length(expected) + 1) !~ /^( \[IP: [0-9A-Fa-f:.]+ [0-9]+\])?$/) bad = 1
+                next
+              }
+              NR == 2 && $0 == "E: Download Failed" { next }
+              { bad = 1 }
+              END { exit !(NR == 2 && !bad) }
+            ' "$failed_err"
             verified_releases=4
           fi
           signers=$(jq -er '.source.archive_signers | select(length > 0 and all(.[]; test("^[0-9A-F]{40}$"))) | join(" ")' "$lock")
@@ -1101,6 +1158,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     env:
+      NW_CAPTION_COMPONENTS: ${{ github.workspace }}/target/browser-preview-components/bin
       NW_FIXTURE_COMPONENTS: ${{ github.workspace }}/target/fixture-components/bin
       NW_SCHEMA_VALIDATOR_REQUIRED: '1'
       NW_SCHEMA_VALIDATOR_EXE: ${{ github.workspace }}/target/schema-validator/debug/nw-schema-validator
@@ -1132,6 +1190,12 @@ jobs:
             media-1.100.1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock') }}-
       - name: Install matching hosted toolchain
         run: rustup toolchain install 1.100.1 --profile minimal
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: linux-x64-ffmpeg-component
+          path: target/qualified-linux-component
+      - name: Authenticate the same-source AVC component for guarded transport fixtures
+        run: cargo run --locked -p xtask -- prepare-browser-preview-components
       - name: Build the locked independent schema validator and retain provenance
         if: ${{ !cancelled() }}
         shell: bash

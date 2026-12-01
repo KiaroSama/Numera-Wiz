@@ -59,7 +59,13 @@ pub struct Asset {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct Plan {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cover_add: Option<crate::cover_add::Cover>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cover_edit: Option<crate::cover_edit::Edit>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub video_signaling: Option<crate::video_signaling::Patch>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub video_sample_aspect_ratio: Option<crate::video_signaling::sar::Patch>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub avc_export: Option<crate::avc_export::Encode>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -119,6 +125,15 @@ impl Plan {
                     .iter()
                     .flat_map(|join| join.following.iter().map(|segment| &segment.input)),
             )
+            .chain(self.cover_to_attach().map(|cover| &cover.source))
+    }
+
+    pub fn cover_to_attach(&self) -> Option<&crate::cover_add::Cover> {
+        self.cover_add.as_ref().or_else(|| {
+            self.cover_edit
+                .as_ref()
+                .and_then(crate::cover_edit::Edit::replacement)
+        })
     }
 }
 

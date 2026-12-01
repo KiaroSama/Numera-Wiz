@@ -91,84 +91,11 @@ fn inspect(schema: &mut Value, sequence: bool) {
 
 /// Refine generated schemas only for the implemented project command family.
 pub fn refine(command: &str, mut schema: Value) -> Value {
-    if !super::super::authorization::PROJECT_TARGET_COMMANDS.contains(&command)
-        && !matches!(
-            command,
-            "projects.create"
-                | "bins.add"
-                | super::super::BIN_UPDATE
-                | "projects.list"
-                | super::super::asset_query::COMMAND
-                | super::super::asset_labels::UPDATE
-                | super::super::asset_presets::SAVE
-                | super::super::asset_presets::RENAME
-                | super::super::asset_presets::REMOVE
-                | super::super::package_plan::COMMAND
-                | crate::viewport::TRACK_HEIGHTS
-                | "markers.place"
-                | super::super::MARKER_UPDATE
-                | "markers.remove"
-                | "markers.wave_projection"
-                | crate::projects::marker_csv::COMMAND
-                | crate::projects::relink::REVIEW
-                | crate::projects::relink::APPLY
-                | crate::projects::import_place::COMMAND
-                | crate::projects::through_edits::COMMAND
-                | crate::projects::source_timecode::COMMAND
-                | crate::projects::source_availability::COMMAND
-                | crate::projects::source_timecode::UPDATE
-                | crate::projects::reverse_match::COMMAND
-                | crate::projects::captions::EXPORT
-                | crate::projects::captions::UPDATE
-                | crate::projects::captions::SPLIT
-                | crate::projects::captions::RETIME
-                | crate::projects::captions::MERGE
-                | crate::projects::captions::REMOVE
-                | crate::projects::captions::ADD
-                | crate::projects::captions::MOVE
-                | "clips.place_patched"
-                | crate::projects::clipboard::COPY
-                | crate::projects::clipboard::DUPLICATE
-                | "clips.slip"
-                | "clips.roll"
-                | "clips.slide"
-                | "clips.set_locked"
-                | "tracks.set_enabled"
-                | "tracks.set_locked"
-                | "timeline.remove_gap"
-                | "mixer.set_track_gain"
-                | "interchange.edl.export"
-                | "interchange.edl.import"
-                | "interchange.fcp7.export"
-                | "interchange.fcpxml.export"
-                | "interchange.aaf.export"
-                | "interchange.omf.export"
-                | "interchange.otio.export"
-                | "interchange.fcp7.import"
-                | "interchange.fcpxml.import"
-                | "interchange.aaf.import"
-                | "interchange.omf.import"
-                | "interchange.otio.import"
-                | "clips.join_through_edit"
-        )
-    {
-        return schema;
-    }
-    if let Some(defs) = schema.get_mut("$defs").and_then(Value::as_object_mut) {
-        if let Some(id) = defs.get_mut("EntityId") {
-            id["pattern"] = json!(UUID);
-        }
-        if let Some(revision) = defs.get_mut("Revision") {
-            revision["pattern"] = json!(REVISION);
-            revision["description"] = json!(
-                "Canonical unsigned decimal; the u64 bound is checked by the runtime parser."
-            );
-        }
-    }
     match command {
-        "projects.create" | "bins.add" | super::super::BIN_UPDATE => {
-            label(field(&mut schema, "name"))
-        }
+        "projects.create"
+        | "bins.add"
+        | super::super::BIN_UPDATE
+        | super::super::clip_rename::COMMAND => label(field(&mut schema, "name")),
         "projects.list" => page(&mut schema, false),
         "projects.inspect" => inspect(&mut schema, false),
         super::super::asset_labels::UPDATE => {
@@ -337,7 +264,18 @@ pub fn refine(command: &str, mut schema: Value) -> Value {
             enumeration(&mut schema, "link_policy", &["expand"]);
         }
         "history.undo" | "history.redo" => {}
-        _ => unreachable!("Unknown implemented project command"),
+        _ => return schema,
+    }
+    if let Some(defs) = schema.get_mut("$defs").and_then(Value::as_object_mut) {
+        if let Some(id) = defs.get_mut("EntityId") {
+            id["pattern"] = json!(UUID);
+        }
+        if let Some(revision) = defs.get_mut("Revision") {
+            revision["pattern"] = json!(REVISION);
+            revision["description"] = json!(
+                "Canonical unsigned decimal; the u64 bound is checked by the runtime parser."
+            );
+        }
     }
     schema
 }

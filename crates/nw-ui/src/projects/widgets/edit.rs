@@ -210,6 +210,7 @@ impl WizApp {
         self.project_through_edit_controls(ui, &group);
         self.project_selected_clip_labels(ui, &group);
         self.project_inspector_availability(ui, &group);
+        self.clip_rename_control(ui, &group, edit_ready);
     }
 
     fn project_slide_controls(&mut self, ui: &mut egui::Ui, group: &Group) {

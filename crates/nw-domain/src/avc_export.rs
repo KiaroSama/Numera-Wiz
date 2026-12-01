@@ -2,6 +2,31 @@
 use crate::{DomainError, Result, time::Rational};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+/// Read H.264 profiles from both full and size-optimized FFprobe builds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum H264Profile {
+    Baseline,
+    ConstrainedBaseline,
+    Main,
+    High,
+}
+
+impl H264Profile {
+    pub fn from_probe(value: &Value) -> Option<Self> {
+        // FFmpeg omits profile names with --enable-small and prints AV_PROFILE_H264_*.
+        match (value.as_str(), value.as_u64()) {
+            (Some("Baseline" | "66"), _) | (_, Some(66)) => Some(Self::Baseline),
+            (Some("Constrained Baseline" | "578"), _) | (_, Some(578)) => {
+                Some(Self::ConstrainedBaseline)
+            }
+            (Some("Main" | "77"), _) | (_, Some(77)) => Some(Self::Main),
+            (Some("High" | "100"), _) | (_, Some(100)) => Some(Self::High),
+            _ => None,
+        }
+    }
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]

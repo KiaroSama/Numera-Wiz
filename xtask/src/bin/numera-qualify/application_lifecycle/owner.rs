@@ -35,11 +35,14 @@ fn owner_identity(state: &Path, application: &str) -> Result<OwnerIdentity> {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Refusal {
+pub(crate) enum Refusal {
     SubmissionUnavailable,
     CancellationTooLate,
     ArtifactUnavailable,
     RestrictedDevice,
+    RestrictedPreviewDevice,
+    PreviewFrameOutsideProfile,
+    PreviewUnavailable,
 }
 
 impl Refusal {
@@ -53,7 +56,24 @@ impl Refusal {
             .find(|line| line.contains("[ERROR] Operation failed code="))?;
         line = line.split_once("[ERROR] Operation failed code=")?.1;
         match line.split_whitespace().next()? {
+            "GPU_ROUTE_UNAVAILABLE"
+                if line.contains(
+                    "Required NVIDIA decode needs verified Windows process-tree settlement",
+                ) =>
+            {
+                Some(Self::PreviewUnavailable)
+            }
             "GPU_ROUTE_UNAVAILABLE" => Some(Self::SubmissionUnavailable),
+            "INVALID_RANGE"
+                if line.contains("Required NVIDIA decode admits only the first original frame") =>
+            {
+                Some(Self::PreviewFrameOutsideProfile)
+            }
+            "PERMISSION_DENIED"
+                if line.contains("Required NVIDIA decode must be selected by the local owner") =>
+            {
+                Some(Self::RestrictedPreviewDevice)
+            }
             "CANCELLATION_TOO_LATE" => Some(Self::CancellationTooLate),
             "ARTIFACT_UNAVAILABLE" => Some(Self::ArtifactUnavailable),
             "PERMISSION_DENIED"
@@ -67,7 +87,7 @@ impl Refusal {
     }
 }
 
-pub(super) struct Owner<'a> {
+pub(crate) struct Owner<'a> {
     app: &'a Path,
     application_sha256: &'a str,
     state: &'a Path,
@@ -75,7 +95,7 @@ pub(super) struct Owner<'a> {
 }
 
 impl<'a> Owner<'a> {
-    pub(super) fn open(
+    pub(crate) fn open(
         app: &'a Path,
         application_sha256: &'a str,
         state: &'a Path,
@@ -96,7 +116,7 @@ impl<'a> Owner<'a> {
         Ok(())
     }
 
-    pub(super) async fn call(
+    pub(crate) async fn call(
         &self,
         args: &[&str],
         seconds: u64,
@@ -135,7 +155,7 @@ impl<'a> Owner<'a> {
         }
     }
 
-    pub(super) async fn required(&self, args: &[&str]) -> Result<Value> {
+    pub(crate) async fn required(&self, args: &[&str]) -> Result<Value> {
         let response = self
             .call(args, 12)
             .await?

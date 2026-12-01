@@ -350,7 +350,9 @@ mod tests {
     #[test]
     fn credentials_are_protected_and_existing_exports_are_preserved() {
         #[cfg(all(windows, target_arch = "x86_64"))]
-        crate::claims::run_cancellation_fixture_child();
+        if crate::claims::run_cancellation_fixture_child() {
+            return;
+        }
         let root = tempfile::tempdir().unwrap();
         let secure = root.path().join("owned-auth");
         private_directory(&secure).unwrap();

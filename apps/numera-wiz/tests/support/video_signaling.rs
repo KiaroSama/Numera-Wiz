@@ -1,3 +1,6 @@
+#[path = "video_signaling/sar.rs"]
+mod sar;
+
 use super::{Cli, accepted, fixture, packets, succeeded};
 use serde_json::{Value, json};
 use std::{
@@ -55,6 +58,16 @@ async fn decoded(bin: &Path, file: &Path) -> Vec<u8> {
 }
 
 async fn coded_signaling(bin: &Path, file: &Path, raw: &Path) -> Value {
+    read_coded(
+        bin,
+        file,
+        raw,
+        "stream=color_range,color_space,color_transfer,color_primaries",
+    )
+    .await
+}
+
+async fn read_coded(bin: &Path, file: &Path, raw: &Path, entries: &str) -> Value {
     component(
         bin,
         "ffmpeg",
@@ -90,7 +103,7 @@ async fn coded_signaling(bin: &Path, file: &Path, raw: &Path) -> Value {
             "-i",
             raw.to_str().unwrap(),
             "-show_entries",
-            "stream=color_range,color_space,color_transfer,color_primaries",
+            entries,
             "-of",
             "json",
         ],
@@ -200,6 +213,36 @@ pub(super) async fn journey(directory: &Path) -> Value {
             json!({"path":previous}),
         )
         .await;
+        let (declared, status) = cli
+            .human(&[
+                "video-signaling",
+                "inspect",
+                "--asset",
+                asset["id"].as_str().unwrap(),
+                "--stream",
+                "1",
+            ])
+            .await;
+        assert_eq!(status, 0, "{declared}");
+        assert!(declared["receipt_id"].is_null());
+        let declared = &declared["result"];
+        assert_eq!(declared["origin"], "registered_probe");
+        assert_eq!(declared["stream_index"], 1);
+        assert_eq!(declared["source_sha256"], asset["identity"]["sha256"]);
+        assert_eq!(declared["codec"], "h264");
+        assert_eq!(declared["pixel_format"], "yuv420p");
+        assert_eq!(declared["color_range"], before);
+        for (field, probe_field) in [
+            ("color_primaries", "color_primaries"),
+            ("color_transfer", "color_transfer"),
+            ("color_matrix", "color_space"),
+        ] {
+            let captured = original_probe["streams"][1][probe_field]
+                .as_str()
+                .filter(|value| *value != "unknown");
+            assert_eq!(declared[field].as_str(), captured, "{field}");
+        }
+        assert!(declared.get("path").is_none());
         let output = directory.join(format!("{target}.mkv"));
         let (response, code) = cli
             .human(&[
@@ -285,5 +328,6 @@ pub(super) async fn journey(directory: &Path) -> Value {
         assert_eq!(response["error"]["code"], rejection, "{response}");
         assert!(!output.exists());
     }
+    sar::journey(directory, &components, &cli, &scope).await;
     json!({"selected_stream": 1, "packet_clock_and_payloads_exact": true, "cases":facts})
 }

@@ -149,7 +149,6 @@ pub(super) async fn journey(parent: &Path) -> Value {
                 &index_text,
                 "--out",
                 output.to_str().unwrap(),
-                "--json",
             ])
             .await;
         assert_eq!(status, 0, "{reply}");

@@ -20,6 +20,7 @@ pub(super) fn inline_destination(command: &Command) -> Option<&Path> {
         | Command::Interchange(Interchange::ExportAle { out, .. })
         | Command::Chapters(Chapters::Export { out, .. })
         | Command::Media(Media::Report { out, .. })
+        | Command::Media(Media::ContactSheet { out, .. })
         | Command::Media(Media::ExtractCover { out, .. })
         | Command::Previews(
             Previews::Observe { out, .. }

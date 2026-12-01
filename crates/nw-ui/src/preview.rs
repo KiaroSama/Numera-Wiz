@@ -113,6 +113,8 @@ impl WizApp {
                     ui.collapsing("NVIDIA decode", |ui| {
                         if !local_gpu_owner {
                             ui.small("NVIDIA decode requires the local Windows x64 owner.");
+                        } else if let Err(error) = preview::nvdec::source_bytes(asset, *stream) {
+                            ui.small(error.message);
                         } else if !OWNER_ROUTE_ENABLED {
                             ui.small("NVIDIA decode is pending Windows process verification.");
                         } else {

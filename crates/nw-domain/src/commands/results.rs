@@ -45,6 +45,9 @@ pub(super) fn result_schema(id: &str) -> Option<Value> {
         "media.analyze.stream" => Some(
             serde_json::to_value(schema_for!(crate::stream_observations::Report)).expect("schema"),
         ),
+        crate::contact_sheet::COMMAND => {
+            Some(serde_json::to_value(schema_for!(crate::contact_sheet::Export)).expect("schema"))
+        }
         crate::cover_extract::COMMAND => {
             Some(serde_json::to_value(schema_for!(crate::cover_extract::Export)).expect("schema"))
         }
@@ -53,6 +56,10 @@ pub(super) fn result_schema(id: &str) -> Option<Value> {
         }
         crate::scene_analysis::APPLY_COMMAND => Some(contracts::edit(EditResult::Scenes)),
         crate::scene_analysis::PLACE_COMMAND => Some(contracts::edit(EditResult::Place)),
+        crate::video_signaling::inspect::COMMAND => Some(
+            serde_json::to_value(schema_for!(crate::video_signaling::inspect::Report))
+                .expect("schema"),
+        ),
         crate::video_signaling::estimate::COMMAND => Some(
             serde_json::to_value(schema_for!(crate::video_signaling::estimate::Report))
                 .expect("schema"),
@@ -72,6 +79,9 @@ pub(super) fn result_schema(id: &str) -> Option<Value> {
         | "streams.replace"
         | "streams.extract"
         | "jobs.plan"
+        | crate::cover_add::COMMAND
+        | crate::cover_edit::REMOVE
+        | crate::cover_edit::REPLACE
         | crate::video_signaling::COMMAND => {
             Some(serde_json::to_value(schema_for!(crate::views::PlanReview)).expect("schema"))
         }
@@ -223,6 +233,7 @@ pub(super) fn result_schema(id: &str) -> Option<Value> {
         "sequences.inspect" => Some(contracts::inspect(true)),
         "bins.add" | crate::projects::BIN_UPDATE => Some(contracts::edit(EditResult::Bin)),
         "sequences.create" => Some(contracts::edit(EditResult::Sequence)),
+        crate::projects::clip_rename::COMMAND => Some(contracts::edit(EditResult::ClipRename)),
         "clips.place" => Some(contracts::edit(EditResult::Place)),
         crate::projects::import_place::COMMAND => Some(contracts::edit(EditResult::ImportPlace)),
         "clips.place_patched" => Some(contracts::edit(EditResult::PlacePatched)),

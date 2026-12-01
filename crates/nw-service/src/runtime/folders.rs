@@ -1,5 +1,5 @@
 //! Finite native intake snapshots. Media remains registered by the common engine.
-use super::*;
+use super::{path_authority::staging_path, *};
 use nw_domain::ingest::{
     CompanionIntakePolicy, FolderEntry, FolderEntryKind, FolderEntryOutcome, FolderIntakeLimits,
     FolderReview, FolderSnapshot, MAX_FOLDER_DEPTH, MAX_FOLDER_DIRECTORIES,

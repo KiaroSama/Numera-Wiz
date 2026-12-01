@@ -1,6 +1,9 @@
 use super::*;
 use crate::{CommandClient, Reply, Response, SaveReply};
-use std::sync::{Arc, Mutex};
+use std::{
+    collections::BTreeSet,
+    sync::{Arc, Mutex},
+};
 
 const PROJECT: &str = "10000000-0000-4000-8000-000000000001";
 const PARENT_BIN: &str = "10000000-0000-4000-8000-000000000002";
@@ -77,11 +80,44 @@ pub(super) fn commands_from_projects_review_and_retry_canonical_requests() {
     app.open_commands(&ctx);
     let probe = commands::descriptor("media.probe").unwrap();
     let bin = commands::descriptor("bins.add").unwrap();
-    port.complete(
-        "commands.list",
-        json!({"commands": [probe.catalog_entry(), bin.catalog_entry()]}),
-    );
+    let active = commands::active_registry();
+    let entries: Vec<_> = active.iter().map(Descriptor::catalog_entry).collect();
+    port.complete("commands.list", json!({"commands": entries}));
     app.receive(&ctx);
+    let protected = [
+        "access.credentials.issue",
+        "access.tokens.issue",
+        "access.replay_scope.create",
+    ];
+    let expected: BTreeSet<_> = active
+        .iter()
+        .filter(|descriptor| !protected.contains(&descriptor.id.as_str()))
+        .map(|descriptor| descriptor.id.as_str())
+        .collect();
+    let offered: BTreeSet<_> = app
+        .command_workspace
+        .catalog
+        .iter()
+        .map(|row| row.id.as_str())
+        .collect();
+    assert_eq!(offered, expected);
+    assert_eq!(offered.len(), app.command_workspace.catalog.len());
+    for descriptor in &active {
+        if protected.contains(&descriptor.id.as_str()) {
+            continue;
+        }
+        app.select_command(descriptor.id.clone(), &ctx);
+        let request = port.complete("commands.schema", json!(descriptor));
+        assert_eq!(request.params["id"], descriptor.id);
+        app.receive(&ctx);
+        assert_eq!(
+            app.command_workspace
+                .descriptor
+                .as_ref()
+                .map(|selected| selected.id.as_str()),
+            Some(descriptor.id.as_str())
+        );
+    }
 
     app.select_command("media.probe".into(), &ctx);
     let schema = port.complete("commands.schema", json!(probe));

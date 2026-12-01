@@ -4,6 +4,7 @@ use super::*;
 pub(super) fn cases() {
     bin_sort_uses_the_canonical_projection();
     selected_clips_drive_shared_edits();
+    clip_rename_captures_one_committed_clip();
     timeline_export_modes_match_canonical_requests();
     program_save_keeps_the_selected_range();
     #[cfg(not(target_arch = "wasm32"))]
@@ -11,6 +12,50 @@ pub(super) fn cases() {
     picture_effect_controls_match_canonical_requests();
     signal_scope_requests_match_the_captured_frame();
     signal_statistics_discard_an_older_frame();
+}
+
+fn clip_rename_captures_one_committed_clip() {
+    use crate::projects::clip_rename::Draft;
+    let (mut app, port, ctx) = group_selection_ready(2);
+    let group = Arc::make_mut(app.projects.group.as_mut().unwrap());
+    assert_eq!(group.clip_name.as_deref(), Some("Clip"));
+    let clip = group.view.clip.clone().unwrap();
+    group.clip.as_mut().unwrap().locked = true;
+    app.projects.forms.clip_rename = Some(Draft::new(group, &clip, "Édit — first take".into()));
+    assert!(!app.project_rename_clip(&ctx));
+    assert!(port.empty());
+    Arc::make_mut(app.projects.group.as_mut().unwrap())
+        .clip
+        .as_mut()
+        .unwrap()
+        .locked = false;
+    app.project_toggle_clip_seed(&selected_clip_id(1));
+    assert!(app.project_rename_clip(&ctx));
+    let (request, _) = port.pop();
+    assert_eq!(
+        request.command.id,
+        nw_domain::projects::clip_rename::COMMAND
+    );
+    let project = request.project.as_ref().unwrap();
+    assert_eq!(project.id, PROJECT);
+    assert_eq!(project.expected_revision.as_deref(), Some("1"));
+    assert_eq!(
+        request.params,
+        json!({"clip_id":clip,"name":"Édit — first take"})
+    );
+    assert!(request.idempotency_key.is_some() && request.replay_scope.is_some());
+    assert!(
+        super::super::clip_rename::accepted_name(
+            &request,
+            &json!({"created":{"clip_id":selected_clip_id(1)}})
+        )
+        .is_err()
+    );
+    assert_eq!(
+        super::super::clip_rename::accepted_name(&request, &json!({"created":{"clip_id":clip}}))
+            .unwrap(),
+        "Édit — first take"
+    );
 }
 
 fn bin_sort_uses_the_canonical_projection() {

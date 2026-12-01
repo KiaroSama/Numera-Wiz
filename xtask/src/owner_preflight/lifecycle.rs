@@ -5,7 +5,10 @@ use super::{
 };
 use crate::preflight_contract as policy;
 use anyhow::{Context, Result, ensure};
-use nw_domain::{commands::decode_json, execution::NativeNvidiaClosure, projects::validate_id};
+use nw_domain::{
+    avc_export::H264Profile, commands::decode_json, execution::NativeNvidiaClosure,
+    projects::validate_id,
+};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
@@ -213,7 +216,7 @@ fn verified_output(value: &Value, short_sha: &str, short_plan: &str) -> Result<(
     digest(output, "decoded_sha256")?;
     observations::stream(&output["stream"], "h264", 8, policy::FRAMES)?;
     ensure!(
-        output["stream"]["profile"] == "High",
+        H264Profile::from_probe(&output["stream"]["profile"]) == Some(H264Profile::High),
         "The re-admitted H.264 profile differs"
     );
     let mirror = &value["independent_mirror_oracle"];

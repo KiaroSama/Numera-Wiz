@@ -1,4 +1,16 @@
 //! Full packet reads use bounded record framing and per-stream incremental digests.
+mod codec;
+
+pub(super) use codec::verify_codec;
+use codec::{CodecChange, verify_codec_fields};
+
+mod temporal_observations;
+use temporal_observations::validate_cut;
+pub(super) use temporal_observations::{
+    AudioPacketFact, audio_packet_facts, check_cut, check_cuts, check_join_clock, pcm_frames,
+    verify_avc_timing, verify_join,
+};
+
 use crate::{Engine, ExecutionEvent, Observer, admission};
 use nw_domain::{
     DomainError, Result,
@@ -26,6 +38,7 @@ struct StreamDigest {
     presentation: Sha256,
     packets: u64,
     bytes: u64,
+    first_payload_sha256: Option<String>,
     first: Option<(Rational, bool)>,
     last_pts: Option<Rational>,
     last_end: Option<Rational>,
@@ -138,6 +151,7 @@ impl Ledger {
         let stream = streams.entry(index).or_default();
         if stream.packets == 0 {
             stream.first = pts.map(|pts| (pts, flags.starts_with('K')));
+            stream.first_payload_sha256 = Some(hash[7..].to_owned());
         }
         if let Some((pts, end)) = pts
             .zip(duration)
@@ -475,488 +489,6 @@ async fn consume_admitted_packets(
     ticket.finish(process)
 }
 
-pub(super) struct AudioPacketFact {
-    pub(super) bytes: i64,
-    pub(super) fingerprint: Option<[u8; 32]>,
-    pub(super) duration: Option<Rational>,
-}
-
-pub(super) async fn audio_packet_facts(
-    engine: &Engine,
-    input: admission::Input,
-    probe: &MediaProbe,
-    indices: &[u32],
-    require_clean: bool,
-    cancel: CancellationToken,
-) -> Result<BTreeMap<u32, AudioPacketFact>> {
-    let clocks = indices
-        .iter()
-        .map(|&index| stream_clock(probe, index).map(|clock| (index, clock)))
-        .collect::<Result<BTreeMap<_, _>>>()?;
-    let observer: Observer = Arc::new(|_| Box::pin(async { Ok(()) }));
-    let ledger = Arc::new(Mutex::new(Ledger::with_clocks(clocks, None)));
-    let consumer = ledger.clone();
-    let scan = consume_admitted_packets(
-        engine,
-        input,
-        Some("a"),
-        cancel,
-        &observer,
-        nw_domain::execution::CleanupLimits::default().operation,
-        move |bytes| {
-            consumer
-                .lock()
-                .map_err(|_| invalid("Packet parser lock poisoned"))?
-                .feed(bytes)
-        },
-    )
-    .await?;
-    if require_clean && scan.diagnostic_bytes != 0 {
-        return Err(DomainError::new(
-            "MEASUREMENT_UNAVAILABLE",
-            "The sparse audio packet scan reported a demuxer error",
-        ));
-    }
-    let ledger = take_observation(ledger)?;
-    ledger.finish()?;
-    ledger
-        .streams
-        .into_iter()
-        .map(|(index, stream)| {
-            let bytes = i64::try_from(stream.bytes)
-                .map_err(|_| invalid("Audio packet size exceeds signed range"))?;
-            let complete_clock = !stream.irregular_clock && stream.packets > 0;
-            let duration = stream
-                .first
-                .zip(stream.last_end)
-                .and_then(|((first, _), end)| end.checked_sub(first).ok())
-                .filter(|duration| complete_clock && *duration > Rational::ZERO);
-            let fingerprint = complete_clock.then(|| stream.hash.finalize().into());
-            Ok((
-                index,
-                AudioPacketFact {
-                    bytes,
-                    fingerprint,
-                    duration,
-                },
-            ))
-        })
-        .collect()
-}
-
-pub(super) async fn check_cut(
-    engine: &Engine,
-    source: &nw_domain::records::Asset,
-    window: TimeRange,
-    cancel: CancellationToken,
-) -> Result<()> {
-    let observer: Observer = Arc::new(|_| Box::pin(async { Ok(()) }));
-    let ledger = scan(
-        engine,
-        Path::new(&source.identity.path),
-        &source.probe,
-        cancel,
-        &observer,
-        nw_domain::execution::CleanupLimits::default().operation,
-        Some(window),
-    )
-    .await?;
-    validate_cut(&ledger, &source.probe, window)
-}
-
-pub(super) async fn check_cuts(
-    engine: &Engine,
-    source: &nw_domain::records::Asset,
-    windows: &[TimeRange],
-    cancel: CancellationToken,
-) -> Result<Vec<Result<()>>> {
-    let observer: Observer = Arc::new(|_| Box::pin(async { Ok(()) }));
-    let ledgers = windows
-        .iter()
-        .map(|&window| Ledger::new(&source.probe, Some(window)).map(Ok))
-        .collect::<Result<Vec<Result<Ledger>>>>()?;
-    let scan = Arc::new(Mutex::new((ProbeRecords::new(b"{\"packets\":["), ledgers)));
-    let consumer = scan.clone();
-    consume_packets(
-        engine,
-        Path::new(&source.identity.path),
-        cancel,
-        &observer,
-        nw_domain::execution::CleanupLimits::default().operation,
-        move |bytes| {
-            let mut shared = consumer
-                .lock()
-                .map_err(|_| invalid("Packet parser lock poisoned"))?;
-            let (parser, ledgers) = &mut *shared;
-            parser.feed(bytes, |packet| {
-                for entry in ledgers.iter_mut() {
-                    if let Ok(ledger) = entry
-                        && let Err(error) = Ledger::packet(
-                            &ledger.clocks,
-                            &mut ledger.streams,
-                            ledger.window,
-                            ledger.shift,
-                            &packet,
-                        )
-                    {
-                        *entry = Err(error);
-                    }
-                }
-                Ok(())
-            })
-        },
-    )
-    .await?;
-    let (parser, ledgers) = take_observation(scan)?;
-    parser.finish()?;
-    Ok(ledgers
-        .into_iter()
-        .zip(windows)
-        .map(|(ledger, &window)| {
-            ledger.and_then(|ledger| validate_cut(&ledger, &source.probe, window))
-        })
-        .collect())
-}
-
-fn validate_cut(ledger: &Ledger, probe: &MediaProbe, range: TimeRange) -> Result<()> {
-    let mut picture = probe
-        .streams
-        .iter()
-        .filter(|stream| {
-            stream.kind == nw_domain::mux::StreamKind::Video && !stream.attached_picture()
-        })
-        .peekable();
-    if picture.peek().is_none()
-        || picture.any(|stream| {
-            ledger
-                .streams
-                .get(&stream.index)
-                .and_then(|entry| entry.first)
-                != Some((range.start, true))
-        })
-    {
-        return Err(DomainError::new(
-            "COPY_BOUNDARY_UNQUALIFIED",
-            "Start must match an original keyframe on each retained picture stream",
-        ));
-    }
-    Ok(())
-}
-
-#[derive(Default)]
-struct FrameClock {
-    count: u64,
-    last: Option<Rational>,
-    hash: Sha256,
-}
-
-async fn decoded_picture_clock(
-    engine: &Engine,
-    path: &Path,
-    probe: &MediaProbe,
-    index: u32,
-    cancel: CancellationToken,
-    observer: &Observer,
-    deadline: nw_domain::execution::DeadlinePolicy,
-) -> Result<(u64, sha2::digest::Output<Sha256>)> {
-    let clock = stream_clock(probe, index)?;
-    let source = path.to_owned();
-    let admission_cancel = cancel.clone();
-    let input = crate::blocking(move || admission::open(&source, &admission_cancel)).await?;
-    let mut args = ["-v", "error", "-max_alloc", "67108864", "-select_streams"]
-        .map(str::to_owned)
-        .to_vec();
-    args.push(index.to_string());
-    args.extend(["-threads", "1", "-show_frames", "-show_entries",
-        "frame=stream_index,pts:frame_tags=:frame_side_data_list=:frame_side_data=:frame_side_data_components=:frame_side_data_component=:frame_side_data_pieces=:frame_side_data_piece=",
-        "-of", "json=compact=1:string_validation=fail"].map(str::to_owned));
-    args.extend(input.options());
-    args.extend(["-i".into(), "fd:".into()]);
-    let mut prepared = vec![engine.ffprobe.path.clone()];
-    prepared.extend(args.clone());
-    observer(ExecutionEvent::Prepared(prepared)).await?;
-    let state = Arc::new(Mutex::new((
-        ProbeRecords::new(b"{\"frames\":["),
-        FrameClock::default(),
-    )));
-    let consumer = state.clone();
-    let ticket = engine.process_budget.acquire(&cancel).await?;
-    let output = nw_platform::process::stream_readonly_with_policy(
-        Path::new(&engine.ffprobe.path),
-        &args,
-        deadline,
-        input.file,
-        Box::new(move |bytes| {
-            let mut state = consumer
-                .lock()
-                .map_err(|_| invalid("Decoded picture clock lock poisoned"))?;
-            let (parser, frames) = &mut *state;
-            parser.feed(bytes, |record| {
-                if record["stream_index"].as_u64() != Some(u64::from(index)) {
-                    return Err(invalid("Unexpected decoded picture stream"));
-                }
-                let time = timestamp(&record["pts"], clock)?
-                    .ok_or_else(|| invalid("Missing decoded picture presentation time"))?;
-                if frames.last.is_some_and(|last| last >= time) {
-                    return Err(invalid("Decoded picture timestamps must strictly increase"));
-                }
-                frames.last = Some(time);
-                frames.count += 1;
-                frames.hash.update(time.numerator().to_be_bytes());
-                frames.hash.update(time.denominator().to_be_bytes());
-                Ok(())
-            })
-        }),
-        cancel,
-    )
-    .await;
-    if ticket.finish(output)?.diagnostic_bytes != 0 {
-        return Err(invalid(
-            "ffprobe reported errors while verifying the decoded picture clock",
-        ));
-    }
-    let (parser, frames) = take_observation(state)?;
-    parser.finish()?;
-    if frames.count == 0 {
-        return Err(invalid(
-            "The reviewed video stream produced no decoded pictures",
-        ));
-    }
-    Ok((frames.count, frames.hash.finalize()))
-}
-
-pub(super) async fn verify_avc_timing(
-    engine: &Engine,
-    plan: &Plan,
-    path: &Path,
-    observed: &MediaProbe,
-    cancel: CancellationToken,
-    observer: &Observer,
-) -> Result<String> {
-    let encode = plan.avc_export.as_ref().expect("Reviewed AVC export");
-    let codec = match encode.codec {
-        nw_domain::avc_export::VideoCodec::H264 => "AVC",
-        nw_domain::avc_export::VideoCodec::Hevc => "HEVC",
-        nw_domain::avc_export::VideoCodec::Av1 => "AV1",
-        nw_domain::avc_export::VideoCodec::Vp9 => "VP9",
-        nw_domain::avc_export::VideoCodec::Mpeg4 => "MPEG-4 Part 2",
-    };
-    let deadline = plan.execution_limits.clone().unwrap_or_default().operation;
-    let source = scan(
-        engine,
-        Path::new(&plan.source.identity.path),
-        &plan.source.probe,
-        cancel.clone(),
-        observer,
-        deadline,
-        None,
-    )
-    .await?;
-    let output = scan(
-        engine,
-        path,
-        observed,
-        cancel.clone(),
-        observer,
-        deadline,
-        None,
-    )
-    .await?;
-    let (input_picture, output_picture) = source
-        .streams
-        .get(&encode.video_stream)
-        .zip(output.streams.get(&0))
-        .ok_or_else(|| invalid("Missing original or exported picture clock"))?;
-    let picture = &plan.resolution.streams[0];
-    let picture_count = if picture.codec == "ffv1" {
-        if input_picture.packets != output_picture.packets
-            || input_picture.first.is_none()
-            || output_picture.first.is_none()
-            || input_picture.presentation.clone().finalize()
-                != output_picture.presentation.clone().finalize()
-        {
-            return Err(invalid(
-                "AVC encoding changed the source frame presentation times",
-            ));
-        }
-        input_picture.packets
-    } else {
-        let original = decoded_picture_clock(
-            engine,
-            Path::new(&plan.source.identity.path),
-            &plan.source.probe,
-            encode.video_stream,
-            cancel.clone(),
-            observer,
-            deadline,
-        )
-        .await?;
-        let rendered =
-            decoded_picture_clock(engine, path, observed, 0, cancel, observer, deadline).await?;
-        if original != rendered {
-            return Err(invalid(
-                "AVC encoding changed the source decoded frame presentation times",
-            ));
-        }
-        original.0
-    };
-    if let nw_domain::avc_export::Audio::Aac { stream_index, .. } = encode.audio {
-        let first = |ledger: &Ledger, index: u32| {
-            ledger
-                .streams
-                .get(&index)
-                .and_then(|entry| entry.first.map(|(time, _)| time).zip(entry.last_end))
-                .ok_or_else(|| invalid("Missing original or encoded audio clock"))
-        };
-        let (input_start, input_end) = first(&source, stream_index)?;
-        let (output_start, output_end) = first(&output, 1)?;
-        let tolerance = Rational::new(64, 1000)?;
-        let within = |input: Rational, output: Rational| -> Result<bool> {
-            Ok(input.max(output).checked_sub(input.min(output))? <= tolerance)
-        };
-        if !within(input_start, output_start)? || !within(input_end, output_end)? {
-            return Err(invalid(
-                "AAC timing differs beyond the reviewed encoder delay tolerance",
-            ));
-        }
-    }
-    Ok(format!(
-        "Verified {picture_count} original picture presentation times across the {codec} output."
-    ))
-}
-
-pub(super) async fn check_join_clock(
-    engine: &Engine,
-    source: &nw_domain::records::Asset,
-    streams: &[nw_domain::mux::Stream],
-    duration: Rational,
-    cancel: CancellationToken,
-) -> Result<()> {
-    let observer: Observer = Arc::new(|_| Box::pin(async { Ok(()) }));
-    let observed = scan(
-        engine,
-        Path::new(&source.identity.path),
-        &source.probe,
-        cancel,
-        &observer,
-        nw_domain::execution::CleanupLimits::default().operation,
-        None,
-    )
-    .await?;
-    for stream in streams {
-        let accepted = observed.streams.get(&stream.index).is_some_and(|ledger| {
-            !ledger.irregular_clock
-                && ledger.first.is_some_and(|(first, key)| {
-                    first == Rational::ZERO
-                        && (stream.kind != nw_domain::mux::StreamKind::Video || key)
-                })
-                && ledger.last_end.is_some_and(|end| end <= duration)
-        });
-        if !accepted {
-            return Err(DomainError::new(
-                "JOIN_INCOMPATIBLE",
-                "Original copy segments require zero-based packet clocks, ordinary picture keyframes, and no packets beyond the reviewed boundary",
-            ));
-        }
-    }
-    Ok(())
-}
-
-pub(super) async fn verify_join(
-    engine: &Engine,
-    plan: &Plan,
-    path: &Path,
-    observed: &MediaProbe,
-    cancel: CancellationToken,
-    observer: &Observer,
-) -> Result<String> {
-    let join = plan.media_join.as_ref().expect("Reviewed packet join");
-    let deadline = plan.execution_limits.clone().unwrap_or_default().operation;
-    let mut offset = Rational::ZERO;
-    let mut expected = BTreeMap::new();
-    for (source, duration) in join.all(&plan.source) {
-        let mut ledger = Ledger::new(&source.probe, None)?;
-        ledger.shift = offset;
-        ledger.streams = expected;
-        expected = scan_into(
-            engine,
-            Path::new(&source.identity.path),
-            ledger,
-            cancel.clone(),
-            observer,
-            deadline,
-        )
-        .await?
-        .streams;
-        offset = offset.checked_add(duration)?;
-    }
-    let actual = scan(engine, path, observed, cancel, observer, deadline, None).await?;
-    let mut packets = 0u64;
-    for (source, output) in plan.resolution.streams.iter().zip(&observed.streams) {
-        let (left, right) = expected
-            .get(&source.index)
-            .zip(actual.streams.get(&output.index))
-            .ok_or_else(|| invalid("Missing joined packet ledger"))?;
-        if left.packets != right.packets
-            || left.bytes != right.bytes
-            || left.hash.clone().finalize() != right.hash.clone().finalize()
-        {
-            return Err(invalid(
-                "A joined stream differs from the reviewed ordered packet payloads or rebased clocks",
-            ));
-        }
-        verify_codec(
-            &plan.source.probe,
-            source.index,
-            observed,
-            output.index,
-            "Original joined stream format",
-        )?;
-        packets = packets
-            .checked_add(left.packets)
-            .ok_or_else(|| invalid("Joined packet count overflow"))?;
-    }
-    Ok(format!(
-        "Verified {packets} ordered original packets, rebased timestamps, codec parameters and exposed side data across {} joined segments.",
-        join.following.len() + 1
-    ))
-}
-
-pub(super) async fn pcm_frames(
-    engine: &Engine,
-    path: &Path,
-    probe: &MediaProbe,
-    index: u32,
-    channels: u8,
-    cancel: CancellationToken,
-) -> Result<u32> {
-    let observer: Observer = Arc::new(|_| Box::pin(async { Ok(()) }));
-    let ledger = scan(
-        engine,
-        path,
-        probe,
-        cancel,
-        &observer,
-        nw_domain::execution::CleanupLimits::default().operation,
-        None,
-    )
-    .await?;
-    let frame_bytes = u64::from(channels) * 2;
-    let bytes = ledger
-        .streams
-        .get(&index)
-        .filter(|stream| stream.bytes > 0)
-        .ok_or_else(|| invalid("Source PCM has no observed sample bytes"))?
-        .bytes;
-    if frame_bytes == 0 || bytes % frame_bytes != 0 {
-        return Err(invalid(
-            "Observed PCM bytes do not align with original sample frames",
-        ));
-    }
-    u32::try_from(bytes / frame_bytes)
-        .map_err(|_| invalid("PCM sample count exceeds the admitted range"))
-}
-
 pub async fn verify(
     engine: &Engine,
     plan: &Plan,
@@ -972,7 +504,8 @@ pub async fn verify(
         ));
     }
     let layout = nw_domain::track_append::output_layout(&plan.resolution, &plan.added_tracks);
-    if layout.clone().count() != observed.streams.len() {
+    let attachment = plan.cover_to_attach();
+    if layout.clone().count() + usize::from(attachment.is_some()) != observed.streams.len() {
         return Err(invalid(
             "Output stream count differs from the frozen stream map",
         ));
@@ -1076,20 +609,51 @@ pub async fn verify(
                 )));
             }
         }
-        let selected_range = slot == 0
+        let codec_change = if slot == 0
             && plan
                 .video_signaling
-                .is_some_and(|patch| patch.target().0 == stream.index);
+                .is_some_and(|patch| patch.target().0 == stream.index)
+        {
+            CodecChange::Range
+        } else if slot == 0
+            && plan
+                .video_sample_aspect_ratio
+                .is_some_and(|patch| patch.target().0 == stream.index)
+        {
+            CodecChange::SampleAspectRatio
+        } else {
+            CodecChange::Unchanged
+        };
         verify_codec_fields(
             probe,
             stream.index,
             observed,
             output_index,
             &name,
-            selected_range,
+            codec_change,
         )?;
     }
-    if plan.video_signaling.is_some() {
+    if let Some(cover) = attachment {
+        let expected_bytes = cover.payload_bytes()?;
+        let image = observed
+            .streams
+            .last()
+            .and_then(|stream| output.streams.get(&stream.index));
+        if !image.is_some_and(|image| {
+            image.packets == 1
+                && image.bytes == expected_bytes
+                && image.first_payload_sha256.as_deref()
+                    == Some(cover.source.identity.sha256.as_str())
+        }) {
+            return Err(invalid(
+                "The attached cover does not match the exact registered image payload",
+            ));
+        }
+        return Ok(format!(
+            "Verified {packets} retained original packets and their clocks, original codec parameters and metadata, and the exact {expected_bytes}-byte registered cover attachment."
+        ));
+    }
+    if plan.video_signaling.is_some() || plan.video_sample_aspect_ratio.is_some() {
         return Ok(format!(
             "Full packet read: {packets} retained packets and {bytes} payload bytes; SHA-256 payloads, exact original-clock timing, flags and ffprobe-exposed side data matched. All unselected codec parameters and extradata matched."
         ));
@@ -1097,93 +661,6 @@ pub async fn verify(
     Ok(format!(
         "Full packet read: {packets} retained packets and {bytes} payload bytes; SHA-256 payloads, exact original-clock PTS/DTS/duration, flags, codec parameters/extradata and ffprobe-exposed side data matched. No decoded fallback or unexposed raw side-data identity claim."
     ))
-}
-
-pub(super) fn verify_codec(
-    source: &MediaProbe,
-    source_index: u32,
-    output: &MediaProbe,
-    output_index: u32,
-    source_name: &str,
-) -> Result<()> {
-    verify_codec_fields(
-        source,
-        source_index,
-        output,
-        output_index,
-        source_name,
-        false,
-    )
-}
-
-fn verify_codec_fields(
-    source: &MediaProbe,
-    source_index: u32,
-    output: &MediaProbe,
-    output_index: u32,
-    source_name: &str,
-    selected_range: bool,
-) -> Result<()> {
-    let left = source
-        .stream_details
-        .get(&source_index)
-        .ok_or_else(|| invalid("Missing frozen source codec parameters"))?;
-    let right = output
-        .stream_details
-        .get(&output_index)
-        .ok_or_else(|| invalid("Missing output codec parameters"))?;
-    for field in [
-        "codec_name",
-        "codec_type",
-        "profile",
-        "level",
-        "width",
-        "height",
-        "pix_fmt",
-        "sample_aspect_ratio",
-        "sample_fmt",
-        "sample_rate",
-        "channels",
-        "channel_layout",
-        "bits_per_sample",
-        "color_range",
-        "color_space",
-        "color_transfer",
-        "color_primaries",
-        "chroma_location",
-        "extradata_hash",
-        "side_data_list",
-    ] {
-        if selected_range {
-            match field {
-                "color_range" => continue,
-                "pix_fmt"
-                    if [left, right]
-                        .into_iter()
-                        .all(|row| matches!(row[field].as_str(), Some("yuv420p" | "yuvj420p"))) =>
-                {
-                    continue;
-                }
-                "extradata_hash" => {
-                    let before = packet_sha256(&left[field])?;
-                    let after = packet_sha256(&right[field])?;
-                    if before == after {
-                        return Err(invalid(
-                            "The selected AVC decoder configuration did not change",
-                        ));
-                    }
-                    continue;
-                }
-                _ => {}
-            }
-        }
-        if canonical(left[field].clone()) != canonical(right[field].clone()) {
-            return Err(invalid(&format!(
-                "{source_name} codec parameter {field} changed; no decoded reframing oracle is admitted"
-            )));
-        }
-    }
-    Ok(())
 }
 
 #[cfg(test)]

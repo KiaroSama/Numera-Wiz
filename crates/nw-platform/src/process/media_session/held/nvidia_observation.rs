@@ -2,7 +2,9 @@
 use super::*;
 use crate::{
     files::DirectoryStamp,
-    process::gpu_device::{device_arguments, parse_observation, system_nvidia_smi},
+    process::gpu_device::{
+        NvidiaDeviceObservation, device_arguments, parse_observation, system_nvidia_smi,
+    },
 };
 use nw_domain::{avc_export::NvidiaBinding, execution::DeadlinePolicy};
 use std::ffi::OsStr;
@@ -13,8 +15,8 @@ const MAX_EXECUTABLE_BYTES: u64 = 16 * 1024 * 1024;
 struct QueryCharge;
 
 impl SessionCharge for QueryCharge {
-    // The enclosing encode attempt retains the real scheduler ticket until
-    // this query settles, then transfers it only to the actual encode.
+    // A reserved caller retains its own charge. Unreserved observation reports
+    // uncertain native settlement to the service without an encode ticket.
     fn mark_uncertain(&mut self) {}
     fn release(self: Box<Self>, _: &ClosedSession) {}
 }
@@ -28,10 +30,23 @@ pub(super) fn before_launch(cause: DomainError) -> SessionFailure {
 
 fn unavailable() -> DomainError {
     error(
-        "GPU_ROUTE_UNAVAILABLE",
+        "COMPUTE_UNAVAILABLE",
         "The native System32 NVIDIA utility could not verify the selected device",
     )
-    .field("settings.compute.device")
+}
+
+fn uncertain() -> DomainError {
+    error(
+        "SESSION_SETTLEMENT_UNCERTAIN",
+        "The selected NVIDIA device query lacks native process-tree settlement",
+    )
+}
+
+fn query_error(failure: SessionFailure) -> DomainError {
+    match failure.settlement {
+        Settlement::Closed(_) => failure.cause,
+        Settlement::Retained(_) => uncertain(),
+    }
 }
 
 async fn checked_invocation(
@@ -73,6 +88,9 @@ async fn checked_invocation(
     let outcome =
         tokio::time::timeout(SessionPolicy::byte_fixture().preparation_deadline(), work).await;
     token.cancel();
+    if cancel.is_cancelled() {
+        return Err(error("CANCELLED", "Device observation cancelled"));
+    }
     match outcome {
         Ok(Ok(result)) => result,
         Ok(Err(_)) | Err(_) => Err(unavailable()),
@@ -80,11 +98,46 @@ async fn checked_invocation(
 }
 
 impl MediaProcessSession {
+    pub(in crate::process) async fn query_nvidia_device(
+        device: &str,
+        cancel: CancellationToken,
+    ) -> Result<NvidiaDeviceObservation> {
+        Self::observe_device(device, cancel)
+            .await
+            .map(|(device, _)| device)
+            .map_err(query_error)
+    }
+
     pub(super) async fn observe_reserved_device(
         expected: &NvidiaBinding,
         cancel: CancellationToken,
     ) -> SessionResult<()> {
-        let invocation = checked_invocation(expected.device.as_str(), &cancel)
+        let (actual, closed) = Self::observe_device(expected.device.as_str(), cancel)
+            .await
+            .map_err(|mut failure| {
+                if failure.cause.code == "COMPUTE_UNAVAILABLE" {
+                    failure.cause = error("GPU_ROUTE_UNAVAILABLE", &failure.cause.message)
+                        .field("settings.compute.device");
+                }
+                failure
+            })?;
+        if actual.driver != expected.driver || actual.memory_mib != expected.memory_mib {
+            return Err(SessionFailure {
+                cause: error(
+                    "GPU_DEVICE_CHANGED",
+                    "The NVIDIA device or driver changed. Review the export again.",
+                ),
+                settlement: Settlement::Closed(closed),
+            });
+        }
+        Ok(())
+    }
+
+    async fn observe_device(
+        device: &str,
+        cancel: CancellationToken,
+    ) -> SessionResult<(NvidiaDeviceObservation, ClosedSession)> {
+        let invocation = checked_invocation(device, &cancel)
             .await
             .map_err(before_launch)?;
         let policy = SessionPolicy::byte_fixture()
@@ -116,27 +169,31 @@ impl MediaProcessSession {
             && closed.coordinator_joined())
         {
             return Err(SessionFailure {
-                cause: error(
-                    "SESSION_SETTLEMENT_UNCERTAIN",
-                    "The selected NVIDIA device query lacks native process-tree settlement",
-                ),
+                cause: uncertain(),
                 settlement: Settlement::Retained(closed.id()),
             });
         }
-        let observation = parse_observation(expected.device.as_str(), &result.output.stdout)
-            .map_err(|_| unavailable())
-            .and_then(|actual| {
-                if actual.driver != expected.driver || actual.memory_mib != expected.memory_mib {
-                    return Err(error(
-                        "GPU_DEVICE_CHANGED",
-                        "The NVIDIA device or driver changed. Review the export again.",
-                    ));
-                }
-                Ok(())
-            });
-        observation.map_err(|cause| SessionFailure {
-            cause,
-            settlement: Settlement::Closed(closed),
-        })
+        match parse_observation(device, &result.output.stdout) {
+            Ok(observation) => Ok((observation, closed)),
+            Err(cause) => Err(SessionFailure {
+                cause,
+                settlement: Settlement::Closed(closed),
+            }),
+        }
+    }
+
+    #[cfg(test)]
+    pub(in crate::process) fn query_settlement_cases() {
+        let cancelled = error("CANCELLED", "Device observation cancelled");
+        let retained = SessionFailure {
+            cause: cancelled.clone(),
+            settlement: Settlement::Retained(SessionId(1)),
+        };
+        assert_eq!(query_error(retained).code, "SESSION_SETTLEMENT_UNCERTAIN");
+        assert_eq!(query_error(before_launch(cancelled)).code, "CANCELLED");
+        assert_eq!(
+            query_error(before_launch(unavailable())).code,
+            "COMPUTE_UNAVAILABLE"
+        );
     }
 }

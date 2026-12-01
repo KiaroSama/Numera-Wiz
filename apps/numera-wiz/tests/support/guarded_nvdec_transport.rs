@@ -1,0 +1,357 @@
+//! Verify the hosted owner transports using the guarded NVIDIA decode request.
+use super::Cli;
+use base64::{Engine as _, engine::general_purpose::STANDARD};
+use nw_domain::{
+    DomainError,
+    avc_export::H264Profile,
+    commands::{Request, Response},
+    preview::{self, Frame, FrameInput, nvdec},
+    projects::{hash, validate_id},
+    records::Asset,
+};
+use rmcp::{
+    RoleClient, ServiceExt,
+    model::CallToolRequestParams,
+    service::RunningService,
+    transport::{
+        StreamableHttpClientTransport, TokioChildProcess,
+        streamable_http_client::StreamableHttpClientTransportConfig,
+    },
+};
+use serde_json::{Value, json};
+use std::{path::Path, process::Stdio, time::Duration};
+use tokio_util::sync::CancellationToken;
+
+const COMMAND: &str = "media.preview_frame";
+const PROFILE: &str = "nvdec-transport";
+const DEVICE: &str = "GPU-12345678-9abc-4def-8abc-1234567890ab";
+
+async fn capture_fixture(cli: &Cli, path: &Path) {
+    let args = [
+        "-hide_banner",
+        "-nostdin",
+        "-v",
+        "error",
+        "-xerror",
+        "-f",
+        "lavfi",
+        "-i",
+        "testsrc2=size=128x72:rate=24:duration=1",
+        "-map",
+        "0:v:0",
+        "-frames:v",
+        "6",
+        "-c:v",
+        "libx264",
+        "-preset",
+        "medium",
+        "-profile:v",
+        "high",
+        "-vf",
+        "setparams=range=limited:color_primaries=bt709:color_trc=bt709:colorspace=bt709",
+        "-x264-params",
+        "colorprim=bt709:transfer=bt709:colormatrix=bt709",
+        "-threads",
+        "1",
+        "-pix_fmt",
+        "yuv420p",
+        "-colorspace",
+        "bt709",
+        "-color_trc",
+        "bt709",
+        "-color_primaries",
+        "bt709",
+        "-color_range",
+        "tv",
+        "-f",
+        "matroska",
+        path.to_str().unwrap(),
+    ]
+    .map(String::from);
+    nw_platform::process::run(
+        &cli.components.join("ffmpeg"),
+        &args,
+        Duration::from_secs(30),
+        4096,
+        CancellationToken::new(),
+    )
+    .await
+    .unwrap();
+}
+
+async fn mcp(peer: &RunningService<RoleClient, ()>, request: &Request) -> Value {
+    let mut context = json!({"request_id": request.request_id});
+    if let Some(scope) = &request.replay_scope {
+        context["replay_scope"] = json!(scope);
+    }
+    if let Some(key) = &request.idempotency_key {
+        context["idempotency_key"] = json!(key);
+    }
+    let args = rmcp::object!({"params": request.params, "context": context});
+    let response = peer
+        .call_tool(CallToolRequestParams::new(request.command.id.clone()).with_arguments(args))
+        .await
+        .unwrap();
+    let value = serde_json::to_value(response).unwrap();
+    let response = value["structuredContent"].clone();
+    assert_eq!(response["request_id"], request.request_id);
+    response
+}
+
+async fn typed_cli(cli: &Cli, asset: &Asset, scoped: bool, compute: bool) -> (Value, i32) {
+    let mut args = Vec::new();
+    if scoped {
+        args.extend(["--access-profile", PROFILE]);
+    }
+    args.extend([
+        "media",
+        "preview-frame",
+        "--asset",
+        &asset.id,
+        "--stream",
+        "0",
+        "--frame",
+        "0",
+    ]);
+    if compute {
+        args.extend(["--gpu-device", DEVICE]);
+    }
+    cli.human(&args).await
+}
+
+fn assert_same_response(mut actual: Value, mut expected: Value) {
+    for response in [&mut actual, &mut expected] {
+        // Human CLI assigns its request ID. The wire clients verify exact IDs.
+        validate_id(
+            response
+                .as_object_mut()
+                .unwrap()
+                .remove("request_id")
+                .unwrap()
+                .as_str()
+                .unwrap(),
+        )
+        .unwrap();
+        assert!(response.get("receipt_id").is_none());
+    }
+    assert!(
+        actual == expected,
+        "Guarded preview response differed across transports"
+    );
+}
+
+async fn direct_command(
+    client: &reqwest::Client,
+    endpoint: &str,
+    token: &str,
+    request: &Request,
+) -> Value {
+    let response: Value = client
+        .post(format!("{endpoint}/api/v1/commands"))
+        .bearer_auth(token)
+        .json(request)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(response["request_id"], request.request_id);
+    response
+}
+
+pub(super) async fn verify(directory: &Path) {
+    let root = directory.join("guarded-nvdec");
+    std::fs::create_dir(&root).unwrap();
+    let cli = Cli {
+        data: root.join("state"),
+        components: std::env::var_os("NW_CAPTION_COMPONENTS")
+            .expect("Hosted standard CPU media components")
+            .into(),
+        request_timeout: Duration::from_secs(40),
+    };
+    let source = root.join("fixture.mkv");
+    capture_fixture(&cli, &source).await;
+    let scope = cli.query("access.replay_scope.create", json!({})).await;
+    let profile = cli
+        .mutation(
+            scope["replay_scope"].as_str().unwrap(),
+            "nvdec-transport-profile",
+            "access.profiles.put",
+            json!({"name":PROFILE,"expected_revision":null,"enabled":true,"mode":"operate",
+                "owned_object_access":true,"allowed_command_ids":["access.replay_scope.create","assets.register",COMMAND],
+                "object_grants":[],"read_roots":[root],"write_roots":[]}),
+        )
+        .await;
+    assert_eq!(profile["ok"], true, "{profile}");
+
+    let mut command = cli.command();
+    command.args(["bridge", "--access-profile", PROFILE]);
+    let stdio = ().serve(TokioChildProcess::new(command).unwrap()).await.unwrap();
+    let scope = mcp(
+        &stdio,
+        &Request::query("access.replay_scope.create", json!({})),
+    )
+    .await;
+    assert_eq!(scope["ok"], true, "{scope}");
+    let mut register = Request::query("assets.register", json!({"path":source}));
+    register.replay_scope = Some(scope["result"]["replay_scope"].as_str().unwrap().into());
+    register.idempotency_key = Some("nvdec-transport-source".into());
+    let registered = mcp(&stdio, &register).await;
+    assert_eq!(registered["ok"], true, "{registered}");
+    assert!(registered["receipt_id"].is_string());
+    let asset: Asset = serde_json::from_value(registered["result"].clone()).unwrap();
+    let profile = &asset.probe.stream_details[&0]["profile"];
+    assert_eq!(H264Profile::from_probe(profile), Some(H264Profile::High));
+    assert_eq!(
+        H264Profile::from_probe(&json!("100")),
+        H264Profile::from_probe(&json!("High"))
+    );
+    assert_eq!(
+        H264Profile::from_probe(&json!(100)),
+        Some(H264Profile::High)
+    );
+    assert!(H264Profile::from_probe(&json!("110")).is_none());
+    assert_eq!(
+        nvdec::source_bytes(&asset, 0).unwrap(),
+        std::fs::metadata(&source).unwrap().len()
+    );
+
+    let mut input = FrameInput {
+        asset_id: asset.id.clone(),
+        stream_index: 0,
+        frame: 0,
+        compute: None,
+    };
+    let cpu = Request::query(COMMAND, serde_json::to_value(&input).unwrap());
+    input.compute = Some(nvdec::ComputePolicy::required(DEVICE).unwrap());
+    let required = Request::query(COMMAND, serde_json::to_value(input).unwrap());
+    let (baseline, status) = typed_cli(&cli, &asset, false, false).await;
+    assert_eq!(status, 0, "{baseline}");
+    assert_eq!(baseline["ok"], true);
+    let frame: Frame = serde_json::from_value(baseline["result"].clone()).unwrap();
+    assert_eq!(frame.asset_id, asset.id);
+    assert_eq!(frame.source_sha256, asset.identity.sha256);
+    assert_eq!((frame.stream_index, frame.frame), (0, 0));
+    assert_eq!(
+        (frame.width, frame.height),
+        (preview::WIDTH, preview::HEIGHT)
+    );
+    assert!(baseline["result"].get("native_nvdec").is_none());
+    let rgba = STANDARD.decode(&frame.rgba_base64).unwrap();
+    assert_eq!(rgba.len(), preview::RGBA_BYTES);
+    assert!(
+        rgba.chunks_exact(4)
+            .any(|pixel| pixel[0] != pixel[1] && pixel[3] == 255)
+    );
+
+    let unavailable = nvdec::unavailable();
+    let exit = i32::from(unavailable.exit_code());
+    let owner_error =
+        serde_json::to_value(Response::error(&required.request_id, unavailable)).unwrap();
+    let (guarded, status) = typed_cli(&cli, &asset, false, true).await;
+    assert_eq!(status, exit, "{guarded}");
+    assert_same_response(guarded, owner_error.clone());
+    let mut command = cli.command();
+    command.args(["bridge", "--native-owner"]);
+    let owner = ().serve(TokioChildProcess::new(command).unwrap()).await.unwrap();
+    assert_eq!(mcp(&owner, &required).await, owner_error);
+    assert_same_response(mcp(&owner, &cpu).await, baseline.clone());
+    owner.cancel().await.unwrap();
+
+    let refusal = DomainError::new(
+        "PERMISSION_DENIED",
+        "Required NVIDIA decode must be selected by the local owner",
+    );
+    let exit = i32::from(refusal.exit_code());
+    let scoped_error =
+        serde_json::to_value(Response::error(&required.request_id, refusal)).unwrap();
+    let (guarded, status) = typed_cli(&cli, &asset, true, true).await;
+    assert_eq!(status, exit, "{guarded}");
+    assert_same_response(guarded, scoped_error.clone());
+    let (scoped_cpu, status) = typed_cli(&cli, &asset, true, false).await;
+    assert_eq!(status, 0, "{scoped_cpu}");
+    assert_same_response(scoped_cpu, baseline.clone());
+    assert_eq!(mcp(&stdio, &required).await, scoped_error);
+    let cpu_reply = mcp(&stdio, &cpu).await;
+    assert_same_response(cpu_reply.clone(), baseline);
+    stdio.cancel().await.unwrap();
+
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let token_path = root.join("auth/http-token");
+    let mut server = cli
+        .command()
+        .args([
+            "serve",
+            "--port",
+            &port.to_string(),
+            "--access-profile",
+            PROFILE,
+            "--token-file",
+        ])
+        .arg(&token_path)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(45), async {
+        while !token_path.exists() {
+            assert!(
+                server.try_wait().unwrap().is_none(),
+                "NVDEC HTTP controller exited before credential export"
+            );
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .expect("NVDEC HTTP credential deadline exceeded");
+    let bearer =
+        String::from_utf8(nw_platform::security::read_private(&token_path, 256).unwrap()).unwrap();
+    let endpoint = format!("http://127.0.0.1:{port}");
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(30))
+        .build()
+        .unwrap();
+    let transport = StreamableHttpClientTransport::with_client(
+        client.clone(),
+        StreamableHttpClientTransportConfig::with_uri(format!("{endpoint}/mcp"))
+            .auth_header(&bearer),
+    );
+    let http = ().serve(transport).await.unwrap();
+    assert_eq!(mcp(&http, &required).await, scoped_error);
+    assert!(
+        mcp(&http, &cpu).await == cpu_reply,
+        "Scoped MCP HTTP pixels differ"
+    );
+    assert_eq!(
+        direct_command(&client, &endpoint, &bearer, &required).await,
+        scoped_error
+    );
+    assert!(
+        direct_command(&client, &endpoint, &bearer, &cpu).await == cpu_reply,
+        "Scoped canonical HTTP pixels differ"
+    );
+    http.cancel().await.unwrap();
+    server.kill().await.unwrap();
+    server.wait().await.unwrap();
+
+    let evidence = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/owner-evidence");
+    std::fs::create_dir_all(&evidence).unwrap();
+    std::fs::write(evidence.join("guarded-nvdec-transports.json"),
+        serde_json::to_vec_pretty(&json!({"scope":"Hosted guarded transport behavior",
+            "required_owner_error":owner_error["error"],"required_scoped_error":scoped_error["error"],
+            "owner_transports":["typed_cli","native_owner_stdio_mcp"],
+            "scoped_transports":["typed_cli","stdio_mcp","streamable_http_mcp","canonical_http"],
+            "registered_original_sha256":asset.identity.sha256,"shared_cpu_rgba_sha256":hash(&rgba),
+            "hardware_decode_exercised":false,"browser_ui_exercised":false
+        })).unwrap()).unwrap();
+}

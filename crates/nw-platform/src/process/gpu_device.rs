@@ -24,23 +24,7 @@ pub async fn observe_nvidia_device(
 
     #[cfg(all(windows, target_arch = "x86_64"))]
     {
-        let program = system_nvidia_smi()?;
-        let output = run(
-            &program,
-            &device_arguments(device),
-            Duration::from_secs(8),
-            4096,
-            cancel,
-        )
-        .await
-        .map_err(|error| {
-            if error.code == "PROCESS_FAILED" {
-                unavailable("NVIDIA's installed system driver could not resolve the selected UUID")
-            } else {
-                error
-            }
-        })?;
-        parse_observation(device, &output.stdout)
+        MediaProcessSession::query_nvidia_device(device, cancel).await
     }
     #[cfg(not(all(windows, target_arch = "x86_64")))]
     Err(unavailable(
@@ -145,4 +129,7 @@ pub(super) fn observation_cases(gpu: &str) {
             "COMPUTE_UNAVAILABLE"
         );
     }
+
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    MediaProcessSession::query_settlement_cases();
 }

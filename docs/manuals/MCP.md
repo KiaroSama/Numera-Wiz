@@ -68,6 +68,26 @@ publication or compensation. Forced disconnects still leave outcome uncertainty.
 
 ## Typed calls and retries
 
+To read registered video signaling, call `video-signaling.inspect` with
+`{"asset_id":"REGISTERED_ID","stream_index":0}`. The original timed
+stream's response carries observed declarations and a source digest.
+
+To review a signal-only AVC sample aspect ratio edit, call
+`video-signaling.patch` with these parameters, then submit the reviewed plan
+ID and hash. The destination must be a fresh Matroska path.
+
+```json
+{
+  "asset_id": "REGISTERED_ID",
+  "output": "/exports/aspect.mkv",
+  "patch": {
+    "mode": "signal_sample_aspect_ratio",
+    "stream_index": 1,
+    "sample_aspect_ratio": {"num": "4", "den": "3"}
+  }
+}
+```
+
 Call the tool for `media.report` with `{"asset_id":"REGISTERED_ID"}` to
 receive escaped HTML and its SHA-256. The report uses the existing registered
 probe. A scoped profile needs the command, access to the asset it registered
@@ -224,6 +244,17 @@ FFmpeg disposition flag names. Exclusive default changes only the default bit
 on peers of the selected type. Submit the exact reviewed plan via `jobs.submit`.
 
 ## Metadata changes
+
+`cover.add` accepts `asset_id`, `image_asset_id` and `output`. Both inputs must
+be registered and readable by the caller. Review the image SHA-256 and final
+stream index in `cover_add`, then submit the returned plan ID and hash with
+`jobs.submit`. The new Matroska contains one encoded PNG or JPEG cover and
+all admitted timed tracks, TrueType attachments and chapters from the original.
+
+`cover.remove` accepts the registered `asset_id`, original `stream_index` and
+`output`. `cover.replace` adds `image_asset_id`. Select the sole trailing PNG
+or JPEG cover. The `cover_edit` review identifies the original stream and any
+replacement. Submit the plan to create a verified new Matroska artifact.
 
 `metadata.patch` reviews a stream-copy plan for a new `.mkv` destination. Set
 `target` to `{"scope":"global"}` for container tags or use the original stream

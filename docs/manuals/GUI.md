@@ -109,6 +109,34 @@ For a registered asset, open **Media inventory report** in Stream Cleanup.
 Select **Prepare HTML**, then **Save HTML**. The file shows declared
 container and stream metadata from the registered probe as plain text in a browser.
 
+## Contact sheets, covers, and video declarations
+
+Scroll to the end of Stream Cleanup for these controls.
+
+- **Source contact sheet** accepts a supported short, constant-frame-rate video.
+  Select its original stream, choose **Prepare contact sheet**, then **Save
+  contact sheet…**. The five tiles show the original frames containing 10, 25,
+  50, 75, and 90 percent of the duration. Each row gives the frame index and
+  exact presentation time.
+- **Attached cover** saves a supported original Matroska PNG or JPEG cover.
+  Select its original stream, choose **Prepare cover image**, then **Save
+  original cover…** to preserve the image bytes.
+- **Add cover** reviews a new Matroska output from a timed source and a
+  separately registered PNG or JPEG. When the source has exactly one supported
+  trailing cover, **Edit cover** offers **Review cover removal** and **Review
+  cover replacement**. Enter a fresh output path before reviewing and running the
+  plan. The producer verifies the retained timed streams, chapters and supported
+  font attachment.
+- **Declared video signaling** shows the registered codec, pixel format, range,
+  color primaries, transfer function, matrix and sample aspect ratio. Select an
+  original video stream and choose **Read declarations**. Unspecified fields
+  appear explicitly. Sampled range estimation and signal-only edits have their
+  own controls.
+- **AVC sample aspect ratio** reviews a new Matroska output. Select an 8-bit
+  4:2:0 AVC stream with a known ratio, enter a ratio such as `4/3`, and choose
+  **Review sample aspect ratio signal**. The job checks that the original
+  packets, clocks and decoded samples match the output.
+
 ## Chapters
 
 Open **Chapters** below the original stream inventory for a registered asset
@@ -311,6 +339,18 @@ Inspect a timeline clip and open **Trim linked clips** to shorten its beginning,
 end or both. Enter exact seconds using a numerator and denominator, then select
 **Apply trim**. The edit applies to every linked clip and can be undone in the
 project history. It leaves a gap where the removed time had been.
+
+To rename one occurrence, inspect it and scroll to the end of **Selected
+detail**. Open **Rename inspected clip**, enter the name, and choose **Rename
+clip**. The edit applies to that occurrence at the captured project revision.
+Undo restores the previous name.
+
+For a selected registered clip, **Inspect original timecode** reads the
+applicable declaration from its original source. **Edit project source
+timecode** saves a project-specific interpretation. **Restore original timecode**
+clears that interpretation. To check the originals of multiple sources, open
+**Source availability** in the bin, select the source bindings, then choose
+**Check selected originals**.
 
 The new controls and appended real native/Chrome pointer/keyboard journey await
 hosted qualification for this source. The journey places two finite solid-color

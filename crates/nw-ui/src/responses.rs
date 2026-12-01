@@ -387,6 +387,13 @@ impl WizApp {
                         .request;
                     self.accept_source_preview(request, result, ctx)?;
                 }
+                Action::ContactSheet => {
+                    let request = &completed
+                        .as_ref()
+                        .ok_or("Contact sheet response has no captured request")?
+                        .request;
+                    self.accept_source_contact_sheet(request, result, receipt.as_deref())?;
+                }
                 Action::CoverExtract => {
                     let request = &completed
                         .as_ref()
@@ -434,6 +441,13 @@ impl WizApp {
                 Action::CompareVideo => self.accept_reference_result(result)?,
                 Action::StreamObservations => self.accept_stream_observations(result)?,
                 Action::VideoRangeEstimate => self.accept_original_range_estimate(result)?,
+                Action::VideoSignalInspect => {
+                    let request = &completed
+                        .as_ref()
+                        .ok_or("Video declarations have no captured request")?
+                        .request;
+                    self.accept_declared_video(request, result, receipt.as_deref())?;
+                }
                 Action::WaveCues => {
                     let cues: nw_domain::chapters::WaveCueInventory =
                         serde_json::from_value(result).map_err(|error| error.to_string())?;

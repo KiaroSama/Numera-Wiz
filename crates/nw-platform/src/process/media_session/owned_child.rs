@@ -7,6 +7,8 @@ mod windows;
 pub(super) use unix::OwnedChild;
 #[cfg(windows)]
 pub(super) use windows::OwnedChild;
+#[cfg(all(windows, target_arch = "x86_64"))]
+pub use windows::window::{NativeWindowObservation, observe_native_window};
 
 #[cfg(windows)]
 pub(super) struct OutputReader {

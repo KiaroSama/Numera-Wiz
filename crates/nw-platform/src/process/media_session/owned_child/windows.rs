@@ -1,6 +1,8 @@
 //! Suspended launch, private Job and coordinator-owned overlapped output.
 mod input;
 mod launch_text;
+#[cfg(target_arch = "x86_64")]
+pub(super) mod window;
 use super::{
     super::{error, held},
     OutputReader,
@@ -400,11 +402,15 @@ impl Attributes {
     fn pointer(&mut self) -> LPPROC_THREAD_ATTRIBUTE_LIST {
         self.storage.as_mut_ptr().cast()
     }
+    fn new(handles: &[HANDLE; 3]) -> Result<Self> {
+        Self::with_handles(PROC_THREAD_ATTRIBUTE_HANDLE_LIST, handles)
+    }
+
     #[expect(
         unsafe_code,
-        reason = "Build one bounded aligned process-attribute list containing only the exact child std-handle whitelist"
+        reason = "Build one bounded aligned process-attribute list for exact retained OS handles"
     )]
-    fn new(handles: &[HANDLE; 3]) -> Result<Self> {
+    fn with_handles<const N: usize>(attribute: u32, handles: &[HANDLE; N]) -> Result<Self> {
         let mut size = 0;
         // SAFETY: documented zero-buffer sizing query; no list exists yet.
         let sized = unsafe { InitializeProcThreadAttributeList(ptr::null_mut(), 1, 0, &mut size) };
@@ -421,13 +427,13 @@ impl Attributes {
             return Err(failure("attribute-list initialize", last_code()));
         }
         value.initialized = true;
-        // SAFETY: the exact three real handles and list remain live through
+        // SAFETY: the exact real handles and list remain live through
         // CreateProcessW; no pseudo handle or unbounded attribute is accepted.
         if unsafe {
             UpdateProcThreadAttribute(
                 value.pointer(),
                 0,
-                PROC_THREAD_ATTRIBUTE_HANDLE_LIST as usize,
+                attribute as usize,
                 handles.as_ptr().cast(),
                 std::mem::size_of_val(handles),
                 ptr::null_mut(),

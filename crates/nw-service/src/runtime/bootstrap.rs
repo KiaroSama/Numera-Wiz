@@ -1,0 +1,256 @@
+//! Open the exact owner root and recover its persisted state.
+use super::*;
+
+impl Service {
+    pub async fn open(root: PathBuf, components: Option<(PathBuf, PathBuf)>) -> Result<Arc<Self>> {
+        Self::open_internal(root, components, false).await
+    }
+    pub(super) async fn open_internal(
+        root: PathBuf,
+        components: Option<(PathBuf, PathBuf)>,
+        application_startup: bool,
+    ) -> Result<Arc<Self>> {
+        Self::open_runtime(root, components, application_startup, false).await
+    }
+    pub(super) async fn open_runtime(
+        root: PathBuf,
+        components: Option<(PathBuf, PathBuf)>,
+        application_startup: bool,
+        defer_dispatcher: bool,
+    ) -> Result<Arc<Self>> {
+        let _startup = startup::StageTiming::start(application_startup, "Open application service");
+        let root_stage =
+            startup::StageTiming::start(application_startup, "Resolve protected root path");
+        std::fs::create_dir_all(&root).map_err(files::io_error)?;
+        let root = std::fs::canonicalize(root).map_err(files::io_error)?;
+        let selected_root = root.clone();
+        drop(root_stage);
+        let store_stage =
+            startup::StageTiming::start(application_startup, "Attach and recover selected store");
+        let (store, root_lease) = tokio::task::spawn_blocking(move || {
+            let selection_stage = startup::StageTiming::start(
+                application_startup,
+                "Acquire root ownership and select generation",
+            );
+            let lease = nw_store::generations::RootLease::acquire(&root)?;
+            let selection = lease.selection()?;
+            let path = lease.path(&selection)?;
+            if selection.activation_id.is_some() && !path.join("store.redb").try_exists().map_err(files::io_error)? {
+                return Err(DomainError::new("STORE_ACTIVATION_INVALID", "Selected complete generation is missing; no empty store was initialized"));
+            }
+            drop(selection_stage);
+            let store = if application_startup && selection.activation_id.is_none()
+                && !path.join("store.redb").try_exists().map_err(files::io_error)? {
+                let profiles = {
+                    let _stage = startup::StageTiming::start(
+                        application_startup,
+                        "Prepare compatible genesis profiles",
+                    );
+                    Self::genesis_profiles(&root)?
+                };
+                let _stage = startup::StageTiming::start(
+                    application_startup,
+                    "Create and publish compatible genesis",
+                );
+                Store::initialize_fresh_legacy_prefix(&lease, &profiles)?
+            } else {
+                let _stage = startup::StageTiming::start(
+                    application_startup,
+                    "Open selected generation",
+                );
+                Store::open_selected(&lease)?
+            };
+            if application_startup {
+                let _stage = startup::StageTiming::start(
+                    true,
+                    "Recover compatible genesis prefix",
+                );
+                store.recover_genesis_prefix(&lease)?;
+            }
+            if selection.root_id.as_deref().is_some_and(|expected| expected != store.root_id()) {
+                return Err(DomainError::new("OWNER_IDENTITY_CONFLICT", "Selected store and activation root differ"));
+            }
+            let migration_stage = startup::StageTiming::start(
+                application_startup,
+                "Recover accepted legacy migration",
+            );
+            let recovery = store.recover_migration(&lease, || {
+                std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+                    .map(|duration|duration.as_secs()).map_err(|_|DomainError::new("CLOCK_ROLLBACK","Wall clock predates Unix epoch"))
+            });
+            drop(migration_stage);
+            if let Err(error) = recovery {
+                tracing::warn!(target: crate::runtime::LOG_TARGET, code=%error.code, "Accepted migration remains in maintenance mode; retained copies were preserved");
+            }
+            let enablement_stage = startup::StageTiming::start(
+                application_startup,
+                "Recover accepted media enablement",
+            );
+            let media_recovery = store.recover_media_enablement(&lease, || {
+                std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+                    .map(|duration| duration.as_secs()).map_err(|_| DomainError::new("CLOCK_ROLLBACK", "Wall clock predates Unix epoch"))
+            });
+            drop(enablement_stage);
+            if let Err(error) = media_recovery.and_then(|()| {
+                let _stage = startup::StageTiming::start(
+                    application_startup,
+                    "Recover accepted media restoration",
+                );
+                store.recover_media_restoration(&lease)
+            }) {
+                tracing::warn!(target: crate::runtime::LOG_TARGET, code=%error.code, "Accepted media generation recovery remains pending before ordinary admission");
+            }
+            Ok((store, lease))
+        })
+        .await
+        .map_err(|error| DomainError::new("WORKER_FAILED", error.to_string()))??;
+        drop(store_stage);
+        let profiles_stage =
+            startup::StageTiming::start(application_startup, "Check default profile availability");
+        let maintenance_pending =
+            store.pending_migration()?.is_some() || store.pending_media_maintenance()?;
+        if !maintenance_pending && store.get::<AccessProfile>("profile/agent")?.is_none() {
+            store.put(
+                "profile/agent",
+                &AccessProfile {
+                    schema_version: 2,
+                    id: "agent".into(),
+                    name: "agent".into(),
+                    principal: Uuid::new_v4().to_string(),
+                    revision: 1,
+                    enabled: true,
+                    client_sessions: false,
+                    mode: ProfileMode::Discovery,
+                    owned_object_access: false,
+                    allowed_command_ids: BTreeSet::from([
+                        "commands.list".into(),
+                        "commands.schema".into(),
+                        "access.replay_scope.create".into(),
+                    ]),
+                    object_grants: Vec::new(),
+                    read_roots: vec![],
+                    write_roots: vec![],
+                },
+            )?;
+        }
+        if !maintenance_pending && store.get::<AccessProfile>("profile/browser")?.is_none() {
+            let assets = nw_platform::security::private_directory(&selected_root.join("assets"))?;
+            let exports = nw_platform::security::private_directory(&selected_root.join("exports"))?;
+            store.put(
+                "profile/browser",
+                &AccessProfile {
+                    schema_version: 2,
+                    id: "browser".into(),
+                    name: "browser".into(),
+                    principal: Uuid::new_v4().to_string(),
+                    revision: 1,
+                    enabled: true,
+                    client_sessions: true,
+                    mode: ProfileMode::Operate,
+                    owned_object_access: true,
+                    allowed_command_ids: nw_domain::access::ordinary_commands(),
+                    object_grants: Vec::new(),
+                    read_roots: vec![files::path_text(&assets)?],
+                    write_roots: vec![files::path_text(&exports)?],
+                },
+            )?;
+        }
+        drop(profiles_stage);
+        let engine_stage =
+            startup::StageTiming::start(application_startup, "Initialize engine components");
+        let engine = match components {
+            Some((ffmpeg, ffprobe)) => Some(Engine::new(ffmpeg, ffprobe).await?),
+            None => None,
+        };
+        drop(engine_stage);
+        let state_stage =
+            startup::StageTiming::start(application_startup, "Construct owner runtime state");
+        let executable = std::env::current_exe().map_err(files::io_error)?;
+        let mut code_roots = vec![
+            std::fs::canonicalize(executable.parent().ok_or_else(|| {
+                DomainError::new("COMPONENT_UNAVAILABLE", "Application directory is required")
+            })?)
+            .map_err(files::io_error)?,
+        ];
+        if let Some(engine) = &engine {
+            for component in [&engine.ffmpeg, &engine.ffprobe] {
+                code_roots.push(
+                    Path::new(&component.path)
+                        .parent()
+                        .ok_or_else(|| {
+                            DomainError::new(
+                                "COMPONENT_UNAVAILABLE",
+                                "Component directory is required",
+                            )
+                        })?
+                        .to_owned(),
+                );
+            }
+        }
+        code_roots.sort();
+        code_roots.dedup();
+        let (events, _) = broadcast::channel(128);
+        let (dispatcher, receiver) = tokio::sync::mpsc::channel(128);
+        let service = Arc::new(Self {
+            store: Arc::new(store),
+            root: selected_root,
+            code_roots,
+            epoch: Uuid::new_v4().to_string(),
+            engine,
+            mutation: Mutex::new(()),
+            maintenance: std::sync::RwLock::new(()),
+            root_lease,
+            credentials: Mutex::new(()),
+            snapshots: Mutex::new(read_model::Snapshots::default()),
+            viewports: Mutex::new(viewport_sessions::Sessions::default()),
+            project_writers: Mutex::new(HashMap::new()),
+            clock: clock::SessionClock::default(),
+            origins: Mutex::new(HashMap::new()),
+            requests: Arc::new(Semaphore::new(16)),
+            heavy: Arc::new(Semaphore::new(1)),
+            batch_preflights: Arc::new(Semaphore::new(2)),
+            transfers: Arc::new(Semaphore::new(2)),
+            browser_segments: Mutex::new(HashMap::new()),
+            program_monitors: Mutex::new(HashMap::new()),
+            browser_captures: Arc::new(Semaphore::new(2)),
+            native_preview_slot: Arc::new(Semaphore::new(1)),
+            native_preview_generation: AtomicU64::new(0),
+            native_preview: Mutex::new(None),
+            pending: Arc::new(AtomicUsize::new(0)),
+            dispatcher,
+            dispatcher_receiver: Mutex::new(Some(receiver)),
+            dispatcher_ready: std::sync::atomic::AtomicBool::new(false),
+            execution_quarantined: std::sync::atomic::AtomicBool::new(false),
+            cancellations: Mutex::new(HashMap::new()),
+            events,
+            presentation_events: Mutex::default(),
+            #[cfg(test)]
+            preflight_hook: Mutex::new(None),
+            #[cfg(test)]
+            catalog_hook: Mutex::new(None),
+        });
+        drop(state_stage);
+        Self::start_snapshot_reaper(&service);
+        if service.store.pending_migration()?.is_some()
+            || service.store.pending_media_maintenance()?
+        {
+            service.dispatcher_ready.store(true, Ordering::Release);
+            return Ok(service);
+        }
+        if application_startup {
+            service.initialize_application_media().await?;
+        }
+        if defer_dispatcher {
+            return Ok(service);
+        }
+        let dispatcher_stage =
+            startup::StageTiming::start(application_startup, "Recover durable dispatcher");
+        service.dispatcher_ready.store(true, Ordering::Release);
+        let starting = service.clone();
+        tokio::task::spawn_blocking(move || starting.resume_dispatcher())
+            .await
+            .map_err(|error| DomainError::new("RECOVERY_FAILED", error.to_string()))??;
+        drop(dispatcher_stage);
+        Ok(service)
+    }
+}

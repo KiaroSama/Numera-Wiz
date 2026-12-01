@@ -17,13 +17,12 @@ both tools (`ffmpeg.exe` and `ffprobe.exe` on Windows). The Linux-only fixture
 profile serves the hosted regression jobs. Discovery remains available when
 media preparation reports `COMPONENT_UNAVAILABLE`.
 
-Portable executables default to the executable directory. The macOS app bundle
-uses `~/Library/Application Support/Numera Wiz`. An explicit `--data-dir` takes
-precedence and can select the existing state used by a previous development build.
+Portable Windows and Linux executables default to the executable directory.
+An explicit `--data-dir` can select the existing state used by a previous
+development build.
 Each root has protected state and runtime subdirectories and one compatible owner.
-The qualified local filesystems are ext4 on Linux, APFS on macOS and NTFS on
-Windows. If startup reports `RESTORATION_UNAVAILABLE`, select a root on a
-supported volume with `--data-dir`.
+Use ext4 on Linux or NTFS on Windows. If startup reports
+`RESTORATION_UNAVAILABLE`, select a root on a supported volume with `--data-dir`.
 An incompatible active binary/registry returns `OWNER_VERSION_CONFLICT`. Accepted
 jobs survive a CLI/GUI/stdio client exit; an interrupted owner records recovery
 facts. Never delete or replace live state to bypass a lock or version conflict.
@@ -56,7 +55,11 @@ strict schemas and typed JSON responses as request/MCP. Run any command with
 | `commands list` / `commands schema ID` | Inspect the active registry and one parameter schema. |
 | `media probe PATH` | Probe an authorized source. |
 | `media report --asset ID [--out PATH.html]` | Prepare an escaped HTML inventory from the registered probe and optionally save a verified new file. |
+| `media contact-sheet --asset ID --stream-index INDEX [--out PATH.png]` | Verify a short registered video clock and prepare five percentage samples as a PNG. |
 | `media extract-cover --asset ID --stream-index INDEX [--out PATH]` | Extract one original attached Matroska PNG or JPEG up to 96 KiB and optionally save a verified new file. |
+| `media add-cover --asset ID --image ID --out PATH` | Review a new Matroska output with one separately registered PNG or JPEG cover. |
+| `media remove-cover --asset ID --stream-index INDEX --out PATH` | Review removing the original trailing Matroska cover. |
+| `media replace-cover --asset ID --stream-index INDEX --image ID --out PATH` | Review replacing the original trailing cover with a registered PNG or JPEG. |
 | `media preview-frame --asset ID --stream INDEX --frame N` | Decode the selected video frame into a bounded 160 × 90 RGBA preview. |
 | `previews observe --asset ID --stream INDEX --frame N` | Return an inline PNG from the registered source monitor with exact observation metadata. |
 | `previews observe-timeline --project ID --revision REV --sequence ID --at NUM/DEN` | Return the selected committed timeline frame as an inline PNG with sequence and source timing. |
@@ -79,6 +82,7 @@ strict schemas and typed JSON responses as request/MCP. Run any command with
 | `chapters import --asset ID --out PATH --ffmetadata CHAPTERS.txt` | Review a chapter replacement in a new Matroska file. Add `--include-global-metadata` to apply authored container tags from the document. |
 | `chapters remove --asset ID --out PATH` | Review a stream-copy plan that removes chapters and preserves the retained streams and their metadata. |
 | `metadata patch --asset ID --out PATH --patch PATCH.json` | Review explicit changes to container tags or to one original stream in a new Matroska file. |
+| `video-signaling patch-sar --asset ID --stream N --sar N/D --out PATH.mkv` | Review a signal-only sample aspect ratio edit on one admitted H.264 Matroska stream. |
 | `video-signaling patch --asset ID --stream N --range full\|limited --out PATH.mkv` | Review a signal-only range change for one explicitly tagged 8-bit 4:2:0 H.264 stream in Matroska. |
 | `disposition patch --asset ID --out PATH --stream INDEX --exclusive-default` | Review a plan that makes an audio or subtitle stream the only default of its type. |
 | `assets register PATH --replay-scope SCOPE --idempotency-key KEY` | Register one source with durable retry identity. |
@@ -229,6 +233,20 @@ continues to describe all 40 fields.
 
 ## Canonical operations
 
+Use `media contact-sheet` or the **Source contact sheet** control in Cleanup
+to save a 3×2 PNG. Images are laid out left to right, then top to bottom at
+10%, 25%, 50%, 75%, and 90% of the selected original video's declared
+duration. The images use the decoded original orientation. The lower-right
+cell is blank. The report lists each exact
+percentage position and the actual PTS of the containing frame. The MCP query
+`media.contact_sheet` returns the same report and image bytes.
+
+The owner checks all decoded frames for zero-origin constant cadence before
+returning the sheet. This route covers 5–100 frames at 1–120 fps, up to 60
+seconds, with an exact stream duration, a source file up to 128 MiB and a
+decoded raster up to 8,294,400 pixels. Missing timing, irregular cadence, and
+incomplete scans fail explicitly.
+
 Use the absolute original stream index for `media extract-cover`. In the
 desktop or browser app, open **Attached cover** below **Original stream
 inventory**, choose the matching PNG or JPEG stream, then prepare and save
@@ -236,6 +254,18 @@ the image. The MCP query `cover.extract` returns the same encoded bytes and
 SHA-256. The operation reads the verified registered original without
 changing it. Timed picture, ordinary file attachments, and font attachments
 are outside this command's scope.
+
+Run `media add-cover --asset VIDEO_ID --image IMAGE_ID --out new.mkv`, or
+open **Add cover** on the registered video's cleanup panel in the desktop or
+browser app. Register the image first. The review names the new output stream and
+image SHA-256. Submit its plan ID and hash with `jobs submit`. This route
+accepts a Matroska video without an existing cover and preserves its admitted
+timed streams, TrueType attachments and chapters.
+
+For a Matroska video with one trailing PNG or JPEG cover, use its original
+stream index with `media remove-cover` or `media replace-cover`. The desktop
+and browser **Edit cover** panel uses the same index and plan review. Both
+produce a new output and verify the other original packets, fonts and chapters.
 
 `media report` exports declared container and stream metadata from one
 registered probe. It identifies the registered source digest and caps the
@@ -1279,6 +1309,16 @@ also reads the coded range independently from the container. Sources with
 ambiguous input signaling or in-band changes that alter packet bytes are rejected.
 
 
+### Edit the AVC sample aspect ratio
+
+Run `video-signaling patch-sar --asset ID --stream 1 --sar 4/3 --out /exports/aspect.mkv`
+or open **AVC sample aspect ratio** in Cleanup. Select a registered 8-bit
+4:2:0 H.264 stream in Matroska with a known ratio, then review and submit.
+The calculated display ratio must fit the exact output profile. The job checks
+the Matroska track header and the AVC decoder configuration independently. It
+requires identical native decoded samples and all original packets and clocks.
+Inputs with sequence parameter sets inside picture packets are refused.
+
 ### Export a two-range GIF
 
 ```text
@@ -1297,6 +1337,11 @@ structured response includes the GIF as Base64.
 ```text
 numera-wiz video-signaling estimate --asset ID --stream 0 --stride 30
 ```
+
+Run `video-signaling inspect --asset ID --stream INDEX` for the registered
+video's declared color fields, pixel format and sample aspect ratio. The
+result identifies the original stream and its source digest. Absent fields
+are null.
 
 The canonical command is `video-signaling.estimate`. Use a stride of 5, 30 or
 120 decoded frames. It starts at frame zero of the selected registered stream

@@ -197,6 +197,12 @@ pub(super) fn rows() -> Vec<Descriptor> {
             crate::projects::PlaceInput
         ),
         row!(
+            crate::projects::clip_rename::COMMAND,
+            "Rename one committed timeline clip",
+            DurableMutation,
+            crate::projects::clip_rename::Input
+        ),
+        row!(
             "clips.move",
             "Move the complete linked clip selection",
             DurableMutation,

@@ -9,8 +9,16 @@ mod application_contender;
 mod application_lifecycle;
 
 #[cfg(all(windows, target_arch = "x86_64"))]
+#[path = "numera-qualify/application_nvdec.rs"]
+mod application_nvdec;
+
+#[cfg(all(windows, target_arch = "x86_64"))]
 #[path = "numera-qualify/application_nvenc.rs"]
 mod application_nvenc;
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+#[path = "numera-qualify/application_window.rs"]
+mod application_window;
 
 #[cfg(all(windows, target_arch = "x86_64"))]
 #[path = "../preflight_contract.rs"]
@@ -35,8 +43,8 @@ mod overlap;
 #[cfg(all(windows, target_arch = "x86_64"))]
 mod windows {
     use crate::{
-        application_contender, application_lifecycle, application_nvenc, compute, decode, nvenc,
-        overlap, preflight_contract as policy,
+        application_contender, application_lifecycle, application_nvenc, application_window,
+        compute, decode, nvenc, overlap, preflight_contract as policy,
     };
     use anyhow::{Context, Result, ensure};
     use nw_domain::avc_export::{NvidiaBinding, NvidiaDeviceId};
@@ -585,19 +593,16 @@ mod windows {
             }))
         };
         cases.extend(overlap_cases);
-        let cpu = compute::exercise(
+        let (cpu, cpu_reference) = compute::exercise(
             &candidate.executable,
             candidate.executable_sha256,
             &fixtures_root,
             &output,
-            &bin.join("ffprobe.exe"),
-            &report.ffmpeg.sha256,
+            &bin,
+            &report,
+            &fixtures[0],
         )
-        .await
-        .unwrap_or_else(|error| {
-            eprintln!("Native CPU preflight: {error:#}");
-            json!({"status":"supported_but_failed","reason":"Native CPU export or independent verification failed"})
-        });
+        .await;
         let fixture = decode::h264_fixture(&fixtures_root);
         let fixture_sha256 = fixtures[0]["encoded"]["sha256"]
             .as_str()
@@ -670,6 +675,11 @@ mod windows {
             Ok(Some(_)) => json!({"status":"not_run", "reason":"The H.264 NVENC prerequisite did not pass"}),
         };
         let contender = contender.as_ref().ok().and_then(Option::as_ref);
+        let native_window = application_window::observe(
+            &candidate.executable,
+            &candidate.executable_sha256,
+            &output,
+        );
         let passed = cases
             .iter()
             .all(|case| case["status"] == "supported_and_passed")
@@ -708,12 +718,21 @@ mod windows {
                 "all_observed_cases_passed": passed
             }),
         )?;
+        let receipt_digest = hash_file(&receipt_path)?.1;
+        let receipt_family = json!({
+            "source_sha":candidate.manifest["source_sha"], "candidate_sha256":expected,
+            "owner_preflight_receipt_sha256":receipt_digest, "owner_preflight_report_sha256":report_digest,
+            "bundle_manifest_sha256":bundle_digest, "application_sha256":candidate.manifest["owner_target"]["application_sha256"],
+            "profile_sha256":candidate.manifest["owner_target"]["profile_sha256"], "harness_sha256":harness,
+        });
+        application_window::record(&output, native_window, receipt_family.clone())?;
+        compute::record_reference(&output, cpu_reference, receipt_family)?;
         write_report(
             &output.join("owner-application-nvenc-lifecycle-observation.json"),
             &json!({
                 "schema_version":1, "scope":application_lifecycle::SCOPE, "case_id":application_lifecycle::CASE,
                 "source_sha":candidate.manifest["source_sha"], "candidate_sha256":expected,
-                "owner_preflight_receipt_sha256":hash_file(&receipt_path)?.1,
+                "owner_preflight_receipt_sha256":receipt_digest,
                 "owner_preflight_report_sha256":report_digest,
                 "bundle_manifest_sha256":bundle_digest, "application_sha256":candidate.manifest["owner_target"]["application_sha256"],
                 "profile_sha256":candidate.manifest["owner_target"]["profile_sha256"], "harness_sha256":harness,
@@ -725,6 +744,14 @@ mod windows {
                 "recorded_epoch_seconds":nw_platform::epoch_seconds(), "observation":lifecycle, "qualifies_release":false,
             }),
         )?;
+        crate::application_nvdec::record(
+            &route, &fixtures[0], &cases, &candidate.manifest,
+            json!({
+                "candidate_sha256":expected,"bundle_manifest_sha256":bundle_digest,
+                "owner_preflight_receipt_sha256":hash_file(&receipt_path)?.1,"owner_preflight_report_sha256":report_digest,
+                "harness_sha256":harness,"fixtures_sha256":fixtures_digest,"device_sha256":device_sha256,"device_policy_sha256":device_policy_sha256
+            }),
+        ).await?;
         ensure!(
             passed,
             "A preflight route did not pass; observations are in owner-preflight.json"

@@ -141,9 +141,13 @@ pub fn review<R: ProjectRead>(
         ));
     }
 
-    let mut affected_clip_ids = read.dependents(&input.source_id, MAX_CHANGES)?;
+    let mut affected_clip_ids = read.source_clip_ids(&input.source_id, MAX_CHANGES)?;
+    affected_clip_ids.extend(read.dependents(&input.source_id, MAX_CHANGES)?);
     affected_clip_ids.sort_unstable();
     affected_clip_ids.dedup();
+    if affected_clip_ids.len() > MAX_CHANGES {
+        return Err(limit("Relink clip scope exceeds its finite budget"));
+    }
     for id in &affected_clip_ids {
         let dependent = read.entity(id)?;
         dependent.semantics()?;

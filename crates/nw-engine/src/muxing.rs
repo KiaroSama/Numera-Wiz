@@ -270,7 +270,9 @@ pub(super) fn verify_structure(plan: &Plan, actual: &MediaProbe) -> Result<()> {
     let profile = OutputProfile::from_output(Path::new(&plan.output))?;
     let expected = nw_domain::track_append::output_layout(&plan.resolution, &plan.added_tracks)
         .map(|(_, stream)| stream);
-    if actual.streams.len() != expected.clone().count() {
+    let original_count = expected.clone().count();
+    let attachment = plan.cover_to_attach();
+    if actual.streams.len() != original_count + usize::from(attachment.is_some()) {
         return Err(DomainError::new(
             "VERIFICATION_FAILED",
             "Output stream count differs from the frozen outcome manifest",
@@ -296,6 +298,14 @@ pub(super) fn verify_structure(plan: &Plan, actual: &MediaProbe) -> Result<()> {
             false,
             profile,
         )?;
+    }
+    if let Some(cover) = attachment
+        && actual.streams.get(original_count) != Some(&cover.stream(original_count as u32))
+    {
+        return Err(DomainError::new(
+            "VERIFICATION_FAILED",
+            "The added cover does not match the reviewed attachment stream and tags",
+        ));
     }
     if !plan.resolution.preservation.chapters
         && actual.chapters.as_array().is_some_and(|v| !v.is_empty())

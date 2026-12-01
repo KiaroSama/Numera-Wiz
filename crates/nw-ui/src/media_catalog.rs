@@ -43,7 +43,9 @@ impl WizApp {
         }) {
             self.chapter_exchange = cleanup::ChapterExchange::default();
             self.inventory_report = Default::default();
+            self.contact_sheet = Default::default();
             self.cover_extract = Default::default();
+            self.cover_add_asset = None;
             self.video_signal = Default::default();
         }
         if self.asset_detail.as_ref().map(|previous| &previous.id) != Some(&asset.id) {

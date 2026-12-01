@@ -5,6 +5,8 @@ mod audio_normalization;
 mod avc_export;
 mod budget;
 mod capabilities;
+mod cover_add;
+mod cover_edit;
 mod execution;
 mod intake;
 mod media;

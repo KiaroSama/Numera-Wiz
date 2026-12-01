@@ -78,6 +78,8 @@ fn invalid(message: &str) -> DomainError {
 pub fn digest(plan: &Plan) -> Result<String> {
     match plan.schema_version {
         1 if plan.required_rights.is_none()
+            && plan.cover_add.is_none()
+            && plan.cover_edit.is_none()
             && plan.audio_normalization.is_empty()
             && plan.packet_cut.is_none()
             && plan.subtitle_burn.is_none()
@@ -86,6 +88,7 @@ pub fn digest(plan: &Plan) -> Result<String> {
             && plan.video_retime.is_none()
             && plan.avc_export.is_none()
             && plan.video_signaling.is_none()
+            && plan.video_sample_aspect_ratio.is_none()
             && plan.nvidia_binding.is_none()
             && plan.added_tracks.is_empty()
             && plan.creation_audit.is_none()
@@ -121,25 +124,56 @@ pub fn validate_requirements(plan: &Plan) -> Result<&RequiredRights> {
     if plan.schema_version != 2 {
         return Err(invalid("Review a fresh version 2 execution plan"));
     }
-    if plan.video_signaling.is_some()
-        && (plan.resolution.action != crate::mux::CleanAction::Remux
+    if let Some(cover) = &plan.cover_add {
+        cover.validate(&plan.source, &plan.output)?;
+        if plan.resolution.action != crate::mux::CleanAction::Remux
             || plan.source.probe.streams != plan.resolution.streams
             || plan.resolution.preservation != crate::mux::Preservation::default()
-            || plan.avc_export.is_some()
-            || plan.nvidia_binding.is_some()
-            || plan.video_retime.is_some()
-            || plan.media_join.is_some()
-            || plan.subtitle_burn.is_some()
-            || plan.audio_edit.is_some()
-            || plan.packet_cut.is_some()
-            || !plan.audio_normalization.is_empty()
-            || !plan.added_tracks.is_empty()
-            || plan.resolution.chapter_import.is_some()
-            || plan.resolution.metadata_patch.is_some())
+            || plan.cover_edit.is_some()
+            || cover_conflicts(plan)
+        {
+            return Err(invalid(
+                "Adding a cover must retain all original tracks, tags and chapters",
+            ));
+        }
+    }
+    if let Some(edit) = &plan.cover_edit {
+        let expected = edit.resolve(&plan.source, &plan.output)?;
+        let actual = &plan.resolution;
+        if actual.action != expected.action
+            || actual.streams != expected.streams
+            || actual.preservation != expected.preservation
+            || actual.outcomes.len() != expected.outcomes.len()
+            || actual
+                .outcomes
+                .iter()
+                .zip(&expected.outcomes)
+                .any(|(actual, expected)| {
+                    actual.source_index != expected.source_index
+                        || actual.output_index != expected.output_index
+                })
+            || plan.cover_add.is_some()
+            || cover_conflicts(plan)
+        {
+            return Err(invalid(
+                "Cover editing must retain every original timed stream, font and chapter",
+            ));
+        }
+    }
+    if plan.video_signaling.is_some()
+        && (!signal_only_remux(plan) || plan.video_sample_aspect_ratio.is_some())
     {
         return Err(invalid(
             "Signal-only range requires a separate plan retaining all original streams and metadata",
         ));
+    }
+    if let Some(patch) = plan.video_sample_aspect_ratio {
+        crate::video_signaling::sar::display_ratio(&plan.source.probe, patch)?;
+        if !signal_only_remux(plan) || plan.video_signaling.is_some() {
+            return Err(invalid(
+                "Sample aspect ratio signaling must retain all original streams and unrelated metadata",
+            ));
+        }
     }
     if let Some(binding) = &plan.nvidia_binding {
         let requested = plan
@@ -301,6 +335,35 @@ pub fn validate_requirements(plan: &Plan) -> Result<&RequiredRights> {
     }
     Ok(rights)
 }
+fn cover_conflicts(plan: &Plan) -> bool {
+    plan.video_signaling.is_some()
+        || plan.video_sample_aspect_ratio.is_some()
+        || other_remux_processing(plan)
+}
+
+fn signal_only_remux(plan: &Plan) -> bool {
+    plan.resolution.action == crate::mux::CleanAction::Remux
+        && plan.source.probe.streams == plan.resolution.streams
+        && plan.resolution.preservation == crate::mux::Preservation::default()
+        && plan.cover_add.is_none()
+        && plan.cover_edit.is_none()
+        && !other_remux_processing(plan)
+}
+
+fn other_remux_processing(plan: &Plan) -> bool {
+    plan.avc_export.is_some()
+        || plan.nvidia_binding.is_some()
+        || plan.video_retime.is_some()
+        || plan.media_join.is_some()
+        || plan.subtitle_burn.is_some()
+        || plan.audio_edit.is_some()
+        || plan.packet_cut.is_some()
+        || !plan.audio_normalization.is_empty()
+        || !plan.added_tracks.is_empty()
+        || plan.resolution.chapter_import.is_some()
+        || plan.resolution.metadata_patch.is_some()
+}
+
 fn digest_value(mut value: Value) -> Result<String> {
     let object = value
         .as_object_mut()
@@ -320,6 +383,23 @@ fn digest_value(mut value: Value) -> Result<String> {
         .and_then(Value::as_object_mut)
         .ok_or_else(|| invalid("Plan source must be an object"))?;
     semantic_source(source);
+    if let Some(cover) = object.get_mut("cover_add") {
+        let image = cover
+            .get_mut("source")
+            .and_then(Value::as_object_mut)
+            .ok_or_else(|| invalid("Cover source must be an object"))?;
+        semantic_source(image);
+    }
+    if let Some(cover) = object
+        .get_mut("cover_edit")
+        .and_then(|edit| edit.get_mut("image"))
+    {
+        let image = cover
+            .get_mut("source")
+            .and_then(Value::as_object_mut)
+            .ok_or_else(|| invalid("Replacement cover source must be an object"))?;
+        semantic_source(image);
+    }
     if let Some(inputs) = object.get_mut("added_tracks").and_then(Value::as_array_mut) {
         for input in inputs {
             let source = input
@@ -424,7 +504,10 @@ mod tests {
         };
         let output = "/exports/output.mkv".to_owned();
         let mut plan = Plan {
+            cover_add: None,
+            cover_edit: None,
             video_signaling: None,
+            video_sample_aspect_ratio: None,
             audio_normalization: Vec::new(),
             packet_cut: None,
             subtitle_burn: None,

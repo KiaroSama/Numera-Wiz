@@ -1,7 +1,7 @@
 //! Strict one-frame H.264 playback through the selected NVIDIA decode device.
 use crate::{
     DomainError, Result,
-    avc_export::NvidiaDeviceId,
+    avc_export::{H264Profile, NvidiaDeviceId},
     mux::StreamKind,
     projects::{hash, validate_id},
     records::Asset,
@@ -128,10 +128,7 @@ pub fn source_bytes(asset: &Asset, index: u32) -> Result<u64> {
         || stream.kind != StreamKind::Video
         || stream.codec != "h264"
         || stream.attached_picture()
-        || !matches!(
-            detail["profile"].as_str(),
-            Some("Constrained Baseline" | "Baseline" | "Main" | "High")
-        )
+        || H264Profile::from_probe(&detail["profile"]).is_none()
         || detail["pix_fmt"] != "yuv420p"
         || detail["field_order"] != "progressive"
         || detail["color_range"] != "tv"

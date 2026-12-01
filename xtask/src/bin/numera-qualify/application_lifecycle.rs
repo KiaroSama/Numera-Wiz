@@ -17,7 +17,7 @@ use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
 
 #[path = "application_lifecycle/owner.rs"]
-mod owner;
+pub(super) mod owner;
 use owner::{Attempt, Owner, Refusal};
 
 pub(super) const CASE: &str = "application_gpu_concurrency_and_cancel";

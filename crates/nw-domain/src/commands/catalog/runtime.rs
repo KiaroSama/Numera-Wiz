@@ -409,10 +409,34 @@ pub(super) fn rows() -> Vec<Descriptor> {
             crate::stream_observations::Input
         ),
         row!(
+            crate::contact_sheet::COMMAND,
+            "Measure five exact source samples and prepare a PNG contact sheet",
+            Query,
+            crate::contact_sheet::Input
+        ),
+        row!(
             crate::cover_extract::COMMAND,
             "Extract one original attached Matroska cover image",
             Query,
             crate::cover_extract::Input
+        ),
+        row!(
+            crate::cover_add::COMMAND,
+            "Review adding one registered image as a Matroska cover",
+            Query,
+            crate::cover_add::Input
+        ),
+        row!(
+            crate::cover_edit::REMOVE,
+            "Review removing the selected trailing Matroska cover",
+            Query,
+            crate::cover_edit::RemoveInput
+        ),
+        row!(
+            crate::cover_edit::REPLACE,
+            "Review replacing the selected trailing Matroska cover",
+            Query,
+            crate::cover_edit::ReplaceInput
         ),
         row!(
             "analysis.scenes.plan",
@@ -523,6 +547,12 @@ pub(super) fn rows() -> Vec<Descriptor> {
             crate::metadata::PatchInput
         ),
         row!(
+            crate::video_signaling::inspect::COMMAND,
+            "Read registered declarations for one original video stream",
+            Query,
+            crate::video_signaling::inspect::Input
+        ),
+        row!(
             crate::video_signaling::estimate::COMMAND,
             "Sample decoded original 8-bit video for range evidence without converting its code values",
             Query,
@@ -530,9 +560,9 @@ pub(super) fn rows() -> Vec<Descriptor> {
         ),
         row!(
             crate::video_signaling::COMMAND,
-            "Review an AVC range signal change with native decoded sample equality",
+            "Review a signal-only AVC range or sample aspect ratio edit",
             Query,
-            crate::video_signaling::Input
+            crate::video_signaling::CommandInput
         ),
         row!(
             "streams.clean.report",

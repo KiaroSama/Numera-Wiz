@@ -142,6 +142,20 @@ pub(super) fn media(command: Media) -> Result<Request> {
                 "range": {"start": nw_domain::scene_analysis::parse_time(&start)?,
                     "end": nw_domain::scene_analysis::parse_time(&end)?}}),
         ),
+        Media::ContactSheet {
+            asset,
+            stream_index,
+            ..
+        } => {
+            nw_domain::projects::validate_id(&asset)?;
+            query(
+                nw_domain::contact_sheet::COMMAND,
+                serde_json::to_value(nw_domain::contact_sheet::Input {
+                    asset_id: asset,
+                    stream_index,
+                })?,
+            )
+        }
         Media::ExtractCover {
             asset,
             stream_index,
@@ -153,6 +167,51 @@ pub(super) fn media(command: Media) -> Result<Request> {
                 serde_json::to_value(nw_domain::cover_extract::Input {
                     asset_id: asset,
                     stream_index,
+                })?,
+            )
+        }
+        Media::AddCover { asset, image, out } => {
+            nw_domain::projects::validate_id(&asset)?;
+            nw_domain::projects::validate_id(&image)?;
+            query(
+                nw_domain::cover_add::COMMAND,
+                serde_json::to_value(nw_domain::cover_add::Input {
+                    asset_id: asset,
+                    image_asset_id: image,
+                    output: native_path(&out)?,
+                })?,
+            )
+        }
+        Media::RemoveCover {
+            asset,
+            stream_index,
+            out,
+        } => {
+            nw_domain::projects::validate_id(&asset)?;
+            query(
+                nw_domain::cover_edit::REMOVE,
+                serde_json::to_value(nw_domain::cover_edit::RemoveInput {
+                    asset_id: asset,
+                    stream_index,
+                    output: native_path(&out)?,
+                })?,
+            )
+        }
+        Media::ReplaceCover {
+            asset,
+            stream_index,
+            image,
+            out,
+        } => {
+            nw_domain::projects::validate_id(&asset)?;
+            nw_domain::projects::validate_id(&image)?;
+            query(
+                nw_domain::cover_edit::REPLACE,
+                serde_json::to_value(nw_domain::cover_edit::ReplaceInput {
+                    asset_id: asset,
+                    stream_index,
+                    image_asset_id: image,
+                    output: native_path(&out)?,
                 })?,
             )
         }

@@ -92,6 +92,10 @@ pub fn prepare(command: Command) -> Result<Request> {
                 json!({"asset_id":asset,"output":native_path(&out)?,"patch":patch}),
             )
         }
+        Command::VideoSignaling(VideoSignaling::Inspect { asset, stream }) => query(
+            nw_domain::video_signaling::inspect::COMMAND,
+            json!({"asset_id":asset,"stream_index":stream}),
+        ),
         Command::VideoSignaling(VideoSignaling::Estimate {
             asset,
             stream,
@@ -122,6 +126,26 @@ pub fn prepare(command: Command) -> Result<Request> {
                         CliSignalRange::Limited => Range::Limited,
                         CliSignalRange::Full => Range::Full,
                     },
+                },
+            };
+            query(COMMAND, serde_json::to_value(input)?)
+        }
+        Command::VideoSignaling(VideoSignaling::PatchSar {
+            asset,
+            out,
+            stream,
+            sar,
+        }) => {
+            use nw_domain::video_signaling::{
+                COMMAND,
+                sar::{Input, Patch, parse_ratio},
+            };
+            let input = Input {
+                asset_id: asset,
+                output: native_path(&out)?,
+                patch: Patch::SignalSampleAspectRatio {
+                    stream_index: stream,
+                    sample_aspect_ratio: parse_ratio(&sar)?,
                 },
             };
             query(COMMAND, serde_json::to_value(input)?)

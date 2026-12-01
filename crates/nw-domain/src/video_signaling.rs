@@ -1,4 +1,6 @@
 pub mod estimate;
+pub mod inspect;
+pub mod sar;
 
 use crate::{DomainError, Result, mux::StreamKind, records::MediaProbe};
 use schemars::JsonSchema;
@@ -69,6 +71,13 @@ pub struct Input {
     pub patch: Patch,
 }
 
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(untagged)]
+pub enum CommandInput {
+    Range(Input),
+    SampleAspectRatio(sar::Input),
+}
+
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema)]
 pub struct Review {
     pub source_range: Range,
@@ -83,16 +92,19 @@ pub fn declared_range(probe: &MediaProbe, index: u32) -> Result<Range> {
             "Range signaling requires an ordinary, explicitly tagged 8-bit 4:2:0 AVC stream in Matroska",
         )
     };
+    avc_stream(probe, index)
+        .and_then(|details| details["color_range"].as_str())
+        .and_then(Range::from_probe)
+        .ok_or_else(unsupported)
+}
+
+fn avc_stream(probe: &MediaProbe, index: u32) -> Option<&serde_json::Value> {
     let stream = probe
         .streams
         .iter()
         .find(|stream| stream.index == index)
-        .filter(|stream| stream.kind == StreamKind::Video && !stream.attached_picture())
-        .ok_or_else(unsupported)?;
-    let details = probe
-        .stream_details
-        .get(&stream.index)
-        .ok_or_else(unsupported)?;
+        .filter(|stream| stream.kind == StreamKind::Video && !stream.attached_picture())?;
+    let details = probe.stream_details.get(&stream.index)?;
     let avc =
         details["is_avc"].as_bool() == Some(true) || details["is_avc"].as_str() == Some("true");
     let nal_length = details["nal_length_size"].as_u64() == Some(4)
@@ -103,10 +115,7 @@ pub fn declared_range(probe: &MediaProbe, index: u32) -> Result<Range> {
         || !matches!(details["pix_fmt"].as_str(), Some("yuv420p" | "yuvj420p"))
         || !probe.format.split(',').any(|value| value == "matroska")
     {
-        return Err(unsupported());
+        return None;
     }
-    details["color_range"]
-        .as_str()
-        .and_then(Range::from_probe)
-        .ok_or_else(unsupported)
+    Some(details)
 }

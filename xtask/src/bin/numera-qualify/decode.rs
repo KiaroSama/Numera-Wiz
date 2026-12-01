@@ -6,6 +6,7 @@ use crate::{
 };
 use anyhow::{Context, Result, ensure};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
+use nw_domain::avc_export::H264Profile;
 use serde_json::{Value, json};
 use std::{
     fs,
@@ -199,7 +200,7 @@ pub(super) fn h264_fixture(root: &Path) -> PathBuf {
 pub(super) async fn h264_stream(ffprobe: &Path, input: &Path, frames: usize) -> Result<Value> {
     let stream = probe(ffprobe, input, &CASES[0], frames).await?;
     ensure!(
-        stream["profile"] == "High",
+        H264Profile::from_probe(&stream["profile"]) == Some(H264Profile::High),
         "GPU output did not use the reviewed H.264 High profile"
     );
     Ok(stream)
@@ -276,7 +277,15 @@ pub(super) async fn prepare(
         ];
         match case.encoder {
             "libsvtav1" => args.extend(["-preset", "12", "-svtav1-params", "lp=1"]),
-            "libx264" | "libx265" => args.extend(["-preset", "ultrafast"]),
+            "libx264" => args.extend([
+                "-preset",
+                "ultrafast",
+                "-vf",
+                "setparams=range=limited:color_primaries=bt709:color_trc=bt709:colorspace=bt709",
+                "-x264-params",
+                "colorprim=bt709:transfer=bt709:colormatrix=bt709",
+            ]),
+            "libx265" => args.extend(["-preset", "ultrafast"]),
             _ => anyhow::bail!("Unexpected synthetic fixture encoder"),
         }
         args.push(path_text(&input)?);

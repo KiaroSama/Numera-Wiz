@@ -2,7 +2,7 @@
 #[cfg(all(windows, target_arch = "x86_64"))]
 use super::strict_gpu;
 use super::{
-    Engine, ExecutionEvent, Observer, RemuxExecutor, admission, blocking, media_join,
+    Engine, ExecutionEvent, Observer, RemuxExecutor, admission, blocking, cover_add, media_join,
     muxing::verify_structure,
     output_parent_stamp, preservation, progress,
     publication::{
@@ -236,11 +236,28 @@ impl Engine {
         } else {
             None
         };
+        let cover = if let Some(image) = plan.cover_to_attach() {
+            Some(
+                cover_add::stage(
+                    image,
+                    staging.path().parent().expect("Owned staging directory"),
+                    cancel.clone(),
+                )
+                .await?,
+            )
+        } else {
+            None
+        };
         let args = plan
             .argv_template
             .iter()
             .map(|v| match v.as_str() {
                 "@owned_staging@" => staging_name.clone(),
+                cover_add::IMAGE => cover
+                    .as_ref()
+                    .expect("Validated cover invocation")
+                    .argument()
+                    .to_owned(),
                 media_join::SIDECAR => join
                     .as_ref()
                     .expect("Validated packet join")
@@ -270,6 +287,9 @@ impl Engine {
             }
             if let Some(caption) = &caption {
                 caption.revalidate()?;
+            }
+            if let Some(cover) = &cover {
+                cover.revalidate()?;
             }
             sidecar
                 .as_ref()
@@ -355,6 +375,21 @@ impl Engine {
         if plan.avc_export.is_none() {
             verify_structure(plan, &observed)?;
         }
+        let aspect_evidence = if plan.video_sample_aspect_ratio.is_some() {
+            Some(
+                video_signaling::sar::verify(
+                    self,
+                    plan,
+                    &source_stamp,
+                    staging.as_file(),
+                    &observed,
+                    cancel.clone(),
+                )
+                .await?,
+            )
+        } else {
+            None
+        };
         let mut verification = if plan.avc_export.is_some() {
             self.verify_avc(plan, staging.path(), &observed, cancel.clone(), &observer)
                 .await?
@@ -402,6 +437,10 @@ impl Engine {
             verification.push(' ');
             verification.push_str(evidence);
         }
+        if let Some(evidence) = aspect_evidence {
+            verification.push(' ');
+            verification.push_str(evidence);
+        }
         for input in &additions {
             input.revalidate()?;
         }
@@ -410,6 +449,9 @@ impl Engine {
         }
         if let Some(caption) = &caption {
             caption.revalidate()?;
+        }
+        if let Some(cover) = &cover {
+            cover.revalidate()?;
         }
         let stage_path = staging.path().to_owned();
         let token = cancel.clone();
@@ -463,6 +505,7 @@ impl Engine {
                         join.into_iter()
                             .flat_map(media_join::StagedJoin::into_originals),
                     )
+                    .chain(cover.into_iter().map(cover_add::StagedCover::into_source))
                     .collect(),
             },
             plan,

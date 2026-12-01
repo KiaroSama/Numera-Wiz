@@ -1,6 +1,6 @@
 ---
 name: numera-wiz
-description: Use Numera Wiz to inspect local media and folders, edit project clips, cut or join media, manage tracks and subtitles, review conversions or batches, and retrieve verified output through the CLI or MCP.
+description: Use when working with local media in Numera Wiz to inspect sources, edit project clips, review exports, or save verified files.
 license: GPL-3.0-or-later
 compatibility: Requires a Numera Wiz executable on the same machine. MCP use requires a client that can launch local stdio servers or connect to a configured local HTTP bridge.
 metadata:
@@ -9,8 +9,9 @@ metadata:
 
 # Numera Wiz
 
-Use the installed Numera Wiz executable. The CLI and MCP bridge use the same
-command registry. FFmpeg and ffprobe handle supported media operations.
+Use the installed Numera Wiz executable. Native and browser Commands, the CLI,
+and MCP use the same command registry and owner checks. FFmpeg and ffprobe
+handle supported media operations.
 
 ## First session
 
@@ -37,8 +38,25 @@ proposing a media plan.
 Click the timeline to activate its shortcuts. Down and Up move the playhead
 between clip boundaries on the selected track within the captured range. For
 a paginated range, apply a smaller range first. Select **Decode timeline
-frame** to view the new position. Use the CLI or MCP discovery below when an
-agent needs duties that the current editor surface does not expose.
+frame** to view the new position.
+
+## Run a registered command in the editor
+
+1. Open **Commands** from **Stream Cleanup** or **Projects** in the native or
+   browser workspace. Search by label or exact command ID. Select the command
+   and expand **Parameter schema**. Check its qualification and use an
+   operating profile with the needed command, object and path rights.
+2. Fill **Parameters (JSON)** with the inner command object from the schema.
+   Enter the **Project ID** in its separate field when shown. For a project
+   write, enter the current **Expected project revision**. Select
+   **Review request**, check **Canonical request**, and select
+   **Send reviewed request**.
+3. Read **Result** and any `receipt_id`. For a stored plan, select
+   `plans.inspect` in **Commands** to review its exact scope. Submit via
+   `jobs.submit` with the reviewed plan ID and hash, or use the exact
+   reviewed plan JSON when required by the schema. Observe the accepted
+   job via `jobs.inspect`. If a timeout or disconnect leaves acceptance
+   uncertain, use **Retry captured request** to recover the same submission.
 
 ## Discover the current contract
 
@@ -51,7 +69,8 @@ agent needs duties that the current editor surface does not expose.
 3. The configured `agent` profile permits discovery and its own replay-scope
    bootstrap only. Tool enumeration is not an authorization grant. For media
    work, use an owner-configured operating profile with explicit command,
-   object and path rights. Read [access](references/access.md) before setup.
+   object and path rights. Repeat discovery in that profile before planning.
+   Read [access](references/access.md) before setup.
 4. Preserve the selected data root/profile across discovery, planning,
    submission, observation and retry. Use the same identified binary/registry.
    Never remove a profile selector to obtain native-owner authority.
@@ -59,7 +78,7 @@ agent needs duties that the current editor surface does not expose.
 The Rust MCP adapter derives every advertised tool from the active registry.
 Use newly registered operations only after inspecting their actual schema,
 rights and qualification. [Operation routes](references/operations.md) maps
-the currently implemented domains to workflows and records the CLI-only edges.
+the currently implemented domains to workflows and describes client helpers.
 
 Choose the planner that matches the operation. Packet copy preserves admitted
 original packets at keyframe boundaries. Sample edits, retiming, burned captions

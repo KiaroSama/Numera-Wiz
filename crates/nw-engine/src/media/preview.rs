@@ -54,12 +54,17 @@ fn timing_unavailable() -> DomainError {
     )
 }
 
-fn frame_timing(log: &str) -> Result<preview::FrameTiming> {
+pub(super) fn frame_timings(
+    log: &str,
+    filter_index: u8,
+    expected_frames: usize,
+) -> Result<Vec<preview::FrameTiming>> {
+    let source_tag = format!("[Parsed_showinfo_{filter_index} @ ");
     let mut clock = None;
-    let mut frame = None;
+    let mut bodies = Vec::with_capacity(expected_frames);
     for line in log.lines() {
         let Some(line) = line
-            .strip_prefix("[Parsed_showinfo_1 @ ")
+            .strip_prefix(&source_tag)
             .and_then(|line| line.split_once("] "))
             .map(|(_, text)| text)
         else {
@@ -75,16 +80,26 @@ fn frame_timing(log: &str) -> Result<preview::FrameTiming> {
             if ratio <= Rational::ZERO || clock.replace(ratio).is_some() {
                 return Err(timing_unavailable());
             }
-        } else if let Some(body) = line.strip_prefix("n:")
-            && frame.replace(body).is_some()
-        {
-            return Err(timing_unavailable());
+        } else if let Some(body) = line.strip_prefix("n:") {
+            if bodies.len() >= expected_frames {
+                return Err(timing_unavailable());
+            }
+            bodies.push(body);
         }
     }
     let clock = clock.ok_or_else(timing_unavailable)?;
-    let (ordinal, fields) = frame
-        .and_then(|line| line.split_once(" pts:"))
-        .ok_or_else(timing_unavailable)?;
+    if bodies.len() != expected_frames {
+        return Err(timing_unavailable());
+    }
+    bodies
+        .into_iter()
+        .enumerate()
+        .map(|(index, body)| parse_timing(body, clock, index))
+        .collect()
+}
+
+fn parse_timing(body: &str, clock: Rational, index: usize) -> Result<preview::FrameTiming> {
+    let (ordinal, fields) = body.split_once(" pts:").ok_or_else(timing_unavailable)?;
     let (pts, fields) = fields
         .split_once(" pts_time:")
         .ok_or_else(timing_unavailable)?;
@@ -94,7 +109,7 @@ fn frame_timing(log: &str) -> Result<preview::FrameTiming> {
     let (duration, _) = fields
         .split_once(" duration_time:")
         .ok_or_else(timing_unavailable)?;
-    if ordinal.trim() != "0" {
+    if ordinal.trim().parse::<usize>() != Ok(index) {
         return Err(timing_unavailable());
     }
     let timestamp = |ticks: &str| -> Result<Rational> {
@@ -129,13 +144,35 @@ impl Engine {
         scratch: PathBuf,
         cancel: CancellationToken,
     ) -> Result<ObservedPng> {
-        if pixels.len() != preview::RGBA_BYTES {
+        self.encode_rgba_png(
+            pixels,
+            (preview::WIDTH, preview::HEIGHT),
+            scratch,
+            preview::MAX_INLINE_PNG_BYTES,
+            cancel,
+        )
+        .await
+    }
+
+    pub(super) async fn encode_rgba_png(
+        &self,
+        pixels: Vec<u8>,
+        (width, height): (usize, usize),
+        scratch: PathBuf,
+        output_budget: usize,
+        cancel: CancellationToken,
+    ) -> Result<ObservedPng> {
+        if width
+            .checked_mul(height)
+            .and_then(|area| area.checked_mul(4))
+            != Some(pixels.len())
+        {
             return Err(DomainError::new(
                 "FRAME_UNAVAILABLE",
                 "Incomplete monitor frame",
             ));
         }
-        let raster = format!("{}x{}", preview::WIDTH, preview::HEIGHT);
+        let raster = format!("{width}x{height}");
         let args = [
             "-hide_banner",
             "-nostdin",
@@ -197,13 +234,13 @@ impl Engine {
             Path::new(&self.ffmpeg.path),
             &args,
             Duration::from_secs(7),
-            preview::MAX_INLINE_PNG_BYTES,
+            output_budget,
             input,
             cancel.clone(),
         )
         .await;
         let output = ticket.finish(result)?;
-        verify_png(&output.stdout, &cancel)?;
+        verify_rgba_png(&output.stdout, width as u32, height as u32, &cancel)?;
         identities(self, cancel).await?;
         Ok(ObservedPng {
             bytes: output.stdout,
@@ -515,9 +552,11 @@ impl Engine {
         if observe_time && output.diagnostic_bytes > 64 * 1024 {
             return Err(timing_unavailable());
         }
-        let timing = observe_time
-            .then(|| frame_timing(&output.stderr_tail))
-            .transpose()?;
+        let timing = if observe_time {
+            frame_timings(&output.stderr_tail, 1, 1)?.pop()
+        } else {
+            None
+        };
         identities(self, cancel.clone()).await?;
         blocking(move || {
             if source.identity_with_limit(&cancel, length)? != expected {

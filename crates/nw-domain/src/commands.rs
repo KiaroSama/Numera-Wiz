@@ -260,6 +260,7 @@ fn project_context(id: &str) -> ProjectContextRule {
         | "clips.place_patched"
         | crate::projects::import_place::COMMAND
         | "clips.move"
+        | crate::projects::clip_rename::COMMAND
         | crate::projects::clipboard::DUPLICATE
         | "clips.link"
         | "clips.unlink"

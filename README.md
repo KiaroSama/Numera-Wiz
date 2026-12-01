@@ -59,6 +59,8 @@ export and continuous preview remain in development.
   replacement or removal in a stream-copy plan.
 - Inspect original RIFF and RF64 cue offsets, region lengths and labels.
 - Set or remove selected container and stream tags in a verified Matroska copy.
+- [Inspect video signaling, save source contact sheets, and review Matroska
+  cover edits](docs/manuals/GUI.md#contact-sheets-covers-and-video-declarations).
 - Add or replace authorized Matroska audio and SubRip tracks with verified
   original packet timing. Normalize supported PCM tracks from independently
   measured loudness.

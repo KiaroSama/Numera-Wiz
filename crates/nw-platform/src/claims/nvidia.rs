@@ -8,9 +8,9 @@ use crate::{
     security,
 };
 #[cfg(test)]
-use cancellation_fixture::exercise_active_cancellation;
-#[cfg(test)]
 pub(crate) use cancellation_fixture::run_cancellation_fixture_child;
+#[cfg(test)]
+use cancellation_fixture::{exercise_active_cancellation, exercise_decode_lifecycle};
 use nw_domain::{
     DomainError, Result, avc_export::NvidiaBinding, preview::nvdec, projects::validate_id,
 };
@@ -525,6 +525,7 @@ pub(crate) fn reservation_cases(device: &str) {
     exercise_rejected_invocation(&temp, device, || identity(root_b), &token);
     exercise_native_closure(&temp, identity(root_b), &token);
     exercise_active_cancellation(&temp, identity(root_b), &token);
+    exercise_decode_lifecycle(&temp, decode(), &token);
 }
 
 #[cfg(test)]
