@@ -1,6 +1,6 @@
 {
   "name": "numera-wiz",
-  "description": "Use when working with local media in Numera Wiz to inspect sources, edit clips and covers, review export settings, or save verified previews and output files.",
+  "description": "Use when working with Numera Wiz to inspect local media, edit clips and covers, review export settings, or save verified previews and output files.",
   "owner": {
     "name": "Numera Wiz contributors"
   },
@@ -8,7 +8,7 @@
     {
       "name": "numera-wiz",
       "version": "0.1.0",
-      "description": "Use when working with local media in Numera Wiz to inspect sources, edit clips and covers, review export settings, or save verified previews and output files.",
+      "description": "Use when working with Numera Wiz to inspect local media, edit clips and covers, review export settings, or save verified previews and output files.",
       "author": {
         "name": "Numera Wiz contributors"
       },

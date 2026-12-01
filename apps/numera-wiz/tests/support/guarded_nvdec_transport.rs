@@ -242,8 +242,11 @@ pub(super) async fn verify(directory: &Path) {
     assert!(baseline["result"].get("native_nvdec").is_none());
     let rgba = STANDARD.decode(&frame.rgba_base64).unwrap();
     assert_eq!(rgba.len(), preview::RGBA_BYTES);
+    let (pixels, trailing_bytes) = rgba.as_chunks::<4>();
+    assert!(trailing_bytes.is_empty());
     assert!(
-        rgba.chunks_exact(4)
+        pixels
+            .iter()
             .any(|pixel| pixel[0] != pixel[1] && pixel[3] == 255)
     );
 

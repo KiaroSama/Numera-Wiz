@@ -202,11 +202,22 @@ fn marker_navigation_uses_the_current_playhead() {
     assert_eq!(at(&app), marker_time);
     assert_eq!(app.status, "No earlier marker on this sequence.");
     let mut text = "Keep marker keys in the field".to_owned();
-    text_frame(&ctx, &mut text, Vec::new(), true);
-    assert!(ctx.text_edit_focused());
-    press(&mut app, next);
-    press(&mut app, previous);
-    assert!(port.empty());
+    let editor_id = egui::Id::unique("marker-shortcut-text");
+    let editor = |ui: &mut egui::Ui, text: &mut String| {
+        ui.add(egui::TextEdit::singleline(text).id(editor_id))
+    };
+    widget_frame(&ctx, Vec::new(), |ui| {
+        editor(ui, &mut text).request_focus();
+    });
+    for modifiers in [next, previous] {
+        widget_frame(&ctx, marker_key_events(modifiers), |ui| {
+            assert!(editor(ui, &mut text).has_focus());
+            assert!(ctx.text_edit_focused());
+            app.timeline_keys(ui, &group);
+        });
+        assert!(port.empty());
+    }
+    assert_eq!(at(&app), marker_time);
 }
 
 pub(super) fn targeted_edit_point_keys() {

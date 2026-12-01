@@ -247,6 +247,8 @@ impl Fixture {
         response.result.unwrap()
     }
     async fn reject_unchanged(&self, request: Request, code: &str) {
+        let command = &request.command.id;
+        let operation = commands::descriptor(command).expect("Registered fixture command");
         let before = self
             .service
             .store
@@ -259,7 +261,7 @@ impl Fixture {
             .service
             .dispatch(self.context.clone(), request.clone())
             .await;
-        assert_eq!(response.error.unwrap().code, code);
+        assert_eq!(response.error.unwrap().code, code, "{command}");
         assert!(response.receipt_id.is_none());
         assert_eq!(
             self.service
@@ -270,16 +272,23 @@ impl Fixture {
             before
         );
         assert_eq!(self.history_hash(), history);
-        assert!(
-            self.service
-                .store
-                .replay_with_clock(&self.context.principal, &request, || self
-                    .service
-                    .clock
-                    .now())
-                .unwrap()
-                .is_none()
-        );
+        match operation.state_class {
+            StateClass::Query => {
+                assert!(request.replay_scope.is_none() && request.idempotency_key.is_none());
+            }
+            StateClass::DurableMutation => assert!(
+                self.service
+                    .store
+                    .replay_with_clock(&self.context.principal, &request, || self
+                        .service
+                        .clock
+                        .now())
+                    .unwrap()
+                    .is_none(),
+                "{command} retained a receipt for a rejected mutation"
+            ),
+            state => panic!("{command} has unsupported fixture state {state:?}"),
+        }
     }
     async fn expect_blocked(&self, clip: usize, key: &str, failures: &mut Vec<String>) {
         for delta in [1, 0] {

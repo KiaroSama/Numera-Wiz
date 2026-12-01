@@ -33,6 +33,12 @@ archive and security hosts can deliver the same locked file after a temporary
 transport failure. The selected signed snapshot still determines each file's
 required size and SHA-256.
 
+With both locks unchanged, CI can stage matching source members from an
+identified earlier GitHub artifact. It verifies every member against the
+current locks, creates a new corresponding-source archive, and records the
+source artifact identity in the build inventory. The current component and
+application still build from verified inputs.
+
 The Linux x64 application in CI367 assembled the verified component and the
 same-source browser assets. The standalone executable attached to a fresh
 protected owner and exercised FFV1 encode and decode on its first launch.

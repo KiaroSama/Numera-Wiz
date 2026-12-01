@@ -1,6 +1,6 @@
 ---
 name: numera-wiz
-description: Use when working with local media in Numera Wiz to inspect sources, edit clips and covers, review export settings, or save verified previews and output files.
+description: Use when working with Numera Wiz to inspect local media, edit clips and covers, review export settings, or save verified previews and output files.
 license: GPL-3.0-or-later
 compatibility: Requires a Numera Wiz executable on the same machine. MCP use requires a client that can launch local stdio servers or connect to a configured local HTTP bridge.
 metadata:

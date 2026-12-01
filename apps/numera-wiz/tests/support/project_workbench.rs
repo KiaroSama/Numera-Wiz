@@ -490,12 +490,7 @@ pub async fn run<D: Driver>(driver: &mut D, name: &str) {
     };
     evidence.push(created.evidence("projects.create"));
     graph.bin = id(&summary(driver, &graph).await["root_bin_id"]);
-    let (sequence_x, sequence_y) = if driver.browser() {
-        (59, 227)
-    } else {
-        (65, 169)
-    };
-    driver.click(sequence_x, sequence_y).await;
+    driver.click(59, 227).await;
     driver.replace("Sequence C").await;
     for value in ["1920", "1080", "25", "1", "48000"] {
         field(driver, value).await;

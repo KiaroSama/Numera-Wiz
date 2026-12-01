@@ -1000,6 +1000,9 @@ jobs:
     if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60
+    permissions:
+      contents: read
+      actions: read
     outputs:
       fixture_ready: ${{ steps.fixture-build.outcome == 'success' && steps.fixture-retain.outcome == 'success' }}
       portable_ready: ${{ steps.portable-linux-retain.outcome == 'success' }}
@@ -1084,9 +1087,56 @@ jobs:
           CARGO_TARGET_DIR: ${{ runner.temp }}/security-candidate-target-${{ github.run_id }}-${{ github.run_attempt }}
         run: |
           "${CARGO_TARGET_DIR}/debug/nw-security-qualify"
+      - name: Identify the reviewed Linux corresponding-source seed
+        id: linux-source-seed
+        if: ${{ !cancelled() && github.repository == 'KiaroSama/Numera-Wiz' && steps.security_candidate_prepare.outcome == 'success' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if ! sha256sum --check --status <<'LOCKS'
+          5db1b3bba84f1b3c23ec9a5e4540b831add55ca69e61ae8f772afa2fe7a5e83a  components/linux-standard-source-lock.json
+          50d9c65e7fc9de8c629e2d2932475abe9a8ba5049eea2c72310b60f570daf697  components/linux-toolchain-package-lock.json
+          LOCKS
+          then
+            exit 0
+          fi
+          diagnostic=$(mktemp)
+          trap 'rm -f "$diagnostic"' EXIT
+          if ! artifact=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/15467594603" 2>"$diagnostic"); then
+            if LC_ALL=C grep -Eq '^gh: .+\(HTTP (404|410)\)$' "$diagnostic"; then
+              printf '%s\n' 'Reviewed source artifact no longer exists. Use the exact publisher archives.'
+              exit 0
+            fi
+            printf '%s\n' 'Unable to validate the reviewed source artifact identity.' >&2
+            exit 1
+          fi
+          jq -e '
+            .id == 15467594603 and .name == "linux-x64-ffmpeg-component"
+            and .size_in_bytes == 280899784
+            and .workflow_run.id == 46606255110
+            and .workflow_run.head_sha == "2d5e273235c69bde4ad465709dfce10ec7c555e3"
+            and .digest == "sha256:3d00809859b72cbb61f30870f655d6b2cc4a4b188245e92dadd8a9a05867e672"
+            and (.expired | type == "boolean")
+          ' <<< "$artifact" >/dev/null
+          if jq -e '.expired == false' <<< "$artifact" >/dev/null; then
+            printf '%s\n' 'available=true' >> "$GITHUB_OUTPUT"
+          fi
+      - name: Download the pinned source seed for the unchanged Ubuntu locks
+        id: linux-source-seed-download
+        if: ${{ !cancelled() && steps.linux-source-seed.outputs.available == 'true' }}
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: 15467594603
+          run-id: 46606255110
+          github-token: ${{ github.token }}
+          digest-mismatch: error
+          path: ${{ runner.temp }}/numera-linux-corresponding-source
       - name: Build and qualify the offline Linux CPU component
         id: standard-linux
-        if: ${{ !cancelled() && steps.security_candidate_prepare.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.security_candidate_prepare.outcome == 'success' && steps.linux-source-seed.outcome != 'failure' && (steps.linux-source-seed.outputs.available != 'true' || steps.linux-source-seed-download.outcome == 'success') }}
+        env:
+          NW_LINUX_SOURCE_ARCHIVE_SEED: ${{ steps.linux-source-seed-download.outcome == 'success' && format('{0}/numera-linux-corresponding-source/profile-15322/corresponding-source.tar', runner.temp) || '' }}
         run: cargo run --locked -p xtask -- build-standard-linux-profile
       - name: Retain the bounded CPU component failure evidence
         if: ${{ !cancelled() && steps.standard-linux.outcome == 'failure' }}

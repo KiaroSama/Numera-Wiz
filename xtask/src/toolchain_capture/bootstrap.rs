@@ -457,9 +457,9 @@ fn run_inner(root: &Path) -> Result<()> {
     tracing::info!("Built and qualified the Linux codec runtime in the locked worker");
     let relocated = qualify_relocated(&delivery, text(&lock, "base")?, "linux/amd64")
         .context("Qualify the relocated runtime in a fresh offline OCI container")?;
-    let corresponding = source_closure(&installed["ffmpeg"], snapshot)
+    let mut corresponding = source_closure(&installed["ffmpeg"], snapshot)
         .context("Match actual native imports to their corresponding source records")?;
-    source_archive(&directory, &delivery, media, snapshot)
+    corresponding["archive_origin"] = source_archive(&directory, &delivery, media, snapshot)
         .context("Assemble the checksum-verified corresponding source archive")?;
     run_tool(
         process::command("/usr/bin/tar")
