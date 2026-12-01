@@ -1,7 +1,7 @@
 //! Original-stream scene analysis uses exact source presentation timestamps.
 use crate::{
     DomainError, Result,
-    projects::{EntityId, SourceSpan},
+    projects::{EntityId, SourceSpan, invalid},
     time::Rational,
 };
 use schemars::JsonSchema;
@@ -128,14 +128,14 @@ pub struct ApplyInput {
 impl ApplyInput {
     pub fn validate_ticks(&self) -> Result<()> {
         if !(1..=MAX_CANDIDATES).contains(&self.ticks.len()) {
-            return Err(crate::invalid("Select one to 64 scene boundaries"));
+            return Err(invalid("Select one to 64 scene boundaries"));
         }
         if self
             .ticks
             .iter()
             .any(|tick| tick.len() > 20 || tick.parse::<i64>().is_err())
         {
-            return Err(crate::invalid("Use the exact original integer scene ticks"));
+            return Err(invalid("Use the exact original integer scene ticks"));
         }
         Ok(())
     }

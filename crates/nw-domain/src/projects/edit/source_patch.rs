@@ -261,8 +261,7 @@ impl<R: ProjectRead> Edit<'_, R> {
                             entity.update(&right)?;
                             self.set(entity)?;
                         }
-                    }
-                    if left_end.is_none() && right_start.is_none() {
+                    } else if left_end.is_none() {
                         self.delete(&id)?;
                         self.count(&clip.track_id, -1)?;
                     }
