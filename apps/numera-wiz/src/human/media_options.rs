@@ -119,7 +119,7 @@ pub enum Media {
         #[arg(long)]
         out: Option<PathBuf>,
     },
-    /// Review adding one registered PNG or JPEG as the cover of a new Matroska output.
+    /// Review adding a registered PNG or JPEG cover to a new Matroska or MP4 output.
     AddCover {
         #[arg(long)]
         asset: String,

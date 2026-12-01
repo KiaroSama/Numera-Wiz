@@ -2,6 +2,9 @@
 use super::*;
 use nw_domain::avc_export::{Encode, EncodeInput, NvidiaBinding, NvidiaDeviceId};
 
+#[cfg(test)]
+mod recovery_cases;
+
 pub(super) fn required_device(plan: &Plan) -> Option<&NvidiaDeviceId> {
     plan.avc_export.as_ref().and_then(Encode::required_gpu)
 }
@@ -13,11 +16,69 @@ fn unavailable_submission() -> DomainError {
     )
 }
 
-fn reservation_uncertain(state: &JobState, error: Option<&DomainError>) -> bool {
-    *state == JobState::Running || error.is_some_and(scheduler::process_lifetime_uncertain)
+fn reservation_uncertain(state: &JobState, error: Option<&DomainError>, settled: bool) -> bool {
+    error.is_some_and(scheduler::process_lifetime_uncertain)
+        || (*state == JobState::Running && !settled)
 }
 
 impl Service {
+    fn settled_running_nvidia_encode(&self, job: &Job) -> bool {
+        let plan = &job.plan;
+        let (Some(closure), Some(staging), [prepared]) = (
+            &job.native_nvidia_closure,
+            &job.owned_staging,
+            job.prepared_stages.as_slice(),
+        ) else {
+            return false;
+        };
+        // The store has decoded and checked the reviewed v2 plan digest, including its binding.
+        if plan.schema_version != 2
+            || plan.nvidia_binding.is_none()
+            || plan
+                .execution_limits
+                .as_ref()
+                .is_some_and(|limits| limits.operation.disabled())
+            || job.creator != plan.creator
+            || job.creator != self.owner().principal
+            || !plan.required_rights.as_ref().is_some_and(|rights| {
+                rights.data_root == self.store.root_id()
+                    && rights.source_read.object.is_some()
+                    && rights.output_create.parent_object.is_some()
+            })
+            || nw_domain::projects::validate_id(&job.id).is_err()
+            || job.artifact.is_some()
+            || job.verification.is_some()
+            || closure.job_id != job.id
+            || closure.plan_sha256 != plan.hash
+            || closure.active_processes != 0
+            || !closure.outputs_joined
+            || !closure.coordinator_joined
+            || !closure.reservation_released
+        {
+            return false;
+        }
+        let directory = Path::new(&staging.directory);
+        let output = Path::new(&plan.output);
+        if staging.job_id != job.id
+            || !output.is_absolute()
+            || directory.parent() != output.parent()
+            || directory.join("payload.mkv").to_str() != Some(staging.payload.as_str())
+            || !directory
+                .file_name()
+                .and_then(|name| name.to_str())
+                .and_then(|name| name.strip_prefix(".numera-job-"))
+                .is_some_and(|suffix| Uuid::parse_str(suffix).is_ok())
+            || job.prepared_argv.as_ref() != Some(prepared)
+        {
+            return false;
+        }
+        matches!(
+            (plan.argv_template.split_last(), prepared.split_last()),
+            (Some((placeholder, reviewed)), Some((payload, captured)))
+                if placeholder == "@owned_staging@" && payload == &staging.payload && reviewed == captured
+        )
+    }
+
     fn require_nvidia_owner(&self, context: &Context) -> Result<()> {
         if self.policy(context)?.is_some() {
             return Err(DomainError::new(
@@ -159,11 +220,14 @@ impl Service {
     }
 
     pub(super) fn recover_nvidia_reservation(&self, job: &Job) -> bool {
-        // The dispatcher acquires its sole heavy permit before committing the
-        // existing Queued -> Running transition. A retained active GPU job
-        // therefore holds that charge until a full-tree settlement is proven.
+        // While Running, the strict encode owns its single prepared process tree.
+        // It records Verifying durably before starting any output probe or timing verifier.
         let retained = required_device(&job.plan).is_some()
-            && reservation_uncertain(&job.state, job.error.as_ref());
+            && reservation_uncertain(
+                &job.state,
+                job.error.as_ref(),
+                job.state == JobState::Running && self.settled_running_nvidia_encode(job),
+            );
         if retained {
             self.quarantine_execution();
             tracing::error!(job_id=%job.id, "NVIDIA execution capacity remains charged pending process-tree settlement");
@@ -252,11 +316,16 @@ pub(super) async fn exercise_admission_boundaries(service: &Arc<Service>, scope:
         "GPU_ROUTE_UNAVAILABLE"
     );
 
-    assert!(!reservation_uncertain(&JobState::Queued, None));
-    assert!(!reservation_uncertain(&JobState::Succeeded, None));
-    assert!(reservation_uncertain(&JobState::Running, None));
-    assert!(!reservation_uncertain(&JobState::Verifying, None));
-    assert!(!reservation_uncertain(&JobState::Publishing, None));
+    assert!(!reservation_uncertain(&JobState::Queued, None, false));
+    assert!(!reservation_uncertain(&JobState::Succeeded, None, false));
+    assert!(reservation_uncertain(&JobState::Running, None, false));
+    assert!(!reservation_uncertain(&JobState::Verifying, None, false));
+    assert!(!reservation_uncertain(&JobState::Publishing, None, false));
     let uncertain = DomainError::new("TREE_SETTLEMENT_UNCERTAIN", "Test process-tree response");
-    assert!(reservation_uncertain(&JobState::Failed, Some(&uncertain)));
+    assert!(reservation_uncertain(
+        &JobState::Failed,
+        Some(&uncertain),
+        false
+    ));
+    recovery_cases::exercise().await;
 }

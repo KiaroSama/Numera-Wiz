@@ -18,6 +18,7 @@ pub(super) struct MediaEvidence {
     pub(super) cover_facts: Option<Value>,
     pub(super) sheet_facts: Option<Value>,
     pub(super) cover_add_facts: Option<Value>,
+    pub(super) mp4_cover_add_facts: Option<Value>,
     pub(super) cover_edit_facts: Option<Value>,
     pub(super) media_fixture_results: BTreeMap<&'static str, bool>,
 }
@@ -82,6 +83,10 @@ pub(super) async fn run(media: &fixture::Media, evidence: &Path) -> MediaEvidenc
         cover_add::journey(&path).await
     })
     .await;
+    let mp4_cover_add_facts = run_media_fixture(parent, "add MP4 cover", |path| async move {
+        cover_add::mp4::journey(&path).await
+    })
+    .await;
     let cover_edit_facts = if cover_add_facts.is_some() {
         run_media_fixture(parent, "edit trailing Matroska cover", |path| async move {
             cover_edit::journey(&path).await
@@ -94,6 +99,7 @@ pub(super) async fn run(media: &fixture::Media, evidence: &Path) -> MediaEvidenc
         ("source_contact_sheet", &sheet_facts),
         ("matroska_cover_extract", &cover_facts),
         ("matroska_cover_add", &cover_add_facts),
+        ("mp4_cover_add", &mp4_cover_add_facts),
         ("matroska_cover_edit", &cover_edit_facts),
         ("ordered_clip_box_blur", &blur_facts),
         ("avc_range_signal_only", &signaling_facts),
@@ -123,6 +129,7 @@ pub(super) async fn run(media: &fixture::Media, evidence: &Path) -> MediaEvidenc
         cover_facts,
         sheet_facts,
         cover_add_facts,
+        mp4_cover_add_facts,
         cover_edit_facts,
         media_fixture_results,
     }

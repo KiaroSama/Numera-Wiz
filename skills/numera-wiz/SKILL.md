@@ -1,6 +1,6 @@
 ---
 name: numera-wiz
-description: Use when working with local media in Numera Wiz to inspect sources, edit project clips, review exports, or save verified previews and output files.
+description: Use when working with local media in Numera Wiz to inspect sources, edit clips or cover images, review exports, or save verified previews and output files.
 license: GPL-3.0-or-later
 compatibility: Requires a Numera Wiz executable on the same machine. MCP use requires a client that can launch local stdio servers or connect to a configured local HTTP bridge.
 metadata:
@@ -93,6 +93,12 @@ Choose the planner that matches the operation. Packet copy preserves admitted
 original packets at keyframe boundaries. Sample edits, retiming, burned captions
 and encoding each have their own review and verification rules. Linked timeline
 edits use the committed project revision and the project mutation contract.
+
+To add a cover, register the original media and the separate PNG or JPEG.
+Review `cover.add` with a fresh output path. Supported MP4 originals use
+the attached-picture disposition and retain their reviewed timed tracks.
+Read the exact Matroska or MP4 qualification from the selected command and
+plan before submitting either output.
 
 ## Probe, plan and run
 

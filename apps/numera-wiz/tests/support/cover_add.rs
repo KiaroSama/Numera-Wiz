@@ -1,4 +1,7 @@
 //! Compare the actual Matroska cover bytes and original streams after a reviewed write.
+#[path = "cover_add/mp4.rs"]
+pub(super) mod mp4;
+
 use super::{Cli, accepted, packets, succeeded};
 use nw_domain::{commands::Request, cover_add::COMMAND, projects::hash};
 use rmcp::{ServiceExt, model::CallToolRequestParams, transport::TokioChildProcess};

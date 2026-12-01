@@ -11,7 +11,6 @@ impl Service {
             request,
             cancellation,
             guard,
-            policy,
             now,
             params,
             ..

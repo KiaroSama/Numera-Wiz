@@ -23,9 +23,17 @@ impl WizApp {
                 ui.label("Destination");
                 ui.label(plan.output_path.as_deref().unwrap_or(&plan.output_name));
                 if let Some(cover) = &plan.cover_add {
+                    let label = if cover.filename.is_empty() {
+                        match cover.format {
+                            nw_domain::cover_extract::ImageFormat::Png => "PNG",
+                            nw_domain::cover_extract::ImageFormat::Jpeg => "JPEG",
+                        }
+                    } else {
+                        &cover.filename
+                    };
                     ui.label(format!(
-                        "Cover {} · output stream {}",
-                        cover.filename, cover.output_index
+                        "Cover {label} · output stream {}",
+                        cover.output_index
                     ));
                     ui.monospace(&cover.image_sha256);
                 }

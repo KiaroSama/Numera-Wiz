@@ -203,7 +203,7 @@ impl Service {
                 use nw_domain::projects::marker_navigation::{Input, Neighbor};
                 let input: Input = commands::parse(params)?;
                 let project = request.project.as_ref().ok_or_else(|| {
-                    domain::invalid("Marker navigation requires a project context")
+                    nw_domain::projects::invalid("Marker navigation requires a project context")
                 })?;
                 let _acceptance = self.mutation.lock().map_err(|_| lock_error())?;
                 if self

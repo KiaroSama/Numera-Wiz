@@ -1,7 +1,7 @@
 {
   "name": "numera-wiz",
   "version": "0.1.0",
-  "description": "Use when working with local media in Numera Wiz to inspect sources, edit project clips, review exports, or save verified previews and output files.",
+  "description": "Use when working with local media in Numera Wiz to inspect sources, edit clips or cover images, review exports, or save verified previews and output files.",
   "author": {
     "name": "Numera Wiz contributors"
   },

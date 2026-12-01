@@ -1,11 +1,12 @@
-//! Attach a verified copy of one registered still during the original Matroska remux.
+//! Attach a verified copy of one registered still during a reviewed remux.
+pub(super) mod mp4;
 use super::{
     Engine, blocking, io_error, lower_remux, output_profile::OutputProfile, plan_digest,
     registered_object, track_append::stage_dependency,
 };
 use nw_domain::{
     DomainError, Result,
-    cover_add::Cover,
+    cover_add::{Cover, Target, target},
     execution::DeadlinePolicy,
     mux::{self, CleanAction, CleanIntent},
     records::{Asset, Plan},
@@ -16,6 +17,21 @@ use tokio_util::sync::CancellationToken;
 
 pub(super) const SCOPE: &str = "Preserve all original Matroska streams, tags, chapters and packet clocks. The new cover must contain exactly the registered encoded image bytes with its reviewed filename and MIME type.";
 pub(super) const IMAGE: &str = "@owned_cover_image@";
+
+pub(super) fn profile(source: &Asset, output: &Path) -> Result<OutputProfile> {
+    match target(source, &files::path_text(output)?)? {
+        Target::Matroska => OutputProfile::from_output(output),
+        Target::Mp4 { .. } => Ok(OutputProfile::IsoMp4Cover),
+    }
+}
+
+pub(super) fn scope(profile: OutputProfile) -> &'static str {
+    if profile == OutputProfile::IsoMp4Cover {
+        mp4::SCOPE
+    } else {
+        SCOPE
+    }
+}
 
 impl Engine {
     pub fn cover_add_plan_at(
@@ -29,7 +45,8 @@ impl Engine {
         let cover = Cover::from_source(image)?;
         cover.validate(&source, &files::path_text(output)?)?;
         let _image_stamp = hold_image(&cover)?;
-        let mut plan = self.review_stream_copy(
+        let profile = profile(&source, output)?;
+        let mut plan = self.review_resolved_output(
             source,
             output,
             Default::default(),
@@ -40,13 +57,12 @@ impl Engine {
                 resolution.action = CleanAction::Remux;
                 resolution.reasons =
                     vec!["Attach the one reviewed cover and retain every original stream".into()];
-                Ok(resolution)
+                Ok((resolution, Some(profile)))
             },
         )?;
         plan.cover_add = Some(cover);
-        plan.verification_scope = SCOPE.into();
-        plan.argv_template =
-            invocation(&plan, OutputProfile::from_output(Path::new(&plan.output))?)?;
+        plan.verification_scope = scope(profile).into();
+        plan.argv_template = invocation(&plan, profile)?;
         plan.hash = plan_digest(&plan)?;
         self.validate_plan(&plan)?;
         Ok(plan)
@@ -54,6 +70,9 @@ impl Engine {
 }
 
 pub(super) fn invocation(plan: &Plan, profile: OutputProfile) -> Result<Vec<String>> {
+    if profile == OutputProfile::IsoMp4Cover {
+        return mp4::invocation(plan);
+    }
     if profile != OutputProfile::Matroska {
         return Err(DomainError::new(
             "COVER_UNSUPPORTED",

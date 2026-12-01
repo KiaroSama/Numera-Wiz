@@ -1,4 +1,6 @@
-//! Reviewed attachment of one registered still to a new Matroska artifact.
+//! Review adding one registered image as a cover.
+mod mp4;
+
 use crate::{
     DomainError, Result,
     cover_extract::ImageFormat,
@@ -36,8 +38,37 @@ pub struct Review {
     pub image_sha256: String,
     pub output_index: u32,
     pub format: ImageFormat,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub filename: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub mime_type: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Target {
+    Matroska,
+    Mp4 { video_timescale: u32 },
+}
+
+pub fn target(primary: &Asset, output: &str) -> Result<Target> {
+    if matches!(primary.probe.format.as_str(), "matroska" | "matroska,webm") {
+        if primary.probe.streams.len() >= 256 || !retained_tracks_admitted(&primary.probe.streams) {
+            return Err(unsupported(
+                "Use a registered Matroska video without a cover and with only admitted TrueType attachments",
+            ));
+        }
+        return Ok(Target::Matroska);
+    }
+    if !mp4::filename_has_mp4(output) {
+        return Err(unsupported("Choose a new .mp4 output for the original MP4"));
+    }
+    Ok(Target::Mp4 {
+        video_timescale: mp4::source_timescale(primary)?,
+    })
+}
+
+pub fn mp4_source_timescale(primary: &Asset) -> Result<u32> {
+    mp4::source_timescale(primary)
 }
 
 fn unsupported(message: &str) -> DomainError {
@@ -74,14 +105,7 @@ impl Cover {
     pub fn validate(&self, primary: &Asset, output: &str) -> Result<()> {
         crate::projects::validate_id(&self.source.id)?;
         crate::projects::validate_id(&primary.id)?;
-        if !matches!(primary.probe.format.as_str(), "matroska" | "matroska,webm")
-            || primary.probe.streams.len() >= 256
-            || !retained_tracks_admitted(&primary.probe.streams)
-        {
-            return Err(unsupported(
-                "Use a registered Matroska video without a cover and with only admitted TrueType attachments",
-            ));
-        }
+        target(primary, output)?;
         self.validate_image(primary, output)
     }
 
@@ -137,13 +161,25 @@ impl Cover {
     }
 
     pub fn review(&self, output_index: u32) -> Review {
+        self.review_for(output_index, Target::Matroska)
+    }
+
+    pub fn review_for(&self, output_index: u32, target: Target) -> Review {
+        let (filename, mime_type) = if target == Target::Matroska {
+            (
+                self.format.filename().into(),
+                self.format.mime_type().into(),
+            )
+        } else {
+            (String::new(), String::new())
+        };
         Review {
             image_asset_id: self.source.id.clone(),
             image_sha256: self.source.identity.sha256.clone(),
             output_index,
             format: self.format,
-            filename: self.format.filename().into(),
-            mime_type: self.format.mime_type().into(),
+            filename,
+            mime_type,
         }
     }
 }

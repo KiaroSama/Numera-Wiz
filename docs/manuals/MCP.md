@@ -253,8 +253,10 @@ on peers of the selected type. Submit the exact reviewed plan via `jobs.submit`.
 `cover.add` accepts `asset_id`, `image_asset_id` and `output`. Both inputs must
 be registered and readable by the caller. Review the image SHA-256 and final
 stream index in `cover_add`, then submit the returned plan ID and hash with
-`jobs.submit`. The new Matroska contains one encoded PNG or JPEG cover and
-all admitted timed tracks, TrueType attachments and chapters from the original.
+`jobs.submit`. Matroska output preserves admitted timed tracks, TrueType
+attachments and chapters. The MP4 profile preserves admitted H.264 and optional
+AAC tracks and writes one cover atom. MP4 reviews carry the image format and
+digest, and Matroska reviews also carry the embedded filename and MIME type.
 
 `cover.remove` accepts the registered `asset_id`, original `stream_index` and
 `output`. `cover.replace` adds `image_asset_id`. Select the sole trailing PNG

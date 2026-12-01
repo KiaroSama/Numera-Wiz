@@ -147,7 +147,8 @@ impl Service {
             && source_visible
             && cover_visible(cover)
         {
-            review.cover_add = Some(cover.review(plan.resolution.streams.len() as u32));
+            let target = nw_domain::cover_add::target(&plan.source, &plan.output)?;
+            review.cover_add = Some(cover.review_for(plan.resolution.streams.len() as u32, target));
         }
         if let Some(edit) = &plan.cover_edit
             && source_visible

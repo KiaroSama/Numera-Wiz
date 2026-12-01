@@ -1,7 +1,7 @@
 use super::{Action, WizApp};
 use eframe::egui;
 use nw_domain::{
-    cover_add::{COMMAND, Input},
+    cover_add::{COMMAND, Input, mp4_source_timescale},
     cover_edit::{self, RemoveInput, ReplaceInput},
     mux::StreamKind,
     records::Asset,
@@ -11,19 +11,23 @@ use serde_json::json;
 impl WizApp {
     pub(super) fn cover_add_panel(&mut self, ui: &mut egui::Ui, asset: &Asset) {
         let trailing_cover = cover_edit::trailing_cover_index(asset);
-        if !matches!(asset.probe.format.as_str(), "matroska" | "matroska,webm")
-            || (trailing_cover.is_none()
+        let matroska = matches!(asset.probe.format.as_str(), "matroska" | "matroska,webm");
+        if matroska {
+            if (trailing_cover.is_none()
                 && asset
                     .probe
                     .streams
                     .iter()
                     .any(|stream| stream.attached_picture()))
-            || !asset
-                .probe
-                .streams
-                .iter()
-                .any(|stream| stream.kind == StreamKind::Video)
-        {
+                || !asset
+                    .probe
+                    .streams
+                    .iter()
+                    .any(|stream| stream.kind == StreamKind::Video)
+            {
+                return;
+            }
+        } else if mp4_source_timescale(asset).is_err() {
             return;
         }
         let heading = if trailing_cover.is_some() {

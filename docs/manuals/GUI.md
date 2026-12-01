@@ -121,12 +121,12 @@ Scroll to the end of Stream Cleanup for these controls.
 - **Attached cover** saves an original PNG or JPEG cover from a registered
   Matroska or MP4-family source. Select its original stream, choose **Prepare
   cover image**, then **Save original cover…** to preserve the image bytes.
-- **Add cover** reviews a new Matroska output from a timed source and a
-  separately registered PNG or JPEG. When the source has exactly one supported
-  trailing cover, **Edit cover** offers **Review cover removal** and **Review
-  cover replacement**. Enter a fresh output path before reviewing and running the
-  plan. The producer verifies the retained timed streams, chapters and supported
-  font attachment.
+- **Add cover** reviews a new Matroska or MP4 output using a separately
+  registered PNG or JPEG. Use the same container as the registered video and
+  enter a fresh output path. The MP4 profile admits an H.264 High picture and
+  optional stereo AAC LC, with supported tags and no existing cover or chapters.
+  For Matroska with one supported trailing cover, **Edit cover** offers
+  **Review cover removal** and **Review cover replacement**.
 - **Declared video signaling** shows the registered codec, pixel format, range,
   color primaries, transfer function, matrix and sample aspect ratio. Select an
   original video stream and choose **Read declarations**. Unspecified fields

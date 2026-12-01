@@ -246,6 +246,7 @@ async fn real_batches_preserve_members_retries_partial_results_and_confirmed_can
         cover_facts,
         sheet_facts,
         cover_add_facts,
+        mp4_cover_add_facts,
         cover_edit_facts,
         media_fixture_results,
     } = media_evidence;
@@ -296,6 +297,7 @@ async fn real_batches_preserve_members_retries_partial_results_and_confirmed_can
         "ordered_clip_box_blur":blur_facts,
         "matroska_cover_extract":cover_facts,
         "matroska_cover_add":cover_add_facts,
+        "mp4_cover_add":mp4_cover_add_facts,
         "matroska_cover_edit":cover_edit_facts,
         "source_contact_sheet":sheet_facts,
         "sample_edit":sample_edit_facts,

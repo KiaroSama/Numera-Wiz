@@ -422,7 +422,7 @@ pub(super) fn rows() -> Vec<Descriptor> {
         ),
         row!(
             crate::cover_add::COMMAND,
-            "Review adding one registered image as a Matroska cover",
+            "Review adding one registered image as a Matroska or MP4 cover",
             Query,
             crate::cover_add::Input
         ),

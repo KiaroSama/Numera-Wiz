@@ -57,7 +57,7 @@ strict schemas and typed JSON responses as request/MCP. Run any command with
 | `media report --asset ID [--out PATH.html]` | Prepare an escaped HTML inventory from the registered probe and optionally save a verified new file. |
 | `media contact-sheet --asset ID --stream-index INDEX [--out PATH.png]` | Verify a short registered video clock and prepare five percentage samples as a PNG. |
 | `media extract-cover --asset ID --stream-index INDEX [--out PATH]` | Extract one original PNG or JPEG cover up to 96 KiB from Matroska or MP4-family media and optionally save a verified new file. |
-| `media add-cover --asset ID --image ID --out PATH` | Review a new Matroska output with one separately registered PNG or JPEG cover. |
+| `media add-cover --asset ID --image ID --out PATH` | Review a new Matroska or MP4 output with one separately registered PNG or JPEG cover. |
 | `media remove-cover --asset ID --stream-index INDEX --out PATH` | Review removing the original trailing Matroska cover. |
 | `media replace-cover --asset ID --stream-index INDEX --image ID --out PATH` | Review replacing the original trailing cover with a registered PNG or JPEG. |
 | `media preview-frame --asset ID --stream INDEX --frame N` | Decode the selected video frame into a bounded 160 × 90 RGBA preview. |
@@ -261,6 +261,13 @@ browser app. Register the image first. The review names the new output stream an
 image SHA-256. Submit its plan ID and hash with `jobs submit`. This route
 accepts a Matroska video without an existing cover and preserves its admitted
 timed streams, TrueType attachments and chapters.
+
+For an admitted original `.mp4`, use a fresh `.mp4` output. This profile needs
+one default 8-bit 4:2:0 H.264 High track, with an optional default 48 kHz
+stereo AAC LC track. It requires the supported `isom` brands and tags and an
+original with no chapters or cover. The job compares the original packet bytes,
+clocks, track time bases, codec fields and tags before publication. The MP4
+cover records its image type and bytes in a cover atom.
 
 For a Matroska video with one trailing PNG or JPEG cover, use its original
 stream index with `media remove-cover` or `media replace-cover`. The desktop

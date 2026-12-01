@@ -267,7 +267,11 @@ pub(super) fn lower_with_additions(
     Ok(args)
 }
 pub(super) fn verify_structure(plan: &Plan, actual: &MediaProbe) -> Result<()> {
-    let profile = OutputProfile::from_output(Path::new(&plan.output))?;
+    let profile = if plan.cover_add.is_some() {
+        crate::cover_add::profile(&plan.source, Path::new(&plan.output))?
+    } else {
+        OutputProfile::from_output(Path::new(&plan.output))?
+    };
     let expected = nw_domain::track_append::output_layout(&plan.resolution, &plan.added_tracks)
         .map(|(_, stream)| stream);
     let original_count = expected.clone().count();
@@ -299,13 +303,18 @@ pub(super) fn verify_structure(plan: &Plan, actual: &MediaProbe) -> Result<()> {
             profile,
         )?;
     }
-    if let Some(cover) = attachment
-        && actual.streams.get(original_count) != Some(&cover.stream(original_count as u32))
-    {
-        return Err(DomainError::new(
-            "VERIFICATION_FAILED",
-            "The added cover does not match the reviewed attachment stream and tags",
-        ));
+    if let Some(cover) = attachment {
+        let mut expected_cover = cover.stream(original_count as u32);
+        if profile == OutputProfile::IsoMp4Cover {
+            expected_cover.tags.clear();
+            crate::cover_add::mp4::verify_original(&plan.source.probe, actual)?;
+        }
+        if actual.streams.get(original_count) != Some(&expected_cover) {
+            return Err(DomainError::new(
+                "VERIFICATION_FAILED",
+                "The added cover does not match the reviewed attachment stream and tags",
+            ));
+        }
     }
     if !plan.resolution.preservation.chapters
         && actual.chapters.as_array().is_some_and(|v| !v.is_empty())
