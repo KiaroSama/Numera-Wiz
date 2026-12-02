@@ -105,6 +105,142 @@ pub(super) fn cleanup_guards() {
     );
 }
 
+pub(super) fn standalone_disposition_review() {
+    use nw_domain::{
+        dispositions::Patch,
+        mux::{Stream, StreamKind},
+    };
+
+    let (mut app, port, ctx) = boot();
+    let mut asset = fixture_asset();
+    asset.probe.streams.push(Stream {
+        index: 2,
+        kind: StreamKind::Audio,
+        codec: "aac".into(),
+        tags: Default::default(),
+        dispositions: ["original".into()].into(),
+    });
+    asset.probe.streams.push(Stream {
+        index: 3,
+        kind: StreamKind::Subtitle,
+        codec: "subrip".into(),
+        tags: Default::default(),
+        dispositions: ["forced".into()].into(),
+    });
+    app.selected = Some(asset.id.clone());
+    app.asset_detail = Some(Arc::new(asset.clone()));
+    app.output = "/fixture/reviewed-disposition.mkv".into();
+
+    app.review_disposition(&ctx);
+    assert!(port.empty());
+
+    let mut patch = Patch {
+        stream: 2,
+        add: Vec::new(),
+        remove: Vec::new(),
+        clear_all: false,
+        exclusive_default: false,
+    };
+    app.intent.disposition_patches = vec![patch.clone()];
+    app.review_disposition(&ctx);
+    assert!(port.empty());
+
+    patch.add = vec!["dub".into()];
+    patch.remove = vec!["original".into()];
+    patch.exclusive_default = true;
+    app.intent.disposition_patches = vec![patch.clone(), patch.clone()];
+    app.review_disposition(&ctx);
+    assert!(port.empty());
+
+    app.intent.disposition_patches.pop();
+    app.intent.disposition_patches[0]
+        .remove
+        .push("default".into());
+    app.review_disposition(&ctx);
+    assert!(port.empty());
+
+    app.intent.disposition_patches = vec![patch.clone()];
+    app.intent.disposition_patches[0].stream = 7;
+    app.review_disposition(&ctx);
+    assert!(
+        port.empty(),
+        "A timed video cannot be the disposition target"
+    );
+
+    app.intent.disposition_patches = vec![patch.clone()];
+    app.selected = Some("another-asset".into());
+    app.review_disposition(&ctx);
+    assert!(
+        port.empty(),
+        "The retained detail must match current selection"
+    );
+
+    app.selected = Some(asset.id.clone());
+    let output = std::mem::take(&mut app.output);
+    app.review_disposition(&ctx);
+    assert!(port.empty());
+    app.output.clone_from(&output);
+
+    let (mut reviewed, _, _) = reviewed_cleanup();
+    let plan = serde_json::to_value(reviewed.plan.take().unwrap().as_ref()).unwrap();
+    app.review_disposition(&ctx);
+    let (request, reply) = port.pop();
+    assert_eq!(request.command.id, "disposition.patch");
+    assert_eq!(
+        request.params,
+        json!({"asset_id":asset.id,"output":output,"patch":{
+            "stream":2,"add":["dub"],"remove":["original"],"clear_all":false,"exclusive_default":true
+        }})
+    );
+    assert!(request.project.is_none());
+    assert!(request.replay_scope.is_none() && request.idempotency_key.is_none());
+    assert_eq!(
+        app.pending.as_ref().unwrap().action,
+        Action::Plan(app.generation)
+    );
+    app.review_disposition(&ctx);
+    assert!(port.empty(), "An in-flight review must not duplicate");
+
+    app.changed();
+    reply(Ok(Response::success(&request.request_id, plan.clone())));
+    app.receive(&ctx);
+    assert!(app.plan.is_none() && app.request_idle());
+
+    app.review_disposition(&ctx);
+    let next = port.complete(plan);
+    assert_eq!(next.params, request.params);
+    app.receive(&ctx);
+    assert!(app.plan.is_some() && port.empty());
+
+    let subtitle_patch = Patch {
+        stream: 3,
+        add: Vec::new(),
+        remove: Vec::new(),
+        clear_all: true,
+        exclusive_default: false,
+    };
+    app.intent.disposition_patches = vec![subtitle_patch.clone()];
+    app.review_disposition(&ctx);
+    let (subtitle_request, reply) = port.pop();
+    assert_eq!(subtitle_request.command.id, "disposition.patch");
+    assert_eq!(subtitle_request.params["patch"], json!(subtitle_patch));
+    reply(Ok(Response::error(
+        &subtitle_request.request_id,
+        nw_domain::DomainError::new("PERMISSION_DENIED", "Fixture retained the owner decision"),
+    )));
+    app.receive(&ctx);
+    assert!(app.plan.is_none() && app.request_idle());
+
+    app.intent.disposition_patches = vec![patch, subtitle_patch];
+    app.review_cleanup(&ctx);
+    let (combined, _) = port.pop();
+    assert_eq!(combined.command.id, "streams.clean");
+    assert_eq!(
+        combined.params["intent"]["disposition_patches"],
+        json!(app.intent.disposition_patches)
+    );
+}
+
 fn review_button_frame(
     app: &mut WizApp,
     ctx: &egui::Context,

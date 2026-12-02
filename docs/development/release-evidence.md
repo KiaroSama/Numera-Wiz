@@ -13,7 +13,11 @@ The same run retains `numera-candidate-package-smoke` with the four native
 package observations for the CPU quickstart portion of `D6-J01`. Each entry
 identifies the exact CI attempt and artifact, candidate archive, verification
 receipt, embedded tools, and reviewed CLI export and output checksums.
-The launch and repair journey remains unresolved until its other cases run.
+On both Linux architectures the smoke command starts the application with
+spaces and Unicode in the executable and data paths. It uses an empty helper
+search path and verifies the installed media executables against the same-run
+component and first-launch receipt. The full launch and repair journey
+remains unresolved until its other cases run.
 
 The candidate run retains `numera-client-track-lanes` after the exact Chrome
 and packaged Linux X11 jobs pass. It checks five acknowledged edit and undo

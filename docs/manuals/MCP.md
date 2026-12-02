@@ -255,13 +255,18 @@ be registered and readable by the caller. Review the image SHA-256 and final
 stream index in `cover_add`, then submit the returned plan ID and hash with
 `jobs.submit`. Matroska output preserves admitted timed tracks, TrueType
 attachments and chapters. The MP4 profile preserves admitted H.264 and optional
-AAC tracks and writes one cover atom. MP4 reviews carry the image format and
-digest, and Matroska reviews also carry the embedded filename and MIME type.
+AAC tracks and writes one cover atom. It refuses hidden or ambiguous original
+cover data. MP4 reviews carry the image format and digest, and Matroska reviews
+also carry the embedded filename and MIME type.
 
 `cover.remove` accepts the registered `asset_id`, original `stream_index` and
 `output`. `cover.replace` adds `image_asset_id`. Select the sole trailing PNG
-or JPEG cover. The `cover_edit` review identifies the original stream and any
-replacement. Submit the plan to create a verified new Matroska artifact.
+or JPEG cover in an admitted Matroska or MP4 source. MP4 edits use the same
+H.264 and optional AAC profile as cover addition and a fresh `.mp4` output.
+The `cover_edit` review identifies the original stream. When the caller can
+read the replacement, the review includes its image format and SHA-256.
+Matroska replacements also list the embedded filename and MIME type. Submit
+the reviewed plan ID and hash through `jobs.submit` to create the new artifact.
 
 `metadata.patch` reviews a stream-copy plan for a new `.mkv` destination. Set
 `target` to `{"scope":"global"}` for container tags or use the original stream

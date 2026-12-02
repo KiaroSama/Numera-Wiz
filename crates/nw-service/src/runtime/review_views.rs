@@ -153,7 +153,9 @@ impl Service {
         if let Some(edit) = &plan.cover_edit
             && source_visible
         {
-            review.cover_edit = Some(edit.review(edit.replacement().is_some_and(cover_visible)));
+            let target = nw_domain::cover_edit::target(&plan.source, &plan.output)?;
+            review.cover_edit =
+                Some(edit.review_for(edit.replacement().is_some_and(cover_visible), target));
         }
         Ok(review)
     }

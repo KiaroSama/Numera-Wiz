@@ -2,25 +2,48 @@
 use super::unsupported;
 use crate::{
     Result,
+    cover_extract::ImageFormat,
     mux::{Stream, StreamKind},
     records::Asset,
 };
 use serde_json::Value;
 use std::path::Path;
 
-pub(super) fn filename_has_mp4(path: &str) -> bool {
+pub(crate) fn filename_has_mp4(path: &str) -> bool {
     Path::new(path)
         .extension()
         .and_then(|value| value.to_str())
         .is_some_and(|value| value.eq_ignore_ascii_case("mp4"))
 }
 
+const ADD_PROFILE: &str = "MP4 cover addition requires an original isom MP4 with default H.264 High and optional stereo AAC LC, no chapters or covers, and supported tags";
+const EDIT_PROFILE: &str = "MP4 cover editing requires an original isom MP4 with default H.264 High and optional stereo AAC LC, one sole trailing PNG or JPEG cover without tags, no chapters, and supported tags";
+
 pub(super) fn source_timescale(source: &Asset) -> Result<u32> {
-    let unqualified = || {
-        unsupported(
-            "MP4 cover addition requires an original isom MP4 with default H.264 High and optional stereo AAC LC, no chapters or covers, and supported tags",
-        )
-    };
+    timed_source_timescale(source, &source.probe.streams, ADD_PROFILE)
+}
+
+pub(crate) fn covered_source(source: &Asset) -> Result<(u32, u32)> {
+    let (cover, timed) = source
+        .probe
+        .streams
+        .split_last()
+        .ok_or_else(|| unsupported(EDIT_PROFILE))?;
+    if cover.index as usize != timed.len()
+        || cover.dispositions.len() != 1
+        || !cover.tags.is_empty()
+        || ImageFormat::for_extraction(&source.probe.format, cover).is_none()
+    {
+        return Err(unsupported(EDIT_PROFILE));
+    }
+    Ok((
+        cover.index,
+        timed_source_timescale(source, timed, EDIT_PROFILE)?,
+    ))
+}
+
+fn timed_source_timescale(source: &Asset, timed: &[Stream], profile: &str) -> Result<u32> {
+    let unqualified = || unsupported(profile);
     let probe = &source.probe;
     if !filename_has_mp4(&source.identity.path)
         || !matches!(probe.format.as_str(), "mov" | "mov,mp4,m4a,3gp,3g2,mj2")
@@ -53,7 +76,7 @@ pub(super) fn source_timescale(source: &Asset) -> Result<u32> {
     {
         return Err(unqualified());
     }
-    let video = match probe.streams.as_slice() {
+    let video = match timed {
         [video] => video,
         [video, audio] => {
             let aac = probe.stream_details.get(&1).ok_or_else(unqualified)?;

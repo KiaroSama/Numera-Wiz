@@ -696,10 +696,16 @@ impl Service {
                     } else {
                         self.batch_child_command(&context, "media.encode")?;
                         let encode = input.job_document.avc_encode(&asset)?;
-                        self.prepare_copy_review(&context, "media.encode", value(&encode)?, now)?
+                        self.prepare_copy_review(
+                            &context,
+                            "media.encode",
+                            value(&encode)?,
+                            now,
+                            &cancellation,
+                        )?
                     }
                 } else {
-                    self.prepare_copy_review(&context, "jobs.plan", params, now)?
+                    self.prepare_copy_review(&context, "jobs.plan", params, now, &cancellation)?
                 };
                 let response = Response::success(
                     &request.request_id,
@@ -733,7 +739,13 @@ impl Service {
             | nw_domain::cover_edit::REMOVE
             | nw_domain::cover_edit::REPLACE
             | nw_domain::video_signaling::COMMAND => {
-                let plan = self.prepare_copy_review(&context, &request.command.id, params, now)?;
+                let plan = self.prepare_copy_review(
+                    &context,
+                    &request.command.id,
+                    params,
+                    now,
+                    &cancellation,
+                )?;
                 let response = Response::success(
                     &request.request_id,
                     value(&self.plan_review(&context, &plan)?)?,

@@ -41,11 +41,15 @@ impl Engine {
         output: &Path,
         creator: &str,
         now: u64,
+        cancel: &CancellationToken,
     ) -> Result<Plan> {
         let cover = Cover::from_source(image)?;
         cover.validate(&source, &files::path_text(output)?)?;
         let _image_stamp = hold_image(&cover)?;
         let profile = profile(&source, output)?;
+        if profile == OutputProfile::IsoMp4Cover {
+            mp4::review_source(&source, None, cancel)?;
+        }
         let mut plan = self.review_resolved_output(
             source,
             output,

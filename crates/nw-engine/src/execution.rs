@@ -16,7 +16,7 @@ use nw_domain::{
     records::{FileIdentity, Plan},
 };
 use nw_platform::files::{self, io_error};
-use std::{collections::BTreeMap, path::Path, sync::Arc};
+use std::{collections::BTreeMap, io::Seek, path::Path, sync::Arc};
 use tokio_util::sync::CancellationToken;
 
 impl Engine {
@@ -163,10 +163,17 @@ impl Engine {
         let source = plan.source.identity.clone();
         let token = cancel.clone();
         let frozen_demuxer = admission::frozen_demuxer(&plan.source.probe.format)?;
+        let verify_mp4_cover =
+            (plan.cover_add.is_some() || plan.cover_edit.is_some()) && frozen_demuxer == "mov";
+        let original_cover = if verify_mp4_cover && plan.cover_edit.is_some() {
+            Some(cover_add::mp4::original_format(&plan.source)?)
+        } else {
+            None
+        };
         let object = registered_object(&plan.source)?.clone();
         let (input, source_stamp) = blocking(move || {
             let path = Path::new(&source.path);
-            let input = admission::open(path, &token)?;
+            let mut input = admission::open(path, &token)?;
             if input.demuxer != frozen_demuxer {
                 return Err(DomainError::new(
                     "SOURCE_CHANGED",
@@ -178,7 +185,13 @@ impl Engine {
                 input.file.try_clone().map_err(io_error)?,
             )?;
             stamp.require_object(&object)?;
-            files::revalidate(&source, &token)?;
+            if verify_mp4_cover {
+                cover_add::mp4::verify_source_identity(&stamp, &source, &token)?;
+                input.file.rewind().map_err(io_error)?;
+                cover_add::mp4::verify_source(&mut input.file, original_cover, &token)?;
+            } else {
+                files::revalidate(&source, &token)?;
+            }
             stamp.require_object(&object)?;
             Ok((input, stamp))
         })
@@ -365,13 +378,32 @@ impl Engine {
             ));
         }
         observer(ExecutionEvent::Verifying).await?;
-        let observed = self
-            .probe_with_policy(
-                staging.path(),
-                plan.execution_limits.clone().unwrap_or_default().probe,
-                cancel.clone(),
-            )
+        let probe_deadline = plan.execution_limits.clone().unwrap_or_default().probe;
+        let (observed, staged_mp4) = if verify_mp4_cover {
+            let expected = cover_add::mp4::expected_cover(plan)?;
+            let held = staging.as_file().try_clone().map_err(io_error)?;
+            let path = staging.path().to_owned();
+            let token = cancel.clone();
+            let (input, stamp) = blocking(move || {
+                let stamp = files::SourceStamp::capture_open_resolved(&path, held)?;
+                let input =
+                    cover_add::mp4::verify_output(stamp.try_clone_file()?, expected, &token)?;
+                stamp.revalidate()?;
+                Ok((input, stamp))
+            })
             .await?;
+            (
+                self.probe_input(input, probe_deadline, cancel.clone())
+                    .await?,
+                Some(stamp),
+            )
+        } else {
+            (
+                self.probe_with_policy(staging.path(), probe_deadline, cancel.clone())
+                    .await?,
+                None,
+            )
+        };
         if plan.avc_export.is_none() {
             verify_structure(plan, &observed)?;
         }
@@ -413,7 +445,13 @@ impl Engine {
             preservation::verify(
                 self,
                 plan,
-                staging.path(),
+                match &staged_mp4 {
+                    Some(output) => preservation::PacketFiles::HeldMp4 {
+                        source: &source_stamp,
+                        output,
+                    },
+                    None => preservation::PacketFiles::Paths(staging.path()),
+                },
                 &observed,
                 &additions
                     .iter()
@@ -455,7 +493,11 @@ impl Engine {
         }
         let stage_path = staging.path().to_owned();
         let token = cancel.clone();
-        let actual = blocking(move || files::identity(&stage_path, &token)).await?;
+        let actual = blocking(move || match staged_mp4 {
+            Some(stamp) => stamp.identity_with_limit(&token, stamp.byte_len()?),
+            None => files::identity(&stage_path, &token),
+        })
+        .await?;
         if !plan.audio_normalization.is_empty() {
             let measured = self
                 .verify_normalization(plan, &observed, &actual, cancel.clone())
@@ -467,7 +509,11 @@ impl Engine {
         let source = plan.source.identity.clone();
         let token = cancel.clone();
         let source_stamp = blocking(move || {
-            files::revalidate(&source, &token)?;
+            if verify_mp4_cover {
+                cover_add::mp4::verify_source_identity(&source_stamp, &source, &token)?;
+            } else {
+                files::revalidate(&source, &token)?;
+            }
             source_stamp.revalidate()?;
             Ok(source_stamp)
         })

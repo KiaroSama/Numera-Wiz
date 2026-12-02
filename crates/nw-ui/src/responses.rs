@@ -472,9 +472,11 @@ impl WizApp {
                     self.accept_inventory_report(request, result, receipt.as_deref())?;
                 }
                 Action::AleDocument => {
-                    self.ale_document =
-                        Some(serde_json::from_value(result).map_err(|error| error.to_string())?);
-                    self.status = "Avid Log Exchange document is ready.".into();
+                    let request = &completed
+                        .as_ref()
+                        .ok_or("ALE response has no captured request")?
+                        .request;
+                    self.accept_ale(request, result, receipt.as_deref())?;
                 }
                 Action::ClearCapabilities => {
                     let cleared: nw_domain::capabilities::ClearResult =

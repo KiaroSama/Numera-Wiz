@@ -47,6 +47,7 @@ impl WizApp {
             self.cover_extract = Default::default();
             self.cover_add_asset = None;
             self.video_signal = Default::default();
+            self.ale_export.clear_document();
         }
         if self.asset_detail.as_ref().map(|previous| &previous.id) != Some(&asset.id) {
             #[cfg(target_arch = "wasm32")]
@@ -55,7 +56,6 @@ impl WizApp {
             self.metadata = Default::default();
             self.chapter_document.clear();
             self.chapter_global_tags = false;
-            self.ale_document = None;
             self.source_preview = Default::default();
             self.volume_measurement = None;
             self.loudness_measurement = None;
@@ -125,42 +125,6 @@ impl WizApp {
                         self.query("streams.extract", json!({"asset_id":asset.id,"stream_index":stream.index,"output":self.output}),
                             Action::Plan(self.generation), ui.ctx());
                     }
-                }
-            });
-        });
-    }
-
-    pub(super) fn ale_panel(&mut self, ui: &mut egui::Ui, asset: &Asset) {
-        use nw_domain::interchange::ale::Rate;
-
-        egui::CollapsingHeader::new("Avid Log Exchange").show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.label("Log FPS");
-                egui::ComboBox::from_id_salt("ale-log-fps")
-                    .selected_text(self.ale_rate.label())
-                    .show_ui(ui, |ui| {
-                        for rate in Rate::ALL {
-                            ui.selectable_value(&mut self.ale_rate, rate, rate.label());
-                        }
-                    });
-                if ui
-                    .add_enabled(self.request_idle(), egui::Button::new("Prepare ALE"))
-                    .clicked()
-                {
-                    self.ale_document = None;
-                    self.query(
-                        "interchange.ale.export",
-                        json!({"asset_ids":[asset.id],"frame_rate":self.ale_rate}),
-                        Action::AleDocument,
-                        ui.ctx(),
-                    );
-                }
-                if let Some(document) = &self.ale_document
-                    && document.asset_ids.as_slice() == [asset.id.as_str()]
-                    && document.frame_rate == self.ale_rate
-                    && ui.button("Copy ALE").clicked()
-                {
-                    ui.ctx().copy_text(document.document.clone());
                 }
             });
         });

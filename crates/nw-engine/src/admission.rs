@@ -12,6 +12,8 @@ use std::{
 };
 use tokio_util::sync::CancellationToken;
 
+pub(super) mod mp4_cover;
+
 const PNG_SIGNATURE: &[u8] = b"\x89PNG\r\n\x1a\n";
 const MAX_STILL_BYTES: u64 = 32 * 1024 * 1024;
 const MAX_SUBRIP_BYTES: u64 = 4 * 1024 * 1024;
@@ -603,6 +605,7 @@ mod tests {
     }
     #[test]
     fn external_mov_references_are_rejected_before_any_probe() {
+        mp4_cover::exercise();
         fn atom(kind: &[u8; 4], payload: &[u8]) -> Vec<u8> {
             let mut bytes = ((payload.len() + 8) as u32).to_be_bytes().to_vec();
             bytes.extend(kind);

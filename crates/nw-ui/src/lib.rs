@@ -1,4 +1,5 @@
 //! Shared human media workspace; all authoritative behavior is requested from the owner.
+mod ale_export;
 mod audio_edit;
 mod avc_export;
 mod batches;
@@ -195,8 +196,7 @@ pub struct WizApp {
     audio_edit: audio_edit::AudioEditUi,
     avc_export: avc_export::AvcUi,
     wave_cues: Option<nw_domain::chapters::WaveCueInventory>,
-    ale_rate: nw_domain::interchange::ale::Rate,
-    ale_document: Option<nw_domain::interchange::ale::Export>,
+    ale_export: ale_export::AleExport,
     artifact_manifest: Option<nw_domain::artifacts::ArtifactManifest>,
     save_control: Option<Arc<nw_domain::download::SaveControl>>,
     save_inbox: Arc<Mutex<Option<Result<nw_domain::download::SaveReceipt, String>>>>,
@@ -330,8 +330,7 @@ impl WizApp {
             audio_edit: Default::default(),
             avc_export: Default::default(),
             wave_cues: None,
-            ale_rate: Default::default(),
-            ale_document: None,
+            ale_export: Default::default(),
             artifact_manifest: None,
             save_control: None,
             save_inbox: Arc::new(Mutex::new(None)),

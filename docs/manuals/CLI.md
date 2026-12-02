@@ -58,7 +58,7 @@ strict schemas and typed JSON responses as request/MCP. Run any command with
 | `media contact-sheet --asset ID --stream-index INDEX [--out PATH.png]` | Verify a short registered video clock and prepare five percentage samples as a PNG. |
 | `media extract-cover --asset ID --stream-index INDEX [--out PATH]` | Extract one original PNG or JPEG cover up to 96 KiB from Matroska or MP4-family media and optionally save a verified new file. |
 | `media add-cover --asset ID --image ID --out PATH` | Review a new Matroska or MP4 output with one separately registered PNG or JPEG cover. |
-| `media remove-cover --asset ID --stream-index INDEX --out PATH` | Review removing the original trailing Matroska cover. |
+| `media remove-cover --asset ID --stream-index INDEX --out PATH` | Review removing the original trailing cover from a supported Matroska or MP4 source. |
 | `media replace-cover --asset ID --stream-index INDEX --image ID --out PATH` | Review replacing the original trailing cover with a registered PNG or JPEG. |
 | `media preview-frame --asset ID --stream INDEX --frame N` | Decode the selected video frame into a bounded 160 × 90 RGBA preview. |
 | `previews observe --asset ID --stream INDEX --frame N` | Return an inline PNG from the registered source monitor with exact observation metadata. |
@@ -265,14 +265,15 @@ timed streams, TrueType attachments and chapters.
 For an admitted original `.mp4`, use a fresh `.mp4` output. This profile needs
 one default 8-bit 4:2:0 H.264 High track, with an optional default 48 kHz
 stereo AAC LC track. It requires the supported `isom` brands and tags and an
-original with no chapters or cover. The job compares the original packet bytes,
-clocks, track time bases, codec fields and tags before publication. The MP4
-cover records its image type and bytes in a cover atom.
+original with no chapters or cover. Review checks the recorded MP4 cover atoms
+and refuses hidden or ambiguous cover data. The job compares the original
+packet bytes, clocks, track time bases, codec fields and tags before publication.
+The MP4 cover records its image type and exact bytes in a cover atom.
 
-For a Matroska video with one trailing PNG or JPEG cover, use its original
-stream index with `media remove-cover` or `media replace-cover`. The desktop
-and browser **Edit cover** panel uses the same index and plan review. Both
-produce a new output and verify the other original packets, fonts and chapters.
+For an admitted Matroska or MP4 file with one trailing PNG or JPEG cover, pass
+its original stream index to `media remove-cover` or `media replace-cover`.
+For MP4 edits, use the same timed-track profile above and a fresh `.mp4` path.
+Review the exact plan in the CLI or the desktop and browser **Edit cover** panel.
 
 `media report` exports declared container and stream metadata from one
 registered probe. It identifies the registered source digest and caps the

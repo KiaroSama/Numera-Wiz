@@ -60,24 +60,18 @@ impl PatchInput {
     }
 }
 
-pub(crate) fn validate(patches: &[Patch]) -> Result<()> {
-    if patches.len() > 256 {
-        return Err(DomainError::new(
-            "RESOURCE_LIMIT",
-            "Too many disposition patches",
-        ));
-    }
-    for patch in patches {
-        let flag_count = patch.add.len() + patch.remove.len();
+impl Patch {
+    pub fn validate(&self) -> Result<()> {
+        let flag_count = self.add.len() + self.remove.len();
         if flag_count > PATCH_FLAGS.len() * 2
-            || (flag_count == 0 && !patch.clear_all && !patch.exclusive_default)
-            || patch
+            || (flag_count == 0 && !self.clear_all && !self.exclusive_default)
+            || self
                 .add
                 .iter()
-                .chain(&patch.remove)
+                .chain(&self.remove)
                 .any(|flag| !PATCH_FLAGS.contains(&flag.as_str()))
-            || patch.remove.iter().any(|flag| {
-                patch.add.contains(flag) || (patch.exclusive_default && flag == "default")
+            || self.remove.iter().any(|flag| {
+                self.add.contains(flag) || (self.exclusive_default && flag == "default")
             })
         {
             return Err(DomainError::new(
@@ -85,8 +79,18 @@ pub(crate) fn validate(patches: &[Patch]) -> Result<()> {
                 "Disposition patch is empty, unsupported or contradictory",
             ));
         }
+        Ok(())
     }
-    Ok(())
+}
+
+pub(crate) fn validate(patches: &[Patch]) -> Result<()> {
+    if patches.len() > 256 {
+        return Err(DomainError::new(
+            "RESOURCE_LIMIT",
+            "Too many disposition patches",
+        ));
+    }
+    patches.iter().try_for_each(Patch::validate)
 }
 
 pub(crate) fn apply(streams: &mut [Stream], patches: &[Patch]) -> Result<()> {

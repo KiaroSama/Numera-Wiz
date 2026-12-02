@@ -1,7 +1,17 @@
 //! Show the reviewed cleanup plan and its invocation details.
 use crate::WizApp;
 use eframe::egui;
-use nw_domain::{metadata::Target, mux::StreamKind};
+use nw_domain::{cover_add, cover_extract::ImageFormat, metadata::Target, mux::StreamKind};
+
+fn cover_label(cover: &cover_add::Review) -> &str {
+    if !cover.filename.is_empty() {
+        return &cover.filename;
+    }
+    match cover.format {
+        ImageFormat::Png => "PNG",
+        ImageFormat::Jpeg => "JPEG",
+    }
+}
 
 impl WizApp {
     pub(crate) fn plan_panel(&mut self, ui: &mut egui::Ui) {
@@ -23,16 +33,9 @@ impl WizApp {
                 ui.label("Destination");
                 ui.label(plan.output_path.as_deref().unwrap_or(&plan.output_name));
                 if let Some(cover) = &plan.cover_add {
-                    let label = if cover.filename.is_empty() {
-                        match cover.format {
-                            nw_domain::cover_extract::ImageFormat::Png => "PNG",
-                            nw_domain::cover_extract::ImageFormat::Jpeg => "JPEG",
-                        }
-                    } else {
-                        &cover.filename
-                    };
                     ui.label(format!(
-                        "Cover {label} · output stream {}",
+                        "Cover {} · output stream {}",
+                        cover_label(cover),
                         cover.output_index
                     ));
                     ui.monospace(&cover.image_sha256);
@@ -49,7 +52,7 @@ impl WizApp {
                         } => {
                             ui.label(format!("Replace original cover stream {stream_index}"));
                             if let Some(image) = replacement {
-                                ui.label(&image.filename);
+                                ui.label(cover_label(image));
                                 ui.monospace(&image.image_sha256);
                             }
                         }

@@ -173,7 +173,7 @@ fn assemble(root: &Path, work: &Path, app_source: &str) -> Result<()> {
     let profile = work.join("profile");
     let (input, proof) = verified_profile(root, &profile, app_source)?;
     let binary = crate::package::build_portable_executable(root, &profile)?;
-    let bundle = work.join("bundle");
+    let bundle = work.join("Numera Wiz café");
     let delivery = work.join("delivery");
     fs::create_dir(&bundle)?;
     fs::create_dir(&delivery)?;
@@ -199,13 +199,18 @@ fn assemble(root: &Path, work: &Path, app_source: &str) -> Result<()> {
         root.join("assets/branding/numera-wiz-256.png"),
         icons.join("numera-wiz.png"),
     )?;
-    let state = nw_platform::security::private_directory(&work.join("first-launch-state"))?;
+    let state = nw_platform::security::private_directory(&work.join("Première utilisation"))?;
+    let empty_path = nw_platform::security::private_directory(&work.join("empty helper search"))?;
+    ensure!(
+        fs::read_dir(&empty_path)?.next().is_none(),
+        "The portable application must start with an empty helper search path"
+    );
     let command = || {
         let mut command = Command::new(&executable);
         command
             .current_dir(&bundle)
             .env_clear()
-            .env("PATH", "/usr/bin:/bin")
+            .env("PATH", &empty_path)
             .env("HOME", work)
             .arg("--data-dir")
             .arg(&state);
@@ -215,14 +220,45 @@ fn assemble(root: &Path, work: &Path, app_source: &str) -> Result<()> {
         command().args(["media", "capabilities", "refresh", "--force"]),
         work,
     )?;
+    let profiles = state.join("embedded-media");
+    ensure!(
+        fs::symlink_metadata(&profiles)?.is_dir(),
+        "The application must extract its embedded media inside the private data root"
+    );
+    let entries = fs::read_dir(profiles)?.collect::<std::io::Result<Vec<_>>>()?;
+    ensure!(
+        entries.len() == 1 && entries[0].file_type()?.is_dir(),
+        "The application must extract exactly one embedded media profile"
+    );
+    let tools = entries[0].path().join("bin");
+    ensure!(
+        fs::symlink_metadata(&tools)?.is_dir(),
+        "The extracted media profile must contain a real helper directory"
+    );
     for name in TOOLS {
+        let expected = &media_build(&proof)["runtime"]["files"][name];
+        let observed = &first_launch["result"][name];
+        let recorded_bytes = observed["bytes"]
+            .as_str()
+            .context("The application must report media helper length")?
+            .parse::<u64>()?;
+        let bytes = expected["bytes"]
+            .as_u64()
+            .context("The verified component must record media helper length")?;
+        let helper = tools.join(name);
+        nw_platform::security::verify_private_file(&helper, bytes)?;
         ensure!(
-            first_launch["result"][name]["sha256"]
-                == media_build(&proof)["runtime"]["files"][name]["sha256"],
-            "The application used a different Linux media helper"
+            digest(&helper)? == *expected
+                && recorded_bytes == bytes
+                && observed["sha256"] == expected["sha256"],
+            "The extracted Linux media helper differs from the qualified or launched bytes: {name}"
         );
     }
     let first_export = crate::package::qualify_portable_export(&bundle, work, command)?;
+    ensure!(
+        fs::read_dir(&empty_path)?.next().is_none(),
+        "The portable application must keep its helper search path empty"
+    );
     let archive = delivery.join(format!("numera-wiz-{LABEL}.tar.gz"));
     output(
         Command::new("/usr/bin/tar")

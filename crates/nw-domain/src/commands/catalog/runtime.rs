@@ -428,13 +428,13 @@ pub(super) fn rows() -> Vec<Descriptor> {
         ),
         row!(
             crate::cover_edit::REMOVE,
-            "Review removing the selected trailing Matroska cover",
+            "Review removing the selected original cover in a supported Matroska or MP4 source",
             Query,
             crate::cover_edit::RemoveInput
         ),
         row!(
             crate::cover_edit::REPLACE,
-            "Review replacing the selected trailing Matroska cover",
+            "Review replacing the selected original cover in a supported Matroska or MP4 source",
             Query,
             crate::cover_edit::ReplaceInput
         ),

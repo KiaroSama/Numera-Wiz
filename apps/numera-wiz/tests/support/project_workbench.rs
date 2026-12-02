@@ -366,40 +366,21 @@ async fn source_picker<D: Driver>(driver: &mut D, expected_assets: &[String]) ->
 }
 async fn place_registered<D: Driver>(driver: &mut D) -> Observation {
     driver.mark().await;
-    let browser = driver.browser();
-    let values = ["0", "1", "1", "1", "0", "1"];
     driver.reveal_sources().await;
-    if browser {
+    if driver.browser() {
         driver.click(330, 370).await;
-        for (x, y, index) in [
-            (445, 425, 0),
-            (545, 425, 1),
-            (542, 451, 3),
-            (481, 479, 4),
-            (580, 479, 5),
-            (443, 451, 2),
-        ] {
-            // Focusing a field scrolls it into view. Reset before the next
-            // independent pointer hit so its coordinates use the same form origin.
-            driver.reveal_sources().await;
-            driver.click(x, y).await;
-            driver.replace(values[index]).await;
-        }
-        // The last typed end numerator reveals the full Place button.
-        driver.screenshot("registered-source-form").await;
-        driver.click(353, 373).await;
-    } else {
-        // The native picker shows the first field here before focus scrolls.
-        driver.click(445, 425).await;
-        driver.replace(values[0]).await;
-        for value in &values[1..] {
-            field(driver, value).await;
-        }
-        driver.screenshot("registered-source-form").await;
-        // The native denominator still owns focus when the form has scrolled.
-        driver.key(Key::Tab).await;
-        driver.key(Key::Space).await;
     }
+    // The retained native and Chrome captures put the first numerator below
+    // all three visible source streams. Tab follows the remaining inputs as
+    // the form scrolls the focused field into view.
+    driver.click(445, 452).await;
+    driver.replace("0").await;
+    for value in ["1", "1", "1", "0", "1"] {
+        field(driver, value).await;
+    }
+    driver.screenshot("registered-source-form").await;
+    driver.key(Key::Tab).await;
+    driver.key(Key::Space).await;
     driver.observed("clips.place").await
 }
 async fn external_move<D: Driver>(driver: &mut D, graph: &Graph) -> Response {

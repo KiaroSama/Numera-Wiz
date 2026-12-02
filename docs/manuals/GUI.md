@@ -47,6 +47,13 @@ identity. The workspace obtains its replay scope during submission. Follow the
 [CLI command and profile guide](CLI.md) for protected credential delivery.
 Use the editor for bins, the timeline, preview and reviewed export.
 
+## Save an Avid clip log
+
+Select a registered source and open **Avid Log Exchange**. Choose the log FPS
+and select **Prepare ALE**. Use **Save ALE** to choose a file, or **Copy ALE** to
+copy the verified text. Changing the source or FPS requires a fresh preparation.
+Browser saving uses the browser's file picker.
+
 ## Review cleanup
 
 Choose audio and subtitle selectors independently: all tracks, no tracks, exact
@@ -125,8 +132,11 @@ Scroll to the end of Stream Cleanup for these controls.
   registered PNG or JPEG. Use the same container as the registered video and
   enter a fresh output path. The MP4 profile admits an H.264 High picture and
   optional stereo AAC LC, with supported tags and no existing cover or chapters.
-  For Matroska with one supported trailing cover, **Edit cover** offers
-  **Review cover removal** and **Review cover replacement**.
+  Review refuses hidden or ambiguous MP4 cover data.
+  For an admitted Matroska or MP4 with one trailing PNG or JPEG cover, use
+  **Edit cover** to review removing or replacing the original cover. Use the
+  source container for the new output and check the original stream index in
+  the review before running the plan.
 - **Declared video signaling** shows the registered codec, pixel format, range,
   color primaries, transfer function, matrix and sample aspect ratio. Select an
   original video stream and choose **Read declarations**. Unspecified fields
@@ -200,10 +210,16 @@ reviewed plan. The output keeps the original clock and drops chapters.
 
 ## Dispositions
 
-Open **Disposition changes** in the Stream Cleanup form and select an original
-audio or subtitle stream. Use **Add flags** and **Remove flags** to edit
-individual flags. **Only default of this type** changes the default flag among
-peers and preserves their other flags. Review the cleanup plan before running it.
+Open **Disposition changes** in Stream Cleanup and choose an original audio or
+subtitle stream. Its current flags appear below the stream selector. Use
+**Add flags**, **Remove flags** or **Clear all target flags** to set the change.
+**Only default of this type** changes the default flag among peers and
+preserves their other flags.
+
+Enter a new destination and choose **Review disposition** for one complete
+change. This uses the same disposition review command as CLI and MCP. For
+multiple disposition changes or changes combined with stream selection and
+ordering, choose **Review cleanup plan**.
 
 ## Metadata changes
 

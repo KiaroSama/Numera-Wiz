@@ -43,6 +43,7 @@ impl Service {
         command: &str,
         params: Value,
         now: u64,
+        cancel: &CancellationToken,
     ) -> Result<Plan> {
         let input = match command {
             nw_domain::cover_add::COMMAND => {
@@ -55,7 +56,14 @@ impl Service {
                     &input.output,
                     Default::default(),
                     |engine, primary, output| {
-                        engine.cover_add_plan_at(primary, image, output, &context.principal, now)
+                        engine.cover_add_plan_at(
+                            primary,
+                            image,
+                            output,
+                            &context.principal,
+                            now,
+                            cancel,
+                        )
                     },
                 );
             }
@@ -90,7 +98,14 @@ impl Service {
                     &output,
                     Default::default(),
                     |engine, primary, output| {
-                        engine.cover_edit_plan_at(primary, output, edit, &context.principal, now)
+                        engine.cover_edit_plan_at(
+                            primary,
+                            output,
+                            edit,
+                            &context.principal,
+                            now,
+                            cancel,
+                        )
                     },
                 );
             }

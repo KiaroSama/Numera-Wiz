@@ -4,6 +4,7 @@ use std::collections::VecDeque;
 #[derive(Default)]
 struct Port {
     waiting: Mutex<VecDeque<(Request, Reply)>>,
+    document: Mutex<Option<(client::InlineDocument, DocumentReply)>>,
 }
 impl CommandClient for Port {
     fn send(&self, request: Request, reply: Reply) {
@@ -17,6 +18,15 @@ impl CommandClient for Port {
         _reply: SaveReply,
     ) {
         panic!("This controller test does not invoke artifact delivery");
+    }
+    fn save_inline_document(&self, document: client::InlineDocument, reply: DocumentReply) {
+        assert!(
+            self.document
+                .lock()
+                .unwrap()
+                .replace((document, reply))
+                .is_none()
+        );
     }
     fn choose_media(&self, _reply: Reply) {
         panic!("This controller test does not invoke the platform file picker");
@@ -136,7 +146,62 @@ pub(super) fn exercise() {
         )
         .is_err()
     );
+    exercise_ale(&mut app, &port, &ctx, &a, &b);
     crate::projects::tests::controller_cases();
     crate::command_workspace::controller_cases();
     crate::jobs::exercise();
+}
+
+fn exercise_ale(app: &mut WizApp, port: &Port, ctx: &egui::Context, a: &Asset, b: &Asset) {
+    use nw_domain::interchange::ale::Rate;
+
+    app.select_asset(a, ctx);
+    let bytes = "Heading\r\nFIELD_DELIM\tTABS\r\nData\r\nفیلم\r\n";
+    let sha256 = nw_domain::projects::hash(bytes.as_bytes());
+    let params = json!({"asset_ids":["a"],"frame_rate":"24"});
+    let mut result = json!({
+        "asset_ids":["a"],"frame_rate":"24","document":bytes,"document_sha256":sha256
+    });
+    app.prepare_ale(ctx);
+    let request = port.complete(result.clone());
+    assert_eq!(request.command.id, "interchange.ale.export");
+    assert_eq!(request.params, params);
+    app.receive(ctx);
+    assert_eq!(app.ale_export.copy_text(), Some(bytes));
+    app.save_ale(ctx);
+    app.save_ale(ctx);
+    let (saved, reply) = port.document.lock().unwrap().take().unwrap();
+    assert_eq!(saved.filename, "media.ale");
+    assert_eq!(saved.bytes.as_slice(), bytes.as_bytes());
+    assert_eq!(saved.sha256, sha256);
+    reply(Ok("media.ale".into()));
+    app.receive_ale_save();
+    assert_eq!(app.ale_export.notice(), Some("Saved ALE to media.ale"));
+    app.save_ale(ctx);
+    let (_, reply) = port.document.lock().unwrap().take().unwrap();
+    reply(Err("Save cancelled".into()));
+    app.receive_ale_save();
+    assert_eq!(app.ale_export.notice(), Some("Save cancelled"));
+
+    app.ale_export.set_rate(Rate::Fps25);
+    assert!(app.ale_export.copy_text().is_none());
+    assert!(app.accept_ale(&request, result.clone(), None).is_err());
+    app.ale_export.set_rate(Rate::Fps24);
+    assert!(
+        app.accept_ale(&request, result.clone(), Some("receipt"))
+            .is_err()
+    );
+    result["frame_rate"] = json!("25");
+    assert!(app.accept_ale(&request, result.clone(), None).is_err());
+    result["frame_rate"] = json!("24");
+    let mut unknown_field = result.clone();
+    unknown_field["filename"] = json!("owner-selected.ale");
+    assert!(app.accept_ale(&request, unknown_field, None).is_err());
+    result["document"] = json!("Digest must catch this change");
+    assert!(app.accept_ale(&request, result.clone(), None).is_err());
+    assert!(app.ale_export.copy_text().is_none());
+    app.select_asset(b, ctx);
+    result["document"] = json!(bytes);
+    assert!(app.accept_ale(&request, result, None).is_err());
+    assert!(app.ale_export.copy_text().is_none());
 }

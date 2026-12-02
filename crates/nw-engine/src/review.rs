@@ -263,6 +263,8 @@ impl Engine {
             avc_export::profile(encode, Path::new(&plan.output))?
         } else if plan.cover_add.is_some() {
             cover_add::profile(&plan.source, Path::new(&plan.output))?
+        } else if plan.cover_edit.is_some() {
+            cover_edit::profile(&plan.source, Path::new(&plan.output))?
         } else if plan.resolution.action == CleanAction::Remux {
             OutputProfile::from_output(Path::new(&plan.output))?
         } else {
@@ -284,7 +286,7 @@ impl Engine {
         } else if plan.cover_add.is_some() {
             cover_add::scope(profile)
         } else if plan.cover_edit.is_some() {
-            cover_edit::SCOPE
+            cover_edit::scope(profile)
         } else if plan.video_signaling.is_some() {
             video_signaling::SCOPE
         } else if plan.video_sample_aspect_ratio.is_some() {

@@ -17,10 +17,12 @@ use nw_domain::{
     records::{MediaProbe, Plan},
     time::{Rational, TimeRange},
 };
+use nw_platform::files::SourceStamp;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeMap,
+    io::Seek,
     path::Path,
     sync::{Arc, Mutex},
 };
@@ -407,14 +409,34 @@ async fn scan_into(
     observer: &Observer,
     deadline: nw_domain::execution::DeadlinePolicy,
 ) -> Result<Ledger> {
+    let input = open_packet_input(path, &cancel).await?;
+    scan_admitted(engine, input, ledger, cancel, observer, deadline).await
+}
+
+async fn scan_admitted(
+    engine: &Engine,
+    input: admission::Input,
+    ledger: Ledger,
+    cancel: CancellationToken,
+    observer: &Observer,
+    deadline: nw_domain::execution::DeadlinePolicy,
+) -> Result<Ledger> {
     let ledger = Arc::new(Mutex::new(ledger));
     let consumer = ledger.clone();
-    consume_packets(engine, path, cancel, observer, deadline, move |bytes| {
-        consumer
-            .lock()
-            .map_err(|_| invalid("Packet parser lock poisoned"))?
-            .feed(bytes)
-    })
+    consume_admitted_packets(
+        engine,
+        input,
+        None,
+        cancel,
+        observer,
+        deadline,
+        move |bytes| {
+            consumer
+                .lock()
+                .map_err(|_| invalid("Packet parser lock poisoned"))?
+                .feed(bytes)
+        },
+    )
     .await?;
     let ledger = take_observation(ledger)?;
     ledger.finish()?;
@@ -436,12 +458,16 @@ async fn consume_packets(
     deadline: nw_domain::execution::DeadlinePolicy,
     consume: impl FnMut(&[u8]) -> Result<()> + Send + 'static,
 ) -> Result<()> {
-    let source = path.to_owned();
-    let admission_cancel = cancel.clone();
-    let input = crate::blocking(move || admission::open(&source, &admission_cancel)).await?;
+    let input = open_packet_input(path, &cancel).await?;
     consume_admitted_packets(engine, input, None, cancel, observer, deadline, consume)
         .await
         .map(|_| ())
+}
+
+async fn open_packet_input(path: &Path, cancel: &CancellationToken) -> Result<admission::Input> {
+    let source = path.to_owned();
+    let admission_cancel = cancel.clone();
+    crate::blocking(move || admission::open(&source, &admission_cancel)).await
 }
 
 async fn consume_admitted_packets(
@@ -489,10 +515,28 @@ async fn consume_admitted_packets(
     ticket.finish(process)
 }
 
-pub async fn verify(
+#[derive(Clone, Copy)]
+pub(super) enum PacketFiles<'a> {
+    Paths(&'a Path),
+    HeldMp4 {
+        source: &'a SourceStamp,
+        output: &'a SourceStamp,
+    },
+}
+
+fn mp4_packet_input(stamp: &SourceStamp) -> Result<admission::Input> {
+    let mut file = stamp.try_clone_file()?;
+    file.rewind().map_err(crate::io_error)?;
+    Ok(admission::Input {
+        file,
+        demuxer: "mov",
+    })
+}
+
+pub(super) async fn verify(
     engine: &Engine,
     plan: &Plan,
-    path: &Path,
+    files: PacketFiles<'_>,
     observed: &MediaProbe,
     additional_paths: &[&Path],
     cancel: CancellationToken,
@@ -517,32 +561,26 @@ pub async fn verify(
         .zip(&plan.added_tracks)
         .map(|(path, input)| (*path, &input.source.probe));
     let mut inputs = Vec::with_capacity(1 + additional_paths.len());
-    for (source_path, probe) in std::iter::once(primary).chain(additional) {
-        let ledger = scan(
-            engine,
-            source_path,
-            probe,
-            cancel.clone(),
-            observer,
-            operation,
-            plan.packet_cut,
-        )
-        .await?;
+    for (index, (source_path, probe)) in std::iter::once(primary).chain(additional).enumerate() {
+        let ledger = Ledger::new(probe, plan.packet_cut)?;
+        let input = if let (0, PacketFiles::HeldMp4 { source, .. }) = (index, files) {
+            mp4_packet_input(source)?
+        } else {
+            open_packet_input(source_path, &cancel).await?
+        };
+        let ledger =
+            scan_admitted(engine, input, ledger, cancel.clone(), observer, operation).await?;
         if let Some(range) = plan.packet_cut {
             validate_cut(&ledger, probe, range)?;
         }
         inputs.push((ledger, probe));
     }
-    let output = scan(
-        engine,
-        path,
-        observed,
-        cancel.clone(),
-        observer,
-        operation,
-        None,
-    )
-    .await?;
+    let ledger = Ledger::new(observed, None)?;
+    let input = match files {
+        PacketFiles::Paths(output) => open_packet_input(output, &cancel).await?,
+        PacketFiles::HeldMp4 { output, .. } => mp4_packet_input(output)?,
+    };
+    let output = scan_admitted(engine, input, ledger, cancel.clone(), observer, operation).await?;
     let mut packets = 0u64;
     let mut bytes = 0u64;
     for ((slot, stream), actual) in layout.zip(&observed.streams) {

@@ -128,7 +128,7 @@ pub enum Media {
         #[arg(long)]
         out: PathBuf,
     },
-    /// Review removing the selected original trailing Matroska cover.
+    /// Review removing the original trailing cover in a supported Matroska or MP4 source.
     RemoveCover {
         #[arg(long)]
         asset: String,
@@ -137,7 +137,7 @@ pub enum Media {
         #[arg(long)]
         out: PathBuf,
     },
-    /// Review replacing the selected original trailing Matroska cover.
+    /// Review replacing the original trailing cover in a supported Matroska or MP4 source.
     ReplaceCover {
         #[arg(long)]
         asset: String,

@@ -442,6 +442,7 @@ jobs:
         if: ${{ !cancelled() && runner.os == 'Windows' }}
         shell: pwsh
         run: |
+          $env:NW_WDDM_CUSTODY_FIXTURE = Join-Path $PWD.Path 'target/debug/nw-process-fixture.exe'
           cargo test --locked -p nw-platform --all-targets 2>&1 | Tee-Object -FilePath target/platform-regressions.log -Encoding utf8
           exit $LASTEXITCODE
       - name: Retain a failed platform regression log immediately

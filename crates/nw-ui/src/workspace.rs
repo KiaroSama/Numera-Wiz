@@ -269,7 +269,7 @@ impl eframe::App for WizApp {
             self.capability_panel(ui);
             self.config_import_panel(ui);
             if let Some(asset) = self.selected_asset() {
-                self.ale_panel(ui, &asset);
+                self.ale_panel(ui);
                 self.volume_panel(ui, &asset);
                 self.extraction_panel(ui, &asset);
                 self.reference_panel(ui, &asset);

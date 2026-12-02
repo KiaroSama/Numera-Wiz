@@ -125,7 +125,7 @@ impl CudaLibrary {
         }
         if count >= loaded.len()
             || !OsString::from_wide(&loaded[..count])
-                .eq_ignore_ascii_case(&OsString::from_wide(&dll[..dll.len() - 1]))
+                .eq_ignore_ascii_case(OsString::from_wide(&dll[..dll.len() - 1]))
         {
             return Err((stage, None));
         }

@@ -269,6 +269,8 @@ pub(super) fn lower_with_additions(
 pub(super) fn verify_structure(plan: &Plan, actual: &MediaProbe) -> Result<()> {
     let profile = if plan.cover_add.is_some() {
         crate::cover_add::profile(&plan.source, Path::new(&plan.output))?
+    } else if plan.cover_edit.is_some() {
+        crate::cover_edit::profile(&plan.source, Path::new(&plan.output))?
     } else {
         OutputProfile::from_output(Path::new(&plan.output))?
     };
@@ -303,11 +305,13 @@ pub(super) fn verify_structure(plan: &Plan, actual: &MediaProbe) -> Result<()> {
             profile,
         )?;
     }
+    if profile == OutputProfile::IsoMp4Cover {
+        crate::cover_add::mp4::verify_original(&plan.source.probe, actual)?;
+    }
     if let Some(cover) = attachment {
         let mut expected_cover = cover.stream(original_count as u32);
         if profile == OutputProfile::IsoMp4Cover {
             expected_cover.tags.clear();
-            crate::cover_add::mp4::verify_original(&plan.source.probe, actual)?;
         }
         if actual.streams.get(original_count) != Some(&expected_cover) {
             return Err(DomainError::new(

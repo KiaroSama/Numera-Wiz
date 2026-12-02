@@ -1,7 +1,7 @@
-//! Explicit edit of one original trailing Matroska cover.
+//! Explicit edit of one original trailing cover in an admitted container.
 use crate::{
     DomainError, Result,
-    cover_add::{self, Cover},
+    cover_add::{self, Cover, Target},
     cover_extract::ImageFormat,
     mux::{self, CleanIntent, CleanResolution},
     records::Asset,
@@ -58,11 +58,58 @@ pub enum Review {
     },
 }
 
-pub fn trailing_cover_index(source: &Asset) -> Option<u32> {
+const MATROSKA_SELECTION: &str =
+    "Select the sole trailing PNG or JPEG cover in a registered Matroska video";
+const MP4_SELECTION: &str = "Select the sole trailing PNG or JPEG cover in a registered MP4 video";
+
+fn is_matroska(source: &Asset) -> bool {
+    matches!(source.probe.format.as_str(), "matroska" | "matroska,webm")
+}
+
+fn matroska_cover_index(source: &Asset) -> Option<u32> {
     let (cover, retained) = source.probe.streams.split_last()?;
     ImageFormat::for_stream(&source.probe.format, cover)?;
     (cover.index as usize == retained.len() && cover_add::retained_tracks_admitted(retained))
         .then_some(cover.index)
+}
+
+pub fn trailing_cover_index(source: &Asset) -> Option<u32> {
+    if is_matroska(source) {
+        matroska_cover_index(source)
+    } else {
+        cover_add::covered_mp4_source(source)
+            .ok()
+            .map(|(index, _)| index)
+    }
+}
+
+pub fn covered_mp4_source_timescale(source: &Asset) -> Result<u32> {
+    cover_add::covered_mp4_source(source).map(|(_, timescale)| timescale)
+}
+
+pub fn target(source: &Asset, output: &str) -> Result<Target> {
+    selected_target(source, output, None)
+}
+
+fn selected_target(source: &Asset, output: &str, requested: Option<u32>) -> Result<Target> {
+    let (index, selection, target) = if is_matroska(source) {
+        let index = matroska_cover_index(source)
+            .ok_or_else(|| DomainError::new("COVER_UNSUPPORTED", MATROSKA_SELECTION))?;
+        (index, MATROSKA_SELECTION, Target::Matroska)
+    } else {
+        let (index, video_timescale) = cover_add::covered_mp4_source(source)?;
+        (index, MP4_SELECTION, Target::Mp4 { video_timescale })
+    };
+    if requested.is_some_and(|requested| requested != index) {
+        return Err(DomainError::new("COVER_UNSUPPORTED", selection));
+    }
+    if matches!(target, Target::Mp4 { .. }) && !cover_add::filename_has_mp4(output) {
+        return Err(DomainError::new(
+            "COVER_UNSUPPORTED",
+            "Choose a new .mp4 output for the original MP4",
+        ));
+    }
+    Ok(target)
 }
 
 impl Edit {
@@ -82,12 +129,7 @@ impl Edit {
     pub fn resolve(&self, source: &Asset, output: &str) -> Result<CleanResolution> {
         crate::projects::validate_id(&source.id)?;
         let stream_index = self.stream_index();
-        if trailing_cover_index(source) != Some(stream_index) {
-            return Err(DomainError::new(
-                "COVER_UNSUPPORTED",
-                "Select the sole trailing PNG or JPEG cover in a registered Matroska video",
-            ));
-        }
+        selected_target(source, output, Some(stream_index))?;
         if let Some(image) = self.replacement() {
             image.validate_image(source, output)?;
         }
@@ -110,6 +152,10 @@ impl Edit {
     }
 
     pub fn review(&self, image_visible: bool) -> Review {
+        self.review_for(image_visible, Target::Matroska)
+    }
+
+    pub fn review_for(&self, image_visible: bool, target: Target) -> Review {
         match self {
             Self::Remove { stream_index } => Review::Remove {
                 stream_index: *stream_index,
@@ -119,7 +165,7 @@ impl Edit {
                 image,
             } => Review::Replace {
                 stream_index: *stream_index,
-                replacement: image_visible.then(|| image.review(*stream_index)),
+                replacement: image_visible.then(|| image.review_for(*stream_index, target)),
             },
         }
     }

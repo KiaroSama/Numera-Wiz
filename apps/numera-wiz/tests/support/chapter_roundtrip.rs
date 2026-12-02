@@ -457,6 +457,79 @@ pub(super) async fn verify_dispositions(
     assert_eq!(selected["original"], 1);
     assert_eq!(output["chapters"].as_array().unwrap().len(), 1);
     assert_eq!(artist(&output), "Fixture artist");
+    verify_scoped_disposition_review(cli, media, scope).await;
+}
+
+async fn verify_scoped_disposition_review(cli: &Cli, media: &fixture::Media, owner_scope: &str) {
+    use rmcp::{ServiceExt, model::CallToolRequestParams, transport::TokioChildProcess};
+
+    let root = media.directory.path();
+    let profile = "disposition-review";
+    let created = cli.mutation(owner_scope, "disposition-review-profile", "access.profiles.put", json!({
+        "name":profile,"expected_revision":null,"enabled":true,"mode":"operate","owned_object_access":true,
+        "allowed_command_ids":["access.replay_scope.create","assets.register","disposition.patch"],
+        "object_grants":[],"read_roots":[root],"write_roots":[root]
+    })).await;
+    assert_eq!(created["ok"], true);
+    let mut bridge = cli.command();
+    bridge.args(["bridge", "--access-profile", profile]);
+    let mcp = ().serve(TokioChildProcess::new(bridge).unwrap()).await.unwrap();
+    let scope = call!(mcp, "access.replay_scope.create", json!({}), json!({}));
+    let registered = call!(
+        mcp,
+        "assets.register",
+        json!({"path":root.join("chapter.mkv")}),
+        json!({"replay_scope":scope["replay_scope"],"idempotency_key":"register-disposition-source"})
+    );
+    let asset = registered["id"].as_str().unwrap();
+    let output = root.join("scoped-disposition-review.mkv");
+    let patch = json!({"stream":2,"add":["dub"],"remove":["original"],"clear_all":false,"exclusive_default":true});
+    let result = mcp
+        .call_tool(
+            CallToolRequestParams::new("disposition.patch").with_arguments(rmcp::object!({
+                "params":{"asset_id":asset,"output":output,"patch":patch},
+                "context":{"request_id":"scoped-disposition-review-mcp"}
+            })),
+        )
+        .await
+        .unwrap();
+    let envelope = serde_json::to_value(result).unwrap();
+    let response = &envelope["structuredContent"];
+    assert_eq!(response["ok"], true);
+    assert_eq!(response["request_id"], "scoped-disposition-review-mcp");
+    assert!(response["receipt_id"].is_null());
+    let (typed, exit) = cli
+        .human(&[
+            "--access-profile",
+            profile,
+            "disposition",
+            "patch",
+            "--asset",
+            asset,
+            "--stream",
+            "2",
+            "--add",
+            "dub",
+            "--remove",
+            "original",
+            "--exclusive-default",
+            "--out",
+            output.to_str().unwrap(),
+        ])
+        .await;
+    assert_eq!(exit, 0);
+    assert!(typed["receipt_id"].is_null());
+    assert_eq!(typed["result"]["hash"], response["result"]["hash"]);
+    let resolution = &typed["result"]["resolution"];
+    assert_eq!(resolution, &response["result"]["resolution"]);
+    assert_eq!(resolution["action"], "remux");
+    assert_eq!(resolution["streams"][1]["dispositions"], json!(["comment"]));
+    assert_eq!(
+        resolution["streams"][2]["dispositions"],
+        json!(["default", "dub"])
+    );
+    assert!(!output.exists(), "Review must not publish media");
+    mcp.cancel().await.unwrap();
 }
 
 pub(super) async fn verify_metadata(cli: &Cli, media: &fixture::Media, scope: &str, asset: &str) {

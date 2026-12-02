@@ -1,5 +1,6 @@
 //! Review adding one registered image as a cover.
 mod mp4;
+pub(crate) use mp4::{covered_source as covered_mp4_source, filename_has_mp4};
 
 use crate::{
     DomainError, Result,

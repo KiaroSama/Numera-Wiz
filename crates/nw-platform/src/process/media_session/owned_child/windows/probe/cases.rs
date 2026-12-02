@@ -1,8 +1,9 @@
 //! Hosted proof of the WDDM worker's inherited process authority and closure.
 use super::{Handle, OwnedChild, Result, error, failure, last_code};
 use std::{
+    ffi::OsStr,
     mem::ManuallyDrop,
-    path::Path,
+    path::PathBuf,
     process::ExitStatus,
     ptr,
     time::{Duration, Instant},
@@ -36,20 +37,48 @@ pub(in crate::process::media_session::owned_child::windows) fn arm_sentinel(
 }
 
 pub(in crate::process::media_session) fn custody_cases() {
-    let executable = std::env::current_exe().unwrap();
-    let base = executable.parent().and_then(Path::parent).unwrap();
-    let program = base.join("nw-process-fixture.exe");
-    if !program.is_file() {
-        // The hosted platform lane runs --all-targets and must build the
-        // ordinary integration fixture. Standalone --lib can omit binaries.
+    let fixture_name = OsStr::new("nw-process-fixture.exe");
+    let program = if let Some(path) = std::env::var_os("NW_WDDM_CUSTODY_FIXTURE") {
+        PathBuf::from(path)
+    } else {
         assert_ne!(
             std::env::var_os("GITHUB_ACTIONS").as_deref(),
-            Some(std::ffi::OsStr::new("true")),
-            "Hosted process fixture is missing"
+            Some(OsStr::new("true")),
+            "Hosted process fixture path is missing"
         );
-        return;
-    }
-    let program = program.canonicalize().unwrap();
+        // A standalone library test can omit the ordinary Cargo binary.
+        let executable = std::env::current_exe().unwrap();
+        let directory = executable.parent().unwrap();
+        let profile = if directory.ends_with("out")
+            && directory
+                .ancestors()
+                .nth(3)
+                .is_some_and(|path| path.ends_with("build"))
+        {
+            directory.ancestors().nth(4)
+        } else {
+            directory.parent()
+        };
+        let Some(profile) = profile else {
+            return;
+        };
+        let program = profile.join(fixture_name);
+        if !program.try_exists().unwrap() {
+            return;
+        }
+        program
+    };
+    assert!(program.is_absolute() && program.file_name() == Some(fixture_name));
+    assert!(
+        std::fs::symlink_metadata(&program)
+            .expect("Read the exact custody fixture")
+            .is_file(),
+        "The custody fixture must be an ordinary file"
+    );
+    let program = program
+        .canonicalize()
+        .expect("Resolve the exact custody fixture");
+    assert_eq!(program.file_name(), Some(fixture_name));
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()

@@ -53,7 +53,7 @@ pub enum ImageFormat {
 }
 
 impl ImageFormat {
-    /// The cover editing route admits only Matroska sources.
+    /// Recognize a supported Matroska cover attachment.
     pub fn for_stream(container: &str, stream: &Stream) -> Option<Self> {
         if !matches!(container, "matroska" | "matroska,webm") {
             return None;

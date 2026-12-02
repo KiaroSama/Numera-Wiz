@@ -741,9 +741,11 @@ export produces up to 160 KiB to fit the command result envelope.
 ## Export an Avid clip log
 
 In the media workspace, select a source and open **Avid Log Exchange**. Set
-**Log FPS**, prepare the document and choose **Copy ALE**. To export several
-registered sources in one file, repeat `--asset` on the CLI. The optional
-`--out` verifies the digest and writes to a new path.
+**Log FPS** and choose **Prepare ALE**. **Save ALE** opens the file picker and
+**Copy ALE** copies the same verified text. For several registered sources in
+one file, supply their IDs to `interchange.ale.export` in **Commands** or
+repeat `--asset` on the CLI. The CLI's `--out` verifies the digest and writes
+to a new path.
 
 ```text
 numera-wiz interchange export-ale --asset FIRST --asset SECOND --frame-rate 25 --out selected.ale

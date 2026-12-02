@@ -1,6 +1,7 @@
 //! Human controls lower into the same typed cleanup intent as machine adapters.
 use crate::{Action, WizApp};
 mod chapters;
+mod dispositions;
 mod plan_review;
 mod registered_inventory;
 mod selection_report;
@@ -8,7 +9,6 @@ mod video_signaling;
 pub(super) use chapters::ChapterExchange;
 use eframe::egui;
 use nw_domain::{
-    dispositions::{PATCH_FLAGS, Patch as DispositionPatch},
     metadata::{Patch as MetadataPatch, Target},
     mux::{CleanIntent, NoMatch, Selector, StreamKind, StreamTagPatch, TagPatch},
     records::Asset,
@@ -173,93 +173,6 @@ fn values(text: &str) -> Vec<String> {
         .filter(|value| !value.is_empty())
         .map(str::to_owned)
         .collect()
-}
-
-fn disposition_flags(ui: &mut egui::Ui, label: &str, selected: &mut Vec<String>) -> bool {
-    let mut changed = false;
-    ui.menu_button(label, |ui| {
-        for &name in PATCH_FLAGS {
-            let mut checked = selected.iter().any(|value| value == name);
-            if ui.checkbox(&mut checked, name).changed() {
-                if checked {
-                    selected.push(name.into());
-                } else {
-                    selected.retain(|value| value != name);
-                }
-                changed = true;
-            }
-        }
-    });
-    if !selected.is_empty() {
-        ui.label(selected.join(", "));
-    }
-    changed
-}
-
-fn dispositions(ui: &mut egui::Ui, asset: &Asset, patches: &mut Vec<DispositionPatch>) -> bool {
-    let targets = asset
-        .probe
-        .streams
-        .iter()
-        .filter(|stream| matches!(stream.kind, StreamKind::Audio | StreamKind::Subtitle))
-        .collect::<Vec<_>>();
-    let Some(first) = targets.first() else {
-        return false;
-    };
-    let mut changed = false;
-    ui.collapsing("Disposition changes", |ui| {
-        let mut deleted = None;
-        for (index, patch) in patches.iter_mut().enumerate() {
-            ui.push_id(index, |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    egui::ComboBox::from_id_salt("disposition-stream")
-                        .selected_text(format!("Stream {}", patch.stream))
-                        .show_ui(ui, |ui| {
-                            for stream in &targets {
-                                let label = format!("{} {:?}", stream.index, stream.kind);
-                                changed |= ui
-                                    .selectable_value(&mut patch.stream, stream.index, label)
-                                    .changed();
-                            }
-                        });
-                    changed |= ui
-                        .checkbox(&mut patch.exclusive_default, "Only default of this type")
-                        .changed();
-                    changed |= ui
-                        .checkbox(&mut patch.clear_all, "Clear all target flags")
-                        .changed();
-                    if ui.small_button("Remove change").clicked() {
-                        deleted = Some(index);
-                    }
-                });
-                ui.horizontal_wrapped(|ui| {
-                    changed |= disposition_flags(ui, "Add flags", &mut patch.add);
-                    changed |= disposition_flags(ui, "Remove flags", &mut patch.remove);
-                });
-            });
-        }
-        if let Some(index) = deleted {
-            patches.remove(index);
-            changed = true;
-        }
-        if ui
-            .add_enabled(
-                patches.len() < 256,
-                egui::Button::new("Add disposition change"),
-            )
-            .clicked()
-        {
-            patches.push(DispositionPatch {
-                stream: first.index,
-                add: Vec::new(),
-                remove: Vec::new(),
-                clear_all: false,
-                exclusive_default: false,
-            });
-            changed = true;
-        }
-    });
-    changed
 }
 
 fn selector(mode: usize, text: &str) -> Result<Selector, String> {
@@ -551,8 +464,11 @@ impl WizApp {
                 ui.small("Seconds per stage. Disabled requires protected local-owner authority. Copy waits for any admitted filesystem call to return.");
                 changed
             }).body_returned.unwrap_or(false);
-            let disposition_changed = dispositions(ui, asset, &mut self.intent.disposition_patches);
+            let disposition_ready = self.request_idle() && !self.output.trim().is_empty();
+            let (disposition_changed, review_disposition) =
+                dispositions::controls(ui, asset, &mut self.intent.disposition_patches, disposition_ready);
             if budget_changed || disposition_changed { self.changed(); }
+            if review_disposition { self.review_disposition(ui.ctx()); }
             ui.collapsing("Metadata changes", |ui| {
                 if self.metadata.controls(ui, asset) { self.changed(); }
                 if ui.add_enabled(!self.waiting && self.pending.is_none() && !self.output.trim().is_empty() && !self.metadata.edits.is_empty(), egui::Button::new("Review tag changes")).clicked() {

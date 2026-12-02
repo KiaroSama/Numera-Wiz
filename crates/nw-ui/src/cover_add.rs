@@ -27,7 +27,7 @@ impl WizApp {
             {
                 return;
             }
-        } else if mp4_source_timescale(asset).is_err() {
+        } else if trailing_cover.is_none() && mp4_source_timescale(asset).is_err() {
             return;
         }
         let heading = if trailing_cover.is_some() {
