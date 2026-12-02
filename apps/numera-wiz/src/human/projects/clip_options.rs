@@ -53,6 +53,18 @@ pub enum Clips {
         #[arg(long)]
         at: String,
     },
+    /// Append selected picture effects from one committed clip onto another.
+    PastePictureEffects {
+        #[command(flatten)]
+        context: WriteContext,
+        #[arg(long)]
+        clipboard: PathBuf,
+        #[arg(long)]
+        clip: String,
+        /// Repeat for each selected source effect ID. Source stack order is retained.
+        #[arg(long = "effect", required = true, num_args = 1)]
+        effects: Vec<String>,
+    },
     /// Add a crop that masks the canvas edges with opaque black.
     AddCrop {
         #[command(flatten)]

@@ -16,6 +16,8 @@ const LABEL: &str = "linux-arm64";
 const IMAGE: &str = "docker.io/library/ubuntu@sha256:cd04f18ea6639206fcecf4c148bde909cd08098e1d0569117c2af59242059558";
 const COMPONENT: &str = "linux-arm64-ffmpeg-component.tar.gz";
 const CORRESPONDING: &str = "corresponding-source.tar";
+const ARCHIVED_SOURCE_LOCK: &str =
+    include_str!("../../../components/linux-arm64-archived-source-lock.json");
 
 fn text<'a>(value: &'a Value, field: &str) -> Result<&'a str> {
     value[field]
@@ -91,19 +93,41 @@ fn installed_source_indexes(
 }
 
 fn archived_sources(packages: &[&String], directory: &Path, deadline: Instant) -> Result<()> {
-    let lock: Value = serde_json::from_str(bootstrap::SOURCE_LOCK)?;
-    let snapshot = text(&lock, "snapshot")?;
-    let rows = lock["source_packages"]
-        .as_array()
-        .context("Signed Ubuntu source lock")?;
+    let shared: Value = serde_json::from_str(bootstrap::SOURCE_LOCK)?;
+    let historical: Value = serde_json::from_str(ARCHIVED_SOURCE_LOCK)?;
+    ensure!(
+        historical["schema_version"] == 1
+            && historical["target"] == LABEL
+            && historical["signer"] == shared["signer"],
+        "Invalid ARM64 historical source authority"
+    );
+    let archives = [
+        (
+            &shared,
+            shared["source_packages"]
+                .as_array()
+                .context("Signed Ubuntu source lock")?,
+        ),
+        (
+            &historical,
+            historical["source_packages"]
+                .as_array()
+                .context("Historical ARM64 Ubuntu source lock")?,
+        ),
+    ];
     for identity in packages {
         let (name, version) = identity.split_once('=').expect("Source package identity");
-        let row = rows
+        let (authority, row) = archives
             .iter()
-            .find(|row| row["name"] == name && row["version"] == version)
+            .find_map(|(authority, rows)| {
+                rows.iter()
+                    .find(|row| row["name"] == name && row["version"] == version)
+                    .map(|row| (*authority, row))
+            })
             .with_context(|| {
                 format!("No signed archive entry for installed Ubuntu source {identity}")
             })?;
+        let snapshot = text(authority, "snapshot")?;
         let pool = text(row, "directory")?;
         for file in row["files"]
             .as_array()

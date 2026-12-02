@@ -12,6 +12,8 @@ mod fixture;
 mod native_project_driver;
 #[path = "support/native_window.rs"]
 mod native_window;
+#[path = "support/packaged_quickstart.rs"]
+mod packaged_quickstart;
 #[path = "support/project_workbench.rs"]
 mod project_workbench;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
@@ -35,6 +37,7 @@ async fn native_window_imports_real_media_through_the_human_controls() {
     tokio::time::timeout(Duration::from_secs(240), journey())
         .await
         .expect("Native UI journey deadline");
+    packaged_quickstart::exercise().await;
 }
 async fn journey() {
     let journey_started = Instant::now();

@@ -159,6 +159,7 @@ pub fn requirements(command: &str) -> Option<AuthorizationRequirements> {
         | crate::scene_analysis::PLACE_COMMAND
         | "timeline.remove_gap"
         | "mixer.set_track_gain"
+        | crate::projects::clipboard::APPLY_PICTURE_ATTRIBUTES
         | "effects.add"
         | "effects.update"
         | "effects.remove"

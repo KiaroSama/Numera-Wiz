@@ -407,6 +407,7 @@ impl Service {
             | nw_domain::scene_analysis::PLACE_COMMAND
             | "timeline.remove_gap"
             | "mixer.set_track_gain"
+            | nw_domain::projects::clipboard::APPLY_PICTURE_ATTRIBUTES
             | "effects.add"
             | "effects.update"
             | "effects.remove"

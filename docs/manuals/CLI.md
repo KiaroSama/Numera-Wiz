@@ -54,6 +54,12 @@ The following commands use the same canonical owner port, access profile,
 strict schemas and typed JSON responses as request/MCP. Run any command with
 `--help` for its options. Output is JSON. See [channel arithmetic commands](MCP.md#channel-arithmetic).
 
+To transfer selected effects, save one `clips copy` result as a JSON file and
+inspect the source clip's effect IDs. Run `clips paste-picture-effects` with
+`--clipboard`, the destination `--clip`, and one `--effect` per source ID.
+Supply the same project and captured revision, plus the usual replay scope and
+idempotency key. The result lists fresh destination IDs in source order.
+
 | Command | Purpose |
 |---|---|
 | `commands list` / `commands schema ID` | Inspect the active registry and one parameter schema. |

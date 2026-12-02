@@ -28,10 +28,9 @@ fn launcher(root: &Path, port: u16, delivery: &Path) -> Command {
 async fn launch_token(child: &mut Child, delivery: &Path) -> Result<String> {
     tokio::time::timeout(Duration::from_secs(25), async {
         loop {
-            ensure!(
-                child.try_wait()?.is_none(),
-                "A public launcher exited before readiness"
-            );
+            if let Some(status) = child.try_wait()? {
+                anyhow::bail!("A public launcher exited before readiness: {status}");
+            }
             if delivery.exists() {
                 let bytes = nw_platform::security::read_private(delivery, 256)
                     .map_err(|_| anyhow::anyhow!("Launcher credential delivery was unavailable"))?;
@@ -55,7 +54,7 @@ async fn stop(child: &mut Child) -> Result<()> {
     if let Some(status) = child.try_wait()? {
         ensure!(
             status.success(),
-            "The public launcher exited unsuccessfully"
+            "The public launcher exited unsuccessfully: {status}"
         );
         return Ok(());
     }
@@ -274,7 +273,9 @@ async fn interact(
 
 pub(super) async fn exercise() {
     let temp = tempfile::tempdir().unwrap();
-    let root = temp.path();
+    let root = nw_platform::security::private_directory(&temp.path().join("launcher-state"))
+        .expect("Protected launcher fixture root");
+    let root = root.as_path();
     initialize_legacy_owner_fixture(root);
     let selected = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
     let unselected = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
@@ -299,11 +300,11 @@ pub(super) async fn exercise() {
     .await;
     let first_closed = stop(&mut first).await;
     let second_closed = stop(&mut second).await;
-    first_closed.expect("First public launcher cleanup failed");
-    second_closed.expect("Second public launcher cleanup failed");
     let mut observation = result
         .expect("Public launcher journey exceeded its deadline")
         .expect("Public launcher journey failed");
+    first_closed.expect("First public launcher cleanup failed");
+    second_closed.expect("Second public launcher cleanup failed");
     wait_for_idle_owner_unlock(root).await;
     observation["owner_drained_within_35_seconds"] = json!(true);
     let executable = Path::new(env!("CARGO_BIN_EXE_numera-wiz"));

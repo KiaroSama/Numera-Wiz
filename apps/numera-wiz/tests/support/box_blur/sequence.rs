@@ -249,6 +249,14 @@ pub(super) async fn prove(components: &Path, scratch: &Path) -> (Vec<Value>, Vec
         })
         .collect::<Vec<_>>();
     assert_eq!(block, expected_block);
+    prove_pasted_effect(
+        &cli,
+        components,
+        scratch,
+        [project, sequence_id, clip, arithmetic_id, scope],
+        &expected_block,
+    )
+    .await;
     (
         evidence,
         vec![
@@ -261,6 +269,127 @@ pub(super) async fn prove(components: &Path, scratch: &Path) -> (Vec<Value>, Vec
                 "decoded_sha256":projects::hash(&block)}),
         ],
     )
+}
+
+async fn prove_pasted_effect(
+    cli: &Cli,
+    components: &Path,
+    scratch: &Path,
+    [project, sequence, source, effect, scope]: [&str; 5],
+    expected: &[u8],
+) {
+    use nw_domain::projects::clipboard::APPLY_PICTURE_ATTRIBUTES;
+    let duplicate = human(
+        cli,
+        &[
+            "clips",
+            "duplicate",
+            "--project",
+            project,
+            "--expected-revision",
+            "5",
+            "--sequence",
+            sequence,
+            "--clip",
+            source,
+            "--at",
+            "2",
+            "--replay-scope",
+            scope,
+            "--idempotency-key",
+            "paste-effects-duplicate",
+        ],
+    )
+    .await;
+    let target = duplicate["created"]["clip_ids"][0].as_str().unwrap();
+    let mut remove = nw_domain::commands::Request::query(
+        "effects.remove",
+        json!({"clip_id":target,"effect_id":effect}),
+    );
+    remove.project = Some(nw_domain::commands::ProjectRef {
+        id: project.into(),
+        expected_revision: Some("6".into()),
+    });
+    remove.replay_scope = Some(scope.into());
+    remove.idempotency_key = Some("paste-effects-clear-target".into());
+    let removed = cli.raw(&remove).await;
+    assert_eq!(removed["ok"], true, "{removed}");
+    assert_eq!(removed["result"]["revision"], "7");
+    let captured = human(
+        cli,
+        &[
+            "clips",
+            "copy",
+            "--project",
+            project,
+            "--sequence",
+            sequence,
+            "--revision",
+            "7",
+            "--clip",
+            source,
+        ],
+    )
+    .await;
+    let document = scratch.join("paste-effects-clipboard.json");
+    std::fs::write(&document, serde_json::to_vec(&captured).unwrap()).unwrap();
+    let mut bridge = cli.command();
+    bridge.args(["bridge", "--native-owner"]);
+    let sdk = ().serve(TokioChildProcess::new(bridge).unwrap()).await.unwrap();
+    let applied = sdk!(
+        sdk,
+        APPLY_PICTURE_ATTRIBUTES,
+        json!({"source":captured,"target_clip_id":target,"effect_ids":[effect]}),
+        json!({"request_id":"paste-effects-apply","replay_scope":scope,"idempotency_key":"paste-effects-apply",
+            "project":{"id":project,"expected_revision":"7"}})
+    );
+    sdk.cancel().await.unwrap();
+    assert_eq!(applied["ok"], true, "{applied}");
+    assert_eq!(applied["result"]["revision"], "8");
+    let created = applied["result"]["created"]["effect_ids"][0]
+        .as_str()
+        .unwrap();
+    assert_ne!(created, effect);
+    let (replay, exit) = cli
+        .human(&[
+            "clips",
+            "paste-picture-effects",
+            "--project",
+            project,
+            "--expected-revision",
+            "7",
+            "--clipboard",
+            document.to_str().unwrap(),
+            "--clip",
+            target,
+            "--effect",
+            effect,
+            "--replay-scope",
+            scope,
+            "--idempotency-key",
+            "paste-effects-apply",
+            "--request-id",
+            "paste-effects-apply",
+        ])
+        .await;
+    assert_eq!(exit, 0, "{replay}");
+    assert_eq!(replay["result"], applied["result"]);
+    assert!(applied["receipt_id"].is_string());
+    assert_eq!(replay["receipt_id"], applied["receipt_id"]);
+    let (_, decoded) = decoded_still(
+        cli,
+        components,
+        &scratch.join("pasted-picture-effect.png"),
+        [project, sequence, "8", "2"],
+        expected.len(),
+    )
+    .await;
+    assert_eq!(decoded, expected);
+    eprintln!(
+        "PICTURE_ATTRIBUTES_COMPONENT_PROOF revision=8 receipt={} decoded_sha256={}",
+        applied["receipt_id"],
+        projects::hash(&decoded)
+    );
 }
 
 async fn decoded_still(

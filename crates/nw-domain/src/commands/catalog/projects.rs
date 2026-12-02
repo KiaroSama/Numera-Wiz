@@ -365,6 +365,12 @@ pub(super) fn rows() -> Vec<Descriptor> {
             crate::projects::SetTrackEnabledInput
         ),
         row!(
+            crate::projects::clipboard::APPLY_PICTURE_ATTRIBUTES,
+            "Append selected picture effects from one held clip to another video clip",
+            DurableMutation,
+            crate::projects::clipboard::ApplyPictureAttributes
+        ),
+        row!(
             "effects.add",
             "Append a supported picture effect, including clipped RGB8 channel arithmetic, with optional source-clock holds",
             DurableMutation,

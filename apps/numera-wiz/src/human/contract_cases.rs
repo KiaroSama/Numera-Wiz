@@ -9,6 +9,7 @@ pub(super) fn durable_cli_retry_keeps_identity_and_never_allocates_a_fresh_scope
     scene_notes_checks::verify();
     verify_asset_query_cli();
     verify_relink_cli();
+    verify_picture_attribute_cli();
     let make = || {
         Command::Jobs(Jobs::Submit {
             plan: "reviewed-plan".into(),
@@ -682,4 +683,64 @@ pub(super) fn durable_cli_retry_keeps_identity_and_never_allocates_a_fresh_scope
     );
     verify_inline_destinations(id);
     super::preview_export::tests::verify_preview_destinations();
+}
+
+fn verify_picture_attribute_cli() {
+    use clap::Parser;
+    #[derive(Parser)]
+    struct ClipCli {
+        #[command(subcommand)]
+        command: Clips,
+    }
+    let project = "11111111-1111-4111-8111-111111111111";
+    let source = "22222222-2222-4222-8222-222222222222";
+    let clip = "33333333-3333-4333-8333-333333333333";
+    let first = "44444444-4444-4444-8444-444444444444";
+    let second = "55555555-5555-4555-8555-555555555555";
+    let captured = json!({"schema_version":1,"project_id":project,"sequence_id":project,
+        "source_revision":"4","clip_ids":[source],"linked_clip_ids":[source],
+        "timeline_span":{"start":{"num":"0","den":"1"},"end":{"num":"1","den":"1"}},
+        "clipboard_digest":"ab".repeat(32)});
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("clipboard.json");
+    std::fs::write(&path, serde_json::to_vec(&captured).unwrap()).unwrap();
+    let prepared = |revision: &str, effect: &str| {
+        let command = ClipCli::try_parse_from([
+            "test",
+            "paste-picture-effects",
+            "--project",
+            project,
+            "--expected-revision",
+            revision,
+            "--clipboard",
+            path.to_str().unwrap(),
+            "--clip",
+            clip,
+            "--effect",
+            first,
+            "--effect",
+            effect,
+            "--replay-scope",
+            "retained-scope",
+            "--idempotency-key",
+            "paste-effects",
+        ])
+        .unwrap()
+        .command;
+        prepare(Command::Clips(command))
+    };
+    let request = prepared("4", second).unwrap();
+    assert_eq!(request.command.id, "clips.attributes.apply");
+    assert_eq!(
+        request.project.unwrap().expected_revision.as_deref(),
+        Some("4")
+    );
+    assert_eq!(
+        request.params,
+        json!({"source":captured,"target_clip_id":clip,"effect_ids":[first,second]})
+    );
+    assert_eq!(request.idempotency_key.as_deref(), Some("paste-effects"));
+    assert!(prepared("4", first).is_err());
+    assert!(prepared("5", second).is_err());
+    assert!(prepared("4", "bad-effect").is_err());
 }

@@ -3,6 +3,7 @@ use super::*;
 use nw_domain::{projects::clipboard as contract, time::Rational};
 
 pub(super) async fn cases() {
+    super::picture_attributes::append_selected_effects().await;
     let fixture = Fixture::new().await;
     let initial: Clip = fixture.entity(&fixture.clips[0]).payload("clip").unwrap();
     let time = |seconds| Rational::new(seconds, 1).unwrap();

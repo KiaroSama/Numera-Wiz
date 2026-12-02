@@ -353,6 +353,7 @@ pub(super) struct ProjectsUi {
     focus_catalog: bool,
     clip_selection: Option<ClipSelection>,
     clipboard: Option<nw_domain::projects::clipboard::Capture>,
+    clipboard_picture_effects: Vec<clipboard::PictureChoice>,
     armed_source: Option<lanes::ArmedSource>,
     source_patch: source_patch::Draft,
     import_place: import_place::Draft,

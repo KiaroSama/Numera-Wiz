@@ -105,6 +105,7 @@ pub enum ProjectEditIntent {
     SetTrackEnabled(SetTrackEnabledInput),
     SetTrackLocked(SetTrackLockedInput),
     SetTrackGain(SetTrackGainInput),
+    ApplyPictureAttributes(super::clipboard::ApplyPictureAttributes),
     AddEffect(effects::AddInput),
     UpdateEffect(effects::UpdateInput),
     RemoveEffect(effects::RemoveInput),

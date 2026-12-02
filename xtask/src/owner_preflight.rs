@@ -11,6 +11,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
+mod cpu_reference;
 mod lifecycle;
 mod observations;
 
@@ -327,6 +328,7 @@ pub(crate) fn import() -> Result<()> {
     let origin = Origin::read()?;
     let observation = exact_family(&work, &origin)?;
     let lifecycle = lifecycle::optional_import(&work, &origin, &observation)?;
+    let cpu_reference = cpu_reference::optional_import(&work, &origin, &observation)?;
     let output = work.join("result");
     fs::create_dir(&output)?;
     write_observation(
@@ -336,6 +338,12 @@ pub(crate) fn import() -> Result<()> {
     if let Some(receipt) = lifecycle {
         write_observation(
             &output.join("owner-packaged-lifecycle-receipt.json"),
+            &receipt,
+        )?;
+    }
+    if let Some(receipt) = cpu_reference {
+        write_observation(
+            &output.join("owner-packaged-cpu-reference-receipt.json"),
             &receipt,
         )?;
     }
@@ -350,5 +358,6 @@ fn write_observation(path: &Path, observation: &Value) -> Result<()> {
 }
 
 pub(crate) fn self_check() -> Result<()> {
-    observations::self_check()
+    observations::self_check()?;
+    cpu_reference::self_check()
 }

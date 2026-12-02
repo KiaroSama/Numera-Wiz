@@ -143,6 +143,7 @@ pub const ACTIVE_COMMANDS: &[&str] = &[
     "tracks.set_enabled",
     "tracks.set_locked",
     "mixer.set_track_gain",
+    crate::projects::clipboard::APPLY_PICTURE_ATTRIBUTES,
     "effects.add",
     "effects.update",
     "effects.remove",

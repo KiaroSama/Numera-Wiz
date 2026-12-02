@@ -224,6 +224,12 @@ pub fn refine(command: &str, mut schema: Value) -> Value {
             schema["then"] = json!({"properties":{"clip_ids":{"maxItems":1}}});
         }
         crate::projects::clipboard::COPY => {}
+        crate::projects::clipboard::APPLY_PICTURE_ATTRIBUTES => {
+            field(&mut schema, "source")["properties"] = json!({
+                "clip_ids":{"minItems":1,"maxItems":1},
+                "clipboard_digest":{"pattern":"^[a-f0-9]{64}$"}
+            });
+        }
         crate::projects::clipboard::DUPLICATE => {
             enumeration(&mut schema, "collision", &["reject"]);
             field(&mut schema, "clipboard_digest")["pattern"] = json!("^[a-f0-9]{64}$");

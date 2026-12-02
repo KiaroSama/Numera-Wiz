@@ -2728,3 +2728,29 @@ and client memory ceilings.
 
 The acceptance ledger still has open scenarios, including physical Windows
 GPU work and the protected qualification and release workflows.
+
+## Gap navigation, generated alpha and launcher checks on `458c50c`
+
+The scoped typed CLI and official stdio and HTTP MCP fixtures returned the
+same exact timeline gap. Service and shared GUI controller tests passed on
+all four targets. Strict lint flagged an unused placement result in the test
+fixture. The fixture now also checks the accepted placement revision and ID.
+The straight-alpha engine tests verified both layer orders, FFV1, PNG and
+monitor pixels. A separate scoped fixture matched the CLI and stdio PNG and
+monitor. These runs leave painted gap and alpha controls and HTTP alpha open.
+[Owner transports](https://github.com/KiaroSama/Numera-Wiz/actions/runs/46973446161/job/143806366174) · [Engine media](https://github.com/KiaroSama/Numera-Wiz/actions/runs/46973446161/job/143796872924)
+
+In a separate Ubuntu guest, two packaged Linux x64 launchers kept the same
+owner and scoped receipt after the first closed. A port conflict disclosed
+only the active loopback endpoint, issued no credential and allowed the
+owner to close about 15 seconds after the last launcher. The preceding
+package left that owner running for about 105 seconds in the same check.
+A deliberate group-readable token directory was denied. The ordinary hosted
+fixture now uses a protected token directory.
+[Packaged executable](https://github.com/KiaroSama/Numera-Wiz/actions/runs/46973446161/artifacts/15657863517)
+
+The Linux ARM64 producer requested the exact corresponding source for
+Ubuntu expat `2.6.1-2ubuntu0.7` after it left the live source index. The
+historical ARM64 lock pins the three files from the signed Noble Updates
+snapshot. The existing x64 source lock remains unchanged.
+[ARM64 package job](https://github.com/KiaroSama/Numera-Wiz/actions/runs/46973446161/job/143796872940)

@@ -495,6 +495,16 @@ existing authorized `jobs.inspect` projection and use `jobs.cancel` for accepted
 job cancellation. SDK request cancellation retains its independent lifetime.
 
 
+## Paste selected picture effects
+
+Discover `clips.attributes.apply` with `commands.schema`. Its `source` is
+the committed `clips.copy` result for one video clip, `target_clip_id` names
+a different video clip in the same sequence, and `effect_ids` lists the selected
+regular source effects. Use that captured project revision with the ordinary
+write and replay fields. The receipt's `created.effect_ids` follows source
+stack order. This operation needs project read and edit rights. A restricted
+profile needs the command in its explicit allowlist.
+
 ## Channel arithmetic
 
 Open **Picture effects** on a selected video clip to add or edit its channel

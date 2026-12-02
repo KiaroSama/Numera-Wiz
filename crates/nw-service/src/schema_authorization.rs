@@ -158,6 +158,7 @@ pub(super) fn project_authorization_requirements_are_static() {
                 | "markers.remove"
                 | nw_domain::scene_analysis::APPLY_COMMAND
                 | nw_domain::scene_analysis::PLACE_COMMAND
+                | nw_domain::projects::clipboard::APPLY_PICTURE_ATTRIBUTES
                 | "effects.add"
                 | "effects.update"
                 | "effects.remove"

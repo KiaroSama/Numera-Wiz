@@ -728,6 +728,9 @@ pub fn resolve_edit<R: ProjectRead>(
             }
             json!({})
         }
+        ProjectEditIntent::ApplyPictureAttributes(input) => {
+            edit.apply_picture_attributes(input, &mut ids)?
+        }
         ProjectEditIntent::AddEffect(input) => edit.add_effect(input, &mut ids)?,
         ProjectEditIntent::UpdateEffect(input) => edit.update_effect(input)?,
         ProjectEditIntent::RemoveEffect(input) => edit.remove_effect(input)?,

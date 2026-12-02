@@ -38,6 +38,7 @@ pub(super) fn project_mcp_output_contract(pages: &[rmcp::model::ListToolsResult]
         "clips.unlink",
         "clips.split",
         "clips.join_through_edit",
+        nw_domain::projects::clipboard::APPLY_PICTURE_ATTRIBUTES,
         "timeline.through_edits.list",
         "timeline.navigate_gap",
         "markers.export",

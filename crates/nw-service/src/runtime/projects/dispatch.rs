@@ -92,6 +92,9 @@ impl Service {
             .as_ref()
             .ok_or_else(|| domain::invalid("Project context required"))?;
         let read = self.read_project(context, &reference.id, ObjectAction::Edit)?;
+        if request.command.id == domain::clipboard::APPLY_PICTURE_ATTRIBUTES {
+            self.read_project(context, &reference.id, ObjectAction::Read)?;
+        }
         let expected = Revision::parse(
             reference
                 .expected_revision
@@ -490,6 +493,11 @@ impl Service {
                     "mixer.set_track_gain" => {
                         ProjectEditIntent::SetTrackGain(commands::parse(request.params.clone())?)
                     }
+                    domain::clipboard::APPLY_PICTURE_ATTRIBUTES => {
+                        ProjectEditIntent::ApplyPictureAttributes(commands::parse(
+                            request.params.clone(),
+                        )?)
+                    }
                     "effects.add" => {
                         ProjectEditIntent::AddEffect(commands::parse(request.params.clone())?)
                     }
@@ -561,6 +569,9 @@ impl Service {
                     | ProjectEditIntent::CreateBin(_)
                     | ProjectEditIntent::AddEffect(_)
                     | ProjectEditIntent::AddDip(_) => 1,
+                    ProjectEditIntent::ApplyPictureAttributes(input) => {
+                        input.effect_ids.len().min(domain::effects::MAX_EFFECTS)
+                    }
                     ProjectEditIntent::ImportCuts { placements, .. } => placements.len() * 3,
                     ProjectEditIntent::PlaceSceneSubclip(_) => 2,
                     ProjectEditIntent::Place(..) => 3,
@@ -646,6 +657,9 @@ impl Service {
         }
         let (mut prepared, held, _source_permit, imported) = preparation?;
         let current = self.read_project(context, &reference.id, ObjectAction::Edit)?;
+        if request.command.id == domain::clipboard::APPLY_PICTURE_ATTRIBUTES {
+            self.read_project(context, &reference.id, ObjectAction::Read)?;
+        }
         if current.header().revision != expected {
             return Err(DomainError::new(
                 "STALE_REVISION",

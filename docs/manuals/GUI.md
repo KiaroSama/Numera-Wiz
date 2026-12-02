@@ -375,6 +375,21 @@ with `--name browser` and the inspected revision. Add `timeline.navigate_gap`
 to `allowed_command_ids` and retain every other field and grant in the
 replacement document, including `client_sessions`.
 
+## Paste selected picture effects
+
+Select a video clip and open **Timeline clipboard** in its details. Choose
+**Copy picture effects**, select the effects you want, then select a different
+video clip in the same sequence and choose **Paste picture effects**. The
+selected effects follow the destination's current effects in their original
+source order. Any destination transition stays last. A clip holds up to four
+effects including its transition. Paste is one undoable edit.
+
+Use a fresh copy at the displayed revision. Effects with enable holds require
+the same source binding, source range and rate on both clips. Existing browser
+profiles need an owner-reviewed `clips.attributes.apply` grant alongside their
+project read and edit rights. Use the [inspect and update recipe](CLI.md#authority-and-errors)
+and retain the other fields and grants.
+
 ## Project clip groups
 
 Open Projects and a sequence to use the shared native/browser timeline. Select

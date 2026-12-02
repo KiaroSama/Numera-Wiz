@@ -1,9 +1,21 @@
 //! Copy and paste use the same captured selection and owner commands as the CLI.
 use super::*;
-use nw_domain::projects::{EntityId, LinkPolicy, clipboard as contract};
+use nw_domain::projects::{
+    EntityId, LinkPolicy, TrackKind, clipboard as contract, effects::PictureEffect,
+};
+
+pub(super) struct PictureChoice {
+    id: EntityId,
+    capability: &'static str,
+    selected: bool,
+}
 
 impl WizApp {
     pub(super) fn project_copy_clips(&mut self, ctx: &egui::Context) {
+        self.capture_project_clipboard(None, ctx);
+    }
+
+    pub(super) fn capture_project_clipboard(&mut self, seed: Option<&str>, ctx: &egui::Context) {
         if !self.project_ready() {
             return;
         }
@@ -18,8 +30,9 @@ impl WizApp {
                         .ok_or_else(|| nw_domain::projects::invalid("Select a sequence"))?,
                 )?,
                 revision: Revision::parse(&group.key.revision)?,
-                clip_ids: self
-                    .project_clip_ids_for_navigation(group)
+                clip_ids: seed
+                    .map(|id| vec![id.to_owned()])
+                    .or_else(|| self.project_clip_ids_for_navigation(group))
                     .unwrap_or_default()
                     .into_iter()
                     .map(EntityId::parse)
@@ -80,6 +93,22 @@ impl WizApp {
             "Copied {} linked timeline clip(s).",
             capture.linked_clip_ids.len()
         );
+        self.projects.clipboard_picture_effects = if capture.clip_ids.len() == 1
+            && selected_picture_clip(group) == Some(capture.clip_ids[0].as_str())
+        {
+            group
+                .picture_effects
+                .iter()
+                .filter(|item| !matches!(item.effect, PictureEffect::DipToBlack { .. }))
+                .map(|item| PictureChoice {
+                    id: item.id.clone(),
+                    capability: item.effect.capability_id(),
+                    selected: true,
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
         self.projects.clipboard = Some(capture);
         Ok(())
     }
@@ -135,6 +164,103 @@ impl WizApp {
         }
     }
 
+    pub(super) fn paste_clipboard_picture_effects(&mut self, ctx: &egui::Context) {
+        if !self.project_ready() {
+            return;
+        }
+        let group = self.projects.group.as_ref().expect("Ready group");
+        let result = (|| -> Result<Value, String> {
+            let clip = selected_picture_clip(group).ok_or("Select a destination video clip")?;
+            let source = self
+                .clipboard_for(group)
+                .filter(|capture| capture.source_revision.to_string() == group.key.revision)
+                .ok_or("Copy the source picture effects again at the displayed revision")?;
+            let input = contract::ApplyPictureAttributes {
+                source: source.clone(),
+                target_clip_id: EntityId::parse(clip).map_err(|error| error.message)?,
+                effect_ids: self
+                    .projects
+                    .clipboard_picture_effects
+                    .iter()
+                    .filter(|choice| choice.selected)
+                    .map(|choice| choice.id.clone())
+                    .collect(),
+            };
+            input.validate().map_err(|error| error.message)?;
+            serde_json::to_value(input).map_err(|error| error.to_string())
+        })();
+        match result {
+            Ok(params) => self.mutate_project(contract::APPLY_PICTURE_ATTRIBUTES, params, ctx),
+            Err(error) => self.error = Some(error),
+        }
+    }
+
+    fn picture_clipboard_controls(
+        &mut self,
+        ui: &mut egui::Ui,
+        group: &Group,
+        ready: bool,
+        editable: bool,
+    ) {
+        let current_clip = selected_picture_clip(group);
+        if let Some(clip) = current_clip
+            && group
+                .picture_effects
+                .iter()
+                .any(|item| !matches!(item.effect, PictureEffect::DipToBlack { .. }))
+            && ui
+                .add_enabled(ready, egui::Button::new("Copy picture effects"))
+                .clicked()
+        {
+            self.capture_project_clipboard(Some(clip), ui.ctx());
+        }
+        if self.projects.clipboard_picture_effects.is_empty() {
+            return;
+        }
+        let Some(source) = self.clipboard_for(group) else {
+            return;
+        };
+        if source.source_revision.to_string() != group.key.revision {
+            ui.label("Copy the source picture effects again at the displayed revision.");
+            return;
+        }
+        let other_clip = current_clip.is_some_and(|clip| source.clip_ids[0].as_str() != clip);
+        ui.label("Choose the copied effects to append to another video clip.");
+        for (index, choice) in self
+            .projects
+            .clipboard_picture_effects
+            .iter_mut()
+            .enumerate()
+        {
+            ui.push_id(choice.id.as_str(), |ui| {
+                ui.checkbox(
+                    &mut choice.selected,
+                    format!("{} · {}", index + 1, choice.capability),
+                );
+            });
+        }
+        let selected = self
+            .projects
+            .clipboard_picture_effects
+            .iter()
+            .any(|choice| choice.selected);
+        let unlocked = group.clip.as_ref().is_some_and(|clip| !clip.locked)
+            && group.track.as_ref().is_some_and(|track| !track.locked)
+            && group
+                .sequence
+                .as_ref()
+                .is_some_and(|sequence| !sequence.locked);
+        if ui
+            .add_enabled(
+                editable && other_clip && selected && unlocked,
+                egui::Button::new("Paste picture effects"),
+            )
+            .clicked()
+        {
+            self.paste_clipboard_picture_effects(ui.ctx());
+        }
+    }
+
     pub(super) fn timeline_clipboard_controls(&mut self, ui: &mut egui::Ui, group: &Group) {
         if group.sequence.is_none() {
             return;
@@ -185,6 +311,15 @@ impl WizApp {
                     }
                 }
             }
+            self.picture_clipboard_controls(ui, group, ready, editable);
         });
     }
+}
+
+fn selected_picture_clip(group: &Group) -> Option<&str> {
+    if !group.clip_enabled || group.track.as_ref()?.kind != TrackKind::Video {
+        return None;
+    }
+    group.clip.as_ref()?;
+    group.view.clip.as_deref()
 }

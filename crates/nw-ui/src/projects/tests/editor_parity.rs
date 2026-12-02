@@ -12,8 +12,53 @@ pub(super) fn cases() {
     native_monitor_lease_discards_expired_pixels();
     picture_effect_controls_match_canonical_requests();
     channel_arithmetic_matches_canonical_requests();
+    paste_picture_effects_keeps_the_capture_and_destination_distinct();
     signal_scope_requests_match_the_captured_frame();
     signal_statistics_discard_an_older_frame();
+}
+
+fn paste_picture_effects_keeps_the_capture_and_destination_distinct() {
+    use nw_domain::projects::clipboard::{APPLY_PICTURE_ATTRIBUTES, COPY};
+    let (mut app, port, ctx) = group_selection_ready(2);
+    let source = selected_clip_id(0);
+    let target = selected_clip_id(1);
+    let effect = "9eeb903f-ff02-4f9d-9980-50e3f6c44c21";
+    let group = Arc::make_mut(app.projects.group.as_mut().unwrap());
+    group.clip_enabled = true;
+    group.picture_effects = vec![serde_json::from_value(json!({"id":effect,"effect":{
+        "capability_id":"nw.video.color.invert_channels","channels":"red","mix_basis_points":10000,"bypass":false
+    }})).unwrap()];
+    app.capture_project_clipboard(Some(&source), &ctx);
+    let captured = json!({"schema_version":1,"project_id":PROJECT,"sequence_id":SELECT_SEQUENCE,
+        "source_revision":"1","clip_ids":[source],"linked_clip_ids":[source],
+        "timeline_span":{"start":{"num":"0","den":"1"},"end":{"num":"1","den":"25"}},
+        "clipboard_digest":"ab".repeat(32)});
+    let copy = port.complete(captured.clone());
+    assert_eq!(copy.command.id, COPY);
+    assert_eq!(copy.params["clip_ids"], json!([source]));
+    app.receive(&ctx);
+    app.paste_clipboard_picture_effects(&ctx);
+    assert!(port.empty(), "the clipboard cannot target its own source");
+    let group = Arc::make_mut(app.projects.group.as_mut().unwrap());
+    group.view.clip = Some(target.clone());
+    group.key.revision = "2".into();
+    app.paste_clipboard_picture_effects(&ctx);
+    assert!(port.empty(), "the clipboard cannot cross revisions");
+    Arc::make_mut(app.projects.group.as_mut().unwrap())
+        .key
+        .revision = "1".into();
+    app.paste_clipboard_picture_effects(&ctx);
+    let (request, _) = port.pop();
+    assert_eq!(request.command.id, APPLY_PICTURE_ATTRIBUTES);
+    assert_eq!(
+        request.project.unwrap().expected_revision.as_deref(),
+        Some("1")
+    );
+    assert_eq!(
+        request.params,
+        json!({"source":captured,"target_clip_id":target,"effect_ids":[effect]})
+    );
+    assert!(request.idempotency_key.is_some() && request.replay_scope.is_some());
 }
 
 fn clip_rename_captures_one_committed_clip() {

@@ -39,6 +39,21 @@ impl Clips {
                 let input = capture.paste(&context.project, rational(&at)?)?;
                 context.request(model::clipboard::DUPLICATE, serde_json::to_value(input)?)
             }
+            Self::PastePictureEffects { context, clipboard, clip, effects } => {
+                let input = model::clipboard::ApplyPictureAttributes {
+                    source: open_clipboard(&clipboard)?,
+                    target_clip_id: model::EntityId::parse(clip)?,
+                    effect_ids: effects.into_iter().map(model::EntityId::parse)
+                        .collect::<nw_domain::Result<_>>()?,
+                };
+                input.validate()?;
+                anyhow::ensure!(
+                    input.source.project_id.as_str() == context.project
+                        && input.source.source_revision == model::Revision::parse(&context.expected_revision)?,
+                    "Picture effect clipboard must match the project and expected revision"
+                );
+                context.request(model::clipboard::APPLY_PICTURE_ATTRIBUTES, serde_json::to_value(input)?)
+            }
             Self::AddCrop { context, clip, left_basis_points, top_basis_points,
                 right_basis_points, bottom_basis_points, bypass, enable_keys } => {
                 let effect = model::effects::PictureEffect::CropMask {

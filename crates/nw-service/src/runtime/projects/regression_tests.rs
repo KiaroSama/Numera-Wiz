@@ -23,6 +23,8 @@ mod linked_operations;
 mod marker_navigation;
 #[path = "regression_tests/package_plan.rs"]
 mod package_plan;
+#[path = "regression_tests/picture_attributes.rs"]
+mod picture_attributes;
 #[path = "regression_tests/picture_effect_contracts.rs"]
 mod picture_effect_contracts;
 #[path = "regression_tests/notes.rs"]

@@ -615,6 +615,7 @@ pub enum EditResult {
     MarkerUpdate,
     ClipRename,
     Effect,
+    PictureAttributes,
     Transition,
     Place,
     PlacePatched,
@@ -649,6 +650,10 @@ pub fn edit(kind: EditResult) -> Value {
         EditResult::ClipRename => object([("clip_id", reference("Id"))]),
         EditResult::Marker | EditResult::MarkerUpdate => object([("marker_id", reference("Id"))]),
         EditResult::Effect => object([("effect_id", reference("Id"))]),
+        EditResult::PictureAttributes => object([(
+            "effect_ids",
+            json!({"type":"array","items":reference("Id"),"minItems":1,"maxItems":4,"uniqueItems":true}),
+        )]),
         EditResult::Transition => object([("transition_id", reference("Id"))]),
         EditResult::Place => object([
             ("source_id", reference("Id")),

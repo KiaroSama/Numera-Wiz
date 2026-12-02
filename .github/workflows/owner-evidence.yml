@@ -19,6 +19,10 @@ on:
         description: SHA-256 of owner-preflight-receipt.json
         required: true
         type: string
+      cpu_reference_sha256:
+        description: Optional SHA-256 of the reviewed packaged CPU-only reference
+        required: false
+        type: string
       lifecycle_sha256:
         description: Optional SHA-256 of the reviewed packaged lifecycle observation
         required: false
@@ -43,6 +47,7 @@ jobs:
       BUNDLE_RUN_ID: ${{ inputs.bundle_run_id }}
       OWNER_REPORT_COMMIT: ${{ inputs.receipt_commit }}
       OWNER_RECEIPT_SHA256: ${{ inputs.receipt_sha256 }}
+      OWNER_CPU_REFERENCE_SHA256: ${{ inputs.cpu_reference_sha256 }}
       OWNER_LIFECYCLE_SHA256: ${{ inputs.lifecycle_sha256 }}
     steps:
       - name: Check out the exact trusted source
@@ -112,6 +117,7 @@ jobs:
           BUNDLE_ARTIFACT_ID: ${{ steps.source.outputs.preflight_bundle_artifact }}
           BUNDLE_ARTIFACT_SHA256: ${{ steps.source.outputs.preflight_bundle_sha256 }}
           BUNDLE_RUN_ATTEMPT: ${{ steps.source.outputs.preflight_bundle_attempt }}
+          PREFLIGHT_BUNDLE_JOB_ID: ${{ steps.source.outputs.preflight_bundle_job_id }}
           LIFECYCLE_FIXTURE_ARTIFACT_ID: ${{ steps.source.outputs.lifecycle_fixture_artifact }}
           LIFECYCLE_FIXTURE_SHA256: ${{ steps.source.outputs.lifecycle_fixture_sha256 }}
           LIFECYCLE_BUNDLE_JOB_ID: ${{ steps.source.outputs.lifecycle_bundle_job_id }}
@@ -138,5 +144,14 @@ jobs:
         with:
           name: numera-owner-packaged-lifecycle-receipt
           path: ${{ runner.temp }}/numera-owner-import/result/owner-packaged-lifecycle-receipt.json
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Retain the verified packaged CPU reference receipt
+        if: ${{ inputs.cpu_reference_sha256 != '' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: numera-owner-packaged-cpu-reference-receipt
+          path: ${{ runner.temp }}/numera-owner-import/result/owner-packaged-cpu-reference-receipt.json
           if-no-files-found: error
           retention-days: 30

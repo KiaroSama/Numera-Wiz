@@ -17,6 +17,9 @@ pub(super) fn result_schema(id: &str) -> Option<Value> {
         crate::viewport::PAGE | crate::viewport::TRACK_HEIGHTS => {
             Some(serde_json::to_value(schema_for!(crate::viewport::Ack)).expect("schema"))
         }
+        crate::projects::clipboard::APPLY_PICTURE_ATTRIBUTES => {
+            Some(contracts::edit(EditResult::PictureAttributes))
+        }
         "effects.add" | "effects.update" | "effects.remove" => {
             Some(contracts::edit(EditResult::Effect))
         }

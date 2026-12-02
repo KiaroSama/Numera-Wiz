@@ -129,6 +129,16 @@ both preflight digests. A passed observation additionally requires the typed
 busy, cancellation, native closure and output verification records. It retains
 `numera-owner-packaged-lifecycle-receipt` as a completion-neutral receipt.
 
+To import the separate packaged CPU-only reference, review
+`owner-application-cpu-reference-observation.json` and put its exact bytes
+beside the preflight receipt and report in the same evidence commit. Supply
+`CpuReferenceObservationSha256` from the PowerShell output as
+`cpu_reference_sha256`. The protected import retains
+`numera-owner-packaged-cpu-reference-receipt` only after verifying the exact
+Windows candidate, fixture, software encode, output clock and pixel comparison,
+and private owner Job closure. The receipt covers this single Windows x64 CLI
+case. Release qualification is checked separately.
+
 ### Promotion evidence
 
 Promotion requires a successful exact-main dispatch of `candidate.yml` that

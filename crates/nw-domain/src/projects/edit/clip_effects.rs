@@ -1,6 +1,9 @@
 //! Reversible picture-stack edits use the ordinary project transaction.
 use super::*;
-use crate::projects::effects::{AddInput, ClipEffect, PictureEffect, RemoveInput, UpdateInput};
+use crate::projects::{
+    clipboard::{ApplyPictureAttributes, CopyInput},
+    effects::{AddInput, ClipEffect, MAX_EFFECTS, PictureEffect, RemoveInput, UpdateInput},
+};
 
 impl<R: ProjectRead> Edit<'_, R> {
     pub(super) fn effect_target(
@@ -34,6 +37,86 @@ impl<R: ProjectRead> Edit<'_, R> {
             strength.validate_raster((sequence.settings.width, sequence.settings.height))?;
         }
         Ok(())
+    }
+
+    pub(super) fn apply_picture_attributes(
+        &mut self,
+        input: ApplyPictureAttributes,
+        ids: &mut AllocatedIds,
+    ) -> Result<serde_json::Value> {
+        input.validate()?;
+        let capture = capture_clipboard(
+            self.read,
+            CopyInput {
+                sequence_id: input.source.sequence_id.clone(),
+                revision: input.source.source_revision,
+                clip_ids: input.source.clip_ids.clone(),
+                link_policy: LinkPolicy::Expand,
+            },
+        )?;
+        if capture != input.source {
+            return Err(DomainError::new(
+                "CLIPBOARD_CONFLICT",
+                "Source clip or clipboard payload differs from the committed capture",
+            ));
+        }
+
+        let source_entity = self.get(&capture.clip_ids[0])?;
+        let source: Clip = source_entity.payload("clip")?;
+        let source_track: Track = self.get(&source.track_id)?.payload("track")?;
+        let (mut target_entity, mut target_stack) = self.effect_target(&input.target_clip_id)?;
+        let target: Clip = target_entity.payload("clip")?;
+        if !source_entity.enabled
+            || source_track.kind != TrackKind::Video
+            || source.sequence_id != target.sequence_id
+        {
+            return Err(invalid(
+                "Picture attributes require enabled video clips in one sequence",
+            ));
+        }
+
+        let source_stack = source_entity.clip_effects()?;
+        let selected: Vec<_> = source_stack
+            .into_iter()
+            .filter(|item| input.effect_ids.contains(&item.id))
+            .collect();
+        if selected.len() != input.effect_ids.len() {
+            return Err(DomainError::object_not_found());
+        }
+        if target_stack.len() + selected.len() > MAX_EFFECTS {
+            return Err(limit(
+                "Picture attribute paste would exceed the target clip's effect limit",
+            ));
+        }
+        let matching_clock = source.source_id == target.source_id
+            && source.source_range == target.source_range
+            && source.rate == target.rate;
+        for item in &selected {
+            require_regular_effect(&item.effect)?;
+            if !item.effect.enable_keys().is_empty() && !matching_clock {
+                return Err(DomainError::new(
+                    "EFFECT_CLOCK_MISMATCH",
+                    "Keyed effects require the same source binding, range and rate",
+                ));
+            }
+            self.admit_effect_raster(&target_entity, &item.effect)?;
+        }
+        let mut created = Vec::with_capacity(selected.len());
+        let index = regular_count(&target_stack);
+        for (offset, item) in selected.into_iter().enumerate() {
+            let id = ids.next()?;
+            created.push(id.clone());
+            target_stack.insert(
+                index + offset,
+                ClipEffect {
+                    id,
+                    effect: item.effect,
+                },
+            );
+        }
+        target_entity.set_clip_effects(&target_stack)?;
+        self.set(target_entity)?;
+        Ok(json!({"effect_ids": created}))
     }
 
     pub(super) fn add_effect(

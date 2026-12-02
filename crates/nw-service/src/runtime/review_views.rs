@@ -296,6 +296,10 @@ impl Service {
             | "interchange.fcpxml.import"
             | "interchange.aaf.import"
             | "interchange.omf.import" => self.project_receipt_readable(context, &response)?,
+            nw_domain::projects::clipboard::APPLY_PICTURE_ATTRIBUTES => {
+                profile.allows_command(&request.command.id)
+                    && self.project_receipt_readable(context, &response)?
+            }
             nw_domain::projects::asset_presets::SAVE
             | nw_domain::projects::asset_presets::RENAME
             | nw_domain::projects::asset_presets::REMOVE => {

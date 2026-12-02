@@ -102,7 +102,7 @@ macro_rules! project_sdk {
         assert!(source["entity"].get("identity").is_none() && source["entity"].get("probe").is_none());
         let sequence_id = &sequence["created"]["sequence_id"];
         let track = &sequence["created"]["tracks"][0]["id"];
-        call!($client, "clips.place", json!({
+        let tail = call!($client, "clips.place", json!({
             "sequence_id":sequence_id, "track_id":track,
             "source":{"kind":"solid_color","rgba":[0,0,0,1],"duration":{"num":"1","den":"1"}},
             "source_range":{"start":{"num":"0","den":"1"},"end":{"num":"1","den":"1"}},
@@ -111,6 +111,10 @@ macro_rules! project_sdk {
             "project":{"id":id,"expected_revision":"2"},"replay_scope":$scope,
             "idempotency_key":format!("gap-tail-{}",$tag)
         }));
+        assert_eq!(tail["revision"], "3");
+        let tail_id = &tail["created"]["clip_ids"][0];
+        assert!(tail_id.is_string());
+        assert_ne!(tail_id, &placed["created"]["clip_ids"][0]);
         let gap_input = json!({
             "sequence_id":sequence_id,"track_id":track,"revision":"3",
             "direction":"next","at":{"num":"0","den":"1"}

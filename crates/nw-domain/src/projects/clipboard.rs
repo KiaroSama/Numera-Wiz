@@ -3,6 +3,7 @@ use super::*;
 use crate::time::TimeRange;
 
 pub const COPY: &str = "clips.copy";
+pub const APPLY_PICTURE_ATTRIBUTES: &str = "clips.attributes.apply";
 pub const DUPLICATE: &str = "clips.duplicate";
 pub(super) const MAX_CLIPS: usize = 64;
 
@@ -50,7 +51,7 @@ impl DuplicateInput {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Capture {
     #[schemars(extend("const" = 1))]
@@ -93,6 +94,42 @@ impl Capture {
         };
         input.validate()?;
         Ok(input)
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ApplyPictureAttributes {
+    pub source: Capture,
+    pub target_clip_id: EntityId,
+    #[schemars(length(min = 1, max = 4), extend("uniqueItems" = true))]
+    pub effect_ids: Vec<EntityId>,
+}
+
+impl ApplyPictureAttributes {
+    pub fn validate(&self) -> Result<()> {
+        if self.source.clip_ids.len() != 1 || self.source.clip_ids.contains(&self.target_clip_id) {
+            return Err(invalid(
+                "Choose one captured source clip and a different target clip",
+            ));
+        }
+        if !(1..=super::effects::MAX_EFFECTS).contains(&self.effect_ids.len())
+            || self
+                .effect_ids
+                .iter()
+                .collect::<std::collections::BTreeSet<_>>()
+                .len()
+                != self.effect_ids.len()
+        {
+            return Err(invalid(
+                "Choose one to four distinct source picture effects",
+            ));
+        }
+        self.source.paste(
+            self.source.project_id.as_str(),
+            self.source.timeline_span.start,
+        )?;
+        Ok(())
     }
 }
 
