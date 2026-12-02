@@ -1,4 +1,5 @@
 //! Explicit cleanup budgets and bounded stage progress shared by every adapter.
+pub mod wddm_probe;
 use crate::{DomainError, Result};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -173,6 +174,7 @@ mod tests {
     use super::*;
     #[test]
     fn deadline_is_typed_and_nonfinite_or_ambiguous_values_are_rejected() {
+        super::wddm_probe::framing_cases();
         for value in [
             r#"{"mode":"finite","seconds":-1}"#,
             r#"{"mode":"finite","seconds":1.5}"#,

@@ -25,6 +25,7 @@ test = false
 bench = false
 
 [target.'cfg(all(windows, target_arch = "x86_64"))'.dependencies]
+nw-platform = { workspace = true, features = ["wddm-preflight"] }
 base64 = "=0.22.1"
 tokio.workspace = true
 tokio-util.workspace = true

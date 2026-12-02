@@ -1,6 +1,8 @@
 //! Single authorized seekable input using the existing owned native coordinator.
 #[cfg(target_arch = "x86_64")]
 mod nvidia_observation;
+#[cfg(all(target_arch = "x86_64", feature = "wddm-preflight"))]
+pub(super) mod probe;
 use super::*;
 use crate::process::ComputeEnvironment;
 use std::{
@@ -45,6 +47,8 @@ pub(super) struct Preparation {
     invocation: SeekableInvocationSpec,
     stdout: StdoutMode,
     inherit_base_environment: bool,
+    #[cfg(all(target_arch = "x86_64", feature = "wddm-preflight"))]
+    wddm: Option<probe::Request>,
 }
 
 pub(super) struct Input {
@@ -167,13 +171,30 @@ impl MediaProcessSession {
         cancel: CancellationToken,
         inherit_base_environment: bool,
     ) -> SessionResult<Self> {
-        let client = registry::admit(
-            super::Preparation::Seekable(Preparation {
+        Self::spawn_prepared(
+            Preparation {
                 file: input,
                 invocation,
                 stdout,
                 inherit_base_environment,
-            }),
+                #[cfg(all(target_arch = "x86_64", feature = "wddm-preflight"))]
+                wddm: None,
+            },
+            policy,
+            charge,
+            cancel,
+        )
+        .await
+    }
+
+    async fn spawn_prepared(
+        preparation: Preparation,
+        policy: SessionPolicy,
+        charge: Box<dyn SessionCharge>,
+        cancel: CancellationToken,
+    ) -> SessionResult<Self> {
+        let client = registry::admit(
+            super::Preparation::Seekable(preparation),
             policy,
             charge,
             cancel,
@@ -419,11 +440,14 @@ pub(super) async fn drive(
     state: &mut CoordinatorState,
     preparation: Preparation,
 ) -> Result<()> {
+    #[cfg(all(target_arch = "x86_64", feature = "wddm-preflight"))]
+    let wddm = preparation.wddm;
     let Preparation {
         file,
         invocation,
         stdout,
         inherit_base_environment,
+        ..
     } = preparation;
     if let Some(file) = &file
         && !file
@@ -433,6 +457,10 @@ pub(super) async fn drive(
             .is_file()
     {
         return Err(error("INPUT_DENIED", "A held regular file is required"));
+    }
+    #[cfg(all(target_arch = "x86_64", feature = "wddm-preflight"))]
+    {
+        state.wddm = wddm.and_then(|request| probe::Observer::prepare(request, &invocation));
     }
     let SeekableInvocationSpec {
         program,

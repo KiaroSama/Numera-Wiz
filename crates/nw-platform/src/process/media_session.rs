@@ -18,6 +18,8 @@ use coordinator::{CoordinatorState, drive_invocation};
 pub use held::ReservedNvidiaRun;
 #[cfg(windows)]
 pub use held::SeekableInvocationSpec;
+#[cfg(all(windows, target_arch = "x86_64", feature = "wddm-preflight"))]
+pub use held::probe::{WddmCapture, WddmPreflightTarget};
 use nw_domain::{DomainError, Result};
 use owned_child::OwnedChild;
 #[cfg(all(windows, target_arch = "x86_64"))]
@@ -281,6 +283,8 @@ pub fn session_registry_status() -> RegistryStatus {
 pub(crate) fn foundation_cases() {
     registry::foundation_cases();
     preparation_cases();
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    owned_child::custody_cases();
 }
 #[cfg(test)]
 #[path = "../bin/nw-process-fixture/relay.rs"]

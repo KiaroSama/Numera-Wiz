@@ -2,6 +2,8 @@
 mod gpu_device;
 mod input_relay;
 mod media_session;
+#[cfg(all(windows, target_arch = "x86_64", feature = "wddm-preflight"))]
+pub mod wddm_probe;
 pub use gpu_device::{NvidiaDeviceObservation, observe_nvidia_device};
 #[cfg(all(windows, target_arch = "x86_64"))]
 pub use media_session::ReservedNvidiaRun;

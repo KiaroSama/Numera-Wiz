@@ -95,7 +95,8 @@ pub(super) async fn run<D: Driver>(driver: &mut D, graph: &mut Graph, first: &Va
     driver.screenshot("multitrack-drag-restored").await;
 
     driver.click(318, TIMELINE_TOOLBAR_Y).await;
-    driver.click(316, SOURCE_TABS_Y).await;
+    driver.reveal_sources().await;
+    focus_finite_rgba(driver).await;
     driver.replace("0.7, 0.3, 0.2, 1").await;
     for value in ["1", "1", "0", "1", "1", "1", "0", "1"] {
         field(driver, value).await;

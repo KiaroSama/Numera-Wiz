@@ -17,6 +17,7 @@ use nw_platform::{
         AsyncChunkSink, ClosedSession, MediaProcessSession, RunOutput, SeekableInvocationSpec,
         SessionCharge, SessionFailure, SessionOutput, SessionPolicy, SessionResult, Settlement,
         SinkFuture, StdoutMode,
+        wddm_probe::{WddmCapture, WddmPreflightTarget},
     },
 };
 use serde_json::{Value, json};
@@ -45,7 +46,7 @@ pub(super) use crate::preflight_contract::{
 #[derive(Default)]
 struct Progress {
     frames: AtomicU32,
-    active: AtomicBool,
+    active: Arc<AtomicBool>,
     finished: AtomicBool,
 }
 
@@ -156,7 +157,8 @@ impl Demand {
         executable_sha256: [u8; 32],
         input: File,
         policy: SessionPolicy,
-    ) -> SessionResult<SessionOutput> {
+        observer: Option<WddmPreflightTarget>,
+    ) -> (SessionResult<SessionOutput>, Option<WddmCapture>) {
         let stdout = StdoutMode::Binary {
             sink: Box::new(ProgressSink {
                 progress: self.progress.clone(),
@@ -165,24 +167,42 @@ impl Demand {
             }),
             byte_limit: 64 * 1024,
         };
-        let result = match MediaProcessSession::spawn_seekable(
-            input,
-            SeekableInvocationSpec {
-                program: ffmpeg.to_owned(),
-                args: self.argv.clone(),
-                executable_sha256,
-                profile_id: "owner-direct-nvenc-overlap-v1".into(),
-                compute: None,
-            },
-            stdout,
-            policy,
-            Box::new(QualificationCharge),
-            self.stop.clone(),
-        )
-        .await
-        {
-            Ok(session) => session.finish().await,
-            Err(failure) => Err(failure),
+        let invocation = SeekableInvocationSpec {
+            program: ffmpeg.to_owned(),
+            args: self.argv.clone(),
+            executable_sha256,
+            profile_id: "owner-direct-nvenc-overlap-v1".into(),
+            compute: None,
+        };
+        let result = if let Some(observer) = observer {
+            let (result, capture) = MediaProcessSession::run_wddm_preflight(
+                input,
+                invocation,
+                stdout,
+                policy,
+                Box::new(QualificationCharge),
+                self.stop.clone(),
+                observer,
+            )
+            .await;
+            (result, Some(capture))
+        } else {
+            let session = MediaProcessSession::spawn_seekable(
+                input,
+                invocation,
+                stdout,
+                policy,
+                Box::new(QualificationCharge),
+                self.stop.clone(),
+            )
+            .await;
+            (
+                match session {
+                    Ok(session) => session.finish().await,
+                    Err(failure) => Err(failure),
+                },
+                None,
+            )
         };
         self.progress.active.store(false, Ordering::Release);
         self.progress.finished.store(true, Ordering::Release);
@@ -238,11 +258,7 @@ pub(super) fn witnessed_result(
         ),
     };
     ensure!(
-        closed.child_spawned()
-            && closed.child_reaped()
-            && closed.outputs_joined()
-            && closed.namespace_cleaned()
-            && closed.coordinator_joined(),
+        proved_native_closure(&closed),
         "Native session did not prove that a spawned Windows Job closed ({})",
         output
             .as_ref()
@@ -250,6 +266,14 @@ pub(super) fn witnessed_result(
             .map_or("completed", |error| error.code.as_str())
     );
     Ok((output, closed))
+}
+
+fn proved_native_closure(closed: &ClosedSession) -> bool {
+    closed.child_spawned()
+        && closed.child_reaped()
+        && closed.outputs_joined()
+        && closed.namespace_cleaned()
+        && closed.coordinator_joined()
 }
 
 pub(super) fn closure_receipt(closed: &ClosedSession) -> Value {
@@ -386,9 +410,10 @@ pub(super) async fn exercise(
     fixture_root: &Path,
     output: &Path,
     device: &NvidiaBinding,
-    ffmpeg_sha256: &str,
+    image_digests: (&str, &str),
     fixture_record: &Value,
-) -> Result<[Value; 2]> {
+) -> Result<([Value; 2], Option<WddmCapture>)> {
+    let (ffmpeg_sha256, harness_sha256) = image_digests;
     let nvidia = nvidia_program()?;
     let root = output.join("nvenc-supervised");
     fs::create_dir(&root)?;
@@ -412,11 +437,42 @@ pub(super) async fn exercise(
         .with_stage_deadline(DeadlinePolicy::Finite { seconds: 25 })?;
     let cancelled = Demand::new(root.join("cancelled-private.mkv"))?;
     let control = Demand::new(root.join("control.mkv"))?;
+    let mut harness_digest = [0; 32];
+    hex::decode_to_slice(harness_sha256, &mut harness_digest)
+        .context("Invalid admitted qualification harness SHA-256")?;
+    let peer_closed = Arc::new(AtomicBool::new(false));
+    let observer = WddmPreflightTarget {
+        harness_sha256: harness_digest,
+        gpu: device.device.clone(),
+        active_progress: control.progress.active.clone(),
+        peer_closed: peer_closed.clone(),
+    };
     let baseline = device_memory(&nvidia, device).await.ok();
     let clock = Instant::now();
-    let (cancelled_result, control_result, observations) = tokio::join!(
-        cancelled.execute(ffmpeg, executable_sha256, cancelled_input, policy),
-        control.execute(ffmpeg, executable_sha256, control_input, policy),
+    let cancelled_run = async {
+        let (result, _) = cancelled
+            .execute(ffmpeg, executable_sha256, cancelled_input, policy, None)
+            .await;
+        if let Err(SessionFailure {
+            cause,
+            settlement: Settlement::Closed(closed),
+        }) = &result
+            && cause.code == "CANCELLED"
+            && proved_native_closure(closed)
+        {
+            peer_closed.store(true, Ordering::Release);
+        }
+        result
+    };
+    let (cancelled_result, (control_result, wddm), observations) = tokio::join!(
+        cancelled_run,
+        control.execute(
+            ffmpeg,
+            executable_sha256,
+            control_input,
+            policy,
+            Some(observer)
+        ),
         monitor(&nvidia, device, clock, &cancelled, &control),
     );
 
@@ -465,7 +521,7 @@ pub(super) async fn exercise(
     } else {
         "not_run"
     };
-    Ok([
+    let cases = [
         json!({
             "id":CANCELLATION_CASE, "status":"supported_and_passed", "scope":OVERLAP_SCOPE,
             "ffmpeg_sha256":ffmpeg_sha256, "input_transport":OVERLAP_INPUT,
@@ -491,5 +547,6 @@ pub(super) async fn exercise(
             "whole_process_tree_rss_bytes":null,
             "reason":(!resource_complete).then_some("NVIDIA did not return all required before, overlap and after device-wide samples")
         }),
-    ])
+    ];
+    Ok((cases, wddm))
 }

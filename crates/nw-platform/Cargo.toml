@@ -4,6 +4,9 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
+[features]
+wddm-preflight = ["windows-sys/Wdk_Graphics_Direct3D", "windows-sys/Win32_System_LibraryLoader"]
+
 [lints]
 workspace = true
 [dependencies]

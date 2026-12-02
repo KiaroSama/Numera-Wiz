@@ -1,0 +1,86 @@
+//! Bound track pointer input to a ready, painted sidebar in the hosted fixture.
+use std::{
+    fs::File,
+    io::{Read, Seek},
+    path::Path,
+    time::Duration,
+};
+use tokio_util::sync::CancellationToken;
+
+const WIDTH: u32 = 1440;
+const HEIGHT: u32 = 861;
+const COLUMN: u32 = 13;
+// The selected sequence is above this strip. The track list can move within it.
+const TOP: u32 = 300;
+const STRIP_BYTES: usize = (HEIGHT - TOP) as usize * 3;
+const TRACKS: usize = 3;
+const ACTIVE: [u8; 3] = [47, 107, 223];
+const IDLE: [u8; 3] = [50, 50, 50];
+
+pub(super) async fn target(png: &Path, current: usize, requested: usize) -> (u32, u32) {
+    let mut file = File::open(png).expect("Open retained track screenshot");
+    let metadata = file.metadata().expect("Inspect retained track screenshot");
+    assert!(metadata.is_file() && (24..=8 * 1024 * 1024).contains(&metadata.len()));
+    let mut header = [0; 24];
+    file.read_exact(&mut header)
+        .expect("Read screenshot header");
+    assert_eq!(&header[..16], b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR");
+    assert_eq!(header[16..20], WIDTH.to_be_bytes());
+    assert_eq!(header[20..24], HEIGHT.to_be_bytes());
+    file.rewind().expect("Rewind retained track screenshot");
+
+    let strip = format!("1x{}+{COLUMN}+{TOP}", HEIGHT - TOP);
+    let args = [
+        "-limit", "thread", "1", "-limit", "memory", "32MiB", "-limit", "map", "0", "-limit",
+        "disk", "0", "png:-", "-crop", &strip, "+repage", "-alpha", "off", "-depth", "8", "rgb:-",
+    ]
+    .map(str::to_owned);
+    let decoded = nw_platform::process::run_readonly(
+        Path::new("/usr/bin/convert"),
+        &args,
+        Duration::from_secs(5),
+        STRIP_BYTES,
+        file,
+        CancellationToken::new(),
+    )
+    .await
+    .expect("Decode the retained track screenshot strip");
+    assert_eq!(
+        decoded.diagnostic_bytes, 0,
+        "Track screenshot decoder reported an error"
+    );
+    let y = painted_row(&decoded.stdout, current, requested).unwrap_or_else(|| {
+        panic!(
+            "No unique painted track control from row {current} to {requested} in {}",
+            png.display()
+        )
+    });
+    (COLUMN, y)
+}
+
+fn painted_row(bytes: &[u8], current: usize, requested: usize) -> Option<u32> {
+    if bytes.len() != STRIP_BYTES || current >= TRACKS || requested >= TRACKS {
+        return None;
+    }
+    let mut top = TOP;
+    let mut bands = Vec::new();
+    for run in bytes.as_chunks::<3>().0.chunk_by(PartialEq::eq) {
+        let height = run.len() as u32;
+        let fill = run[0];
+        if (16..=28).contains(&height) && (fill == ACTIVE || fill == IDLE) {
+            bands.push((top + height / 2, fill == ACTIVE));
+        }
+        top += height;
+    }
+    let mut selected = bands.iter().enumerate().filter(|(_, (_, active))| *active);
+    let first = selected.next()?.0.checked_sub(current)?;
+    let tracks = bands.get(first..first + TRACKS)?;
+    if selected.next().is_some()
+        || !tracks.windows(2).all(|rows| (43..=45).contains(&(rows[1].0 - rows[0].0)))
+        // The first track follows the Tracks heading, not another button in its row run.
+        || (first > 0 && tracks[0].0 - bands[first - 1].0 < 55)
+    {
+        return None;
+    }
+    Some(tracks[requested].0)
+}

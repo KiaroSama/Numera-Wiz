@@ -33,7 +33,7 @@ impl Journey<'_, '_> {
         step: &str,
         command: &'static str,
         params: Value,
-        mut cli_args: Vec<String>,
+        cli_args: Vec<String>,
         project: Option<(&str, u64)>,
     ) -> Value {
         let identity = format!("topology-{}-{step}", self.tag);
@@ -41,19 +41,8 @@ impl Journey<'_, '_> {
             self.request_ids.insert(identity.clone()),
             "Fresh topology request identity reused"
         );
-        let mut context =
-            json!({"request_id":identity,"replay_scope":self.scope,"idempotency_key":identity});
-        let mut selected = args(&["--access-profile", "topology"]);
-        selected.append(&mut cli_args);
-        if let Some((id, base)) = project {
-            context["project"] = json!({"id":id,"expected_revision":base.to_string()});
-            flag(&mut selected, "--project", id);
-            flag(&mut selected, "--expected-revision", &base.to_string());
-        }
-        flag(&mut selected, "--replay-scope", &self.scope);
-        flag(&mut selected, "--idempotency-key", &identity);
-        flag(&mut selected, "--request-id", &identity);
-        let saved = Invocation::new(command, params, context, selected);
+        let saved =
+            Invocation::scoped_write(command, params, cli_args, &self.scope, &identity, project);
         let response = self.conformance.capture(
             self.case_base + self.accepted.len() as u16 + 1,
             command,
@@ -88,36 +77,18 @@ impl Journey<'_, '_> {
         project: &str,
         revision: u64,
         command: &'static str,
-        mut params: Value,
-        mut cli_args: Vec<String>,
+        params: Value,
+        cli_args: Vec<String>,
     ) -> Value {
-        // Match the real typed query lowering, including its optional defaults.
-        let fields = params.as_object_mut().unwrap();
-        fields.entry("limit").or_insert(json!(128));
-        fields.entry("cursor").or_insert(Value::Null);
-        if command == "projects.inspect" {
-            fields.entry("entity_id").or_insert(Value::Null);
-            fields.entry("bin_id").or_insert(Value::Null);
-        } else {
-            fields.entry("track_ids").or_insert(json!([]));
-            fields.entry("range").or_insert(Value::Null);
-        }
-        params["revision"] = json!(revision.to_string());
-        flag(&mut cli_args, "--project", project);
-        flag(&mut cli_args, "--revision", &revision.to_string());
-        if let Some(snapshot) = self.snapshot.take() {
-            params["replace_snapshot"] = json!(snapshot);
-            flag(&mut cli_args, "--replace-snapshot", &snapshot);
-        }
-        let mut selected = args(&["--access-profile", "topology"]);
-        selected.append(&mut cli_args);
-        // A query's expected_revision is absent (never JSON null).
-        let context = json!({"project":{"id":project}});
-        assert!(context["project"].get("expected_revision").is_none());
-        let response = self
-            .adapter
-            .invoke(&Invocation::new(command, params, context, selected))
-            .await;
+        let request = Invocation::project_projection(
+            command,
+            params,
+            cli_args,
+            project,
+            revision,
+            self.snapshot.take(),
+        );
+        let response = self.adapter.invoke(&request).await;
         // Select the complete first checkpoint explicitly; later checkpoints retain their
         // original equality oracles without creating unbounded repeated observations.
         if revision == 3 {

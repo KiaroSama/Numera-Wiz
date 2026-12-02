@@ -93,11 +93,7 @@ impl BrowserProjects<'_> {
         let bytes = base64::engine::general_purpose::STANDARD
             .decode(png.as_str().unwrap())
             .unwrap();
-        std::fs::write(
-            self.directory.join(format!("browser-project-{name}.png")),
-            bytes,
-        )
-        .unwrap();
+        std::fs::write(shared::Driver::screenshot_path(self, name), bytes).unwrap();
     }
     async fn painted(&self) {
         let painted = driver(
@@ -232,6 +228,9 @@ impl shared::Driver for BrowserProjects<'_> {
     }
     async fn screenshot(&mut self, name: &str) {
         self.capture(name).await;
+    }
+    fn screenshot_path(&self, name: &str) -> std::path::PathBuf {
+        self.directory.join(format!("browser-project-{name}.png"))
     }
     async fn observed(&mut self, command: &str) -> shared::Observation {
         let started = Instant::now();

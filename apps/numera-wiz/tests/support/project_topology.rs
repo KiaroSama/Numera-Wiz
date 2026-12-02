@@ -7,6 +7,8 @@ mod editing;
 mod output_contracts;
 #[path = "../../../../test-support/schema_validation.rs"]
 pub(super) mod schema_validation;
+#[path = "project_topology/track_lane_case.rs"]
+mod track_lane_case;
 use editing::journey;
 use nw_domain::commands::{MAX_RESULT_BYTES, ProjectRef, Request};
 use rmcp::{
@@ -55,6 +57,63 @@ impl Invocation {
             context,
             cli_args: args,
         }
+    }
+
+    fn scoped_write(
+        command: &'static str,
+        params: Value,
+        mut cli_args: Vec<String>,
+        scope: &str,
+        identity: &str,
+        project: Option<(&str, u64)>,
+    ) -> Self {
+        let mut context =
+            json!({"request_id":identity,"replay_scope":scope,"idempotency_key":identity});
+        let mut selected = args(&["--access-profile", "topology"]);
+        selected.append(&mut cli_args);
+        if let Some((id, base)) = project {
+            context["project"] = json!({"id":id,"expected_revision":base.to_string()});
+            flag(&mut selected, "--project", id);
+            flag(&mut selected, "--expected-revision", &base.to_string());
+        }
+        flag(&mut selected, "--replay-scope", scope);
+        flag(&mut selected, "--idempotency-key", identity);
+        flag(&mut selected, "--request-id", identity);
+        Self::new(command, params, context, selected)
+    }
+
+    fn project_projection(
+        command: &'static str,
+        mut params: Value,
+        mut cli_args: Vec<String>,
+        project: &str,
+        revision: u64,
+        previous_snapshot: Option<String>,
+    ) -> Self {
+        // Match the typed CLI query defaults in the SDK input.
+        let fields = params.as_object_mut().unwrap();
+        fields.entry("limit").or_insert(json!(128));
+        fields.entry("cursor").or_insert(Value::Null);
+        if command == "projects.inspect" {
+            fields.entry("entity_id").or_insert(Value::Null);
+            fields.entry("bin_id").or_insert(Value::Null);
+        } else {
+            fields.entry("track_ids").or_insert(json!([]));
+            fields.entry("range").or_insert(Value::Null);
+        }
+        params["revision"] = json!(revision.to_string());
+        flag(&mut cli_args, "--project", project);
+        flag(&mut cli_args, "--revision", &revision.to_string());
+        if let Some(snapshot) = previous_snapshot {
+            params["replace_snapshot"] = json!(snapshot);
+            flag(&mut cli_args, "--replace-snapshot", &snapshot);
+        }
+
+        let mut selected = args(&["--access-profile", "topology"]);
+        selected.append(&mut cli_args);
+        let context = json!({"project":{"id":project}});
+        assert!(context["project"].get("expected_revision").is_none());
+        Self::new(command, params, context, selected)
     }
 }
 fn bounded(value: &impl serde::Serialize) {
@@ -225,6 +284,33 @@ fn retain_receipts(all: &mut BTreeSet<String>, fresh: BTreeSet<String>) {
     }
 }
 
+async fn official_stdio(cli: &Cli) -> RunningService<RoleClient, ()> {
+    let mut command = cli.command();
+    command.args(["bridge", "--access-profile", "topology"]);
+    ().serve(TokioChildProcess::new(command).unwrap())
+        .await
+        .unwrap_or_else(|_| panic!("Topology official stdio startup failed"))
+}
+
+async fn official_http(
+    port: u16,
+    token: &str,
+    lifecycle: ClientLifecycleMode,
+) -> RunningService<RoleClient, ()> {
+    let transport = StreamableHttpClientTransport::with_client(
+        reqwest::Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .unwrap(),
+        StreamableHttpClientTransportConfig::with_uri(format!("http://127.0.0.1:{port}/mcp"))
+            .auth_header(token),
+    );
+    ().serve_with_lifecycle(transport, lifecycle)
+        .await
+        .unwrap_or_else(|_| panic!("Topology official HTTP startup failed"))
+}
+
 /// The caller bounds this entire phase to 120s inside its existing 20-minute job.
 /// Return the new private bearer solely for the caller's protected-log secret checks.
 pub async fn run(cli: &Cli, owner_scope: &str, port: u16, token_file: &Path) -> String {
@@ -272,12 +358,7 @@ pub async fn run(cli: &Cli, owner_scope: &str, port: u16, token_file: &Path) -> 
     );
     let cli_responses = output_contracts::capture(&cli_batch);
     cli_batch.finish().await;
-    let mut command = cli.command();
-    command.args(["bridge", "--access-profile", "topology"]);
-    let stdio = ()
-        .serve(TokioChildProcess::new(command).unwrap())
-        .await
-        .unwrap_or_else(|_| panic!("Topology official stdio startup failed"));
+    let stdio = official_stdio(cli).await;
     let stdio_adapter = Adapter::Sdk(&stdio);
     let mut stdio_batch =
         schema_validation::Batch::new(12, &case_ids(&[0]), stdio_adapter.schema_documents().await);
@@ -334,19 +415,7 @@ pub async fn run(cli: &Cli, owner_scope: &str, port: u16, token_file: &Path) -> 
             },
         ),
     ] {
-        let transport = StreamableHttpClientTransport::with_client(
-            reqwest::Client::builder()
-                .no_proxy()
-                .redirect(reqwest::redirect::Policy::none())
-                .build()
-                .unwrap(),
-            StreamableHttpClientTransportConfig::with_uri(format!("http://127.0.0.1:{port}/mcp"))
-                .auth_header(&token),
-        );
-        let http = ()
-            .serve_with_lifecycle(transport, lifecycle)
-            .await
-            .unwrap_or_else(|_| panic!("Topology official HTTP startup failed"));
+        let http = official_http(port, &token, lifecycle).await;
         let adapter = Adapter::Sdk(&http);
         let schemas = adapter.schema_documents().await;
         let base = if tag == "http-initialize" { 0 } else { 100 };
@@ -396,4 +465,17 @@ pub async fn run(cli: &Cli, owner_scope: &str, port: u16, token_file: &Path) -> 
     )
     .await;
     token
+}
+
+pub(super) async fn verify_track_lanes(cli: &Cli, port: u16, token: &str) {
+    let cli_observation = track_lane_case::run(Adapter::Cli(cli), "cli").await;
+
+    let stdio = official_stdio(cli).await;
+    let stdio_observation = track_lane_case::run(Adapter::Sdk(&stdio), "stdio-mcp").await;
+    stdio.cancel().await.unwrap();
+
+    let http = official_http(port, token, ClientLifecycleMode::Initialize).await;
+    let http_observation = track_lane_case::run(Adapter::Sdk(&http), "http-mcp").await;
+    http.cancel().await.unwrap();
+    track_lane_case::retain([cli_observation, stdio_observation, http_observation]);
 }

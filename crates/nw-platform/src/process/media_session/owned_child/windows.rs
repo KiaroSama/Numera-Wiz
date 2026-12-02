@@ -1,6 +1,10 @@
 //! Suspended launch, private Job and coordinator-owned overlapped output.
 mod input;
 mod launch_text;
+#[cfg(all(target_arch = "x86_64", any(test, feature = "wddm-preflight")))]
+mod probe;
+#[cfg(all(test, target_arch = "x86_64"))]
+pub(in crate::process::media_session) use probe::custody_cases;
 #[cfg(target_arch = "x86_64")]
 pub(super) mod window;
 use super::{
@@ -402,15 +406,11 @@ impl Attributes {
     fn pointer(&mut self) -> LPPROC_THREAD_ATTRIBUTE_LIST {
         self.storage.as_mut_ptr().cast()
     }
-    fn new(handles: &[HANDLE; 3]) -> Result<Self> {
-        Self::with_handles(PROC_THREAD_ATTRIBUTE_HANDLE_LIST, handles)
-    }
-
     #[expect(
         unsafe_code,
         reason = "Build one bounded aligned process-attribute list for exact retained OS handles"
     )]
-    fn with_handles<const N: usize>(attribute: u32, handles: &[HANDLE; N]) -> Result<Self> {
+    fn with_handles(attribute: u32, handles: &[HANDLE]) -> Result<Self> {
         let mut size = 0;
         // SAFETY: documented zero-buffer sizing query; no list exists yet.
         let sized = unsafe { InitializeProcThreadAttributeList(ptr::null_mut(), 1, 0, &mut size) };
@@ -466,6 +466,9 @@ pub(in crate::process::media_session) struct OwnedChild {
     process: Handle,
     thread: Handle,
     stdin: Handle,
+    query_input: Handle,
+    #[cfg(all(test, target_arch = "x86_64"))]
+    sentinel: Handle,
     outputs: [OutputPipe; 2],
     spawned: bool,
     assigned: bool,
@@ -480,6 +483,9 @@ impl OwnedChild {
             process: Handle::default(),
             thread: Handle::default(),
             stdin: Handle::default(),
+            query_input: Handle::default(),
+            #[cfg(all(test, target_arch = "x86_64"))]
+            sentinel: Handle::default(),
             outputs: [OutputPipe::new(), OutputPipe::new()],
             spawned: false,
             assigned: false,
@@ -496,7 +502,7 @@ impl OwnedChild {
         program: &Path,
         args: &[String],
     ) -> Result<(OutputReader, OutputReader)> {
-        self.launch_with_input(program, args, None)
+        self.launch_with_input(program, args, None, None)
     }
 
     pub(in crate::process::media_session) fn launch_seekable(
@@ -505,7 +511,7 @@ impl OwnedChild {
         args: &[String],
         held: &held::Input,
     ) -> Result<(OutputReader, OutputReader)> {
-        self.launch_with_input(program, args, Some(held))
+        self.launch_with_input(program, args, Some(held), None)
     }
 
     #[expect(
@@ -517,6 +523,7 @@ impl OwnedChild {
         program: &Path,
         args: &[String],
         held: Option<&held::Input>,
+        worker_pin: Option<&held::ExecutablePin>,
     ) -> Result<(OutputReader, OutputReader)> {
         let application = wide(program.as_os_str())?;
         let cwd = wide(
@@ -555,12 +562,19 @@ impl OwnedChild {
             held.revalidate_source()?;
         }
         self.stdin = input::prepare(held.and_then(held::Input::stdin_file))?;
-        let handles = [
+        let mut handles = [
             self.stdin.raw()?,
             self.outputs[0].writer.raw()?,
             self.outputs[1].writer.raw()?,
+            ptr::null_mut(),
         ];
-        let mut attributes = Attributes::new(&handles)?;
+        let handles = if self.query_input.absent() {
+            &handles[..3]
+        } else {
+            handles[3] = self.query_input.raw()?;
+            &handles[..]
+        };
+        let mut attributes = Attributes::with_handles(PROC_THREAD_ATTRIBUTE_HANDLE_LIST, handles)?;
         let mut startup = STARTUPINFOEXW::default();
         startup.StartupInfo.cb = std::mem::size_of::<STARTUPINFOEXW>() as u32;
         startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
@@ -578,11 +592,13 @@ impl OwnedChild {
             if unsafe { SetHandleInformation(*handle, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT) }
                 == 0
             {
-                Err(failure("stdio inheritance", last_code()))
+                Err(failure("explicit handle inheritance", last_code()))
             } else {
                 Ok(())
             }
         });
+        #[cfg(all(test, target_arch = "x86_64"))]
+        let inherited = inherited.and_then(|()| probe::arm_sentinel(&self.sentinel));
         let launched = inherited.and_then(|()| {
             // SAFETY: all strings, environment, attribute backing and handles
             // are stable. No application code executes before Job assignment.
@@ -616,7 +632,14 @@ impl OwnedChild {
         let stdin_close = self.stdin.close();
         let stdout_close = self.outputs[0].writer.close();
         let stderr_close = self.outputs[1].writer.close();
-        if stdin_close.is_ok() && stdout_close.is_ok() && stderr_close.is_ok() {
+        let query_close = self.query_input.close();
+        #[cfg(all(test, target_arch = "x86_64"))]
+        let query_close = query_close.and(self.sentinel.close());
+        if stdin_close.is_ok()
+            && stdout_close.is_ok()
+            && stderr_close.is_ok()
+            && query_close.is_ok()
+        {
             super::super::super::INHERITANCE_UNCERTAIN.store(false, Ordering::Release);
         }
         drop(guard);
@@ -624,6 +647,7 @@ impl OwnedChild {
         stdin_close?;
         stdout_close?;
         stderr_close?;
+        query_close?;
         // SAFETY: exact retained suspended primary and live private Job.
         if unsafe { AssignProcessToJobObject(self.job.raw()?, self.process.raw()?) } == 0 {
             return Err(failure("AssignProcessToJobObject", last_code()));
@@ -631,6 +655,9 @@ impl OwnedChild {
         self.assigned = true;
         if let Some(held) = held {
             held.revalidate_before_resume()?;
+        }
+        if let Some(worker) = worker_pin {
+            worker.revalidate()?;
         }
         // SAFETY: this is the original CREATE_SUSPENDED primary thread. Only a
         // previous count of1 proves our single resume enabled execution.
@@ -749,16 +776,23 @@ impl OwnedChild {
         let first = self.outputs[0].pump(cancel);
         let diagnostics = &mut self.outputs[1];
         let second = diagnostics.pump(cancel && diagnostics.sender.is_none());
-        first.and(second)
+        #[cfg(all(test, target_arch = "x86_64"))]
+        let second = second.and(self.sentinel.close());
+        first.and(second).and(self.query_input.close())
     }
     pub(in crate::process::media_session) fn outputs_settled(&self) -> bool {
         self.outputs.iter().all(OutputPipe::settled)
     }
     pub(in crate::process::media_session) fn settled(&self) -> bool {
+        #[cfg(all(test, target_arch = "x86_64"))]
+        if !self.sentinel.absent() {
+            return false;
+        }
         self.process.absent()
             && self.thread.absent()
             && self.job.absent()
             && self.stdin.absent()
+            && self.query_input.absent()
             && (!self.spawned || (self.exit.is_some() && self.tree_empty))
     }
 }

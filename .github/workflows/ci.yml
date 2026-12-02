@@ -1277,6 +1277,7 @@ jobs:
       NW_SCHEMA_VALIDATOR_SOURCE: ${{ github.event.pull_request.head.sha || github.sha }}
       NW_SCHEMA_VALIDATOR_TARGET: x86_64-unknown-linux-gnu
       NW_HOSTED_FIXTURE_RECEIPT: ${{ github.workspace }}/target/owner-evidence/capability-cache-receipt.json
+      NW_TRACK_LANE_MACHINE_EVIDENCE: ${{ github.workspace }}/target/track-lane-machine.json
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -1319,6 +1320,12 @@ jobs:
           cargo tree --locked --manifest-path xtask/schema-validator/Cargo.toml --format '{p} {l}' --prefix none > "$NW_SCHEMA_VALIDATOR_EVIDENCE_DIR/dependency-licenses.txt"
       - name: Exercise actual typed CLI and official SDK transport media parity
         run: cargo test --locked -p numera-wiz --test owner_media -- --ignored --nocapture
+      - name: Retain verified machine track lane receipts
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: numera-track-lanes-machine
+          path: ${{ env.NW_TRACK_LANE_MACHINE_EVIDENCE }}
+          if-no-files-found: error
       - name: Retain actual owner diagnostics
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

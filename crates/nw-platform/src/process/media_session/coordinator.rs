@@ -6,6 +6,8 @@ pub(super) struct CoordinatorState {
     executable: Option<SourceStamp>,
     #[cfg(windows)]
     pub(super) held: Option<held::Input>,
+    #[cfg(all(windows, target_arch = "x86_64", feature = "wddm-preflight"))]
+    pub(super) wddm: Option<held::probe::Observer>,
     relays: Option<OwnedInputRelaySet>,
     child: Option<OwnedChild>,
     stdout: Option<OutputTask>,
@@ -34,6 +36,8 @@ pub(super) fn coordinator(shared: Arc<Shared>) -> CoordinatorDone {
         executable: None,
         #[cfg(windows)]
         held: None,
+        #[cfg(all(windows, target_arch = "x86_64", feature = "wddm-preflight"))]
+        wddm: None,
         relays: None,
         child: None,
         stdout: None,
@@ -287,6 +291,11 @@ pub(super) async fn drive_invocation(
             relays.observe()?;
         }
         observe_child(shared, state)?;
+        #[cfg(all(windows, target_arch = "x86_64", feature = "wddm-preflight"))]
+        if let Some(observer) = state.wddm.as_mut() {
+            let source = state.child.as_ref().filter(|_| state.exit.is_none());
+            observer.tick(source, shared.cancel.is_cancelled()).await;
+        }
         // Termination requested by this session can already have signaled the
         // child. Keep the recorded cause when interpreting that exit status.
         if shared.cancel.is_cancelled() {
@@ -314,6 +323,7 @@ pub(super) async fn drive_invocation(
             && state.stdout.is_none()
             && state.stderr.is_none()
             && state.relays.as_ref().is_none_or(OwnedInputRelaySet::joined)
+            && probe_settled(state)
         {
             return Ok(());
         }
@@ -476,6 +486,10 @@ async fn settle(shared: &Shared, state: &mut CoordinatorState) {
             shared.fail(cause);
             registry::uncertain(shared.id);
         }
+        #[cfg(all(windows, target_arch = "x86_64", feature = "wddm-preflight"))]
+        if let Some(observer) = state.wddm.as_mut() {
+            observer.tick(None, true).await;
+        }
         observe_tasks(shared, state).await;
         if let Some(relays) = state.relays.as_mut()
             && let Err(cause) = relays.observe()
@@ -507,7 +521,13 @@ async fn settle(shared: &Shared, state: &mut CoordinatorState) {
                 }
             }
         }
-        if workers && child && native_outputs && state.stdout.is_none() && state.stderr.is_none() {
+        if workers
+            && child
+            && native_outputs
+            && state.stdout.is_none()
+            && state.stderr.is_none()
+            && probe_settled(state)
+        {
             if let Some(relays) = state.relays.as_mut()
                 && let Err(cause) = relays.cleanup()
             {
@@ -519,6 +539,21 @@ async fn settle(shared: &Shared, state: &mut CoordinatorState) {
             break;
         }
         tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+fn probe_settled(state: &CoordinatorState) -> bool {
+    #[cfg(all(windows, target_arch = "x86_64", feature = "wddm-preflight"))]
+    {
+        state
+            .wddm
+            .as_ref()
+            .is_none_or(held::probe::Observer::settled)
+    }
+    #[cfg(not(all(windows, target_arch = "x86_64", feature = "wddm-preflight")))]
+    {
+        let _ = state;
+        true
     }
 }
 

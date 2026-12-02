@@ -1,4 +1,7 @@
 //! Hosted process fault fixture, never part of the ordinary package.
+#[cfg(all(windows, target_arch = "x86_64"))]
+#[path = "nw-process-fixture/custody.rs"]
+mod custody;
 #[cfg(windows)]
 #[path = "nw-process-fixture/held.rs"]
 mod held;
@@ -6,9 +9,13 @@ mod held;
 mod relay;
 use std::io::Write;
 fn main() -> std::process::ExitCode {
+    let args = std::env::args().collect::<Vec<_>>();
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    if args.get(1).is_some_and(|mode| mode == "wddm-custody") {
+        return custody::verify(&args);
+    }
     nw_platform::init_logging();
     tracing::info!("Hosted process fixture starting");
-    let args = std::env::args().collect::<Vec<_>>();
     match args.get(1).map(String::as_str) {
         #[cfg(windows)]
         Some("held-seekable") => held::run(&args),

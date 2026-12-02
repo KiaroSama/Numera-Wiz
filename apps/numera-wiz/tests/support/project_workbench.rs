@@ -1,6 +1,8 @@
 //! Shared actual-input journey. Adapters send OS/WebDriver input; queries only observe.
 #[path = "project_workbench/clip_groups.rs"]
 mod clip_groups;
+#[path = "project_workbench/track_input.rs"]
+mod track_input;
 #[path = "project_workbench/track_lanes.rs"]
 mod track_lanes;
 use clip_groups::clip_group_journey;
@@ -93,6 +95,7 @@ pub trait Driver {
     fn key(&mut self, key: Key) -> impl Future<Output = ()>;
     fn replace(&mut self, text: &str) -> impl Future<Output = ()>;
     fn screenshot(&mut self, name: &str) -> impl Future<Output = ()>;
+    fn screenshot_path(&self, name: &str) -> std::path::PathBuf;
     fn observed(&mut self, command: &str) -> impl Future<Output = Observation>;
     fn loaded(&mut self, reads: usize) -> impl Future<Output = ()>;
     fn no_cleanup_submission(&mut self) -> impl Future<Output = ()>;
@@ -253,6 +256,14 @@ async fn field<D: Driver>(driver: &mut D, text: &str) {
     driver.key(Key::Tab).await;
     driver.replace(text).await;
 }
+async fn focus_finite_rgba<D: Driver>(driver: &mut D) {
+    driver.click(316, SOURCE_TABS_Y).await;
+    if !driver.browser() {
+        // The native tab paints the field as focus is transferred. Click the
+        // actual editor before sending Select All to replace its default.
+        driver.click(432, 199).await;
+    }
+}
 async fn move_selected<D: Driver>(driver: &mut D, capture_first: bool) -> Observation {
     if capture_first {
         driver.screenshot("selected-solid-before-move").await;
@@ -291,17 +302,16 @@ async fn select_clip<D: Driver>(driver: &mut D, row: usize) {
 }
 async fn select_track<D: Driver>(
     driver: &mut D,
-    bin_rows: u32,
-    track_row: u32,
+    current_row: usize,
+    next_row: usize,
     reads: usize,
     evidence: &str,
 ) {
-    // The two-bin capture puts the first track at y429. Allow four extra
-    // pixels beyond the measured 64-pixel bin row for the registered label.
-    let y = 429 + (bin_rows - 2) * 68 + track_row * 44;
     driver.screenshot(evidence).await;
+    let (x, y) =
+        track_input::target(&driver.screenshot_path(evidence), current_row, next_row).await;
     driver.mark().await;
-    driver.click(55, y).await;
+    driver.click(x, y).await;
     driver.observed("projects.list").await;
     driver.loaded(reads).await;
 }
@@ -323,7 +333,7 @@ async fn source_picker<D: Driver>(driver: &mut D, expected_assets: &[String]) ->
     driver.reveal_sources().await;
     driver.click(420, SOURCE_TABS_Y).await;
     driver.mark().await;
-    driver.click(380, 176).await;
+    driver.click(363, 200).await;
     assert_eq!(driver.observed("assets.list").await.code, "OK");
     let assets = read(driver, "assets.list", json!({"limit":PAGE}), None).await;
     assert_eq!(ids(&assets), expected_assets);
@@ -335,7 +345,7 @@ async fn source_picker<D: Driver>(driver: &mut D, expected_assets: &[String]) ->
     let asset_id = id(&rows[row]["id"]);
     driver.mark().await;
     let row = row as u32;
-    driver.click(390, 205 + row * 23).await;
+    driver.click(380, 227 + row * 27).await;
     let inspected = driver.observed("assets.inspect").await;
     assert_eq!(inspected.code, "OK");
     if driver.browser() {
@@ -350,7 +360,7 @@ async fn source_picker<D: Driver>(driver: &mut D, expected_assets: &[String]) ->
     assert_eq!(streams[0]["kind"], "video");
     let physical = streams[0]["index"].as_u64().unwrap() as u32;
     // First real video stream follows the three inspected-source rows.
-    driver.click(330, 323).await;
+    driver.click(330, 370).await;
     driver.screenshot("registered-source-picker").await;
     (asset_id, physical)
 }
@@ -358,32 +368,29 @@ async fn place_registered<D: Driver>(driver: &mut D) -> Observation {
     driver.mark().await;
     let browser = driver.browser();
     let values = ["0", "1", "1", "1", "0", "1"];
+    driver.reveal_sources().await;
     if browser {
-        driver.reveal_sources().await;
-        driver.click(330, 323).await;
-        for ((x, y), value) in [
-            (445, 392),
-            (545, 392),
-            (442, 415),
-            (542, 415),
-            (481, 438),
-            (580, 438),
-        ]
-        .into_iter()
-        .zip(values)
-        {
+        driver.click(330, 370).await;
+        for (x, y, index) in [
+            (445, 425, 0),
+            (545, 425, 1),
+            (542, 451, 3),
+            (481, 479, 4),
+            (580, 479, 5),
+            (443, 451, 2),
+        ] {
             // Focusing a field scrolls it into view. Reset before the next
             // independent pointer hit so its coordinates use the same form origin.
             driver.reveal_sources().await;
             driver.click(x, y).await;
-            driver.replace(value).await;
+            driver.replace(values[index]).await;
         }
-        driver.reveal_sources().await;
+        // The last typed end numerator reveals the full Place button.
         driver.screenshot("registered-source-form").await;
-        driver.click(350, 461).await;
+        driver.click(353, 373).await;
     } else {
         // The native picker shows the first field here before focus scrolls.
-        driver.click(445, 392).await;
+        driver.click(445, 425).await;
         driver.replace(values[0]).await;
         for value in &values[1..] {
             field(driver, value).await;
@@ -544,7 +551,7 @@ pub async fn run<D: Driver>(driver: &mut D, name: &str) {
     }
     driver.screenshot("sequence").await;
     driver.click(318, TIMELINE_TOOLBAR_Y).await;
-    driver.click(316, SOURCE_TABS_Y).await;
+    focus_finite_rgba(driver).await;
     driver.replace("0.2, 0.4, 0.8, 1").await;
     for value in ["4", "1", "0", "1", "4", "1", "0", "1"] {
         field(driver, value).await;
@@ -564,10 +571,9 @@ pub async fn run<D: Driver>(driver: &mut D, name: &str) {
     let initial = entity(driver, &graph, &graph.left).await;
     clip_at(&initial, 0, 4, 0, 4);
     let source_id = id(&initial["source_id"]);
-    assert_eq!(
-        entity(driver, &graph, &source_id).await["source_kind"],
-        "solid_color"
-    );
+    let solid = entity(driver, &graph, &source_id).await;
+    assert_eq!(solid["source_kind"], "solid_color");
+    assert_eq!(solid["rgba"], json!([0.2, 0.4, 0.8, 1.0]));
     let moved = move_selected(driver, true).await;
     assert_eq!(moved.code, "OK", "clips.move");
     driver.loaded(8).await;
@@ -671,7 +677,7 @@ pub async fn run<D: Driver>(driver: &mut D, name: &str) {
         left_start = 4;
         clip_at(&entity(driver, &graph, &graph.left).await, 4, 6, 0, 2);
     }
-    select_track(driver, 2, 1, 6, "tracks-before-source-selection").await;
+    select_track(driver, 0, 1, 6, "tracks-before-source-selection").await;
     if driver.browser() {
         driver.click(318, TIMELINE_TOOLBAR_Y).await;
         let denied = place_registered(driver).await;
@@ -701,7 +707,7 @@ pub async fn run<D: Driver>(driver: &mut D, name: &str) {
     assert_eq!(binding["asset_id"], asset);
     assert_eq!(binding["stream_index"], physical);
     evidence.push(json!({"registered_clip":registered_clip,"source_binding":binding}));
-    select_track(driver, 3, 0, 8, "tracks-before-solid-selection").await;
+    select_track(driver, 1, 0, 8, "tracks-before-solid-selection").await;
     select_clip(driver, 0).await;
     let captured_revision = graph.revision.clone();
     let competing = external_move(driver, &graph).await;
@@ -758,7 +764,7 @@ pub async fn run<D: Driver>(driver: &mut D, name: &str) {
     );
     let final_solid = entity(driver, &graph, &graph.left).await;
     driver.screenshot("reopened-project").await;
-    select_track(driver, 3, 1, 8, "tracks-before-reopened-source-selection").await;
+    select_track(driver, 0, 1, 8, "tracks-before-reopened-source-selection").await;
     assert_eq!(
         ids(&viewport(driver, &graph, &graph.source_track).await),
         vec![registered_id.clone()]

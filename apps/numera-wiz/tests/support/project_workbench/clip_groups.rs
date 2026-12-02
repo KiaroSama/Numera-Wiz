@@ -3,7 +3,8 @@ use super::*;
 
 async fn place_group_solid<D: Driver>(driver: &mut D, start: &str) -> Observation {
     driver.click(318, TIMELINE_TOOLBAR_Y).await;
-    driver.click(316, SOURCE_TABS_Y).await; // Selecting Finite solid focuses the RGBA input.
+    driver.reveal_sources().await;
+    focus_finite_rgba(driver).await;
     driver.screenshot("group-solid-focused").await;
     driver.replace("0.7, 0.3, 0.2, 1").await;
     for value in ["1", "1", "0", "1", "1", "1", start, "1"] {
@@ -64,7 +65,7 @@ async fn group_clip<D: Driver>(
 pub(super) async fn clip_group_journey<D: Driver>(driver: &mut D, graph: &mut Graph, name: &str) {
     let started = Instant::now();
     let mut evidence = Vec::new();
-    select_track(driver, 3, 0, 8, "group-before-solid-track").await;
+    select_track(driver, 1, 0, 8, "group-before-solid-track").await;
     let original = ids(&viewport(driver, graph, &graph.solid_track).await);
     assert_eq!(original, vec![graph.left.clone()]);
     let mut clips = Vec::new();
@@ -88,6 +89,7 @@ pub(super) async fn clip_group_journey<D: Driver>(driver: &mut D, graph: &mut Gr
         assert!(clip["link_group_id"].is_null());
         let binding = entity(driver, graph, &id(&clip["source_id"])).await;
         assert_eq!(binding["source_kind"], "solid_color");
+        assert_eq!(binding["rgba"], json!([0.7, 0.3, 0.2, 1.0]));
         clips.push(clip);
         bindings.push(binding);
         known = current;

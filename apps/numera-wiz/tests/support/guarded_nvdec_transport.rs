@@ -116,22 +116,28 @@ async fn typed_cli(cli: &Cli, asset: &Asset, scoped: bool, compute: bool) -> (Va
     if compute {
         args.extend(["--gpu-device", DEVICE]);
     }
-    cli.human(&args).await
+    let (response, status) = cli.human(&args).await;
+    let cli_id = response["request_id"]
+        .as_str()
+        .and_then(|id| id.strip_prefix("cli-"))
+        .expect("Typed preview must return its generated CLI request ID");
+    validate_id(cli_id).expect("Generated CLI request ID must have a canonical UUID suffix");
+    (response, status)
 }
 
 fn assert_same_response(mut actual: Value, mut expected: Value) {
     for response in [&mut actual, &mut expected] {
-        // Human CLI assigns its request ID. The wire clients verify exact IDs.
-        validate_id(
-            response
-                .as_object_mut()
-                .unwrap()
-                .remove("request_id")
-                .unwrap()
+        // The transport helpers already verified the CLI-generated or exact wire request ID.
+        let request_id = response
+            .as_object_mut()
+            .unwrap()
+            .remove("request_id")
+            .unwrap();
+        assert!(
+            request_id
                 .as_str()
-                .unwrap(),
-        )
-        .unwrap();
+                .is_some_and(|id| (1..=128).contains(&id.len()))
+        );
         assert!(response.get("receipt_id").is_none());
     }
     assert!(
@@ -225,9 +231,11 @@ pub(super) async fn verify(directory: &Path) {
         frame: 0,
         compute: None,
     };
-    let cpu = Request::query(COMMAND, serde_json::to_value(&input).unwrap());
+    let mut cpu = Request::query(COMMAND, serde_json::to_value(&input).unwrap());
+    cpu.request_id = "guarded-nvdec-transport-cpu".into();
     input.compute = Some(nvdec::ComputePolicy::required(DEVICE).unwrap());
-    let required = Request::query(COMMAND, serde_json::to_value(input).unwrap());
+    let mut required = Request::query(COMMAND, serde_json::to_value(input).unwrap());
+    required.request_id = "guarded-nvdec-transport-required".into();
     let (baseline, status) = typed_cli(&cli, &asset, false, false).await;
     assert_eq!(status, 0, "{baseline}");
     assert_eq!(baseline["ok"], true);

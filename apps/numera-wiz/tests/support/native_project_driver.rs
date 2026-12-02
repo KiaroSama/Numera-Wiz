@@ -77,6 +77,10 @@ impl project_workbench::Driver for NativeProjects<'_> {
     async fn click(&mut self, x: u32, y: u32) {
         click(self.window, &x.to_string(), &y.to_string()).await;
     }
+    async fn reveal_sources(&mut self) {
+        input(&["mousemove", "--window", self.window, "600", "300"]).await;
+        input(&["click", "--repeat", "12", "--delay", "20", "4"]).await;
+    }
     async fn drag(&mut self, from: (u32, u32), to: (u32, u32)) {
         input(&[
             "mousemove",
@@ -122,11 +126,10 @@ impl project_workbench::Driver for NativeProjects<'_> {
         }
     }
     async fn screenshot(&mut self, name: &str) {
-        screenshot(
-            self.window,
-            &self.evidence.join(format!("native-project-{name}.png")),
-        )
-        .await;
+        screenshot(self.window, &self.screenshot_path(name)).await;
+    }
+    fn screenshot_path(&self, name: &str) -> std::path::PathBuf {
+        self.evidence.join(format!("native-project-{name}.png"))
     }
     async fn observed(&mut self, command: &str) -> project_workbench::Observation {
         let started = Instant::now();

@@ -63,6 +63,15 @@ Windows FFmpeg peak pagefile counter. Per-process VRAM and whole-process-tree
 RSS remain unmeasured by this case. Missing or mismatched device readings
 leave the resource case unexercised.
 
+The optional `owner-wddm-local-memory-observation.json` records Windows
+local-segment usage for the still-active, owned FFmpeg control after the
+other process has closed. A successful record binds the observation to the
+verified candidate, preflight receipts, executable, fixture and NVIDIA
+device. The diagnostic also records when a sample is unavailable. The
+existing device-wide memory and release checks keep their own results. If the
+observer's Windows Job cannot close, the supervisor withholds closure for the
+whole control run.
+
 A separate native owner
 exercise runs the reviewed CPU export route, attempts cancellation while a
 second accepted job is active, checks completed-output preservation, and

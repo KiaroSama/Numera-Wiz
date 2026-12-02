@@ -630,6 +630,12 @@ pub(super) async fn run(
     )
     .await
     .expect("Whole public topology transport phase exceeded 120 seconds");
+    tokio::time::timeout(
+        Duration::from_secs(60),
+        project_topology::verify_track_lanes(cli, port, &topology_bearer),
+    )
+    .await
+    .expect("Cross-lane transport phase exceeded 60 seconds");
     let status = cli.query("logs.status", json!({})).await;
     assert_eq!(status["configured"], true);
     assert_eq!(status["writer_healthy"], true);
