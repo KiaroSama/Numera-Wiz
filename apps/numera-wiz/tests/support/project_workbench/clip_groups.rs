@@ -100,21 +100,13 @@ pub(super) async fn clip_group_journey<D: Driver>(driver: &mut D, graph: &mut Gr
     assert_eq!(page["items"][1]["id"], clips[1]["id"]);
     driver.screenshot("group-two-ui-placed-solids").await;
     let seed_targets = [(1035, 233), (1035, 330)];
-    let link_target = (!driver.browser()).then_some((1228, 465));
-    let unlink_target = (!driver.browser()).then_some((1278, 465));
+    let link_target = (1228, 465);
+    let unlink_target = (1278, 465);
     for (x, y) in seed_targets {
         driver.click(x, y).await;
     }
     driver.screenshot("group-two-seeds-selected").await;
-    let linked = if let Some((x, y)) = link_target {
-        activate(driver, x, y, "clips.link", 0).await
-    } else {
-        driver.click(1298, 351).await;
-        tab(driver, 5).await;
-        driver.mark().await;
-        driver.key(Key::Space).await;
-        driver.observed("clips.link").await
-    };
+    let linked = activate(driver, link_target.0, link_target.1, "clips.link", 0).await;
     assert_eq!(
         linked.expected_revision.as_deref(),
         Some(graph.revision.as_str())
@@ -133,15 +125,7 @@ pub(super) async fn clip_group_journey<D: Driver>(driver: &mut D, graph: &mut Gr
     driver.screenshot("group-linked").await;
     // Accepted revision cleared seeds. The inspected linked clip remains, and
     // Unlink must expand its component.
-    let unlinked = if let Some((x, y)) = unlink_target {
-        activate(driver, x, y, "clips.unlink", 0).await
-    } else {
-        driver.click(1298, 351).await;
-        tab(driver, 4).await;
-        driver.mark().await;
-        driver.key(Key::Space).await;
-        driver.observed("clips.unlink").await
-    };
+    let unlinked = activate(driver, unlink_target.0, unlink_target.1, "clips.unlink", 0).await;
     assert_eq!(
         unlinked.expected_revision.as_deref(),
         Some(graph.revision.as_str())
@@ -209,11 +193,8 @@ pub(super) async fn clip_group_journey<D: Driver>(driver: &mut D, graph: &mut Gr
     }
     driver.screenshot("group-reopened-unlinked").await;
     assert!(evidence.len() <= 8);
-    let input_targets = if let (Some(link), Some(unlink)) = (link_target, unlink_target) {
-        json!({"selection_rows":seed_targets,"link":link,"unlink":unlink})
-    } else {
-        json!({"selection_rows":seed_targets,"link":"split numerator then five Tabs and Space","unlink":"split numerator then four Tabs and Space"})
-    };
+    let input_targets =
+        json!({"selection_rows":seed_targets,"link":link_target,"unlink":unlink_target});
     driver.write("link-unlink", &json!({"schema_version":1,"identity":driver.metadata(),"elapsed_ms":started.elapsed().as_millis().to_string(),"project_id":graph.project,"revision":graph.revision,"sequence_id":graph.sequence,"track_id":graph.solid_track,"clips_before":clips,"source_bindings":bindings,"group_id_restored_exactly_by_undo":group,"observations":evidence,"input_targets":input_targets,"oracle":"Actual OS/WebDriver placements, selection, Link, Unlink, Undo and Redo; independent canonical entity/source queries; actual application/page reopen","source_variant":"two finite solid_color bindings on one video track","not_qualified":["mixed registered audio/video","direct-link components","cross-track selection input","full C_M1","decoded preview","full editor","full v1"]}));
     track_lanes::run(driver, graph, &clips[0]).await;
 }

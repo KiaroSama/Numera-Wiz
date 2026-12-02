@@ -1,7 +1,5 @@
 //! Real two-source cleanup batches through the typed CLI and official SDK transports.
 //! Hosted CI only: no subprocess, media or application execution belongs in local authoring.
-#[path = "support/box_blur.rs"]
-mod box_blur;
 #[path = "../../../test-support/media.rs"]
 mod fixture;
 #[path = "support/font_track_addition.rs"]
@@ -61,6 +59,8 @@ macro_rules! finished {
         }
     }};
 }
+#[path = "support/box_blur.rs"]
+mod box_blur;
 #[path = "support/contact_sheet.rs"]
 mod contact_sheet;
 #[path = "support/cover_add.rs"]
