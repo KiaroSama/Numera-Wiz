@@ -320,16 +320,18 @@ fn entity_definitions(defs: &mut Map<String, Value>) {
         "EntityReference".into(),
         object([("role", string()), ("target", reference("Id"))]),
     );
-    defs.insert(
-        "SequenceSettings".into(),
-        object([
-            ("width", uint32()),
-            ("height", uint32()),
-            ("frame_rate", reference("Rational")),
-            ("sample_rate", uint32()),
-            ("audio_layout", string()),
-        ]),
-    );
+    let mut sequence_settings = object([
+        ("width", uint32()),
+        ("height", uint32()),
+        ("frame_rate", reference("Rational")),
+        ("sample_rate", uint32()),
+        ("audio_layout", string()),
+    ]);
+    sequence_settings["properties"]["composition"] = json!({
+        "const":"encoded_rgb8_straight_source_over_v1",
+        "description":"Generated solids use encoded RGB8 straight alpha over an opaque background."
+    });
+    defs.insert("SequenceSettings".into(), sequence_settings);
     defs.insert(
         "BinEntity".into(),
         extend(

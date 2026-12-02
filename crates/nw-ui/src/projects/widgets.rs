@@ -246,6 +246,7 @@ impl WizApp {
                     }
                 }
                 self.live_viewport_controls(ui, &group);
+                self.gap_navigation_controls(ui, &group);
             });
         });
         if toggle_lanes {
@@ -518,6 +519,13 @@ impl WizApp {
                                     Err(error) => self.error = Some(error),
                                 }
                             }
+                            ui.checkbox(
+                                &mut self.projects.forms.straight_alpha,
+                                "Straight-alpha solids (RGB8)",
+                            )
+                            .on_hover_text(
+                                "Composite one translucent solid over an opaque solid or black.",
+                            );
                         });
                         self.project_status(ui);
                     });

@@ -100,6 +100,26 @@ macro_rules! project_sdk {
         assert_eq!(source["entity"]["content_sha256"],$asset["identity"]["sha256"]);
         assert_eq!(source["entity"]["extent_verification"],"pending");
         assert!(source["entity"].get("identity").is_none() && source["entity"].get("probe").is_none());
+        let sequence_id = &sequence["created"]["sequence_id"];
+        let track = &sequence["created"]["tracks"][0]["id"];
+        call!($client, "clips.place", json!({
+            "sequence_id":sequence_id, "track_id":track,
+            "source":{"kind":"solid_color","rgba":[0,0,0,1],"duration":{"num":"1","den":"1"}},
+            "source_range":{"start":{"num":"0","den":"1"},"end":{"num":"1","den":"1"}},
+            "sequence_start":{"num":"2","den":"1"},"collision":"reject"
+        }), json!({
+            "project":{"id":id,"expected_revision":"2"},"replay_scope":$scope,
+            "idempotency_key":format!("gap-tail-{}",$tag)
+        }));
+        let gap_input = json!({
+            "sequence_id":sequence_id,"track_id":track,"revision":"3",
+            "direction":"next","at":{"num":"0","den":"1"}
+        });
+        let gap = call!($client, "timeline.navigate_gap", gap_input, json!({"project":{"id":id}}));
+        assert_eq!(gap, json!({
+            "project_id":id,"selection":gap_input,
+            "gap":{"start":{"num":"1","den":"1"},"end":{"num":"2","den":"1"}}
+        }));
         json!({"start":inspected["entity"]["sequence_start"],"duration":inspected["entity"]["duration"],"source_range":inspected["entity"]["source_range"],"content_sha256":source["entity"]["content_sha256"],"stream_index":source["entity"]["stream_index"],"media_kind":source["entity"]["media_kind"]})
     }};
 }
@@ -201,4 +221,5 @@ async fn cli_and_both_official_mcp_transports_share_real_verified_jobs() {
     project_captions::verify(&cli, &media, &scope).await;
     registered_inventory::verify(&cli, &media, &scope).await;
     guarded_nvdec_transport::verify(media.directory.path()).await;
+    project_render::straight_alpha::verify(&cli, &media, &scope).await;
 }

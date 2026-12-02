@@ -16,6 +16,8 @@ mod monitor;
 mod motion;
 #[path = "native_preview.rs"]
 mod native_preview;
+#[path = "project_render/straight_alpha.rs"]
+pub mod straight_alpha;
 
 pub use compiler::review;
 pub use monitor::registered_timeline_frame;

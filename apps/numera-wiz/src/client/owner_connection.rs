@@ -8,6 +8,27 @@ use std::{process::Stdio, time::Duration};
 use tokio::sync::watch;
 
 impl NativeClient {
+    /// Release this launcher's lease through the already attached owner.
+    pub(crate) async fn release_public_launcher_lease(&self, id: &str) {
+        let Some(record) = self.cached.lock().await.clone() else {
+            return;
+        };
+        let response = tokio::time::timeout(Duration::from_secs(1), async {
+            let response = self
+                .http
+                .post(format!("http://127.0.0.1:{}/internal/lease", record.port))
+                .bearer_auth(&record.bearer)
+                .json(&serde_json::json!({"id":id,"release":true}))
+                .send()
+                .await?;
+            bounded_json(response).await
+        })
+        .await;
+        if !matches!(response, Ok(Ok(reply)) if reply["ok"] == true) {
+            tracing::warn!(target: crate::client::LOG_TARGET, "Public launcher lease release was not acknowledged");
+        }
+    }
+
     pub async fn attach(&self) -> Result<OwnerRecord> {
         self.credential.ensure_open()?;
         if let Some(record) = self.cached.lock().await.clone() {

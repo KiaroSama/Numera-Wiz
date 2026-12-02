@@ -96,6 +96,7 @@ fn frame(time: Rational, rate: Rational) -> Result<u64> {
 }
 
 pub fn export(capture: &MixedCapture, track_id: &EntityId) -> Result<OtioExport> {
+    super::require_opaque_exchange(capture)?;
     capture.range.validate()?;
     let track = capture
         .tracks

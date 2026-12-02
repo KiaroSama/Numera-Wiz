@@ -21,6 +21,9 @@ mod mcp_contract;
 mod migration_transport;
 #[path = "interfaces/owner_credentials.rs"]
 mod owner_credentials;
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[path = "interfaces/public_launcher.rs"]
+mod public_launcher;
 
 use mcp_contract::{project_mcp_output_contract, project_mcp_wire_pages};
 use migration_transport::{migration_cli, migration_owner_http};
@@ -363,6 +366,8 @@ async fn official_stdio_reconnects_after_idle_without_changing_its_principal() {
         client.cancel().await.unwrap();
         wait_for_idle_owner_unlock(data.path()).await;
     }).await.expect("Actual stdio restart/principal boundary deadline");
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    public_launcher::exercise().await;
 }
 
 #[tokio::test]

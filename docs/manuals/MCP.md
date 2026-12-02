@@ -532,6 +532,23 @@ For both commands, send the project, expected revision, and retry identity.
 Use `block_above` and `block_below` for the two corresponding JSON operation
 names. Valid enable keys hold their boolean values on the source clock.
 
+## Timeline gap navigation
+
+Use `timeline.navigate_gap` with a project context and the committed
+`sequence_id`, `revision`, rational sequence time `at`, and `direction`
+(`next` or `previous`). Omit `track_id` to search the union of all authored
+audio and picture occupancy. Supply one `track_id` to search that track.
+
+```text
+numera-wiz timeline navigate-gap --project PROJECT --sequence SEQUENCE --revision REV --at 48001/48000 --direction next
+```
+
+The result echoes the selection and includes the exact half-open `gap` or
+`null`. Leading and internal gaps have later material. Searches admit up
+to 16 tracks, 128 clips, and 1 MiB of raw records. Exceeding a bound returns
+`RESOURCE_LIMIT`. The shared desktop and browser controls seek only after
+checking the current selection. Audio sample boundaries retain exact times.
+
 ## Project context
 
 The [project/edit/history commands](PROJECTS.md) use the same backend as CLI.

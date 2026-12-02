@@ -48,6 +48,7 @@ fn capture() -> MixedCapture {
                 rate: Rational::new(1, 1).unwrap(),
                 source: OccurrenceSource::SolidColor { rgb },
                 picture_effects: Vec::new(),
+                straight_alpha: None,
             })
             .collect(),
     };
@@ -90,6 +91,7 @@ fn capture() -> MixedCapture {
             })
             .collect(),
         tracks: vec![track],
+        composition: None,
     }
 }
 

@@ -122,6 +122,15 @@ its linked companions a quarter second earlier. Each clip keeps its timeline
 position and duration. Slip requires sufficient source material and an offset
 on each affected track's grid. Supply the same project write options as trim.
 
+Use `sequences create --straight-alpha` to enable the same RGB8 source-over
+policy as the New sequence form. The canonical `sequences.create` request
+sets `settings.composition` to `encoded_rgb8_straight_source_over_v1`. Use the
+fourth `clips place --rgba` channel for straight alpha on a finite solid.
+The Program frame, PNG and mixed render blend one translucent generated
+solid over a plain opaque solid or black. They return opaque RGB8 output.
+Composited spans admit generated colors without picture effects or transitions.
+The legacy finite render and track interchange profiles reject this setting.
+
 See the [project command guide](PROJECTS.md) for exact fractions, expected
 revisions, typed examples, source rights and bounded snapshot/history behavior.
 

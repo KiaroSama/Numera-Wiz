@@ -2700,3 +2700,31 @@ restores the pinned full IDs for both patches, verifies the original byte counts
 and SHA-256 values, and retains the two web locations as alternatives. Both API
 representations reproduced their original locked bytes independently.
 [Apple Silicon diagnosis](https://github.com/KiaroSama/Numera-Wiz/actions/runs/44642160288/job/135977484537)
+
+## Linux and Windows development verification on `fec3f05`
+
+All 13 Rust CI jobs passed on the exact review head. The push secret scan
+and all nine donor gates passed on the same source. The Windows and Linux
+jobs each covered x64 and ARM64. These packages are development artifacts.
+[Exact Rust CI](https://github.com/KiaroSama/Numera-Wiz/actions/runs/46954747904) · [Push secret scan](https://github.com/KiaroSama/Numera-Wiz/actions/runs/46954729345/job/143725675388)
+
+The Chrome fixture placed two clips, linked and unlinked them, and exercised
+Undo and Redo. Reopening the page retained the same browser principal and
+project root. The Program segment rejected a stale revision and the Source
+segment rejected a changed original before expiry. The packaged Linux X11
+fixture exercised real timeline placement, cross-lane drag and Undo. The
+scoped CLI and both MCP transports reached the same move and Undo geometry
+on distinct test projects.
+[Chrome](https://github.com/KiaroSama/Numera-Wiz/actions/runs/46954747904/artifacts/15646183835) · [Packaged X11](https://github.com/KiaroSama/Numera-Wiz/actions/runs/46954747904/artifacts/15650153102) · [Machine receipts](https://github.com/KiaroSama/Numera-Wiz/actions/runs/46954747904/artifacts/15648232992)
+
+The owner batch passed MP4 cover removal and replacement on the admitted
+video-only and video/audio fixtures. It matched the timed media packets,
+stream metadata and exact replacement art. It also compared decoded pixels
+for Channel Arithmetic XOR through typed CLI and Block Below through stdio
+MCP. The HTTP artifact test passed exact verification of a 268,633,400-byte
+transfer, cancellation and live revocation within separate 128 MiB owner
+and client memory ceilings.
+[Owner batch](https://github.com/KiaroSama/Numera-Wiz/actions/runs/46954747904/artifacts/15647307031) · [HTTP transfer](https://github.com/KiaroSama/Numera-Wiz/actions/runs/46954747904/artifacts/15654099348)
+
+The acceptance ledger still has open scenarios, including physical Windows
+GPU work and the protected qualification and release workflows.

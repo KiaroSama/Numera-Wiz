@@ -359,6 +359,7 @@ pub(super) fn exercise_atomic_projects() {
             frame_rate: nw_domain::time::Rational::new(4, 1).unwrap(),
             sample_rate: 48000,
             audio_layout: "stereo".into(),
+            composition: None,
         },
         tracks: vec![TrackInput {
             kind: TrackKind::Video,

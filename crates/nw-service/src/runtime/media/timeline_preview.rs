@@ -2,7 +2,7 @@
 mod scopes;
 use super::*;
 use nw_domain::{
-    media::{OccurrenceSource, bind_mixed_source, capture_mixed_frame, visible_occurrence},
+    media::{OccurrenceSource, bind_mixed_source, capture_mixed_frame, video_layers},
     preview::{
         self, FrameOrigin, FrameTiming, TimelineFrame, TimelineFrameInput, TimelineObservation,
     },
@@ -108,11 +108,45 @@ impl Service {
         let read = self.read_project(context, project, ObjectAction::Read)?;
         let capture = capture_mixed_frame(&read, &input.sequence_id, input.revision, input.at)?;
         drop(read);
-        let occurrence = visible_occurrence(&capture, input.at);
+        let layers = video_layers(&capture, input.at)?;
+        let occurrence = layers.base;
         let mut held_source = None;
         let mut original_source_pts: Option<Rational> = None;
-        let (origin, pixels) = match occurrence {
-            Some(clip) => match &clip.source {
+        let mut composition_graph = None;
+        let (origin, pixels) = match (occurrence, layers.foreground) {
+            (_, Some(foreground)) => {
+                let (Some(origin), Some(rgb), Some(alpha)) = (
+                    FrameOrigin::solid_source_over(layers),
+                    foreground.solid_rgb(),
+                    foreground.straight_alpha,
+                ) else {
+                    return Err(DomainError::new(
+                        "UNSUPPORTED_COMPOSITION",
+                        "Missing the validated solid source-over frame",
+                    ));
+                };
+                let background = match layers.base {
+                    Some(clip) => clip.solid_rgb().ok_or_else(|| {
+                        DomainError::new(
+                            "UNSUPPORTED_COMPOSITION",
+                            "Missing the validated opaque background color",
+                        )
+                    })?,
+                    None => [0, 0, 0],
+                };
+                let (pixels, graph) = tokio::runtime::Handle::current().block_on(
+                    self.engine()?.source_over_monitor_rgba(
+                        background,
+                        rgb,
+                        alpha,
+                        self.root.join("runtime").join("timeline-monitor"),
+                        cancel.clone(),
+                    ),
+                )?;
+                composition_graph = graph;
+                (origin, pixels)
+            }
+            (Some(clip), None) => match &clip.source {
                 OccurrenceSource::Registered {
                     asset_id,
                     stream_index,
@@ -166,7 +200,7 @@ impl Service {
                     [*red, *green, *blue, 255].repeat(preview::WIDTH * preview::HEIGHT),
                 ),
             },
-            None => (
+            (None, None) => (
                 FrameOrigin::Gap {},
                 [0, 0, 0, 255].repeat(preview::WIDTH * preview::HEIGHT),
             ),
@@ -182,7 +216,7 @@ impl Service {
                 cancel.clone(),
             ))?
         } else {
-            (pixels, None)
+            (pixels, composition_graph)
         };
         let (bytes, encoded) = if matches!(output, FrameOutput::Rgba) {
             (pixels, None)

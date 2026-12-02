@@ -1,7 +1,7 @@
 //! Human input strings become exact canonical parameters once, at the click.
 use super::*;
 use nw_domain::projects::{
-    PlaceSourceClock, SequenceInput, SequenceSettings, TrackInput, TrackKind,
+    CompositionPolicy, PlaceSourceClock, SequenceInput, SequenceSettings, TrackInput, TrackKind,
 };
 
 #[derive(Clone)]
@@ -63,6 +63,7 @@ pub(super) struct Forms {
     pub frame_rate: ExactForm,
     pub sample_rate: String,
     pub audio_layout: String,
+    pub straight_alpha: bool,
     pub video_tracks: String,
     pub audio_tracks: String,
     pub registered: bool,
@@ -109,6 +110,7 @@ impl Default for Forms {
             frame_rate: ExactForm::new("25", "1"),
             sample_rate: "48000".into(),
             audio_layout: "stereo".into(),
+            straight_alpha: false,
             video_tracks: "Video\nSource".into(),
             audio_tracks: "Audio".into(),
             registered: false,
@@ -159,6 +161,9 @@ impl Forms {
                 .parse()
                 .map_err(|_| "Sample rate must be an integer")?,
             audio_layout: self.audio_layout.clone(),
+            composition: self
+                .straight_alpha
+                .then_some(CompositionPolicy::EncodedRgb8StraightSourceOverV1),
         };
         settings.validate().map_err(|error| error.message)?;
         let mut tracks = Vec::new();

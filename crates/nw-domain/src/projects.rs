@@ -10,6 +10,7 @@ pub mod clipboard;
 pub mod contracts;
 pub mod edit;
 pub mod effects;
+pub mod gap_navigation;
 pub mod import_place;
 mod json;
 pub mod marker_csv;
@@ -165,6 +166,12 @@ impl SourceSpan {
         self.end.checked_sub(self.start)
     }
 }
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum CompositionPolicy {
+    #[serde(rename = "encoded_rgb8_straight_source_over_v1")]
+    EncodedRgb8StraightSourceOverV1,
+}
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SequenceSettings {
@@ -173,6 +180,8 @@ pub struct SequenceSettings {
     pub frame_rate: Rational,
     pub sample_rate: u32,
     pub audio_layout: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub composition: Option<CompositionPolicy>,
 }
 impl SequenceSettings {
     pub fn validate(&self) -> Result<()> {

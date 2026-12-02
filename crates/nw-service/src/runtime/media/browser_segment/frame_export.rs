@@ -1,7 +1,7 @@
 //! Authorized one-frame capture through the shared original-media project compositor.
 use super::*;
 use nw_domain::{
-    media::{capture_still_with_cadence, visible_occurrence},
+    media::{capture_still_with_cadence, video_layers},
     preview::{
         Delivery, DisplayProfile, Encoding, FRAME_EXPORT_COMMAND, Fit, FrameOrigin, FrameSelection,
         FrameTiming, InlineObservation, MAX_INLINE_PNG_BYTES, ObservationMetadata, ObserveTarget,
@@ -101,9 +101,11 @@ impl Service {
                     "Frame export graph identity is unavailable",
                 )
             })?;
+        let layers = video_layers(&capture.frame, input.at)?;
         let (origin, source_sha256, mapped_source_pts) =
-            match visible_occurrence(&capture.frame, input.at) {
-                Some(clip) => match &clip.source {
+            match (layers.base, FrameOrigin::solid_source_over(layers)) {
+                (_, Some(origin)) => (origin, None, None),
+                (Some(clip), None) => match &clip.source {
                     OccurrenceSource::SolidColor { .. } => (
                         FrameOrigin::SolidColor {
                             clip_id: clip.id.clone(),
@@ -141,7 +143,7 @@ impl Service {
                         )
                     }
                 },
-                None => (FrameOrigin::Gap {}, None, None),
+                (None, None) => (FrameOrigin::Gap {}, None, None),
             };
         let duration = capture
             .frame

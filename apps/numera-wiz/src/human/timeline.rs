@@ -131,6 +131,23 @@ pub enum Timeline {
         #[arg(long)]
         frame: u32,
     },
+    /// Find an earlier or later gap start in a committed sequence or track.
+    NavigateGap {
+        #[arg(long)]
+        project: String,
+        #[arg(long)]
+        revision: String,
+        #[arg(long)]
+        sequence: String,
+        /// Search only this committed track. Omit it to search across the sequence.
+        #[arg(long)]
+        track: Option<String>,
+        /// Exact sequence seconds, as a number or a fraction.
+        #[arg(long, allow_hyphen_values = true)]
+        at: String,
+        #[arg(long, value_parser = ["next", "previous"])]
+        direction: String,
+    },
     /// Find joinable cuts on one track at a captured revision.
     ListThroughEdits {
         #[arg(long)]
@@ -490,4 +507,51 @@ fn read_cut_file(path: PathBuf, limit: usize, message: &'static str) -> Result<V
         return Err(DomainError::new("RESOURCE_LIMIT", message).into());
     }
     Ok(bytes)
+}
+
+#[cfg(test)]
+pub(super) fn verify_gap_cli() {
+    use clap::Parser;
+    #[derive(Parser)]
+    struct Cli {
+        #[command(subcommand)]
+        command: Timeline,
+    }
+    let id = "11111111-1111-4111-8111-111111111111";
+    let command = |at: &str, extra: &[&str]| {
+        Cli::try_parse_from(
+            [
+                "test",
+                "navigate-gap",
+                "--project",
+                id,
+                "--revision",
+                "3",
+                "--sequence",
+                id,
+                "--at",
+                at,
+                "--direction",
+                "previous",
+            ]
+            .into_iter()
+            .chain(extra.iter().copied()),
+        )
+        .unwrap()
+        .command
+        .prepare()
+    };
+    let test = command("48001/48000", &["--track", id]).unwrap();
+    assert_eq!(test.command.id, model::gap_navigation::COMMAND);
+    assert_eq!(test.project.as_ref().unwrap().id, id);
+    assert!(test.project.unwrap().expected_revision.is_none());
+    assert!(test.replay_scope.is_none() && test.idempotency_key.is_none());
+    assert_eq!(
+        test.params,
+        json!({"sequence_id":id,"revision":"3",
+        "at":{"num":"48001","den":"48000"},"direction":"previous","track_id":id})
+    );
+    assert!(command("0", &[]).unwrap().params.get("track_id").is_none());
+    assert!(command("-1/4", &[]).is_err());
+    assert!(command("0", &["--track", "track"]).is_err());
 }

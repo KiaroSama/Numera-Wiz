@@ -341,10 +341,39 @@ folder review. The
 folder-derived review awaits hosted interaction evidence.
 
 
+## Straight-alpha solids
+
+In **New sequence**, select **Straight-alpha solids (RGB8)** before creating
+the sequence. Place a **Finite solid** with an alpha between zero and one on a
+higher video track. Where it overlaps a plain opaque solid below, the preview
+and mixed render use their stored track order. An uncovered background is
+opaque black. An opaque solid above both hides the lower layers. Alpha is
+rounded to the nearest byte before blending. The output stays opaque.
+
+This setting admits one translucent generated solid at a time. Composited
+spans require plain generated colors without picture effects or transitions.
+Choose **Mixed picture and sound** to render the sequence or **Save frame PNG**
+to save a still. Leave the setting off for the legacy finite and track
+interchange workflows.
+
 ## Sequence marker navigation
 
 Use [Timeline markers](SEQUENCE_MARKER_NAVIGATION.md) to move the playhead
 to a previous or next marker in the active sequence.
+
+## Timeline gap navigation
+
+Open **Visible sequence range (exact seconds)**, then **Gap navigation**.
+Use **Previous sequence gap** or **Next sequence gap** to seek an empty interval
+across the whole sequence. Select a track to see its own previous and next
+gap buttons. Each button moves the playhead to a strictly earlier or later
+gap start. The timeline and its edit history stay intact.
+
+Fresh browser profiles include this operation. For an existing browser
+profile, use the owner-only [inspect and update recipe](CLI.md#authority-and-errors)
+with `--name browser` and the inspected revision. Add `timeline.navigate_gap`
+to `allowed_command_ids` and retain every other field and grant in the
+replacement document, including `client_sessions`.
 
 ## Project clip groups
 

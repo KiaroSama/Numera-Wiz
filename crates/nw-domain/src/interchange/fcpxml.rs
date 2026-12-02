@@ -89,6 +89,7 @@ fn append_gap(story: &mut String, start: Rational, end: Rational) -> Result<()> 
 }
 
 pub fn export(capture: &MixedCapture, track_id: &EntityId) -> Result<OtioExport> {
+    super::require_opaque_exchange(capture)?;
     capture.range.validate()?;
     let track = capture
         .tracks

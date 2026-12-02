@@ -127,6 +127,7 @@ fn gap(duration: Rational, grid: Rational) -> Result<Value> {
 }
 
 pub fn export_otio(capture: &MixedCapture, track_id: &EntityId) -> Result<OtioExport> {
+    super::require_opaque_exchange(capture)?;
     capture.range.validate()?;
     let track = capture
         .tracks

@@ -250,5 +250,65 @@ pub(super) async fn run(cli: &Cli, media: &fixture::Media, scope: &str, asset: &
         .await;
     assert_ne!(exit, 0);
     assert_eq!(path_denied["error"]["code"], "PATH_DENIED");
+    let (tail, exit) = cli
+        .human(&[
+            "clips",
+            "place",
+            "--project",
+            cli_project,
+            "--expected-revision",
+            "2",
+            "--sequence",
+            sequence_id,
+            "--track",
+            track_id,
+            "--rgba",
+            "0,0,0,1",
+            "--source-duration",
+            "1",
+            "--source-start",
+            "0",
+            "--source-end",
+            "1",
+            "--sequence-start",
+            "2",
+            "--replay-scope",
+            scope,
+            "--idempotency-key",
+            "gap-tail-cli",
+        ])
+        .await;
+    assert_eq!(exit, 0, "{tail}");
+    let (gap, exit) = cli
+        .human(&[
+            "timeline",
+            "navigate-gap",
+            "--project",
+            cli_project,
+            "--revision",
+            "3",
+            "--sequence",
+            sequence_id,
+            "--track",
+            track_id,
+            "--at",
+            "0",
+            "--direction",
+            "next",
+        ])
+        .await;
+    assert_eq!(exit, 0, "{gap}");
+    assert!(gap["receipt_id"].is_null());
+    assert_eq!(
+        gap["result"],
+        json!({
+            "project_id":cli_project,
+            "selection":{
+                "sequence_id":sequence_id,"track_id":track_id,"revision":"3",
+                "direction":"next","at":{"num":"0","den":"1"}
+            },
+            "gap":{"start":{"num":"1","den":"1"},"end":{"num":"2","den":"1"}}
+        })
+    );
     cli_project_semantics
 }

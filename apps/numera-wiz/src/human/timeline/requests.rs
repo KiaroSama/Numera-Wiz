@@ -127,6 +127,35 @@ impl Timeline {
                 });
                 Ok(request)
             }
+            Self::NavigateGap {
+                project,
+                revision,
+                sequence,
+                track,
+                at,
+                direction,
+            } => {
+                use model::gap_navigation::{COMMAND, Direction, Input};
+                model::validate_id(&project)?;
+                let input = Input {
+                    sequence_id: model::EntityId::parse(sequence)?,
+                    revision: model::Revision::parse(&revision)?,
+                    at: crate::human::projects::rational(&at)?,
+                    direction: match direction.as_str() {
+                        "next" => Direction::Next,
+                        "previous" => Direction::Previous,
+                        _ => return Err(model::invalid("Choose next or previous gap").into()),
+                    },
+                    track_id: track.map(model::EntityId::parse).transpose()?,
+                };
+                input.validate()?;
+                let mut request = query(COMMAND, serde_json::to_value(input)?);
+                request.project = Some(commands::ProjectRef {
+                    id: project,
+                    expected_revision: None,
+                });
+                Ok(request)
+            }
             Self::ListThroughEdits {
                 project,
                 revision,

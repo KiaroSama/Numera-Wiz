@@ -365,7 +365,7 @@ pub(super) fn project_family_result_schemas_are_published_and_self_contained() {
         }
     }
     fields(inspect, &defs["EntityReference"], &["role", "target"]);
-    fields(
+    fields_with_optional(
         inspect,
         &defs["SequenceSettings"],
         &[
@@ -375,6 +375,11 @@ pub(super) fn project_family_result_schemas_are_published_and_self_contained() {
             "sample_rate",
             "audio_layout",
         ],
+        &["composition"],
+    );
+    assert_eq!(
+        defs["SequenceSettings"]["properties"]["composition"]["const"],
+        "encoded_rgb8_straight_source_over_v1"
     );
     fields(inspect, &defs["SourceSpan"], &["start", "end"]);
     assert_eq!(

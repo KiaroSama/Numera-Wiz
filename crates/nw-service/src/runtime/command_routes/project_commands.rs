@@ -232,6 +232,16 @@ impl Service {
                 };
                 return Ok(Response::success(&request.request_id, value(&found)?).bounded());
             }
+            nw_domain::projects::gap_navigation::COMMAND => {
+                drop(guard);
+                let found = self.navigate_project_gap(
+                    &context,
+                    &request,
+                    commands::parse(params)?,
+                    &cancellation,
+                )?;
+                return Ok(Response::success(&request.request_id, value(&found)?).bounded());
+            }
             "markers.wave_projection" => {
                 drop(guard);
                 return self.wave_marker_projection(

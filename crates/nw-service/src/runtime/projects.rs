@@ -12,6 +12,7 @@ use nw_domain::projects::{
 use nw_store::projects::{HistoryAction, ProjectCommit, ProjectReadSnapshot};
 use std::collections::{BTreeMap, VecDeque};
 mod dispatch;
+mod gap_navigation;
 mod import_place;
 mod marker_csv;
 mod package_plan;

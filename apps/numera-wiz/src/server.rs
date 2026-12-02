@@ -1,5 +1,8 @@
 //! One owner process serves private IPC and the explicitly enabled public listener.
 const LOG_TARGET: &str = module_path!();
+const PUBLIC_LISTENER_CONFLICT: &str = "PUBLIC_LISTENER_CONFLICT";
+const PUBLIC_LISTENER_CONFLICT_PREFIX: &str = "A public listener is active at http://127.0.0.1:";
+const PUBLIC_LISTENER_CONFLICT_SUFFIX: &str = ". Close its sessions before changing the port";
 use crate::client::{OwnerRecord, registry_fingerprint};
 mod artifacts;
 mod browser;
@@ -220,6 +223,19 @@ pub async fn serve(
 ) -> Result<()> {
     serve_browser(client, port, Some(token_file), profile, false).await
 }
+pub(crate) fn public_listener_conflict_endpoint(error: &nw_domain::DomainError) -> Option<String> {
+    if error.code != PUBLIC_LISTENER_CONFLICT {
+        return None;
+    }
+    let port = error
+        .message
+        .strip_prefix(PUBLIC_LISTENER_CONFLICT_PREFIX)?
+        .strip_suffix(PUBLIC_LISTENER_CONFLICT_SUFFIX)?
+        .parse::<u16>()
+        .ok()?;
+    Some(format!("http://127.0.0.1:{port}"))
+}
+
 pub async fn serve_browser(
     client: crate::client::NativeClient,
     port: u16,
@@ -233,36 +249,38 @@ pub async fn serve_browser(
         );
     }
     let lease = uuid::Uuid::new_v4().to_string();
-    client
-        .internal("internal/lease", json!({"id":lease,"public":true}))
-        .await?;
-    let endpoint = client
-        .internal("internal/public", json!({"port":port}))
-        .await?;
-    if let Some(token_file) = token_file {
-        let issued = client
-            .internal(
-                "internal/credential",
-                json!({"profile":profile,"port":port}),
-            )
+    let result = async {
+        client
+            .internal("internal/lease", json!({"id":lease,"public":true}))
             .await?;
-        let token = issued["bearer"].as_str().context("Scoped bearer missing")?;
-        nw_platform::security::write_private(&token_file, token.as_bytes(), false)?;
-    }
-    if open_browser {
-        let paired = client
-            .internal("internal/pair", json!({"profile":profile}))
+        let endpoint = client
+            .internal("internal/public", json!({"port":port}))
             .await?;
-        browser::launch(paired["url"].as_str().context("Pairing URL missing")?).await?;
+        if let Some(token_file) = token_file {
+            let issued = client
+                .internal(
+                    "internal/credential",
+                    json!({"profile":profile,"port":port}),
+                )
+                .await?;
+            let token = issued["bearer"].as_str().context("Scoped bearer missing")?;
+            nw_platform::security::write_private(&token_file, token.as_bytes(), false)?;
+        }
+        if open_browser {
+            let paired = client
+                .internal("internal/pair", json!({"profile":profile}))
+                .await?;
+            browser::launch(paired["url"].as_str().context("Pairing URL missing")?).await?;
+        }
+        tracing::info!(endpoint=%endpoint["endpoint"],"Scoped HTTP API/MCP ready; credential omitted");
+        loop {
+            tokio::select! { _ = tokio::signal::ctrl_c() => break, _ = tokio::time::sleep(Duration::from_secs(15)) => { client.internal("internal/lease", json!({"id":lease,"public":true})).await?; } }
+        }
+        Ok(())
     }
-    tracing::info!(endpoint=%endpoint["endpoint"],"Scoped HTTP API/MCP ready; credential omitted");
-    loop {
-        tokio::select! { _ = tokio::signal::ctrl_c() => break, _ = tokio::time::sleep(Duration::from_secs(15)) => { client.internal("internal/lease", json!({"id":lease,"public":true})).await?; } }
-    }
-    let _ = client
-        .internal("internal/lease", json!({"id":lease,"release":true}))
-        .await;
-    Ok(())
+    .await;
+    client.release_public_launcher_lease(&lease).await;
+    result
 }
 
 #[cfg(test)]

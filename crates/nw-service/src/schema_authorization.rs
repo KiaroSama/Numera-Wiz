@@ -36,6 +36,7 @@ pub(super) fn project_authorization_requirements_are_static() {
         nw_domain::projects::source_availability::COMMAND,
         nw_domain::projects::marker_csv::COMMAND,
         nw_domain::projects::marker_navigation::COMMAND,
+        nw_domain::projects::gap_navigation::COMMAND,
         nw_domain::scopes::COMMAND,
         nw_domain::scopes::STATISTICS_COMMAND,
         nw_domain::preview::PROGRAM_SEGMENT_COMMAND,
@@ -73,6 +74,7 @@ pub(super) fn project_authorization_requirements_are_static() {
                 | nw_domain::projects::source_availability::COMMAND
                 | nw_domain::projects::marker_csv::COMMAND
                 | nw_domain::projects::marker_navigation::COMMAND
+                | nw_domain::projects::gap_navigation::COMMAND
                 | nw_domain::gif_export::COMMAND
                 | nw_domain::preview::FRAME_EXPORT_COMMAND
                 | nw_domain::scopes::COMMAND

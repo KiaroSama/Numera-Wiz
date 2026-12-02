@@ -432,6 +432,9 @@ impl WizApp {
             Phase::MarkerNavigation => {
                 return self.accept_project_marker_navigation(request, result, receipt);
             }
+            Phase::GapNavigation => {
+                return self.accept_project_gap_navigation(request, result, receipt);
+            }
             Phase::Markers => {
                 let group = self
                     .projects

@@ -355,6 +355,7 @@ fn capture_header<R: RenderRead>(
 struct CaptureSequence<'a, R> {
     closure: Closure<'a, R>,
     settings: MediaSettings,
+    composition: Option<projects::CompositionPolicy>,
     audio_grid: Rational,
     track_ids: Vec<EntityId>,
     range: TimeRange,
@@ -397,6 +398,13 @@ fn capture_sequence<'a, R: RenderRead>(
     }
     let sequence: Sequence = sequence_entity.payload("sequence")?;
     sequence.settings.validate()?;
+    let composition = sequence.settings.composition;
+    if composition.is_some() && !allow_picture_effects {
+        return Err(DomainError::new(
+            "UNSUPPORTED_COMPOSITION",
+            "Straight-alpha sequences require the mixed render profile",
+        ));
+    }
     let settings = MediaSettings {
         width: sequence.settings.width,
         height: sequence.settings.height,
@@ -441,6 +449,7 @@ fn capture_sequence<'a, R: RenderRead>(
     Ok(CaptureSequence {
         closure,
         settings,
+        composition,
         audio_grid,
         track_ids,
         range,

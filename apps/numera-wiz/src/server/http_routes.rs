@@ -505,8 +505,10 @@ async fn public(State(owner): State<Arc<Owner>>, Json(input): Json<PublicInput>)
         } else {
             failure(
                 StatusCode::CONFLICT,
-                "PUBLIC_LISTENER_CONFLICT",
-                "Another explicit public port is active; close its sessions before changing it",
+                PUBLIC_LISTENER_CONFLICT,
+                &format!(
+                    "{PUBLIC_LISTENER_CONFLICT_PREFIX}{port}{PUBLIC_LISTENER_CONFLICT_SUFFIX}"
+                ),
             )
         };
     }

@@ -1,4 +1,4 @@
-//! Closed FFmpeg composition for reviewed opaque video and mixed PCM windows.
+//! Closed FFmpeg composition for reviewed picture and mixed PCM windows.
 mod caption_mux;
 mod compiler_graph;
 mod frame_export;
@@ -25,6 +25,7 @@ use nw_domain::{
         MixedTools, OccurrenceSource, compile_mixed_graph,
     },
     mux::StreamKind,
+    projects,
     records::{Asset, FileIdentity, NativeObjectIdentity},
     time::Rational,
 };
@@ -331,7 +332,12 @@ impl Engine {
         }
         identities(self, cancel).await?;
         // A revised profile binds approved plans to the proportional square-pixel fit.
-        let mut profile = b"NumeraWiz.MixedOpaqueFfv1Pcm.v3\0".to_vec();
+        let mut profile = match capture.composition {
+            Some(projects::CompositionPolicy::EncodedRgb8StraightSourceOverV1) => {
+                b"NumeraWiz.MixedEncodedRgb8SourceOver.v1\0".to_vec()
+            }
+            None => b"NumeraWiz.MixedOpaqueFfv1Pcm.v3\0".to_vec(),
+        };
         for name in MIXED_FILTERS {
             profile.extend_from_slice(name.as_bytes());
             profile.push(0);

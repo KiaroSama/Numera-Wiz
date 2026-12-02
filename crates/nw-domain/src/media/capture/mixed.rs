@@ -13,6 +13,8 @@ pub struct MixedCapture {
     pub header_bytes: usize,
     pub facts: Vec<RawFact>,
     pub tracks: Vec<CapturedTrack>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub composition: Option<projects::CompositionPolicy>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -46,6 +48,17 @@ pub struct CapturedOccurrence {
     pub source: OccurrenceSource,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub picture_effects: Vec<projects::effects::ClipEffect>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub straight_alpha: Option<u8>,
+}
+
+impl CapturedOccurrence {
+    pub fn solid_rgb(&self) -> Option<[u8; 3]> {
+        match &self.source {
+            OccurrenceSource::SolidColor { rgb } => Some(*rgb),
+            OccurrenceSource::Registered { .. } => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -64,17 +77,30 @@ pub enum OccurrenceSource {
 }
 
 pub fn visible_occurrence(capture: &MixedCapture, at: Rational) -> Option<&CapturedOccurrence> {
+    active_video(capture, at).next()
+}
+
+pub(in crate::media) fn active_video(
+    capture: &MixedCapture,
+    at: Rational,
+) -> impl Iterator<Item = &CapturedOccurrence> {
     capture
         .tracks
         .iter()
         .rev()
         .filter(|track| track.kind == TrackKind::Video)
-        .find_map(|track| {
+        .filter_map(move |track| {
             track
                 .clips
                 .iter()
                 .find(|clip| clip.sequence_range.contains(at))
         })
+}
+
+#[derive(Clone, Copy)]
+struct CaptureWindow {
+    range: TimeRange,
+    composition: Option<projects::CompositionPolicy>,
 }
 
 fn occurrence<R: RenderRead>(
@@ -83,9 +109,10 @@ fn occurrence<R: RenderRead>(
     track_id: &EntityId,
     track: &Track,
     id: &EntityId,
-    range: TimeRange,
+    window: CaptureWindow,
     occurrences: &mut BTreeSet<EntityId>,
 ) -> Result<Option<CapturedOccurrence>> {
+    let CaptureWindow { range, composition } = window;
     let entity = closure.entity(id)?;
     let clip: Clip = entity.payload("clip")?;
     if clip.sequence_id != track.sequence_id
@@ -128,7 +155,7 @@ fn occurrence<R: RenderRead>(
             "Enabled clip requires an enabled entity-scoped source",
         ));
     }
-    let source = match source.payload::<SourceBinding>("source_binding")? {
+    let (source, straight_alpha) = match source.payload::<SourceBinding>("source_binding")? {
         SourceBinding::SolidColor { rgba, duration } => {
             if track.kind != TrackKind::Video
                 || duration <= Rational::ZERO
@@ -137,19 +164,25 @@ fn occurrence<R: RenderRead>(
                 return Err(corrupt("Color source requires a finite video occurrence"));
             }
             let [red, green, blue, alpha] = rgba;
-            if alpha != 1.0
-                || [red, green, blue]
-                    .iter()
-                    .any(|value| !(0.0..=1.0).contains(value))
+            if (alpha != 1.0 && composition.is_none())
+                || rgba.iter().any(|value| !(0.0..=1.0).contains(value))
             {
                 return Err(DomainError::new(
                     "UNSUPPORTED_COLOR_PRECISION",
-                    "Mixed media requires opaque normalized sRGB colors",
+                    if composition.is_some() {
+                        "Straight-alpha composition requires normalized sRGB colors"
+                    } else {
+                        "Mixed media requires opaque normalized sRGB colors"
+                    },
                 ));
             }
-            OccurrenceSource::SolidColor {
-                rgb: [red, green, blue].map(|value| (value * 255.0).round() as u8),
-            }
+            let alpha = (alpha * 255.0).round() as u8;
+            (
+                OccurrenceSource::SolidColor {
+                    rgb: [red, green, blue].map(|value| (value * 255.0).round() as u8),
+                },
+                (alpha != 255).then_some(alpha),
+            )
         }
         SourceBinding::Registered {
             asset_id,
@@ -167,13 +200,16 @@ fn occurrence<R: RenderRead>(
             projects::validate_id(&asset_id)?;
             hash_text(&content_sha256)?;
             hash_text(&probe_sha256)?;
-            OccurrenceSource::Registered {
-                asset_id,
-                content_sha256,
-                probe_sha256,
-                stream_index,
-                media_kind,
-            }
+            (
+                OccurrenceSource::Registered {
+                    asset_id,
+                    content_sha256,
+                    probe_sha256,
+                    stream_index,
+                    media_kind,
+                },
+                None,
+            )
         }
     };
     let picture_effects = entity.clip_effects()?;
@@ -203,6 +239,7 @@ fn occurrence<R: RenderRead>(
         rate: clip.rate,
         source,
         picture_effects,
+        straight_alpha,
     }))
 }
 
@@ -345,6 +382,7 @@ fn capture_mixed_range<R: RenderRead>(
     let CaptureSequence {
         mut closure,
         settings,
+        composition,
         audio_grid,
         track_ids,
         range,
@@ -440,7 +478,7 @@ fn capture_mixed_range<R: RenderRead>(
                 &id,
                 &track,
                 &clip_id,
-                range,
+                CaptureWindow { range, composition },
                 &mut occurrences,
             )? {
                 clips.push(value);
@@ -481,5 +519,6 @@ fn capture_mixed_range<R: RenderRead>(
         header_bytes: header_raw.len(),
         facts: closure.facts,
         tracks: captured,
+        composition,
     })
 }

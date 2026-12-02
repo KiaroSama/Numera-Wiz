@@ -94,6 +94,27 @@ jobs:
         with:
           name: source-formatting
           path: formatting.patch
+      - name: Render the owner command with validation pins
+        id: owner-command
+        if: ${{ !cancelled() }}
+        uses: ./.github/actions/owner-command
+        with:
+          source-commit: ${{ env.NW_SOURCE_SHA }}
+          candidate-run-id: '11111111111111111111'
+          bundle-run-id: '22222222222222222222'
+          bundle-manifest-sha256: 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb'
+      - name: Check the rendered owner command
+        if: ${{ !cancelled() && steps.owner-command.outcome == 'success' }}
+        shell: pwsh
+        env:
+          NW_OWNER_COMMAND_PATH: ${{ steps.owner-command.outputs.command_path }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $lines = Get-Content -LiteralPath $env:NW_OWNER_COMMAND_PATH -Encoding utf8
+          $tail = "} -SourceCommit '$env:NW_SOURCE_SHA' -CandidateRunId '11111111111111111111' -BundleRunId '22222222222222222222' -BundleManifestSha256 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb'"
+          if ($lines[0] -cne '& {' -or $lines[-1] -cne $tail) {
+            throw 'The rendered owner command does not match its validation pins.'
+          }
   web:
     runs-on: ubuntu-24.04
     timeout-minutes: 30

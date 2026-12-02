@@ -162,6 +162,16 @@ pub(super) fn compose_picture_chains(
         } else {
             color(&[0, 0, 0])
         };
+        if let Some(window) = &span.foreground {
+            let clip = inputs.clip(window.occurrence_id.as_str())?;
+            let rgb = clip
+                .solid_rgb()
+                .ok_or_else(|| invalid("Missing straight-alpha color"))?;
+            let alpha = clip
+                .straight_alpha
+                .ok_or_else(|| invalid("Missing straight-alpha coverage"))?;
+            picture_effects::straight_source_over(&mut effects, rgb, alpha);
+        }
         chains.push(format!(
             "{source},trim=end_frame={count},settb={clock},setpts=N{effects}{label}"
         ));

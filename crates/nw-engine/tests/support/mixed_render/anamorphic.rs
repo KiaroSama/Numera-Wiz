@@ -164,6 +164,7 @@ async fn render_picture(
             .into_iter()
             .map(|effect| ClipEffect { id: id(), effect })
             .collect(),
+        straight_alpha: None,
     };
     let binding = bind_mixed_source(&clip, &original, "a".repeat(64)).unwrap();
     let sequence_id = id();
@@ -204,6 +205,7 @@ async fn render_picture(
         header_bytes: 36,
         facts,
         tracks: vec![track],
+        composition: None,
     };
     let contract: RenderContractV2 = serde_json::from_value(json!({
         "contract_kind":"media_v2","sequence_id":sequence_id,"revision":"4","range":range,

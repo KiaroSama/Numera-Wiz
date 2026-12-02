@@ -42,6 +42,8 @@ mod monochrome;
 mod picture_composition;
 #[path = "mixed_render/posterize.rs"]
 mod posterize;
+#[path = "mixed_render/straight_alpha.rs"]
+mod straight_alpha;
 #[path = "mixed_render/tint.rs"]
 mod tint;
 
@@ -132,6 +134,7 @@ fn clip(source: OccurrenceSource, start: i64, end: i64, placement: i64) -> Captu
         rate: point(4),
         source,
         picture_effects: Vec::new(),
+        straight_alpha: None,
     }
 }
 
@@ -279,6 +282,7 @@ pub(crate) async fn exercise(engine: &Engine, media: &fixture::Media, token: &Ca
         header_bytes: 36,
         facts,
         tracks,
+        composition: None,
     };
     let mut records = capture.clone();
     records.settings.frame_rate = Rational::new(24, 1).unwrap();
@@ -429,6 +433,7 @@ pub(crate) async fn exercise(engine: &Engine, media: &fixture::Media, token: &Ca
     tint::exercise(engine, &picture_fixture, limits()).await;
     channel_matrix::exercise(engine, &picture_fixture, limits()).await;
     channel_arithmetic::exercise(engine, &picture_fixture, &limits).await;
+    straight_alpha::exercise(engine, &picture_fixture, &limits).await;
 
     let (inverted, expected_pixels) =
         picture_composition::exercise(engine, picture_fixture, workspace, &limits, token).await;

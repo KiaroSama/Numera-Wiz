@@ -11,6 +11,7 @@ mod clipboard;
 mod export;
 mod forms;
 mod frame_export;
+mod gap_navigation;
 mod gif_export;
 mod import_place;
 mod lanes;
@@ -130,6 +131,7 @@ pub(super) enum Phase {
     Markers,
     MarkerCsv,
     MarkerNavigation,
+    GapNavigation,
     PackagePlan,
     WaveProjection,
     ThroughEdits,

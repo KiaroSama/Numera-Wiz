@@ -9,6 +9,8 @@ mod clip_rename;
 mod clipboard;
 #[path = "regression_tests/compatibility.rs"]
 mod compatibility;
+#[path = "regression_tests/gap_navigation.rs"]
+mod gap_navigation;
 #[path = "regression_tests/link_boundaries.rs"]
 mod link_boundaries;
 #[path = "regression_tests/link_producer.rs"]
@@ -52,9 +54,16 @@ struct Fixture {
 }
 impl Fixture {
     async fn new() -> Self {
+        Self::with_profile(None).await
+    }
+
+    async fn with_profile(profile: Option<&str>) -> Self {
         let root = tempfile::tempdir().unwrap();
         let service = Service::open(root.path().join("data"), None).await.unwrap();
-        let context = service.owner();
+        let context = profile.map_or_else(
+            || service.owner(),
+            |name| service.profile_context(name).unwrap(),
+        );
         let scope = service
             .store
             .issue_scope_with_clock(&context.principal, || service.clock.now())
@@ -357,6 +366,7 @@ pub(in crate::runtime) async fn compatibility_and_zero_delta() {
 pub(in crate::runtime) async fn linked_edits() {
     linked_operations::linked_edits().await;
     marker_navigation::cases().await;
+    gap_navigation::cases().await;
 }
 
 pub(in crate::runtime) async fn public_link_producer() {

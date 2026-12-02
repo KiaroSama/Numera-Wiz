@@ -220,11 +220,68 @@ fn marker_navigation_uses_the_current_playhead() {
     assert_eq!(at(&app), marker_time);
 }
 
+fn gap_navigation_seeks_only_on_a_current_capture() {
+    use nw_domain::projects::gap_navigation::{COMMAND, Direction};
+    let (mut app, port, ctx) = group_selection_ready(2);
+    let group = app.projects.group.as_ref().unwrap().clone();
+    let origin = Rational::new(1, 1).unwrap();
+    let sample = Rational::new(48001, 48000).unwrap();
+    let later = Rational::new(2, 1).unwrap();
+    app.set_project_playhead(origin);
+    app.request_project_gap_navigation(&group, Direction::Next, true, &ctx);
+    let (request, reply) = port.pop();
+    assert_eq!(request.command.id, COMMAND);
+    assert_eq!(request.params["track_id"], json!(group.view.track));
+    assert_eq!(request.params["at"], json!(origin));
+    assert!(request.replay_scope.is_none());
+    let result =
+        |gap: Value| json!({"project_id":group.key.project,"selection":request.params,"gap":gap});
+    let gap = json!({"start":sample,"end":later});
+    app.set_project_playhead(later);
+    reply(Ok(Response::success(
+        &request.request_id,
+        result(gap.clone()),
+    )));
+    app.receive(&ctx);
+    assert_eq!(app.projects.forms.preview_at.value().unwrap(), later);
+
+    app.set_project_playhead(origin);
+    app.request_project_gap_navigation(&group, Direction::Next, false, &ctx);
+    let (request, reply) = port.pop();
+    assert!(request.params.get("track_id").is_none());
+    reply(Ok(Response::success(
+        &request.request_id,
+        json!({
+            "project_id":group.key.project,"selection":request.params,"gap":gap,
+        }),
+    )));
+    app.receive(&ctx);
+    assert_eq!(app.projects.forms.preview_at.value().unwrap(), sample);
+
+    app.request_project_gap_navigation(&group, Direction::Next, false, &ctx);
+    let (request, reply) = port.pop();
+    reply(Ok(Response::error(
+        &request.request_id,
+        nw_domain::DomainError::new(
+            "PERMISSION_DENIED",
+            "Command is outside the explicit profile allowlist",
+        ),
+    )));
+    app.receive(&ctx);
+    assert_eq!(app.projects.forms.preview_at.value().unwrap(), sample);
+    assert_eq!(
+        app.error.as_deref(),
+        Some("PERMISSION_DENIED: Command is outside the explicit profile allowlist")
+    );
+    assert!(!app.projects.stale);
+}
+
 pub(super) fn targeted_edit_point_keys() {
     verify_source_relink_controller();
     retained_shortcuts_follow_current_capture();
     marker_shortcuts_select_the_platform_chord();
     marker_navigation_uses_the_current_playhead();
+    gap_navigation_seeks_only_on_a_current_capture();
     let (mut app, port, ctx) = group_selection_ready(2);
     let group = app.projects.group.as_ref().unwrap().clone();
     let press = |app: &mut WizApp, key, expected| {

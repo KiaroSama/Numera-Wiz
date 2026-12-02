@@ -4,6 +4,7 @@ use super::*;
 
 pub(super) fn durable_cli_retry_keeps_identity_and_never_allocates_a_fresh_scope() {
     viewport::exercise_command_line();
+    timeline::verify_gap_cli();
     projects::exercise_markers();
     scene_notes_checks::verify();
     verify_asset_query_cli();

@@ -68,12 +68,26 @@ pub enum FrameOrigin {
     SolidColor {
         clip_id: EntityId,
     },
+    SolidSourceOver {
+        foreground_clip_id: EntityId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        background_clip_id: Option<EntityId>,
+    },
     Registered {
         clip_id: EntityId,
         asset_id: String,
         source_sha256: String,
         stream_index: u32,
     },
+}
+
+impl FrameOrigin {
+    pub fn solid_source_over(layers: crate::media::VideoLayers<'_>) -> Option<Self> {
+        Some(Self::SolidSourceOver {
+            foreground_clip_id: layers.foreground?.id.clone(),
+            background_clip_id: layers.base.map(|clip| clip.id.clone()),
+        })
+    }
 }
 
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]

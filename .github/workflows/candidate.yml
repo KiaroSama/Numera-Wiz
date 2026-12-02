@@ -176,33 +176,22 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
+      - name: Render the candidate-specific owner PowerShell command
+        id: render-owner-command
+        uses: ./.github/actions/owner-command
+        with:
+          source-commit: ${{ github.sha }}
+          candidate-run-id: ${{ inputs.candidate_run_id }}
+          bundle-run-id: ${{ github.run_id }}
+          bundle-manifest-sha256: ${{ steps.owner-bundle.outputs.manifest_sha256 }}
+
       - name: Write the candidate-specific owner PowerShell command
         shell: pwsh
         env:
-          NW_CANDIDATE_RUN_ID: ${{ inputs.candidate_run_id }}
-          NW_OWNER_BUNDLE_SHA256: ${{ steps.owner-bundle.outputs.manifest_sha256 }}
+          NW_OWNER_COMMAND_PATH: ${{ steps.render-owner-command.outputs.command_path }}
         run: |
           $ErrorActionPreference = 'Stop'
-          if ($env:GITHUB_SHA -cnotmatch '^[a-f0-9]{40}$' -or
-              $env:NW_CANDIDATE_RUN_ID -cnotmatch '^[1-9][0-9]{0,19}$' -or
-              $env:GITHUB_RUN_ID -cnotmatch '^[1-9][0-9]{0,19}$' -or
-              $env:NW_OWNER_BUNDLE_SHA256 -cnotmatch '^[a-f0-9]{64}$') {
-            throw 'Invalid candidate identity for the owner command.'
-          }
-          $guide = Get-Item -LiteralPath 'docs/development/owner-hardware-invocation.md'
-          if ($guide.Length -gt 32768) { throw 'The owner command guide exceeds its size limit.' }
-          $guideContent = Get-Content -LiteralPath $guide.FullName -Raw -Encoding utf8
-          $blocks = [regex]::Matches($guideContent, '(?ms)^```powershell\r?\n(?<body>.*?)\r?\n```\r?$')
-          if ($blocks.Count -ne 1) { throw 'The guide must contain one owner command.' }
-          $commandLines = $blocks[0].Groups['body'].Value -split '\r?\n'
-          $template = "} -SourceCommit '<exact commit>' -CandidateRunId '<initial release run ID>' -BundleRunId '<owner candidate run ID>' -BundleManifestSha256 '<owner bundle manifest hash>'"
-          if ($commandLines[-1] -cne $template) { throw 'The guide no longer has the expected invocation.' }
-          $commandLines[-1] = "} -SourceCommit '$env:GITHUB_SHA' -CandidateRunId '$env:NW_CANDIDATE_RUN_ID' -BundleRunId '$env:GITHUB_RUN_ID' -BundleManifestSha256 '$env:NW_OWNER_BUNDLE_SHA256'"
-          $command = $commandLines -join "`n"
-          $tokens = $null
-          $parseErrors = $null
-          [System.Management.Automation.Language.Parser]::ParseInput($command, [ref]$tokens, [ref]$parseErrors) | Out-Null
-          if ($parseErrors.Count -ne 0) { throw 'The generated owner command failed PowerShell parsing.' }
+          $command = Get-Content -LiteralPath $env:NW_OWNER_COMMAND_PATH -Raw -Encoding utf8
           @(
             '### Owner GPU preflight command'
             ''

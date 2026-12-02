@@ -39,6 +39,7 @@ pub(super) fn project_mcp_output_contract(pages: &[rmcp::model::ListToolsResult]
         "clips.split",
         "clips.join_through_edit",
         "timeline.through_edits.list",
+        "timeline.navigate_gap",
         "markers.export",
         "timeline.reverse_match_frame",
         "clips.trim",

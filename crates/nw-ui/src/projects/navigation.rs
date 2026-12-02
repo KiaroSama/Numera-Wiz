@@ -332,6 +332,7 @@ impl WizApp {
                     | Phase::Markers
                     | Phase::MarkerCsv
                     | Phase::MarkerNavigation
+                    | Phase::GapNavigation
                     | Phase::WaveProjection
                     | Phase::ThroughEdits
                     | Phase::Captions,

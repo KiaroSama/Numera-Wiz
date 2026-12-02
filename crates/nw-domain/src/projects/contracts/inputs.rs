@@ -137,6 +137,7 @@ pub fn refine(command: &str, mut schema: Value) -> Value {
         | "markers.wave_projection"
         | crate::projects::marker_csv::COMMAND
         | crate::projects::marker_navigation::COMMAND
+        | crate::projects::gap_navigation::COMMAND
         | crate::projects::through_edits::COMMAND
         | crate::projects::source_timecode::COMMAND
         | crate::projects::source_availability::COMMAND

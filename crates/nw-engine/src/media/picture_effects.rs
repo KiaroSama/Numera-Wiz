@@ -56,13 +56,29 @@ fn required_filters<'a>(effects: impl Iterator<Item = &'a ClipEffect>) -> BTreeS
 }
 
 pub(super) fn required_capture_filters(capture: &MixedCapture) -> BTreeSet<&'static str> {
-    required_filters(
-        capture
-            .tracks
-            .iter()
-            .flat_map(|track| &track.clips)
-            .flat_map(|clip| &clip.picture_effects),
-    )
+    let clips = || capture.tracks.iter().flat_map(|track| &track.clips);
+    let mut required = required_filters(clips().flat_map(|clip| &clip.picture_effects));
+    if clips().any(|clip| clip.straight_alpha.is_some()) {
+        required.insert(RGB_LUT_FILTER);
+    }
+    required
+}
+
+// The input raster is opaque BGRA/RGBA. Pair this LUT with the versioned
+// encoded RGB8 sequence policy; each component is rounded independently.
+pub(super) fn straight_source_over(filters: &mut String, rgb: [u8; 3], alpha: u8) {
+    use std::fmt::Write as _;
+    let remaining = 255 - alpha;
+    filters.push_str(",lutrgb=r=");
+    for (index, (channel, value)) in RGB_COMPONENTS.iter().zip(rgb).enumerate() {
+        if index != 0 {
+            let _ = write!(filters, ":{channel}=");
+        }
+        let _ = write!(
+            filters,
+            "'floor(({value}*{alpha}+val*{remaining}+127)/255)'"
+        );
+    }
 }
 
 fn rgb_lut(effect: &PictureEffect) -> Option<(&'static [&'static str], String)> {
@@ -318,13 +334,54 @@ impl Engine {
         if filters.is_empty() {
             return Ok((pixels, None));
         }
+        self.filter_monitor_rgba(
+            pixels,
+            &filters,
+            required_filters(stack.iter()),
+            scratch,
+            cancel,
+        )
+        .await
+    }
+
+    /// Composite a generated straight solid over an opaque monitor raster.
+    pub async fn source_over_monitor_rgba(
+        &self,
+        background_rgb: [u8; 3],
+        foreground_rgb: [u8; 3],
+        alpha: u8,
+        scratch: PathBuf,
+        cancel: CancellationToken,
+    ) -> Result<(Vec<u8>, Option<String>)> {
+        let mut filters = String::new();
+        straight_source_over(&mut filters, foreground_rgb, alpha);
+        let [r, g, b] = background_rgb;
+        let pixels = [r, g, b, 255].repeat(preview::WIDTH * preview::HEIGHT);
+        self.filter_monitor_rgba(
+            pixels,
+            &filters,
+            BTreeSet::from([RGB_LUT_FILTER]),
+            scratch,
+            cancel,
+        )
+        .await
+    }
+
+    async fn filter_monitor_rgba(
+        &self,
+        pixels: Vec<u8>,
+        filters: &str,
+        required: BTreeSet<&str>,
+        scratch: PathBuf,
+        cancel: CancellationToken,
+    ) -> Result<(Vec<u8>, Option<String>)> {
         if pixels.len() != preview::RGBA_BYTES {
             return Err(DomainError::new(
                 "FRAME_UNAVAILABLE",
                 "Incomplete input picture",
             ));
         }
-        self.require_picture_effect_filters(required_filters(stack.iter()), cancel.clone())
+        self.require_picture_effect_filters(required, cancel.clone())
             .await?;
         let raster = format!("{}x{}", preview::WIDTH, preview::HEIGHT);
         let filter = format!("format=rgba{filters}");

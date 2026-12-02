@@ -358,6 +358,13 @@ pub(super) fn full_projection_and_exact_forms() {
     assert!(step("0", "1", -1).is_err());
     assert!(step("1", "30000", 1).is_err());
     let defaults = app.projects.forms.sequence().unwrap();
+    assert!(defaults["settings"].get("composition").is_none());
+    app.projects.forms.straight_alpha = true;
+    assert_eq!(
+        app.projects.forms.sequence().unwrap()["settings"]["composition"],
+        "encoded_rgb8_straight_source_over_v1",
+    );
+    app.projects.forms.straight_alpha = false;
     assert_eq!(
         defaults["settings"]["frame_rate"],
         json!({"num":"25","den":"1"})

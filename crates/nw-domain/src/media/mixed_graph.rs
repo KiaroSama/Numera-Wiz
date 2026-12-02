@@ -1,4 +1,4 @@
-//! Deterministic original-window scheduling for opaque mixed sequences.
+//! Deterministic original-window scheduling for mixed sequence pictures.
 use super::*;
 use projects::TrackKind;
 use std::collections::BTreeSet;
@@ -17,6 +17,8 @@ pub struct VideoSpan {
     pub frame_count: String,
     /// An empty window emits opaque black for the corresponding output interval.
     pub window: Option<OriginalWindow>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub foreground: Option<OriginalWindow>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -134,6 +136,13 @@ fn validate_capture(capture: &MixedCapture, require_audio_grid: bool) -> Result<
                     "Mixed occurrence identity or rational map differs from the capture",
                 ));
             }
+            if clip.straight_alpha.is_some_and(|alpha| {
+                capture.composition.is_none() || alpha == 255 || clip.solid_rgb().is_none()
+            }) {
+                return Err(invalid(
+                    "Straight alpha requires an opted-in generated color",
+                ));
+            }
             match &clip.source {
                 OccurrenceSource::SolidColor { .. } if track.kind != TrackKind::Video => {
                     return Err(invalid("Color sources require a video track"));
@@ -178,6 +187,45 @@ fn original_window(clip: &CapturedOccurrence, range: TimeRange) -> Result<Origin
     })
 }
 
+#[derive(Clone, Copy)]
+pub struct VideoLayers<'a> {
+    pub base: Option<&'a CapturedOccurrence>,
+    pub foreground: Option<&'a CapturedOccurrence>,
+}
+
+impl VideoLayers<'_> {
+    fn identities(&self) -> [Option<&EntityId>; 2] {
+        [self.base, self.foreground].map(|clip| clip.map(|clip| &clip.occurrence_id))
+    }
+}
+
+pub fn video_layers(capture: &MixedCapture, at: Rational) -> Result<VideoLayers<'_>> {
+    let mut active = super::capture::mixed::active_video(capture, at);
+    let top = active.next();
+    let Some(foreground) = top.filter(|clip| clip.straight_alpha.is_some()) else {
+        return Ok(VideoLayers {
+            base: top,
+            foreground: None,
+        });
+    };
+    let base = active.next();
+    let plain_solid =
+        |clip: &CapturedOccurrence| clip.solid_rgb().is_some() && clip.picture_effects.is_empty();
+    if capture.composition.is_none()
+        || !plain_solid(foreground)
+        || base.is_some_and(|clip| clip.straight_alpha.is_some() || !plain_solid(clip))
+    {
+        return Err(DomainError::new(
+            "UNSUPPORTED_COMPOSITION",
+            "Straight alpha requires one generated foreground over a plain opaque color or black",
+        ));
+    }
+    Ok(VideoLayers {
+        base,
+        foreground: Some(foreground),
+    })
+}
+
 fn video_spans(capture: &MixedCapture) -> Result<Vec<VideoSpan>> {
     let grid = capture.settings.frame_rate;
     let mut boundaries = BTreeSet::from([capture.range.start, capture.range.end]);
@@ -189,11 +237,11 @@ fn video_spans(capture: &MixedCapture) -> Result<Vec<VideoSpan>> {
     {
         boundaries.extend([clip.sequence_range.start, clip.sequence_range.end]);
     }
-    let mut visible: Vec<(Option<&CapturedOccurrence>, TimeRange)> = Vec::new();
+    let mut visible: Vec<(VideoLayers<'_>, TimeRange)> = Vec::new();
     for (start, end) in boundaries.iter().zip(boundaries.iter().skip(1)) {
-        let active = visible_occurrence(capture, *start);
+        let active = video_layers(capture, *start)?;
         if let Some((previous, range)) = visible.last_mut()
-            && previous.map(|clip| &clip.occurrence_id) == active.map(|clip| &clip.occurrence_id)
+            && previous.identities() == active.identities()
         {
             range.end = *end;
         } else {
@@ -213,11 +261,18 @@ fn video_spans(capture: &MixedCapture) -> Result<Vec<VideoSpan>> {
     }
     visible
         .into_iter()
-        .map(|(clip, range)| {
+        .map(|(layers, range)| {
             Ok(VideoSpan {
                 start_frame: offset(range.start, capture.range.start, grid)?.to_string(),
                 frame_count: offset(range.end, range.start, grid)?.to_string(),
-                window: clip.map(|clip| original_window(clip, range)).transpose()?,
+                window: layers
+                    .base
+                    .map(|clip| original_window(clip, range))
+                    .transpose()?,
+                foreground: layers
+                    .foreground
+                    .map(|clip| original_window(clip, range))
+                    .transpose()?,
             })
         })
         .collect()

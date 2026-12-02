@@ -171,7 +171,17 @@ fn append_black(
     )
 }
 
+fn require_opaque_exchange(capture: &MixedCapture) -> Result<()> {
+    if capture.composition.is_some() {
+        return Err(unsupported(
+            "Track interchange cannot preserve the sequence's straight-alpha composition",
+        ));
+    }
+    Ok(())
+}
+
 pub fn export_cmx3600(capture: &MixedCapture, track_id: &EntityId) -> Result<EdlExport> {
+    require_opaque_exchange(capture)?;
     let rate = capture.settings.frame_rate;
     if rate.denominator() != 1 || !matches!(rate.numerator(), 24 | 25 | 30) {
         return Err(unsupported("CMX export admits integer 24, 25 or 30 fps"));

@@ -298,6 +298,7 @@ fn retained_reference_branch() {
             frame_rate: Rational::new(4, 1).unwrap(),
             sample_rate: 48000,
             audio_layout: "stereo".into(),
+            composition: None,
         },
         tracks: vec![TrackInput {
             kind: TrackKind::Video,

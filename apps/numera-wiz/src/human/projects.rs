@@ -255,6 +255,9 @@ pub enum Sequences {
         sample_rate: u32,
         #[arg(long, default_value = "stereo")]
         audio_layout: String,
+        /// Enable straight-alpha RGB8 solids over a plain opaque color or black.
+        #[arg(long)]
+        straight_alpha: bool,
         #[arg(long = "video-track")]
         video_tracks: Vec<String>,
         #[arg(long = "audio-track")]
@@ -290,6 +293,7 @@ impl Sequences {
                 frame_rate,
                 sample_rate,
                 audio_layout,
+                straight_alpha,
                 video_tracks,
                 audio_tracks,
             } => {
@@ -299,6 +303,8 @@ impl Sequences {
                     frame_rate: rational(&frame_rate)?,
                     sample_rate,
                     audio_layout,
+                    composition: straight_alpha
+                        .then_some(model::CompositionPolicy::EncodedRgb8StraightSourceOverV1),
                 };
                 settings.validate()?;
                 let tracks: Vec<_> = video_tracks

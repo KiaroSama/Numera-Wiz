@@ -104,6 +104,7 @@ impl<'a> Fixture<'a> {
                     frame_rate: Rational::new(4, 1).unwrap(),
                     sample_rate: 48000,
                     audio_layout: "stereo".into(),
+                    composition: None,
                 },
                 tracks: vec![TrackInput {
                     kind: TrackKind::Video,
@@ -481,6 +482,7 @@ fn mixed_track_capture_preserves_original_clocks_and_rows() {
                 frame_rate: time(4, 1),
                 sample_rate: 48_000,
                 audio_layout: "stereo".into(),
+                composition: None,
             },
             tracks: [TrackKind::Video, TrackKind::Audio, TrackKind::Video]
                 .into_iter()

@@ -18,8 +18,8 @@ pub use capture::mixed::{
 };
 pub use mixed_captions::{CaptionMux, MuxedCaptions};
 pub use mixed_graph::{
-    AudioSpan, MixedGraph, OriginalWindow, VideoSpan, compile_mixed_graph, compile_mixed_picture,
-    compile_mixed_still,
+    AudioSpan, MixedGraph, OriginalWindow, VideoLayers, VideoSpan, compile_mixed_graph,
+    compile_mixed_picture, compile_mixed_still, video_layers,
 };
 pub use mixed_plan::{MediaPlanV2, MixedReview, MixedTools, RenderContractV2};
 pub use mixed_source::{
@@ -199,6 +199,7 @@ impl MediaSettings {
             frame_rate: self.frame_rate,
             sample_rate: self.sample_rate,
             audio_layout: self.audio_layout.name().into(),
+            composition: None,
         }
         .validate()?;
         if self.width > 1920
