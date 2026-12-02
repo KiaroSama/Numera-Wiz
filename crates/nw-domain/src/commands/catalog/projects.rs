@@ -366,7 +366,7 @@ pub(super) fn rows() -> Vec<Descriptor> {
         ),
         row!(
             "effects.add",
-            "Append one supported picture effect with optional source-clock hold keyframes",
+            "Append a supported picture effect, including clipped RGB8 channel arithmetic, with optional source-clock holds",
             DurableMutation,
             crate::projects::effects::AddInput
         ),
@@ -468,7 +468,7 @@ pub(super) fn rows() -> Vec<Descriptor> {
         ),
         row!(
             "effects.update",
-            "Update or reorder a clip picture effect while retaining its ID",
+            "Update or reorder a supported clip picture effect, including RGB8 channel arithmetic, while retaining its ID",
             DurableMutation,
             crate::projects::effects::UpdateInput
         ),

@@ -41,7 +41,7 @@ impl WizApp {
         if self.asset_detail.as_ref().is_none_or(|previous| {
             previous.id != asset.id || previous.identity.sha256 != asset.identity.sha256
         }) {
-            self.chapter_exchange = cleanup::ChapterExchange::default();
+            self.chapter_exchange.reset_source();
             self.inventory_report = Default::default();
             self.contact_sheet = Default::default();
             self.cover_extract = Default::default();

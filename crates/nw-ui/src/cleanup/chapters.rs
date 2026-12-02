@@ -1,4 +1,4 @@
-//! Display and copy verified chapter documents from the canonical owner queries.
+//! Display, copy and save verified chapter documents from the owner.
 use super::*;
 use nw_domain::{
     chapters::{Inventory, MAX_TEXT_BYTES},
@@ -7,6 +7,9 @@ use nw_domain::{
     time::TimeRange,
 };
 use serde_json::Value;
+use std::sync::{Arc, Mutex};
+
+type SaveResult = Arc<Mutex<Option<Result<String, String>>>>;
 
 #[derive(Default)]
 pub(crate) struct ChapterExchange {
@@ -14,10 +17,31 @@ pub(crate) struct ChapterExchange {
     pub(crate) document: Option<InlineDocument>,
     include_global_metadata: bool,
     ranges: String,
+    pending_save: Option<SaveResult>,
+    save_notice: Option<String>,
+}
+
+impl ChapterExchange {
+    pub(crate) fn reset_source(&mut self) {
+        *self = Self {
+            pending_save: self.pending_save.take(),
+            ..Self::default()
+        };
+    }
+
+    fn clear_document(&mut self) {
+        self.document = None;
+        self.save_notice = None;
+    }
+
+    pub(crate) fn save_notice(&self) -> Option<&str> {
+        self.save_notice.as_deref()
+    }
 }
 
 impl WizApp {
     pub(super) fn chapter_controls(&mut self, ui: &mut egui::Ui, asset: &Asset) {
+        self.receive_chapter_save();
         if asset.probe.chapters.as_array().is_none_or(Vec::is_empty) {
             return;
         }
@@ -45,7 +69,7 @@ impl WizApp {
                 )
                 .changed()
             {
-                self.chapter_exchange.document = None;
+                self.chapter_exchange.clear_document();
             }
             if ui
                 .add_enabled(idle, egui::Button::new("Prepare FFmetadata"))
@@ -55,18 +79,18 @@ impl WizApp {
             }
             ui.collapsing("Retime chapter document", |ui| {
                 ui.label("Retained source ranges (JSON)");
-                let ranges = &mut self.chapter_exchange.ranges;
                 if ui
                     .add_enabled(
                         idle,
-                        egui::TextEdit::multiline(ranges)
+                        egui::TextEdit::multiline(&mut self.chapter_exchange.ranges)
                             .desired_rows(3)
                             .char_limit(16_384),
                     )
                     .changed()
                 {
-                    self.chapter_exchange.document = None;
+                    self.chapter_exchange.clear_document();
                 }
+                let ranges = &self.chapter_exchange.ranges;
                 if ui
                     .add_enabled(
                         idle && !ranges.trim().is_empty(),
@@ -82,11 +106,27 @@ impl WizApp {
                     }
                 }
             });
-            if let Some(document) = &self.chapter_exchange.document
-                && ui.button("Copy FFmetadata").clicked()
-                && let Ok(text) = std::str::from_utf8(&document.bytes)
-            {
-                ui.ctx().copy_text(text.to_owned());
+            if self.chapter_exchange.document.is_some() {
+                ui.horizontal(|ui| {
+                    if ui.button("Copy FFmetadata").clicked()
+                        && let Some(document) = &self.chapter_exchange.document
+                        && let Ok(text) = std::str::from_utf8(&document.bytes)
+                    {
+                        ui.ctx().copy_text(text.to_owned());
+                    }
+                    if ui
+                        .add_enabled(
+                            idle && self.chapter_exchange.pending_save.is_none(),
+                            egui::Button::new("Save FFmetadata"),
+                        )
+                        .clicked()
+                    {
+                        self.save_chapter_document(ui.ctx());
+                    }
+                });
+            }
+            if let Some(notice) = self.chapter_exchange.save_notice() {
+                ui.label(notice);
             }
             if ui
                 .add_enabled(
@@ -127,13 +167,50 @@ impl WizApp {
         });
     }
 
-    fn request_chapter_export(
+    pub(crate) fn save_chapter_document(&mut self, ctx: &egui::Context) {
+        if !self.request_idle() || self.chapter_exchange.pending_save.is_some() {
+            return;
+        }
+        let Some(document) = self.chapter_exchange.document.clone() else {
+            return;
+        };
+        let slot = Arc::new(Mutex::new(None));
+        self.chapter_exchange.pending_save = Some(slot.clone());
+        self.chapter_exchange.save_notice = None;
+        let ctx = ctx.clone();
+        self.client.save_inline_document(
+            document,
+            Box::new(move |result| {
+                if let Ok(mut saved) = slot.lock() {
+                    *saved = Some(result);
+                }
+                ctx.request_repaint();
+            }),
+        );
+    }
+
+    pub(crate) fn receive_chapter_save(&mut self) {
+        let saved = self
+            .chapter_exchange
+            .pending_save
+            .as_ref()
+            .and_then(|slot| slot.lock().ok()?.take());
+        if let Some(saved) = saved {
+            self.chapter_exchange.pending_save = None;
+            self.chapter_exchange.save_notice = Some(match saved {
+                Ok(destination) => format!("Saved FFmetadata to {destination}"),
+                Err(error) => error,
+            });
+        }
+    }
+
+    pub(crate) fn request_chapter_export(
         &mut self,
         asset: &Asset,
         ranges: Option<Vec<TimeRange>>,
         ctx: &egui::Context,
     ) {
-        self.chapter_exchange.document = None;
+        self.chapter_exchange.clear_document();
         let mut params = json!({"asset_id":asset.id,"include_global_metadata":self.chapter_exchange.include_global_metadata});
         if let Some(ranges) = ranges {
             params["keep_ranges"] = json!(ranges);

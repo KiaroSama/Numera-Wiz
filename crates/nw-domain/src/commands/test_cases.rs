@@ -8,6 +8,7 @@ pub(super) fn digest_excludes_correlation_but_not_semantics() {
     b.params["path"] = Value::String("b".into());
     assert_ne!(a.structural_digest(), b.structural_digest());
     finite_input_descriptor_vocabularies();
+    rgb_arithmetic_wire_and_schema_are_closed();
 }
 
 fn finite_input_descriptor_vocabularies() {
@@ -74,6 +75,136 @@ fn finite_input_descriptor_vocabularies() {
             == Some("label"),
         "R1_FINITE_INSPECT_SORT_DEFAULT_CHANGED"
     );
+}
+
+fn rgb_arithmetic_wire_and_schema_are_closed() {
+    use crate::{projects::effects::PictureEffect, time::Rational};
+    use serde_json::json;
+
+    let capability = "nw.video.channels.arithmetic";
+    let operations = [
+        "and",
+        "or",
+        "xor",
+        "add",
+        "subtract",
+        "difference",
+        "min",
+        "max",
+        "block_above",
+        "block_below",
+        "slice",
+        "multiply",
+        "screen",
+    ];
+    let recipe = json!({
+        "capability_id":capability,"signal_domain":"rgb8","operation":"block_below",
+        "operands_rgb":[0,127,255],"overflow":"clip","bypass":false,
+    });
+    let effect: PictureEffect = parse(recipe.clone()).unwrap();
+    assert_eq!(effect.capability_id(), capability);
+    assert_eq!(serde_json::to_value(&effect).unwrap(), recipe);
+    assert!(effect.enable_keys().is_empty());
+    effect.validate().unwrap();
+
+    let mut held = recipe.clone();
+    held["enable_keys"] = json!([
+        {"id":"11111111-1111-4111-8111-111111111111","source_time":{"num":"0","den":"1"},"enabled":false},
+        {"id":"22222222-2222-4222-8222-222222222222","source_time":{"num":"1","den":"1"},"enabled":true}
+    ]);
+    let effect: PictureEffect = parse(held.clone()).unwrap();
+    effect.validate().unwrap();
+    assert!(!effect.enabled_at(Rational::ZERO));
+    assert!(effect.enabled_at(Rational::new(1, 1).unwrap()));
+    held["bypass"] = json!(true);
+    assert!(
+        !parse::<PictureEffect>(held.clone())
+            .unwrap()
+            .enabled_at(Rational::new(1, 1).unwrap())
+    );
+    held["enable_keys"][1]["source_time"] = json!({"num":"0","den":"1"});
+    assert!(parse::<PictureEffect>(held).unwrap().validate().is_err());
+
+    for (key, replacement) in [
+        ("operation", json!("wrap_add")),
+        ("overflow", json!("wrap")),
+        ("signal_domain", json!("hdr")),
+        ("operands_rgb", json!([0, 1])),
+        ("operands_rgb", json!([0, 1, 2, 3])),
+        ("operands_rgb", json!([0, -1, 2])),
+        ("operands_rgb", json!([0, 256, 2])),
+        ("operands_rgb", json!([0, 0.5, 2])),
+        ("alpha_operand", json!(127)),
+    ] {
+        let mut invalid = recipe.clone();
+        invalid[key] = replacement;
+        assert!(parse::<PictureEffect>(invalid).is_err(), "Admitted {key}");
+    }
+    for key in [
+        "signal_domain",
+        "operation",
+        "operands_rgb",
+        "overflow",
+        "bypass",
+    ] {
+        let mut incomplete = recipe.clone();
+        incomplete.as_object_mut().unwrap().remove(key);
+        assert!(parse::<PictureEffect>(incomplete).is_err(), "Omitted {key}");
+    }
+
+    let clip = descriptor("projects.inspect")
+        .unwrap()
+        .result_schema
+        .unwrap();
+    let saved = &clip["$defs"]["ClipPictureEffect"]["oneOf"];
+    let add = finite_input_descriptor("effects.add").params_schema;
+    let change = finite_input_descriptor("effects.update").params_schema;
+    for (root, variants) in [
+        (&add, &finite_input_property(&add, "effect")["oneOf"]),
+        (&change, &finite_input_property(&change, "effect")["oneOf"]),
+        (&clip, saved),
+    ] {
+        let variant = variants
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|node| finite_input_node(root, node))
+            .find(|node| node["properties"]["capability_id"]["const"] == capability)
+            .unwrap();
+        assert_eq!(variant["additionalProperties"], false);
+        let required = variant["required"].as_array().unwrap();
+        assert_eq!(required.len(), 6);
+        for name in [
+            "capability_id",
+            "signal_domain",
+            "operation",
+            "operands_rgb",
+            "overflow",
+            "bypass",
+        ] {
+            assert!(required.iter().any(|value| value == name));
+        }
+        let props = &variant["properties"];
+        finite_input_enum(
+            finite_input_node(root, &props["operation"]),
+            &operations,
+            "Arithmetic operation schema differs",
+        );
+        for (name, accepted) in [("signal_domain", "rgb8"), ("overflow", "clip")] {
+            let node = finite_input_node(root, &props[name]);
+            assert!(node["const"] == accepted || node["enum"] == json!([accepted]));
+        }
+        let rgb = finite_input_node(root, &props["operands_rgb"]);
+        assert_eq!(
+            rgb,
+            &json!({"type":"array","minItems":3,"maxItems":3,
+            "items":{"type":"integer","minimum":0,"maximum":255}})
+        );
+        assert_eq!(
+            finite_input_node(root, &props["enable_keys"])["maxItems"],
+            16
+        );
+    }
 }
 
 fn finite_input_descriptor(id: &str) -> Descriptor {

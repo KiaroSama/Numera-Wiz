@@ -2,6 +2,7 @@
 use super::{Map, Value, array, boolean, enumeration, extend, object, reference};
 use crate::projects::{
     effects::{
+        ArithmeticOperation, ArithmeticOverflow, CHANNEL_ARITHMETIC_CAPABILITY,
         MAX_BRIGHTNESS_STEPS, MAX_CHANNEL_MIX_BASIS_POINTS, MAX_CONTRAST_BASIS_POINTS,
         MAX_CROP_BASIS_POINTS, MAX_EFFECTS, MAX_ENABLE_KEYS, MAX_GAMMA_EXPONENT_TENTHS,
         MAX_LEVELS_GAMMA_HUNDREDTHS, MAX_POSITION_BASIS_POINTS, MAX_TINT_AMOUNT_BASIS_POINTS,
@@ -70,7 +71,7 @@ pub(super) fn definitions(defs: &mut Map<String, Value>) {
         variant("nw.video.color.two_color_tint", vec![
             ("settings", object([
                 ("black_rgb",rgb.clone()),
-                ("white_rgb",rgb),
+                ("white_rgb",rgb.clone()),
                 ("amount_basis_points",json!({"type":"integer","minimum":0,"maximum":MAX_TINT_AMOUNT_BASIS_POINTS})),
             ])),
         ]),
@@ -82,6 +83,12 @@ pub(super) fn definitions(defs: &mut Map<String, Value>) {
                 ("blue",mix_row),
                 ("monochrome",boolean()),
             ])),
+        ]),
+        variant(CHANNEL_ARITHMETIC_CAPABILITY, vec![
+            ("signal_domain",json!({"const":"rgb8"})),
+            ("operation",json!({"type":"string","enum":ArithmeticOperation::ALL})),
+            ("operands_rgb",rgb),
+            ("overflow",json!({"const":ArithmeticOverflow::Clip})),
         ]),
         variant("nw.video.blur.box", vec![
             ("signal_domain",json!({"const":"rgb8"})),

@@ -7,6 +7,8 @@ mod fractional;
 mod hosted_fixture_receipt;
 #[path = "browser_preview_journey/native_decode.rs"]
 mod native_decode;
+#[path = "browser_preview_journey/retained.rs"]
+mod retained;
 #[path = "browser_preview_journey/scenes.rs"]
 mod scenes;
 use self::cli::verify_cli_preview_saves;
@@ -496,6 +498,22 @@ pub(super) async fn run(client: &reqwest::Client, base: &str, route: &str, evide
             .all(|channel| channel.as_u64().unwrap() <= 8)
     );
 
+    // Refresh the 45-second segment before opening the shorter monitor lease.
+    // Earlier transfers may age out or be replaced by the intervening captures.
+    let mut still_current = Request::query(
+        nw_domain::preview::PROGRAM_SEGMENT_COMMAND,
+        selected.request.params.clone(),
+    );
+    still_current.project = selected.request.project.clone();
+    let live_program = retained::checked_segment_url(
+        client,
+        service,
+        &browser,
+        &fixture.endpoint,
+        bearer,
+        still_current,
+    )
+    .await;
     use nw_domain::preview::program_delivery::{PROGRAM_MONITOR_HEADER, PROGRAM_MONITOR_REQUEST};
     let response = client
         .post(&playback_url)
@@ -564,7 +582,7 @@ pub(super) async fn run(client: &reqwest::Client, base: &str, route: &str, evide
         reqwest::StatusCode::NOT_FOUND
     );
     let stale = client
-        .get(program_url)
+        .get(live_program)
         .bearer_auth(bearer)
         .send()
         .await
@@ -595,12 +613,18 @@ pub(super) async fn run(client: &reqwest::Client, base: &str, route: &str, evide
     )
     .await;
 
-    let last = reports.last().unwrap();
-    let segment = format!(
-        "{}/api/v1/previews/{}/mp4",
-        fixture.endpoint,
-        last["manifest"]["segment_id"].as_str().unwrap()
-    );
+    let segment = retained::checked_segment_url(
+        client,
+        service,
+        &browser,
+        &fixture.endpoint,
+        bearer,
+        Request::query(
+            "previews.source_segment",
+            json!({"asset_id":asset["id"],"video_stream":0,"audio_stream":1}),
+        ),
+    )
+    .await;
     assert_eq!(
         client.get(&segment).send().await.unwrap().status(),
         reqwest::StatusCode::UNAUTHORIZED

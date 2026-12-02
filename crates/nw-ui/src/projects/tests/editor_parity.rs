@@ -11,6 +11,7 @@ pub(super) fn cases() {
     #[cfg(not(target_arch = "wasm32"))]
     native_monitor_lease_discards_expired_pixels();
     picture_effect_controls_match_canonical_requests();
+    channel_arithmetic_matches_canonical_requests();
     signal_scope_requests_match_the_captured_frame();
     signal_statistics_discard_an_older_frame();
 }
@@ -389,6 +390,108 @@ fn picture_effect_controls_match_canonical_requests() {
     group.clip.as_mut().unwrap().locked = true;
     app.project_edit_effect(EffectEdit::Add, &ctx);
     assert!(port.empty());
+}
+
+fn channel_arithmetic_matches_canonical_requests() {
+    use crate::projects::widgets::effects::EffectEdit;
+    use nw_domain::projects::{
+        EntityId,
+        effects::{
+            ArithmeticOperation, ArithmeticOverflow, ClipEffect, EnableKeyframe, PictureEffect,
+            SignalDomain,
+        },
+    };
+
+    let clip = selected_clip_id(0);
+    let (mut app, port, ctx) = group_selection_ready(2);
+    app.project_edit_effect(EffectEdit::AddArithmetic, &ctx);
+    let (add, _) = port.pop();
+    assert_eq!(add.command.id, "effects.add");
+    assert_eq!(
+        add.params,
+        json!({"clip_id":clip,"effect":{
+            "capability_id":"nw.video.channels.arithmetic","signal_domain":"rgb8",
+            "operation":"add","operands_rgb":[0,0,0],"overflow":"clip","bypass":false
+        }})
+    );
+    assert_eq!(add.project.unwrap().expected_revision.as_deref(), Some("1"));
+    assert!(app.projects.stale && port.empty());
+
+    let operations = [
+        (ArithmeticOperation::And, "and"),
+        (ArithmeticOperation::Or, "or"),
+        (ArithmeticOperation::Xor, "xor"),
+        (ArithmeticOperation::Add, "add"),
+        (ArithmeticOperation::Subtract, "subtract"),
+        (ArithmeticOperation::Difference, "difference"),
+        (ArithmeticOperation::Min, "min"),
+        (ArithmeticOperation::Max, "max"),
+        (ArithmeticOperation::BlockAbove, "block_above"),
+        (ArithmeticOperation::BlockBelow, "block_below"),
+        (ArithmeticOperation::Slice, "slice"),
+        (ArithmeticOperation::Multiply, "multiply"),
+        (ArithmeticOperation::Screen, "screen"),
+    ];
+    assert_eq!(ArithmeticOperation::ALL.len(), operations.len());
+    let id = EntityId::parse("36f09254-96be-4da5-9ccb-9c1525e35919").unwrap();
+    let hold = EnableKeyframe {
+        id: EntityId::parse("b15b891e-7a8e-42cd-8cf8-7c60c38a2197").unwrap(),
+        source_time: Rational::new(1, 4).unwrap(),
+        enabled: false,
+    };
+    let original = ClipEffect {
+        id: id.clone(),
+        effect: serde_json::from_value(add.params["effect"].clone()).unwrap(),
+    };
+    for (operation, wire) in operations {
+        assert!(ArithmeticOperation::ALL.contains(&operation));
+        let (mut app, port, ctx) = group_selection_ready(2);
+        app.project_toggle_clip_seed(&selected_clip_id(1));
+        Arc::make_mut(app.projects.group.as_mut().unwrap()).picture_effects =
+            vec![original.clone()];
+        let effect = PictureEffect::Arithmetic {
+            signal_domain: SignalDomain::Rgb8,
+            operation,
+            operands_rgb: [0, 127, 255],
+            overflow: ArithmeticOverflow::Clip,
+            bypass: true,
+            enable_keys: vec![hold.clone()],
+        };
+        app.project_edit_effect(
+            EffectEdit::Update {
+                item: ClipEffect {
+                    id: id.clone(),
+                    effect,
+                },
+                index: None,
+            },
+            &ctx,
+        );
+        let (request, _) = port.pop();
+        assert_eq!(request.command.id, "effects.update");
+        assert_eq!(
+            request.params,
+            json!({"clip_id":clip,"effect_id":id,"effect":{
+                "capability_id":"nw.video.channels.arithmetic","signal_domain":"rgb8",
+                "operation":wire,"operands_rgb":[0,127,255],"overflow":"clip","bypass":true,
+                "enable_keys":[{"id":hold.id,"source_time":{"num":"1","den":"4"},"enabled":false}]
+            }})
+        );
+        let project = request.project.unwrap();
+        assert_eq!(project.id, PROJECT);
+        assert_eq!(project.expected_revision.as_deref(), Some("1"));
+        assert_eq!(request.idempotency_key, Some(request.request_id));
+        assert!(app.projects.stale && port.empty());
+        assert_eq!(
+            app.projects
+                .group
+                .as_ref()
+                .unwrap()
+                .picture_effects
+                .as_slice(),
+            std::slice::from_ref(&original)
+        );
+    }
 }
 
 fn selected_clips_drive_shared_edits() {

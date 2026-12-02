@@ -1,5 +1,5 @@
 //! Clip command-line flags and their clap parsers.
-use super::{WriteContext, channel_matrix};
+use super::{WriteContext, channel_arithmetic, channel_matrix};
 use clap::Subcommand;
 use nw_domain::projects as model;
 use std::path::PathBuf;
@@ -175,6 +175,10 @@ pub enum Clips {
     },
     /// Mix display RGB channels with a signed affine matrix.
     AddChannelMix(channel_matrix::Input),
+    /// Add a clipped RGB8 channel arithmetic effect.
+    AddChannelArithmetic(channel_arithmetic::Add),
+    /// Change a committed channel arithmetic effect and optionally move it.
+    UpdateChannelArithmetic(channel_arithmetic::Update),
     /// Add position and right-angle rotation on the same picture canvas.
     AddTransform {
         #[command(flatten)]

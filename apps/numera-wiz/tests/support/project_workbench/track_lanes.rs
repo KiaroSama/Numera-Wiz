@@ -29,15 +29,14 @@ async fn lanes_viewport<D: Driver>(driver: &mut D, graph: &Graph) -> Value {
 
 pub(super) async fn run<D: Driver>(driver: &mut D, graph: &mut Graph, first: &Value) {
     let first_id = id(&first["id"]);
-    // The browser's 1440 × 861 Vazirmatn layout places the toolbar and lane
-    // clip lower than the native harness coordinates.
-    let (toolbar_y, clip_y, relocation_lane_y, toggle_x, undo_x) = if driver.browser() {
-        (128, 262, 298, 524, 398)
+    let (toolbar_y, toggle_x, undo_x) = if driver.browser() {
+        (128, 524, 398)
     } else {
-        (TIMELINE_TOOLBAR_Y, 222, 255, 512, 396)
+        (TIMELINE_TOOLBAR_Y, 512, 396)
     };
-    let from = (448, clip_y);
-    let to = (493, clip_y);
+    // Both 1440 × 861 captures paint the unarmed Solid C clip at this height.
+    let from = (448, 262);
+    let to = (493, 262);
     activate(driver, toggle_x, toolbar_y, "projects.list", 8).await;
     let before = lanes_viewport(driver, graph).await;
     assert_eq!(before["count_accuracy"], "exact");
@@ -101,17 +100,16 @@ pub(super) async fn run<D: Driver>(driver: &mut D, graph: &mut Graph, first: &Va
     for value in ["1", "1", "0", "1", "1", "1", "0", "1"] {
         field(driver, value).await;
     }
-    let (from_source, second_track) = if driver.browser() {
+    if driver.browser() {
         driver.click(357, 364).await;
-        ((314, 230), (900, 325))
     } else {
         tab(driver, 2).await;
         driver.key(Key::Space).await;
-        ((316, 189), (900, 275))
-    };
+    }
     driver.screenshot("multitrack-source-armed").await;
     driver.mark().await;
-    driver.drag(from_source, second_track).await;
+    // The armed source handle adds a row above the lanes until the drop.
+    driver.drag((314, 230), (900, 325)).await;
     let placed = driver.observed("clips.place").await;
     graph.accept(&placed);
     driver.loaded(8).await;
@@ -134,7 +132,7 @@ pub(super) async fn run<D: Driver>(driver: &mut D, graph: &mut Graph, first: &Va
     assert_eq!(placed_clip["duration"], rational(1));
     driver.screenshot("multitrack-source-placed").await;
     driver.mark().await;
-    driver.drag(from, (609, relocation_lane_y)).await;
+    driver.drag(from, (609, 298)).await;
     let relocated = driver.observed("clips.move").await;
     graph.accept(&relocated);
     driver.loaded(8).await;

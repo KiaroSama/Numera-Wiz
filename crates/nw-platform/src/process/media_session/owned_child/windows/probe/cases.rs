@@ -3,7 +3,7 @@ use super::{Handle, OwnedChild, Result, error, failure, last_code};
 use std::{
     ffi::OsStr,
     mem::ManuallyDrop,
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::ExitStatus,
     ptr,
     time::{Duration, Instant},

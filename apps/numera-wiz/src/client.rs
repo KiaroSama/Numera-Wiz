@@ -8,7 +8,10 @@ mod native_picture;
 mod owner_connection;
 mod preview_delivery;
 use anyhow::{Context as _, Result};
-use nw_domain::commands::{Request, Response};
+use nw_domain::{
+    DomainError,
+    commands::{Request, Response},
+};
 use serde::{Deserialize, Serialize};
 use std::{
     path::PathBuf,
@@ -46,6 +49,7 @@ enum OwnerStartupCode {
     LogFileUnowned,
     OwnerIdentityConflict,
     FilesystemError,
+    ComponentChanged,
     LogStorageError,
     InsecureDataRoot,
     RestorationUnavailable,
@@ -60,6 +64,7 @@ impl OwnerStartupCode {
                 "LOG_FILE_UNOWNED" => Self::LogFileUnowned,
                 "OWNER_IDENTITY_CONFLICT" => Self::OwnerIdentityConflict,
                 "FILESYSTEM_ERROR" => Self::FilesystemError,
+                "COMPONENT_CHANGED" => Self::ComponentChanged,
                 "LOG_STORAGE_ERROR" => Self::LogStorageError,
                 "INSECURE_DATA_ROOT" => Self::InsecureDataRoot,
                 "RESTORATION_UNAVAILABLE" => Self::RestorationUnavailable,
@@ -74,12 +79,29 @@ impl OwnerStartupCode {
             Self::LogFileUnowned => "LOG_FILE_UNOWNED",
             Self::OwnerIdentityConflict => "OWNER_IDENTITY_CONFLICT",
             Self::FilesystemError => "FILESYSTEM_ERROR",
+            Self::ComponentChanged => "COMPONENT_CHANGED",
             Self::LogStorageError => "LOG_STORAGE_ERROR",
             Self::InsecureDataRoot => "INSECURE_DATA_ROOT",
             Self::RestorationUnavailable => "RESTORATION_UNAVAILABLE",
             Self::OtherDomain => "OTHER_DOMAIN",
             Self::AdapterError => "ADAPTER_ERROR",
         }
+    }
+
+    fn attachment_error(self) -> Option<DomainError> {
+        let message = match self {
+            Self::FilesystemError => {
+                "A filesystem operation failed while starting the selected data root. Check free space and write access."
+            }
+            Self::ComponentChanged => {
+                "The installed portable media does not match this executable."
+            }
+            Self::RestorationUnavailable => {
+                "The selected data root cannot provide the required durable storage operations. Select a supported local volume with --data-dir."
+            }
+            _ => return None,
+        };
+        Some(DomainError::new(self.as_str(), message))
     }
 }
 

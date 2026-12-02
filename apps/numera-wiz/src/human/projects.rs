@@ -1,5 +1,6 @@
 //! Typed human project verbs lower to the same envelope used by HTTP and MCP.
 use super::*;
+mod channel_arithmetic;
 mod channel_matrix;
 mod clip_options;
 mod clip_requests;

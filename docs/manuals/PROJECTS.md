@@ -789,8 +789,8 @@ half the same source-clock settings. Joining the halves requires matching stacks
 Use the canonical request below with
 `numera-wiz --data-dir DATA request --file invert.json` or open
 **Commands** in the desktop or browser workspace and select `effects.add`.
-MCP uses the same command and parameters. Replace the example UUIDs, revision,
-and replay scope with the clip and project values.
+[Channel arithmetic](MCP.md#channel-arithmetic) has typed CLI and MCP examples.
+For the request below, use your clip UUID, project revision, and replay scope.
 
 To edit directly, select a clip on a video track and open **Picture effects**
 at the bottom of **Selected detail**. Add an effect, then select it to edit its

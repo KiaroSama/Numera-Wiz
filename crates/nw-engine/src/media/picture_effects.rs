@@ -1,4 +1,5 @@
 //! FFmpeg lowering for bounded picture effects on normalized RGB8 frames.
+mod arithmetic;
 mod box_blur;
 mod channel_matrix;
 mod monochrome;
@@ -12,8 +13,8 @@ use nw_domain::{
     projects::{
         self,
         effects::{
-            ClipEffect, IDENTITY_GAMMA_EXPONENT_TENTHS, InvertChannels, LevelsSettings,
-            PictureEffect, SignalDomain,
+            ArithmeticOverflow, ClipEffect, IDENTITY_GAMMA_EXPONENT_TENTHS, InvertChannels,
+            LevelsSettings, PictureEffect, SignalDomain,
         },
     },
     time::Rational,
@@ -36,7 +37,8 @@ fn filter_name(effect: &PictureEffect) -> &'static str {
         | PictureEffect::BrightnessContrast { .. }
         | PictureEffect::Gamma { .. }
         | PictureEffect::Levels { .. }
-        | PictureEffect::Posterize { .. } => RGB_LUT_FILTER,
+        | PictureEffect::Posterize { .. }
+        | PictureEffect::Arithmetic { .. } => RGB_LUT_FILTER,
         PictureEffect::BoxBlur { .. } => "boxblur",
         PictureEffect::FlipHorizontal { .. } => "hflip",
         PictureEffect::FlipVertical { .. } => "vflip",
@@ -166,7 +168,22 @@ pub(super) fn filters(
             continue;
         }
         let name = filter_name(&item.effect);
-        let options = rgb_lut(&item.effect);
+        let options = match &item.effect {
+            PictureEffect::Arithmetic {
+                signal_domain: SignalDomain::Rgb8,
+                operation,
+                operands_rgb,
+                overflow: ArithmeticOverflow::Clip,
+                ..
+            } => Some(arithmetic::options(operation, *operands_rgb)),
+            _ => rgb_lut(&item.effect).map(|(components, expression)| {
+                components
+                    .iter()
+                    .map(|component| format!("{component}='{expression}'"))
+                    .collect::<Vec<_>>()
+                    .join(":")
+            }),
+        };
         if name == RGB_LUT_FILTER && options.is_none() {
             continue;
         }
@@ -246,15 +263,9 @@ pub(super) fn filters(
         }
         chain.push(',');
         chain.push_str(name);
-        if let Some((components, expression)) = &options {
+        if let Some(options) = &options {
             chain.push('=');
-            chain.push_str(
-                &components
-                    .iter()
-                    .map(|component| format!("{component}='{expression}'"))
-                    .collect::<Vec<_>>()
-                    .join(":"),
-            );
+            chain.push_str(options);
         }
         if let Some(enable) = enable {
             chain.push_str(if options.is_some() {

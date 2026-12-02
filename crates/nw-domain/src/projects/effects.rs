@@ -5,7 +5,9 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
+mod arithmetic;
 mod channel_matrix;
+pub use arithmetic::{ArithmeticOperation, ArithmeticOverflow, CHANNEL_ARITHMETIC_CAPABILITY};
 pub use channel_matrix::{ChannelMixSettings, MAX_CHANNEL_MIX_BASIS_POINTS};
 
 pub const CLIP_EFFECTS_EXTENSION: &str = "numera_clip_effects_v1";
@@ -284,6 +286,18 @@ pub enum PictureEffect {
         #[schemars(length(max = 16))]
         enable_keys: Vec<EnableKeyframe>,
     },
+    #[serde(rename = "nw.video.channels.arithmetic")]
+    Arithmetic {
+        signal_domain: SignalDomain,
+        operation: ArithmeticOperation,
+        #[schemars(schema_with = "arithmetic::operands_schema")]
+        operands_rgb: [u8; 3],
+        overflow: ArithmeticOverflow,
+        bypass: bool,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        #[schemars(length(max = 16))]
+        enable_keys: Vec<EnableKeyframe>,
+    },
     #[serde(rename = "nw.video.blur.box")]
     BoxBlur {
         signal_domain: SignalDomain,
@@ -338,6 +352,7 @@ impl PictureEffect {
             Self::Levels { .. } => "nw.video.color.levels",
             Self::TwoColorTint { .. } => "nw.video.color.two_color_tint",
             Self::ChannelMix { .. } => "nw.video.color.channel_matrix",
+            Self::Arithmetic { .. } => CHANNEL_ARITHMETIC_CAPABILITY,
             Self::BoxBlur { .. } => "nw.video.blur.box",
             Self::FlipHorizontal { .. } => "nw.video.geometry.flip_horizontal",
             Self::FlipVertical { .. } => "nw.video.geometry.flip_vertical",
@@ -357,6 +372,7 @@ impl PictureEffect {
             | Self::Levels { bypass, .. }
             | Self::TwoColorTint { bypass, .. }
             | Self::ChannelMix { bypass, .. }
+            | Self::Arithmetic { bypass, .. }
             | Self::BoxBlur { bypass, .. }
             | Self::FlipHorizontal { bypass, .. }
             | Self::FlipVertical { bypass, .. }
@@ -376,6 +392,7 @@ impl PictureEffect {
             | Self::Levels { enable_keys, .. }
             | Self::TwoColorTint { enable_keys, .. }
             | Self::ChannelMix { enable_keys, .. }
+            | Self::Arithmetic { enable_keys, .. }
             | Self::BoxBlur { enable_keys, .. }
             | Self::FlipHorizontal { enable_keys, .. }
             | Self::FlipVertical { enable_keys, .. }

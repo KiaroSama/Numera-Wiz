@@ -25,6 +25,7 @@ pub(super) fn reconnect_keeps_root_and_principal_anchors_after_cache_eviction() 
             OwnerStartupCode::OwnerIdentityConflict,
         ),
         ("FILESYSTEM_ERROR", OwnerStartupCode::FilesystemError),
+        ("COMPONENT_CHANGED", OwnerStartupCode::ComponentChanged),
         ("LOG_STORAGE_ERROR", OwnerStartupCode::LogStorageError),
         ("INSECURE_DATA_ROOT", OwnerStartupCode::InsecureDataRoot),
         (
@@ -61,6 +62,7 @@ pub(super) fn reconnect_keeps_root_and_principal_anchors_after_cache_eviction() 
             OwnerStartupCode::LogFileUnowned,
             OwnerStartupCode::OwnerIdentityConflict,
             OwnerStartupCode::FilesystemError,
+            OwnerStartupCode::ComponentChanged,
             OwnerStartupCode::LogStorageError,
             OwnerStartupCode::InsecureDataRoot,
             OwnerStartupCode::RestorationUnavailable,
@@ -164,6 +166,41 @@ pub(super) fn reconnect_keeps_root_and_principal_anchors_after_cache_eviction() 
                 let closed_valid =
                     mock_owner_startup_io(canonical, true, std::time::Instant::now()).await;
                 assert_eq!(closed_valid.record(), Some(&expected));
+
+                let (send_failure, startup_failure) = tokio::sync::watch::channel(None);
+                assert!(startup_failure.borrow().is_none());
+                for (code, message) in [
+                    (
+                        OwnerStartupCode::FilesystemError,
+                        Some("A filesystem operation failed while starting the selected data root. Check free space and write access."),
+                    ),
+                    (
+                        OwnerStartupCode::ComponentChanged,
+                        Some("The installed portable media does not match this executable."),
+                    ),
+                    (
+                        OwnerStartupCode::RestorationUnavailable,
+                        Some("The selected data root cannot provide the required durable storage operations. Select a supported local volume with --data-dir."),
+                    ),
+                    (OwnerStartupCode::OwnerBusy, None),
+                    (OwnerStartupCode::OtherDomain, None),
+                    (OwnerStartupCode::AdapterError, None),
+                ] {
+                    let record = OwnerStartupDiagnostic {
+                        schema_version: 1,
+                        stage: OwnerStartupStage::PostLogActivation,
+                        code,
+                    };
+                    let frame = record.frame().unwrap();
+                    let observation =
+                        mock_owner_startup_io(&frame, true, std::time::Instant::now()).await;
+                    send_failure.send(observation.record().map(|record| record.code)).unwrap();
+                    let failure = (*startup_failure.borrow()).and_then(OwnerStartupCode::attachment_error);
+                    assert_eq!(
+                        failure.as_ref().map(|error| (error.code.as_str(), error.message.as_str())),
+                        message.map(|text| (code.as_str(), text)),
+                    );
+                }
 
                 // A valid prefix cannot make a 513-byte stream a record,
                 // even when its writer is still open when the limit is hit.

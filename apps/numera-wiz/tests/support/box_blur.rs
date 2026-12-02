@@ -113,6 +113,6 @@ pub(super) async fn journey(parent: &Path) -> Value {
         );
         cases.push(json!({"strength":strength,"rgb_and_alpha_verified":true,"decoded_sha256":projects::hash(&actual)}));
     }
-    let frames = sequence::prove(&components, &scratch).await;
-    json!({"monitor_cases":cases, "sequence_frames":frames})
+    let (blur, arithmetic) = sequence::prove(&components, &scratch).await;
+    json!({"monitor_cases":cases, "sequence_frames":blur, "channel_arithmetic_frames":arithmetic})
 }

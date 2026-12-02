@@ -135,6 +135,7 @@ pub(super) fn exercise() {
             .as_slice(),
         bytes.as_bytes()
     );
+    exercise_chapter_saves(&mut app, &port, &ctx, &a, &b, bytes);
     app.select_asset(&b, &ctx);
     assert!(app.chapter_exchange.document.is_none());
     assert!(app.chapter_exchange.inventory.is_none());
@@ -150,6 +151,62 @@ pub(super) fn exercise() {
     crate::projects::tests::controller_cases();
     crate::command_workspace::controller_cases();
     crate::jobs::exercise();
+}
+
+fn exercise_chapter_saves(
+    app: &mut WizApp,
+    port: &Port,
+    ctx: &egui::Context,
+    source: &Asset,
+    other: &Asset,
+    original: &str,
+) {
+    use nw_domain::time::{Rational, TimeRange};
+
+    app.save_chapter_document(ctx);
+    app.save_chapter_document(ctx);
+    let (document, reply) = port.document.lock().unwrap().take().unwrap();
+    assert_eq!(document.filename, "chapters.ffmetadata");
+    assert_eq!(document.bytes.as_slice(), original.as_bytes());
+    assert_eq!(
+        document.sha256,
+        nw_domain::projects::hash(original.as_bytes())
+    );
+    reply(Err("Save cancelled".into()));
+    app.receive_chapter_save();
+    assert_eq!(app.chapter_exchange.save_notice(), Some("Save cancelled"));
+
+    let keep = [TimeRange {
+        start: Rational::new(1, 2).unwrap(),
+        end: Rational::new(1, 1).unwrap(),
+    }];
+    app.request_chapter_export(source, Some(keep.to_vec()), ctx);
+    assert!(app.chapter_exchange.document.is_none());
+    app.save_chapter_document(ctx);
+    assert!(port.document.lock().unwrap().is_none());
+    let retimed = ";FFMETADATA1\n[CHAPTER]\nTIMEBASE=1/1000\nSTART=0\nEND=500\ntitle=بخش\n";
+    let sha256 = nw_domain::projects::hash(retimed.as_bytes());
+    let request = port.complete(json!({
+        "asset_id":source.id,"source_sha256":source.identity.sha256,
+        "ffmetadata":retimed,"sha256":sha256
+    }));
+    assert_eq!(request.command.id, "chapters.export");
+    assert_eq!(request.params["keep_ranges"], json!(keep));
+    assert_eq!(request.params["include_global_metadata"], false);
+    app.receive(ctx);
+    app.save_chapter_document(ctx);
+    let (document, reply) = port.document.lock().unwrap().take().unwrap();
+    assert_eq!(document.filename, "chapters.ffmetadata");
+    assert_eq!(document.bytes.as_slice(), retimed.as_bytes());
+    assert_eq!(document.sha256, sha256);
+    app.select_asset(other, ctx);
+    assert!(app.chapter_exchange.document.is_none());
+    reply(Ok("retimed.ffmetadata".into()));
+    app.receive_chapter_save();
+    assert_eq!(
+        app.chapter_exchange.save_notice(),
+        Some("Saved FFmetadata to retimed.ffmetadata")
+    );
 }
 
 fn exercise_ale(app: &mut WizApp, port: &Port, ctx: &egui::Context, a: &Asset, b: &Asset) {

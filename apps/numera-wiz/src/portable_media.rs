@@ -1,5 +1,6 @@
 //! Materialize the media payload in an owned content-addressed directory.
 use anyhow::{Context, Result, ensure};
+use nw_domain::DomainError;
 use nw_platform::{files, security};
 use std::{
     collections::BTreeSet,
@@ -32,16 +33,21 @@ fn ordinary_entries(path: &Path) -> Result<BTreeSet<String>> {
             entry?
                 .file_name()
                 .into_string()
-                .map_err(|_| anyhow::anyhow!("Non-UTF-8 media profile entry"))
+                .map_err(|_| changed("The installed media profile has a non-UTF-8 entry"))
         })
         .collect()
 }
 
+fn changed(message: impl Into<String>) -> anyhow::Error {
+    DomainError::new("COMPONENT_CHANGED", message).into()
+}
+
 fn verify(profile: &Path) -> Result<PathBuf> {
-    ensure!(
-        ordinary_entries(profile)? == ["bin".to_owned(), "fonts".to_owned()].into(),
-        "The installed media profile contains unexpected directories"
-    );
+    if ordinary_entries(profile)? != BTreeSet::from(["bin".to_owned(), "fonts".to_owned()]) {
+        return Err(changed(
+            "The installed media profile contains unexpected directories",
+        ));
+    }
     for group in ["bin", "fonts"] {
         let entries = FILES.iter().filter(|file| file.group == group);
         let expected = entries
@@ -49,10 +55,9 @@ fn verify(profile: &Path) -> Result<PathBuf> {
             .map(|file| file.name.to_owned())
             .collect::<BTreeSet<_>>();
         let directory = profile.join(group);
-        ensure!(
-            ordinary_entries(&directory)? == expected,
-            "The installed media profile has unexpected files"
-        );
+        if ordinary_entries(&directory)? != expected {
+            return Err(changed("The installed media profile has unexpected files"));
+        }
         for entry in entries {
             let path = directory.join(entry.name);
             let length = entry.bytes.len() as u64;
@@ -66,13 +71,15 @@ fn verify(profile: &Path) -> Result<PathBuf> {
                 );
             }
             let identity = files::identity(&path, &CancellationToken::new())?;
-            ensure!(
-                Path::new(&identity.path) == path
-                    && identity.bytes.parse::<u64>() == Ok(length)
-                    && identity.sha256 == entry.sha256,
-                "The installed media file {} is inconsistent with the executable",
-                entry.name
-            );
+            if Path::new(&identity.path) != path
+                || identity.bytes.parse::<u64>() != Ok(length)
+                || identity.sha256 != entry.sha256
+            {
+                return Err(changed(format!(
+                    "The installed media file {} is inconsistent with the executable",
+                    entry.name
+                )));
+            }
         }
     }
     Ok(profile.join("bin"))

@@ -1,10 +1,11 @@
 use super::super::{Cli, accepted};
 use super::{ffmpeg, independent_average, source_pixels};
 use nw_domain::projects;
+use rmcp::{ServiceExt, model::CallToolRequestParams, transport::TokioChildProcess};
 use serde_json::{Value, json};
 use std::{path::Path, time::Duration};
 
-pub(super) async fn prove(components: &Path, scratch: &Path) -> Vec<Value> {
+pub(super) async fn prove(components: &Path, scratch: &Path) -> (Vec<Value>, Vec<Value>) {
     let input = source_pixels(64, 48, false);
     let raw = scratch.join("blur-step.rgba");
     std::fs::write(&raw, input.repeat(3)).unwrap();
@@ -146,47 +147,11 @@ pub(super) async fn prove(components: &Path, scratch: &Path) -> Vec<Value> {
     let mut evidence = Vec::new();
     for (index, time) in ["0", "1/4", "1/2"].into_iter().enumerate() {
         let still = scratch.join(format!("blur-{index}.png"));
-        let saved = human(
+        let (saved, frame) = decoded_still(
             &cli,
-            &[
-                "timeline",
-                "export-frame",
-                "--project",
-                project,
-                "--sequence",
-                sequence_id,
-                "--revision",
-                "3",
-                "--at",
-                time,
-                "--out",
-                still.to_str().unwrap(),
-            ],
-        )
-        .await;
-        let frame = ffmpeg(
             components,
-            &[
-                "-hide_banner",
-                "-nostdin",
-                "-v",
-                "error",
-                "-i",
-                still.to_str().unwrap(),
-                "-map",
-                "0:v:0",
-                "-frames:v",
-                "1",
-                "-c:v",
-                "rawvideo",
-                "-threads",
-                "1",
-                "-pix_fmt",
-                "rgba",
-                "-f",
-                "rawvideo",
-                "pipe:1",
-            ],
+            &still,
+            [project, sequence_id, "3", time],
             input.len(),
         )
         .await;
@@ -198,13 +163,160 @@ pub(super) async fn prove(components: &Path, scratch: &Path) -> Vec<Value> {
                 "The disabled source-clock hold changed the frame"
             );
         }
-        assert_eq!(saved["metadata"]["width"], 64);
-        assert_eq!(saved["metadata"]["height"], 48);
         evidence.push(json!({"at":time,"enabled":index==1,
             "encoded_sha256":saved["metadata"]["encoded_sha256"],
             "decoded_sha256":projects::hash(&frame)}));
     }
-    evidence
+    let arithmetic = human(
+        &cli,
+        &[
+            "clips",
+            "add-channel-arithmetic",
+            "--project",
+            project,
+            "--expected-revision",
+            "3",
+            "--clip",
+            clip,
+            "--operation",
+            "xor",
+            "--operands-rgb",
+            "128,15,255",
+            "--replay-scope",
+            scope,
+            "--idempotency-key",
+            "arithmetic-add",
+        ],
+    )
+    .await;
+    assert_eq!(arithmetic["revision"], "4");
+    let arithmetic_id = arithmetic["created"]["effect_id"].as_str().unwrap();
+    let (xor_receipt, xor) = decoded_still(
+        &cli,
+        components,
+        &scratch.join("arithmetic-xor.png"),
+        [project, sequence_id, "4", "0"],
+        input.len(),
+    )
+    .await;
+    let expected_xor = input
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .flat_map(|&[r, g, b, a]| [r ^ 128, g ^ 15, b ^ 255, a])
+        .collect::<Vec<_>>();
+    assert_eq!(xor, expected_xor);
+
+    let mut bridge = cli.command();
+    bridge.args(["bridge", "--native-owner"]);
+    let sdk = ().serve(TokioChildProcess::new(bridge).unwrap()).await.unwrap();
+    let changed = sdk!(
+        sdk,
+        "effects.update",
+        json!({"clip_id":clip, "effect_id":arithmetic_id, "effect":{
+            "capability_id":"nw.video.channels.arithmetic", "signal_domain":"rgb8",
+            "operation":"block_below", "operands_rgb":[11,24,90], "overflow":"clip", "bypass":false
+        }}),
+        json!({"request_id":"arithmetic-update", "replay_scope":scope,
+            "idempotency_key":"arithmetic-update", "project":{"id":project,"expected_revision":"4"}})
+    );
+    sdk.cancel().await.unwrap();
+    assert_eq!(changed["ok"], true, "{changed}");
+    assert_eq!(changed["request_id"], "arithmetic-update");
+    assert_eq!(changed["result"]["revision"], "5");
+    assert_eq!(changed["result"]["created"]["effect_id"], arithmetic_id);
+    let mcp_receipt = changed["receipt_id"].as_str().unwrap();
+    assert!(!mcp_receipt.is_empty());
+    let (block_receipt, block) = decoded_still(
+        &cli,
+        components,
+        &scratch.join("arithmetic-block-below.png"),
+        [project, sequence_id, "5", "0"],
+        input.len(),
+    )
+    .await;
+    let expected_block = input
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .flat_map(|&[r, g, b, a]| {
+            [
+                r * u8::from(r >= 11),
+                g * u8::from(g >= 24),
+                b * u8::from(b >= 90),
+                a,
+            ]
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(block, expected_block);
+    (
+        evidence,
+        vec![
+            json!({"operation":"xor","surface":"cli","revision":"4",
+                "encoded_sha256":xor_receipt["metadata"]["encoded_sha256"],
+                "decoded_sha256":projects::hash(&xor)}),
+            json!({"operation":"block_below","surface":"stdio_mcp","revision":"5",
+                "receipt_id":mcp_receipt,
+                "encoded_sha256":block_receipt["metadata"]["encoded_sha256"],
+                "decoded_sha256":projects::hash(&block)}),
+        ],
+    )
+}
+
+async fn decoded_still(
+    cli: &Cli,
+    components: &Path,
+    still: &Path,
+    [project, sequence, revision, time]: [&str; 4],
+    max: usize,
+) -> (Value, Vec<u8>) {
+    let saved = human(
+        cli,
+        &[
+            "timeline",
+            "export-frame",
+            "--project",
+            project,
+            "--sequence",
+            sequence,
+            "--revision",
+            revision,
+            "--at",
+            time,
+            "--out",
+            still.to_str().unwrap(),
+        ],
+    )
+    .await;
+    assert_eq!(saved["metadata"]["width"], 64);
+    assert_eq!(saved["metadata"]["height"], 48);
+    let frame = ffmpeg(
+        components,
+        &[
+            "-hide_banner",
+            "-nostdin",
+            "-v",
+            "error",
+            "-i",
+            still.to_str().unwrap(),
+            "-map",
+            "0:v:0",
+            "-frames:v",
+            "1",
+            "-c:v",
+            "rawvideo",
+            "-threads",
+            "1",
+            "-pix_fmt",
+            "rgba",
+            "-f",
+            "rawvideo",
+            "pipe:1",
+        ],
+        max,
+    )
+    .await;
+    (saved, frame)
 }
 
 async fn human(cli: &Cli, arguments: &[&str]) -> Value {

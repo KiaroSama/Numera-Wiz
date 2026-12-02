@@ -224,7 +224,6 @@ async fn assert_timed_and_multiple_refused(
     image: &Picture,
     output: &Path,
 ) {
-    let mut common = vec!["-v", "error", "-nostdin", "-i", original.to_str().unwrap()];
     let image_path = image.path.to_str().unwrap();
     let timed = [
         "-f",
@@ -264,22 +263,21 @@ async fn assert_timed_and_multiple_refused(
         "-disposition:v:2",
         "attached_pic",
     ];
-    let header = common.len();
     for (name, args, count, attached, codec) in [
         ("timed-jpeg", timed.as_slice(), 2, 0, "mjpeg"),
         ("multiple-covers", multiple.as_slice(), 3, 1, image.codec),
     ] {
         let input = original.with_file_name(format!("{name}.mp4"));
-        common.extend_from_slice(args);
-        common.extend([
+        let mut argv = vec!["-v", "error", "-nostdin", "-i", original.to_str().unwrap()];
+        argv.extend_from_slice(args);
+        argv.extend([
             "-video_track_timescale",
             "30000",
             "-f",
             "mp4",
             input.to_str().unwrap(),
         ]);
-        run(&cli.components, "ffmpeg", &common, 4096).await;
-        common.truncate(header);
+        run(&cli.components, "ffmpeg", &argv, 4096).await;
         let measured = probe(&cli.components, &input).await;
         let streams = measured["streams"].as_array().unwrap();
         assert_eq!(streams.len(), count);

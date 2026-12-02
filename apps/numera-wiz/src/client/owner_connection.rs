@@ -4,14 +4,8 @@ use super::{
     collect_owner_startup_failure, registry_fingerprint,
 };
 use anyhow::{Context as _, Result};
-use std::{
-    process::Stdio,
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    },
-    time::Duration,
-};
+use std::{process::Stdio, time::Duration};
+use tokio::sync::watch;
 
 impl NativeClient {
     pub async fn attach(&self) -> Result<OwnerRecord> {
@@ -31,7 +25,7 @@ impl NativeClient {
         let runtime = runtime_root.join("owner.json");
         let mut bootstrap_gate = None;
         let mut spawned = false;
-        let storage_unavailable = Arc::new(AtomicBool::new(false));
+        let (send_failure, startup_failure) = watch::channel(None);
         loop {
             self.credential.ensure_open()?;
             if runtime.try_exists()? {
@@ -121,7 +115,7 @@ impl NativeClient {
                     .context("Cannot start the protected owner")?;
                 let stdout = child.stdout.take();
                 tracing::info!(target: crate::client::LOG_TARGET, process_id = child.id(), "Protected owner child spawned");
-                let storage_unavailable = storage_unavailable.clone();
+                let send_failure = send_failure.clone();
                 tokio::spawn(async move {
                     match child.wait().await {
                         Ok(status) if status.success() => {
@@ -129,10 +123,8 @@ impl NativeClient {
                         }
                         Ok(status) => {
                             let diagnostic = collect_owner_startup_failure(stdout, started).await;
-                            if diagnostic.record().is_some_and(|record| {
-                                record.code == OwnerStartupCode::RestorationUnavailable
-                            }) {
-                                storage_unavailable.store(true, Ordering::Release);
+                            if let Some(record) = diagnostic.record() {
+                                let _ = send_failure.send(Some(record.code));
                             }
                             tracing::warn!(target: crate::client::LOG_TARGET,
                                 exit_code = status.code(),
@@ -158,12 +150,9 @@ impl NativeClient {
                 // while this attempt may still be initializing its log/store ownership.
                 spawned = true;
             }
-            if storage_unavailable.load(Ordering::Acquire) {
-                return Err(nw_domain::DomainError::new(
-                    "RESTORATION_UNAVAILABLE",
-                    "The selected data root cannot provide the required durable storage operations. Select a supported local volume with --data-dir.",
-                )
-                .into());
+            let failure = *startup_failure.borrow();
+            if let Some(error) = failure.and_then(OwnerStartupCode::attachment_error) {
+                return Err(error.into());
             }
             if started.elapsed() > Duration::from_secs(20) {
                 return Err(nw_domain::DomainError::new(

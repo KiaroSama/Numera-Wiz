@@ -149,9 +149,13 @@ Scroll to the end of Stream Cleanup for these controls.
 
 ## Chapters
 
-Open **Chapters** below the original stream inventory for a registered asset
-with chapters. The panel shows titles and exact ranges in ticks with their
-time base. **Copy FFmetadata** copies chapter times and tags to the clipboard.
+Open **Chapters** below the original stream inventory for a registered source
+with chapters. The panel shows titles, exact ranges in ticks and their time
+base. Select **Prepare FFmetadata** for the original document, or enter
+retained source ranges and select **Prepare retimed FFmetadata**. Select
+**Include container tags in export** before preparing if you want those tags.
+Choose **Save FFmetadata** to select a file or **Copy FFmetadata** to copy the
+same verified document. Browser saving uses the File System Access save picker.
 For a registered WAV file, open **WAVE cues** and select **Read cue metadata**
 to see the file's original sample offsets, region lengths and labels.
 To replace chapters, enter a fresh `.mkv` destination, expand **Import chapters**

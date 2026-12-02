@@ -1,4 +1,5 @@
 //! The shared clip Inspector edits a revision-bound draft through project commands.
+mod arithmetic;
 mod channel_matrix;
 
 use super::*;
@@ -25,6 +26,7 @@ pub(in crate::projects) enum EffectEdit {
     AddLevels,
     AddTint,
     AddChannelMix,
+    AddArithmetic,
     AddBoxBlur,
     AddHorizontalFlip,
     AddVerticalFlip,
@@ -153,6 +155,9 @@ impl EffectDraft {
                 enable_keys: keys, ..
             }
             | PictureEffect::ChannelMix {
+                enable_keys: keys, ..
+            }
+            | PictureEffect::Arithmetic {
                 enable_keys: keys, ..
             }
             | PictureEffect::BoxBlur {
@@ -340,6 +345,15 @@ impl EffectDraft {
                 channel_matrix::controls(ui, settings);
                 ui.checkbox(bypass, "Bypass");
             }
+            PictureEffect::Arithmetic {
+                operation,
+                operands_rgb,
+                bypass,
+                ..
+            } => {
+                arithmetic::controls(ui, operation, operands_rgb);
+                ui.checkbox(bypass, "Bypass");
+            }
             PictureEffect::BoxBlur {
                 strength, bypass, ..
             } => {
@@ -525,6 +539,10 @@ impl WizApp {
                     bypass:false,enable_keys:Vec::new()
                 }}),
             ),
+            EffectEdit::AddArithmetic => (
+                "effects.add",
+                json!({"clip_id":id,"effect":arithmetic::initial()}),
+            ),
             EffectEdit::AddHorizontalFlip => (
                 "effects.add",
                 json!({"clip_id":id,"effect":PictureEffect::FlipHorizontal{
@@ -612,6 +630,9 @@ impl WizApp {
                             PictureEffect::Levels { .. } => "Levels".into(),
                             PictureEffect::TwoColorTint { .. } => "Tint (sRGB)".into(),
                             PictureEffect::ChannelMix { .. } => "Channel Mix".into(),
+                            PictureEffect::Arithmetic { operation, .. } => {
+                                format!("Channel arithmetic ({})", operation.label())
+                            }
                             PictureEffect::BoxBlur { strength, .. } => {
                                 format!("Box Blur ({})", strength.label())
                             }
@@ -689,6 +710,7 @@ impl WizApp {
                         ("Add tint (sRGB)", EffectEdit::AddTint),
                         ("Add channel mix", EffectEdit::AddChannelMix),
                         ("Add box blur", EffectEdit::AddBoxBlur),
+                        ("Add channel arithmetic", EffectEdit::AddArithmetic),
                     ] {
                         if ui.add_enabled(can_add, egui::Button::new(label)).clicked() {
                             action = Some(edit);

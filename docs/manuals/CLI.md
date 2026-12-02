@@ -23,6 +23,10 @@ development build.
 Each root has protected state and runtime subdirectories and one compatible owner.
 Use ext4 on Linux or NTFS on Windows. If startup reports
 `RESTORATION_UNAVAILABLE`, select a root on a supported volume with `--data-dir`.
+`FILESYSTEM_ERROR` during owner startup means a filesystem operation failed.
+Check free space and write access. `COMPONENT_CHANGED` means the installed
+embedded media differs from the executable. The application leaves the
+mismatched profile in place.
 An incompatible active binary/registry returns `OWNER_VERSION_CONFLICT`. Accepted
 jobs survive a CLI/GUI/stdio client exit; an interrupted owner records recovery
 facts. Never delete or replace live state to bypass a lock or version conflict.
@@ -48,7 +52,7 @@ its earlier credentials. Owner and client requests have finite timeouts and limi
 
 The following commands use the same canonical owner port, access profile,
 strict schemas and typed JSON responses as request/MCP. Run any command with
-`--help` for its options. All listed output is JSON without a separate flag.
+`--help` for its options. Output is JSON. See [channel arithmetic commands](MCP.md#channel-arithmetic).
 
 | Command | Purpose |
 |---|---|

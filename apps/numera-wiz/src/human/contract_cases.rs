@@ -379,6 +379,109 @@ pub(super) fn durable_cli_retry_keeps_identity_and_never_allocates_a_fresh_scope
             "settings":{"red":[5000,3500,1500,1250],"green":[-10000,10000,0,-500],
                 "blue":[0,0,20000,-2500],"monochrome":true}}})
     );
+    let arithmetic = |verb: &str, operation: &str, operands: &str, extra: &[&str]| {
+        ClipCli::try_parse_from(
+            [
+                "test",
+                verb,
+                "--project",
+                id,
+                "--expected-revision",
+                "4",
+                "--clip",
+                id,
+                "--operation",
+                operation,
+                "--operands-rgb",
+                operands,
+                "--replay-scope",
+                "retained-scope",
+                "--idempotency-key",
+                "arithmetic-1",
+            ]
+            .into_iter()
+            .chain(extra.iter().copied()),
+        )
+    };
+    let add_verb = "add-channel-arithmetic";
+    let update_verb = "update-channel-arithmetic";
+    for (flag, wire) in [
+        ("and", "and"),
+        ("or", "or"),
+        ("xor", "xor"),
+        ("add", "add"),
+        ("subtract", "subtract"),
+        ("difference", "difference"),
+        ("min", "min"),
+        ("max", "max"),
+        ("block-above", "block_above"),
+        ("block-below", "block_below"),
+        ("slice", "slice"),
+        ("multiply", "multiply"),
+        ("screen", "screen"),
+    ] {
+        let parsed = arithmetic(add_verb, flag, "0,128,255", &[]).unwrap();
+        let added = prepare(Command::Clips(parsed.command)).unwrap();
+        assert_eq!(added.command.id, "effects.add");
+        assert_eq!(
+            added.params,
+            json!({"clip_id":id,"effect":{
+                "capability_id":"nw.video.channels.arithmetic","signal_domain":"rgb8",
+                "operation":wire,"operands_rgb":[0,128,255],"overflow":"clip","bypass":false
+            }})
+        );
+    }
+    assert!(arithmetic(add_verb, "wrap", "0,128,255", &[]).is_err());
+    for rejected in ["0,1", "0,1,2,3", "0,,2", "0,2,256", "-1,2,3", "0,1,2.5"] {
+        assert!(arithmetic(add_verb, "xor", rejected, &[]).is_err());
+    }
+    assert!(arithmetic(update_verb, "xor", "0,1,2", &[]).is_err());
+    let effect_id = "123e4567-e89b-42d3-a456-426614174001";
+    let key = json!({"id":id,"source_time":{"num":"1","den":"2"},"enabled":false});
+    let key_text = key.to_string();
+    let update = arithmetic(
+        update_verb,
+        "block-below",
+        "13,23,199",
+        &[
+            "--effect",
+            effect_id,
+            "--index",
+            "2",
+            "--bypass",
+            "--enable-key",
+            &key_text,
+        ],
+    )
+    .unwrap();
+    let update = prepare(Command::Clips(update.command)).unwrap();
+    assert_eq!(update.command.id, "effects.update");
+    assert_eq!(update.replay_scope.as_deref(), Some("retained-scope"));
+    assert_eq!(update.idempotency_key.as_deref(), Some("arithmetic-1"));
+    assert_eq!(
+        update
+            .project
+            .as_ref()
+            .unwrap()
+            .expected_revision
+            .as_deref(),
+        Some("4")
+    );
+    assert_eq!(
+        update.params,
+        json!({"clip_id":id,"effect_id":effect_id,"index":2,"effect":{
+            "capability_id":"nw.video.channels.arithmetic","signal_domain":"rgb8",
+            "operation":"block_below","operands_rgb":[13,23,199],"overflow":"clip",
+            "bypass":true,"enable_keys":[key]
+        }})
+    );
+    let same_slot = arithmetic(update_verb, "xor", "0,1,2", &["--effect", effect_id]).unwrap();
+    assert!(prepare(Command::Clips(same_slot.command)).unwrap().params["index"].is_null());
+    let bad_guid = arithmetic(update_verb, "xor", "0,1,2", &["--effect", "effect"]).unwrap();
+    assert!(prepare(Command::Clips(bad_guid.command)).is_err());
+    let bad_key = arithmetic(add_verb, "xor", "0,1,2", &["--enable-key", "{}"]).unwrap();
+    assert!(prepare(Command::Clips(bad_key.command)).is_err());
+
     let make_move = || {
         ClipCli::try_parse_from([
             "test",

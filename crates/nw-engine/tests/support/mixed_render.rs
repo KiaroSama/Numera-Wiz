@@ -28,6 +28,8 @@ const TEST_DEADLINE: Duration = Duration::from_secs(30);
 
 #[path = "mixed_render/anamorphic.rs"]
 pub(crate) mod anamorphic;
+#[path = "mixed_render/channel_arithmetic.rs"]
+mod channel_arithmetic;
 #[path = "mixed_render/channel_matrix.rs"]
 mod channel_matrix;
 #[path = "mixed_render/gamma.rs"]
@@ -426,6 +428,7 @@ pub(crate) async fn exercise(engine: &Engine, media: &fixture::Media, token: &Ca
     levels::exercise(engine, &picture_fixture, limits()).await;
     tint::exercise(engine, &picture_fixture, limits()).await;
     channel_matrix::exercise(engine, &picture_fixture, limits()).await;
+    channel_arithmetic::exercise(engine, &picture_fixture, &limits).await;
 
     let (inverted, expected_pixels) =
         picture_composition::exercise(engine, picture_fixture, workspace, &limits, token).await;

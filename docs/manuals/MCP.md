@@ -495,6 +495,43 @@ existing authorized `jobs.inspect` projection and use `jobs.cancel` for accepted
 job cancellation. SDK request cancellation retains its independent lifetime.
 
 
+## Channel arithmetic
+
+Open **Picture effects** on a selected video clip to add or edit its channel
+arithmetic. Each RGB channel uses its own byte operand. This effect clips the
+result to the 8-bit range and preserves alpha and frame timing.
+
+```text
+numera-wiz clips add-channel-arithmetic --project PROJECT --expected-revision REVISION --clip CLIP --operation xor --operands-rgb 31,127,240 --replay-scope SCOPE --idempotency-key arithmetic-add
+numera-wiz clips update-channel-arithmetic --project PROJECT --expected-revision NEXT --clip CLIP --effect EFFECT --operation block-below --operands-rgb 13,23,199 --index 0 --replay-scope SCOPE --idempotency-key arithmetic-update
+```
+
+Use three decimal values from 0 through 255 in red, green, blue order. The
+CLI operations are `and`, `or`, `xor`, `add`, `subtract`, `difference`,
+`min`, `max`, `block-above`, `block-below`, `slice`, `multiply`, and
+`screen`. Use `--bypass` to skip the effect. Repeat `--enable-key` with one
+canonical source-clock enable-key JSON object per flag.
+
+Use `effects.add` with `clip_id` and the `effect` object below. For
+`effects.update`, include the existing `effect_id` and optionally a zero-based
+`index` in the regular effect stack. Omitting the index retains its position.
+For both commands, send the project, expected revision, and retry identity.
+
+```json
+{
+  "capability_id": "nw.video.channels.arithmetic",
+  "signal_domain": "rgb8",
+  "operation": "block_below",
+  "operands_rgb": [13, 23, 199],
+  "overflow": "clip",
+  "bypass": false,
+  "enable_keys": []
+}
+```
+
+Use `block_above` and `block_below` for the two corresponding JSON operation
+names. Valid enable keys hold their boolean values on the source clock.
+
 ## Project context
 
 The [project/edit/history commands](PROJECTS.md) use the same backend as CLI.
