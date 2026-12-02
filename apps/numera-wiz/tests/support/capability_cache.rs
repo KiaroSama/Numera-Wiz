@@ -16,6 +16,89 @@ const LOG_LIMIT: u64 = 2 * 1024 * 1024;
 const CPU_PLAN_REQUEST: &str = "hosted-f14-explicit-cpu-review";
 const SENTINELS: [&[u8]; 2] = [b"unrelated owner setting\n", b"unrelated external cache\n"];
 
+#[derive(serde::Deserialize)]
+struct CacheOwnerRecord {
+    epoch: String,
+    port: u16,
+    bearer: String,
+}
+
+pub(super) struct OwnerCacheLease {
+    owner: CacheOwnerRecord,
+    id: String,
+    client: reqwest::Client,
+}
+
+impl OwnerCacheLease {
+    pub(super) async fn acquire(cli: &Cli) -> Self {
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(4))
+            .build()
+            .unwrap();
+        let id = uuid::Uuid::new_v4().to_string();
+        for _ in 0..3 {
+            // Inspect attaches the CLI to a live owner without populating the cache.
+            cli.query("capabilities.inspect", json!({"scope":"components"}))
+                .await;
+            let lease = Self {
+                owner: read_owner(cli),
+                id: id.clone(),
+                client: client.clone(),
+            };
+            // A short CLI request can finish just as the idle owner drains.
+            if lease.change(false).await {
+                return lease;
+            }
+        }
+        panic!("Could not retain the private owner for capability cache observations");
+    }
+
+    pub(super) async fn release(self, cli: &Cli) {
+        assert_eq!(
+            read_owner(cli).epoch,
+            self.owner.epoch,
+            "Capability cache comparisons require one retained owner epoch",
+        );
+        assert!(self.change(true).await, "Private owner lease was lost");
+    }
+
+    async fn change(&self, release: bool) -> bool {
+        let Ok(reply) = self
+            .client
+            .post(format!(
+                "http://127.0.0.1:{}/internal/lease",
+                self.owner.port
+            ))
+            .bearer_auth(&self.owner.bearer)
+            .json(&json!({"id":self.id,"release":release}))
+            .send()
+            .await
+        else {
+            return false;
+        };
+        let status = reply.status();
+        let accepted: Value = reply.json().await.unwrap();
+        if status == reqwest::StatusCode::SERVICE_UNAVAILABLE
+            && accepted["error"]["code"] == "OWNER_STOPPING"
+        {
+            return false;
+        }
+        assert!(
+            status.is_success(),
+            "Private owner lease failed with {status}"
+        );
+        assert_eq!(accepted["ok"], true, "Private owner lease not acknowledged");
+        true
+    }
+}
+
+fn read_owner(cli: &Cli) -> CacheOwnerRecord {
+    let record = nw_platform::security::read_private(&cli.data.join("runtime/owner.json"), 4096)
+        .expect("Read the protected capability fixture owner record");
+    serde_json::from_slice(&record).expect("Decode the protected capability fixture owner record")
+}
+
 pub(super) struct LogBoundary {
     prefix: Vec<u8>,
     loss_counters: [String; 3],

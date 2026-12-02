@@ -564,16 +564,13 @@ mod windows {
         let single_encode_passed = gpu_encode["status"] == "supported_and_passed";
         cases.push(gpu_encode);
         let overlap_cases = if single_encode_passed {
-            let vram = device["reported_vram_mib"]
-                .as_u64()
-                .context("Missing measured owner VRAM capacity")?;
             let overlap_fixture = fixtures.first().context("Missing H.264 fixture identity")?;
             overlap::exercise(
                 &bin.join("ffmpeg.exe"),
                 &bin.join("ffprobe.exe"),
                 &fixtures_root,
                 &output,
-                vram,
+                &nvidia_binding,
                 &report.ffmpeg.sha256,
                 overlap_fixture,
             )

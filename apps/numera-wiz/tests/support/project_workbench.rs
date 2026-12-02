@@ -11,6 +11,8 @@ use std::{future::Future, time::Instant};
 pub const OBSERVER_PREFIX: &str = "project-observer-";
 // The Review cleanup plan button is centered on this row in the 1440 × 861 layout.
 pub const REVIEW_CLEANUP_BUTTON: (u32, u32) = (331, 694);
+const TIMELINE_TOOLBAR_Y: u32 = 130;
+const SOURCE_TABS_Y: u32 = 145;
 const PAGE: usize = 128;
 const PROJECT_COMMANDS: [&str; 13] = [
     "projects.list",
@@ -256,11 +258,10 @@ async fn move_selected<D: Driver>(driver: &mut D, capture_first: bool) -> Observ
         driver.screenshot("selected-solid-before-move").await;
     }
     driver.mark().await;
-    let move_y = if driver.browser() { 297 } else { 240 };
-    driver.click(1248, move_y).await;
+    driver.click(1248, 297).await;
     driver.replace("2").await;
     if driver.browser() {
-        driver.click(1347, move_y).await;
+        driver.click(1347, 297).await;
         driver.replace("1").await;
     } else {
         field(driver, "1").await;
@@ -279,14 +280,12 @@ async fn move_selected<D: Driver>(driver: &mut D, capture_first: bool) -> Observ
     driver.observed("clips.move").await
 }
 async fn refresh<D: Driver>(driver: &mut D, reads: usize) {
-    let y = if driver.browser() { 95 } else { 74 };
-    activate(driver, 142, y, "projects.list", reads).await;
+    activate(driver, 142, 95, "projects.list", reads).await;
 }
 async fn select_clip<D: Driver>(driver: &mut D, row: usize) {
-    // Source-derived shared panel rows; hosted screenshots qualify these input targets.
+    // The shared 1440 × 861 viewport draws the first clip at y233.
     driver.mark().await;
-    let first_y = if driver.browser() { 233 } else { 184 };
-    driver.click(300, first_y + row as u32 * 94).await;
+    driver.click(300, 233 + row as u32 * 98).await;
     driver.observed("projects.list").await;
     driver.loaded(8).await;
 }
@@ -297,10 +296,9 @@ async fn select_track<D: Driver>(
     reads: usize,
     evidence: &str,
 ) {
-    // At the fixed test viewport each bin and track row consists of a button
-    // and an identity label. The CI301 capture shows the first track at y296
-    // with two bin rows. One additional row adds 36 pixels.
-    let y = 296 + (bin_rows - 2 + track_row) * 36;
+    // The two-bin capture puts the first track at y429. Allow four extra
+    // pixels beyond the measured 64-pixel bin row for the registered label.
+    let y = 429 + (bin_rows - 2) * 68 + track_row * 44;
     driver.screenshot(evidence).await;
     driver.mark().await;
     driver.click(55, y).await;
@@ -321,9 +319,9 @@ async fn catalog_open<D: Driver>(driver: &mut D, project: &str, name: &str) {
     driver.loaded(8).await;
 }
 async fn source_picker<D: Driver>(driver: &mut D, expected_assets: &[String]) -> (String, u32) {
-    driver.click(318, 100).await;
+    driver.click(318, TIMELINE_TOOLBAR_Y).await;
     driver.reveal_sources().await;
-    driver.click(420, 134).await;
+    driver.click(420, SOURCE_TABS_Y).await;
     driver.mark().await;
     driver.click(380, 176).await;
     assert_eq!(driver.observed("assets.list").await.code, "OK");
@@ -545,13 +543,8 @@ pub async fn run<D: Driver>(driver: &mut D, name: &str) {
         }
     }
     driver.screenshot("sequence").await;
-    if driver.browser() {
-        driver.click(318, 128).await;
-        driver.click(316, 150).await;
-    } else {
-        driver.click(318, 100).await;
-        driver.click(450, 176).await;
-    }
+    driver.click(318, TIMELINE_TOOLBAR_Y).await;
+    driver.click(316, SOURCE_TABS_Y).await;
     driver.replace("0.2, 0.4, 0.8, 1").await;
     for value in ["4", "1", "0", "1", "4", "1", "0", "1"] {
         field(driver, value).await;
@@ -582,8 +575,7 @@ pub async fn run<D: Driver>(driver: &mut D, name: &str) {
     evidence.push(moved.evidence("clips.move"));
     clip_at(&entity(driver, &graph, &graph.left).await, 2, 6, 0, 4);
     driver.mark().await;
-    let split_y = if driver.browser() { 351 } else { 283 };
-    driver.click(1298, split_y).await;
+    driver.click(1298, 351).await;
     driver.replace("4").await;
     // Backend load observations precede UI publication; retain the actual form focus.
     if driver.browser() {
@@ -615,14 +607,14 @@ pub async fn run<D: Driver>(driver: &mut D, name: &str) {
     select_clip(driver, 0).await;
     clip_at(&entity(driver, &graph, &graph.left).await, 2, 4, 0, 2);
     select_clip(driver, 1).await;
-    let lifted = activate(driver, 1150, 325, "clips.remove", 8).await;
+    let lifted = activate(driver, 1150, 405, "clips.remove", 8).await;
     graph.accept(&lifted);
     evidence.push(lifted.evidence("clips.remove"));
     assert_eq!(
         ids(&viewport(driver, &graph, &graph.solid_track).await),
         vec![graph.left.clone()]
     );
-    let undo = activate(driver, 390, 100, "history.undo", 8).await;
+    let undo = activate(driver, 390, TIMELINE_TOOLBAR_Y, "history.undo", 8).await;
     graph.accept(&undo);
     evidence.push(undo.evidence("history.undo"));
     select_clip(driver, 1).await;
@@ -631,7 +623,7 @@ pub async fn run<D: Driver>(driver: &mut D, name: &str) {
         right,
         "Undo restores the SAME right ID and exact entity/source ranges"
     );
-    let redo = activate(driver, 435, 100, "history.redo", 8).await;
+    let redo = activate(driver, 435, TIMELINE_TOOLBAR_Y, "history.redo", 8).await;
     graph.accept(&redo);
     evidence.push(redo.evidence("history.redo"));
     assert_eq!(
@@ -681,7 +673,7 @@ pub async fn run<D: Driver>(driver: &mut D, name: &str) {
     }
     select_track(driver, 2, 1, 6, "tracks-before-source-selection").await;
     if driver.browser() {
-        driver.click(318, 100).await;
+        driver.click(318, TIMELINE_TOOLBAR_Y).await;
         let denied = place_registered(driver).await;
         assert_eq!(denied.code, "OBJECT_NOT_FOUND");
         evidence.push(denied.evidence("clips.place"));
@@ -741,8 +733,7 @@ pub async fn run<D: Driver>(driver: &mut D, name: &str) {
         2,
     );
     driver.screenshot("refreshed-deliberate-edit").await;
-    let catalog_y = if driver.browser() { 95 } else { 80 };
-    activate(driver, 70, catalog_y, "projects.list", 0).await;
+    activate(driver, 70, 95, "projects.list", 0).await;
     catalog_open(driver, &graph.project, name).await;
     clip_at(
         &entity(driver, &graph, &graph.left).await,
@@ -752,7 +743,7 @@ pub async fn run<D: Driver>(driver: &mut D, name: &str) {
         2,
     );
     // Acknowledge retirement before frontend/page teardown; observers do not retire tickets.
-    activate(driver, 70, catalog_y, "projects.list", 0).await;
+    activate(driver, 70, 95, "projects.list", 0).await;
     evidence.push(driver.reopen().await);
     driver.mark().await;
     driver.click(358, 13).await;

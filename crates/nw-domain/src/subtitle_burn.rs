@@ -88,19 +88,11 @@ pub enum SubtitleSource {
         stream_index: u32,
     },
     External {
-        #[serde(deserialize_with = "deserialize_registered_asset")]
+        #[serde(deserialize_with = "crate::records::deserialize_tagged_asset_payload")]
         source: Box<Asset>,
     },
 }
 
-fn deserialize_registered_asset<'de, D: serde::Deserializer<'de>>(
-    deserializer: D,
-) -> std::result::Result<Box<Asset>, D::Error> {
-    // The tag's intermediate decoder does not interpret JSON object keys as
-    // the numeric original stream indices in Asset::probe.stream_details.
-    let value = serde_json::Value::deserialize(deserializer)?;
-    serde_json::from_value(value).map_err(serde::de::Error::custom)
-}
 impl SubtitleSource {
     pub fn external(&self) -> Option<&Asset> {
         match self {

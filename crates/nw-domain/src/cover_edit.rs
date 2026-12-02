@@ -40,6 +40,7 @@ pub enum Edit {
     },
     Replace {
         stream_index: u32,
+        #[serde(deserialize_with = "crate::records::deserialize_tagged_asset_payload")]
         image: Box<Cover>,
     },
 }

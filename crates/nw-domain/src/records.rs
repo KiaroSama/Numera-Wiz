@@ -56,6 +56,18 @@ pub struct Asset {
     pub identity: FileIdentity,
     pub probe: MediaProbe,
 }
+pub(crate) fn deserialize_tagged_asset_payload<'de, D, T>(
+    deserializer: D,
+) -> std::result::Result<Box<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: serde::de::DeserializeOwned,
+{
+    // Recover numeric stream keys from JSON after Serde buffers a tagged payload.
+    let value = serde_json::Value::deserialize(deserializer)?;
+    serde_json::from_value(value).map_err(serde::de::Error::custom)
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct Plan {
     #[serde(default, skip_serializing_if = "Option::is_none")]

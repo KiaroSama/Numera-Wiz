@@ -35,27 +35,38 @@ pub(super) async fn journey(parent: &Path) -> Value {
     };
     let scope = cli.query("access.replay_scope.create", json!({})).await;
     let scope = scope["replay_scope"].as_str().unwrap();
-    let asset = accepted(
+    let profile = "matroska-cover-editor";
+    accepted(
         &cli,
         scope,
-        "cover-edit-primary",
+        "matroska-cover-edit-profile",
+        "access.profiles.put",
+        json!({
+            "name":profile,"expected_revision":null,"enabled":true,"mode":"operate",
+            "owned_object_access":true,"object_grants":[],
+            "allowed_command_ids":["access.replay_scope.create","assets.register",REMOVE,REPLACE],
+            "read_roots":[source_fixtures],"write_roots":[root]
+        }),
+    )
+    .await;
+    let mut command = cli.command();
+    command.args(["bridge", "--access-profile", profile]);
+    let sdk = ().serve(TokioChildProcess::new(command).unwrap()).await.unwrap();
+    let sdk_scope = call!(sdk, "access.replay_scope.create", json!({}), json!({}));
+    let asset = call!(
+        sdk,
         "assets.register",
         json!({"path":original}),
-    )
-    .await;
+        json!({"replay_scope":sdk_scope["replay_scope"],"idempotency_key":"cover-edit-primary"})
+    );
     let asset = asset["id"].as_str().unwrap();
-    let image = accepted(
-        &cli,
-        scope,
-        "cover-edit-jpeg",
+    let image = call!(
+        sdk,
         "assets.register",
         json!({"path":jpeg}),
-    )
-    .await;
+        json!({"replay_scope":sdk_scope["replay_scope"],"idempotency_key":"cover-edit-jpeg"})
+    );
     let image = image["id"].as_str().unwrap();
-    let mut command = cli.command();
-    command.arg("bridge");
-    let sdk = ().serve(TokioChildProcess::new(command).unwrap()).await.unwrap();
     let mut cases = Vec::new();
     for (command, verb, operation) in [
         (REMOVE, "remove-cover", "remove"),
@@ -77,10 +88,12 @@ pub(super) async fn journey(parent: &Path) -> Value {
             params["image_asset_id"] = json!(image);
             args.extend(["--image", image]);
         }
-        let review = call!(sdk, command, params, json!({}));
+        let sdk_review = call!(sdk, command, params, json!({}));
         let (typed, code) = cli.human(&args).await;
         assert_eq!(code, 0, "{typed}");
-        assert_eq!(typed["result"]["hash"], review["hash"]);
+        let review = &typed["result"];
+        assert_eq!(review["hash"], sdk_review["hash"]);
+        assert_eq!(review["cover_edit"], sdk_review["cover_edit"]);
         assert_eq!(review["cover_edit"]["operation"], operation);
         assert_eq!(review["cover_edit"]["stream_index"], 3);
         assert_eq!(review["resolution"]["outcomes"][3]["source_index"], 3);

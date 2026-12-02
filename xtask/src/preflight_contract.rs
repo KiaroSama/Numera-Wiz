@@ -1,5 +1,7 @@
 //! Candidate-owned policy for the fixed, completion-neutral hardware preflight.
 
+use anyhow::{Context, Result, ensure};
+use nw_domain::avc_export::NvidiaBinding;
 use serde_json::{Value, json};
 
 pub(crate) const SCOPE: &str = "owner_nvenc_nvdec_preflight";
@@ -43,6 +45,38 @@ pub(crate) const GPU_PENDING: [&str; 4] = [
     "application_gpu_filter_render",
     "application_gpu_concurrency_and_cancel",
 ];
+
+pub(crate) fn device_memory_args(device: &NvidiaBinding) -> [String; 3] {
+    [
+        format!("--id={}", device.device.as_str()),
+        "--query-gpu=uuid,name,memory.used,memory.total".into(),
+        "--format=csv,noheader,nounits".into(),
+    ]
+}
+
+pub(crate) fn parse_device_memory(raw: &str, device: &NvidiaBinding) -> Result<u64> {
+    let mut rows = raw.lines().filter(|line| !line.trim_ascii().is_empty());
+    let row = rows.next().context("NVIDIA telemetry returned no device")?;
+    ensure!(
+        rows.next().is_none(),
+        "NVIDIA telemetry returned more than one device row"
+    );
+    let fields: Vec<_> = row.split(',').map(str::trim_ascii).collect();
+    let [uuid, name, used, total] = fields.as_slice() else {
+        anyhow::bail!("NVIDIA device telemetry is malformed");
+    };
+    let total = total.parse::<u64>()?;
+    let used = used.parse::<u64>()?;
+    ensure!(
+        *uuid == device.device.as_str()
+            && *name == GPU
+            && total == device.memory_mib
+            && used <= total,
+        "NVIDIA telemetry no longer describes the selected owner device"
+    );
+    used.checked_mul(1024 * 1024)
+        .context("NVIDIA device memory exceeds the byte range")
+}
 
 pub(crate) fn policy() -> Value {
     json!({

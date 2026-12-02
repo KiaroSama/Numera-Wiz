@@ -257,7 +257,48 @@ pub(super) fn validate(
 }
 
 pub(super) fn self_check() -> Result<()> {
+    use nw_domain::avc_export::{NvidiaBinding, NvidiaDeviceId};
     use serde_json::json;
+
+    let selected = "GPU-8932f937-d72c-4106-af2f-20bd9faed9f6";
+    let other = "GPU-8932f937-d72c-4106-af2f-20bd9faed9f7";
+    let device = NvidiaBinding {
+        device: NvidiaDeviceId::parse(selected)?,
+        driver: "999.01".into(),
+        memory_mib: 12_282,
+    };
+    let query = policy::device_memory_args(&device);
+    ensure!(
+        query.each_ref().map(String::as_str)
+            == [
+                "--id=GPU-8932f937-d72c-4106-af2f-20bd9faed9f6",
+                "--query-gpu=uuid,name,memory.used,memory.total",
+                "--format=csv,noheader,nounits",
+            ],
+        "Device memory must query one selected UUID and use a fixed column order"
+    );
+    let gpu = policy::GPU;
+    let sample = format!("{selected}, {gpu}, 600, 12282");
+    let cases = [
+        (format!("\r\n {sample} \r\n"), Some(600 * MIB)),
+        (format!("{selected},{gpu},0,12282"), Some(0)),
+        (format!("{selected},{gpu},12282,12282"), Some(12_282 * MIB)),
+        (format!("{other}, {gpu}, 600, 12282"), None),
+        (format!("{sample}\r\n{sample}"), None),
+        (format!("{selected}, {gpu}, 600, 12288"), None),
+        (format!("{selected}, {gpu}, 12283, 12282"), None),
+        (format!("{selected}, {gpu}, N/A, 12282"), None),
+        (format!("{gpu}, {selected}, 600, 12282"), None),
+        (format!("{selected}, Other GPU, 600, 12282"), None),
+        (format!("{gpu}, 600, 12282"), None),
+        (String::new(), None),
+    ];
+    for (row, expected) in cases {
+        ensure!(
+            policy::parse_device_memory(&row, &device).ok() == expected,
+            "Unexpected outcome for a device memory CSV fixture"
+        );
+    }
 
     let mut native = json!({"session_id":1,"child_spawned":true,"child_reaped":true,
         "outputs_joined":true,"namespace_cleaned":true,"coordinator_joined":true});

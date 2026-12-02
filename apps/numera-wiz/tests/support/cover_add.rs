@@ -115,18 +115,31 @@ pub(super) async fn journey(parent: &Path) -> Value {
     };
     let scope = cli.query("access.replay_scope.create", json!({})).await;
     let scope = scope["replay_scope"].as_str().unwrap();
-    let primary = accepted(
+    let profile = "matroska-cover-adder";
+    accepted(
         &cli,
         scope,
-        "cover-add-primary",
-        "assets.register",
-        json!({"path":source}),
+        "matroska-cover-add-profile",
+        "access.profiles.put",
+        json!({
+            "name":profile,"expected_revision":null,"enabled":true,"mode":"operate",
+            "owned_object_access":true,"object_grants":[],
+            "allowed_command_ids":["access.replay_scope.create","assets.register",COMMAND],
+            "read_roots":[root],"write_roots":[root]
+        }),
     )
     .await;
-    let id = primary["id"].as_str().unwrap();
     let mut command = cli.command();
-    command.arg("bridge");
+    command.args(["bridge", "--access-profile", profile]);
     let mcp = ().serve(TokioChildProcess::new(command).unwrap()).await.unwrap();
+    let mcp_scope = call!(mcp, "access.replay_scope.create", json!({}), json!({}));
+    let primary = call!(
+        mcp,
+        "assets.register",
+        json!({"path":source}),
+        json!({"replay_scope":mcp_scope["replay_scope"],"idempotency_key":"cover-add-primary"})
+    );
+    let id = primary["id"].as_str().unwrap();
     let mut cases = Vec::new();
     for (codec, extension, mime) in [("png", "png", "image/png"), ("mjpeg", "jpg", "image/jpeg")] {
         let image = root.join(format!("جلد.{extension}"));
@@ -157,14 +170,15 @@ pub(super) async fn journey(parent: &Path) -> Value {
         std::fs::write(&image, &bytes).unwrap();
         let digest = hash(&bytes);
         let artifact = root.join(format!("with-cover-{extension}.mkv"));
-        let registered = accepted(
-            &cli,
-            scope,
-            &format!("register-cover-{extension}"),
+        let registered = call!(
+            mcp,
             "assets.register",
             json!({"path":image}),
-        )
-        .await;
+            json!({
+                "replay_scope":mcp_scope["replay_scope"],
+                "idempotency_key":format!("register-cover-{extension}")
+            })
+        );
         let registered = registered["id"].as_str().unwrap();
         let params = json!({"asset_id":id,"image_asset_id":registered,"output":artifact});
         let sdk = call!(mcp, COMMAND, params, json!({}));

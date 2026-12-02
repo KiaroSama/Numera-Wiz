@@ -93,6 +93,7 @@ pub(super) async fn inspect_capabilities(
     assert!(silent["true_peak_centi_dbtp"].is_null());
     assert_eq!(silent["range_centi_lu"], 0);
     assert_eq!(silent["gate_centi_lufs"], -7000);
+    let retained_owner = capability_cache::OwnerCacheLease::acquire(cli).await;
     let (before, exit) = cli.human(&["media", "capabilities", "inspect"]).await;
     assert_eq!(exit, 0, "{before}");
     assert!(before["result"]["advertised"].is_null());
@@ -261,6 +262,7 @@ pub(super) async fn inspect_capabilities(
     let (empty, exit) = cli.human(&["media", "capabilities", "inspect"]).await;
     assert_eq!(exit, 0, "{empty}");
     assert_eq!(empty["result"], before["result"]);
+    retained_owner.release(cli).await;
     cpu_capability
         .retain(
             cli,

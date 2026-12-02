@@ -55,13 +55,13 @@ from the completed control and compares its first six decoded frames against
 the mirror oracle. This tests overlap between component processes. Application
 GPU admission and queue behavior remain pending.
 
-The accompanying monitor records device-wide NVIDIA memory before, during
-and after the overlap, plus sampled lengths of the two staged files. The
-optional Windows FFmpeg benchmark counter is reported separately. The pinned
-source uses peak pagefile usage when built with `GetProcessMemoryInfo`. No
-sample represents whole-process-tree RSS or memory attributed to either GPU
-process. Missing device readings remain visible and leave the resource case
-unexercised.
+The accompanying monitor queries the selected NVIDIA device before, during,
+and after the overlap and samples the lengths of the two staged files. Each
+memory reading must match the device UUID and reported capacity from preflight.
+The UUID stays local. The report keeps device-wide usage and the separate
+Windows FFmpeg peak pagefile counter. Per-process VRAM and whole-process-tree
+RSS remain unmeasured by this case. Missing or mismatched device readings
+leave the resource case unexercised.
 
 A separate native owner
 exercise runs the reviewed CPU export route, attempts cancellation while a

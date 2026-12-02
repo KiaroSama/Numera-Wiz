@@ -201,10 +201,19 @@ pub(super) async fn journey(directory: &Path) -> Value {
         })
     );
     let original_probe = fixture::probe(&components, &input).await;
+    let original_picture = &original_probe["streams"][1];
+    assert_eq!(original_picture["width"], 64);
+    assert_eq!(original_picture["height"], 48);
+    assert_eq!(original_picture["pix_fmt"], "yuv420p");
 
     let mut previous = input;
+    let mut previous_pixel_format = original_picture["pix_fmt"].clone();
     let mut facts = Vec::new();
-    for (before, target, flag) in [("limited", "full", "pc"), ("full", "limited", "tv")] {
+    // FFmpeg uses separate names for limited and full range in its 8-bit 4:2:0 decoder.
+    for (before, target, flag, pixel_format) in [
+        ("limited", "full", "pc", "yuvj420p"),
+        ("full", "limited", "tv", "yuv420p"),
+    ] {
         let asset = accepted(
             &cli,
             &scope,
@@ -230,7 +239,7 @@ pub(super) async fn journey(directory: &Path) -> Value {
         assert_eq!(declared["stream_index"], 1);
         assert_eq!(declared["source_sha256"], asset["identity"]["sha256"]);
         assert_eq!(declared["codec"], "h264");
-        assert_eq!(declared["pixel_format"], "yuv420p");
+        assert_eq!(declared["pixel_format"], previous_pixel_format);
         assert_eq!(declared["color_range"], before);
         for (field, probe_field) in [
             ("color_primaries", "color_primaries"),
@@ -283,14 +292,21 @@ pub(super) async fn journey(directory: &Path) -> Value {
                 stream_without_generated_duration(&original_probe, untouched),
             );
         }
-        assert_eq!(probe["streams"][1]["color_range"], flag);
-        for field in ["color_space", "color_transfer", "color_primaries"] {
-            assert_eq!(
-                probe["streams"][1][field],
-                original_probe["streams"][1][field]
-            );
+        let picture = &probe["streams"][1];
+        assert_eq!(picture["color_range"], flag);
+        assert_eq!(picture["pix_fmt"], pixel_format);
+        for field in [
+            "width",
+            "height",
+            "sample_aspect_ratio",
+            "display_aspect_ratio",
+            "color_space",
+            "color_transfer",
+            "color_primaries",
+        ] {
+            assert_eq!(picture[field], original_picture[field], "{field}");
         }
-        assert_eq!(probe["streams"][1]["tags"]["language"], "fas");
+        assert_eq!(picture["tags"]["language"], "fas");
         assert_eq!(probe["format"]["tags"]["title"], "Range fixture");
         let mut coded_expected = coded_original.clone();
         coded_expected["color_range"] = json!(flag);
@@ -300,7 +316,8 @@ pub(super) async fn journey(directory: &Path) -> Value {
         );
         assert_eq!(packets(&components, &output).await, original_packets);
         assert_eq!(decoded(&components, &output).await, original_pixels);
-        facts.push(json!({"range":target,"job":job["job_id"],"matched_native_decoded_bytes":DECODED_BYTES}));
+        facts.push(json!({"range":target,"native_pixel_format":pixel_format,"job":job["job_id"],"matched_native_decoded_bytes":DECODED_BYTES}));
+        previous_pixel_format = picture["pix_fmt"].clone();
         previous = output;
     }
     let asset = accepted(

@@ -490,6 +490,10 @@ pub fn decode(value: Value) -> Result<Plan> {
 }
 
 #[cfg(test)]
+#[path = "plans/cover_edit_roundtrip.rs"]
+mod cover_edit_roundtrip;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::{
@@ -598,6 +602,7 @@ mod tests {
             serde_json::from_value(wire.clone()).unwrap();
         assert_eq!(read.external().unwrap().probe.stream_details[&7], details);
         assert_eq!(serde_json::to_value(read).unwrap(), wire);
+        cover_edit_roundtrip::check(fixture());
     }
     #[test]
     fn media_and_required_purposes_are_semantic_but_policy_revisions_are_not() {

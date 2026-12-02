@@ -34,7 +34,7 @@ pub(super) async fn run<D: Driver>(driver: &mut D, graph: &mut Graph, first: &Va
     let (toolbar_y, clip_y, relocation_lane_y, toggle_x, undo_x) = if driver.browser() {
         (128, 262, 298, 524, 398)
     } else {
-        (104, 222, 255, 512, 396)
+        (TIMELINE_TOOLBAR_Y, 222, 255, 512, 396)
     };
     let from = (448, clip_y);
     let to = (493, clip_y);
@@ -94,10 +94,8 @@ pub(super) async fn run<D: Driver>(driver: &mut D, graph: &mut Graph, first: &Va
     assert_eq!(restored["items"], before["items"]);
     driver.screenshot("multitrack-drag-restored").await;
 
-    let place_source_y = if driver.browser() { toolbar_y } else { 100 };
-    driver.click(318, place_source_y).await;
-    let finite_solid_y = if driver.browser() { 150 } else { 140 };
-    driver.click(316, finite_solid_y).await;
+    driver.click(318, TIMELINE_TOOLBAR_Y).await;
+    driver.click(316, SOURCE_TABS_Y).await;
     driver.replace("0.7, 0.3, 0.2, 1").await;
     for value in ["1", "1", "0", "1", "1", "1", "0", "1"] {
         field(driver, value).await;

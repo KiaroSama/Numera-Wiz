@@ -5,11 +5,12 @@ use crate::{
     preflight_contract::{
         MEMORY_COUNTER, MEMORY_SCOPE, OVERLAP_FILE_LIMIT as FILE_LIMIT,
         OVERLAP_FRAMES as CONTROL_FRAMES, OVERLAP_INPUT, OVERLAP_SAMPLE_LIMIT, OVERLAP_SCOPE,
+        device_memory_args, parse_device_memory,
     },
     windows::{hash_bytes, hash_file, nvidia_program, run},
 };
 use anyhow::{Context, Result, ensure};
-use nw_domain::{DomainError, execution::DeadlinePolicy};
+use nw_domain::{DomainError, avc_export::NvidiaBinding, execution::DeadlinePolicy};
 use nw_platform::{
     files::DirectoryStamp,
     process::{
@@ -262,30 +263,10 @@ pub(super) fn closure_receipt(closed: &ClosedSession) -> Value {
     })
 }
 
-async fn device_memory(nvidia: &Path, expected_total: u64) -> Result<u64> {
-    let query = [
-        "--query-gpu=name,memory.used,memory.total",
-        "--format=csv,noheader,nounits",
-    ]
-    .map(String::from);
+async fn device_memory(nvidia: &Path, device: &NvidiaBinding) -> Result<u64> {
+    let query = device_memory_args(device);
     let raw = String::from_utf8(run(nvidia, &query, 2, 8192).await?)?;
-    let mut rows = raw.lines().filter(|line| !line.trim_ascii().is_empty());
-    let row = rows.next().context("NVIDIA telemetry returned no device")?;
-    ensure!(
-        rows.next().is_none(),
-        "NVIDIA telemetry device identity is ambiguous"
-    );
-    let fields: Vec<_> = row.split(',').map(str::trim_ascii).collect();
-    let [model, used, total] = fields.as_slice() else {
-        anyhow::bail!("NVIDIA device telemetry is malformed");
-    };
-    let total = total.parse::<u64>()?;
-    let used = used.parse::<u64>()?;
-    ensure!(
-        *model == "NVIDIA GeForce RTX 4070 Ti" && total == expected_total && used <= total,
-        "NVIDIA telemetry no longer describes the selected owner device"
-    );
-    Ok(used * 1024 * 1024)
+    parse_device_memory(&raw, device)
 }
 
 fn staged_bytes(path: &Path) -> Result<u64> {
@@ -316,7 +297,7 @@ struct Monitor {
 
 async fn monitor_inner(
     nvidia: &Path,
-    total: u64,
+    device: &NvidiaBinding,
     clock: Instant,
     cancelled: &Demand,
     control: &Demand,
@@ -330,7 +311,7 @@ async fn monitor_inner(
     for _ in 0..OVERLAP_SAMPLE_LIMIT {
         let active_before = cancelled.progress.active.load(Ordering::Acquire)
             && control.progress.active.load(Ordering::Acquire);
-        let memory = device_memory(nvidia, total).await.ok();
+        let memory = device_memory(nvidia, device).await.ok();
         let elapsed = clock.elapsed().as_millis();
         let cancel_frames = cancelled.progress.frames.load(Ordering::Acquire);
         let control_frames = control.progress.frames.load(Ordering::Acquire);
@@ -366,14 +347,14 @@ async fn monitor_inner(
 
 async fn monitor(
     nvidia: &Path,
-    total: u64,
+    device: &NvidiaBinding,
     clock: Instant,
     cancelled: &Demand,
     control: &Demand,
 ) -> Result<Monitor> {
     let observed = tokio::time::timeout(
         Duration::from_secs(18),
-        monitor_inner(nvidia, total, clock, cancelled, control),
+        monitor_inner(nvidia, device, clock, cancelled, control),
     )
     .await
     .context("The bounded NVENC monitor expired")
@@ -404,7 +385,7 @@ pub(super) async fn exercise(
     ffprobe: &Path,
     fixture_root: &Path,
     output: &Path,
-    total_mib: u64,
+    device: &NvidiaBinding,
     ffmpeg_sha256: &str,
     fixture_record: &Value,
 ) -> Result<[Value; 2]> {
@@ -431,12 +412,12 @@ pub(super) async fn exercise(
         .with_stage_deadline(DeadlinePolicy::Finite { seconds: 25 })?;
     let cancelled = Demand::new(root.join("cancelled-private.mkv"))?;
     let control = Demand::new(root.join("control.mkv"))?;
-    let baseline = device_memory(&nvidia, total_mib).await.ok();
+    let baseline = device_memory(&nvidia, device).await.ok();
     let clock = Instant::now();
     let (cancelled_result, control_result, observations) = tokio::join!(
         cancelled.execute(ffmpeg, executable_sha256, cancelled_input, policy),
         control.execute(ffmpeg, executable_sha256, control_input, policy),
-        monitor(&nvidia, total_mib, clock, &cancelled, &control),
+        monitor(&nvidia, device, clock, &cancelled, &control),
     );
 
     // Discard staging only after both owned Jobs are proved closed. A
@@ -465,7 +446,7 @@ pub(super) async fn exercise(
         control.progress.frames.load(Ordering::Acquire) as usize == CONTROL_FRAMES,
         "The independent NVENC control did not finish all planned frames"
     );
-    let final_device_bytes = device_memory(&nvidia, total_mib).await.ok();
+    let final_device_bytes = device_memory(&nvidia, device).await.ok();
     let stream = h264_stream(ffprobe, &control.output, CONTROL_FRAMES).await?;
     let pixels = h264_pixels(ffmpeg, &control.output).await?;
     let assessed = measure_mirror(&reference, &pixels)?;
@@ -500,7 +481,7 @@ pub(super) async fn exercise(
         json!({
             "id":DEVICE_MEMORY_CASE, "status":resources, "scope":MEMORY_SCOPE,
             "fixture_sha256":input_digest,
-            "device_total_bytes":total_mib*1024*1024,
+            "device_total_bytes":device.memory_mib*1024*1024,
             "device_before_bytes":baseline,"device_after_bytes":final_device_bytes,
             "overlap_device_used_bytes":observations.overlap_vram_bytes,
             "device_samples":observations.samples,

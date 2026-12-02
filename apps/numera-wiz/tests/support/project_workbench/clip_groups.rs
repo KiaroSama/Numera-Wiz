@@ -2,8 +2,8 @@
 use super::*;
 
 async fn place_group_solid<D: Driver>(driver: &mut D, start: &str) -> Observation {
-    driver.click(318, 100).await;
-    driver.click(316, 140).await; // Selecting Finite solid focuses the RGBA input.
+    driver.click(318, TIMELINE_TOOLBAR_Y).await;
+    driver.click(316, SOURCE_TABS_Y).await; // Selecting Finite solid focuses the RGBA input.
     driver.screenshot("group-solid-focused").await;
     driver.replace("0.7, 0.3, 0.2, 1").await;
     for value in ["1", "1", "0", "1", "1", "1", start, "1"] {
@@ -37,18 +37,7 @@ async fn group_clip<D: Driver>(
     );
     // Actual inspection retires/reloads through the normal UI path. Independent
     // reads then reuse that member's clip/source bindings within the same eight.
-    if driver.browser() {
-        select_clip(driver, captured_row).await;
-    } else {
-        activate(
-            driver,
-            320,
-            190 + captured_row as u32 * 86,
-            "projects.list",
-            8,
-        )
-        .await;
-    }
+    select_clip(driver, captured_row).await;
     let actual = entity(driver, graph, &id(&clip["id"])).await;
     let mut expected = clip.clone();
     expected["link_group_id"] = json!(group);
@@ -108,17 +97,9 @@ pub(super) async fn clip_group_journey<D: Driver>(driver: &mut D, graph: &mut Gr
     assert_eq!(page["items"][0]["id"], clips[0]["id"]);
     assert_eq!(page["items"][1]["id"], clips[1]["id"]);
     driver.screenshot("group-two-ui-placed-solids").await;
-    // Use the rendered checkbox centers for native X11. The native rows are
-    // 86 pixels apart. Chrome retains its qualified WebDriver targets.
-    let (seed_targets, link_target, unlink_target) = if driver.browser() {
-        ([(1048, 184), (1048, 278)], None, None)
-    } else {
-        (
-            [(1036, 190), (1036, 276)],
-            Some((1228, 381)),
-            Some((1280, 381)),
-        )
-    };
+    let seed_targets = [(1035, 233), (1035, 330)];
+    let link_target = (!driver.browser()).then_some((1228, 465));
+    let unlink_target = (!driver.browser()).then_some((1278, 465));
     for (x, y) in seed_targets {
         driver.click(x, y).await;
     }
@@ -202,8 +183,7 @@ pub(super) async fn clip_group_journey<D: Driver>(driver: &mut D, graph: &mut Gr
     driver.screenshot("group-redo-unlinked").await;
     // Retire the capture, then really restart the native application / Chrome
     // page. The normal catalog opens Solid C as the first authoritative track.
-    let catalog_y = if driver.browser() { 95 } else { 80 };
-    activate(driver, 70, catalog_y, "projects.list", 0).await;
+    activate(driver, 70, 95, "projects.list", 0).await;
     evidence.push(driver.reopen().await);
     driver.mark().await;
     driver.click(358, 13).await;
