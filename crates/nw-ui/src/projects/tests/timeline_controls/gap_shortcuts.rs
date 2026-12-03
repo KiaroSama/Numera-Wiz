@@ -123,7 +123,13 @@ pub(super) fn use_the_current_sequence() {
     });
     frame(&mut app, vec![composing, shifted(), unshifted_up()]);
     assert!(port.empty(), "IME composition takes precedence");
-    frame(&mut app, vec![egui::Event::Ime(egui::ImeEvent::Disabled)]);
+    frame(
+        &mut app,
+        vec![egui::Event::Ime(egui::ImeEvent::Preedit {
+            text: String::new(),
+            active_range_chars: None,
+        })],
+    );
 
     let mut text = String::new();
     text_frame(&ctx, &mut text, Vec::new(), true);

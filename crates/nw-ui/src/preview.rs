@@ -116,22 +116,29 @@ impl WizApp {
                     ui.collapsing("NVIDIA decode", |ui| {
                         if !local_gpu_owner {
                             ui.small("NVIDIA decode requires the local Windows x64 owner.");
-                        } else if let Err(error) = preview::nvdec::source_bytes(asset, *stream) {
-                            ui.small(error.message);
-                        } else {
-                            let label = ui.label("NVIDIA GPU UUID");
-                            ui.text_edit_singleline(&mut state.nvidia_device)
-                                .labelled_by(label.id);
-                            let required = ComputePolicy::required(state.nvidia_device.trim()).ok();
-                            if ui
-                                .add_enabled(
-                                    state.frame == 0 && required.is_some(),
-                                    egui::Button::new("Decode first frame with NVIDIA"),
-                                )
-                                .clicked()
-                            {
-                                request = Some((*stream, state.frame, required));
+                            return;
+                        }
+                        let profile = match preview::nvdec::Profile::for_source(asset, *stream) {
+                            Ok(profile) => profile,
+                            Err(error) => {
+                                ui.small(error.message);
+                                return;
                             }
+                        };
+                        let label = ui.label("NVIDIA GPU UUID");
+                        ui.text_edit_singleline(&mut state.nvidia_device)
+                            .labelled_by(label.id);
+                        let required =
+                            ComputePolicy::required_profile(state.nvidia_device.trim(), profile)
+                                .ok();
+                        if ui
+                            .add_enabled(
+                                state.frame == 0 && required.is_some(),
+                                egui::Button::new("Decode first frame with NVIDIA"),
+                            )
+                            .clicked()
+                        {
+                            request = Some((*stream, state.frame, required));
                         }
                     });
                 }

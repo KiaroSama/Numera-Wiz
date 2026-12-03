@@ -1,6 +1,6 @@
 //! Verify one audio occurrence through the CLI and both official MCP transports.
 use super::*;
-use nw_domain::projects::clip_gain::COMMAND;
+use nw_domain::projects::{clip_gain::COMMAND, through_edits::JOIN};
 use rmcp::{RoleClient, service::RunningService};
 
 pub(super) async fn sdk(
@@ -57,10 +57,37 @@ pub(super) async fn sdk(
         receipts.push(response["receipt_id"].clone());
     }
     assert_eq!(receipts[0], receipts[1]);
+    let mut right = clip.clone();
+    let mut pieces = vec![clip.clone()];
+    for (base, revision, den) in [("6", "7", "8"), ("7", "8", "4")] {
+        let split = call!(
+            peer,
+            "clips.split",
+            json!({
+                "clip_id":right,"at_sequence":{"num":"1","den":den},"link_policy":"expand"
+            }),
+            json!({"project":{"id":project,"expected_revision":base},"replay_scope":scope,
+            "idempotency_key":format!("through-split-{tag}-{base}")})
+        );
+        assert_eq!(split["revision"], revision);
+        right = split["created"]["clip_ids"][0].clone();
+        assert!(right.is_string());
+        pieces.push(right.clone());
+    }
+    let joined = call!(
+        peer,
+        JOIN,
+        json!({"adjacent_clip_pairs":[
+        {"left_id":pieces[1],"right_id":pieces[2]}, {"left_id":pieces[0],"right_id":pieces[1]}
+    ],"attribute_equality_policy":"exact"}),
+        json!({"project":{"id":project,"expected_revision":"8"},
+        "replay_scope":scope,"idempotency_key":format!("through-join-{tag}")})
+    );
+    assert_joined(&joined);
     let inspected = call!(
         peer,
         "projects.inspect",
-        json!({"projection":"entity","entity_id":clip,"revision":"6"}),
+        json!({"projection":"entity","entity_id":clip,"revision":"9"}),
         json!({"project":{"id":project}})
     );
     readback(&inspected["entity"], track, &placed["created"]["source_id"])
@@ -134,6 +161,59 @@ pub(super) async fn cli(
         assert_eq!(edited["result"]["changed_ids"], json!([clip]));
         assert!(edited["receipt_id"].is_string());
     }
+    let mut pieces = vec![clip.to_owned()];
+    for (base, revision, at) in [("6", "7", "1/8"), ("7", "8", "1/4")] {
+        let key = format!("through-split-cli-{base}");
+        let (split, status) = cli
+            .human(&[
+                "clips",
+                "split",
+                "--project",
+                project,
+                "--expected-revision",
+                base,
+                "--clip",
+                pieces.last().unwrap(),
+                "--at",
+                at,
+                "--replay-scope",
+                scope,
+                "--idempotency-key",
+                &key,
+            ])
+            .await;
+        assert_eq!(status, 0, "{split}");
+        assert_eq!(split["result"]["revision"], revision);
+        pieces.push(
+            split["result"]["created"]["clip_ids"][0]
+                .as_str()
+                .unwrap()
+                .to_owned(),
+        );
+    }
+    let earlier = format!("{},{}", pieces[0], pieces[1]);
+    let later = format!("{},{}", pieces[1], pieces[2]);
+    let (joined, status) = cli
+        .human(&[
+            "clips",
+            "join-through-edits",
+            "--project",
+            project,
+            "--expected-revision",
+            "8",
+            "--pair",
+            &later,
+            "--pair",
+            &earlier,
+            "--replay-scope",
+            scope,
+            "--idempotency-key",
+            "through-join-cli",
+        ])
+        .await;
+    assert_eq!(status, 0, "{joined}");
+    assert!(joined["receipt_id"].is_string());
+    assert_joined(&joined["result"]);
     let (inspected, status) = cli
         .human(&[
             "projects",
@@ -145,7 +225,7 @@ pub(super) async fn cli(
             "--entity",
             clip,
             "--revision",
-            "6",
+            "9",
         ])
         .await;
     assert_eq!(status, 0, "{inspected}");
@@ -154,6 +234,12 @@ pub(super) async fn cli(
         track,
         &placed["result"]["created"]["source_id"],
     )
+}
+
+fn assert_joined(result: &Value) {
+    assert_eq!(result["revision"], "9");
+    assert_eq!(result["created"], json!({"joined_count":2}));
+    assert_eq!(result["changed_ids"].as_array().unwrap().len(), 4);
 }
 
 fn readback(entity: &Value, track: &str, source: &Value) -> Value {

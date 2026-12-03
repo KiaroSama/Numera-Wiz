@@ -245,7 +245,7 @@ pub enum Timeline {
         #[arg(long, allow_negative_numbers = true)]
         delta_ms: i32,
     },
-    /// Read or save the captured sequence's SubRip sidecar.
+    /// Read or save the captured sequence's SubRip or WebVTT sidecar.
     ExportCaptions {
         #[arg(long)]
         project: String,
@@ -253,6 +253,8 @@ pub enum Timeline {
         revision: String,
         #[arg(long)]
         sequence: String,
+        #[arg(long, default_value = "srt", value_parser = ["srt", "vtt"])]
+        format: String,
         #[arg(long)]
         out: Option<PathBuf>,
     },

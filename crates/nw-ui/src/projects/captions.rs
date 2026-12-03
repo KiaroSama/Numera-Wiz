@@ -1,4 +1,4 @@
-//! Captured sequence captions use the same SubRip input and verified sidecar as the CLI.
+//! Captured sequence captions share the CLI's verified SubRip and WebVTT sidecars.
 use super::*;
 use nw_domain::{
     commands,
@@ -23,6 +23,7 @@ pub(super) struct Draft {
     track: model::CaptionTrack,
     cue_editor: cue_editor::Editor,
     sidecar: Option<InlineDocument>,
+    webvtt: Option<InlineDocument>,
     pending: Option<FileAction>,
     notice: Option<String>,
 }
@@ -60,6 +61,18 @@ impl Draft {
 
 impl WizApp {
     pub(super) fn load_project_captions(&mut self, ctx: &egui::Context) -> Result<(), String> {
+        self.load_project_caption_document(model::EXPORT, ctx)
+    }
+
+    pub(super) fn load_project_caption_vtt(&mut self, ctx: &egui::Context) -> Result<(), String> {
+        self.load_project_caption_document(model::EXPORT_VTT, ctx)
+    }
+
+    fn load_project_caption_document(
+        &mut self,
+        command: &str,
+        ctx: &egui::Context,
+    ) -> Result<(), String> {
         if !self.project_ready() {
             return Ok(());
         }
@@ -72,7 +85,7 @@ impl WizApp {
             revision: Revision::parse(&group.key.revision).map_err(|error| error.message)?,
         };
         self.query_with_project(
-            model::EXPORT,
+            command,
             serde_json::to_value(selection).map_err(|error| error.to_string())?,
             Some(ProjectRef {
                 id: group.key.project.clone(),
@@ -95,8 +108,10 @@ impl WizApp {
         let input: model::ExportInput =
             commands::parse(request.params.clone()).map_err(|error| error.message)?;
         let group = self.projects.group.as_ref().ok_or("No displayed project")?;
-        if request.command.id != model::EXPORT
-            || receipt.is_some()
+        if !matches!(
+            request.command.id.as_str(),
+            model::EXPORT | model::EXPORT_VTT
+        ) || receipt.is_some()
             || request
                 .project
                 .as_ref()
@@ -109,7 +124,27 @@ impl WizApp {
         {
             return Err("Caption sidecar differs from the captured sequence and revision".into());
         }
-        let sidecar = inline_document(model::EXPORT, &result).map_err(|error| error.message)?;
+        let sidecar =
+            inline_document(&request.command.id, &result).map_err(|error| error.message)?;
+        if request.command.id == model::EXPORT_VTT {
+            let draft = self
+                .projects
+                .captions
+                .as_mut()
+                .filter(|draft| draft.matches(group))
+                .ok_or("Load the committed captions before preparing WebVTT")?;
+            if captured.language != draft.captured.language
+                || captured.document
+                    != draft
+                        .track
+                        .webvtt_document()
+                        .map_err(|error| error.message)?
+            {
+                return Err("WebVTT differs from the committed cues".into());
+            }
+            draft.webvtt = sidecar;
+            return Ok(());
+        }
         let track = model::parse_srt(&captured.language, &captured.document)
             .map_err(|error| error.message)?;
         self.projects.captions = Some(Draft {
@@ -119,6 +154,7 @@ impl WizApp {
             cue_editor: cue_editor::Editor::new(&track),
             track,
             sidecar,
+            webvtt: None,
             pending: None,
             notice: None,
         });
@@ -132,6 +168,7 @@ impl WizApp {
         let ready = self.project_ready();
         let writable = ready && !sequence.locked && group.summary["read_only"] == false;
         let mut load = false;
+        let mut prepare_vtt = false;
         let mut update = None;
         let mut cue_edit = None;
         let mut open_file = false;
@@ -204,6 +241,21 @@ impl WizApp {
                 {
                     save_file = draft.sidecar.clone();
                 }
+                if let Some(webvtt) = &draft.webvtt {
+                    if ui
+                        .add_enabled(ready && !busy, egui::Button::new("Save WebVTT"))
+                        .clicked()
+                    {
+                        save_file = Some(webvtt.clone());
+                    }
+                } else {
+                    prepare_vtt = ui
+                        .add_enabled(
+                            ready && !busy && !draft.track.cues.is_empty(),
+                            egui::Button::new("Prepare WebVTT"),
+                        )
+                        .clicked();
+                }
             });
             if let Some(notice) = &draft.notice {
                 ui.small(notice);
@@ -223,6 +275,9 @@ impl WizApp {
             });
         });
         if load && let Err(error) = self.load_project_captions(ui.ctx()) {
+            self.error = Some(error);
+        }
+        if prepare_vtt && let Err(error) = self.load_project_caption_vtt(ui.ctx()) {
             self.error = Some(error);
         }
         if let Some(input) = update {

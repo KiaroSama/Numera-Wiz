@@ -62,6 +62,23 @@ fn assert_audio_extraction(review: &Value) {
     assert!(outcomes[2]["output_index"].is_null());
 }
 
+async fn retire_project_snapshot(cli: &Cli, id: &str) {
+    let (catalog, status) = cli
+        .human(&[
+            "projects",
+            "list",
+            "--limit",
+            "64",
+            "--replace-snapshot",
+            id,
+        ])
+        .await;
+    assert_eq!(status, 0, "{catalog}");
+    assert!(catalog["receipt_id"].is_null());
+    assert_eq!(catalog["result"]["projection"], "projects.summary.v1");
+    assert!(catalog["result"]["next_cursor"].is_null());
+}
+
 macro_rules! call {
     ($client:expr, $id:expr, $params:expr, $context:expr) => {{
         let args = json!({"params":$params,"context":$context});
@@ -127,7 +144,8 @@ macro_rules! project_sdk {
         }));
         let audio_track = sequence["created"]["tracks"][1]["id"].as_str().unwrap();
         let audio_gain = clip_gain_case::sdk(&$client, &$scope, id, sequence_id.as_str().unwrap(), audio_track, $asset["id"].as_str().unwrap(), tag).await;
-        json!({"start":inspected["entity"]["sequence_start"],"duration":inspected["entity"]["duration"],"source_range":inspected["entity"]["source_range"],"content_sha256":source["entity"]["content_sha256"],"stream_index":source["entity"]["stream_index"],"media_kind":source["entity"]["media_kind"],"audio_gain":audio_gain})
+        let subsequence = subsequence_case::sdk(&$client, &$scope, id, sequence_id.as_str().unwrap(), audio_track, tag).await;
+        json!({"start":inspected["entity"]["sequence_start"],"duration":inspected["entity"]["duration"],"source_range":inspected["entity"]["source_range"],"content_sha256":source["entity"]["content_sha256"],"stream_index":source["entity"]["stream_index"],"media_kind":source["entity"]["media_kind"],"audio_gain":audio_gain,"subsequence":subsequence})
     }};
 }
 #[path = "support/capability_cache.rs"]
@@ -171,6 +189,8 @@ mod project_case;
 mod source_case;
 #[path = "owner_media/stdio_case.rs"]
 mod stdio_case;
+#[path = "owner_media/subsequence_case.rs"]
+mod subsequence_case;
 
 use initial_case::{Configuration, InitialEvidence};
 use observation_case::MediaObservation;

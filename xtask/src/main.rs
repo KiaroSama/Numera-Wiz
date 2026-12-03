@@ -10,6 +10,7 @@ mod hygiene;
 mod linux_portable;
 #[cfg(target_os = "macos")]
 mod macos_component;
+mod owner_case_inputs;
 mod owner_preflight;
 mod package;
 mod preflight_contract;

@@ -24,11 +24,18 @@ pub fn inline_document(command: &str, result: &Value) -> Result<Option<InlineDoc
             sha256: export.document_sha256,
         }));
     }
-    if command == crate::projects::captions::EXPORT {
-        let sidecar: crate::projects::captions::Sidecar = crate::commands::parse(result.clone())?;
-        sidecar.verify()?;
+    use crate::projects::captions::{EXPORT, EXPORT_VTT, Sidecar};
+    if matches!(command, EXPORT | EXPORT_VTT) {
+        let sidecar: Sidecar = crate::commands::parse(result.clone())?;
+        let filename = if command == EXPORT_VTT {
+            sidecar.verify_vtt()?;
+            "captions.vtt"
+        } else {
+            sidecar.verify()?;
+            "captions.srt"
+        };
         return Ok((sidecar.cue_count != 0).then(|| InlineDocument {
-            filename: "captions.srt".into(),
+            filename: filename.into(),
             bytes: sidecar.document.into_bytes(),
             sha256: sidecar.document_sha256,
         }));

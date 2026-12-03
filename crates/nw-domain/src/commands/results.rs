@@ -204,7 +204,7 @@ pub(super) fn result_schema(id: &str) -> Option<Value> {
             serde_json::to_value(schema_for!(crate::projects::relink::Review)).expect("schema"),
         ),
         crate::projects::relink::APPLY => Some(contracts::edit(EditResult::Relink)),
-        crate::projects::captions::EXPORT => Some(
+        crate::projects::captions::EXPORT | crate::projects::captions::EXPORT_VTT => Some(
             serde_json::to_value(schema_for!(crate::projects::captions::Sidecar)).expect("schema"),
         ),
         crate::projects::asset_log::INSPECT => Some(
@@ -235,7 +235,9 @@ pub(super) fn result_schema(id: &str) -> Option<Value> {
         ),
         "sequences.inspect" => Some(contracts::inspect(true)),
         "bins.add" | crate::projects::BIN_UPDATE => Some(contracts::edit(EditResult::Bin)),
-        "sequences.create" => Some(contracts::edit(EditResult::Sequence)),
+        "sequences.create" | crate::projects::subsequence::COMMAND => {
+            Some(contracts::edit(EditResult::Sequence))
+        }
         crate::projects::clip_rename::COMMAND => Some(contracts::edit(EditResult::ClipRename)),
         "clips.place" => Some(contracts::edit(EditResult::Place)),
         crate::projects::import_place::COMMAND => Some(contracts::edit(EditResult::ImportPlace)),
@@ -265,6 +267,7 @@ pub(super) fn result_schema(id: &str) -> Option<Value> {
         "clips.unlink" => Some(contracts::edit(EditResult::Unlink)),
         "clips.split" => Some(contracts::edit(EditResult::Split)),
         "clips.remove" | "clips.join_through_edit" => Some(contracts::edit(EditResult::Remove)),
+        crate::projects::through_edits::JOIN => Some(contracts::edit(EditResult::JoinThroughEdits)),
         "markers.place" => Some(contracts::edit(EditResult::Marker)),
         crate::projects::MARKER_UPDATE => Some(contracts::edit(EditResult::MarkerUpdate)),
         "markers.remove" => Some(contracts::edit(EditResult::Remove)),

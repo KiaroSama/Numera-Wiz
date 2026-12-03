@@ -41,7 +41,11 @@ async fn save_inline_response(client: &NativeClient, request: Request, path: &Pa
             })?;
             let document = nw_domain::download::inline_document(&request.command.id, value)?
                 .ok_or_else(|| {
-                    if request.command.id == nw_domain::projects::captions::EXPORT {
+                    if matches!(
+                        request.command.id.as_str(),
+                        nw_domain::projects::captions::EXPORT
+                            | nw_domain::projects::captions::EXPORT_VTT
+                    ) {
                         DomainError::new(
                             "CAPTIONS_EMPTY",
                             "The selected sequence has no cues to save",

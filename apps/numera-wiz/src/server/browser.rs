@@ -308,6 +308,8 @@ mod batch_case;
 #[cfg(all(test, feature = "embedded-web"))]
 mod cleanup_case;
 #[cfg(all(test, feature = "embedded-web"))]
+mod discovery;
+#[cfg(all(test, feature = "embedded-web"))]
 mod folder_case;
 #[cfg(all(test, feature = "embedded-web"))]
 mod hosted_case;

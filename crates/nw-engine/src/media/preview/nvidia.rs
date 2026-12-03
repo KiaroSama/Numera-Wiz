@@ -1,4 +1,4 @@
-//! Required NVDEC for a bounded original H.264 source frame.
+//! Required NVDEC for a bounded original source frame.
 use super::{identities, motion_scale, presentation_filters};
 use crate::{Engine, admission, blocking, progress, strict_gpu};
 use nw_domain::{
@@ -21,7 +21,7 @@ const DEMUXER: &str = "matroska";
 const DOWNLOAD: &str = "hwdownload,format=nv12,format=yuv420p";
 const DECODE_SECONDS: u32 = 7;
 
-fn arguments(index: u32) -> Vec<String> {
+fn arguments(index: u32, profile: nvdec::Profile) -> Vec<String> {
     let pixel_limit = nvdec::MAX_PIXELS.to_string();
     let mut args = [
         "-hide_banner",
@@ -47,7 +47,7 @@ fn arguments(index: u32) -> Vec<String> {
         "-threads",
         "2",
         "-c:v",
-        "h264",
+        profile.decoder(),
     ]
     .map(str::to_owned)
     .to_vec();
@@ -87,14 +87,16 @@ impl Engine {
     pub async fn preview_required_nvdec(
         &self,
         asset: &Asset,
-        stream_index: u32,
+        input: &preview::FrameInput,
         binding: NvidiaBinding,
         root_id: &str,
         observation_id: &str,
         cancel: CancellationToken,
     ) -> Result<(Vec<u8>, nvdec::Receipt)> {
-        let bytes = nvdec::source_bytes(asset, stream_index)?;
-        binding.validate_for(&binding.device)?;
+        let compute = input.compute.as_ref().ok_or_else(nvdec::unavailable)?;
+        let profile = compute.profile();
+        let bytes = profile.source_bytes(asset, input.stream_index)?;
+        binding.validate_for(compute.device())?;
         identities(self, cancel.clone()).await?;
         let source = strict_gpu::pin_source(asset, DEMUXER, cancel.clone()).await?;
         let stamp = source.stamp();
@@ -102,8 +104,8 @@ impl Engine {
             Path::new(&asset.identity.path),
             stamp.try_clone_file()?,
         )?;
-        let args = arguments(stream_index);
-        let graph_sha256 = nvdec::graph_sha256(&args)?;
+        let args = arguments(input.stream_index, profile);
+        let graph_sha256 = profile.graph_sha256(&args)?;
         let mut executable_sha256 = [0; 32];
         hex::decode_to_slice(&self.ffmpeg.sha256, &mut executable_sha256).map_err(|_| {
             DomainError::new("COMPONENT_CHANGED", "Reviewed FFmpeg SHA-256 is invalid")
@@ -119,7 +121,7 @@ impl Engine {
             program: self.ffmpeg.path.clone().into(),
             args,
             executable_sha256,
-            profile_id: nvdec::PROFILE_ID.into(),
+            profile_id: profile.id().into(),
             compute: Some(ComputeEnvironment::nvidia(device.as_str())?),
         };
         let request = NvidiaReservationRequest::DecodePreview(NvidiaDecodeReservationIdentity {
@@ -128,6 +130,7 @@ impl Engine {
             graph_sha256: graph_sha256.clone(),
             executable_sha256,
             device: binding,
+            profile,
         });
         let policy = SessionPolicy::byte_fixture().with_stage_deadline(DeadlinePolicy::Finite {
             seconds: DECODE_SECONDS,
@@ -174,7 +177,7 @@ impl Engine {
         })
         .await?;
         let receipt = nvdec::Receipt {
-            profile: nvdec::Profile::H264Matroska,
+            profile,
             device,
             device_snapshot_sha256: hash(&snapshot),
             component_sha256: self.ffmpeg.sha256.clone(),

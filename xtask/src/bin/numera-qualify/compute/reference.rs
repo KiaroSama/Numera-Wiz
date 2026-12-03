@@ -3,6 +3,7 @@ use super::{Queue, register, text, with_owner_closed};
 use crate::{
     decode::{HEIGHT, WIDTH, h264_pixels},
     overlap::closure_receipt,
+    owner_case_inputs::{CPU_CASE as CASE, CPU_TICKS, cpu_policy_identity, cpu_settings},
     preflight_contract::{FRAMES, MAX_FRAME_MSE, MAX_SAMPLE_ERROR},
     windows::{hash_bytes, hash_file, run, write_report},
 };
@@ -15,9 +16,6 @@ use nw_domain::{
 use serde_json::{Value, json};
 use std::path::Path;
 
-const CASE: &str = "application_cpu_only_reference";
-const POLICY: &[u8] = include_bytes!("../../../../../ci/qualification/owner-gpu-cases.json");
-const TICKS: [u64; FRAMES] = [0, 42, 83, 125, 167, 208];
 const FRAME_BYTES: usize = WIDTH * HEIGHT * 3 / 2;
 
 struct Fixture<'a> {
@@ -44,37 +42,6 @@ impl<'a> Fixture<'a> {
             decoded_sha256,
         })
     }
-}
-
-fn policy_identity() -> Result<Value> {
-    let policy = nw_domain::commands::decode_json(POLICY)?;
-    let matches = policy["cases"]
-        .as_array()
-        .context("Missing candidate-pinned owner cases")?
-        .iter()
-        .filter(|row| row["id"] == CASE)
-        .collect::<Vec<_>>();
-    ensure!(
-        policy["schema_version"] == 1
-            && policy["scope"] == "owner_gpu_product_qualification"
-            && matches.len() == 1,
-        "Expected one pinned CPU reference case"
-    );
-    let row = matches[0];
-    ensure!(
-        row["required"] == true
-            && row["suite"] == "owner-gpu-qualification"
-            && row["platform"] == "windows-x64"
-            && row["surface"] == "cli"
-            && row["backend"] == "software"
-            && row["scope"] == "packaged_application",
-        "The CPU reference differs from the pinned case scope"
-    );
-    Ok(json!({
-        "case": row, "policy_sha256": hash_bytes(POLICY),
-        "case_sha256": hash_bytes(&serde_json::to_vec(row)?),
-        "mandate_sha256":policy["mandate_sha256"],
-    }))
 }
 
 fn reviewed_software(
@@ -159,13 +126,13 @@ async fn inspect_media(ffprobe: &Path, input: &Path) -> Result<(Value, Value)> {
             && frames.len() == FRAMES
             && frames
                 .iter()
-                .zip(TICKS)
+                .zip(CPU_TICKS)
                 .all(|(frame, tick)| frame["best_effort_timestamp"].as_u64() == Some(tick)),
         "The measured original or exported presentation clock differs"
     );
     Ok((
         stream.clone(),
-        json!({"time_base":"1/1000","presentation_ticks":TICKS}),
+        json!({"time_base":"1/1000","presentation_ticks":CPU_TICKS}),
     ))
 }
 
@@ -232,8 +199,7 @@ async fn observe(
         component: &components.ffmpeg.sha256,
     };
     let output = directory.join("cpu-reference.mkv");
-    let settings = json!({"video_stream":0,"container":"matroska","crf":18,
-        "preset":"balanced","audio":{"kind":"drop"},"compute":{"mode":"cpu_only"}});
+    let settings = cpu_settings();
     let request = json!({"asset_id":registered.id,"output":text(&output)?,"settings":settings});
     let plan = queue
         .reviewed_plan(output, &directory.join("request.json"), &request)
@@ -316,7 +282,7 @@ pub(super) async fn exercise(
     fixture_manifest: &Value,
 ) -> Result<Value> {
     let source = Fixture::authenticated(input, fixture_manifest)?;
-    let policy = policy_identity()?;
+    let policy = cpu_policy_identity()?;
     let directory = reports.join("cpu-only-reference");
     ensure!(
         !directory.try_exists()?,

@@ -21,6 +21,11 @@ impl Service {
         }
         let sequence = read.entity(&input.sequence_id)?;
         let fields: captions::SequenceField = sequence.payload("sequence")?;
-        captions::Sidecar::from_track(read.header().id.clone(), input, &fields.track)
+        let project = read.header().id.clone();
+        if request.command.id == captions::EXPORT_VTT {
+            captions::Sidecar::from_vtt_track(project, input, &fields.track)
+        } else {
+            captions::Sidecar::from_track(project, input, &fields.track)
+        }
     }
 }

@@ -182,6 +182,23 @@ impl WizApp {
                 if request.command.id == "sequences.create" {
                     self.projects.sequence_form = false;
                 }
+                if request.command.id == nw_domain::projects::subsequence::COMMAND {
+                    let input: nw_domain::projects::subsequence::Input =
+                        serde_json::from_value(request.params.clone())
+                            .map_err(|error| error.to_string())?;
+                    let end = input
+                        .range
+                        .end
+                        .checked_sub(input.range.start)
+                        .map_err(|error| error.message)?;
+                    view.range = TimeRange {
+                        start: Rational::ZERO,
+                        end,
+                    };
+                    self.projects.forms.viewport_start = source_marks::time_field(Rational::ZERO);
+                    self.projects.forms.viewport_end = source_marks::time_field(end);
+                    self.set_project_playhead(Rational::ZERO);
+                }
                 if matches!(
                     request.command.id.as_str(),
                     "clips.place"

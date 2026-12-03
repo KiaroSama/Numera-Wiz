@@ -1,3 +1,5 @@
+#[path = "box_blur/arithmetic.rs"]
+mod arithmetic;
 #[path = "box_blur/sequence.rs"]
 mod sequence;
 use nw_domain::{
@@ -113,6 +115,10 @@ pub(super) async fn journey(parent: &Path) -> Value {
         );
         cases.push(json!({"strength":strength,"rgb_and_alpha_verified":true,"decoded_sha256":projects::hash(&actual)}));
     }
+    let arithmetic_monitor = arithmetic::prove(&engine, &scratch).await;
     let (blur, arithmetic) = sequence::prove(&components, &scratch).await;
-    json!({"monitor_cases":cases, "sequence_frames":blur, "channel_arithmetic_frames":arithmetic})
+    json!({
+        "monitor_cases":cases, "sequence_frames":blur,
+        "channel_arithmetic_frames":arithmetic, "channel_arithmetic_monitor":arithmetic_monitor,
+    })
 }

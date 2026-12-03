@@ -1,6 +1,6 @@
 ---
 name: numera-wiz
-description: Use when working with Numera Wiz to inspect local media, edit clips and covers, review export settings, or save verified previews and output files.
+description: Use when inspecting local media, editing timelines and covers, preparing subtitle sidecars, or reviewing and saving Numera Wiz output.
 license: GPL-3.0-or-later
 compatibility: Requires a Numera Wiz executable on the same machine. MCP use requires a client that can launch local stdio servers or connect to a configured local HTTP bridge.
 metadata:
@@ -42,6 +42,11 @@ frame** to view the new position. Under **Timeline markers**, use **Go to
 previous marker** or **Go to next marker** to move on the current captured
 sequence. The equivalent `markers.navigate` query returns the destination and
 requires the same project read grant and captured revision.
+
+Shift+Semicolon moves to the next sequence gap. Ctrl/Command+Shift+Semicolon
+moves to the previous one. Use the buttons in **Gap navigation** if the
+host reserves a chord. For exact-range copies, joined cuts and WebVTT
+sidecars, see [editor operations](references/operations.md#timeline-edits-and-caption-sidecars).
 
 In **Source frame preview**, select the original video stream and optional
 admitted stereo audio. Choose **Save two-second source preview…** to save the

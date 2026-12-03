@@ -57,6 +57,7 @@ pub struct NvidiaDecodeReservationIdentity {
     pub graph_sha256: String,
     pub executable_sha256: [u8; 32],
     pub device: NvidiaBinding,
+    pub profile: nvdec::Profile,
 }
 
 pub enum NvidiaReservationRequest {
@@ -80,6 +81,7 @@ enum Scope {
         executable_sha256: [u8; 32],
         observation_id: String,
         graph_sha256: String,
+        profile: nvdec::Profile,
     },
     CapabilityProbe {
         executable_sha256: [u8; 32],
@@ -166,7 +168,7 @@ impl NvidiaReservationRequest {
                     binding.driver,
                     binding.memory_mib,
                     hex::encode(identity.executable_sha256),
-                    nvdec::PROFILE_ID,
+                    identity.profile.id(),
                 );
                 Ok((
                     Scope::DecodePreview {
@@ -174,6 +176,7 @@ impl NvidiaReservationRequest {
                         executable_sha256: identity.executable_sha256,
                         observation_id: identity.observation_id,
                         graph_sha256: identity.graph_sha256,
+                        profile: identity.profile,
                     },
                     record.into_bytes(),
                 ))
@@ -295,6 +298,7 @@ impl NvidiaReservation {
                 Scope::DecodePreview {
                     binding,
                     executable_sha256,
+                    profile: expected_profile,
                     ..
                 },
                 true,
@@ -302,7 +306,7 @@ impl NvidiaReservation {
             ) => {
                 binding.device.as_str() == device
                     && executable_sha256 == component
-                    && profile == nvdec::PROFILE_ID
+                    && profile == expected_profile.id()
             }
             (
                 Scope::CapabilityProbe {
@@ -318,9 +322,13 @@ impl NvidiaReservation {
 
     pub(crate) fn matches_decode_graph(&self, args: &[String]) -> bool {
         match &self.scope {
-            Scope::DecodePreview { graph_sha256, .. } => {
-                nvdec::graph_sha256(args).is_ok_and(|actual| actual == *graph_sha256)
-            }
+            Scope::DecodePreview {
+                graph_sha256,
+                profile,
+                ..
+            } => profile
+                .graph_sha256(args)
+                .is_ok_and(|actual| actual == *graph_sha256),
             _ => true,
         }
     }
@@ -413,11 +421,12 @@ pub(crate) fn reservation_cases(device: &str) {
     let root_a = "8c93827e-beae-48dd-9b99-0517cccf311a";
     let root_b = "f490104d-a324-43ac-b9dd-e99cf924aa5b";
     let decode_args = ["-hwaccel", "cuda", "-vf", "hwdownload"].map(str::to_owned);
-    let decode = || {
+    let decode = |profile: nvdec::Profile| {
         NvidiaReservationRequest::DecodePreview(NvidiaDecodeReservationIdentity {
             root_id: root_b.into(),
             observation_id: "6d40f197-f5d1-4c79-8a4c-9b905e36e4d7".into(),
-            graph_sha256: nvdec::graph_sha256(&decode_args).unwrap(),
+            graph_sha256: profile.graph_sha256(&decode_args).unwrap(),
+            profile,
             executable_sha256: component,
             device: NvidiaBinding {
                 device: NvidiaDeviceId::parse(device).unwrap(),
@@ -450,10 +459,14 @@ pub(crate) fn reservation_cases(device: &str) {
         "GPU_DEVICE_BUSY"
     );
     assert_eq!(
-        NvidiaReservation::acquire_in_directory(decode(), &token, &path)
-            .err()
-            .unwrap()
-            .code,
+        NvidiaReservation::acquire_in_directory(
+            decode(nvdec::Profile::H264Matroska),
+            &token,
+            &path
+        )
+        .err()
+        .unwrap()
+        .code,
         "GPU_DEVICE_BUSY"
     );
     let busy = NvidiaReservation::acquire_in_directory(identity(root_b), &token, &path)
@@ -505,7 +518,10 @@ pub(crate) fn reservation_cases(device: &str) {
         "GPU_DEVICE_BUSY"
     );
     let path = security::private_directory(&temp.path().join("decode-preview")).unwrap();
-    let decode_claim = NvidiaReservation::acquire_in_directory(decode(), &token, &path).unwrap();
+    let h264 = nvdec::Profile::H264Matroska;
+    let hevc = nvdec::Profile::HevcMainMatroska;
+    let decode_claim =
+        NvidiaReservation::acquire_in_directory(decode(h264), &token, &path).unwrap();
     assert!(decode_claim.matches_invocation(true, Some(device), &component, nvdec::PROFILE_ID));
     assert!(!decode_claim.matches_invocation(
         true,
@@ -524,11 +540,26 @@ pub(crate) fn reservation_cases(device: &str) {
     );
     drop(decode_claim);
     assert!(path.join("nvidia-device-v1.active").exists());
+    let path = security::private_directory(&temp.path().join("hevc-decode-preview")).unwrap();
+    let hevc_claim = NvidiaReservation::acquire_in_directory(decode(hevc), &token, &path).unwrap();
+    assert!(hevc_claim.matches_invocation(true, Some(device), &component, hevc.id()));
+    assert!(!hevc_claim.matches_invocation(true, Some(device), &component, h264.id()));
+    assert!(hevc_claim.matches_decode_graph(&decode_args));
+    assert_ne!(
+        hevc.graph_sha256(&decode_args).unwrap(),
+        h264.graph_sha256(&decode_args).unwrap()
+    );
+    assert!(
+        std::str::from_utf8(&hevc_claim.record)
+            .unwrap()
+            .contains(&format!("profile={}\n", hevc.id()))
+    );
+    drop(hevc_claim);
     exercise_rejected_invocation(&temp, device, || identity(root_b), &token);
     exercise_native_closure(&temp, identity(root_b), &token);
     exercise_active_cancellation(&temp, identity(root_b), &token);
     exercise_settled_failure(&temp, identity(root_b), identity(root_a), &token);
-    exercise_decode_lifecycle(&temp, decode(), &token);
+    exercise_decode_lifecycle(&temp, decode(h264), &token);
 }
 
 #[cfg(test)]

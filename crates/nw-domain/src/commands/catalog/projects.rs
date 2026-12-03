@@ -53,8 +53,20 @@ pub(super) fn rows() -> Vec<Descriptor> {
             crate::projects::SequenceInput
         ),
         row!(
+            crate::projects::subsequence::COMMAND,
+            "Copy an exact source timeline range on explicit tracks into a new sequence",
+            DurableMutation,
+            crate::projects::subsequence::Input
+        ),
+        row!(
             crate::projects::captions::EXPORT,
             "Read the captured sequence captions as a verified SubRip sidecar",
+            Query,
+            crate::projects::captions::ExportInput
+        ),
+        row!(
+            crate::projects::captions::EXPORT_VTT,
+            "Read the captured sequence captions as a verified WebVTT sidecar",
             Query,
             crate::projects::captions::ExportInput
         ),
@@ -249,6 +261,12 @@ pub(super) fn rows() -> Vec<Descriptor> {
             "Rejoin adjacent source-contiguous halves and preserve the left clip identities",
             DurableMutation,
             crate::projects::JoinThroughEditInput
+        ),
+        row!(
+            crate::projects::through_edits::JOIN,
+            "Rejoin explicit through-edit boundaries and their compatible linked clips in one edit",
+            DurableMutation,
+            crate::projects::through_edits::JoinInput
         ),
         row!(
             "clips.trim",

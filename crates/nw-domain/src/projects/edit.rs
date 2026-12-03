@@ -25,6 +25,10 @@ mod scene_apply;
 mod source_patch;
 #[path = "edit/source_timecode.rs"]
 mod source_timecode_edit;
+#[path = "edit/subsequence.rs"]
+mod subsequence_edit;
+#[path = "edit/through_edit_join.rs"]
+mod through_edit_join;
 
 pub trait ProjectRead {
     fn header(&self) -> &ProjectHeader;
@@ -65,6 +69,7 @@ pub trait ProjectRead {
 }
 pub enum ProjectEditIntent {
     Sequence(SequenceInput),
+    ExtractSubsequence(super::subsequence::Input),
     CreateBin(CreateBinInput),
     RenameBin(RenameBinInput),
     RenameClip(clip_rename::Input),
@@ -99,6 +104,7 @@ pub enum ProjectEditIntent {
     UpdateSourceTimecode(super::source_timecode::UpdateInput),
     Relink(relink::ApplyInput, SourceBinding, String),
     JoinThroughEdit(JoinThroughEditInput),
+    JoinThroughEdits(super::through_edits::JoinInput),
     Roll(RollInput),
     Slide(SlideInput),
     Trim(TrimInput),
@@ -485,13 +491,6 @@ fn validate_link_group_candidate<R: ProjectRead>(read: &R, candidate: &EntityId)
     }
     Ok(())
 }
-fn through_edit_required() -> DomainError {
-    DomainError::new(
-        "THROUGH_EDIT_REQUIRED",
-        "Select adjacent halves of the same original source on every linked track",
-    )
-}
-
 fn slide_boundaries_required() -> DomainError {
     DomainError::new(
         "SLIDE_BOUNDARIES_REQUIRED",
@@ -575,59 +574,6 @@ fn slide<R: ProjectRead>(edit: &mut Edit<'_, R>, input: SlideInput) -> Result<()
         validate_unchanged(read, &unchanged)?;
     }
     Ok(())
-}
-
-fn through_edit_tracks<R: ProjectRead>(
-    read: &R,
-    seed: &EntityId,
-) -> Result<BTreeMap<EntityId, (EntityEnvelope, Clip)>> {
-    let mut tracks = BTreeMap::new();
-    for entity in link_selection(read, std::slice::from_ref(seed), 1)? {
-        let clip: Clip = entity.payload("clip")?;
-        let fields: BTreeMap<String, Box<serde_json::value::RawValue>> =
-            serde_json::from_str(&entity.payload_json)
-                .map_err(|error| invalid(error.to_string()))?;
-        if entity
-            .extensions
-            .keys()
-            .any(|key| key != effects::CLIP_EFFECTS_EXTENSION)
-            || entity
-                .clip_effects()?
-                .iter()
-                .any(|item| matches!(item.effect, effects::PictureEffect::DipToBlack { .. }))
-            || entity
-                .references
-                .iter()
-                .any(|reference| !matches!(reference.role.as_str(), "ownership" | "source"))
-            || fields.keys().any(|key| {
-                !matches!(
-                    key.as_str(),
-                    "sequence_id"
-                        | "track_id"
-                        | "source_id"
-                        | "occurrence_id"
-                        | "source_range"
-                        | "sequence_start"
-                        | "duration"
-                        | "rate"
-                        | "link_group_id"
-                        | "locked"
-                )
-            })
-        {
-            return Err(DomainError::new(
-                "UNSUPPORTED_SEMANTIC_NODE",
-                "Through-edit join requires unmodified clip and link semantics",
-            ));
-        }
-        if tracks
-            .insert(clip.track_id.clone(), (entity, clip))
-            .is_some()
-        {
-            return Err(through_edit_required());
-        }
-    }
-    Ok(tracks)
 }
 
 fn writable_marker_sequence<R: ProjectRead>(

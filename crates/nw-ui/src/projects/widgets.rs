@@ -247,6 +247,7 @@ impl WizApp {
                 }
                 self.live_viewport_controls(ui, &group);
                 self.gap_navigation_controls(ui, &group);
+                self.subsequence_controls(ui, &group);
             });
         });
         if toggle_lanes {

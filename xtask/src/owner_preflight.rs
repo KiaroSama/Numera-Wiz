@@ -1,6 +1,6 @@
 //! Import the fixed owner preflight as authenticated evidence without promotion credit.
 
-use crate::preflight_contract as policy;
+use crate::{owner_case_inputs, preflight_contract as policy};
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -234,6 +234,7 @@ fn exact_family(work: &Path, origin: &Origin) -> Result<Value> {
         "The fixture corpus does not belong to the immutable candidate"
     );
     observations::validate_fixtures(&fixtures_root, &fixtures)?;
+    let case_inputs = owner_case_inputs::authenticate(&candidate_root, &candidate, &bundle)?;
 
     let reports = work.join("receipt");
     let (receipt, _, receipt_sha) =
@@ -301,6 +302,9 @@ fn exact_family(work: &Path, origin: &Origin) -> Result<Value> {
         "profile_sha256": profile,
         "harness_sha256": harness,
         "decode_fixtures_sha256": fixture_sha, "device_policy_sha256": policy_sha,
+        "owner_case_inputs_sha256":bundle["owner_case_inputs_sha256"],
+        "cpu_reference_input_sha256":case_inputs["cpu_reference"]["input_sha256"],
+        "supplemental_native_window_input_sha256":case_inputs["supplemental_native_window"]["input_sha256"],
         "device": report["device"], "device_sha256": report["device_sha256"],
         "recorded_epoch_seconds": report["recorded_epoch_seconds"], "elapsed_ms": report["elapsed_ms"],
         "candidate_run_id": origin.candidate_run, "candidate_manifest_artifact_id": origin.candidate_artifact,
@@ -359,5 +363,53 @@ fn write_observation(path: &Path, observation: &Value) -> Result<()> {
 
 pub(crate) fn self_check() -> Result<()> {
     observations::self_check()?;
-    cpu_reference::self_check()
+    cpu_reference::self_check()?;
+    check_case_inputs()
+}
+
+fn check_case_inputs() -> Result<()> {
+    let candidate = json!({"schema_version":1,"owner_target":{
+        "platform":"windows-x64", "application_sha256":"a".repeat(64), "profile_sha256":"b".repeat(64)
+    }});
+    let corpus = json!({"schema_version":1,"candidate_sha256":"c".repeat(64),"fixtures":[{
+        "id":"h264_8bit", "encoded":{"sha256":"d".repeat(64),"bytes":123},
+        "cpu_reference_sha256":"e".repeat(64), "decoded_bytes":policy::FRAMES * policy::WIDTH * policy::HEIGHT * 3 / 2
+    }]});
+    let corpus_bytes = serde_json::to_vec_pretty(&corpus)?;
+    let mut bundle = json!({"candidate_sha256":"c".repeat(64),"harness_sha256":"f".repeat(64),
+        "decode_fixtures_sha256":sha256(&corpus_bytes), "device_policy_sha256":"9".repeat(64)
+    });
+    let plan = owner_case_inputs::build(&candidate, &bundle, &corpus)?;
+    let plan_bytes = serde_json::to_vec_pretty(&plan)?;
+    bundle["owner_case_inputs_sha256"] = json!(sha256(&plan_bytes));
+    ensure!(
+        owner_case_inputs::verify(&candidate, &bundle, &corpus_bytes, &plan_bytes)? == plan
+            && plan["release_qualified"] == false
+            && plan["cpu_reference"]["status"] == "owner_run_pending"
+            && plan["supplemental_native_window"]["status"] == "owner_run_pending"
+            && plan["unresolved_product_input_ids"]
+                .as_array()
+                .is_some_and(|ids| {
+                    ids.iter()
+                        .any(|id| id == "application_desktop_startup_cpu_baseline")
+                        && ids.iter().all(|id| id != owner_case_inputs::CPU_CASE)
+                }),
+        "The partial owner plan cannot claim an observation or full native baseline"
+    );
+    let mut wrong_candidate = candidate.clone();
+    wrong_candidate["owner_target"]["profile_sha256"] = json!("1".repeat(64));
+    ensure!(
+        owner_case_inputs::verify(&wrong_candidate, &bundle, &corpus_bytes, &plan_bytes).is_err()
+            && owner_case_inputs::verify(&candidate, &bundle, b"null", &plan_bytes).is_err(),
+        "A source-bound case plan must reject a different profile or prepared corpus"
+    );
+    let mut tampered = plan;
+    tampered["cpu_reference"]["input"]["recipe"]["encoder"] = json!("h264_nvenc");
+    let bytes = serde_json::to_vec_pretty(&tampered)?;
+    bundle["owner_case_inputs_sha256"] = json!(sha256(&bytes));
+    ensure!(
+        owner_case_inputs::verify(&candidate, &bundle, &corpus_bytes, &bytes).is_err(),
+        "A replaced recipe cannot authenticate with a replacement digest"
+    );
+    Ok(())
 }

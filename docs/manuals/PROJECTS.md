@@ -22,6 +22,7 @@ continuous playback, general export and the complete editor remain required work
 | `assets.query` | `assets query` | Filter project items and sort a selected bin by display name. |
 | `sequences.create` | `sequences create` | Create explicit sequence settings and video/audio tracks. |
 | `sequences.inspect` | `sequences inspect` | Read sequence detail, tracks or a bounded clip viewport. |
+| `sequences.extract_subsequence` | `sequences extract-subsequence` | Copy the exact visible interval on explicit tracks into a new sequence. |
 | `markers.update` | `markers update` | Edit a sequence marker and preserve its ID. |
 | `tracks.set_enabled` | `tracks set-enabled` | Include or exclude one track from preview and render at the expected revision. |
 | `tracks.set_locked` | `tracks set-locked` | Prevent track and clip edits until the track is unlocked. |
@@ -305,8 +306,49 @@ numera-wiz clips join-through-edit --project PROJECT --expected-revision REVISIO
 ```
 
 MCP uses `timeline.through_edits.list` to search and `clips.join_through_edit`
-with `left_id` and `right_id` to join. Differing effect stacks, unmatched
-linked tracks and discontinuous source windows prevent a match.
+with `left_id` and `right_id` to join. Differing effect stacks or gains,
+unmatched linked tracks and discontinuous source windows prevent a match.
+
+Check cuts in the displayed track and choose **Join selected through edits**
+to heal them with one Undo. A middle clip shared by two selected cuts is
+absorbed into the earliest clip. Each right clip and its owning track must
+pass the normal edit checks. One invalid pair rejects the whole batch.
+
+```text
+numera-wiz clips join-through-edits --project PROJECT --expected-revision REVISION --pair LEFT,MIDDLE --pair MIDDLE,RIGHT --replay-scope SCOPE --idempotency-key join-through-edits
+```
+
+The **Commands** workspace and both MCP transports accept
+`clips.join_through_edits` with `adjacent_clip_pairs` containing up to 63
+`{left_id, right_id}` objects and `attribute_equality_policy` set to `exact`.
+All pairs belong to one sequence. The batch may name cuts on different tracks.
+Pass each linked cut once. `created.joined_count` counts the joined boundaries
+on all linked tracks. Authorize the new command explicitly in existing scoped
+browser or machine grants.
+
+## Make a subsequence
+
+Apply the **Visible sequence range**, expand **Make subsequence**, name the new
+sequence and check the source tracks to copy. Choose **Copy visible range to
+new sequence**. The editor opens the new sequence at zero. One Undo removes
+it, and Redo restores the same IDs. The original sequence and its clips stay
+in place.
+
+```text
+numera-wiz sequences extract-subsequence --project PROJECT --expected-revision REVISION --sequence SOURCE --track PICTURE --track AUDIO --start 1/4 --end 3/4 --name "Selected range" --replay-scope SCOPE --idempotency-key excerpt-1
+```
+
+MCP uses `sequences.extract_subsequence` with `sequence_id`, `range`, `track_ids`,
+`name` and `source_removal` set to `false`. The copy uses a half-open interval.
+Both endpoints must align with every selected track's clock. It retains the
+gain, names and participation of the selected tracks, shares the existing source
+bindings and preserves leading gaps. Include every member of each current link
+group in the selected tracks and range. The command supports up to sixteen
+tracks and sixty-four unit-rate clips. Empty selections, partial groups, explicit
+legacy clip links, locked items, clip effects and sequence captions prevent the
+copy. Sequence markers
+stay in the original. The command requires explicit authorization in an existing
+scoped browser or machine grant.
 
 ## Slip a source window
 
@@ -1282,9 +1324,17 @@ times, normalizes line endings to LF, and renumbers cues in order. Language
 is stored with the sequence and returned in JSON. SubRip files carry cue text
 and timing.
 
+To export the same committed cues as WebVTT, load the sequence captions,
+choose **Prepare WebVTT**, then choose **Save WebVTT**. The sidecar keeps
+millisecond timing and multiline UTF-8 text. Markup characters are exported
+as literal text. WebVTT is available for export. Caption import and editing
+use SubRip. The owner can add `captions.export_vtt` to an existing browser or
+agent profile with the [profile update procedure](CLI.md#authority-and-errors).
+
 ```text
 numera-wiz timeline update-captions --project PROJECT --expected-revision REVISION --sequence SEQUENCE --language fa-IR --file input.srt --replay-scope SCOPE --idempotency-key captions-update
 numera-wiz timeline export-captions --project PROJECT --revision ACCEPTED --sequence SEQUENCE --out captions.srt
+numera-wiz timeline export-captions --project PROJECT --revision ACCEPTED --sequence SEQUENCE --format vtt --out captions.vtt
 numera-wiz timeline split-caption --project PROJECT --expected-revision REVISION --sequence SEQUENCE --cue-number 1 --cue-start-ms 125 --cue-end-ms 625 --at-ms 375 --text-split-policy duplicate --replay-scope SCOPE --idempotency-key cue-split
 numera-wiz timeline retime-caption --project PROJECT --expected-revision REVISION --sequence SEQUENCE --cue-number 2 --cue-start-ms 375 --cue-end-ms 625 --start-ms 900 --end-ms 1375 --replay-scope SCOPE --idempotency-key cue-retime
 numera-wiz timeline merge-captions --project PROJECT --expected-revision REVISION --sequence SEQUENCE --cue 1:125:375 --cue 2:375:625 --join-text-policy newline --gap-policy require_contiguous --replay-scope SCOPE --idempotency-key cue-merge
@@ -1292,6 +1342,10 @@ numera-wiz timeline remove-captions --project PROJECT --expected-revision REVISI
 numera-wiz timeline add-caption --project PROJECT --expected-revision REVISION --sequence SEQUENCE --start-ms 625 --end-ms 750 --text "Next line" --replay-scope SCOPE --idempotency-key cue-add
 numera-wiz timeline move-captions --project PROJECT --expected-revision REVISION --sequence SEQUENCE --cue 1:125:375 --cue 3:750:1500 --delta-ms -100 --replay-scope SCOPE --idempotency-key cue-move
 ```
+
+MCP clients use `captions.export_vtt` with the project context and the captured
+`sequence_id` and `revision`. The result includes the UTF-8 document and its
+SHA-256. The format is explicit in the command ID.
 
 Use cue numbers and original intervals from the sidecar at the expected
 revision. MCP uses `captions.update_srt`, `captions.export_srt`,

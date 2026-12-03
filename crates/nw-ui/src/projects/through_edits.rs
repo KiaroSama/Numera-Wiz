@@ -1,6 +1,6 @@
 //! Through-edit controls use owner-qualified pairs from the captured track and range.
 use super::*;
-use nw_domain::projects::{EntityId, through_edits as model};
+use nw_domain::projects::{EntityId, JoinThroughEditInput, through_edits as model};
 
 impl WizApp {
     fn through_edit_selection(&self) -> Result<model::Input, String> {
@@ -27,6 +27,7 @@ impl WizApp {
         let params = serde_json::to_value(selection).map_err(|error| error.to_string())?;
         let group = self.projects.group.as_ref().ok_or("No displayed project")?;
         self.projects.through_edits = None;
+        self.projects.marked_through_edits.clear();
         self.query_with_project(
             model::COMMAND,
             params,
@@ -102,24 +103,61 @@ impl WizApp {
                 ui.label("No joinable cuts in the displayed track range.");
             }
             let can_join = ready && group.summary["read_only"] == false;
-            let mut chosen = None;
+            let marked = &mut self.projects.marked_through_edits;
+            let mut single = None;
             for candidate in &matches.candidates {
-                ui.horizontal(|ui| {
-                    ui.label(format!("{} s", exact(candidate.boundary)));
-                    ui.push_id(candidate.left_id.as_str(), |ui| {
+                ui.push_id(candidate.left_id.as_str(), |ui| {
+                    ui.horizontal(|ui| {
+                        let mut checked = marked.contains(&candidate.left_id);
+                        if ui
+                            .add_enabled(
+                                can_join,
+                                egui::Checkbox::new(
+                                    &mut checked,
+                                    format!("{} s", exact(candidate.boundary)),
+                                ),
+                            )
+                            .changed()
+                        {
+                            if checked {
+                                marked.insert(candidate.left_id.clone());
+                            } else {
+                                marked.remove(&candidate.left_id);
+                            }
+                        }
                         if ui
                             .add_enabled(can_join, egui::Button::new("Join through edit"))
                             .clicked()
                         {
-                            chosen = Some(
+                            single = Some(
                                 json!({"left_id":candidate.left_id,"right_id":candidate.right_id}),
                             );
                         }
                     });
                 });
             }
-            if let Some(params) = chosen {
+            let join_selected = ui
+                .add_enabled(
+                    can_join && !marked.is_empty(),
+                    egui::Button::new("Join selected through edits"),
+                )
+                .clicked();
+            if let Some(params) = single {
                 self.mutate_project("clips.join_through_edit", params, ui.ctx());
+            } else if join_selected {
+                let input = model::JoinInput {
+                    adjacent_clip_pairs: matches
+                        .candidates
+                        .iter()
+                        .filter(|candidate| marked.contains(&candidate.left_id))
+                        .map(|candidate| JoinThroughEditInput {
+                            left_id: candidate.left_id.clone(),
+                            right_id: candidate.right_id.clone(),
+                        })
+                        .collect(),
+                    attribute_equality_policy: model::AttributeEquality::Exact,
+                };
+                self.mutate_project(model::JOIN, json!(input), ui.ctx());
             }
         });
     }

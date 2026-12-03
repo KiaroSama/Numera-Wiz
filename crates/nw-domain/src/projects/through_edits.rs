@@ -2,10 +2,46 @@
 use super::*;
 use crate::time::TimeRange;
 use edit::{AllocatedIds, ProjectEditIntent, ProjectRead, resolve_edit};
-use std::collections::VecDeque;
+use std::collections::{BTreeSet, VecDeque};
 
 pub const COMMAND: &str = "timeline.through_edits.list";
+pub const JOIN: &str = "clips.join_through_edits";
 pub const MAX_SCANNED_CLIPS: usize = 64;
+pub const MAX_JOIN_PAIRS: usize = MAX_SCANNED_CLIPS - 1;
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum AttributeEquality {
+    Exact,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct JoinInput {
+    #[schemars(length(min = 1, max = 63), extend("uniqueItems" = true))]
+    pub adjacent_clip_pairs: Vec<JoinThroughEditInput>,
+    pub attribute_equality_policy: AttributeEquality,
+}
+
+impl JoinInput {
+    pub fn validate(&self) -> Result<()> {
+        if self.adjacent_clip_pairs.is_empty() {
+            return Err(invalid("Select at least one through edit"));
+        }
+        if self.adjacent_clip_pairs.len() > MAX_JOIN_PAIRS {
+            return Err(limit(
+                "Join at most 63 explicit through-edit pairs at a time",
+            ));
+        }
+        let mut pairs = BTreeSet::new();
+        for pair in &self.adjacent_clip_pairs {
+            if pair.left_id == pair.right_id || !pairs.insert((&pair.left_id, &pair.right_id)) {
+                return Err(invalid("Through-edit pairs must be distinct and unique"));
+            }
+        }
+        Ok(())
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]

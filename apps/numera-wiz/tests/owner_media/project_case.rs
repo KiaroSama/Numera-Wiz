@@ -324,5 +324,7 @@ pub(super) async fn run(cli: &Cli, media: &fixture::Media, scope: &str, asset: &
         asset["id"].as_str().unwrap(),
     )
     .await;
+    cli_project_semantics["subsequence"] =
+        subsequence_case::cli(cli, scope, cli_project, sequence_id, audio_track).await;
     cli_project_semantics
 }

@@ -1,4 +1,6 @@
 //! Candidate qualification on the signed-in Windows desktop.
+mod readiness;
+
 use super::{Attributes, failure, last_code, launch_text};
 use crate::{
     files::DirectoryStamp,
@@ -52,6 +54,7 @@ pub enum NativeWindowObservation {
     NoInteractiveDesktop,
     DesktopBecameUnavailable,
     NoOwnedWindow,
+    NoInitialOwnerCommand,
     ApplicationExited,
     WindowAndJobClosed { startup_ms: u64, closure_ms: u64 },
 }
@@ -59,6 +62,7 @@ pub enum NativeWindowObservation {
 enum Startup {
     DesktopDisconnected,
     TimedOut,
+    NoInitialOwnerCommand,
     Exited,
     Window(u64),
 }
@@ -399,9 +403,10 @@ impl GuiJob {
         ))
     }
 
-    fn startup(&self, session: u32) -> Result<Startup> {
+    fn startup(&self, session: u32, root: &DirectoryStamp) -> Result<Startup> {
         let started = Instant::now();
         let mut previous = None;
+        let mut owned_window_seen = false;
         while started.elapsed() < STARTUP_LIMIT {
             if !active_desktop(session) {
                 return Ok(Startup::DesktopDisconnected);
@@ -410,17 +415,24 @@ impl GuiJob {
                 return Ok(Startup::Exited);
             }
             let visible = self.owned_visible_window();
-            if visible.is_some()
-                && previous == visible
-                && !self.primary_exited()?
-                && active_desktop(session)
-            {
-                return Ok(Startup::Window(started.elapsed().as_millis() as u64));
+            if visible.is_some() && previous == visible {
+                owned_window_seen = true;
+                if readiness::initial_owner_command(root, self.process_id)?
+                    && started.elapsed() < STARTUP_LIMIT
+                    && !self.primary_exited()?
+                    && active_desktop(session)
+                {
+                    return Ok(Startup::Window(started.elapsed().as_millis() as u64));
+                }
             }
             previous = visible;
             thread::sleep(SAMPLE_INTERVAL);
         }
-        Ok(Startup::TimedOut)
+        Ok(if owned_window_seen {
+            Startup::NoInitialOwnerCommand
+        } else {
+            Startup::TimedOut
+        })
     }
 }
 
@@ -458,7 +470,7 @@ pub fn observe_native_window(
             return Ok(Startup::DesktopDisconnected);
         }
         child.resume(session)?;
-        child.startup(session)
+        child.startup(session, &root)
     })();
     let closure_ms = child.close()?;
     Ok(match observation? {
@@ -468,6 +480,7 @@ pub fn observe_native_window(
         },
         Startup::DesktopDisconnected => NativeWindowObservation::DesktopBecameUnavailable,
         Startup::TimedOut => NativeWindowObservation::NoOwnedWindow,
+        Startup::NoInitialOwnerCommand => NativeWindowObservation::NoInitialOwnerCommand,
         Startup::Exited => NativeWindowObservation::ApplicationExited,
     })
 }

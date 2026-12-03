@@ -1,6 +1,21 @@
 //! Media and observation CLI options.
 use super::*;
 
+#[derive(Clone, Copy, clap::ValueEnum)]
+pub enum PreviewGpuProfile {
+    H264,
+    HevcMain,
+}
+
+impl From<PreviewGpuProfile> for nw_domain::preview::nvdec::Profile {
+    fn from(profile: PreviewGpuProfile) -> Self {
+        match profile {
+            PreviewGpuProfile::H264 => Self::H264Matroska,
+            PreviewGpuProfile::HevcMain => Self::HevcMainMatroska,
+        }
+    }
+}
+
 #[derive(Subcommand)]
 pub enum Media {
     /// Inspect an authorized media file without creating an asset or job.
@@ -84,6 +99,9 @@ pub enum Media {
         /// Require the reviewed NVIDIA decode profile on this exact GPU UUID.
         #[arg(long, value_name = "GPU-UUID")]
         gpu_device: Option<String>,
+        /// Select the reviewed NVIDIA source profile. Defaults to h264.
+        #[arg(long, requires = "gpu_device", value_enum)]
+        gpu_profile: Option<PreviewGpuProfile>,
     },
     /// Prepare a temporary browser-playable excerpt from a registered source.
     PreviewSegment(preview_export::SourcePreview),

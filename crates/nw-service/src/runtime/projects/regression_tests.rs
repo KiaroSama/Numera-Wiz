@@ -11,6 +11,8 @@ mod clip_rename;
 mod clipboard;
 #[path = "regression_tests/compatibility.rs"]
 mod compatibility;
+#[path = "regression_tests/extract_subsequence.rs"]
+mod extract_subsequence;
 #[path = "regression_tests/gap_navigation.rs"]
 mod gap_navigation;
 #[path = "regression_tests/link_boundaries.rs"]
@@ -29,6 +31,8 @@ mod package_plan;
 mod picture_attributes;
 #[path = "regression_tests/picture_effect_contracts.rs"]
 mod picture_effect_contracts;
+#[path = "regression_tests/plural_through_edits.rs"]
+mod plural_through_edits;
 #[path = "regression_tests/notes.rs"]
 mod project_notes;
 #[path = "regression_tests/relink.rs"]
@@ -369,6 +373,8 @@ pub(in crate::runtime) async fn compatibility_and_zero_delta() {
 
 pub(in crate::runtime) async fn linked_edits() {
     linked_operations::linked_edits().await;
+    extract_subsequence::cases().await;
+    plural_through_edits::cases().await;
     clip_gain_test::cases().await;
     marker_navigation::cases().await;
     gap_navigation::cases().await;

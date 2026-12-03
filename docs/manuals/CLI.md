@@ -1385,3 +1385,17 @@ files up to 512 MiB. It keeps up to 128 samples. The receipt distinguishes
 a complete scan at the selected stride from a scan stopped by its sample
 budget or processing deadline. Limited-compatible and possible full-range
 samples can coexist. The heuristic cannot establish the intended range.
+
+### Require NVIDIA decoding for a source preview
+
+```text
+numera-wiz media preview-frame --asset ID --stream 0 --frame 0 --gpu-device GPU-UUID --gpu-profile hevc-main
+```
+
+The local Windows x64 owner can select the same profile through **NVIDIA
+decode** in the native Source preview. The HEVC route accepts one progressive,
+limited-range BT.709 Main 8-bit video stream in Matroska. The original must
+fit within 1 MiB and 1920 × 1080 pixels with even dimensions. Omitting
+`--gpu-profile` retains the H.264 selection for `--gpu-device`. Omitting both
+options uses the normal CPU preview. A required NVIDIA request returns a
+device or admission error if it cannot produce a verified CUDA frame.

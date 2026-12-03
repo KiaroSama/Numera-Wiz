@@ -113,6 +113,8 @@ impl project_workbench::Driver for NativeProjects<'_> {
             project_workbench::Key::CtrlShiftEnter => "ctrl+shift+Return",
             project_workbench::Key::CtrlZ => "ctrl+z",
             project_workbench::Key::CtrlShiftZ => "ctrl+shift+z",
+            project_workbench::Key::ShiftSemicolon => "shift+semicolon",
+            project_workbench::Key::CtrlShiftSemicolon => "ctrl+shift+semicolon",
         };
         input(&["key", "--clearmodifiers", key]).await;
     }

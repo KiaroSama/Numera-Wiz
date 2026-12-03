@@ -1,7 +1,7 @@
 //! Keep the real Chrome process, same-source WebAssembly and browser leases owned.
 use super::{
-    batch_case, cleanup_case, folder_case, inventory_journey, media_fixture, preview_journey,
-    project_journey,
+    batch_case, cleanup_case, discovery, folder_case, inventory_journey, media_fixture,
+    preview_journey, project_journey,
     test_harness::{driver, fixture, pairing},
 };
 use crate::client::registry_fingerprint;
@@ -151,6 +151,9 @@ pub(super) async fn run() {
         .decode(screenshot.as_str().unwrap())
         .unwrap();
     std::fs::write(directory.join("shared-workspace.png"), bytes).unwrap();
+    if headful {
+        discovery::run(&fixture, &client, &base, &route, &directory).await;
+    }
     let media = media_fixture::generate().await;
     {
         let choose_media = cleanup_case::run(

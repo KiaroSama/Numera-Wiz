@@ -1,4 +1,4 @@
-//! Strict one-frame H.264 playback through the selected NVIDIA decode device.
+//! Strict original first-frame playback through the selected NVIDIA device.
 use crate::{
     DomainError, Result,
     avc_export::{H264Profile, NvidiaDeviceId},
@@ -25,16 +25,26 @@ pub enum ComputePolicy {
 
 impl ComputePolicy {
     pub fn required(device: &str) -> Result<Self> {
+        Self::required_profile(device, Profile::H264Matroska)
+    }
+
+    pub fn required_profile(device: &str, profile: Profile) -> Result<Self> {
         Ok(Self::GpuRequired {
             device: device_id(device)?,
             stages: [DecodeStage::Decode],
-            profile: Profile::H264Matroska,
+            profile,
         })
     }
 
     pub fn device(&self) -> &NvidiaDeviceId {
         match self {
             Self::GpuRequired { device, .. } => device,
+        }
+    }
+
+    pub fn profile(&self) -> Profile {
+        match self {
+            Self::GpuRequired { profile, .. } => *profile,
         }
     }
 }
@@ -49,6 +59,62 @@ pub enum DecodeStage {
 pub enum Profile {
     #[serde(rename = "h264_nvdec_8bit_matroska")]
     H264Matroska,
+    #[serde(rename = "hevc_nvdec_main_8bit_matroska")]
+    HevcMainMatroska,
+}
+
+impl Profile {
+    pub const fn decoder(self) -> &'static str {
+        match self {
+            Self::H264Matroska => "h264",
+            Self::HevcMainMatroska => "hevc",
+        }
+    }
+
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::H264Matroska => PROFILE_ID,
+            Self::HevcMainMatroska => "hevc-main-nvdec-8bit-matroska-preview-v1",
+        }
+    }
+
+    pub fn for_source(asset: &Asset, index: u32) -> Result<Self> {
+        let profile = match asset
+            .probe
+            .streams
+            .first()
+            .map(|stream| stream.codec.as_str())
+        {
+            Some("hevc") => Self::HevcMainMatroska,
+            _ => Self::H264Matroska,
+        };
+        profile.source_bytes(asset, index)?;
+        Ok(profile)
+    }
+
+    pub fn source_bytes(self, asset: &Asset, index: u32) -> Result<u64> {
+        reviewed_source(self, asset, index)
+    }
+
+    pub fn accepts_probe_profile(self, value: &serde_json::Value) -> bool {
+        match self {
+            Self::H264Matroska => H264Profile::from_probe(value).is_some(),
+            // FFprobe can emit the codec profile number when profile names are omitted.
+            Self::HevcMainMatroska => {
+                matches!(value.as_str(), Some("Main" | "1")) || value.as_u64() == Some(1)
+            }
+        }
+    }
+
+    pub fn graph_sha256(self, args: &[String]) -> Result<String> {
+        let descriptor = serde_json::to_vec(&(self.id(), args)).map_err(|_| {
+            DomainError::new(
+                "INVALID_PLAN",
+                "Could not identify the reviewed NVIDIA preview graph",
+            )
+        })?;
+        Ok(hash(&descriptor))
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
@@ -102,10 +168,21 @@ pub fn device_id(device: &str) -> Result<NvidiaDeviceId> {
 }
 
 pub fn source_bytes(asset: &Asset, index: u32) -> Result<u64> {
+    Profile::H264Matroska.source_bytes(asset, index)
+}
+
+fn reviewed_source(profile: Profile, asset: &Asset, index: u32) -> Result<u64> {
     let unsupported = || {
         DomainError::new(
             "VIDEO_DECODE_UNSUPPORTED",
-            "Required NVIDIA decode needs one ordinary progressive BT.709 H.264 8-bit Matroska stream",
+            match profile {
+                Profile::H264Matroska => {
+                    "Required NVIDIA decode needs one ordinary progressive BT.709 H.264 8-bit Matroska stream"
+                }
+                Profile::HevcMainMatroska => {
+                    "Required NVIDIA decode needs one progressive BT.709 HEVC Main 8-bit Matroska stream within 1920 by 1080"
+                }
+            },
         )
     };
     let [stream] = asset.probe.streams.as_slice() else {
@@ -120,12 +197,20 @@ pub fn source_bytes(asset: &Asset, index: u32) -> Result<u64> {
         .as_u64()
         .zip(detail["height"].as_u64())
         .and_then(|(width, height)| width.checked_mul(height));
+    let hevc_dimensions = profile != Profile::HevcMainMatroska
+        || (detail["width"]
+            .as_u64()
+            .is_some_and(|value| (2..=1920).contains(&value) && value.is_multiple_of(2))
+            && detail["height"]
+                .as_u64()
+                .is_some_and(|value| (2..=1080).contains(&value) && value.is_multiple_of(2)));
     if !matches!(asset.probe.format.as_str(), "matroska,webm" | "matroska")
         || stream.index != index
         || stream.kind != StreamKind::Video
-        || stream.codec != "h264"
+        || stream.codec != profile.decoder()
         || stream.attached_picture()
-        || H264Profile::from_probe(&detail["profile"]).is_none()
+        || !profile.accepts_probe_profile(&detail["profile"])
+        || !hevc_dimensions
         || detail["pix_fmt"] != "yuv420p"
         || detail["field_order"] != "progressive"
         || detail["color_range"] != "tv"
@@ -152,13 +237,7 @@ pub fn source_bytes(asset: &Asset, index: u32) -> Result<u64> {
 }
 
 pub fn graph_sha256(args: &[String]) -> Result<String> {
-    let descriptor = serde_json::to_vec(&(PROFILE_ID, args)).map_err(|_| {
-        DomainError::new(
-            "INVALID_PLAN",
-            "Could not identify the reviewed NVIDIA preview graph",
-        )
-    })?;
-    Ok(hash(&descriptor))
+    Profile::H264Matroska.graph_sha256(args)
 }
 
 pub fn unavailable() -> DomainError {

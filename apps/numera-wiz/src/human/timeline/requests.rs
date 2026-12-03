@@ -297,6 +297,7 @@ impl Timeline {
                 project,
                 revision,
                 sequence,
+                format,
                 out: _,
             } => {
                 use model::captions;
@@ -305,7 +306,12 @@ impl Timeline {
                     sequence_id: model::EntityId::parse(sequence)?,
                     revision: model::Revision::parse(&revision)?,
                 };
-                let mut request = query(captions::EXPORT, serde_json::to_value(input)?);
+                let command = if format == "vtt" {
+                    captions::EXPORT_VTT
+                } else {
+                    captions::EXPORT
+                };
+                let mut request = query(command, serde_json::to_value(input)?);
                 request.project = Some(commands::ProjectRef {
                     id: project,
                     expected_revision: None,

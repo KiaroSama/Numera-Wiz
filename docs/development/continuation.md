@@ -1,7 +1,8 @@
 # Initial preview direction · 2026-11-30
 
-Prepare Linux and Windows portable packages for x64 and ARM64. Qualify all
-four before publishing the unsigned initial preview from `main`. The
+Prepare Linux and Windows portable packages for x64 and ARM64. Merge the
+reviewed branch after qualification and green CI, then publish the unsigned
+initial release from the qualifying `main` commit. The
 [completion ledger](completion.json) tracks the rest of the Version 1
 mandate. The review branch remains the source of the current implementation.
 
@@ -10,12 +11,12 @@ observing MediaV2 jobs in the CLI. The native ARM64 recipes require hosted
 first-launch and first-export evidence. Earlier entries below record their
 own source commits and platform scope.
 
-# Current owner direction — 2026-11-18
+# Earlier owner direction — 2026-11-18
 
-The active task is the complete attached version 1 mandate, Pure Rust with
-FFmpeg, plus repository-owned agent skills/plugins and full CLI/MCP access to
-implemented capabilities. The single new review branch is
-`rewrite/rust-completion`; no merge or release is authorized. Earlier branch-only
+The scope at this point was the complete attached version 1 mandate, Pure Rust
+with FFmpeg, plus repository-owned agent skills/plugins and full CLI/MCP
+access to implemented capabilities. Work stayed on `rewrite/rust-completion`
+for review. Earlier branch-only
 and no-close policies below are historical and superseded by the owner's explicit
 request to consolidate other branches/PRs and remove local-only planning/source
 files from Git history. A local pre-cleanup Git bundle preserves recovery.
@@ -2777,3 +2778,62 @@ conflict gave the active loopback endpoint, issued no other credential and
 the owner drained within 35 seconds. Painted browser reattachment still has
 its own acceptance scope.
 [Two-launcher evidence](https://github.com/KiaroSama/Numera-Wiz/actions/runs/46989214254/artifacts/15664474275)
+
+## Development packages for Linux and Windows on `bf96435`
+
+All four archives passed native CPU FFV1 first launch and exported the
+shipped sample with H.264. Linux x64 and ARM64 wrote 3,052 and 3,053 bytes.
+Windows x64 and ARM64 wrote 3,053 and 3,059 bytes and were unsigned.
+Independent inspection verified the GitHub archive digests, each platform
+architecture, the embedded logo, FFmpeg and ffprobe, and corresponding
+source archives. The Linux ARM64 bundle used the signed historical
+expat source archive. These results cover development packages and CPU
+quickstart checks. Release publication and the owner's GPU run remain open.
+[Linux x64](https://github.com/KiaroSama/Numera-Wiz/actions/runs/46989214254/artifacts/15665366692) · [Linux ARM64](https://github.com/KiaroSama/Numera-Wiz/actions/runs/46989214254/artifacts/15664793251) · [Windows x64](https://github.com/KiaroSama/Numera-Wiz/actions/runs/46989214254/artifacts/15666347374) · [Windows ARM64](https://github.com/KiaroSama/Numera-Wiz/actions/runs/46989214254/artifacts/15668154939)
+
+## Painted gap controls and paired HTTP alpha on `ac72b45`
+
+Chrome, native source and the packaged Linux desktop each clicked
+**Next sequence gap** and displayed the resulting 1-second playhead. On the
+second lookup, sparse text recognition missed the focused button. The
+retained screenshots show the button and its outline. A second scan using
+the same runner's Tesseract in block mode located both exact button labels.
+[Chrome failure](https://github.com/KiaroSama/Numera-Wiz/actions/runs/47003080893/job/143910272075) · [Native source and packaged failure](https://github.com/KiaroSama/Numera-Wiz/actions/runs/47003080893/job/143926149494)
+
+A separate Ubuntu guest ran the verified Linux x64 development package with
+an empty executable path and loopback networking. The actual browser
+pairing granted a one-use exchange. At sequence revision 3 and 1/4 second,
+the canonical HTTP monitor returned 160 × 90 RGBA and the PNG export
+contained 64 × 48 pixels in 198 bytes. Independent decoding matched every
+pixel to RGBA `[128, 0, 127, 255]`. Both operations refused a stale revision
+and an unauthenticated request. The painted Chrome alpha workflow has its
+own acceptance checks.
+[Verified Linux x64 package used in the guest](https://github.com/KiaroSama/Numera-Wiz/actions/runs/47003080893/artifacts/15670809967)
+
+## Channel arithmetic component verification
+
+FFmpeg 9.0.2 evaluated the expressions from `b1f9ff4` for all 13
+channel arithmetic operations. An independent integer oracle matched
+all 65,536 input and operand pairs per RGB channel and operation. Every
+alpha byte matched its original value. The standalone run covers the
+filter arithmetic. The owner media fixture also defines 26 production
+monitor cases for hosted verification.
+[Arithmetic expressions](https://github.com/KiaroSama/Numera-Wiz/blob/b1f9ff4b460eac8976d57175106061a716855181/crates/nw-engine/src/media/picture_effects/arithmetic.rs)
+
+## Hosted timeline and paired browser checks on `b1f9ff4`
+
+The Chrome, native source and packaged Linux journeys each clicked the two
+forward gap controls and the previous control. Their screenshots showed
+playheads at 1, 3 and then 1 seconds. Each action completed its owner query
+without changing project history or starting a job. The Chrome receipts
+include the full canonical gap selection and bounds.
+[Chrome](https://github.com/KiaroSama/Numera-Wiz/actions/runs/47015419338/artifacts/15678368393) · [Native](https://github.com/KiaroSama/Numera-Wiz/actions/runs/47015419338/artifacts/15679366586) · [Packaged native](https://github.com/KiaroSama/Numera-Wiz/actions/runs/47015419338/artifacts/15679312010)
+
+The paired browser HTTP check completed the generated straight-alpha
+monitor and 198-byte PNG export. Its receipt records the exact pixels and
+the stale and unauthenticated request refusals. Painted alpha preview
+continues to have its own acceptance work. The same commit passed the
+push Gitleaks scan. The four architecture jobs reported a shared
+through-edit gain assertion and a deprecated test input. The CLI/MCP
+fixture reached the snapshot lease limit.
+[Rust CI](https://github.com/KiaroSama/Numera-Wiz/actions/runs/47015419338) · [Push Gitleaks](https://github.com/KiaroSama/Numera-Wiz/actions/runs/47015412286/job/143943545984)

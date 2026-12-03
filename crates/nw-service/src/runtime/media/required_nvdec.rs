@@ -31,7 +31,7 @@ impl Service {
 
         #[cfg(all(windows, target_arch = "x86_64"))]
         {
-            self.required_nvdec_frame(context, input, device, cancel)
+            self.required_nvdec_frame(context, input, device, compute.profile(), cancel)
         }
         #[cfg(not(all(windows, target_arch = "x86_64")))]
         {
@@ -46,12 +46,13 @@ impl Service {
         context: &Context,
         input: &FrameInput,
         device: NvidiaDeviceId,
+        profile: nvdec::Profile,
         cancel: CancellationToken,
     ) -> Result<preview::Frame> {
         use nw_domain::avc_export::NvidiaBinding;
 
         let (asset, source) = self.analysis_source(context, &input.asset_id)?;
-        nvdec::source_bytes(&asset, input.stream_index)?;
+        profile.source_bytes(&asset, input.stream_index)?;
         let original = Path::new(&asset.identity.path);
         if self.path(context, original, false)? != original {
             return Err(DomainError::new(
@@ -86,7 +87,7 @@ impl Service {
                 engine
                     .preview_required_nvdec(
                         &asset,
-                        input.stream_index,
+                        input,
                         binding,
                         root_id,
                         &observation_id,

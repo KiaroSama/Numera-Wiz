@@ -31,6 +31,7 @@ mod source_availability;
 mod source_marks;
 mod source_patch;
 mod source_timecode;
+mod subsequence;
 #[cfg(test)]
 pub(super) mod tests;
 mod through_edits;
@@ -375,10 +376,12 @@ pub(super) struct ProjectsUi {
     export_review: Option<ReviewedMediaPlan>,
     package_preview: Option<nw_domain::projects::package_plan::Preview>,
     marker_page: Option<Page<MarkerSummary>>,
+    subsequence: subsequence::Draft,
     marker_csv: marker_csv::Draft,
     marker_edit: Option<nw_domain::projects::EntityId>,
     wave_projection: Option<nw_domain::projects::wave_projection::Projection>,
     through_edits: Option<nw_domain::projects::through_edits::Matches>,
+    marked_through_edits: BTreeSet<nw_domain::projects::EntityId>,
     effect_draft: Option<widgets::effects::EffectDraft>,
     scene_edit: scenes::State,
     note: Option<notes::Draft>,
@@ -429,11 +432,13 @@ impl ProjectsUi {
         self.source_patch = source_patch::Draft::default();
         self.import_place = import_place::Draft::default();
         self.marker_page = None;
+        self.subsequence = subsequence::Draft::default();
         self.marker_csv = marker_csv::Draft::default();
         self.clear_marker_edit();
         self.wave_projection = None;
         self.relink = relink::Draft::default();
         self.through_edits = None;
+        self.marked_through_edits.clear();
         self.captions = None;
         self.generation = self
             .generation

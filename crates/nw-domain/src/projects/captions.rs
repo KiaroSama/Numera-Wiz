@@ -2,7 +2,10 @@
 use super::*;
 use std::fmt::Write;
 
+mod webvtt;
+
 pub const EXPORT: &str = "captions.export_srt";
+pub const EXPORT_VTT: &str = "captions.export_vtt";
 pub const UPDATE: &str = "captions.update_srt";
 pub const SPLIT: &str = "captions.split";
 pub const RETIME: &str = "captions.update";
@@ -174,8 +177,21 @@ impl Sidecar {
         input: ExportInput,
         track: &CaptionTrack,
     ) -> Result<Self> {
-        let document = track.document()?;
-        Ok(Self {
+        Ok(Self::from_document(
+            project_id,
+            input,
+            track,
+            track.document()?,
+        ))
+    }
+
+    fn from_document(
+        project_id: ProjectId,
+        input: ExportInput,
+        track: &CaptionTrack,
+        document: String,
+    ) -> Self {
+        Self {
             project_id,
             sequence_id: input.sequence_id,
             revision: input.revision,
@@ -183,7 +199,7 @@ impl Sidecar {
             cue_count: track.cues.len(),
             document_sha256: hash(document.as_bytes()),
             document,
-        })
+        }
     }
 
     pub fn verify(&self) -> Result<()> {

@@ -1,4 +1,6 @@
 //! X11 input, window evidence and read-only local owner queries.
+#[path = "native_discovery.rs"]
+pub(super) mod discovery;
 use nw_domain::commands::Request;
 use serde_json::{Value, json};
 use std::{

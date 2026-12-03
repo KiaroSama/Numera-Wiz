@@ -8,7 +8,6 @@ mod audio_gain;
 mod inputs;
 mod picture_effects;
 pub use inputs::refine as input_schema;
-
 fn object(fields: impl IntoIterator<Item = (&'static str, Value)>) -> Value {
     let properties: Map<String, Value> = fields
         .into_iter()
@@ -631,11 +630,11 @@ pub enum EditResult {
     Link,
     Unlink,
     Split,
+    JoinThroughEdits,
     Scenes,
     Remove,
     History,
 }
-
 pub fn edit(kind: EditResult) -> Value {
     let mut defs = definitions();
     defs.insert("History".into(), history());
@@ -735,6 +734,10 @@ pub fn edit(kind: EditResult) -> Value {
             object([("clip_ids", clips)])
         }
         EditResult::Split => object([("clip_ids", ids()), ("no_change", boolean())]),
+        EditResult::JoinThroughEdits => object([(
+            "joined_count",
+            json!({"type":"integer","minimum":1,"maximum":128}),
+        )]),
         EditResult::Scenes => object([
             ("clip_ids", ids()),
             ("marker_ids", ids()),

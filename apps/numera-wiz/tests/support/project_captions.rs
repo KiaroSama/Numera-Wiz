@@ -103,11 +103,36 @@ pub async fn verify(cli: &Cli, media: &fixture::Media, scope: &str) {
     );
     assert_eq!(std::fs::read(&exported).unwrap(), original.as_bytes());
 
+    let vtt = media.directory.path().join("caption-زیرنویس.vtt");
+    let expected_vtt = concat!(
+        "WEBVTT\n\n",
+        "00:00:00.125 --> 00:00:00.625\nسلام دنیا\n\n",
+        "00:00:00.750 --> 00:00:01.500\n字幕の例\nsecond line\n\n"
+    );
+    let mut webvtt = read.to_vec();
+    webvtt.extend(["--format", "vtt", "--out", vtt.to_str().unwrap()]);
+    let (saved_vtt, exit) = cli.human(&webvtt).await;
+    assert_eq!(exit, 0, "{saved_vtt}");
+    assert!(saved_vtt["receipt_id"].is_null());
+    assert_eq!(saved_vtt["result"]["document"], expected_vtt);
+    assert_eq!(saved_vtt["result"]["language"], "fa-IR");
+    assert_eq!(saved_vtt["result"]["cue_count"], 2);
+    assert_eq!(
+        saved_vtt["result"]["document_sha256"],
+        nw_domain::projects::hash(expected_vtt.as_bytes())
+    );
+    assert_eq!(std::fs::read(&vtt).unwrap(), expected_vtt.as_bytes());
+
     let mut stale = read;
     stale[5] = "1";
     let (rejected, exit) = cli.human(&stale).await;
     assert_ne!(exit, 0);
     assert_eq!(rejected["error"]["code"], "STALE_REVISION");
+    webvtt[5] = "1";
+    let (rejected, exit) = cli.human(&webvtt).await;
+    assert_ne!(exit, 0);
+    assert_eq!(rejected["error"]["code"], "STALE_REVISION");
+    assert_eq!(std::fs::read(&vtt).unwrap(), expected_vtt.as_bytes());
 
     let mut invalid = nw_domain::commands::Request::query(
         nw_domain::projects::captions::UPDATE,

@@ -37,6 +37,7 @@ async fn native_window_imports_real_media_through_the_human_controls() {
     tokio::time::timeout(Duration::from_secs(240), journey())
         .await
         .expect("Native UI journey deadline");
+    native_window::discovery::run().await;
     packaged_quickstart::exercise().await;
 }
 async fn journey() {

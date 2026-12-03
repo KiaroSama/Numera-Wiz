@@ -3,6 +3,10 @@ use super::*;
 use nw_domain::{execution::NativeNvidiaClosure, records::StagingIntent};
 
 async fn restart_after(mutate: fn(&mut Job), expected_state: JobState) {
+    restart_from(JobState::Running, mutate, expected_state).await;
+}
+
+async fn restart_from(phase: JobState, mutate: fn(&mut Job), expected_state: JobState) {
     let (root, service, _, request, output) = tests::preflight_fixture().await;
     let owner = service.owner();
     let mut source = service
@@ -87,7 +91,7 @@ async fn restart_after(mutate: fn(&mut Job), expected_state: JobState) {
                 progress: None,
                 file_times: None,
                 id: id.clone(),
-                creator: owner.principal,
+                creator: owner.principal.clone(),
                 plan,
                 state: JobState::Running,
                 prepared_argv: Some(prepared.clone()),
@@ -99,6 +103,24 @@ async fn restart_after(mutate: fn(&mut Job), expected_state: JobState) {
             },
         )
         .unwrap();
+    service
+        .store
+        .put(
+            &named("job-auth", &id).unwrap(),
+            &ExecutionAuthorization {
+                principal: owner.principal,
+                profile: None,
+                revision: 0,
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        service
+            .execution_event(&id, ExecutionEvent::Verifying)
+            .unwrap_err()
+            .code,
+        "GPU_RESERVATION_UNCERTAIN"
+    );
     let mut fixture = service.store.inspect_job(&id).unwrap();
     fixture.native_nvidia_closure = Some(NativeNvidiaClosure {
         job_id: id.clone(),
@@ -109,8 +131,13 @@ async fn restart_after(mutate: fn(&mut Job), expected_state: JobState) {
         reservation_released: true,
         native_cancellation: false,
     });
+    fixture.state = phase.clone();
+    if phase != JobState::Running {
+        let probe = cpu_probe(&fixture);
+        fixture.prepared_stages.push(probe);
+    }
     mutate(&mut fixture);
-    if expected_state == JobState::Interrupted {
+    if phase == JobState::Running && expected_state == JobState::Interrupted {
         service
             .execution_event(
                 &id,
@@ -120,6 +147,27 @@ async fn restart_after(mutate: fn(&mut Job), expected_state: JobState) {
     } else {
         service.store.put(&key, &fixture).unwrap();
     }
+    if phase == JobState::Running {
+        verify_transition(&service, &id, &key, &fixture, &expected_state);
+    }
+    assert_eq!(service.store.inspect_job(&id).unwrap().state, phase);
+    let publication_key = named("publication", &id).unwrap();
+    let publication = (phase == JobState::Publishing).then(|| {
+        let output = Path::new(&fixture.plan.output);
+        let proof = directory.join("publication-proof.mkv");
+        std::fs::hard_link(output, &proof).unwrap();
+        let publication = Publication {
+            read_purpose_version: 0,
+            job_id: id.clone(),
+            proof: files::path_text(&proof).unwrap(),
+            output: fixture.plan.output.clone(),
+            identity: files::identity(output, &CancellationToken::new()).unwrap(),
+            verified: "Frozen publication journal fixture".into(),
+            published: false,
+        };
+        service.store.put(&publication_key, &publication).unwrap();
+        publication
+    });
     drop(service);
 
     let restarted = Service::open(root.path().join("data"), None).await.unwrap();
@@ -129,15 +177,24 @@ async fn restart_after(mutate: fn(&mut Job), expected_state: JobState) {
         recovered.native_nvidia_closure,
         fixture.native_nvidia_closure
     );
-    assert!(recovered.artifact.is_none() && recovered.verification.is_none());
+    let succeeded = expected_state == JobState::Succeeded;
+    assert_eq!(recovered.artifact.is_some(), succeeded);
+    assert_eq!(recovered.verification.is_some(), succeeded);
     assert_eq!(std::fs::read(&payload).unwrap(), b"retained staged bytes");
     assert_eq!(std::fs::read(&output).unwrap(), b"existing destination");
-    let publication: Option<Publication> = restarted
-        .store
-        .get(&named("publication", &id).unwrap())
-        .unwrap();
-    assert!(publication.is_none());
-    let quarantined = expected_state == JobState::Running;
+    let retained: Option<Publication> = restarted.store.get(&publication_key).unwrap();
+    if let Some(mut original) = publication {
+        let retained = retained.unwrap();
+        assert_eq!(
+            std::fs::read(&retained.proof).unwrap(),
+            b"existing destination"
+        );
+        original.published = succeeded;
+        assert_eq!(value(&retained).unwrap(), value(&original).unwrap());
+    } else {
+        assert!(retained.is_none());
+    }
+    let quarantined = expected_state == phase;
     assert_eq!(
         restarted.execution_quarantined.load(Ordering::Acquire),
         quarantined
@@ -148,8 +205,48 @@ async fn restart_after(mutate: fn(&mut Job), expected_state: JobState) {
             recovered.error.map(|e| e.code),
             fixture.error.map(|e| e.code)
         );
+    } else if succeeded {
+        assert!(recovered.error.is_none());
+    } else if phase == JobState::Publishing {
+        assert_eq!(recovered.error.unwrap().code, "CANCELLED");
     } else {
         assert_eq!(recovered.error.unwrap().code, "OWNER_INTERRUPTED");
+    }
+}
+
+fn cpu_probe(job: &Job) -> Vec<String> {
+    vec![job.plan.ffprobe.path.clone(), "-show_frames".into()]
+}
+
+fn verify_transition(
+    service: &Service,
+    id: &str,
+    key: &str,
+    fixture: &Job,
+    expected_state: &JobState,
+) {
+    let transition = service.execution_event(id, ExecutionEvent::Verifying);
+    if *expected_state == JobState::Running {
+        assert_eq!(transition.unwrap_err().code, "GPU_RESERVATION_UNCERTAIN");
+    } else if fixture
+        .native_nvidia_closure
+        .as_ref()
+        .is_some_and(|closure| closure.native_cancellation)
+    {
+        assert_eq!(transition.unwrap_err().code, "CANCELLED");
+    } else {
+        transition.unwrap();
+        let mut verifying = service.store.inspect_job(id).unwrap();
+        assert_eq!(verifying.state, JobState::Verifying);
+        assert_eq!(
+            verifying.native_nvidia_closure,
+            fixture.native_nvidia_closure
+        );
+        let probe = cpu_probe(&verifying);
+        verifying.prepared_stages.push(probe);
+        service.require_settled_nvidia_encode(&verifying).unwrap();
+        // Preserve this fixture's original Running-phase restart coverage.
+        service.store.put(key, fixture).unwrap();
     }
 }
 
@@ -211,4 +308,34 @@ pub(super) async fn exercise() {
     for mutate in incomplete {
         restart_after(mutate, JobState::Running).await;
     }
+    restart_from(
+        JobState::Verifying,
+        |job| job.native_nvidia_closure = None,
+        JobState::Verifying,
+    )
+    .await;
+    restart_from(
+        JobState::Publishing,
+        |job| job.native_nvidia_closure.as_mut().unwrap().plan_sha256 = "0".repeat(64),
+        JobState::Publishing,
+    )
+    .await;
+    restart_from(
+        JobState::Publishing,
+        |job| job.prepared_stages[1] = job.prepared_stages[0].clone(),
+        JobState::Publishing,
+    )
+    .await;
+    restart_from(JobState::Publishing, |_| {}, JobState::Succeeded).await;
+    restart_from(
+        JobState::Publishing,
+        |job| {
+            job.native_nvidia_closure
+                .as_mut()
+                .unwrap()
+                .native_cancellation = true
+        },
+        JobState::Interrupted,
+    )
+    .await;
 }

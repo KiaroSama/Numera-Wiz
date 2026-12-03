@@ -133,3 +133,38 @@ The standard offline payload, complete F01-F15, full MuxCls, editing/preview,
 cross-client/package parity and owner hardware qualification remain broader
 obligations. They are not supplied by adding plugin metadata. A missing active
 command or `CAPABILITY_UNAVAILABLE` is a concrete implementation boundary.
+
+## Timeline edits and caption sidecars
+
+Confirm each command in the live registry and check its grant. Load the
+committed project, sequence and revision before building the request.
+
+- **Save committed captions as WebVTT.** Send the read-only
+  `captions.export_vtt` command with `sequence_id` and the captured
+  `revision` in `params`, and the project ID in `context.project`. Verify
+  the UTF-8 `document` against `document_sha256`. A successful query has
+  no durable receipt. Save a nonempty cue set to a fresh authorized path. Use
+  **Prepare WebVTT**, then **Save WebVTT**. The typed CLI saves the same bytes.
+
+  ```text
+  numera-wiz timeline export-captions --project PROJECT --sequence SEQUENCE --revision REVISION --format vtt --out captions.vtt
+  ```
+
+- **Join through edits in one Undo.** Find eligible cuts with
+  `timeline.through_edits.list` on the captured track or use **Through edits**
+  in the editor. Send `clips.join_through_edits` with
+  `adjacent_clip_pairs`, each with `left_id` and `right_id`, and
+  `attribute_equality_policy: "exact"`. Keep every pair in one sequence.
+  Include the expected project revision and a retained mutation identity.
+  One incompatible or duplicate cut rejects the batch. Check `created.joined_count`,
+  the accepted revision and receipt before continuing. The typed command is
+  `clips join-through-edits` with a repeated `--pair LEFT,RIGHT`.
+
+- **Copy a timeline range.** Use **Make subsequence** in the editor or
+  `sequences.extract_subsequence` with the original `sequence_id`,
+  `track_ids`, exact half-open `range`, `name` and `source_removal: false`.
+  Both endpoints must align with every selected track clock. Every member of a
+  copied current link group must be on a selected track and intersect the range.
+  Check `created.sequence_id`, `created.tracks` and the edit receipt. One
+  Undo removes the copy. The original stays in place. The typed CLI route is
+  `sequences extract-subsequence`.

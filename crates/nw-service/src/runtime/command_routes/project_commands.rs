@@ -338,7 +338,7 @@ impl Service {
                 commands::parse(params)?,
                 &cancellation,
             )?)?,
-            nw_domain::projects::captions::EXPORT => {
+            nw_domain::projects::captions::EXPORT | nw_domain::projects::captions::EXPORT_VTT => {
                 value(&self.project_captions(&context, &request, commands::parse(params)?)?)?
             }
             nw_domain::projects::notes::GET => {
@@ -367,6 +367,7 @@ impl Service {
             | "projects.inspect"
             | nw_domain::projects::asset_query::COMMAND
             | "sequences.create"
+            | nw_domain::projects::subsequence::COMMAND
             | "bins.add"
             | nw_domain::projects::BIN_UPDATE
             | nw_domain::projects::clip_rename::COMMAND
@@ -380,6 +381,7 @@ impl Service {
             | "clips.unlink"
             | "clips.split"
             | "clips.join_through_edit"
+            | nw_domain::projects::through_edits::JOIN
             | "clips.trim"
             | "clips.slip"
             | "clips.roll"

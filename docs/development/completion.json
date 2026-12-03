@@ -66,6 +66,50 @@
           "asserted_domain": "macOS Intel native package with embedded FFmpeg and ffprobe",
           "platforms": ["macos-15-intel"],
           "observed_outcome": "The first launch exercised CPU FFV1. Independent archive verification matched the x64 Mach-O executable, corresponding sources and both embedded helper digests."
+        },
+        {
+          "boundary": "review_development_package_linux_x64",
+          "commit": "bf96435baecab3df3a3582eea6debdb81c1b3ba5",
+          "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/46989214254/artifacts/15665366692",
+          "artifact_sha256": "7b6811472ef803ab504c2495b0bd7648570c3b5a12096ff2f84f3a345b599d2e",
+          "asserted_domain": "Linux x64 development package with embedded FFmpeg and ffprobe",
+          "platforms": [
+            "ubuntu-24.04"
+          ],
+          "observed_outcome": "The native package passed the CPU FFV1 first launch and exported 3,052 H.264 bytes from the shipped sample. Independent archive inspection matched architecture, branding, embedded tools and corresponding sources."
+        },
+        {
+          "boundary": "review_development_package_linux_arm64",
+          "commit": "bf96435baecab3df3a3582eea6debdb81c1b3ba5",
+          "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/46989214254/artifacts/15664793251",
+          "artifact_sha256": "e451396cb3a058fdf1e745b595727d27f41c591360c527aaf2ee53c49a295f63",
+          "asserted_domain": "Linux ARM64 development package with embedded FFmpeg and ffprobe",
+          "platforms": [
+            "ubuntu-24.04-arm"
+          ],
+          "observed_outcome": "The native package passed the CPU FFV1 first launch and exported 3,053 H.264 bytes from the shipped sample. Independent archive inspection matched architecture, branding, embedded tools and corresponding sources."
+        },
+        {
+          "boundary": "review_development_package_windows_x64",
+          "commit": "bf96435baecab3df3a3582eea6debdb81c1b3ba5",
+          "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/46989214254/artifacts/15666347374",
+          "artifact_sha256": "9485b3dde07ca9c919e2a156c585c8a584e31b777bf58c5135013ee9f7e59480",
+          "asserted_domain": "Windows x64 development package with embedded FFmpeg and ffprobe",
+          "platforms": [
+            "windows-2025"
+          ],
+          "observed_outcome": "The native package passed the CPU FFV1 first launch and exported 3,053 H.264 bytes from the shipped sample. Independent archive inspection matched architecture, branding, embedded tools and corresponding sources."
+        },
+        {
+          "boundary": "review_development_package_windows_arm64",
+          "commit": "bf96435baecab3df3a3582eea6debdb81c1b3ba5",
+          "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/46989214254/artifacts/15668154939",
+          "artifact_sha256": "c7b87864774bbc98ba82625b0cd9f33e4d69aa5c6493e40aa762bad4a97f548f",
+          "asserted_domain": "Windows ARM64 development package with embedded FFmpeg and ffprobe",
+          "platforms": [
+            "windows-11-arm"
+          ],
+          "observed_outcome": "The native package passed the CPU FFV1 first launch and exported 3,059 H.264 bytes from the shipped sample. Independent archive inspection matched architecture, branding, embedded tools and corresponding sources."
         }
       ]
     },
@@ -100,6 +144,17 @@
           "asserted_domain": "Windows x64 standalone application's hosted first export",
           "platforms": ["windows-2025"],
           "observed_outcome": "The hosted packaged application completed its reviewed export and verified the saved copy before uploading. The published ZIP was 537766446 bytes and exceeded the independent download connector's 512 MiB limit."
+        },
+        {
+          "boundary": "verified_packaged_generic_client_quickstart",
+          "commit": "bf96435baecab3df3a3582eea6debdb81c1b3ba5",
+          "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/46989214254/artifacts/15668695698",
+          "artifact_sha256": "4f014ddbf44cd573606db08176157bdb00553143b33039bf7bedff4a7a935825",
+          "asserted_domain": "Linux x64 packaged Generic client configuration and typed CLI quickstart",
+          "platforms": [
+            "ubuntu-24.04"
+          ],
+          "observed_outcome": "The official stdio SDK used the generated configuration with empty PATH, denied input outside the read grant and obtained the same verified 3,052-byte export as the typed CLI."
         }
       ]
     },
@@ -182,6 +237,19 @@
             "macos-15-intel"
           ],
           "observed_outcome": "The Rust CI run and Gitleaks passed. The actual Chrome and native desktop journeys, official MCP transports, media batches and large HTTP artifact transfer completed. All four standalone CI archives verified the embedded CPU tools on first launch."
+        },
+        {
+          "boundary": "four_current_targets_exact_hosted_development_matrix",
+          "commit": "bf96435baecab3df3a3582eea6debdb81c1b3ba5",
+          "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/46989214254",
+          "asserted_domain": "13 successful Rust CI jobs and 179 inventoried authored tests across the current development target matrix",
+          "platforms": [
+            "ubuntu-24.04",
+            "ubuntu-24.04-arm",
+            "windows-2025",
+            "windows-11-arm"
+          ],
+          "observed_outcome": "The same source passed the required push Gitleaks scan and the nine donor gate workflows. Native desktop, Chrome, CLI, both MCP transports and four packages supplied scoped development evidence."
         }
       ]
     },
@@ -201,7 +269,41 @@
       "subject_id": "R19",
       "subject_kind": "requirement",
       "status": "in_progress",
-      "evidence": []
+      "evidence": [
+        {
+          "boundary": "track_lanes_typed_cli_and_official_mcp",
+          "commit": "fec3f054a99f729b900a93aa40a8f0b7f7040b4b",
+          "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/46954747904/artifacts/15648232992",
+          "artifact_sha256": "1567e28fe9e6c230bd62dc33615c664b8e5433cda0927a1b99efe7acf0805dff",
+          "asserted_domain": "Exact clip move and Undo geometry for typed CLI, stdio MCP and HTTP MCP on independent projects",
+          "platforms": [
+            "ubuntu-24.04"
+          ],
+          "observed_outcome": "The three clients reported matching track and clip geometry and restored it after Undo."
+        },
+        {
+          "boundary": "track_lanes_packaged_native_mouse_interaction",
+          "commit": "fec3f054a99f729b900a93aa40a8f0b7f7040b4b",
+          "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/46954747904/artifacts/15650153102",
+          "artifact_sha256": "a4f722f49e7632f16441841235abba181ff9f4849bf5a80e3fb5b72b66130bcc",
+          "asserted_domain": "Linux x64 packaged desktop timeline placement, track dragging and Undo",
+          "platforms": [
+            "ubuntu-24.04"
+          ],
+          "observed_outcome": "The physical pointer actions completed the canonical edit and restored exact clip geometry."
+        },
+        {
+          "boundary": "paired_browser_http_generated_alpha",
+          "commit": "ac72b458bc8e18b1a6430be01f821f666d7486cb",
+          "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/47003080893/artifacts/15670809967",
+          "artifact_sha256": "7b1b604e4a5380ed07884d1a65be8dace46f339a378751ccecff3e79feeb3db7",
+          "asserted_domain": "Isolated Ubuntu run of the Linux x64 development package with production pairing and generated straight-alpha monitor and PNG operations",
+          "platforms": [
+            "Ubuntu Linux x64 guest"
+          ],
+          "observed_outcome": "The same-principal private route returned matching monitor and PNG bytes. Every decoded pixel matched [128, 0, 127, 255]. The test refused a stale revision and missing bearer on both commands. The Chrome UI journey remains a separate check."
+        }
+      ]
     },
     {
       "subject_id": "R20",

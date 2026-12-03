@@ -206,6 +206,7 @@ pub(super) async fn cases() {
     fixture
         .accept(adjust("gain-full-adjustment", &[first], "adjust", 12000))
         .await;
+    let before_split = fixture.raw(first);
     let split = fixture
         .accept(fixture.request(
             "clips.split",
@@ -238,4 +239,21 @@ pub(super) async fn cases() {
             "THROUGH_EDIT_REQUIRED",
         )
         .await;
+    fixture
+        .accept(adjust("gain-right-match", &[&right], "set", 2400))
+        .await;
+    let split_rows = [fixture.raw(first), fixture.raw(&right)];
+    let joined = fixture
+        .accept(fixture.request(
+            "clips.join_through_edit",
+            "gain-join-equal",
+            json!({"left_id":first,"right_id":right}),
+        ))
+        .await;
+    assert_eq!(joined["created"], json!({}));
+    assert_eq!(fixture.raw(first), before_split);
+    fixture
+        .accept(fixture.request("history.undo", "gain-join-undo", json!({})))
+        .await;
+    assert_eq!([fixture.raw(first), fixture.raw(&right)], split_rows);
 }

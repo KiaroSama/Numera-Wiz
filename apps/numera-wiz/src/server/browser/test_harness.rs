@@ -14,6 +14,7 @@ pub(super) struct ObservedState {
     responses: std::collections::VecDeque<ObservedReport>,
     pub(super) projects: bool,
     pub(super) project_reads: u64,
+    pub(super) discovery: bool,
 }
 impl std::ops::Deref for ObservedState {
     type Target = std::collections::VecDeque<ObservedReport>;
@@ -39,7 +40,10 @@ async fn observe_reports(
     let bytes = axum::body::to_bytes(body, nw_domain::commands::MAX_COMMAND_BYTES)
         .await
         .expect("Observed command request exceeds the production bound");
-    let projects_enabled = reports.lock().await.projects;
+    let (projects_enabled, discovery) = {
+        let observed = reports.lock().await;
+        (observed.projects, observed.discovery)
+    };
     let report_id = nw_domain::commands::decode_json(&bytes)
         .ok()
         .and_then(|value| {
@@ -51,6 +55,7 @@ async fn observe_reports(
                 "assets.inspect",
             ]
             .contains(&command)
+                || (discovery && matches!(command, "commands.list" | "commands.schema"))
                 || (projects_enabled
                     && (project_journey::project_command(command)
                         || matches!(

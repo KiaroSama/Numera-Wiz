@@ -106,6 +106,9 @@ pub fn resolve_edit<R: ProjectRead>(
             edit.count(&root, 1)?;
             json!({"sequence_id":sequence_id,"tracks":tracks})
         }
+        ProjectEditIntent::ExtractSubsequence(input) => {
+            subsequence_edit::extract(&mut edit, input, &root, &mut ids)?
+        }
         ProjectEditIntent::Marker(input) => {
             let marker_id = insert_marker(&mut edit, &mut ids, input)?;
             json!({"marker_id":marker_id})
@@ -444,44 +447,13 @@ pub fn resolve_edit<R: ProjectRead>(
             json!({"source_id":review.source_id,"asset_id":review.candidate_asset_id,"affected_clip_ids":review.affected_clip_ids})
         }
         ProjectEditIntent::JoinThroughEdit(input) => {
-            let left = through_edit_tracks(read, &input.left_id)?;
-            let mut right = through_edit_tracks(read, &input.right_id)?;
-            if left.keys().ne(right.keys()) {
-                return Err(through_edit_required());
-            }
-            if left.len() > MAX_CHANGES / 3 {
-                return Err(limit(
-                    "Through-edit join exceeds its track and clip change budget",
-                ));
-            }
-            for (track, (mut entity, mut clip)) in left {
-                let (following_entity, following) =
-                    right.remove(&track).ok_or_else(through_edit_required)?;
-                edit.clip_context(&clip)?;
-                edit.clip_context(&following)?;
-                if clip.sequence_id != following.sequence_id
-                    || clip.source_id != following.source_id
-                    || clip.end()? != following.sequence_start
-                    || clip.source_range.end != following.source_range.start
-                    || entity.enabled != following_entity.enabled
-                    || entity.label != following_entity.label
-                    || entity.clip_effects()? != following_entity.clip_effects()?
-                    || entity.clip_gain_centidb()? != following_entity.clip_gain_centidb()?
-                    || asset_labels::read(&entity)? != asset_labels::read(&following_entity)?
-                    || !read
-                        .dependents(&following_entity.id, MAX_CLOSURE)?
-                        .is_empty()
-                {
-                    return Err(through_edit_required());
-                }
-                clip.source_range.end = following.source_range.end;
-                clip.duration = clip.source_range.duration()?;
-                entity.update(&clip)?;
-                edit.set(entity)?;
-                edit.delete(&following_entity.id)?;
-                edit.count(&track, -1)?;
-            }
+            through_edit_join::join(&mut edit, &[input])?;
             json!({})
+        }
+        ProjectEditIntent::JoinThroughEdits(input) => {
+            input.validate()?;
+            let joined = through_edit_join::join(&mut edit, &input.adjacent_clip_pairs)?;
+            json!({"joined_count":joined})
         }
         ProjectEditIntent::Roll(input) => {
             let boundary_error = || {

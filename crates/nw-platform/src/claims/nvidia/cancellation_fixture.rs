@@ -359,6 +359,7 @@ pub(super) fn exercise_decode_lifecycle(
             root_id: identity.root_id.clone(),
             observation_id: identity.observation_id.clone(),
             graph_sha256: graph_sha256.clone(),
+            profile: nvdec::Profile::H264Matroska,
             executable_sha256: identity.executable_sha256,
             device: identity.device.clone(),
         });

@@ -46,6 +46,9 @@ redb.workspace = true
 rmcp = { workspace = true, features = ["client", "transport-child-process", "transport-streamable-http-client-reqwest"] }
 reqwest.workspace = true
 
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+arboard = { version = "=3.7.0", default-features = false }
+
 [build-dependencies]
 sha2.workspace = true
 hex.workspace = true

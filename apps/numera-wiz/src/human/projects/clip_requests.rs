@@ -235,6 +235,20 @@ impl Clips {
             }
             Self::Split { context, clip, at } => context.request("clips.split", json!({"clip_id":clip,"at_sequence":rational(&at)?,"link_policy":"expand"})),
             Self::JoinThroughEdit { context, left, right } => context.request("clips.join_through_edit", json!({"left_id":left,"right_id":right})),
+            Self::JoinThroughEdits { context, pairs } => {
+                use model::through_edits::{AttributeEquality, JOIN, JoinInput};
+                let mut adjacent_clip_pairs = Vec::with_capacity(pairs.len());
+                for pair in pairs {
+                    let (left, right) = pair.split_once(',').ok_or_else(|| model::invalid("Each pair requires two clip IDs separated by a comma"))?;
+                    adjacent_clip_pairs.push(model::JoinThroughEditInput {
+                        left_id: model::EntityId::parse(left)?,
+                        right_id: model::EntityId::parse(right)?,
+                    });
+                }
+                let input = JoinInput { adjacent_clip_pairs, attribute_equality_policy: AttributeEquality::Exact };
+                input.validate()?;
+                context.request(JOIN, serde_json::to_value(input)?)
+            }
             Self::Roll { context, left, right, delta } => context.request("clips.roll", json!({
                 "left_id":left,"right_id":right,"delta":rational(&delta)?,"link_policy":"expand"
             })),

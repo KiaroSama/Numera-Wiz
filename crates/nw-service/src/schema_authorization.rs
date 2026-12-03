@@ -67,6 +67,7 @@ pub(super) fn project_authorization_requirements_are_static() {
                 | nw_domain::projects::asset_log::INSPECT
                 | nw_domain::projects::relink::REVIEW
                 | nw_domain::projects::captions::EXPORT
+                | nw_domain::projects::captions::EXPORT_VTT
                 | nw_domain::projects::clipboard::COPY
                 | nw_domain::projects::through_edits::COMMAND
                 | nw_domain::projects::reverse_match::COMMAND
@@ -175,6 +176,8 @@ pub(super) fn project_authorization_requirements_are_static() {
                 | "mixer.set_track_gain"
                 | nw_domain::projects::clip_gain::COMMAND
                 | "clips.join_through_edit"
+                | nw_domain::projects::through_edits::JOIN
+                | nw_domain::projects::subsequence::COMMAND
                 | "interchange.edl.import"
                 | "interchange.fcp7.import"
                 | "interchange.fcpxml.import"

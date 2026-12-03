@@ -245,6 +245,7 @@ impl Service {
             }
             "projects.create"
             | "sequences.create"
+            | nw_domain::projects::subsequence::COMMAND
             | "bins.add"
             | nw_domain::projects::BIN_UPDATE
             | nw_domain::projects::clip_rename::COMMAND
@@ -256,6 +257,7 @@ impl Service {
             | "clips.unlink"
             | "clips.split"
             | "clips.join_through_edit"
+            | nw_domain::projects::through_edits::JOIN
             | "clips.trim"
             | "clips.slip"
             | "clips.roll"

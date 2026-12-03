@@ -25,6 +25,14 @@ mod application_window;
 mod preflight_contract;
 
 #[cfg(all(windows, target_arch = "x86_64"))]
+#[path = "../owner_case_inputs.rs"]
+mod owner_case_inputs;
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+#[path = "numera-qualify/case_inputs.rs"]
+mod case_inputs;
+
+#[cfg(all(windows, target_arch = "x86_64"))]
 #[path = "numera-qualify/decode.rs"]
 mod decode;
 
@@ -57,7 +65,8 @@ mod windows {
     pub(super) use crate::proof_files::{hash_bytes, hash_file, read_document, write_report};
     use crate::{
         application_contender, application_lifecycle, application_nvenc, application_window,
-        compute, decode, nvenc, overlap, preflight_contract as policy,
+        case_inputs, compute, decode, nvenc, overlap, owner_case_inputs,
+        preflight_contract as policy,
     };
     use anyhow::{Context, Result, ensure};
     use nw_domain::avc_export::{NvidiaBinding, NvidiaDeviceId};
@@ -404,6 +413,7 @@ mod windows {
             &expected,
         )
         .await?;
+        case_inputs::prepare(&output, &candidate.manifest, &expected)?;
         if let Some(contender) = contender {
             fs::create_dir(&contender)?;
             application_contender::prepare(
@@ -475,6 +485,7 @@ mod windows {
                 && serde_json::from_slice::<Value>(&policy_bytes)? == policy::policy(),
             "Owner preflight policy differs from the compiled source"
         );
+        let inputs = owner_case_inputs::authenticate(bundle_root, &candidate.manifest, &bundle)?;
         let (device, nvidia_binding) = device().await?;
         let device_sha256 = hash_bytes(&serde_json::to_vec(&device)?);
 
@@ -706,8 +717,15 @@ mod windows {
         {
             eprintln!("Unable to retain the supplemental WDDM observation.");
         }
-        application_window::record(&output, native_window, receipt_family.clone())?;
-        compute::record_reference(&output, cpu_reference, receipt_family)?;
+        let native_receipt = case_inputs::bind(
+            receipt_family.clone(),
+            &bundle,
+            &inputs,
+            "supplemental_native_window",
+        );
+        application_window::record(&output, native_window, native_receipt)?;
+        let cpu_receipt = case_inputs::bind(receipt_family, &bundle, &inputs, "cpu_reference");
+        compute::record_reference(&output, cpu_reference, cpu_receipt)?;
         write_report(
             &output.join("owner-application-nvenc-lifecycle-observation.json"),
             &json!({

@@ -371,6 +371,8 @@ after a component pass is recorded as `supported_but_failed`.
     if ($window.status -ceq 'supported_and_passed') {
         if ($window.same_owned_visible_top_level_window_twice -isnot [bool] -or
             !$window.same_owned_visible_top_level_window_twice -or
+            $window.initial_owner_command -cne 'assets.list' -or
+            $window.initial_owner_command_code -cne 'OK' -or
             $window.primary_signaled -isnot [bool] -or !$window.primary_signaled -or
             $window.owned_visible_window_absent_after_closure -isnot [bool] -or !$window.owned_visible_window_absent_after_closure -or
             $window.graceful_shutdown_exercised -isnot [bool] -or $window.graceful_shutdown_exercised -or
@@ -378,58 +380,71 @@ after a component pass is recorded as `supported_but_failed`.
             $window.startup_ms -isnot [long] -or $window.startup_ms -lt 100 -or $window.startup_ms -gt 30000 -or
             $window.closure_ms -isnot [long] -or $window.closure_ms -lt 0 -or $window.closure_ms -gt 5000 -or
             $window.closure_method -cne 'private_windows_job') {
-            throw 'The native window observation lacks bounded owned closure evidence.'
+            throw 'The native window observation lacks startup readiness or bounded owned closure evidence.'
         }
     } elseif ($window.status -ceq 'not_run') {
         if ($window.reason -cnotin @('no_active_interactive_desktop', 'interactive_desktop_became_unavailable',
             'no_owned_window_within_startup_budget', 'application_exited_before_window')) {
             throw 'The native window absence reason is unknown.'
         }
-    } elseif ($window.status -cne 'supported_but_failed' -or $window.reason -cne 'qualification_or_owned_closure_failed') {
+    } elseif ($window.status -cne 'supported_but_failed' -or
+        $window.reason -cnotin @('qualification_or_owned_closure_failed', 'owned_editor_window_without_initial_owner_command')) {
         throw 'The native window outcome is unknown.'
     }
-    $nvdecPath = Join-Path $receiptRoot 'owner-application-nvdec-observation.json'
-    $nvdecReport = Read-BoundedJson $nvdecPath 16KB
-    $nvdec = $nvdecReport.observation
-    $nvdecIdentity = $nvdecReport.identities
     $verificationName = $windows[0].name -creplace '\.zip$', '-verification.json'
     $decodeVerification = @($candidate.assets | Where-Object { $_.name -ceq $verificationName })
     $decodeFixturesPath = Join-Path $bundle 'fixtures/decode-fixtures.json'
     Assert-Digest $decodeFixturesPath $ownerReport.decode_fixtures_sha256
     $decodeFixtures = Read-BoundedJson $decodeFixturesPath 128KB
-    $decodeFixture = @($decodeFixtures.fixtures | Where-Object { $_.id -ceq 'h264_8bit' })
-    $decodeCase = @($ownerReport.cases | Where-Object { $_.id -ceq 'h264_8bit' })
-    if ($decodeVerification.Count -ne 1 -or $decodeFixture.Count -ne 1 -or $decodeCase.Count -ne 1 -or
-        $decodeFixtures.candidate_sha256 -cne $receipt.candidate_sha256) {
-        throw 'The packaged decode source evidence is missing or ambiguous.'
-    }
-    $caseJson = $decodeCase[0] | ConvertTo-Json -Compress -Depth 16
-    $sha256 = [Security.Cryptography.SHA256]::Create()
-    try {
-        $caseDigest = [BitConverter]::ToString($sha256.ComputeHash([Text.Encoding]::UTF8.GetBytes($caseJson))).Replace('-', '').ToLowerInvariant()
-    } finally { $sha256.Dispose() }
-    if (!(Test-ObservationIdentity $nvdecReport $nvdecIdentity 'packaged_application_nvdec_observation' 'application_nvdec_h264_8bit_first_frame') -or
-        $nvdecIdentity.package_sha256 -cne $windows[0].sha256 -or
-        $nvdecIdentity.package_verification_sha256 -cne $decodeVerification[0].sha256 -or
-        $nvdecIdentity.fixtures_sha256 -cne $ownerReport.decode_fixtures_sha256 -or
-        $nvdecIdentity.device_sha256 -cne $ownerReport.device_sha256 -or
-        $nvdecIdentity.device_policy_sha256 -cne $ownerReport.device_policy_sha256 -or
-        $nvdecReport.ffmpeg_sha256 -cne $ownerReport.ffmpeg.sha256 -or
-        $nvdecReport.ffprobe_sha256 -cne $ownerReport.ffprobe.sha256 -or
-        $nvdecReport.fixture_id -cne 'h264_8bit' -or
-        $nvdecReport.fixture_sha256 -cne $decodeFixture[0].encoded.sha256 -or
-        $nvdecReport.fixture_sha256 -cne $decodeCase[0].fixture_sha256 -or
-        $nvdecReport.component_decode_case_id -cne $decodeCase[0].id -or
-        $nvdecReport.component_decode_case_sha256 -cne $caseDigest -or
-        $nvdec.status -cnotin @('supported_and_passed', 'supported_but_failed', 'not_run')) {
-        throw 'The packaged decode observation does not match the verified candidate.'
-    }
-    if ($nvdec.status -ceq 'supported_and_passed' -and $decodeCase[0].status -cne 'supported_and_passed') {
-        throw 'The packaged decode observation has no matching component pass.'
-    }
-    if ($nvdec.status -ceq 'not_run' -and
-        $nvdec.reason -cnotin @('Packaged NVDEC execution remains gated', 'Independent component decode did not pass')) {
-        throw 'The packaged decode absence reason is unknown.'
+    $decodeReports = @{}
+    foreach ($selected in @(
+        @{ Fixture = 'h264_8bit'; CaseId = 'application_nvdec_h264_8bit_first_frame'; Profile = 'h264_nvdec_8bit_matroska'; Name = 'owner-application-nvdec-observation.json' },
+        @{ Fixture = 'hevc_8bit'; CaseId = 'application_nvdec_hevc_main_8bit_first_frame'; Profile = 'hevc_nvdec_main_8bit_matroska'; Name = 'owner-application-nvdec-hevc-observation.json' }
+    )) {
+        $nvdecPath = Join-Path $receiptRoot $selected.Name
+        $nvdecReport = Read-BoundedJson $nvdecPath 16KB
+        $nvdec = $nvdecReport.observation
+        $nvdecIdentity = $nvdecReport.identities
+        $decodeFixture = @($decodeFixtures.fixtures | Where-Object { $_.id -ceq $selected.Fixture })
+        $decodeCase = @($ownerReport.cases | Where-Object { $_.id -ceq $selected.Fixture })
+        if ($decodeVerification.Count -ne 1 -or $decodeFixture.Count -ne 1 -or $decodeCase.Count -ne 1 -or
+            $decodeFixtures.candidate_sha256 -cne $receipt.candidate_sha256) {
+            throw 'The packaged decode source evidence is missing or ambiguous.'
+        }
+        $caseJson = $decodeCase[0] | ConvertTo-Json -Compress -Depth 16
+        $sha256 = [Security.Cryptography.SHA256]::Create()
+        try {
+            $caseDigest = [BitConverter]::ToString($sha256.ComputeHash([Text.Encoding]::UTF8.GetBytes($caseJson))).Replace('-', '').ToLowerInvariant()
+        } finally { $sha256.Dispose() }
+        if (!(Test-ObservationIdentity $nvdecReport $nvdecIdentity 'packaged_application_nvdec_observation' $selected.CaseId) -or
+            $nvdecIdentity.package_sha256 -cne $windows[0].sha256 -or
+            $nvdecIdentity.package_verification_sha256 -cne $decodeVerification[0].sha256 -or
+            $nvdecIdentity.fixtures_sha256 -cne $ownerReport.decode_fixtures_sha256 -or
+            $nvdecIdentity.device_sha256 -cne $ownerReport.device_sha256 -or
+            $nvdecIdentity.device_policy_sha256 -cne $ownerReport.device_policy_sha256 -or
+            $nvdecReport.ffmpeg_sha256 -cne $ownerReport.ffmpeg.sha256 -or
+            $nvdecReport.ffprobe_sha256 -cne $ownerReport.ffprobe.sha256 -or
+            $nvdecReport.fixture_id -cne $selected.Fixture -or
+            $nvdecReport.fixture_sha256 -cne $decodeFixture[0].encoded.sha256 -or
+            $nvdecReport.fixture_sha256 -cne $decodeCase[0].fixture_sha256 -or
+            $nvdecReport.component_decode_case_id -cne $decodeCase[0].id -or
+            $nvdecReport.component_decode_case_sha256 -cne $caseDigest -or
+            $nvdec.status -cnotin @('supported_and_passed', 'supported_but_failed', 'not_run')) {
+            throw 'The packaged decode observation does not match the verified candidate.'
+        }
+        if ($nvdec.status -ceq 'supported_and_passed' -and ($decodeCase[0].status -cne 'supported_and_passed' -or
+            $nvdec.gpu.profile -cne $selected.Profile -or $nvdec.gpu.decoded_surface -cne 'cuda_nv12')) {
+            throw 'The packaged decode observation has no matching component pass, profile or surface.'
+        }
+        if ($nvdec.status -ceq 'not_run' -and
+            $nvdec.reason -cnotin @('Packaged NVDEC execution remains gated', 'Independent component decode did not pass')) {
+            throw 'The packaged decode absence reason is unknown.'
+        }
+        $decodeReports[$selected.Fixture] = [pscustomobject]@{
+            Status = $nvdec.status
+            Path = $nvdecPath
+            Sha256 = (Get-FileHash -LiteralPath $nvdecPath -Algorithm SHA256).Hash.ToLowerInvariant()
+        }
     }
     [pscustomobject]@{
         SourceCommit = $SourceCommit
@@ -467,9 +482,12 @@ after a component pass is recorded as `supported_but_failed`.
         NativeWindowStatus = $window.status
         LocalNativeWindowObservation = $windowPath
         NativeWindowObservationSha256 = (Get-FileHash -LiteralPath $windowPath -Algorithm SHA256).Hash.ToLowerInvariant()
-        PackagedNvdecStatus = $nvdec.status
-        LocalPackagedNvdecObservation = $nvdecPath
-        PackagedNvdecObservationSha256 = (Get-FileHash -LiteralPath $nvdecPath -Algorithm SHA256).Hash.ToLowerInvariant()
+        PackagedNvdecStatus = $decodeReports['h264_8bit'].Status
+        LocalPackagedNvdecObservation = $decodeReports['h264_8bit'].Path
+        PackagedNvdecObservationSha256 = $decodeReports['h264_8bit'].Sha256
+        PackagedHevcNvdecStatus = $decodeReports['hevc_8bit'].Status
+        LocalPackagedHevcNvdecObservation = $decodeReports['hevc_8bit'].Path
+        PackagedHevcNvdecObservationSha256 = $decodeReports['hevc_8bit'].Sha256
     }
 } -SourceCommit '<exact commit>' -CandidateRunId '<initial release run ID>' -BundleRunId '<owner candidate run ID>' -BundleManifestSha256 '<owner bundle manifest hash>'
 ```
@@ -500,13 +518,17 @@ and native Job closure. Its result and SHA-256 stay local.
 
 The verified app also opens one window on the signed-in desktop using a fresh
 local data directory. The qualification command checks the window's process
-ownership and closes its private Windows Job. Keep the desktop unlocked for
-this step. A missing desktop or owned window reports `not_run`. The command
-prints the native window observation path and SHA-256 and leaves the file
-local. The observation contains no screenshots, window titles, raw handles,
-or user data. This checks Job closure. Normal in-app quit has separate scope.
+ownership, observes the workspace's successful initial `assets.list` request,
+and closes its private Windows Job. Keep the desktop unlocked for this step.
+A missing desktop or owned window reports `not_run`. A window with no confirmed
+initial owner request reports `supported_but_failed`. The command prints the
+native window observation path and SHA-256 and leaves the file local. The
+observation contains no screenshots, window titles, raw handles, or user data.
+Normal in-app quit has separate scope.
 
-The command also prints the status, local path and SHA-256 of the packaged
-first-frame H.264 NVDEC observation. A closed hardware gate reports `not_run`.
-The file stays on your PC for review. The preflight result and release
-qualification are recorded separately.
+The command prints separate status, local path and SHA-256 entries for the
+packaged H.264 and HEVC Main 8-bit NVDEC first-frame observations. A passing
+observation requires the matching component decode, identical CPU and CUDA
+reference pixels, the reviewed device and the closed native process group.
+A missing component pass reports `not_run`. Report files stay on your PC for
+review. Full codec qualification and promotion are separate.

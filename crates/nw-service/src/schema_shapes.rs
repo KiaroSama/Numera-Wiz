@@ -492,6 +492,11 @@ pub(super) fn project_family_result_schemas_are_published_and_self_contained() {
     for (id, created_keys, noop) in [
         ("bins.add", vec!["bin_id"], false),
         ("sequences.create", vec!["sequence_id", "tracks"], false),
+        (
+            nw_domain::projects::subsequence::COMMAND,
+            vec!["sequence_id", "tracks"],
+            false,
+        ),
         ("clips.place", vec!["source_id", "clip_ids"], false),
         (
             "clips.place_patched",
@@ -559,6 +564,11 @@ pub(super) fn project_family_result_schemas_are_published_and_self_contained() {
         ),
         ("clips.remove", vec![], false),
         ("clips.join_through_edit", vec![], false),
+        (
+            nw_domain::projects::through_edits::JOIN,
+            vec!["joined_count"],
+            false,
+        ),
         ("markers.place", vec!["marker_id"], false),
         ("markers.remove", vec![], false),
         ("history.undo", vec![], false),

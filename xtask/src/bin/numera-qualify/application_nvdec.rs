@@ -4,7 +4,7 @@ use crate::{
     application_nvenc::Route,
     compute::{string, text, with_owner},
     preflight_contract::{DECODE_CASES, FRAMES},
-    windows::{hash_bytes, hash_file, run, write_report},
+    windows::{hash_bytes, hash_file, read_document, run, write_report},
 };
 use anyhow::{Context, Result, ensure};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
@@ -18,15 +18,42 @@ use nw_platform::security::{private_directory, write_private};
 use serde_json::{Value, json};
 use std::{fs, path::Path};
 
-const REPORT: &str = "owner-application-nvdec-observation.json";
 const SCOPE: &str = "packaged_application_nvdec_observation";
-const CASE: &str = "application_nvdec_h264_8bit_first_frame";
 const PROFILE: &str = "decode-restricted";
 const CLOCK: [i64; FRAMES] = [0, 42, 83, 125, 167, 208];
-// Reviewed argv for the fixed 0:0 held Matroska graph in nw-engine.
-const GRAPH_SHA256: &str = "116836157d6062c5f8d410fd8b679caf81eef6be73fc26486dc883f28720e81c";
+
+struct PreviewCase {
+    profile: nvdec::Profile,
+    fixture_id: &'static str,
+    case_id: &'static str,
+    root: &'static str,
+    report: &'static str,
+    cli_flags: &'static [&'static str],
+    graph_sha256: &'static str,
+}
+
+const H264: PreviewCase = PreviewCase {
+    profile: nvdec::Profile::H264Matroska,
+    fixture_id: DECODE_CASES[0].0,
+    case_id: "application_nvdec_h264_8bit_first_frame",
+    root: "nvdec-application",
+    report: "owner-application-nvdec-observation.json",
+    cli_flags: &[],
+    graph_sha256: "116836157d6062c5f8d410fd8b679caf81eef6be73fc26486dc883f28720e81c",
+};
+
+const HEVC: PreviewCase = PreviewCase {
+    profile: nvdec::Profile::HevcMainMatroska,
+    fixture_id: DECODE_CASES[1].0,
+    case_id: "application_nvdec_hevc_main_8bit_first_frame",
+    root: "nvdec-hevc-application",
+    report: "owner-application-nvdec-hevc-observation.json",
+    cli_flags: &["--gpu-profile", "hevc-main"],
+    graph_sha256: "460b49a48a409547d07a7cc8dfd8eda26fb80552cc1ea0896bab489d276bd183",
+};
 
 struct Observation<'a> {
+    expected: &'a PreviewCase,
     app: &'a Path,
     application_sha256: [u8; 32],
     output: &'a Path,
@@ -46,10 +73,6 @@ pub(super) async fn record(
     manifest: &Value,
     mut custody: Value,
 ) -> Result<()> {
-    let component_case = cases
-        .iter()
-        .find(|value| value["id"] == DECODE_CASES[0].0)
-        .context("Missing H.264 component preflight observation")?;
     for (field, suffix) in [
         ("package_sha256", "-windows-x64.zip"),
         (
@@ -78,13 +101,65 @@ pub(super) async fn record(
     custody["source_sha"] = manifest["source_sha"].clone();
     custody["application_sha256"] = json!(hex::encode(route.application_sha256));
     custody["profile_sha256"] = manifest["owner_target"]["profile_sha256"].clone();
+    record_case(
+        route,
+        &H264,
+        route.fixture,
+        fixture_record,
+        cases,
+        custody.clone(),
+    )
+    .await?;
+
+    let directory = route
+        .fixture
+        .parent()
+        .context("Missing authenticated fixture directory")?;
+    let bytes = read_document(&directory.join("decode-fixtures.json"))?;
+    ensure!(
+        bytes.len() <= 128 * 1024 && custody["fixtures_sha256"] == hash_bytes(&bytes),
+        "The prepared decode corpus does not match the protected manifest"
+    );
+    let corpus = nw_domain::commands::decode_json(&bytes)?;
+    ensure!(
+        corpus["schema_version"] == 1 && corpus["candidate_sha256"] == custody["candidate_sha256"],
+        "The prepared HEVC source belongs to a different candidate"
+    );
+    let record = only_case(
+        corpus["fixtures"]
+            .as_array()
+            .context("Missing fixture corpus")?,
+        HEVC.fixture_id,
+    )?;
+    let fixture = directory.join(format!("{}.mkv", HEVC.fixture_id));
+    record_case(route, &HEVC, &fixture, record, cases, custody).await
+}
+
+fn only_case<'a>(rows: &'a [Value], id: &str) -> Result<&'a Value> {
+    let mut found = rows.iter().filter(|value| value["id"] == id);
+    let row = found
+        .next()
+        .with_context(|| format!("Missing prepared NVDEC case {id}"))?;
+    ensure!(found.next().is_none(), "Ambiguous prepared NVDEC case {id}");
+    Ok(row)
+}
+
+async fn record_case(
+    route: &Route<'_>,
+    expected: &PreviewCase,
+    fixture: &Path,
+    fixture_record: &Value,
+    cases: &[Value],
+    custody: Value,
+) -> Result<()> {
     Observation {
+        expected,
         app: route.app,
         application_sha256: route.application_sha256,
         output: route.output,
-        fixture: route.fixture,
+        fixture,
         fixture_record,
-        component_case,
+        component_case: only_case(cases, expected.fixture_id)?,
         ffprobe: &route.bin.join("ffprobe.exe"),
         ffmpeg_sha256: route.ffmpeg_sha256,
         ffprobe_sha256: route.ffprobe_sha256,
@@ -101,7 +176,7 @@ impl Observation<'_> {
                 "reason":"Packaged preview, refusal, clock or native owner settlement did not match"})
         });
         let record = json!({
-            "schema_version":1, "scope":SCOPE, "case_id":CASE,
+            "schema_version":1, "scope":SCOPE, "case_id":self.expected.case_id,
             "identities":custody,
             "fixture_id":self.fixture_record["id"],
             "fixture_sha256":self.fixture_record["encoded"]["sha256"],
@@ -115,13 +190,13 @@ impl Observation<'_> {
             serde_json::to_vec_pretty(&record)?.len() < 16 * 1024,
             "Packaged decode report exceeds its output budget"
         );
-        write_report(&self.output.join(REPORT), &record)
+        write_report(&self.output.join(self.expected.report), &record)
     }
 
     async fn exercise(&self) -> Result<Value> {
         self.check_fixture()?;
         let clock = self.source_clock().await?;
-        let root = self.output.join("nvdec-application");
+        let root = self.output.join(self.expected.root);
         ensure!(
             !root.try_exists()?,
             "An NVDEC observation root already exists"
@@ -143,10 +218,10 @@ impl Observation<'_> {
     fn check_fixture(&self) -> Result<()> {
         let (bytes, digest) = hash_file(self.fixture)?;
         ensure!(
-            self.fixture_record["id"] == DECODE_CASES[0].0
+            self.fixture_record["id"] == self.expected.fixture_id
                 && self.fixture_record["encoded"]["bytes"] == bytes
                 && self.fixture_record["encoded"]["sha256"] == digest
-                && self.component_case["id"] == DECODE_CASES[0].0
+                && self.component_case["id"] == self.expected.fixture_id
                 && self.component_case["fixture_sha256"] == digest
                 && hash_file(self.ffprobe)?.1 == self.ffprobe_sha256,
             "Packaged decode fixture or component no longer matches the preflight"
@@ -234,11 +309,11 @@ impl Observation<'_> {
             registered["identity"]["sha256"] == self.fixture_record["encoded"]["sha256"]
                 && stream["index"] == 0
                 && stream["kind"] == "video"
-                && stream["codec"] == "h264"
+                && stream["codec"] == self.expected.profile.decoder()
                 && registered["probe"]["streams"]
                     .as_array()
                     .is_some_and(|streams| streams.len() == 1),
-            "Packaged source registration did not return the exact designated H.264 stream"
+            "Packaged source registration did not return the exact designated video stream"
         );
         Ok(asset.to_owned())
     }
@@ -278,8 +353,10 @@ impl Observation<'_> {
         let component_passed = self.component_case["status"] == "supported_and_passed";
         if component_passed {
             ensure!(
-                self.component_case["cpu_reference_sha256"]
-                    == self.fixture_record["cpu_reference_sha256"]
+                self.component_case["codec"] == self.expected.profile.decoder()
+                    && self.component_case["bit_depth"] == 8
+                    && self.component_case["cpu_reference_sha256"]
+                        == self.fixture_record["cpu_reference_sha256"]
                     && self.component_case["cuda_frame_sha256"]
                         == self.fixture_record["cpu_reference_sha256"]
                     && self.component_case["decoded_bytes"] == self.fixture_record["decoded_bytes"]
@@ -351,11 +428,16 @@ impl Observation<'_> {
             frame.native_nvdec.is_none() && pixels == rgba,
             "Scoped CPU preview differs"
         );
-        let gpu = ["--gpu-device", self.device.device.as_str()];
+        let gpu = self.gpu_flags();
         ensure!(
             owner
                 .call_preview(
-                    &[scoped.as_slice(), &preview_args(&scoped_asset, "0"), &gpu].concat(),
+                    &[
+                        scoped.as_slice(),
+                        &preview_args(&scoped_asset, "0"),
+                        gpu.as_slice()
+                    ]
+                    .concat(),
                     12,
                 )
                 .await?
@@ -367,7 +449,10 @@ impl Observation<'_> {
         );
         ensure!(
             owner
-                .call_preview(&[preview_args(asset, "1").as_slice(), &gpu].concat(), 12)
+                .call_preview(
+                    &[preview_args(asset, "1").as_slice(), gpu.as_slice()].concat(),
+                    12
+                )
                 .await?
                 .error
                 .is_some_and(|error| error.code == "INVALID_RANGE"
@@ -376,6 +461,13 @@ impl Observation<'_> {
             "Required preview accepted a frame outside its reviewed profile"
         );
         Ok(())
+    }
+
+    fn gpu_flags(&self) -> Vec<&str> {
+        ["--gpu-device", self.device.device.as_str()]
+            .into_iter()
+            .chain(self.expected.cli_flags.iter().copied())
+            .collect()
     }
 
     async fn required_preview(
@@ -393,7 +485,7 @@ impl Observation<'_> {
         }
         let args = [
             preview_args(asset, "0").as_slice(),
-            &["--gpu-device", self.device.device.as_str()],
+            self.gpu_flags().as_slice(),
         ]
         .concat();
         let reply = owner.call_preview(&args, 42).await?;
@@ -424,14 +516,14 @@ impl Observation<'_> {
         ensure!(
             value == *cpu
                 && pixels == rgba
-                && proof.profile == nvdec::Profile::H264Matroska
+                && proof.profile == self.expected.profile
                 && proof.device == self.device.device
                 && proof.device_snapshot_sha256 == snapshot
                 && proof.component_sha256 == self.ffmpeg_sha256
                 && proof.decoded_surface == nvdec::Surface::CudaNv12
                 && proof.rgba_sha256 == digest
                 && proof.closure.is_closed()
-                && proof.closure.graph_sha256 == GRAPH_SHA256,
+                && proof.closure.graph_sha256 == self.expected.graph_sha256,
             "Required preview did not bind the same pixels, selected device, reviewed graph and native closure"
         );
         Ok(json!({"status":"supported_and_passed","gpu":{

@@ -61,6 +61,8 @@ pub enum Key {
     CtrlShiftEnter,
     CtrlZ,
     CtrlShiftZ,
+    ShiftSemicolon,
+    CtrlShiftSemicolon,
 }
 #[derive(Clone, Copy)]
 pub enum Policy {

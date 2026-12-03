@@ -3,6 +3,7 @@
 use super::{
     Origin, decimal, digest, env_hash, fields, one, policy, read_file, read_json, sha256, text,
 };
+use crate::owner_case_inputs::{CPU_CASE as CASE, CPU_TICKS, cpu_policy_identity, cpu_settings};
 use anyhow::{Context, Result, ensure};
 use nw_domain::{
     avc_export::H264Profile, commands::decode_json, media_execution::MAX_OUTPUT_BYTES,
@@ -10,36 +11,12 @@ use nw_domain::{
 use serde_json::{Value, json};
 use std::{env, path::Path};
 
-const CASE: &str = "application_cpu_only_reference";
 const REPORT: &str = "owner-application-cpu-reference-observation.json";
-const POLICY: &[u8] = include_bytes!("../../../ci/qualification/owner-gpu-cases.json");
-const PRESENTATION_TICKS: [u64; policy::FRAMES] = [0, 42, 83, 125, 167, 208];
 const FRAME_BYTES: u64 = (policy::WIDTH * policy::HEIGHT * 3 / 2) as u64;
-
-fn expected_policy() -> Result<Value> {
-    let policy = decode_json(POLICY)?;
-    let case = one(&policy["cases"], "id", CASE)?;
-    ensure!(
-        policy["schema_version"] == 1
-            && policy["scope"] == "owner_gpu_product_qualification"
-            && case["required"] == true
-            && case["suite"] == "owner-gpu-qualification"
-            && case["platform"] == "windows-x64"
-            && case["surface"] == "cli"
-            && case["backend"] == "software"
-            && case["scope"] == "packaged_application",
-        "The fixed application CPU case differs from the source requirements"
-    );
-    Ok(json!({
-        "case":case, "policy_sha256":sha256(POLICY),
-        "case_sha256":sha256(&serde_json::to_vec(case)?),
-        "mandate_sha256":digest(&policy, "mandate_sha256")?,
-    }))
-}
 
 fn clock(value: &Value) -> Result<()> {
     ensure!(
-        *value == json!({"time_base":"1/1000","presentation_ticks":PRESENTATION_TICKS}),
+        *value == json!({"time_base":"1/1000","presentation_ticks":CPU_TICKS}),
         "The CPU reference does not cover the exact six presentation ticks"
     );
     Ok(())
@@ -141,8 +118,7 @@ fn validate_pass(value: &Value, fixture: &Value, owner: &Value) -> Result<()> {
             "policy",
         ],
     )?;
-    let settings = json!({"video_stream":0,"container":"matroska","crf":18,
-        "preset":"balanced","audio":{"kind":"drop"},"compute":{"mode":"cpu_only"}});
+    let settings = cpu_settings();
     ensure!(
         value["canonical_route"] == "media.encode"
             && value["reviewed_encoder"] == "libx264"
@@ -151,7 +127,7 @@ fn validate_pass(value: &Value, fixture: &Value, owner: &Value) -> Result<()> {
             && digest(value, "settings_sha256")? == sha256(&serde_json::to_vec(&settings)?)
             && digest(value, "ffmpeg_sha256")? == digest(&owner["ffmpeg"], "sha256")?
             && digest(value, "ffprobe_sha256")? == digest(&owner["ffprobe"], "sha256")?
-            && value["policy"] == expected_policy()?,
+            && value["policy"] == cpu_policy_identity()?,
         "The packaged CPU route, component or fixed case policy differs"
     );
     digest(value, "plan_sha256")?;
@@ -227,6 +203,8 @@ pub(super) fn optional_import(
             "application_sha256",
             "profile_sha256",
             "harness_sha256",
+            "owner_case_inputs_sha256",
+            "case_input_sha256",
             "recorded_epoch_seconds",
             "qualifies_release",
             "observation",
@@ -239,6 +217,7 @@ pub(super) fn optional_import(
         "application_sha256",
         "profile_sha256",
         "harness_sha256",
+        "owner_case_inputs_sha256",
     ];
     let preflight_epoch = preflight["recorded_epoch_seconds"]
         .as_u64()
@@ -249,6 +228,8 @@ pub(super) fn optional_import(
             && report["case_id"] == CASE
             && report["qualifies_release"] == false
             && FAMILY.iter().all(|key| report[*key] == preflight[*key])
+            && digest(&report, "case_input_sha256")?
+                == digest(preflight, "cpu_reference_input_sha256")?
             && report["owner_preflight_receipt_sha256"] == preflight["owner_receipt_sha256"]
             && report["owner_preflight_report_sha256"] == preflight["owner_report_sha256"]
             && report["recorded_epoch_seconds"]
@@ -293,6 +274,7 @@ pub(super) fn optional_import(
         "bundle_manifest_sha256":preflight["bundle_manifest_sha256"], "application_sha256":preflight["application_sha256"],
         "windows_package":{"name":archive_name,"bytes":archive_bytes,"sha256":archive_sha},
         "profile_sha256":preflight["profile_sha256"], "harness_sha256":preflight["harness_sha256"],
+        "owner_case_inputs_sha256":preflight["owner_case_inputs_sha256"], "case_input_sha256":report["case_input_sha256"],
         "decode_fixtures_sha256":fixtures_sha, "recorded_epoch_seconds":report["recorded_epoch_seconds"],
         "device_sha256":preflight["device_sha256"], "device_policy_sha256":preflight["device_policy_sha256"],
         "receipt_commit":origin.receipt_commit, "owner_preflight_receipt_sha256":preflight["owner_receipt_sha256"],
@@ -303,7 +285,7 @@ pub(super) fn optional_import(
 }
 
 pub(super) fn self_check() -> Result<()> {
-    expected_policy()?;
+    cpu_policy_identity()?;
     let mut observed_clock =
         json!({"time_base":"1/1000","presentation_ticks":[0,42,83,125,167,208]});
     clock(&observed_clock)?;

@@ -308,6 +308,14 @@ pub enum Clips {
         #[arg(long)]
         right: String,
     },
+    /// Rejoin explicit adjacent through edits in one history operation.
+    JoinThroughEdits {
+        #[command(flatten)]
+        context: WriteContext,
+        /// Earlier and later clip IDs, separated by a comma. Repeat for each cut.
+        #[arg(long = "pair", value_name = "LEFT,RIGHT", required = true)]
+        pairs: Vec<String>,
+    },
     /// Roll the cut between two adjacent clips by an exact number of seconds.
     Roll {
         #[command(flatten)]

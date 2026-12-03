@@ -478,10 +478,15 @@ pub(super) fn full_projection_and_exact_forms() {
         json!({"sequence_id":SEQUENCE,"revision":"1"})
     );
     let input = nw_domain::commands::parse(request.params.clone()).unwrap();
+    let captions = caption_model::parse_srt(
+        "fa-IR",
+        "1\n00:00:01,234 --> 00:00:05,678\n<b>سلام &amp; 日本</b>\nnext --> literal\n",
+    )
+    .unwrap();
     let sidecar = caption_model::Sidecar::from_track(
         nw_domain::projects::ProjectId::parse(PROJECT).unwrap(),
         input,
-        &caption_model::parse_srt("fa-IR", "1\n00:00:00,125 --> 00:00:01,375\nسلام\n").unwrap(),
+        &captions,
     )
     .unwrap();
     let response = serde_json::to_value(sidecar).unwrap();
@@ -494,6 +499,44 @@ pub(super) fn full_projection_and_exact_forms() {
         app.accept_project_captions(wrong_digest, &request, None)
             .is_err()
     );
+    app.load_project_caption_vtt(&ctx).unwrap();
+    let (request, reply) = port.pop();
+    assert_eq!(request.command.id, caption_model::EXPORT_VTT);
+    assert_eq!(
+        request.params,
+        json!({"sequence_id":SEQUENCE,"revision":"1"})
+    );
+    let vtt = caption_model::Sidecar::from_vtt_track(
+        nw_domain::projects::ProjectId::parse(PROJECT).unwrap(),
+        nw_domain::commands::parse(request.params.clone()).unwrap(),
+        &captions,
+    )
+    .unwrap();
+    let expected_vtt = concat!(
+        "WEBVTT\n\n",
+        "00:00:01.234 --> 00:00:05.678\n",
+        "&lt;b&gt;سلام &amp;amp; 日本&lt;/b&gt;\nnext --&gt; literal\n\n"
+    );
+    assert_eq!(vtt.document, expected_vtt);
+    let mut tampered = vtt.clone();
+    tampered.document = tampered.document.replace("&lt;b&gt;", "<b>");
+    tampered.document_sha256 = nw_domain::projects::hash(tampered.document.as_bytes());
+    assert!(tampered.verify_vtt().is_err());
+    let result = serde_json::to_value(vtt).unwrap();
+    let document = nw_domain::download::inline_document(caption_model::EXPORT_VTT, &result)
+        .unwrap()
+        .unwrap();
+    assert_eq!(document.filename, "captions.vtt");
+    assert_eq!(document.bytes, expected_vtt.as_bytes());
+    let mut wrong_revision = result.clone();
+    wrong_revision["revision"] = json!("2");
+    assert!(
+        app.accept_project_captions(wrong_revision, &request, None)
+            .is_err()
+    );
+    reply(Ok(Response::success(&request.request_id, result)));
+    app.receive(&ctx);
+    assert!(app.projects.captions.is_some());
     let params = app.projects.forms.place(&group, None, None).unwrap();
     assert_eq!(params["source"]["duration"], json!({"num":"4","den":"1"}));
     assert_eq!(

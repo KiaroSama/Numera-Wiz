@@ -79,7 +79,7 @@ impl Cli {
     }
     pub async fn query(&self, id: &str, params: Value) -> Value {
         let response = self.raw(&Request::query(id, params)).await;
-        assert_eq!(response["ok"], true, "{response}");
+        assert_eq!(response["ok"], true, "{id}: {response}");
         response["result"].clone()
     }
     pub async fn mutation(&self, scope: &str, key: &str, id: &str, params: Value) -> Value {

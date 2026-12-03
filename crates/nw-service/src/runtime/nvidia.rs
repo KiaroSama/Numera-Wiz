@@ -18,16 +18,27 @@ fn unavailable_submission() -> DomainError {
 
 fn reservation_uncertain(state: &JobState, error: Option<&DomainError>, settled: bool) -> bool {
     error.is_some_and(scheduler::process_lifetime_uncertain)
-        || (*state == JobState::Running && !settled)
+        || (requires_encode_settlement(state) && !settled)
+}
+
+fn requires_encode_settlement(state: &JobState) -> bool {
+    matches!(
+        state,
+        JobState::Running | JobState::Verifying | JobState::Publishing
+    )
 }
 
 impl Service {
     fn settled_running_nvidia_encode(&self, job: &Job) -> bool {
+        job.prepared_stages.len() == 1 && self.matches_nvidia_encode_closure(job)
+    }
+
+    fn matches_nvidia_encode_closure(&self, job: &Job) -> bool {
         let plan = &job.plan;
-        let (Some(closure), Some(staging), [prepared]) = (
+        let (Some(closure), Some(staging), Some(prepared)) = (
             &job.native_nvidia_closure,
             &job.owned_staging,
-            job.prepared_stages.as_slice(),
+            job.prepared_stages.first(),
         ) else {
             return false;
         };
@@ -77,6 +88,51 @@ impl Service {
             (Some((placeholder, reviewed)), Some((payload, captured)))
                 if placeholder == "@owned_staging@" && payload == &staging.payload && reviewed == captured
         )
+    }
+
+    fn settled_nvidia_encode_phase(&self, job: &Job) -> bool {
+        match job.state {
+            JobState::Running => self.settled_running_nvidia_encode(job),
+            JobState::Verifying | JobState::Publishing => {
+                self.matches_nvidia_encode_closure(job)
+                    && job
+                        .prepared_stages
+                        .iter()
+                        .skip(1)
+                        .all(|args| args.first() == Some(&job.plan.ffprobe.path))
+            }
+            _ => false,
+        }
+    }
+
+    pub(super) fn require_settled_nvidia_encode(&self, job: &Job) -> Result<()> {
+        if required_device(&job.plan).is_none() || !requires_encode_settlement(&job.state) {
+            return Ok(());
+        }
+        if reservation_uncertain(
+            &job.state,
+            job.error.as_ref(),
+            self.settled_nvidia_encode_phase(job),
+        ) {
+            return Err(DomainError::new(
+                "GPU_RESERVATION_UNCERTAIN",
+                "The native NVIDIA encode lacks matching durable settlement for this stage",
+            ));
+        }
+        if job
+            .native_nvidia_closure
+            .as_ref()
+            .is_some_and(|closure| closure.native_cancellation)
+        {
+            return Err(DomainError::new(
+                "CANCELLED",
+                "The settled native NVIDIA encode was cancelled",
+            ));
+        }
+        if let Some(error) = &job.error {
+            return Err(error.clone());
+        }
+        Ok(())
     }
 
     fn require_nvidia_owner(&self, context: &Context) -> Result<()> {
@@ -220,13 +276,13 @@ impl Service {
     }
 
     pub(super) fn recover_nvidia_reservation(&self, job: &Job) -> bool {
-        // While Running, the strict encode owns its single prepared process tree.
-        // It records Verifying durably before starting any output probe or timing verifier.
+        // The original encoder must settle before any verifier starts. Later
+        // phases preserve its proof alongside the reviewed CPU probe stages.
         let retained = required_device(&job.plan).is_some()
             && reservation_uncertain(
                 &job.state,
                 job.error.as_ref(),
-                job.state == JobState::Running && self.settled_running_nvidia_encode(job),
+                self.settled_nvidia_encode_phase(job),
             );
         if retained {
             self.quarantine_execution();
@@ -319,8 +375,10 @@ pub(super) async fn exercise_admission_boundaries(service: &Arc<Service>, scope:
     assert!(!reservation_uncertain(&JobState::Queued, None, false));
     assert!(!reservation_uncertain(&JobState::Succeeded, None, false));
     assert!(reservation_uncertain(&JobState::Running, None, false));
-    assert!(!reservation_uncertain(&JobState::Verifying, None, false));
-    assert!(!reservation_uncertain(&JobState::Publishing, None, false));
+    assert!(reservation_uncertain(&JobState::Verifying, None, false));
+    assert!(reservation_uncertain(&JobState::Publishing, None, false));
+    assert!(!reservation_uncertain(&JobState::Verifying, None, true));
+    assert!(!reservation_uncertain(&JobState::Publishing, None, true));
     let uncertain = DomainError::new("TREE_SETTLEMENT_UNCERTAIN", "Test process-tree response");
     assert!(reservation_uncertain(
         &JobState::Failed,

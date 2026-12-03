@@ -161,11 +161,14 @@ impl Service {
             }
             ExecutionEvent::Verifying => {
                 self.store.execution_allowed(id)?;
+                self.require_settled_nvidia_encode(&self.store.inspect_job(id)?)?;
                 self.store
                     .transition_job(id, JobState::Running, JobState::Verifying)?;
             }
             ExecutionEvent::Fence(publication) => {
-                self.validate_job_paths(&self.store.inspect_job(id)?)?;
+                let job = self.store.inspect_job(id)?;
+                self.validate_job_paths(&job)?;
+                self.require_settled_nvidia_encode(&job)?;
                 self.store.publication_fence(&publication)?;
             }
             ExecutionEvent::Published(artifact, verification) => {
@@ -217,6 +220,17 @@ impl Service {
         Ok(())
     }
     pub(super) fn reconcile(&self, job: &Job) -> Result<()> {
+        if self.recover_nvidia_reservation(job) {
+            return Ok(());
+        }
+        if let Err(error) = self.require_settled_nvidia_encode(job) {
+            self.store.update_job(&job.id, |job| {
+                job.state = JobState::Interrupted;
+                job.error = Some(error);
+                Ok(())
+            })?;
+            return Ok(());
+        }
         let parent = match nw_engine::output_parent_stamp(&job.plan) {
             Ok(parent) => parent,
             Err(error) => {

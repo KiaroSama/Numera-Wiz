@@ -14,7 +14,7 @@ implementation uses and where the remaining work lives.
 | [EffectCraft](https://github.com/storytold/effectcraft/tree/9db7f3b21700fd821f215782ed1c82afe077880f) | The [versioned clip effects](../../crates/nw-domain/src/projects/effects.rs) and [FFmpeg filters](../../crates/nw-engine/src/media/picture_effects.rs) implement bounded picture operations in the shared timeline. The [capability decisions](../research-pack/handoff/13-annex-b-donor-capability-decisions.md) document the remaining upstream effects and their constraints. | Exercise the admitted effects through the packaged preview and export paths and cover the remaining Annex B cases. |
 | [Vidonex](https://github.com/farshidrezaei/vidonex/tree/ae04a3a4e7e455dd3f5f8a954fd2ff0c668fa4c6) | The MIT Go project informed the separation of typed [timeline graph validation](../../crates/nw-domain/src/media/mixed_graph.rs) and [FFmpeg argument lowering](../../crates/nw-engine/src/media/mixed_ffmpeg.rs). Numera uses the graph for mixed picture and sound output. | Qualify the remaining transitions, effect families and mixed-format cases. |
 | [FFmpeg](https://github.com/FFmpeg/FFmpeg/tree/n9.0.2) | Actual hosted component builds provide execution and probing. [Native packaging](../../xtask/src/main.rs) builds and qualifies the selected GPL-compatible configurations. | Expand platform profiles and confirm feature and hardware parity. |
-| [Numera Video Sub Finder](https://github.com/KiaroSama/Numera-Video-Sub-Finder/tree/4f96ee7fc53c391c9209a7c23d8842a5478598df) | The [Windows ARM64 component](../../xtask/src/windows_component/arm64.rs) reuses the donor's GPL-3.0 native vcpkg approach and exact vcpkg baseline. The [ARM64 manifest](../../components/windows-arm64/vcpkg.json) selects the Wiz FFmpeg profile. The donor also provided the pattern for root plugin distribution and four-target release checks. | Complete hosted package evidence for the selected release commit. |
+| [Numera Video Sub Finder](https://github.com/KiaroSama/Numera-Video-Sub-Finder/tree/4f96ee7fc53c391c9209a7c23d8842a5478598df) | The [Windows ARM64 component](../../xtask/src/windows_component/arm64.rs) reuses the donor's GPL-3.0 native vcpkg approach and exact vcpkg baseline. The [ARM64 manifest](../../components/windows-arm64/vcpkg.json) selects the Wiz FFmpeg profile. The donor provided the pattern for root plugin distribution and four-target release checks. Its WebVTT exporter and independent Unicode and timing checks guide the [captions sidecar format](../manuals/PROJECTS.md#sequence-captions-and-subrip-sidecars). | Complete hosted WebVTT and package evidence for the selected release commit. |
 
 ## Supporting sources
 
@@ -30,6 +30,15 @@ implementation uses and where the remaining work lives.
 Sequence marker navigation follows FilmCraft's strict earlier/later search by
 marker start. Numera resolves the destination from the committed sequence index
 and exposes it to the shared editor and registry clients. [FilmCraft next marker](https://github.com/storytold/filmcraft/blob/d643a886650bfbf16f24762274054575aa1e8f20/crates/engine/src/commands.rs#L2412) · [FilmCraft previous marker](https://github.com/storytold/filmcraft/blob/d643a886650bfbf16f24762274054575aa1e8f20/crates/engine/src/commands.rs#L2423)
+
+FilmCraft's Join Through Edits informed the shared editor's atomic multi-cut
+operation. Numera requires exact continuation, equal clip attributes and complete
+linked-track pairs. It retains the surviving clip's identity and rejects cuts
+that would change transition dependencies. [FilmCraft join command](https://github.com/storytold/filmcraft/blob/d643a886650bfbf16f24762274054575aa1e8f20/crates/engine/src/sequence_tools.rs#L338-L373) · [FilmCraft track edit](https://github.com/storytold/filmcraft/blob/d643a886650bfbf16f24762274054575aa1e8f20/crates/edit/src/through.rs#L58-L101)
+
+Make Subsequence follows FilmCraft's range intersection and rebase behavior.
+The shared owner copies the selected tracks and complete current link groups with
+fresh IDs while retaining source bindings. [FilmCraft sequence extraction](https://github.com/storytold/filmcraft/blob/d643a886650bfbf16f24762274054575aa1e8f20/crates/engine/src/sequence_tools.rs#L393-L487) · [FilmCraft interval trim](https://github.com/storytold/filmcraft/blob/d643a886650bfbf16f24762274054575aa1e8f20/crates/edit/src/through.rs#L131-L154)
 
 ## Verified donor cases
 

@@ -1,5 +1,5 @@
 //! A real container tag is read from the exact registered picture at its project revision.
-use super::{Cli, fixture};
+use super::{Cli, fixture, retire_project_snapshot};
 use serde_json::{Value, json};
 use std::time::Duration;
 use tokio_util::sync::CancellationToken;
@@ -167,8 +167,8 @@ async fn verify_project_interpretation(
         ])
         .await
     };
-    let binding = |revision: &'static str| async move {
-        cli.human(&[
+    let binding = |revision: &'static str| {
+        [
             "projects",
             "inspect",
             "--project",
@@ -179,11 +179,11 @@ async fn verify_project_interpretation(
             "entity",
             "--entity",
             source,
-        ])
-        .await
+        ]
     };
-    let (frozen_binding, exit) = binding("2").await;
+    let (frozen_binding, exit) = cli.human(&binding("2")).await;
     assert_eq!(exit, 0, "{frozen_binding}");
+    let first_ticket = frozen_binding["result"]["snapshot_id"].as_str().unwrap();
     let frozen_binding = &frozen_binding["result"]["entity"];
     let input = [
         "assets",
@@ -231,9 +231,14 @@ async fn verify_project_interpretation(
     ] {
         assert_eq!(edited[key], original[key]);
     }
-    let (unchanged, exit) = binding("3").await;
+    let mut current = binding("3").to_vec();
+    current.extend(["--replace-snapshot", first_ticket]);
+    let (unchanged, exit) = cli.human(&current).await;
     assert_eq!(exit, 0, "{unchanged}");
     assert_eq!(unchanged["result"]["entity"], *frozen_binding);
+    let last_ticket = unchanged["result"]["snapshot_id"].as_str().unwrap();
+    assert_ne!(last_ticket, first_ticket);
+    retire_project_snapshot(cli, last_ticket).await;
     assert_eq!(
         cli.query("assets.inspect", json!({"id":asset})).await,
         *registered

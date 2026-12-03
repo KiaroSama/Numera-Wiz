@@ -263,6 +263,21 @@ pub enum Sequences {
         #[arg(long = "audio-track")]
         audio_tracks: Vec<String>,
     },
+    /// Copy a half-open time range on selected tracks into a new sequence.
+    ExtractSubsequence {
+        #[command(flatten)]
+        context: WriteContext,
+        #[arg(long)]
+        sequence: String,
+        #[arg(long = "track", required = true)]
+        tracks: Vec<String>,
+        #[arg(long)]
+        start: String,
+        #[arg(long)]
+        end: String,
+        #[arg(long)]
+        name: String,
+    },
     Inspect {
         #[command(flatten)]
         context: ReadContext,
@@ -322,6 +337,31 @@ impl Sequences {
                     "sequences.create",
                     json!({"name":name,"settings":settings,"tracks":tracks}),
                 )
+            }
+            Self::ExtractSubsequence {
+                context,
+                sequence,
+                tracks,
+                start,
+                end,
+                name,
+            } => {
+                use model::subsequence::{COMMAND, Input};
+                let input = Input {
+                    sequence_id: model::EntityId::parse(sequence)?,
+                    track_ids: tracks
+                        .into_iter()
+                        .map(model::EntityId::parse)
+                        .collect::<nw_domain::Result<_>>()?,
+                    range: nw_domain::time::TimeRange {
+                        start: rational(&start)?,
+                        end: rational(&end)?,
+                    },
+                    name,
+                    source_removal: false,
+                };
+                input.validate()?;
+                context.request(COMMAND, serde_json::to_value(input)?)
             }
             Self::Inspect {
                 context,
@@ -479,6 +519,36 @@ pub(super) fn verify_move_destination() {
     assert_eq!(
         relocated.project.unwrap().expected_revision.as_deref(),
         Some("4")
+    );
+    let middle = "00000000-0000-4000-8000-000000000003";
+    let left_pair = format!("{source},{middle}");
+    let right_pair = format!("{middle},{target}");
+    let joins = ClipCommand::try_parse_from([
+        "numera-wiz",
+        "join-through-edits",
+        "--project",
+        source,
+        "--expected-revision",
+        "4",
+        "--pair",
+        right_pair.as_str(),
+        "--pair",
+        left_pair.as_str(),
+        "--replay-scope",
+        "retained-scope",
+        "--idempotency-key",
+        "join-two-cuts",
+    ])
+    .unwrap()
+    .edit
+    .prepare()
+    .unwrap();
+    assert_eq!(joins.command.id, nw_domain::projects::through_edits::JOIN);
+    assert_eq!(
+        joins.params,
+        json!({"adjacent_clip_pairs":[
+        {"left_id":middle,"right_id":target}, {"left_id":source,"right_id":middle}
+    ],"attribute_equality_policy":"exact"})
     );
     let placement = [
         "numera-wiz",

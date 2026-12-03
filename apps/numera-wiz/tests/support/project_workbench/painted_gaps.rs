@@ -1,5 +1,5 @@
-//! Tail verification for actual sequence gap buttons on the hosted X11 and Chrome fixtures.
-use super::{Driver, Graph, PAGE, id, ids, read, summary};
+//! Sequence gap verification for actual X11 and Chrome pointer and keyboard input.
+use super::{Driver, Graph, Key, Observation, PAGE, id, ids, read, summary};
 use nw_domain::{
     projects::gap_navigation::{COMMAND, Direction, Neighbor},
     time::{Rational, TimeRange},
@@ -69,25 +69,7 @@ pub(super) async fn verify<D: Driver>(driver: &mut D, graph: &Graph, viewport: &
         let after = format!("gap-{name}-playhead");
         driver.mark().await;
         let pointer = click_label(driver, &before, label, BLOCK_TEXT).await;
-        let observed = driver.observed(COMMAND).await;
-        assert_eq!(observed.code, "OK", "{label}");
-        assert!(observed.receipt.is_none(), "Gap seeking is a query");
-        if driver.browser() {
-            let result = observed
-                .navigated_gap
-                .as_ref()
-                .expect("Chrome gap wire observation");
-            assert_eq!(result.project_id.as_str(), graph.project);
-            assert_browser_gap(result, graph, from, direction, expected);
-        } else {
-            assert!(observed.navigated_gap.is_none());
-        }
-        let visible = format!(
-            "Playhead at {}/{} seconds.",
-            expected.start.numerator(),
-            expected.start.denominator()
-        );
-        wait_for_status(driver, &after, &visible).await;
+        let observed = verify_query(driver, graph, from, direction, expected, &after).await;
         actions.push(json!({
             "button":label, "pointer":pointer,
             "query":observed.evidence(COMMAND), "wire_neighbor":observed.navigated_gap,
@@ -115,6 +97,100 @@ pub(super) async fn verify<D: Driver>(driver: &mut D, graph: &Graph, viewport: &
         "actions":actions,
         "oracle":"Actual Linux window or Chrome clicks located from painted labels, correlated owner query, and each exact painted playhead. Browser additionally retains its canonical query result."
     }));
+
+    let keyboard = verify_shortcuts(driver, graph, first, second).await;
+    let head_after_shortcuts = verify_head(driver, graph).await;
+    assert_ne!(head_after, head_after_shortcuts);
+    let after_shortcuts = summary(driver, graph).await;
+    assert_eq!(committed_after["history"], after_shortcuts["history"]);
+    assert_eq!(job_ids(driver).await, jobs_before);
+    driver.write("gap-navigation-keyboard", &json!({
+        "schema_version":1, "identity":driver.metadata(), "project":graph.project,
+        "sequence":graph.sequence, "revision":graph.revision, "history":after_shortcuts["history"],
+        "keyboard":keyboard, "project_unchanged":true, "producer_job_count_unchanged":jobs_before.len(),
+        "current_head_catalog_snapshots":{"before":head_after,"after":head_after_shortcuts},
+    }));
+}
+
+async fn verify_shortcuts<D: Driver>(
+    driver: &mut D,
+    graph: &Graph,
+    first: TimeRange,
+    second: TimeRange,
+) -> Value {
+    // The fixed hosted viewport has an empty central region below all three lanes.
+    let focus_pointer = (945, 650);
+    driver.click(focus_pointer.0, focus_pointer.1).await;
+    let focus = "gap-shortcut-timeline-focused";
+    wait_for_status(driver, focus, &playhead_label(first.start)).await;
+
+    let mut actions = Vec::with_capacity(2);
+    for (key, chord, capture, from, direction, expected) in [
+        (
+            Key::ShiftSemicolon,
+            "Shift+Semicolon",
+            "gap-shortcut-next",
+            first.start,
+            Direction::Next,
+            second,
+        ),
+        (
+            Key::CtrlShiftSemicolon,
+            "Ctrl+Shift+Semicolon",
+            "gap-shortcut-previous",
+            second.start,
+            Direction::Previous,
+            first,
+        ),
+    ] {
+        driver.mark().await;
+        driver.key(key).await;
+        let observed = verify_query(driver, graph, from, direction, expected, capture).await;
+        actions.push(json!({
+            "chord":chord, "query":observed.evidence(COMMAND),
+            "wire_neighbor":observed.navigated_gap, "expected_source_anchor":from,
+            "expected_gap":expected, "painted_playhead":expected.start,
+            "playhead_png":driver.screenshot_path(capture).file_name().unwrap(),
+        }));
+    }
+    json!({
+        "timeline_focus_pointer":focus_pointer,
+        "timeline_focus_png":driver.screenshot_path(focus).file_name().unwrap(),
+        "actions":actions
+    })
+}
+
+fn playhead_label(at: Rational) -> String {
+    format!(
+        "Playhead at {}/{} seconds.",
+        at.numerator(),
+        at.denominator()
+    )
+}
+
+async fn verify_query<D: Driver>(
+    driver: &mut D,
+    graph: &Graph,
+    from: Rational,
+    direction: Direction,
+    expected: TimeRange,
+    capture: &str,
+) -> Observation {
+    let observed = driver.observed(COMMAND).await;
+    assert_eq!(observed.code, "OK", "{capture}");
+    assert!(observed.receipt.is_none(), "Gap seeking is a query");
+    if driver.browser() {
+        let result = observed
+            .navigated_gap
+            .as_ref()
+            .expect("Chrome gap wire observation");
+        assert_eq!(result.project_id.as_str(), graph.project);
+        assert_browser_gap(result, graph, from, direction, expected);
+    } else {
+        assert!(observed.navigated_gap.is_none());
+    }
+    wait_for_status(driver, capture, &playhead_label(expected.start)).await;
+    observed
 }
 
 fn fixture_boundary(graph: &Graph, viewport: &Value) -> Rational {

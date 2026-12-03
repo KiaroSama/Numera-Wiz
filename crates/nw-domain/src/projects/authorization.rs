@@ -94,6 +94,7 @@ pub fn requirements(command: &str) -> Option<AuthorizationRequirements> {
         | crate::projects::asset_log::INSPECT
         | crate::projects::relink::REVIEW
         | crate::projects::captions::EXPORT
+        | crate::projects::captions::EXPORT_VTT
         | "sequences.inspect"
         | crate::projects::clipboard::COPY
         | "markers.wave_projection"
@@ -134,6 +135,7 @@ pub fn requirements(command: &str) -> Option<AuthorizationRequirements> {
         | crate::projects::captions::ADD
         | crate::projects::captions::MOVE
         | "sequences.create"
+        | crate::projects::subsequence::COMMAND
         | "clips.place"
         | "clips.place_patched"
         | crate::projects::import_place::COMMAND
@@ -144,6 +146,7 @@ pub fn requirements(command: &str) -> Option<AuthorizationRequirements> {
         | "clips.unlink"
         | "clips.split"
         | "clips.join_through_edit"
+        | crate::projects::through_edits::JOIN
         | "clips.trim"
         | "clips.slip"
         | "clips.roll"
@@ -195,6 +198,7 @@ pub fn requirements(command: &str) -> Option<AuthorizationRequirements> {
             | crate::projects::asset_log::INSPECT
             | crate::projects::relink::REVIEW
             | crate::projects::captions::EXPORT
+            | crate::projects::captions::EXPORT_VTT
             | "timeline.preview_frame"
             | crate::preview::FRAME_EXPORT_COMMAND
             | crate::gif_export::COMMAND

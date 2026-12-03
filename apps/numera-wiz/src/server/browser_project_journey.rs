@@ -169,6 +169,8 @@ impl shared::Driver for BrowserProjects<'_> {
             shared::Key::CtrlShiftEnter => Some(&["\u{E009}", "\u{E008}", "\u{E007}"]),
             shared::Key::CtrlZ => Some(&["\u{E009}", "z"]),
             shared::Key::CtrlShiftZ => Some(&["\u{E009}", "\u{E008}", "z"]),
+            shared::Key::ShiftSemicolon => Some(&["\u{E008}", ";"]),
+            shared::Key::CtrlShiftSemicolon => Some(&["\u{E009}", "\u{E008}", ";"]),
             _ => None,
         };
         if let Some(keys) = chord {
@@ -197,7 +199,9 @@ impl shared::Driver for BrowserProjects<'_> {
                 shared::Key::CtrlEnter
                 | shared::Key::CtrlShiftEnter
                 | shared::Key::CtrlZ
-                | shared::Key::CtrlShiftZ => unreachable!(),
+                | shared::Key::CtrlShiftZ
+                | shared::Key::ShiftSemicolon
+                | shared::Key::CtrlShiftSemicolon => unreachable!(),
             };
             browser_key(self.client, self.base, self.route, value).await;
         }

@@ -17,6 +17,8 @@ records the separate runtime dependency closure in Cargo.lock.
   [Pinned craft-libs source](https://github.com/storytold/craft-libs/tree/dc6adc3fbd9cf39e4a8210f94106a5b0c3e26e17)
 - EffectCraft, Vidonex, codecs/build sources and manuals: retained original
   notices/licenses in their respective archived directories and manifests.
+- Numera Video Sub Finder (GPL-3.0-or-later) guides the WebVTT cue formatting and
+  literal-text checks. [Pinned caption exporter](https://github.com/KiaroSama/Numera-Video-Sub-Finder/blob/4f96ee7fc53c391c9209a7c23d8842a5478598df/crates/core/src/export.rs) · [Donor license](https://github.com/KiaroSama/Numera-Video-Sub-Finder/blob/4f96ee7fc53c391c9209a7c23d8842a5478598df/LICENSE)
 - FFmpeg manuals/source: corresponding GPL/LGPL license files are preserved in
   docs/vendor/ffmpeg/n9.0.2 and the original source archive. No FFmpeg binary is
   redistributed by this initial source commit; portable component closure remains

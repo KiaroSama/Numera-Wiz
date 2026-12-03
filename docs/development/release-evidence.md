@@ -38,6 +38,20 @@ candidate manifest, CPU fixture corpus, and an identity manifest. The run
 summary provides that manifest's SHA-256.
 Configure the `owner-qualification` deployment environment before dispatch.
 
+The bundle also retains `owner-qualification-inputs.json`. Its protected
+manifest pins the expected input digest for the packaged Windows CPU
+reference. That digest covers the exact application, profile, harness and
+prepared H.264 fixture, including the independent decoded reference. It also
+covers the source-owned software encode settings, presentation ticks and
+pixel fidelity bounds. The owner harness and protected importer both verify
+the prepared inputs before relying on the resulting receipt. The runtime
+command plan has a separate digest.
+
+The same file pins inputs for a supplementary owned native window and Job
+closure observation. The complete desktop startup and CPU baseline remains
+among the open product cases. The file records expected inputs before an
+owner run and carries no passed cases or release qualification.
+
 On the Windows x64 owner PC, use the single verified download-and-run command.
 [Owner GPU preflight in PowerShell](owner-hardware-invocation.md)
 
@@ -139,8 +153,9 @@ beside the preflight receipt and report in the same evidence commit. Supply
 `cpu_reference_sha256`. The protected import retains
 `numera-owner-packaged-cpu-reference-receipt` only after verifying the exact
 Windows candidate, fixture, software encode, output clock and pixel comparison,
-and private owner Job closure. The receipt covers this single Windows x64 CLI
-case. Release qualification is checked separately.
+and private owner Job closure. The receipt binds that observation to the
+candidate-issued CPU input digest and covers this single Windows x64 CLI case.
+Release qualification is checked separately.
 
 ### Promotion evidence
 

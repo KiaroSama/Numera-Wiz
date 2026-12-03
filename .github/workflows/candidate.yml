@@ -112,6 +112,11 @@ jobs:
           $application = Join-Path $env:RUNNER_TEMP 'numera-owner-application'
           $fixtureRoot = Join-Path $bundle 'fixtures'
           $applicationFixtures = Join-Path $env:RUNNER_TEMP 'numera-owner-application-fixtures'
+          $policyPath = Join-Path $bundle 'owner-preflight-policy.json'
+          & $harness --write-preflight-policy $policyPath
+          if ($LASTEXITCODE -ne 0) {
+            throw 'Could not record the source-owned hardware preflight policy.'
+          }
           Expand-Archive -LiteralPath $zip.FullName -DestinationPath $application
           & $harness --prepare-decode-fixtures $candidatePath $candidateDigest $application $fixtureRoot `
             (Join-Path $env:RUNNER_TEMP 'numera-fixture-state') $applicationFixtures
@@ -125,13 +130,9 @@ jobs:
             throw 'The preflight package identity does not match the immutable candidate.'
           }
           Copy-Item -LiteralPath $package.FullName (Join-Path $bundle 'portable-package.json')
-          $policyPath = Join-Path $bundle 'owner-preflight-policy.json'
-          & $harness --write-preflight-policy $policyPath
-          if ($LASTEXITCODE -ne 0) {
-            throw 'Could not record the source-owned hardware preflight policy.'
-          }
           $policyDigest = (Get-FileHash -LiteralPath $policyPath -Algorithm SHA256).Hash.ToLowerInvariant()
           $fixtureDigest = (Get-FileHash (Join-Path $fixtureRoot 'decode-fixtures.json') -Algorithm SHA256).Hash.ToLowerInvariant()
+          $caseInputsDigest = (Get-FileHash -LiteralPath (Join-Path $bundle 'owner-qualification-inputs.json') -Algorithm SHA256).Hash.ToLowerInvariant()
           $applicationFixturesManifest = Join-Path $applicationFixtures 'owner-application-fixtures.json'
           $manifestFile = Get-Item -LiteralPath $applicationFixturesManifest
           $contenderFile = Get-Item -LiteralPath (Join-Path $applicationFixtures 'application-contender-h264-720p.mkv')
@@ -152,6 +153,7 @@ jobs:
             decode_fixtures_sha256 = $fixtureDigest
             application_fixtures_sha256 = $applicationFixturesDigest
             device_policy_sha256 = $policyDigest
+            owner_case_inputs_sha256 = $caseInputsDigest
             scope = 'owner_nvenc_nvdec_preflight'
           } | ConvertTo-Json | Set-Content (Join-Path $bundle 'owner-preflight-manifest.json') -Encoding utf8
           $bundleDigest = (Get-FileHash (Join-Path $bundle 'owner-preflight-manifest.json') -Algorithm SHA256).Hash.ToLowerInvariant()

@@ -224,6 +224,16 @@ pub(super) async fn verify(directory: &Path) {
         nvdec::source_bytes(&asset, 0).unwrap(),
         std::fs::metadata(&source).unwrap().len()
     );
+    let hevc = nvdec::Profile::HevcMainMatroska;
+    assert!(hevc.accepts_probe_profile(&json!("Main")) && hevc.accepts_probe_profile(&json!("1")));
+    assert!(hevc.accepts_probe_profile(&json!(1)));
+    assert!(
+        !hevc.accepts_probe_profile(&json!("Main 10")) && !hevc.accepts_probe_profile(&json!("2"))
+    );
+    assert_eq!(
+        hevc.source_bytes(&asset, 0).unwrap_err().code,
+        "VIDEO_DECODE_UNSUPPORTED"
+    );
 
     let mut input = FrameInput {
         asset_id: asset.id.clone(),
@@ -282,6 +292,24 @@ pub(super) async fn verify(directory: &Path) {
     let (guarded, status) = typed_cli(&cli, &asset, true, true).await;
     assert_eq!(status, exit, "{guarded}");
     assert_same_response(guarded, scoped_error.clone());
+    let (guarded_hevc, status) = cli
+        .human(&[
+            "--access-profile",
+            PROFILE,
+            "media",
+            "preview-frame",
+            "--asset",
+            &asset.id,
+            "--stream",
+            "0",
+            "--gpu-device",
+            DEVICE,
+            "--gpu-profile",
+            "hevc-main",
+        ])
+        .await;
+    assert_eq!(status, exit, "{guarded_hevc}");
+    assert_same_response(guarded_hevc, scoped_error.clone());
     let (scoped_cpu, status) = typed_cli(&cli, &asset, true, false).await;
     assert_eq!(status, 0, "{scoped_cpu}");
     assert_same_response(scoped_cpu, baseline.clone());

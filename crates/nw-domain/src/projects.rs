@@ -29,6 +29,7 @@ pub mod relink;
 pub mod reverse_match;
 pub mod source_availability;
 pub mod source_timecode;
+pub mod subsequence;
 pub mod through_edits;
 pub mod transitions;
 pub mod views;

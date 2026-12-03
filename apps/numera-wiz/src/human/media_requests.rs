@@ -109,6 +109,7 @@ pub(super) fn media(command: Media) -> Result<Request> {
             stream,
             frame,
             gpu_device,
+            gpu_profile,
         } => {
             let input = nw_domain::preview::FrameInput {
                 asset_id: asset,
@@ -116,7 +117,12 @@ pub(super) fn media(command: Media) -> Result<Request> {
                 frame,
                 compute: gpu_device
                     .as_deref()
-                    .map(nw_domain::preview::nvdec::ComputePolicy::required)
+                    .map(|device| {
+                        nw_domain::preview::nvdec::ComputePolicy::required_profile(
+                            device,
+                            gpu_profile.unwrap_or(PreviewGpuProfile::H264).into(),
+                        )
+                    })
                     .transpose()?,
             };
             query("media.preview_frame", serde_json::to_value(input)?)

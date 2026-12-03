@@ -228,6 +228,9 @@ impl Service {
                     "sequences.create" => {
                         ProjectEditIntent::Sequence(commands::parse(request.params.clone())?)
                     }
+                    domain::subsequence::COMMAND => ProjectEditIntent::ExtractSubsequence(
+                        commands::parse(request.params.clone())?,
+                    ),
                     "clips.place" => {
                         let input: PlaceInput = commands::parse(request.params.clone())?;
                         let source = match &input.source {
@@ -472,6 +475,9 @@ impl Service {
                     "clips.join_through_edit" => {
                         ProjectEditIntent::JoinThroughEdit(commands::parse(request.params.clone())?)
                     }
+                    domain::through_edits::JOIN => ProjectEditIntent::JoinThroughEdits(
+                        commands::parse(request.params.clone())?,
+                    ),
                     "clips.trim" => {
                         ProjectEditIntent::Trim(commands::parse(request.params.clone())?)
                     }
@@ -558,6 +564,7 @@ impl Service {
                     | ProjectEditIntent::SetClipLocked(_)
                     | ProjectEditIntent::Trim(_)
                     | ProjectEditIntent::JoinThroughEdit(_)
+                    | ProjectEditIntent::JoinThroughEdits(_)
                     | ProjectEditIntent::Slip(_)
                     | ProjectEditIntent::Roll(_)
                     | ProjectEditIntent::Slide(_)

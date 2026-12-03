@@ -225,6 +225,12 @@ pub(super) async fn compare_and_retain(root: &Path, stdio: Observation, http: Ob
     let evidence = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/interface-evidence");
     let raw = std::fs::read(evidence.join("mcp-list-tools-wire.json")).unwrap();
     assert!(raw.len() <= nw_domain::commands::MAX_RESULT_BYTES);
+    let mut static_catalog = cli.clone();
+    let authorization = static_catalog
+        .as_object_mut()
+        .unwrap()
+        .remove("authorization")
+        .unwrap();
     let receipt = json!({
         "schema_version":1,
         "scope":"scoped_cli_and_mcp_discovery",
@@ -242,6 +248,8 @@ pub(super) async fn compare_and_retain(root: &Path, stdio: Observation, http: Ob
         "profile":"agent",
         "registry_fingerprint":cli["registry_fingerprint"],
         "catalog_command_count":ids.len(),
+        "static_catalog_sha256":normalized_sha256(&static_catalog),
+        "authorization_sha256":normalized_sha256(&authorization),
         "schema_sample_id":SAMPLE,
         "sample_mcp_input_params_sha256":normalized_sha256(&canonical_params),
         "cli":{

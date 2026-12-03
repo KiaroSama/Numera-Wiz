@@ -13,6 +13,8 @@ pub(super) fn observe(executable: &Path, expected: &[u8; 32], output: &Path) -> 
         }) => json!({
             "status":"supported_and_passed",
             "same_owned_visible_top_level_window_twice":true,
+            "initial_owner_command":"assets.list",
+            "initial_owner_command_code":"OK",
             "primary_signaled":true,
             "active_processes":0,
             "owned_visible_window_absent_after_closure":true,
@@ -28,6 +30,9 @@ pub(super) fn observe(executable: &Path, expected: &[u8; 32], output: &Path) -> 
         }
         Ok(NativeWindowObservation::NoOwnedWindow) => {
             json!({"status":"not_run","reason":"no_owned_window_within_startup_budget"})
+        }
+        Ok(NativeWindowObservation::NoInitialOwnerCommand) => {
+            json!({"status":"supported_but_failed","reason":"owned_editor_window_without_initial_owner_command"})
         }
         Ok(NativeWindowObservation::ApplicationExited) => {
             json!({"status":"not_run","reason":"application_exited_before_window"})

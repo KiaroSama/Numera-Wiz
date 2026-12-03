@@ -143,6 +143,7 @@ pub fn refine(command: &str, mut schema: Value) -> Value {
         | crate::projects::source_availability::COMMAND
         | crate::projects::source_timecode::UPDATE
         | crate::projects::captions::EXPORT
+        | crate::projects::captions::EXPORT_VTT
         | crate::projects::captions::UPDATE
         | crate::projects::captions::SPLIT
         | crate::projects::captions::RETIME
@@ -216,6 +217,10 @@ pub fn refine(command: &str, mut schema: Value) -> Value {
             ]);
             field(&mut schema, "stream_index")["maximum"] = json!(u32::MAX);
         }
+        crate::projects::subsequence::COMMAND => {
+            field(&mut schema, "source_removal")["const"] = json!(false);
+            label(field(&mut schema, "name"));
+        }
         "clips.move" => {
             bounded_array(&mut schema, "clip_ids", 1, 128);
             enumeration(&mut schema, "collision", &["reject"]);
@@ -271,7 +276,8 @@ pub fn refine(command: &str, mut schema: Value) -> Value {
         | "interchange.aaf.import"
         | "interchange.omf.import"
         | "interchange.otio.import"
-        | "clips.join_through_edit" => {} // Typed parameters.
+        | "clips.join_through_edit"
+        | crate::projects::through_edits::JOIN => {} // Typed parameters.
         "clips.split" => enumeration(&mut schema, "link_policy", &["expand"]),
         "clips.remove" => {
             bounded_array(&mut schema, "clip_ids", 1, 128);
