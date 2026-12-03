@@ -9,6 +9,8 @@ mod painted_gaps;
 mod track_input;
 #[path = "project_workbench/track_lanes.rs"]
 mod track_lanes;
+#[path = "project_workbench/track_removal.rs"]
+mod track_removal;
 use clip_groups::clip_group_journey;
 use nw_domain::commands::{ProjectRef, Request, Response};
 use serde_json::{Value, json};
@@ -20,7 +22,7 @@ pub const REVIEW_CLEANUP_BUTTON: (u32, u32) = (331, 694);
 const TIMELINE_TOOLBAR_Y: u32 = 130;
 const SOURCE_TABS_Y: u32 = 145;
 const PAGE: usize = 128;
-const PROJECT_COMMANDS: [&str; 13] = [
+const PROJECT_COMMANDS: [&str; 14] = [
     "projects.list",
     "projects.create",
     "projects.inspect",
@@ -32,6 +34,7 @@ const PROJECT_COMMANDS: [&str; 13] = [
     "clips.remove",
     "clips.link",
     "clips.unlink",
+    nw_domain::projects::track_remove::COMMAND,
     "history.undo",
     "history.redo",
 ];
@@ -53,6 +56,7 @@ pub fn project_mutation(command: &str) -> bool {
             | "history.undo"
             | "history.redo"
             | "timeline.remove_gap"
+            | nw_domain::projects::track_remove::COMMAND
     )
 }
 #[derive(Clone, Copy)]
@@ -565,6 +569,7 @@ pub async fn run<D: Driver>(driver: &mut D, name: &str) {
     let solid = entity(driver, &graph, &source_id).await;
     assert_eq!(solid["source_kind"], "solid_color");
     assert_eq!(solid["rgba"], json!([0.2, 0.4, 0.8, 1.0]));
+    track_removal::verify(driver, &mut graph, &initial, &solid).await;
     let moved = move_selected(driver, true).await;
     assert_eq!(moved.code, "OK", "clips.move");
     driver.loaded(8).await;

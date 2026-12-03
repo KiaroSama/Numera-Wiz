@@ -1,6 +1,7 @@
 //! Candidate helper protocol for observing one inherited Windows process.
 mod windows;
 
+pub use super::gpu_device::{NvidiaFreeMemory, observe_nvidia_free_memory};
 pub use super::media_session::{WddmCapture, WddmPreflightTarget};
 use nw_domain::execution::wddm_probe::encode_reply;
 pub use nw_domain::execution::wddm_probe::{

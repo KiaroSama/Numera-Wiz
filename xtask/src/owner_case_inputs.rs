@@ -2,13 +2,19 @@
 
 use crate::preflight_contract::{FRAMES, HEIGHT, MAX_FRAME_MSE, MAX_SAMPLE_ERROR, WIDTH};
 use anyhow::{Context, Result, ensure};
-use nw_domain::commands::decode_json;
+use nw_domain::commands::{Response, decode_json};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{fs, fs::File, io::Read, path::Path};
 
 pub(crate) const FILE: &str = "owner-qualification-inputs.json";
 pub(crate) const CPU_CASE: &str = "application_cpu_only_reference";
+pub(crate) const GPU_REJECTION_CASE: &str = "application_gpu_required_rejection";
+pub(crate) const GPU_REJECTION_INPUT: &str = "gpu_required_rejection";
+pub(crate) const GPU_REJECTION_REQUEST_ID: &str = "owner-gpu-required-rejection-v1";
+pub(crate) const GPU_REJECTION_DEVICE: &str = "GPU-8932f937-d72c-4106-c12f-20bd9faed9f6";
+const GPU_REJECTION_CODE: &str = "GPU_ROUTE_UNAVAILABLE";
+const GPU_REJECTION_FIELD: &str = "settings.compute.device";
 pub(crate) const CPU_TICKS: [u64; FRAMES] = [0, 42, 83, 125, 167, 208];
 const NATIVE_SUPPLEMENT: &str = "application_windows_x64_native_window_startup_owned_closure";
 const CASE_POLICY: &[u8] = include_bytes!("../../ci/qualification/owner-gpu-cases.json");
@@ -43,29 +49,64 @@ fn selected<'a>(rows: &'a [Value], id: &str) -> Result<&'a Value> {
     Ok(entry)
 }
 
-fn cpu_case(policy: &Value) -> Result<&Value> {
+fn product_case<'a>(policy: &'a Value, case_id: &str, backend: &str) -> Result<&'a Value> {
     let cases = policy["cases"]
         .as_array()
         .context("Expected source-owned product cases")?;
-    let cpu = selected(cases, CPU_CASE)?;
+    let case = selected(cases, case_id)?;
     ensure!(
         policy["schema_version"] == 1
             && policy["scope"] == "owner_gpu_product_qualification"
-            && cpu["required"] == true
-            && cpu["suite"] == "owner-gpu-qualification"
-            && cpu["platform"] == "windows-x64"
-            && cpu["surface"] == "cli"
-            && cpu["backend"] == "software"
-            && cpu["scope"] == "packaged_application",
-        "The CPU input recipe does not match the source-owned product case"
+            && case["required"] == true
+            && case["suite"] == "owner-gpu-qualification"
+            && case["platform"] == "windows-x64"
+            && case["surface"] == "cli"
+            && case["backend"] == backend
+            && case["scope"] == "packaged_application",
+        "The input recipe does not match the source-owned product case"
     );
     identity(policy, "mandate_sha256")?;
-    Ok(cpu)
+    Ok(case)
+}
+
+pub(crate) fn validate_gpu_rejection(response: &Response) -> Result<()> {
+    ensure!(
+        !response.ok
+            && response.request_id == GPU_REJECTION_REQUEST_ID
+            && response.receipt_id.is_none()
+            && response.result.is_none()
+            && response
+                .error
+                .as_ref()
+                .is_some_and(|error| error.code == GPU_REJECTION_CODE
+                    && error.field.as_deref() == Some(GPU_REJECTION_FIELD)
+                    && !error.retryable),
+        "Packaged application did not return the exact strict GPU refusal"
+    );
+    Ok(())
+}
+
+fn gpu_rejection_recipe() -> Value {
+    json!({
+        "command":{"id":"media.encode","version":1},
+        "request_id":GPU_REJECTION_REQUEST_ID,
+        "settings":{
+            "video_stream":0, "container":"matroska", "preset":"balanced", "audio":{"kind":"drop"},
+            "picture":{"flip_horizontal":true},
+            "compute":{"mode":"gpu_required", "device":GPU_REJECTION_DEVICE,
+                "stages":["encode"],"profile":"h264_nvenc_cqp18"}
+        },
+        "expected_refusal":{"code":GPU_REJECTION_CODE,"field":GPU_REJECTION_FIELD,"retryable":false},
+        "software_reference_case":CPU_CASE,
+        "selected_device_review_required":true,
+        "job_admission_must_be_unchanged":true, "output_must_be_absent":true,
+        "owner_must_close":true,
+    })
 }
 
 pub(crate) fn cpu_policy_identity() -> Result<Value> {
     let policy = decode_json(CASE_POLICY)?;
-    let case = cpu_case(&policy)?;
+    let case = product_case(&policy, CPU_CASE, "software")?;
     Ok(json!({
         "case":case, "policy_sha256":sha256(CASE_POLICY),
         "case_sha256":sha256(&serde_json::to_vec(case)?), "mandate_sha256":policy["mandate_sha256"],
@@ -73,6 +114,15 @@ pub(crate) fn cpu_policy_identity() -> Result<Value> {
 }
 
 pub(crate) fn build(candidate: &Value, bundle: &Value, fixtures: &Value) -> Result<Value> {
+    case_inputs(candidate, bundle, fixtures, true)
+}
+
+fn case_inputs(
+    candidate: &Value,
+    bundle: &Value,
+    fixtures: &Value,
+    include_gpu_rejection: bool,
+) -> Result<Value> {
     let target = &candidate["owner_target"];
     ensure!(
         candidate["schema_version"] == 1
@@ -94,7 +144,7 @@ pub(crate) fn build(candidate: &Value, bundle: &Value, fixtures: &Value) -> Resu
     }
 
     let policy = decode_json(CASE_POLICY)?;
-    let cpu = cpu_case(&policy)?;
+    let cpu = product_case(&policy, CPU_CASE, "software")?;
     let cases = policy["cases"]
         .as_array()
         .context("Expected source-owned product cases")?;
@@ -138,10 +188,12 @@ pub(crate) fn build(candidate: &Value, bundle: &Value, fixtures: &Value) -> Resu
     let native_input = json!({"identities":identities,"recipe":recipes["native_window"]});
     let unresolved = cases
         .iter()
-        .filter(|case| case["id"] != CPU_CASE)
+        .filter(|case| {
+            case["id"] != CPU_CASE && (!include_gpu_rejection || case["id"] != GPU_REJECTION_CASE)
+        })
         .map(|case| &case["id"])
         .collect::<Vec<_>>();
-    Ok(json!({
+    let mut plan = json!({
         "schema_version":1, "scope":"partial_owner_product_case_inputs",
         "candidate_sha256":bundle["candidate_sha256"], "settings_sha256":settings_sha256,
         "release_qualified":false,
@@ -154,7 +206,18 @@ pub(crate) fn build(candidate: &Value, bundle: &Value, fixtures: &Value) -> Resu
             "input_sha256":sha256(&serde_json::to_vec(&native_input)?), "status":"owner_run_pending"
         },
         "unresolved_product_input_ids":unresolved
-    }))
+    });
+    if include_gpu_rejection {
+        let case = product_case(&policy, GPU_REJECTION_CASE, "nvidia-cuda")?;
+        let input = json!({
+            "identities":identities, "policy":case, "recipe":gpu_rejection_recipe(), "fixture":fixture,
+        });
+        plan[GPU_REJECTION_INPUT] = json!({
+            "input":input, "input_sha256":sha256(&serde_json::to_vec(&input)?),
+            "status":"owner_run_pending"
+        });
+    }
+    Ok(plan)
 }
 
 fn read_file(path: &Path, maximum: u64) -> Result<Vec<u8>> {
@@ -191,7 +254,12 @@ pub(crate) fn verify(
         "The protected case inputs or fixture corpus differ from the preflight manifest"
     );
     let document = decode_json(input)?;
-    let expected = build(candidate, bundle, &decode_json(fixtures)?)?;
+    let expected = case_inputs(
+        candidate,
+        bundle,
+        &decode_json(fixtures)?,
+        document.get(GPU_REJECTION_INPUT).is_some(),
+    )?;
     ensure!(
         document == expected,
         "Protected case inputs differ from the expected recipe"

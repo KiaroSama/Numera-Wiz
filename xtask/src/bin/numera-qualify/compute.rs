@@ -22,6 +22,10 @@ use tokio_util::sync::CancellationToken;
 mod reference;
 pub(super) use reference::{exercise as exercise_reference, record as record_reference};
 
+#[path = "compute/required_rejection.rs"]
+mod required_rejection;
+pub(super) use required_rejection::record as record_required_rejection;
+
 const CPU_FIXTURE: &str = "h264_8bit.mkv";
 const JSON_LIMIT: usize = 1024 * 1024;
 

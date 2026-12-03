@@ -220,6 +220,7 @@ impl project_workbench::Driver for NativeProjects<'_> {
                             | "clips.unlink"
                             | "history.undo"
                             | "history.redo"
+                            | nw_domain::projects::track_remove::COMMAND
                     )
                 {
                     assert!(

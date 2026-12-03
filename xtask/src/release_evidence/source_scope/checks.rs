@@ -1,5 +1,8 @@
 //! Hosted conformance checks over the pinned source corpus and synthetic claims.
-use super::{load, obligation_report, verify_claims};
+use super::{
+    EFFECTS, EffectOutcome, Scope, effect_subjects, load, obligation_report, read_pinned,
+    verify_claims,
+};
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, path::Path};
@@ -83,5 +86,146 @@ pub(super) fn run(root: &Path) -> Result<()> {
             "Source route changed: {id}"
         );
     }
+    effect_ledger_policy(root, &requirements)
+}
+
+fn effect_ledger_policy(root: &Path, scope: &Scope) -> Result<()> {
+    const SUBJECT: &str = "nw.audio.cleanup.dereverb";
+    const UNAVAILABLE: &str = "B:filmcraft:dereverb:nw.audio.cleanup.dereverb";
+    const SUPPORTED_ALIAS: &str = "synthetic:supported-alias";
+    const BOUNDARY: &str =
+        "Late-reverberation suppression using a delayed spectral reverberation model.";
+    let declarations = effect_subjects(scope);
+    ensure!(
+        declarations.len() == 481
+            && declarations
+                .iter()
+                .filter(|row| row["required_qualification_status"] == "unavailable")
+                .count()
+                == 20,
+        "Pinned effect subjects or unavailable boundaries changed"
+    );
+    let unavailable = json!({"category":"unsupported_semantics", "boundary":BOUNDARY});
+    ensure!(
+        declarations.iter().any(|row| row["subject_id"] == SUBJECT
+            && row["subject_kind"] == "capability"
+            && row["permitted_unavailability"] == json!([unavailable])),
+        "Expected the exact pinned unsupported effect boundary"
+    );
+    ensure!(
+        read_pinned(
+            &root.join("docs/research-pack"),
+            (EFFECTS.0, &"0".repeat(64))
+        )
+        .is_err(),
+        "An incorrect source digest cannot declare an unavailable effect"
+    );
+
+    let unsupported = scope[UNAVAILABLE].clone();
+    let mut supported = unsupported.clone();
+    supported.effect_outcome = Some(EffectOutcome::Pass);
+    let routes = BTreeMap::from([
+        (UNAVAILABLE.into(), unsupported),
+        (SUPPORTED_ALIAS.into(), supported),
+    ]);
+    let tracked = effect_subjects(&routes);
+    ensure!(
+        tracked.len() == 1 && tracked[0]["required_qualification_status"] == "qualified",
+        "An admitted alias makes that capability require qualification"
+    );
+
+    let candidate = "a".repeat(64);
+    let input = "b".repeat(64);
+    let artifact = "c".repeat(64);
+    let run = "https://github.com/KiaroSama/Numera-Wiz/actions/runs/42";
+    let make_case = |source, surface, variant, outcome| {
+        json!({
+            "key": {"subject_id":SUBJECT,"variant":variant,"platform":"linux-x64","browser":"none",
+                "backend":"software","surface":surface,"suite":"synthetic-policy-check","fixture":"fixture",
+                "input_sha256":input},
+            "required_outcome": outcome, "source_obligations":[source]
+        })
+    };
+    let mut cases = Vec::new();
+    for &surface in scope[UNAVAILABLE].surfaces {
+        let mut rejected = make_case(UNAVAILABLE, surface, SUBJECT, "documented_unavailable");
+        rejected["unavailability"] = unavailable.clone();
+        cases.push(rejected);
+        cases.push(make_case(
+            SUPPORTED_ALIAS,
+            surface,
+            "nw.audio.cleanup.dereverb/supported",
+            "pass",
+        ));
+    }
+    let required = json!({"schema_version":1, "candidate_sha256":candidate, "cases":cases});
+    verify_claims(&routes, &required)?;
+
+    let mut conflicting = required.clone();
+    conflicting["cases"][0]["source_obligations"] = json!([UNAVAILABLE, SUPPORTED_ALIAS]);
+    ensure!(
+        verify_claims(&routes, &conflicting).is_err(),
+        "A refusal cannot qualify an admitted alias"
+    );
+    let mut undeclared = required.clone();
+    undeclared["cases"][0]["unavailability"]["boundary"] = json!("Any audio cleanup");
+    ensure!(
+        verify_claims(&routes, &undeclared).is_err(),
+        "An unpinned semantic boundary cannot qualify"
+    );
+    let mut spoofed = required.clone();
+    spoofed["cases"][0]["key"]["subject_id"] = json!("nw.audio.cleanup.untracked");
+    ensure!(
+        verify_claims(&routes, &spoofed).is_err(),
+        "An effect obligation cannot move to a different subject"
+    );
+    let mut incomplete = required.clone();
+    incomplete["cases"]
+        .as_array_mut()
+        .context("Effect required cases")?
+        .remove(1);
+    ensure!(
+        verify_claims(&routes, &incomplete).is_err(),
+        "An admitted alias must retain every source surface"
+    );
+
+    let rows = required["cases"].as_array().context("Effect required cases")?.iter().map(|case| {
+        let mut actual = json!({"key":case["key"],"source_obligations":case["source_obligations"],"status":"pass",
+            "outcome":case["required_outcome"],"artifact_sha256":artifact,"ci_run_url":run,
+            "runner_version":"synthetic-policy-check","assertions":["synthetic assertion"],"evidence_location":"self-check"});
+        if let Some(boundary) = case.get("unavailability") {
+            actual["unavailability"] = boundary.clone();
+        }
+        actual
+    }).collect::<Vec<_>>();
+    let observed = json!({"schema_version":1,"candidate_sha256":candidate,"cases":rows});
+    let ledger = json!({"schema_version":1,"candidate_sha256":candidate,"records":[{
+        "subject_id":SUBJECT,"subject_kind":"capability","status":"qualified",
+        "evidence":[{"artifact_sha256":artifact,"ci_run_url":run,"asserted_domain":"synthetic effect",
+            "observed_outcome":"synthetic outcome"}]
+    }]});
+    let validate = super::super::validate_documents;
+    validate(&required, &observed, &tracked, &ledger)?;
+    let mut incomplete = observed.clone();
+    incomplete["cases"]
+        .as_array_mut()
+        .context("Effect observed cases")?
+        .pop();
+    ensure!(
+        validate(&required, &incomplete, &tracked, &ledger).is_err(),
+        "A declared effect requires actual observations"
+    );
+    let mut wrong_status = ledger.clone();
+    wrong_status["records"][0]["status"] = json!("unavailable");
+    ensure!(
+        validate(&required, &observed, &tracked, &wrong_status).is_err(),
+        "An admitted alias rules out an unavailable ledger status"
+    );
+    let mut wrong_subject = ledger;
+    wrong_subject["records"][0]["subject_id"] = json!("nw.audio.cleanup.untracked");
+    ensure!(
+        validate(&required, &observed, &tracked, &wrong_subject).is_err(),
+        "Runtime evidence cannot declare an effect subject"
+    );
     Ok(())
 }

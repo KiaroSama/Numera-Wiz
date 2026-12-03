@@ -36,12 +36,18 @@ const SURFACES: &[&str] = &["native-gui", "browser-gui", "cli", "stdio-mcp", "ht
 const DESKTOP_TARGETS: &[&str] = &["linux-x64", "linux-arm64", "windows-x64", "windows-arm64"];
 
 #[derive(Clone)]
+enum EffectOutcome {
+    Pass,
+    Unavailable(String),
+}
+
+#[derive(Clone)]
 struct Obligation {
     subjects: Vec<String>,
     variant: String,
     surfaces: &'static [&'static str],
     platforms: &'static [&'static str],
-    must_assert_unavailable: bool,
+    effect_outcome: Option<EffectOutcome>,
 }
 
 impl Obligation {
@@ -51,8 +57,15 @@ impl Obligation {
             variant: variant.to_owned(),
             surfaces: &[],
             platforms: &[],
-            must_assert_unavailable: false,
+            effect_outcome: None,
         }
+    }
+
+    fn must_assert_unavailable(&self) -> bool {
+        matches!(
+            self.effect_outcome.as_ref(),
+            Some(EffectOutcome::Unavailable(_))
+        )
     }
 }
 
@@ -251,13 +264,25 @@ fn load(root: &Path) -> Result<Scope> {
             "canonical_capability_id",
             "additional_conditional_target_ids",
             "design_disposition",
+            "target_semantics",
         ],
         610,
-        |[donor, source, primary, conditional, disposition]| {
+        |[donor, source, primary, conditional, disposition, semantics]| {
+            let outcome = if disposition == "unsupported" {
+                ensure!(
+                    !semantics.is_empty()
+                        && semantics.trim() == semantics
+                        && !semantics.chars().any(char::is_control),
+                    "Invalid pinned unavailable effect boundary: {donor}/{source}"
+                );
+                EffectOutcome::Unavailable(semantics.into())
+            } else {
+                EffectOutcome::Pass
+            };
             for canonical in std::iter::once(primary).chain(split(conditional)) {
                 let mut rule = Obligation::route(canonical, canonical);
                 rule.surfaces = SURFACES;
-                rule.must_assert_unavailable = disposition == "unsupported";
+                rule.effect_outcome = Some(outcome.clone());
                 append(&mut scope, format!("B:{donor}:{source}:{canonical}"), rule)?;
             }
             Ok(())
@@ -345,7 +370,7 @@ fn obligation_report(scope: &Scope) -> Value {
     let obligations = scope.iter().map(|(id, route)| json!({
         "id": id, "eligible_subject_ids": route.subjects, "canonical_variant": route.variant,
         "surfaces": route.surfaces, "platforms": route.platforms,
-        "must_assert_unavailable": route.must_assert_unavailable,
+        "must_assert_unavailable": route.must_assert_unavailable(),
     })).collect::<Vec<_>>();
     json!({"schema_version": 1, "revision": "7.0", "source_sha256": pins, "obligations": obligations})
 }
@@ -366,6 +391,42 @@ fn route_matches(rule: &Obligation, subject: &str, variant: &str) -> bool {
             || variant
                 .strip_prefix(rule.variant.as_str())
                 .is_some_and(|suffix| suffix.starts_with('/') && suffix.len() > 1))
+}
+
+#[derive(Default)]
+struct EffectSubject<'a> {
+    requires_pass: bool,
+    boundaries: BTreeSet<&'a str>,
+}
+
+fn effect_subjects(scope: &Scope) -> Vec<Value> {
+    let mut subjects = BTreeMap::<&str, EffectSubject<'_>>::new();
+    for route in scope.values() {
+        let Some(outcome) = &route.effect_outcome else {
+            continue;
+        };
+        let subject = subjects.entry(&route.subjects[0]).or_default();
+        match outcome {
+            EffectOutcome::Pass => subject.requires_pass = true,
+            EffectOutcome::Unavailable(boundary) => {
+                subject.boundaries.insert(boundary);
+            }
+        }
+    }
+    subjects
+        .into_iter()
+        .map(|(id, subject)| {
+            let permitted = subject
+                .boundaries
+                .into_iter()
+                .map(|boundary| json!({"category": "unsupported_semantics", "boundary": boundary}))
+                .collect::<Vec<_>>();
+            json!({
+                "subject_id": id, "subject_kind": "capability", "permitted_unavailability": permitted,
+                "required_qualification_status": if subject.requires_pass { "qualified" } else { "unavailable" },
+            })
+        })
+        .collect()
 }
 
 fn verify_claims(scope: &Scope, required: &Value) -> Result<()> {
@@ -399,12 +460,18 @@ fn verify_claims(scope: &Scope, required: &Value) -> Result<()> {
                 route_matches(rule, subject, semantic),
                 "Evidence case uses a different canonical route for source obligation: {id}"
             );
-            if rule.must_assert_unavailable {
-                ensure!(
+            match &rule.effect_outcome {
+                Some(EffectOutcome::Pass) => ensure!(
+                    case["required_outcome"] == "pass" && case.get("unavailability").is_none(),
+                    "Source obligation requires a working effect: {id}"
+                ),
+                Some(EffectOutcome::Unavailable(boundary)) => ensure!(
                     case["required_outcome"] == "documented_unavailable"
-                        && case["unavailability"]["category"] == "unsupported_semantics",
-                    "Source obligation requires a documented unavailable boundary: {id}"
-                );
+                        && case["unavailability"]["category"] == "unsupported_semantics"
+                        && case["unavailability"]["boundary"] == boundary.as_str(),
+                    "Source obligation requires its exact documented unavailable boundary: {id}"
+                ),
+                None => (),
             }
             let item = claimed.entry(id).or_default();
             item.surfaces.insert(surface);
@@ -431,8 +498,10 @@ fn verify_claims(scope: &Scope, required: &Value) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn validate(root: &Path, required: &Value) -> Result<()> {
-    verify_claims(&load(root)?, required)
+pub(super) fn validate(root: &Path, required: &Value) -> Result<Vec<Value>> {
+    let scope = load(root)?;
+    verify_claims(&scope, required)?;
+    Ok(effect_subjects(&scope))
 }
 
 pub(super) fn self_check(root: &Path) -> Result<()> {

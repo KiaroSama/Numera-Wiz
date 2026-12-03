@@ -1,5 +1,7 @@
 //! Observe the reviewed device inside the existing encode reservation.
 use super::*;
+#[cfg(feature = "wddm-preflight")]
+use crate::process::gpu_device::{NvidiaFreeMemory, parse_free_memory};
 use crate::{
     files::DirectoryStamp,
     process::gpu_device::{
@@ -50,10 +52,9 @@ fn query_error(failure: SessionFailure) -> DomainError {
 }
 
 async fn checked_invocation(
-    device: &str,
+    args: [String; 3],
     cancel: &CancellationToken,
 ) -> Result<SeekableInvocationSpec> {
-    let args = device_arguments(device).into();
     let token = cancel.child_token();
     let worker_token = token.clone();
     let work = tokio::task::spawn_blocking(move || {
@@ -79,7 +80,7 @@ async fn checked_invocation(
         hex::decode_to_slice(identity.sha256, &mut executable_sha256).map_err(|_| unavailable())?;
         Ok(SeekableInvocationSpec {
             program: directory.path().join(child),
-            args,
+            args: args.into(),
             executable_sha256,
             profile_id: "nvidia-system-device-query-v1".into(),
             compute: None,
@@ -106,6 +107,19 @@ impl MediaProcessSession {
             .await
             .map(|(device, _)| device)
             .map_err(query_error)
+    }
+
+    #[cfg(feature = "wddm-preflight")]
+    pub(in crate::process) async fn query_nvidia_free_memory(
+        expected: &NvidiaBinding,
+        cancel: CancellationToken,
+    ) -> Result<NvidiaFreeMemory> {
+        let mut args = device_arguments(expected.device.as_str());
+        args[1] = "--query-gpu=uuid,driver_version,memory.total,memory.free".into();
+        let (stdout, _) = Self::run_device_query(args, cancel)
+            .await
+            .map_err(query_error)?;
+        parse_free_memory(expected, &stdout)
     }
 
     pub(super) async fn observe_reserved_device(
@@ -137,7 +151,21 @@ impl MediaProcessSession {
         device: &str,
         cancel: CancellationToken,
     ) -> SessionResult<(NvidiaDeviceObservation, ClosedSession)> {
-        let invocation = checked_invocation(device, &cancel)
+        let (stdout, closed) = Self::run_device_query(device_arguments(device), cancel).await?;
+        match parse_observation(device, &stdout) {
+            Ok(observation) => Ok((observation, closed)),
+            Err(cause) => Err(SessionFailure {
+                cause,
+                settlement: Settlement::Closed(closed),
+            }),
+        }
+    }
+
+    async fn run_device_query(
+        args: [String; 3],
+        cancel: CancellationToken,
+    ) -> SessionResult<(Vec<u8>, ClosedSession)> {
+        let invocation = checked_invocation(args, &cancel)
             .await
             .map_err(before_launch)?;
         let policy = SessionPolicy::byte_fixture()
@@ -173,13 +201,7 @@ impl MediaProcessSession {
                 settlement: Settlement::Retained(closed.id()),
             });
         }
-        match parse_observation(device, &result.output.stdout) {
-            Ok(observation) => Ok((observation, closed)),
-            Err(cause) => Err(SessionFailure {
-                cause,
-                settlement: Settlement::Closed(closed),
-            }),
-        }
+        Ok((result.output.stdout, closed))
     }
 
     #[cfg(test)]

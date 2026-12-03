@@ -409,6 +409,7 @@ fn check_case_inputs() -> Result<()> {
             && owner_case_inputs::verify(&candidate, &bundle, b"null", &plan_bytes).is_err(),
         "A source-bound case plan must reject a different profile or prepared corpus"
     );
+    check_required_gpu_case(&candidate, &bundle, &corpus_bytes, &plan)?;
     let mut tampered = plan;
     tampered["cpu_reference"]["input"]["recipe"]["encoder"] = json!("h264_nvenc");
     let bytes = serde_json::to_vec_pretty(&tampered)?;
@@ -417,5 +418,93 @@ fn check_case_inputs() -> Result<()> {
         owner_case_inputs::verify(&candidate, &bundle, &corpus_bytes, &bytes).is_err(),
         "A replaced recipe cannot authenticate with a replacement digest"
     );
+    Ok(())
+}
+
+fn check_required_gpu_case(
+    candidate: &Value,
+    bundle: &Value,
+    corpus: &[u8],
+    plan: &Value,
+) -> Result<()> {
+    use owner_case_inputs::{GPU_REJECTION_CASE, GPU_REJECTION_INPUT, GPU_REJECTION_REQUEST_ID};
+
+    let case = &plan[GPU_REJECTION_INPUT];
+    ensure!(
+        case["status"] == "owner_run_pending"
+            && case["input"]["policy"]["id"] == GPU_REJECTION_CASE
+            && case["input"]["fixture"]["id"] == "h264_8bit"
+            && case["input_sha256"] == sha256(&serde_json::to_vec(&case["input"])?)
+            && plan["unresolved_product_input_ids"]
+                .as_array()
+                .is_some_and(|ids| ids.iter().all(|id| id != GPU_REJECTION_CASE)),
+        "The strict GPU case needs one protected candidate input and no observed status"
+    );
+    let mut changed = plan.clone();
+    changed[GPU_REJECTION_INPUT]["input"]["recipe"]["settings"]["compute"]["mode"] = json!("auto");
+    let bytes = serde_json::to_vec(&changed)?;
+    let mut changed_bundle = bundle.clone();
+    changed_bundle["owner_case_inputs_sha256"] = json!(sha256(&bytes));
+    ensure!(
+        owner_case_inputs::verify(candidate, &changed_bundle, corpus, &bytes).is_err(),
+        "Changing strict rejection to Auto cannot authenticate with replacement hashes"
+    );
+
+    let policy: Value = serde_json::from_slice(include_bytes!(
+        "../../ci/qualification/owner-gpu-cases.json"
+    ))?;
+    let mut legacy = plan.clone();
+    ensure!(
+        legacy
+            .as_object_mut()
+            .context("The new preflight case input must be an object")?
+            .remove(GPU_REJECTION_INPUT)
+            .is_some(),
+        "The fixture must remove the newly issued rejection input"
+    );
+    legacy["unresolved_product_input_ids"] = json!(
+        policy["cases"]
+            .as_array()
+            .context("The existing product policy must enumerate cases")?
+            .iter()
+            .filter(|case| case["id"] != owner_case_inputs::CPU_CASE)
+            .map(|case| &case["id"])
+            .collect::<Vec<_>>()
+    );
+    let old_bytes = serde_json::to_vec(&legacy)?;
+    changed_bundle["owner_case_inputs_sha256"] = json!(sha256(&old_bytes));
+    ensure!(
+        owner_case_inputs::verify(candidate, &changed_bundle, corpus, &old_bytes)? == legacy,
+        "A legacy case input retains its original exact shape"
+    );
+
+    let refusal = json!({
+        "request_id": GPU_REJECTION_REQUEST_ID, "ok": false, "receipt_id": null,
+        "error":{"code":"GPU_ROUTE_UNAVAILABLE", "field":"settings.compute.device",
+            "retryable":false, "message":"Fixture response for the strict refusal check"}
+    });
+    let validate = |value| -> Result<()> {
+        let response = serde_json::from_value(value)?;
+        owner_case_inputs::validate_gpu_rejection(&response)
+    };
+    validate(refusal.clone())?;
+    for (key, replacement) in [
+        ("request_id", json!("another-request")),
+        ("receipt_id", json!("unexpected")),
+        ("result", json!({"plan_id":"unexpected"})),
+        ("ok", json!(true)),
+        (
+            "error",
+            json!({"code":"GPU_ROUTE_UNAVAILABLE","field":"settings.compute.profile",
+            "retryable":false,"message":"A different admission boundary"}),
+        ),
+    ] {
+        let mut wrong = refusal.clone();
+        wrong[key] = replacement;
+        ensure!(
+            validate(wrong).is_err(),
+            "A different strict refusal passed"
+        );
+    }
     Ok(())
 }

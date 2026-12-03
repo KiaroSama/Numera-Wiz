@@ -15,7 +15,12 @@ pub(super) async fn cases() {
             .project_read(fixture.project.as_str())
             .unwrap()
     };
-    let initial_tracks = snapshot().track_page(&sequence, None, 16, 16).unwrap();
+    let track_page = || {
+        snapshot()
+            .track_page(&sequence, None, 16, 64 * 1024)
+            .unwrap()
+    };
+    let initial_tracks = track_page();
     assert_eq!(initial_tracks.total_count, 2);
     let occupied = EntityId::parse(initial_tracks.items[1]["id"].as_str().unwrap()).unwrap();
     assert_eq!(initial_tracks.items[0]["id"], json!(empty));
@@ -23,7 +28,7 @@ pub(super) async fn cases() {
         "clip_ids":[fixture.clips[3]],"target_track_id":occupied,"delta":{"num":"0","den":"1"},
         "collision":"reject","link_policy":"expand"
     }))).await;
-    let before_page = snapshot().track_page(&sequence, None, 16, 16).unwrap();
+    let before_page = track_page();
     assert_eq!(before_page.items[1]["order"], 1);
     let params = |track: &EntityId| {
         serde_json::to_value(Input::empty(sequence.clone(), track.clone())).unwrap()
@@ -120,7 +125,7 @@ pub(super) async fn cases() {
             .into_iter()
             .collect();
     assert_eq!(changed, BTreeSet::from([empty.clone(), sequence.clone()]));
-    let removed = snapshot().track_page(&sequence, None, 16, 16).unwrap();
+    let removed = track_page();
     assert_eq!(removed.total_count, 1);
     assert_eq!(removed.items.as_slice(), &before_page.items[1..]);
     assert!(snapshot().raw_entity(&empty).unwrap().is_none());
@@ -132,7 +137,7 @@ pub(super) async fn cases() {
     fixture
         .accept(fixture.request("history.undo", "undo-track-removal", json!({})))
         .await;
-    let restored = snapshot().track_page(&sequence, None, 16, 16).unwrap();
+    let restored = track_page();
     assert_eq!(restored.total_count, 2);
     assert_eq!(restored.items, before_page.items);
     assert_eq!(fixture.raw(&sequence), sequence_before);
@@ -140,13 +145,7 @@ pub(super) async fn cases() {
     fixture
         .accept(fixture.request("history.redo", "redo-track-removal", json!({})))
         .await;
-    assert_eq!(
-        snapshot()
-            .track_page(&sequence, None, 16, 16)
-            .unwrap()
-            .items,
-        removed.items
-    );
+    assert_eq!(track_page().items, removed.items);
     assert_eq!(retained_ids.map(|id| fixture.raw(id)), retained);
     let replay = fixture
         .service

@@ -3,6 +3,7 @@ use super::CLEANUP_BUDGET;
 use crate::{
     application_nvenc::Reviewed,
     compute::{string, text},
+    windows::hash_bytes,
 };
 use anyhow::{Context, Result, ensure};
 use nw_domain::{
@@ -144,9 +145,18 @@ impl<'a> Owner<'a> {
         }
     }
 
-    /// Read the normal CLI response on success and refusal. Diagnostic stderr
-    /// omits error details and does not establish which request was refused.
     pub(crate) async fn call_preview(&self, args: &[&str], seconds: u64) -> Result<Response> {
+        self.call_query(args, seconds)
+            .await
+            .map(|(response, _)| response)
+    }
+
+    /// Check the typed CLI response and identify the exact stdout bytes.
+    pub(crate) async fn call_query(
+        &self,
+        args: &[&str],
+        seconds: u64,
+    ) -> Result<(Response, String)> {
         const RESPONSE_LIMIT: usize = 256 * 1024;
         self.check()?;
         let args = ["--data-dir", text(self.state)?]
@@ -163,12 +173,15 @@ impl<'a> Owner<'a> {
             8192,
             Box::new(move |chunk| {
                 let mut captured = captured.lock().map_err(|_| {
-                    DomainError::new("PROCESS_CAPTURE_FAILED", "Preview output lock failed")
+                    DomainError::new(
+                        "PROCESS_CAPTURE_FAILED",
+                        "Packaged query output lock failed",
+                    )
                 })?;
                 if captured.len().saturating_add(chunk.len()) > RESPONSE_LIMIT {
                     return Err(DomainError::new(
                         "RESOURCE_LIMIT",
-                        "The packaged preview CLI output exceeded its byte limit",
+                        "The packaged query output exceeded its byte limit",
                     ));
                 }
                 captured.extend_from_slice(chunk);
@@ -184,9 +197,9 @@ impl<'a> Owner<'a> {
             Err(cause) => return Err(cause.into()),
         };
         let bytes = Arc::try_unwrap(bytes)
-            .map_err(|_| anyhow::anyhow!("The packaged preview CLI output did not settle"))?
+            .map_err(|_| anyhow::anyhow!("The packaged query output did not settle"))?
             .into_inner()
-            .map_err(|_| anyhow::anyhow!("The packaged preview CLI output lock failed"))?;
+            .map_err(|_| anyhow::anyhow!("The packaged query output lock failed"))?;
         let response: Response = serde_json::from_value(commands::decode_json(&bytes)?)?;
         ensure!(
             !response.request_id.is_empty()
@@ -194,9 +207,9 @@ impl<'a> Owner<'a> {
                 && response.ok == succeeded
                 && response.result.is_some() == succeeded
                 && response.error.is_none() == succeeded,
-            "The packaged preview CLI exit and typed result differ"
+            "The packaged query exit and typed result differ"
         );
-        Ok(response)
+        Ok((response, hash_bytes(&bytes)))
     }
 
     pub(crate) async fn required(&self, args: &[&str]) -> Result<Value> {

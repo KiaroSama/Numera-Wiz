@@ -8,6 +8,23 @@ pub struct NvidiaDeviceObservation {
     pub memory_mib: u64,
 }
 
+#[cfg(any(test, all(windows, target_arch = "x86_64", feature = "wddm-preflight")))]
+#[derive(Debug, PartialEq, Eq)]
+pub struct NvidiaFreeMemory {
+    pub free_mib: u64,
+    pub total_mib: u64,
+}
+
+/// Sample current device-wide memory in the owner preflight.
+#[cfg(all(windows, target_arch = "x86_64", feature = "wddm-preflight"))]
+pub async fn observe_nvidia_free_memory(
+    expected: &nw_domain::avc_export::NvidiaBinding,
+    cancel: CancellationToken,
+) -> Result<NvidiaFreeMemory> {
+    expected.validate_for(&expected.device)?;
+    MediaProcessSession::query_nvidia_free_memory(expected, cancel).await
+}
+
 /// This reports an installed device. The owner must separately authorize it
 /// and qualify the actual codec/profile and process lifecycle before use.
 pub async fn observe_nvidia_device(
@@ -108,6 +125,33 @@ fn decimal_driver_part(value: &str) -> bool {
     (1..=4).contains(&value.len()) && value.bytes().all(|byte| byte.is_ascii_digit())
 }
 
+#[cfg(any(test, all(windows, target_arch = "x86_64", feature = "wddm-preflight")))]
+pub(super) fn parse_free_memory(
+    expected: &nw_domain::avc_export::NvidiaBinding,
+    stdout: &[u8],
+) -> Result<NvidiaFreeMemory> {
+    let invalid = || unavailable("The selected NVIDIA device did not report free memory");
+    let row = std::str::from_utf8(stdout).map_err(|_| invalid())?.trim();
+    if row.contains(['\r', '\n']) {
+        return Err(invalid());
+    }
+    let (identity, free) = row.rsplit_once(',').ok_or_else(invalid)?;
+    let observed = parse_observation(expected.device.as_str(), identity.as_bytes())?;
+    let free = free.trim();
+    let free_mib = free.parse::<u64>().map_err(|_| invalid())?;
+    if observed.driver != expected.driver
+        || observed.memory_mib != expected.memory_mib
+        || free_mib.to_string() != free
+        || free_mib > observed.memory_mib
+    {
+        return Err(invalid());
+    }
+    Ok(NvidiaFreeMemory {
+        free_mib,
+        total_mib: observed.memory_mib,
+    })
+}
+
 #[cfg(test)]
 pub(super) fn observation_cases(gpu: &str) {
     let lines = format!("{gpu}, 594.48, 12282\r\n");
@@ -126,6 +170,42 @@ pub(super) fn observation_cases(gpu: &str) {
     ] {
         assert_eq!(
             parse_observation(gpu, invalid.as_bytes()).unwrap_err().code,
+            "COMPUTE_UNAVAILABLE"
+        );
+    }
+
+    let expected = nw_domain::avc_export::NvidiaBinding {
+        device: nw_domain::avc_export::NvidiaDeviceId::parse(gpu).unwrap(),
+        driver: "594.48".into(),
+        memory_mib: 12282,
+    };
+    for free_mib in [0, 6000, expected.memory_mib] {
+        let row = format!("{gpu}, 594.48, 12282, {free_mib}\r\n");
+        assert_eq!(
+            parse_free_memory(&expected, row.as_bytes()).unwrap(),
+            NvidiaFreeMemory {
+                free_mib,
+                total_mib: 12282
+            }
+        );
+    }
+    for invalid in [
+        format!("{gpu}, 594.48, 12282"),
+        format!("{gpu}, 594.48, 12282, 12283"),
+        format!("{gpu}, 594.48, 12282, N/A"),
+        format!("{gpu}, 594.48, 12282, 06000"),
+        format!("{gpu}, 594.48, 12282, -1"),
+        format!("{gpu}, 594.48, 12282, 0, 1"),
+        format!("{gpu}, 594.48, 12281, 6000"),
+        format!("{gpu}, 596.12, 12282, 6000"),
+        "GPU-00000000-0000-0000-0000-000000000000, 594.48, 12282, 0".into(),
+        format!("{gpu}, 594.48, 12282, 6000\n{gpu}, 594.48, 12282, 6000"),
+        format!("{gpu}, 594.48, 12282\n, 6000"),
+    ] {
+        assert_eq!(
+            parse_free_memory(&expected, invalid.as_bytes())
+                .unwrap_err()
+                .code,
             "COMPUTE_UNAVAILABLE"
         );
     }

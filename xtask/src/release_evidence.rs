@@ -61,10 +61,11 @@ pub(crate) fn write_source_obligations(root: &Path) -> Result<()> {
 
 pub(crate) fn validate(root: &Path, tracked: &[Value]) -> Result<()> {
     let required = read_document(&root.join("target/required-evidence.json"))?;
-    source_scope::validate(root, &required)?;
+    let mut tracked = tracked.to_vec();
+    tracked.extend(source_scope::validate(root, &required)?);
     let observed = read_document(&root.join("target/observed-evidence.json"))?;
     let qualification = read_document(&root.join("target/qualification-ledger.json"))?;
-    validate_documents(&required, &observed, tracked, &qualification)
+    validate_documents(&required, &observed, &tracked, &qualification)
 }
 
 fn read_document(path: &Path) -> Result<Value> {
@@ -184,7 +185,14 @@ fn completion_index<'a>(
             field(row, "subject_kind")? == field(declared, "subject_kind")?,
             "Qualification changed a tracked subject kind: {subject}"
         );
-        let unavailable = match field(row, "status")? {
+        let status = field(row, "status")?;
+        if let Some(required) = declared["required_qualification_status"].as_str() {
+            ensure!(
+                status == required,
+                "Qualification does not match the required source status for {subject}"
+            );
+        }
+        let unavailable = match status {
             "qualified" => false,
             "unavailable" => true,
             _ => bail!("Completion record is pending: {subject}"),

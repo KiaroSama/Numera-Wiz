@@ -37,6 +37,12 @@ const CENTRAL: Rect = Rect {
     right: 1076,
     bottom: 711,
 };
+const SIDEBAR: Rect = Rect {
+    left: 8,
+    top: 405,
+    right: 247,
+    bottom: 705,
+};
 const STATUS: Rect = Rect {
     left: 0,
     top: 749,
@@ -301,6 +307,22 @@ pub(super) async fn click_label<D: Driver>(
     target
 }
 
+pub(super) async fn sidebar_label<D: Driver>(
+    driver: &mut D,
+    name: &str,
+    label: &str,
+    vertical: std::ops::RangeInclusive<u32>,
+) -> (u32, u32) {
+    let bounds = Rect {
+        top: *vertical.start(),
+        bottom: *vertical.end(),
+        ..SIDEBAR
+    };
+    wait_for_label(driver, name, label, bounds, SPARSE_TEXT, Some(SIDEBAR))
+        .await
+        .center()
+}
+
 async fn wait_for_status<D: Driver>(driver: &mut D, name: &str, label: &str) {
     wait_for_label(driver, name, label, STATUS, SPARSE_TEXT, None).await;
 }
@@ -424,8 +446,8 @@ fn unique_label(tsv: &str, bounds: Rect, label: &str, crop: Option<Rect>) -> Opt
     matches.next().is_none().then_some(found)
 }
 
-async fn enlarge_toolbar(file: File, crop: Rect) -> File {
-    // The focus outline can hide the toolbar text from full-frame segmentation.
+async fn enlarge_crop(file: File, crop: Rect) -> File {
+    // Focus outlines can hide control text from full-frame segmentation.
     let geometry = format!(
         "{}x{}+{}+{}",
         crop.right - crop.left,
@@ -449,8 +471,8 @@ async fn enlarge_toolbar(file: File, crop: Rect) -> File {
         CancellationToken::new(),
     )
     .await
-    .expect("Enlarge the bounded toolbar strip");
-    assert_eq!(result.exit_code, Some(0), "Decode the painted toolbar");
+    .expect("Enlarge the bounded screenshot crop");
+    assert_eq!(result.exit_code, Some(0), "Decode the painted controls");
     assert!((24..MAX_CROP_BYTES).contains(&result.stdout.len()));
     let mut image = tempfile::tempfile().unwrap();
     image.write_all(&result.stdout).unwrap();
@@ -470,7 +492,7 @@ async fn picture_words(path: &Path, segmentation: &str, crop: Option<Rect>) -> S
     assert_eq!(png[20..24], HEIGHT.to_be_bytes());
     file.rewind().expect("Rewind bounded workbench PNG");
     let file = match crop {
-        Some(crop) => enlarge_toolbar(file, crop).await,
+        Some(crop) => enlarge_crop(file, crop).await,
         None => file,
     };
     // Set the OCR worker count after the owned runner clears inherited variables.

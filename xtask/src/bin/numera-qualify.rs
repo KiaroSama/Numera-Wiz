@@ -705,6 +705,15 @@ mod windows {
             "supplemental_native_window",
         );
         application_window::record(&output, native_window, native_receipt)?;
+        compute::record_required_rejection(
+            &route,
+            &bundle,
+            &inputs,
+            &cpu_reference,
+            &device_sha256,
+            receipt_family.clone(),
+        )
+        .await?;
         let cpu_receipt = case_inputs::bind(receipt_family, &bundle, &inputs, "cpu_reference");
         compute::record_reference(&output, cpu_reference, cpu_receipt)?;
         write_report(

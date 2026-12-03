@@ -153,7 +153,7 @@ fn report(scope: &Scope, candidate: &Candidate, observations: Option<&Value>) ->
                 route_matches(rule, subject, variant)
                     && !rule.surfaces.is_empty()
                     && !rule.surfaces.contains(&surface)
-                    && !rule.must_assert_unavailable,
+                    && !rule.must_assert_unavailable(),
                 "Observed fixture has a different pinned route or qualification boundary: {id}"
             );
             let row = case.row;

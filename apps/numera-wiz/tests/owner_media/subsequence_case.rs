@@ -42,10 +42,14 @@ pub(super) async fn sdk(
     let entity = call!(
         peer,
         "projects.inspect",
-        json!({"projection":"entity","revision":next,"entity_id":clip}),
+        json!({"projection":"entity","revision":next,"entity_id":clip,
+            "replace_snapshot":slice["snapshot_id"]}),
         project_ref
     );
-    assert_eq!(entity["snapshot_id"], slice["snapshot_id"]);
+    assert_eq!(slice["project_revision"], next);
+    assert_eq!(entity["project_revision"], next);
+    assert_eq!(&entity["entity"]["id"], clip);
+    assert_ne!(entity["snapshot_id"], slice["snapshot_id"]);
     let evidence = verify(&result, base, track, &entity["entity"]);
     let catalog = call!(
         peer,
@@ -129,7 +133,8 @@ pub(super) async fn cli(
         ])
         .await;
     assert_eq!(status, 0, "{slice}");
-    let clip = slice["result"]["items"][0]["id"].as_str().unwrap();
+    let viewport = &slice["result"];
+    let clip = viewport["items"][0]["id"].as_str().unwrap();
     let (entity, status) = cli
         .human(&[
             "projects",
@@ -138,6 +143,8 @@ pub(super) async fn cli(
             project,
             "--revision",
             next,
+            "--replace-snapshot",
+            viewport["snapshot_id"].as_str().unwrap(),
             "--projection",
             "entity",
             "--entity",
@@ -145,12 +152,13 @@ pub(super) async fn cli(
         ])
         .await;
     assert_eq!(status, 0, "{entity}");
-    assert_eq!(
-        entity["result"]["snapshot_id"],
-        slice["result"]["snapshot_id"]
-    );
-    let evidence = verify(result, base, track, &entity["result"]["entity"]);
-    retire_project_snapshot(cli, entity["result"]["snapshot_id"].as_str().unwrap()).await;
+    let entity = &entity["result"];
+    assert_eq!(viewport["project_revision"], next);
+    assert_eq!(entity["project_revision"], next);
+    assert_eq!(entity["entity"]["id"], clip);
+    assert_ne!(entity["snapshot_id"], viewport["snapshot_id"]);
+    let evidence = verify(result, base, track, &entity["entity"]);
+    retire_project_snapshot(cli, entity["snapshot_id"].as_str().unwrap()).await;
     evidence
 }
 

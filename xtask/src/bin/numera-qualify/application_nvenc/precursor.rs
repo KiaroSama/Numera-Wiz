@@ -1,0 +1,198 @@
+//! Observe the candidate's reviewed encode on the fixed owner fixture.
+use super::{PROFILE, Reviewed, Route, reviewed_profile};
+use crate::{
+    compute::text,
+    decode::{h264_pixels, h264_stream},
+    nvenc::measure_mirror,
+    overlap::{QualificationCharge, closure_receipt, witnessed_result},
+    preflight_contract::FRAMES,
+    windows::{hash_bytes, write_report},
+};
+use anyhow::{Context, Result, ensure};
+use nw_domain::execution::DeadlinePolicy;
+use nw_platform::{
+    files::{DirectoryStamp, PinnedMediaSource},
+    process::{
+        ComputeEnvironment, MediaProcessSession, SeekableInvocationSpec, SessionPolicy, StdoutMode,
+        observe_nvidia_device,
+        wddm_probe::{NvidiaFreeMemory, observe_nvidia_free_memory},
+    },
+};
+use serde_json::{Value, json};
+use std::{fs, io::Seek, path::Path};
+use tokio_util::sync::CancellationToken;
+
+const FIXTURE_LIMIT: u64 = 1024 * 1024;
+const OUTPUT_LIMIT: u64 = 16 * 1024 * 1024;
+const COMPONENT_LIMIT: u64 = 2 * 1024 * 1024 * 1024;
+
+fn private_args(review: &Reviewed, output: &Path) -> Result<Vec<String>> {
+    let template = review
+        .plan
+        .argv_template
+        .as_deref()
+        .context("The candidate did not retain a reviewed encoder command")?;
+    let (placeholder, controls) = template.split_last().context("Missing reviewed output")?;
+    ensure!(
+        placeholder == "@owned_staging@"
+            && reviewed_profile(template)
+            && controls.iter().filter(|arg| arg.as_str() == "-i").count() == 1
+            && controls.iter().filter(|arg| arg.as_str() == "-y").count() == 1,
+        "The reviewed command is outside the fixed component case"
+    );
+    let mut args = controls.to_vec();
+    for arg in &mut args {
+        if arg == "-y" {
+            *arg = "-n".into();
+        }
+    }
+    args.extend([
+        "-frames:v".into(),
+        FRAMES.to_string(),
+        "-fs".into(),
+        OUTPUT_LIMIT.to_string(),
+        text(output)?.into(),
+    ]);
+    Ok(args)
+}
+
+fn hold(
+    path: &Path,
+    sha256: &str,
+    limit: u64,
+    cancel: &CancellationToken,
+) -> Result<PinnedMediaSource> {
+    let source = PinnedMediaSource::capture_resolved(path)?;
+    let actual = source.stamp().identity_with_limit(cancel, limit)?;
+    ensure!(actual.sha256 == sha256, "A reviewed preflight file changed");
+    Ok(source)
+}
+
+async fn observe(
+    route: &Route<'_>,
+    review: &Reviewed,
+    directory: &Path,
+    memory: &mut Option<NvidiaFreeMemory>,
+) -> Result<Value> {
+    let ffmpeg = route.bin.join("ffmpeg.exe");
+    let ffprobe = route.bin.join("ffprobe.exe");
+    let cancel = CancellationToken::new();
+    let source = hold(route.fixture, route.fixture_sha256, FIXTURE_LIMIT, &cancel)?;
+    let encoder = hold(&ffmpeg, route.ffmpeg_sha256, COMPONENT_LIMIT, &cancel)?;
+    let verifier = hold(&ffprobe, route.ffprobe_sha256, COMPONENT_LIMIT, &cancel)?;
+    let mut input = source.stamp().try_clone_file()?;
+    input.rewind()?;
+
+    let actual = observe_nvidia_device(route.device.device.as_str(), cancel.clone()).await?;
+    ensure!(
+        actual.uuid == route.device.device.as_str()
+            && actual.driver == route.device.driver
+            && actual.memory_mib == route.device.memory_mib,
+        "The reviewed NVIDIA device changed"
+    );
+
+    let private = directory.join("reviewed-component");
+    fs::create_dir(&private)?;
+    let parent = DirectoryStamp::capture_resolved(&private)?;
+    let output = private.join("encoded.mkv");
+    let mut executable_sha256 = [0; 32];
+    hex::decode_to_slice(route.ffmpeg_sha256, &mut executable_sha256)?;
+    let invocation = SeekableInvocationSpec {
+        program: ffmpeg.clone(),
+        executable_sha256,
+        args: private_args(review, &output)?,
+        profile_id: "owner-reviewed-nvenc-component-v1".into(),
+        compute: Some(ComputeEnvironment::nvidia(route.device.device.as_str())?),
+    };
+    let policy = SessionPolicy::byte_fixture()
+        .with_stage_deadline(DeadlinePolicy::Finite { seconds: 25 })?;
+    *memory = observe_nvidia_free_memory(&route.device, cancel.clone())
+        .await
+        .ok();
+    let result = match MediaProcessSession::spawn_seekable(
+        input,
+        invocation,
+        StdoutMode::Capture { limit: 8 * 1024 },
+        policy,
+        Box::new(QualificationCharge),
+        cancel.clone(),
+    )
+    .await
+    {
+        Ok(session) => session.finish().await,
+        Err(failure) => Err(failure),
+    };
+    let (encoded, closed) = witnessed_result(result)?;
+    let verified = async {
+        encoded?;
+        parent.revalidate()?;
+        let staged = PinnedMediaSource::capture_resolved(&output)?;
+        let identity = staged.stamp().identity_with_limit(&cancel, OUTPUT_LIMIT)?;
+        let (stream, original, pixels) = tokio::join!(
+            h264_stream(&ffprobe, &output, FRAMES),
+            h264_pixels(&ffmpeg, route.fixture),
+            h264_pixels(&ffmpeg, &output),
+        );
+        let (stream, original, pixels) = (stream?, original?, pixels?);
+        let mirror_errors = measure_mirror(&original, &pixels)?;
+        staged.stamp().revalidate()?;
+        source.stamp().revalidate()?;
+        encoder.stamp().revalidate()?;
+        verifier.stamp().revalidate()?;
+        Ok::<_, anyhow::Error>(json!({
+            "status":"encode_verified",
+            "native_closure":closure_receipt(&closed),
+            "output":{"bytes":identity.bytes,"sha256":identity.sha256,"stream":stream,
+                "decoded_sha256":hash_bytes(&pixels)},
+            "mirror_errors":mirror_errors
+        }))
+    }
+    .await;
+    parent.revalidate()?;
+    if output.try_exists()? {
+        fs::remove_file(&output)?;
+    }
+    drop(parent);
+    fs::remove_dir(private)?;
+    verified
+}
+
+pub(super) async fn record(route: &Route<'_>, review: &Reviewed, directory: &Path) {
+    let mut memory = None;
+    let outcome = observe(route, review, directory, &mut memory)
+        .await
+        .unwrap_or_else(|_| {
+            json!({"status":"encode_unverified","reason":"The bounded native encode or its independent verification did not complete"})
+        });
+    let memory = memory.map_or_else(
+        || json!({"status":"unavailable"}),
+        |sample| json!({"status":"observed","free_mib":sample.free_mib,"total_mib":sample.total_mib}),
+    );
+    let report = json!({
+        "schema_version":1,
+        "scope":"reviewed_nvenc_component_observation",
+        "application_sha256":hex::encode(route.application_sha256),
+        "plan_sha256":review.plan.hash,
+        "fixture_sha256":route.fixture_sha256,
+        "ffmpeg_sha256":route.ffmpeg_sha256,
+        "ffprobe_sha256":route.ffprobe_sha256,
+        "profile":PROFILE,
+        "prelaunch_device_memory":{
+            "scope":"selected_device_wide","timing":"before_native_spawn_request","sample":memory
+        },
+        "effective_encoder_buffers":"not_measured",
+        "device_memory_headroom":"not_measured",
+        "qualifies_release":false,
+        "observation":outcome
+    });
+    if write_report(
+        &route
+            .output
+            .join("owner-nvenc-reviewed-component-observation.json"),
+        &report,
+    )
+    .is_err()
+    {
+        eprintln!("Could not write the reviewed NVIDIA component observation");
+    }
+}

@@ -21,6 +21,9 @@ use std::{
 };
 use tokio_util::sync::CancellationToken;
 
+#[path = "application_nvenc/precursor.rs"]
+mod precursor;
+
 pub(super) const CASE: &str = "application_nvenc_h264_8bit";
 pub(super) const SCOPE: &str = "packaged_application_nvenc_observation";
 pub(super) const PROFILE: &str = "h264_nvenc_cqp18";
@@ -171,6 +174,7 @@ impl Route<'_> {
         let review = self
             .review(state, directory, self.fixture, self.fixture_sha256)
             .await?;
+        precursor::record(self, &review, directory).await;
         let reviewed = &review.plan;
         let id = &reviewed.id;
         let scope = &review.scope;
