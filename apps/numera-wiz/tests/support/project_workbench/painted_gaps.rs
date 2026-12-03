@@ -7,7 +7,7 @@ use nw_domain::{
 use serde_json::{Value, json};
 use std::{
     fs::File,
-    io::{Read, Seek},
+    io::{Read, Seek, Write},
     path::Path,
     time::{Duration, Instant},
 };
@@ -18,6 +18,13 @@ const HEIGHT: u32 = 861;
 pub(super) const SPARSE_TEXT: &str = "11";
 // Block segmentation reads action labels even when a button has a focus border.
 pub(super) const BLOCK_TEXT: &str = "6";
+const TOOLBAR_SCALE: u32 = 2;
+const TOOLBAR_CROP: Rect = Rect {
+    left: 259,
+    top: 116,
+    right: 1076,
+    bottom: 139,
+};
 const TOOLBAR: Rect = Rect {
     left: 259,
     top: 112,
@@ -269,9 +276,16 @@ pub(super) async fn toolbar_label<D: Driver>(
     name: &str,
     label: &str,
 ) -> (u32, u32) {
-    wait_for_label(driver, name, label, TOOLBAR, SPARSE_TEXT)
-        .await
-        .center()
+    wait_for_label(
+        driver,
+        name,
+        label,
+        TOOLBAR,
+        SPARSE_TEXT,
+        Some(TOOLBAR_CROP),
+    )
+    .await
+    .center()
 }
 
 pub(super) async fn click_label<D: Driver>(
@@ -280,7 +294,7 @@ pub(super) async fn click_label<D: Driver>(
     label: &str,
     segmentation: &str,
 ) -> (u32, u32) {
-    let target = wait_for_label(driver, name, label, CENTRAL, segmentation)
+    let target = wait_for_label(driver, name, label, CENTRAL, segmentation, None)
         .await
         .center();
     driver.click(target.0, target.1).await;
@@ -288,7 +302,7 @@ pub(super) async fn click_label<D: Driver>(
 }
 
 async fn wait_for_status<D: Driver>(driver: &mut D, name: &str, label: &str) {
-    wait_for_label(driver, name, label, STATUS, SPARSE_TEXT).await;
+    wait_for_label(driver, name, label, STATUS, SPARSE_TEXT, None).await;
 }
 
 async fn wait_for_label<D: Driver>(
@@ -297,13 +311,14 @@ async fn wait_for_label<D: Driver>(
     label: &str,
     bounds: Rect,
     segmentation: &str,
+    crop: Option<Rect>,
 ) -> Rect {
     let started = Instant::now();
     loop {
         driver.screenshot(name).await;
         let path = driver.screenshot_path(name);
-        let words = picture_words(&path, segmentation).await;
-        if let Some(hit) = unique_label(&words, bounds, label) {
+        let words = picture_words(&path, segmentation, crop).await;
+        if let Some(hit) = unique_label(&words, bounds, label, crop) {
             return hit;
         }
         assert!(
@@ -350,7 +365,7 @@ struct Word<'a> {
     text: &'a str,
 }
 
-fn unique_label(tsv: &str, bounds: Rect, label: &str) -> Option<Rect> {
+fn unique_label(tsv: &str, bounds: Rect, label: &str, crop: Option<Rect>) -> Option<Rect> {
     fn normalized(text: &str) -> &str {
         text.trim_matches(|ch: char| !ch.is_ascii_alphanumeric())
     }
@@ -367,11 +382,21 @@ fn unique_label(tsv: &str, bounds: Rect, label: &str) -> Option<Rect> {
             let top: u32 = cols[7].parse().ok()?;
             let width: u32 = cols[8].parse().ok()?;
             let height: u32 = cols[9].parse().ok()?;
-            let word = Rect {
-                left,
-                top,
-                right: left.checked_add(width)?,
-                bottom: top.checked_add(height)?,
+            let right = left.checked_add(width)?;
+            let bottom = top.checked_add(height)?;
+            let word = match crop {
+                Some(crop) => Rect {
+                    left: crop.left.checked_add(left / TOOLBAR_SCALE)?,
+                    top: crop.top.checked_add(top / TOOLBAR_SCALE)?,
+                    right: crop.left.checked_add(right.div_ceil(TOOLBAR_SCALE))?,
+                    bottom: crop.top.checked_add(bottom.div_ceil(TOOLBAR_SCALE))?,
+                },
+                None => Rect {
+                    left,
+                    top,
+                    right,
+                    bottom,
+                },
             };
             let text = normalized(cols[11]);
             if text.is_empty() || !bounds.encloses(word) {
@@ -399,7 +424,41 @@ fn unique_label(tsv: &str, bounds: Rect, label: &str) -> Option<Rect> {
     matches.next().is_none().then_some(found)
 }
 
-async fn picture_words(path: &Path, segmentation: &str) -> String {
+async fn enlarge_toolbar(file: File, crop: Rect) -> File {
+    // The focus outline can hide the toolbar text from full-frame segmentation.
+    let geometry = format!(
+        "{}x{}+{}+{}",
+        crop.right - crop.left,
+        crop.bottom - crop.top,
+        crop.left,
+        crop.top,
+    );
+    let scale = format!("{}%", TOOLBAR_SCALE * 100);
+    let args = [
+        "-limit", "thread", "1", "-limit", "memory", "32MiB", "-limit", "map", "0", "-limit",
+        "disk", "0", "png:-", "-crop", &geometry, "+repage", "-resize", &scale, "png:-",
+    ]
+    .map(str::to_owned);
+    const MAX_CROP_BYTES: usize = 256 * 1024;
+    let result = nw_platform::process::run_readonly(
+        Path::new("/usr/bin/convert"),
+        &args,
+        Duration::from_secs(4),
+        MAX_CROP_BYTES,
+        file,
+        CancellationToken::new(),
+    )
+    .await
+    .expect("Enlarge the bounded toolbar strip");
+    assert_eq!(result.exit_code, Some(0), "Decode the painted toolbar");
+    assert!((24..MAX_CROP_BYTES).contains(&result.stdout.len()));
+    let mut image = tempfile::tempfile().unwrap();
+    image.write_all(&result.stdout).unwrap();
+    image.rewind().unwrap();
+    image
+}
+
+async fn picture_words(path: &Path, segmentation: &str, crop: Option<Rect>) -> String {
     let mut file = File::open(path).expect("Open retained workbench screenshot");
     let metadata = file.metadata().expect("Inspect workbench screenshot");
     assert!(metadata.is_file() && (24..=8 * 1024 * 1024).contains(&metadata.len()));
@@ -410,6 +469,10 @@ async fn picture_words(path: &Path, segmentation: &str) -> String {
     assert_eq!(png[16..20], WIDTH.to_be_bytes());
     assert_eq!(png[20..24], HEIGHT.to_be_bytes());
     file.rewind().expect("Rewind bounded workbench PNG");
+    let file = match crop {
+        Some(crop) => enlarge_toolbar(file, crop).await,
+        None => file,
+    };
     // Set the OCR worker count after the owned runner clears inherited variables.
     let args = [
         "OMP_THREAD_LIMIT=1",
