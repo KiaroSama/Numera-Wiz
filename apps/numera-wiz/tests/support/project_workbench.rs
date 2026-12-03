@@ -1,6 +1,8 @@
 //! Shared actual-input journey. Adapters send OS/WebDriver input; queries only observe.
 #[path = "project_workbench/clip_groups.rs"]
 mod clip_groups;
+#[path = "project_workbench/painted_gaps.rs"]
+mod painted_gaps;
 #[path = "project_workbench/track_input.rs"]
 mod track_input;
 #[path = "project_workbench/track_lanes.rs"]
@@ -47,6 +49,7 @@ pub fn project_mutation(command: &str) -> bool {
             | "clips.unlink"
             | "history.undo"
             | "history.redo"
+            | "timeline.remove_gap"
     )
 }
 #[derive(Clone, Copy)]
@@ -75,6 +78,7 @@ pub struct Observation {
     pub code: String,
     pub receipt: Option<String>,
     pub inspected_asset: Option<String>,
+    pub navigated_gap: Option<nw_domain::projects::gap_navigation::Neighbor>,
 }
 impl Observation {
     pub fn evidence(&self, command: &str) -> Value {

@@ -248,6 +248,7 @@ impl project_workbench::Driver for NativeProjects<'_> {
                         .filter(|id| !id.is_empty())
                         .map(str::to_owned),
                     inspected_asset: None,
+                    navigated_gap: None,
                 };
             }
             if started.elapsed() >= Duration::from_secs(10) {

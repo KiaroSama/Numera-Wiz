@@ -189,4 +189,5 @@ pub(super) async fn run<D: Driver>(driver: &mut D, graph: &mut Graph, first: &Va
             }
         }),
     );
+    super::painted_gaps::verify(driver, graph, &restored_relocation).await;
 }

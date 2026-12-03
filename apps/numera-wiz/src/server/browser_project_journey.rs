@@ -17,6 +17,10 @@ use std::{
 
 pub(super) fn project_command(command: &str) -> bool {
     shared::project_commands().contains(&command)
+        || matches!(
+            command,
+            nw_domain::projects::gap_navigation::COMMAND | "timeline.remove_gap"
+        )
 }
 pub(super) async fn run(
     fixture: &Fixture,
@@ -296,6 +300,15 @@ impl shared::Driver for BrowserProjects<'_> {
                         .as_str()
                         .map(str::to_owned)
                         .or(response.project_id);
+                    let navigated_gap =
+                        if ok && command == nw_domain::projects::gap_navigation::COMMAND {
+                            Some(
+                                serde_json::from_value(response.response["result"].clone())
+                                    .expect("Canonical response to painted gap input"),
+                            )
+                        } else {
+                            None
+                        };
                     let observation = shared::Observation {
                         request_id: response.request_id,
                         project,
@@ -309,6 +322,7 @@ impl shared::Driver for BrowserProjects<'_> {
                             response.response["error"]["code"].as_str().unwrap().into()
                         },
                         receipt: response.response["receipt_id"].as_str().map(str::to_owned),
+                        navigated_gap,
                         inspected_asset: if command == "assets.inspect" {
                             response.response["result"]["id"]
                                 .as_str()

@@ -2754,3 +2754,26 @@ Ubuntu expat `2.6.1-2ubuntu0.7` after it left the live source index. The
 historical ARM64 lock pins the three files from the signed Noble Updates
 snapshot. The existing x64 source lock remains unchanged.
 [ARM64 package job](https://github.com/KiaroSama/Numera-Wiz/actions/runs/46973446161/job/143796872940)
+
+## Picture-effect paste and packaged agent setup on `bf96435`
+
+All 13 Rust CI jobs and the push Gitleaks scan passed on this review head.
+The picture-effect fixture added a selected effect through native-owner stdio MCP,
+obtained a fresh target effect ID, then replayed the same accepted request
+from the typed CLI. The new PNG's decoded RGBA matched the independent oracle.
+The painted paste interaction and HTTP MCP paste remain open.
+[Exact Rust CI](https://github.com/KiaroSama/Numera-Wiz/actions/runs/46989214254) · [Picture-effect fixture](https://github.com/KiaroSama/Numera-Wiz/actions/runs/46989214254/job/143858896416)
+
+The Linux x64 application from the verified archive generated a Generic
+client configuration. The official stdio SDK used that configuration, refused a valid input outside
+the read grant, and obtained a verified CPU export. The typed CLI and both
+artifact read routes matched the 3,052 output bytes. The test retains the
+exact package upload, producing and observing attempts, and application digest.
+[Packaged agent and native reports](https://github.com/KiaroSama/Numera-Wiz/actions/runs/46989214254/artifacts/15668695698)
+
+The Linux x64 development executable also passed the two-launcher lifetime
+fixture. Closing one launcher preserved the scoped durable receipt. The
+conflict gave the active loopback endpoint, issued no other credential and
+the owner drained within 35 seconds. Painted browser reattachment still has
+its own acceptance scope.
+[Two-launcher evidence](https://github.com/KiaroSama/Numera-Wiz/actions/runs/46989214254/artifacts/15664474275)

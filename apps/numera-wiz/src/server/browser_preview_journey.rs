@@ -11,6 +11,8 @@ mod native_decode;
 mod retained;
 #[path = "browser_preview_journey/scenes.rs"]
 mod scenes;
+#[path = "browser_preview_journey/straight_alpha.rs"]
+mod straight_alpha;
 use self::cli::verify_cli_preview_saves;
 use super::tests::{driver, fixture_with_components, pairing};
 use nw_domain::commands::{ProjectRef, Request};
@@ -658,6 +660,7 @@ pub(super) async fn run(client: &reqwest::Client, base: &str, route: &str, evide
         .unwrap(),
     )
     .unwrap();
+    straight_alpha::verify(client, &fixture, bearer, &program, evidence).await;
 }
 
 struct ProgramFixture {

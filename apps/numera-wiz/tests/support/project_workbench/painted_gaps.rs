@@ -1,0 +1,322 @@
+//! Tail verification for actual sequence gap buttons on the hosted X11 and Chrome fixtures.
+use super::{Driver, Graph, PAGE, id, ids, read, summary};
+use nw_domain::{
+    projects::gap_navigation::{COMMAND, Direction, Neighbor},
+    time::{Rational, TimeRange},
+};
+use serde_json::{Value, json};
+use std::{
+    fs::File,
+    io::{Read, Seek},
+    path::Path,
+    time::{Duration, Instant},
+};
+use tokio_util::sync::CancellationToken;
+
+const WIDTH: u32 = 1440;
+const HEIGHT: u32 = 861;
+const CENTRAL: Rect = Rect {
+    left: 259,
+    top: 139,
+    right: 1076,
+    bottom: 711,
+};
+const STATUS: Rect = Rect {
+    left: 0,
+    top: 749,
+    right: 540,
+    bottom: HEIGHT,
+};
+
+pub(super) async fn verify<D: Driver>(driver: &mut D, graph: &Graph, viewport: &Value) {
+    let later_start = fixture_boundary(graph, viewport);
+    let committed_before = summary(driver, graph).await;
+    let jobs_before = job_ids(driver).await;
+    assert_eq!(jobs_before.len(), 3, "Original workbench producer count");
+
+    let head_before = verify_head(driver, graph).await;
+    let range_header = "Visible sequence range (exact seconds)";
+    let range_pointer = click_label(driver, "gap-before-range", range_header).await;
+    let gap_header = "Gap navigation";
+    let gap_pointer = click_label(driver, "gap-before-expansion", gap_header).await;
+
+    let zero = Rational::ZERO;
+    let one = Rational::new(1, 1).unwrap();
+    let two = Rational::new(2, 1).unwrap();
+    let three = Rational::new(3, 1).unwrap();
+    let first = TimeRange {
+        start: one,
+        end: two,
+    };
+    let second = TimeRange {
+        start: three,
+        end: later_start,
+    };
+    let mut actions = Vec::new();
+    for (name, direction, from, expected) in [
+        ("next-first", Direction::Next, zero, first),
+        ("next-second", Direction::Next, one, second),
+        ("previous", Direction::Previous, three, first),
+    ] {
+        let label = match direction {
+            Direction::Next => "Next sequence gap",
+            Direction::Previous => "Previous sequence gap",
+        };
+        let before = format!("gap-{name}-button");
+        let after = format!("gap-{name}-playhead");
+        driver.mark().await;
+        let pointer = click_label(driver, &before, label).await;
+        let observed = driver.observed(COMMAND).await;
+        assert_eq!(observed.code, "OK", "{label}");
+        assert!(observed.receipt.is_none(), "Gap seeking is a query");
+        if driver.browser() {
+            let result = observed
+                .navigated_gap
+                .as_ref()
+                .expect("Chrome gap wire observation");
+            assert_eq!(result.project_id.as_str(), graph.project);
+            assert_browser_gap(result, graph, from, direction, expected);
+        } else {
+            assert!(observed.navigated_gap.is_none());
+        }
+        let visible = format!(
+            "Playhead at {}/{} seconds.",
+            expected.start.numerator(),
+            expected.start.denominator()
+        );
+        wait_for_status(driver, &after, &visible).await;
+        actions.push(json!({
+            "button":label, "pointer":pointer,
+            "query":observed.evidence(COMMAND), "wire_neighbor":observed.navigated_gap,
+            "expected_source_anchor":from, "expected_gap":expected, "painted_playhead":expected.start,
+            "button_png":driver.screenshot_path(&before).file_name().unwrap(),
+            "playhead_png":driver.screenshot_path(&after).file_name().unwrap()
+        }));
+    }
+    let head_after = verify_head(driver, graph).await;
+    assert_ne!(head_before, head_after, "Each catalog read must be fresh");
+    let committed_after = summary(driver, graph).await;
+    assert_eq!(
+        committed_before["project_revision"],
+        committed_after["project_revision"]
+    );
+    assert_eq!(committed_before["history"], committed_after["history"]);
+    assert_eq!(job_ids(driver).await, jobs_before);
+    driver.write("gap-navigation", &json!({
+        "schema_version":1, "identity":driver.metadata(),"project":graph.project,
+        "sequence":graph.sequence,"revision":graph.revision,"history":committed_after["history"],
+        "project_unchanged":true, "producer_job_count_unchanged":jobs_before.len(),
+        "current_head_catalog_snapshots":{"before":head_before,"after":head_after},
+        "source_viewport_rows":viewport["items"],
+        "range_header_pointer":range_pointer, "gap_header_pointer":gap_pointer,
+        "actions":actions,
+        "oracle":"Actual Linux window or Chrome clicks located from painted labels, correlated owner query, and each exact painted playhead. Browser additionally retains its canonical query result."
+    }));
+}
+
+fn fixture_boundary(graph: &Graph, viewport: &Value) -> Rational {
+    assert_eq!(viewport["project_revision"], graph.revision);
+    assert_eq!(viewport["count_accuracy"], "exact");
+    assert!(viewport["next_cursor"].is_null());
+    let rows = viewport["items"]
+        .as_array()
+        .expect("Complete three-track viewport");
+    assert_eq!(rows.len(), 5, "The five existing workbench clips");
+    let mut occupied: Vec<_> = rows
+        .iter()
+        .map(|row| {
+            let at: Rational = serde_json::from_value(row["sequence_start"].clone()).unwrap();
+            let duration: Rational = serde_json::from_value(row["duration"].clone()).unwrap();
+            (at, at.checked_add(duration).unwrap())
+        })
+        .collect();
+    occupied.sort_unstable();
+    let zero = Rational::ZERO;
+    let one = Rational::new(1, 1).unwrap();
+    let two = Rational::new(2, 1).unwrap();
+    let three = Rational::new(3, 1).unwrap();
+    assert_eq!(&occupied[..3], &[(zero, one), (zero, one), (two, three)]);
+    assert!(
+        occupied[3].0 > three,
+        "Visible later media bounds the second gap"
+    );
+    occupied[3].0
+}
+
+fn assert_browser_gap(
+    result: &Neighbor,
+    graph: &Graph,
+    from: Rational,
+    direction: Direction,
+    gap: TimeRange,
+) {
+    assert_eq!(result.selection.sequence_id.as_str(), graph.sequence);
+    assert_eq!(result.selection.revision.to_string(), graph.revision);
+    assert_eq!(result.selection.at, from);
+    assert_eq!(result.selection.direction, direction);
+    assert!(result.selection.track_id.is_none());
+    assert_eq!(result.gap, Some(gap));
+}
+
+async fn verify_head<D: Driver>(driver: &mut D, graph: &Graph) -> String {
+    let catalog = read(driver, "projects.list", json!({"limit":64}), None).await;
+    assert_eq!(catalog["projection"], "projects.summary.v1");
+    assert_eq!(catalog["count_accuracy"], "exact");
+    assert!(catalog["next_cursor"].is_null());
+    let rows = catalog["items"]
+        .as_array()
+        .expect("Current scoped project catalog");
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["id"], graph.project);
+    assert_eq!(
+        rows[0]["revision"], graph.revision,
+        "Live project head changed"
+    );
+    id(&catalog["snapshot_id"])
+}
+
+async fn job_ids<D: Driver>(driver: &mut D) -> Vec<String> {
+    ids(&read(driver, "jobs.list", json!({"limit":PAGE}), None).await)
+}
+
+async fn click_label<D: Driver>(driver: &mut D, name: &str, label: &str) -> (u32, u32) {
+    let hit = wait_for_label(driver, name, label, CENTRAL).await;
+    let target = ((hit.left + hit.right) / 2, (hit.top + hit.bottom) / 2);
+    driver.click(target.0, target.1).await;
+    target
+}
+
+async fn wait_for_status<D: Driver>(driver: &mut D, name: &str, label: &str) {
+    wait_for_label(driver, name, label, STATUS).await;
+}
+
+async fn wait_for_label<D: Driver>(driver: &mut D, name: &str, label: &str, bounds: Rect) -> Rect {
+    let started = Instant::now();
+    loop {
+        driver.screenshot(name).await;
+        let path = driver.screenshot_path(name);
+        let words = picture_words(&path).await;
+        if let Some(hit) = unique_label(&words, bounds, label) {
+            return hit;
+        }
+        assert!(
+            started.elapsed() < Duration::from_secs(8),
+            "No uniquely painted {label:?} in {}",
+            path.display()
+        );
+        tokio::time::sleep(Duration::from_millis(125)).await;
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Rect {
+    left: u32,
+    top: u32,
+    right: u32,
+    bottom: u32,
+}
+impl Rect {
+    fn encloses(self, other: Self) -> bool {
+        self.left <= other.left
+            && other.right <= self.right
+            && self.top <= other.top
+            && other.bottom <= self.bottom
+    }
+
+    fn union(self, other: Self) -> Self {
+        Self {
+            left: self.left.min(other.left),
+            top: self.top.min(other.top),
+            right: self.right.max(other.right),
+            bottom: self.bottom.max(other.bottom),
+        }
+    }
+}
+
+struct Word<'a> {
+    line: [&'a str; 4],
+    bounds: Rect,
+    text: &'a str,
+}
+
+fn unique_label(tsv: &str, bounds: Rect, label: &str) -> Option<Rect> {
+    fn normalized(text: &str) -> &str {
+        text.trim_matches(|ch: char| !ch.is_ascii_alphanumeric())
+    }
+    let tokens: Vec<_> = label.split_ascii_whitespace().map(normalized).collect();
+    let words: Vec<_> = tsv
+        .lines()
+        .skip(1)
+        .filter_map(|row| {
+            let cols: Vec<_> = row.splitn(12, '\t').collect();
+            if cols.len() != 12 || cols[0] != "5" {
+                return None;
+            }
+            let left: u32 = cols[6].parse().ok()?;
+            let top: u32 = cols[7].parse().ok()?;
+            let width: u32 = cols[8].parse().ok()?;
+            let height: u32 = cols[9].parse().ok()?;
+            let word = Rect {
+                left,
+                top,
+                right: left.checked_add(width)?,
+                bottom: top.checked_add(height)?,
+            };
+            let text = normalized(cols[11]);
+            if text.is_empty() || !bounds.encloses(word) {
+                return None;
+            }
+            Some(Word {
+                line: [cols[1], cols[2], cols[3], cols[4]],
+                bounds: word,
+                text,
+            })
+        })
+        .collect();
+    let mut matches = words.windows(tokens.len()).filter(|words| {
+        words.iter().zip(&tokens).all(|(word, token)| {
+            word.line == words[0].line && word.text.eq_ignore_ascii_case(token)
+        }) && words
+            .windows(2)
+            .all(|pair| pair[1].bounds.left.saturating_sub(pair[0].bounds.right) <= 30)
+    });
+    let found = matches
+        .next()?
+        .iter()
+        .map(|word| word.bounds)
+        .reduce(Rect::union)?;
+    matches.next().is_none().then_some(found)
+}
+
+async fn picture_words(path: &Path) -> String {
+    let mut file = File::open(path).expect("Open retained workbench screenshot");
+    let metadata = file.metadata().expect("Inspect workbench screenshot");
+    assert!(metadata.is_file() && (24..=8 * 1024 * 1024).contains(&metadata.len()));
+    let mut png = [0; 24];
+    file.read_exact(&mut png)
+        .expect("Read workbench PNG header");
+    assert_eq!(&png[..16], b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR");
+    assert_eq!(png[16..20], WIDTH.to_be_bytes());
+    assert_eq!(png[20..24], HEIGHT.to_be_bytes());
+    file.rewind().expect("Rewind bounded workbench PNG");
+    let args = [
+        "stdin", "stdout", "-l", "eng", "--dpi", "300", "--psm", "11", "tsv",
+    ]
+    .map(str::to_owned);
+    let result = nw_platform::process::run_readonly(
+        Path::new("/usr/bin/tesseract"),
+        &args,
+        Duration::from_secs(4),
+        96 * 1024,
+        file,
+        CancellationToken::new(),
+    )
+    .await
+    .expect("Run the hosted English screenshot locator");
+    assert_eq!(result.exit_code, Some(0), "Hosted screenshot OCR failed");
+    assert!(
+        result.stdout.len() < 96 * 1024,
+        "Truncated screenshot locator output"
+    );
+    String::from_utf8(result.stdout).expect("UTF-8 workbench OCR")
+}
