@@ -54,6 +54,15 @@ pub(super) fn project_authorization_requirements_are_static() {
     }
     for row in result["commands"].as_array().unwrap() {
         let id = row["id"].as_str().unwrap();
+        if id == nw_domain::projects::add_edit::COMMAND {
+            assert_eq!(row["project_context"], "required_write");
+            let schema = CommandService.dispatch(
+                Principal::DiscoveryAgent,
+                Request::query("commands.schema", serde_json::json!({"id":id})),
+            );
+            assert!(schema.ok);
+            assert_eq!(schema.result.unwrap()["project_context"], "required_write");
+        }
         assert!(row.get("authorization").is_none() && row.get("policy_revision").is_none());
         assert!(row.get("current_read").is_none() && row.get("current_edit").is_none());
         if matches!(

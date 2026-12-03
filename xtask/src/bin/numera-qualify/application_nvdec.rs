@@ -3,7 +3,10 @@ use crate::{
     application_lifecycle::owner::Owner,
     application_nvenc::Route,
     compute::{string, text, with_owner},
-    preflight_contract::{DECODE_CASES, FRAMES},
+    preflight_contract::{
+        PACKAGED_NVDEC_CASES, PACKAGED_NVDEC_CLOCK as CLOCK, PACKAGED_NVDEC_SCOPE as SCOPE,
+        PackagedNvdecCase,
+    },
     windows::{hash_bytes, hash_file, read_document, run, write_report},
 };
 use anyhow::{Context, Result, ensure};
@@ -18,48 +21,30 @@ use nw_platform::security::{private_directory, write_private};
 use serde_json::{Value, json};
 use std::{fs, path::Path};
 
-const SCOPE: &str = "packaged_application_nvdec_observation";
 const PROFILE: &str = "decode-restricted";
-const CLOCK: [i64; FRAMES] = [0, 42, 83, 125, 167, 208];
 
 struct PreviewCase {
-    profile: nvdec::Profile,
-    fixture_id: &'static str,
-    case_id: &'static str,
+    case: &'static PackagedNvdecCase,
     root: &'static str,
-    report: &'static str,
     cli_flags: &'static [&'static str],
-    graph_sha256: &'static str,
 }
 
 const H264: PreviewCase = PreviewCase {
-    profile: nvdec::Profile::H264Matroska,
-    fixture_id: DECODE_CASES[0].0,
-    case_id: "application_nvdec_h264_8bit_first_frame",
+    case: &PACKAGED_NVDEC_CASES[0],
     root: "nvdec-application",
-    report: "owner-application-nvdec-observation.json",
     cli_flags: &[],
-    graph_sha256: "116836157d6062c5f8d410fd8b679caf81eef6be73fc26486dc883f28720e81c",
 };
 
 const HEVC: PreviewCase = PreviewCase {
-    profile: nvdec::Profile::HevcMainMatroska,
-    fixture_id: DECODE_CASES[1].0,
-    case_id: "application_nvdec_hevc_main_8bit_first_frame",
+    case: &PACKAGED_NVDEC_CASES[1],
     root: "nvdec-hevc-application",
-    report: "owner-application-nvdec-hevc-observation.json",
     cli_flags: &["--gpu-profile", "hevc-main"],
-    graph_sha256: "460b49a48a409547d07a7cc8dfd8eda26fb80552cc1ea0896bab489d276bd183",
 };
 
 const AV1: PreviewCase = PreviewCase {
-    profile: nvdec::Profile::Av1MainMatroska,
-    fixture_id: DECODE_CASES[3].0,
-    case_id: "application_nvdec_av1_main_8bit_first_frame",
+    case: &PACKAGED_NVDEC_CASES[2],
     root: "nvdec-av1-application",
-    report: "owner-application-nvdec-av1-observation.json",
     cli_flags: &["--gpu-profile", "av1-main"],
-    graph_sha256: "7fe7529b361359978a862c24dca2736193c3f23f26cabd9a5eb9fdb97b962c9f",
 };
 
 struct Observation<'a> {
@@ -139,8 +124,8 @@ pub(super) async fn record(
         .as_array()
         .context("Missing fixture corpus")?;
     for expected in [&HEVC, &AV1] {
-        let record = only_case(fixtures, expected.fixture_id)?;
-        let fixture = directory.join(format!("{}.mkv", expected.fixture_id));
+        let record = only_case(fixtures, expected.case.fixture_id)?;
+        let fixture = directory.join(format!("{}.mkv", expected.case.fixture_id));
         record_case(route, expected, &fixture, record, cases, custody.clone()).await?;
     }
     Ok(())
@@ -170,7 +155,7 @@ async fn record_case(
         output: route.output,
         fixture,
         fixture_record,
-        component_case: only_case(cases, expected.fixture_id)?,
+        component_case: only_case(cases, expected.case.fixture_id)?,
         ffprobe: &route.bin.join("ffprobe.exe"),
         ffmpeg_sha256: route.ffmpeg_sha256,
         ffprobe_sha256: route.ffprobe_sha256,
@@ -187,7 +172,7 @@ impl Observation<'_> {
                 "reason":"Packaged preview, refusal, clock or native owner settlement did not match"})
         });
         let record = json!({
-            "schema_version":1, "scope":SCOPE, "case_id":self.expected.case_id,
+            "schema_version":1, "scope":SCOPE, "case_id":self.expected.case.case_id,
             "identities":custody,
             "fixture_id":self.fixture_record["id"],
             "fixture_sha256":self.fixture_record["encoded"]["sha256"],
@@ -201,7 +186,7 @@ impl Observation<'_> {
             serde_json::to_vec_pretty(&record)?.len() < 16 * 1024,
             "Packaged decode report exceeds its output budget"
         );
-        write_report(&self.output.join(self.expected.report), &record)
+        write_report(&self.output.join(self.expected.case.report), &record)
     }
 
     async fn exercise(&self) -> Result<Value> {
@@ -229,10 +214,10 @@ impl Observation<'_> {
     fn check_fixture(&self) -> Result<()> {
         let (bytes, digest) = hash_file(self.fixture)?;
         ensure!(
-            self.fixture_record["id"] == self.expected.fixture_id
+            self.fixture_record["id"] == self.expected.case.fixture_id
                 && self.fixture_record["encoded"]["bytes"] == bytes
                 && self.fixture_record["encoded"]["sha256"] == digest
-                && self.component_case["id"] == self.expected.fixture_id
+                && self.component_case["id"] == self.expected.case.fixture_id
                 && self.component_case["fixture_sha256"] == digest
                 && hash_file(self.ffprobe)?.1 == self.ffprobe_sha256,
             "Packaged decode fixture or component no longer matches the preflight"
@@ -320,7 +305,7 @@ impl Observation<'_> {
             registered["identity"]["sha256"] == self.fixture_record["encoded"]["sha256"]
                 && stream["index"] == 0
                 && stream["kind"] == "video"
-                && stream["codec"] == self.expected.profile.decoder()
+                && stream["codec"] == self.expected.case.profile.decoder()
                 && registered["probe"]["streams"]
                     .as_array()
                     .is_some_and(|streams| streams.len() == 1),
@@ -364,7 +349,7 @@ impl Observation<'_> {
         let component_passed = self.component_case["status"] == "supported_and_passed";
         if component_passed {
             ensure!(
-                self.component_case["codec"] == self.expected.profile.decoder()
+                self.component_case["codec"] == self.expected.case.profile.decoder()
                     && self.component_case["bit_depth"] == 8
                     && self.component_case["cpu_reference_sha256"]
                         == self.fixture_record["cpu_reference_sha256"]
@@ -527,14 +512,14 @@ impl Observation<'_> {
         ensure!(
             value == *cpu
                 && pixels == rgba
-                && proof.profile == self.expected.profile
+                && proof.profile == self.expected.case.profile
                 && proof.device == self.device.device
                 && proof.device_snapshot_sha256 == snapshot
                 && proof.component_sha256 == self.ffmpeg_sha256
                 && proof.decoded_surface == nvdec::Surface::CudaNv12
                 && proof.rgba_sha256 == digest
                 && proof.closure.is_closed()
-                && proof.closure.graph_sha256 == self.expected.graph_sha256,
+                && proof.closure.graph_sha256 == self.expected.case.graph_sha256,
             "Required preview did not bind the same pixels, selected device, reviewed graph and native closure"
         );
         Ok(json!({"status":"supported_and_passed","gpu":{

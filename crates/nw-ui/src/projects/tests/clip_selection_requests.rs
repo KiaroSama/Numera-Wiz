@@ -429,8 +429,9 @@ fn add_edit_uses_captured_selection_and_focused_track() {
     );
 
     let (mut app, port, ctx) = group_selection_ready(2);
-    app.projects.group.as_mut().unwrap().view.clip = None;
-    app.projects.group.as_mut().unwrap().clip = None;
+    let group = Arc::make_mut(app.projects.group.as_mut().unwrap());
+    group.view.clip = None;
+    group.clip = None;
     app.projects.forms.preview_at = forms::ExactForm::new("1", "50");
     app.project_add_edit(&ctx);
     let (request, _) = port.pop();

@@ -536,4 +536,7 @@ observations. A passing observation requires the matching component decode,
 identical CPU and CUDA reference pixels, the reviewed device and the closed
 native process group.
 A missing component pass reports `not_run`. Report files stay on your PC for
-review. Full codec qualification and promotion are separate.
+review. To share one, use the printed status, path and SHA-256 for that fixture.
+The protected import takes the fixture and digest in one `nvdec_observation`
+input. Keep the private GPU UUID on your PC.
+[Import a completed hardware preflight](release-evidence.md#import-a-completed-hardware-preflight)

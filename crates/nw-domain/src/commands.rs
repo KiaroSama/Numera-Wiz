@@ -270,6 +270,7 @@ fn project_context(id: &str) -> ProjectContextRule {
         | "clips.link"
         | "clips.unlink"
         | "clips.split"
+        | crate::projects::add_edit::COMMAND
         | "clips.join_through_edit"
         | crate::projects::through_edits::JOIN
         | "clips.trim"

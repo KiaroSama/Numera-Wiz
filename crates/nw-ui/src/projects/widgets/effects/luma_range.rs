@@ -1,4 +1,5 @@
 //! Edit the captured Extract thresholds and feather settings.
+use eframe::egui;
 use nw_domain::projects::effects::{LumaRangeSettings, MAX_LUMA_SOFTNESS_BASIS_POINTS};
 
 pub(super) fn controls(ui: &mut egui::Ui, settings: &mut LumaRangeSettings) {

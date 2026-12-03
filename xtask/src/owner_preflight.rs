@@ -14,6 +14,7 @@ use std::{
 mod cpu_reference;
 mod lifecycle;
 mod observations;
+mod packaged_nvdec;
 
 const MIB: u64 = 1024 * 1024;
 const REPOSITORY: &str = "KiaroSama/Numera-Wiz";
@@ -333,6 +334,7 @@ pub(crate) fn import() -> Result<()> {
     let observation = exact_family(&work, &origin)?;
     let lifecycle = lifecycle::optional_import(&work, &origin, &observation)?;
     let cpu_reference = cpu_reference::optional_import(&work, &origin, &observation)?;
+    let nvdec = packaged_nvdec::optional_import(&work, &origin, &observation)?;
     let output = work.join("result");
     fs::create_dir(&output)?;
     write_observation(
@@ -351,6 +353,9 @@ pub(crate) fn import() -> Result<()> {
             &receipt,
         )?;
     }
+    if let Some(receipt) = nvdec {
+        write_observation(&output.join("owner-packaged-nvdec-receipt.json"), &receipt)?;
+    }
     Ok(())
 }
 
@@ -364,6 +369,7 @@ fn write_observation(path: &Path, observation: &Value) -> Result<()> {
 pub(crate) fn self_check() -> Result<()> {
     observations::self_check()?;
     cpu_reference::self_check()?;
+    packaged_nvdec::self_check()?;
     check_case_inputs()
 }
 

@@ -168,6 +168,24 @@ and private owner Job closure. The receipt binds that observation to the
 candidate-issued CPU input digest and covers this single Windows x64 CLI case.
 Release qualification is checked separately.
 
+To import one packaged NVDEC first-frame observation, review the printed
+status and matching JSON. Place its exact bytes beside the preflight receipt
+and report in the same evidence commit. For `nvdec_observation`, join the
+fixture and its printed lowercase SHA-256 with a colon.
+
+| Fixture | PowerShell SHA-256 field | Report file |
+| --- | --- | --- |
+| `h264_8bit` | `PackagedNvdecObservationSha256` | `owner-application-nvdec-observation.json` |
+| `hevc_8bit` | `PackagedHevcNvdecObservationSha256` | `owner-application-nvdec-hevc-observation.json` |
+| `av1_8bit` | `PackagedAv1NvdecObservationSha256` | `owner-application-nvdec-av1-observation.json` |
+
+The protected import checks the exact report against the candidate, prepared
+fixture, component decode and independently verified public device digest.
+The harness uses the private GPU UUID to verify the device snapshot on the
+owner's PC. The importer checks the format of the reported snapshot digest.
+GitHub retains the observed status in
+`numera-owner-packaged-nvdec-receipt` with `release_qualified: false`.
+
 ### Promotion evidence
 
 Promotion requires a successful exact-main dispatch of `candidate.yml` that

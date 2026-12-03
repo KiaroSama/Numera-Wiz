@@ -73,7 +73,7 @@ pub(super) fn forward_match_uses_one_current_original() {
     asset.identity.sha256 = "f1".repeat(32);
     let tick = Rational::new(1, 25).unwrap();
     let pts = Rational::new(9, 25).unwrap();
-    let group = app.projects.group.as_mut().unwrap();
+    let group = Arc::make_mut(app.projects.group.as_mut().unwrap());
     let clip = group.clip.as_mut().unwrap();
     clip.source_range.start = pts;
     clip.source_range.end = pts.checked_add(tick).unwrap();
@@ -82,10 +82,9 @@ pub(super) fn forward_match_uses_one_current_original() {
         json!({"id":clip.source_id,"source_kind":"registered","media_kind":"video",
         "asset_id":asset.id,"content_sha256":asset.identity.sha256,"stream_index":7}),
     );
-    let group = group.clone();
-    app.set_project_playhead(at);
     let selection =
         json!({"sequence_id":group.view.sequence,"clip_id":group.view.clip,"revision":"1","at":at});
+    app.set_project_playhead(at);
     let response = json!({"project_id":PROJECT,"selection":selection,"asset_id":asset.id,
         "source_sha256":asset.identity.sha256,"stream_index":7,"frame":{"frame_index":9,
         "time_base":tick,"source_pts":pts,"duration":tick}});

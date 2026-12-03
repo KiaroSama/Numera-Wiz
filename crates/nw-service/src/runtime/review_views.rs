@@ -256,6 +256,7 @@ impl Service {
             | "clips.link"
             | "clips.unlink"
             | "clips.split"
+            | nw_domain::projects::add_edit::COMMAND
             | "clips.join_through_edit"
             | nw_domain::projects::through_edits::JOIN
             | "clips.trim"
