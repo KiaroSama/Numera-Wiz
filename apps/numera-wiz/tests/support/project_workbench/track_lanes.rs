@@ -103,16 +103,25 @@ pub(super) async fn run<D: Driver>(driver: &mut D, graph: &mut Graph, first: &Va
     for value in ["1", "1", "0", "1", "1", "1", "0", "1"] {
         field(driver, value).await;
     }
-    if driver.browser() {
-        driver.click(357, 364).await;
-    } else {
-        tab(driver, 2).await;
-        driver.key(Key::Space).await;
-    }
-    driver.screenshot("multitrack-source-armed").await;
+    let arm = painted_gaps::lane_source_label(
+        driver,
+        "multitrack-source-control",
+        "Use source in track lanes",
+        338..387,
+    )
+    .await;
     driver.mark().await;
+    driver.click(arm.0, arm.1).await;
+    let handle = painted_gaps::lane_source_label(
+        driver,
+        "multitrack-source-armed",
+        "Drag Solid color",
+        210..251,
+    )
+    .await;
     // The armed source handle adds a row above the lanes until the drop.
-    driver.drag((314, 230), (900, 325)).await;
+    let source_lane = (900, 325);
+    driver.drag(handle, source_lane).await;
     let placed = driver.observed("clips.place").await;
     graph.accept(&placed);
     driver.loaded(8).await;
@@ -182,6 +191,7 @@ pub(super) async fn run<D: Driver>(driver: &mut D, graph: &mut Graph, first: &Va
             "moved": observed_edit(&moved, "clips.move"), "undo": observed_edit(&undo, "history.undo"),
             "placed": observed_edit(&placed, "clips.place"), "dragged_clip": first_id,
             "moved_start": at, "placed_clip": placed_clip,
+            "source_input": {"arm": arm, "drag_handle": handle, "drop": source_lane},
             "relocated": observed_edit(&relocated, "clips.move"), "relocated_clip": moved_clip,
             "undo_relocation": observed_edit(&undo_relocation, "history.undo"),
             "geometry": {

@@ -323,6 +323,23 @@ pub(super) async fn sidebar_label<D: Driver>(
         .center()
 }
 
+pub(super) async fn lane_source_label<D: Driver>(
+    driver: &mut D,
+    name: &str,
+    label: &str,
+    vertical: std::ops::Range<u32>,
+) -> (u32, u32) {
+    let crop = Rect {
+        left: 265,
+        top: vertical.start,
+        right: 490,
+        bottom: vertical.end,
+    };
+    wait_for_label(driver, name, label, crop, SPARSE_TEXT, Some(crop))
+        .await
+        .center()
+}
+
 async fn wait_for_status<D: Driver>(driver: &mut D, name: &str, label: &str) {
     wait_for_label(driver, name, label, STATUS, SPARSE_TEXT, None).await;
 }
