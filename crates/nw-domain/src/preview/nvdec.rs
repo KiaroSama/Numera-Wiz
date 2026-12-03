@@ -61,6 +61,8 @@ pub enum Profile {
     H264Matroska,
     #[serde(rename = "hevc_nvdec_main_8bit_matroska")]
     HevcMainMatroska,
+    #[serde(rename = "av1_nvdec_main_8bit_matroska")]
+    Av1MainMatroska,
 }
 
 impl Profile {
@@ -68,6 +70,7 @@ impl Profile {
         match self {
             Self::H264Matroska => "h264",
             Self::HevcMainMatroska => "hevc",
+            Self::Av1MainMatroska => "av1",
         }
     }
 
@@ -75,6 +78,7 @@ impl Profile {
         match self {
             Self::H264Matroska => PROFILE_ID,
             Self::HevcMainMatroska => "hevc-main-nvdec-8bit-matroska-preview-v1",
+            Self::Av1MainMatroska => "av1-main-nvdec-8bit-matroska-preview-v1",
         }
     }
 
@@ -86,6 +90,7 @@ impl Profile {
             .map(|stream| stream.codec.as_str())
         {
             Some("hevc") => Self::HevcMainMatroska,
+            Some("av1") => Self::Av1MainMatroska,
             _ => Self::H264Matroska,
         };
         profile.source_bytes(asset, index)?;
@@ -103,7 +108,18 @@ impl Profile {
             Self::HevcMainMatroska => {
                 matches!(value.as_str(), Some("Main" | "1")) || value.as_u64() == Some(1)
             }
+            Self::Av1MainMatroska => {
+                matches!(value.as_str(), Some("Main" | "0")) || value.as_u64() == Some(0)
+            }
         }
+    }
+
+    pub fn accepts_probe_details(self, detail: &serde_json::Value) -> bool {
+        self.accepts_probe_profile(&detail["profile"])
+            && (self != Self::Av1MainMatroska
+                || detail["mime_codec_string"]
+                    .as_str()
+                    .is_some_and(av1_main_8bit_bt709))
     }
 
     pub fn graph_sha256(self, args: &[String]) -> Result<String> {
@@ -171,6 +187,23 @@ pub fn source_bytes(asset: &Asset, index: u32) -> Result<u64> {
     Profile::H264Matroska.source_bytes(asset, index)
 }
 
+fn av1_main_8bit_bt709(codec: &str) -> bool {
+    // Pinned FFprobe derives this codec string from the AV1 sequence header.
+    let Some((level, description)) = codec
+        .strip_prefix("av01.0.")
+        .and_then(|suffix| suffix.split_once('.'))
+    else {
+        return false;
+    };
+    matches!(
+        level.as_bytes(),
+        [b'0'..=b'2', b'0'..=b'9', b'M' | b'H'] | [b'3', b'0'..=b'1', b'M' | b'H']
+    ) && matches!(
+        description,
+        "08.0.110.01.01.01.0" | "08.0.111.01.01.01.0" | "08.0.112.01.01.01.0"
+    )
+}
+
 fn reviewed_source(profile: Profile, asset: &Asset, index: u32) -> Result<u64> {
     let unsupported = || {
         DomainError::new(
@@ -181,6 +214,9 @@ fn reviewed_source(profile: Profile, asset: &Asset, index: u32) -> Result<u64> {
                 }
                 Profile::HevcMainMatroska => {
                     "Required NVIDIA decode needs one progressive BT.709 HEVC Main 8-bit Matroska stream within 1920 by 1080"
+                }
+                Profile::Av1MainMatroska => {
+                    "Required NVIDIA decode needs one progressive BT.709 AV1 Main 8-bit Matroska stream within 1920 by 1080"
                 }
             },
         )
@@ -197,7 +233,7 @@ fn reviewed_source(profile: Profile, asset: &Asset, index: u32) -> Result<u64> {
         .as_u64()
         .zip(detail["height"].as_u64())
         .and_then(|(width, height)| width.checked_mul(height));
-    let hevc_dimensions = profile != Profile::HevcMainMatroska
+    let bounded_dimensions = profile == Profile::H264Matroska
         || (detail["width"]
             .as_u64()
             .is_some_and(|value| (2..=1920).contains(&value) && value.is_multiple_of(2))
@@ -209,8 +245,8 @@ fn reviewed_source(profile: Profile, asset: &Asset, index: u32) -> Result<u64> {
         || stream.kind != StreamKind::Video
         || stream.codec != profile.decoder()
         || stream.attached_picture()
-        || !profile.accepts_probe_profile(&detail["profile"])
-        || !hevc_dimensions
+        || !profile.accepts_probe_details(detail)
+        || !bounded_dimensions
         || detail["pix_fmt"] != "yuv420p"
         || detail["field_order"] != "progressive"
         || detail["color_range"] != "tv"

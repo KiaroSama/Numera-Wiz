@@ -1,4 +1,6 @@
 //! Review regressions use isolated projects and retain the original test entrypoints.
+#[path = "regression_tests/add_edit.rs"]
+mod add_edit_test;
 #[path = "regression_tests/asset_presets.rs"]
 mod asset_presets;
 #[path = "regression_tests/clip_gain.rs"]
@@ -373,6 +375,7 @@ pub(in crate::runtime) async fn compatibility_and_zero_delta() {
 
 pub(in crate::runtime) async fn linked_edits() {
     linked_operations::linked_edits().await;
+    add_edit_test::cases().await;
     extract_subsequence::cases().await;
     plural_through_edits::cases().await;
     clip_gain_test::cases().await;

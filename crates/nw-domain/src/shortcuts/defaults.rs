@@ -88,11 +88,11 @@ pub const DEFAULTS: &[DefaultBinding] = &[
     ),
     binding(
         SplitAtPlayhead,
-        "Split clip at playhead",
+        "Add Edit at playhead",
         Timeline,
         chord(K, true, false, false),
         Some(chord(B, false, true, false)),
-        Some("clips.split"),
+        Some(crate::projects::add_edit::COMMAND),
     ),
     binding(
         PreviousEdit,

@@ -202,6 +202,7 @@ pub(crate) fn controller_cases() {
     lane_gestures::cases();
     structured_shortcuts_use_the_cli_request();
     reverse_match_preserves_source_marks();
+    source_controls::forward_match_uses_one_current_original();
     explicit_labels_capture_exact_project_targets();
     original_timecode_rejects_another_physical_stream();
     marker_csv_retains_verified_bytes_for_the_captured_sequence();

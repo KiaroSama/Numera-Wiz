@@ -7,8 +7,8 @@ use std::{
 };
 use tokio_util::sync::CancellationToken;
 
-const WIDTH: u32 = 1440;
-const HEIGHT: u32 = 861;
+pub(super) const WIDTH: u32 = 1440;
+pub(super) const HEIGHT: u32 = 861;
 const COLUMN: u32 = 13;
 // The selected sequence is above this strip. The track list can move within it.
 const TOP: u32 = 300;
@@ -17,9 +17,9 @@ const TRACKS: usize = 3;
 const ACTIVE: [u8; 3] = [47, 107, 223];
 const IDLE: [u8; 3] = [50, 50, 50];
 
-pub(super) async fn target(png: &Path, current: usize, requested: usize) -> (u32, u32) {
-    let mut file = File::open(png).expect("Open retained track screenshot");
-    let metadata = file.metadata().expect("Inspect retained track screenshot");
+pub(super) fn open_screenshot(png: &Path) -> File {
+    let mut file = File::open(png).expect("Open retained screenshot");
+    let metadata = file.metadata().expect("Inspect retained screenshot");
     assert!(metadata.is_file() && (24..=8 * 1024 * 1024).contains(&metadata.len()));
     let mut header = [0; 24];
     file.read_exact(&mut header)
@@ -27,8 +27,12 @@ pub(super) async fn target(png: &Path, current: usize, requested: usize) -> (u32
     assert_eq!(&header[..16], b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR");
     assert_eq!(header[16..20], WIDTH.to_be_bytes());
     assert_eq!(header[20..24], HEIGHT.to_be_bytes());
-    file.rewind().expect("Rewind retained track screenshot");
+    file.rewind().expect("Rewind retained screenshot");
+    file
+}
 
+pub(super) async fn target(png: &Path, current: usize, requested: usize) -> (u32, u32) {
+    let file = open_screenshot(png);
     let strip = format!("1x{}+{COLUMN}+{TOP}", HEIGHT - TOP);
     let args = [
         "-limit", "thread", "1", "-limit", "memory", "32MiB", "-limit", "map", "0", "-limit",

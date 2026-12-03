@@ -38,6 +38,8 @@ mod gain;
 mod gamma;
 #[path = "mixed_render/levels.rs"]
 mod levels;
+#[path = "mixed_render/luma_range.rs"]
+mod luma_range;
 #[path = "mixed_render/monochrome.rs"]
 mod monochrome;
 #[path = "mixed_render/picture_composition.rs"]
@@ -430,6 +432,7 @@ pub(crate) async fn exercise(engine: &Engine, media: &fixture::Media, token: &Ca
         pcm: &expected_pcm,
     };
     monochrome::exercise(engine, &picture_fixture, limits()).await;
+    luma_range::exercise(engine, &picture_fixture, &limits).await;
     posterize::exercise(engine, &picture_fixture, limits()).await;
     gamma::exercise(engine, &picture_fixture, limits()).await;
     levels::exercise(engine, &picture_fixture, limits()).await;

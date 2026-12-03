@@ -117,6 +117,16 @@ macro_rules! project_sdk {
         assert_eq!(source["entity"]["asset_id"],$asset["id"]);
         assert_eq!(source["entity"]["content_sha256"],$asset["identity"]["sha256"]);
         assert_eq!(source["entity"]["extent_verification"],"pending");
+        let match_result = call!($client,nw_domain::projects::frame_match::COMMAND,json!({
+            "sequence_id":sequence["created"]["sequence_id"],"clip_id":placed["created"]["clip_ids"][0],
+            "revision":"2","at":{"num":"1","den":"2"}
+        }),json!({"project":{"id":id}}));
+        assert_eq!(match_result["project_id"],id);
+        assert_eq!(match_result["asset_id"],$asset["id"]);
+        assert_eq!(match_result["source_sha256"],$asset["identity"]["sha256"]);
+        assert_eq!(match_result["stream_index"],0);
+        assert_eq!(match_result["frame"]["frame_index"],2);
+        assert_eq!(match_result["frame"]["source_pts"],json!({"num":"1","den":"2"}));
         assert!(source["entity"].get("identity").is_none() && source["entity"].get("probe").is_none());
         let sequence_id = &sequence["created"]["sequence_id"];
         let track = &sequence["created"]["tracks"][0]["id"];

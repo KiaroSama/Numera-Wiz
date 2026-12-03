@@ -452,6 +452,9 @@ impl Service {
                     "clips.split" => {
                         ProjectEditIntent::Split(commands::parse(request.params.clone())?)
                     }
+                    domain::add_edit::COMMAND => {
+                        ProjectEditIntent::AddEdit(commands::parse(request.params.clone())?)
+                    }
                     nw_domain::scene_analysis::APPLY_COMMAND => {
                         let (intent, source) = self.prepare_scene_edit(
                             context,

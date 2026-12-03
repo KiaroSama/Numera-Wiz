@@ -178,6 +178,36 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
+      - name: Measure the packaged CPU-only reference
+        shell: pwsh
+        env:
+          NW_OWNER_BUNDLE_SHA256: ${{ steps.owner-bundle.outputs.manifest_sha256 }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $bundle = Join-Path $env:RUNNER_TEMP 'numera-owner-preflight'
+          $application = Join-Path $env:RUNNER_TEMP 'numera-owner-application'
+          $output = Join-Path $env:RUNNER_TEMP 'numera-candidate-hosted-cpu-reference'
+          & (Join-Path $bundle 'numera-qualify.exe') --observe-hosted-cpu-reference `
+            (Join-Path $bundle 'owner-preflight-manifest.json') $env:NW_OWNER_BUNDLE_SHA256 $application $output
+          if ($LASTEXITCODE -ne 0) {
+            throw 'The packaged hosted CPU reference did not pass.'
+          }
+          $report = Get-Item -LiteralPath (Join-Path $output 'hosted-cpu-reference-observation.json')
+          if ($report.Length -le 0 -or $report.Length -gt 16KB) {
+            throw 'The hosted CPU reference report is outside its size bound.'
+          }
+          $reportDigest = (Get-FileHash -LiteralPath $report.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+          "Hosted Windows x64 packaged CPU reference report SHA-256: $reportDigest." |
+            Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Encoding utf8
+
+      - name: Retain the packaged hosted CPU-only reference
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: numera-candidate-hosted-cpu-reference
+          path: ${{ runner.temp }}/numera-candidate-hosted-cpu-reference/hosted-cpu-reference-observation.json
+          if-no-files-found: error
+          retention-days: 30
+
       - name: Render the candidate-specific owner PowerShell command
         id: render-owner-command
         uses: ./.github/actions/owner-command

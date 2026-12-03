@@ -227,6 +227,7 @@ fn project_context(id: &str) -> ProjectContextRule {
         | crate::projects::gap_navigation::COMMAND
         | crate::projects::through_edits::COMMAND
         | crate::projects::reverse_match::COMMAND
+        | crate::projects::frame_match::COMMAND
         | crate::projects::source_timecode::COMMAND
         | crate::projects::source_availability::COMMAND
         | "timeline.render"

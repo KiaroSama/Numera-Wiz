@@ -4,6 +4,25 @@ use super::*;
 impl Timeline {
     pub(in crate::human) fn prepare(self) -> Result<Request> {
         match self {
+            Self::AddEdit {
+                context,
+                sequence,
+                at,
+                clip,
+                track,
+            } => {
+                let input = model::add_edit::Input {
+                    sequence_id: model::EntityId::parse(sequence)?,
+                    at_sequence: super::super::projects::rational(&at)?,
+                    selected_clip_ids: clip
+                        .into_iter()
+                        .map(model::EntityId::parse)
+                        .collect::<nw_domain::Result<_>>()?,
+                    target_track_id: track.map(model::EntityId::parse).transpose()?,
+                };
+                input.validate()?;
+                context.request(model::add_edit::COMMAND, serde_json::to_value(input)?)
+            }
             Self::AddDipToBlack {
                 context,
                 outgoing_clip,
@@ -92,6 +111,26 @@ impl Timeline {
                 };
                 input.window()?;
                 let mut request = query(COMMAND, serde_json::to_value(input)?);
+                request.project = Some(commands::ProjectRef {
+                    id: model::ProjectId::parse(project)?.to_string(),
+                    expected_revision: None,
+                });
+                Ok(request)
+            }
+            Self::MatchFrame {
+                project,
+                revision,
+                sequence,
+                clip,
+                at,
+            } => {
+                let input = model::frame_match::Input {
+                    sequence_id: model::EntityId::parse(sequence)?,
+                    clip_id: model::EntityId::parse(clip)?,
+                    revision: model::Revision::parse(&revision)?,
+                    at: crate::human::projects::rational(&at)?,
+                };
+                let mut request = query(model::frame_match::COMMAND, serde_json::to_value(input)?);
                 request.project = Some(commands::ProjectRef {
                     id: model::ProjectId::parse(project)?.to_string(),
                     expected_revision: None,

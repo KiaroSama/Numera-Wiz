@@ -1,10 +1,81 @@
 //! Prepare candidate input identities and bind owner observations to them.
 
-use crate::{owner_case_inputs, preflight_contract, proof_files};
+use crate::{
+    decode, owner_case_inputs, preflight_contract, proof_files,
+    proof_files::{hash_bytes, hash_file, read_document},
+    windows::{Candidate, candidate},
+};
 use anyhow::{Context, Result, ensure};
 use nw_domain::commands::decode_json;
 use serde_json::{Value, json};
-use std::{env, path::Path};
+use std::{
+    env,
+    path::{Path, PathBuf},
+};
+
+pub(super) struct PreparedBundle {
+    pub(super) bundle: Value,
+    pub(super) candidate: Candidate,
+    pub(super) fixtures_root: PathBuf,
+    pub(super) fixtures: Vec<Value>,
+    pub(super) device_policy_sha256: String,
+    pub(super) inputs: Value,
+}
+
+pub(super) fn open(
+    manifest: &Path,
+    expected_digest: &str,
+    application: &Path,
+) -> Result<PreparedBundle> {
+    let bundle_root = manifest
+        .parent()
+        .context("Missing owner bundle directory")?;
+    let bundle_bytes = read_document(manifest)?;
+    ensure!(
+        hash_bytes(&bundle_bytes) == expected_digest,
+        "Owner bundle manifest checksum mismatch"
+    );
+    let bundle: Value = serde_json::from_slice(&bundle_bytes)?;
+    ensure!(
+        bundle["schema_version"] == 1 && bundle["scope"] == preflight_contract::SCOPE,
+        "Unexpected owner bundle manifest"
+    );
+    let expected = bundle["candidate_sha256"]
+        .as_str()
+        .context("Missing candidate manifest digest")?;
+    let candidate = candidate(
+        &bundle_root.join("candidate-manifest.json"),
+        expected,
+        &application.canonicalize()?,
+    )?;
+    let (_, harness) = hash_file(&env::current_exe()?)?;
+    ensure!(
+        bundle["harness_sha256"] == harness
+            && bundle["source_sha"] == candidate.manifest["source_sha"],
+        "Owner harness identity does not match the candidate"
+    );
+    let fixtures_root = bundle_root.join("fixtures").canonicalize()?;
+    let fixtures_digest = bundle["decode_fixtures_sha256"]
+        .as_str()
+        .context("Missing decode fixture manifest digest")?;
+    let fixtures = decode::load_fixtures(&fixtures_root, expected, fixtures_digest)?;
+    let policy_bytes = read_document(&bundle_root.join("owner-preflight-policy.json"))?;
+    let device_policy_sha256 = hash_bytes(&policy_bytes);
+    ensure!(
+        bundle["device_policy_sha256"] == device_policy_sha256
+            && serde_json::from_slice::<Value>(&policy_bytes)? == preflight_contract::policy(),
+        "Owner preflight policy differs from the compiled source"
+    );
+    let inputs = owner_case_inputs::authenticate(bundle_root, &candidate.manifest, &bundle)?;
+    Ok(PreparedBundle {
+        bundle,
+        candidate,
+        fixtures_root,
+        fixtures,
+        device_policy_sha256,
+        inputs,
+    })
+}
 
 pub(super) fn prepare(fixtures: &Path, candidate: &Value, expected: &str) -> Result<()> {
     let root = fixtures

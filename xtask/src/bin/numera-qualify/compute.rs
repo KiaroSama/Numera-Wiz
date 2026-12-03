@@ -20,7 +20,7 @@ use tokio_util::sync::CancellationToken;
 
 #[path = "compute/reference.rs"]
 mod reference;
-pub(super) use reference::record as record_reference;
+pub(super) use reference::{exercise as exercise_reference, record as record_reference};
 
 const CPU_FIXTURE: &str = "h264_8bit.mkv";
 const JSON_LIMIT: usize = 1024 * 1024;

@@ -358,6 +358,7 @@ pub fn resolve_edit<R: ProjectRead>(
             let right_ids = split_at(&mut edit, &mut ids, &input.clip_id, input.at_sequence)?;
             json!({"clip_ids":right_ids,"no_change":right_ids.is_empty()})
         }
+        ProjectEditIntent::AddEdit(input) => add_edit_resolver::apply(&mut edit, &mut ids, input)?,
         ProjectEditIntent::ApplyScenes(mode, clip, points) => {
             scene_apply::apply(&mut edit, &mut ids, mode, &clip, &points)?
         }

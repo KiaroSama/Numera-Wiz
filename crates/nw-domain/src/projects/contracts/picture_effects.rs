@@ -3,10 +3,11 @@ use super::{Map, Value, array, boolean, enumeration, extend, object, reference};
 use crate::projects::{
     effects::{
         ArithmeticOperation, ArithmeticOverflow, CHANNEL_ARITHMETIC_CAPABILITY,
-        MAX_BRIGHTNESS_STEPS, MAX_CHANNEL_MIX_BASIS_POINTS, MAX_CONTRAST_BASIS_POINTS,
-        MAX_CROP_BASIS_POINTS, MAX_EFFECTS, MAX_ENABLE_KEYS, MAX_GAMMA_EXPONENT_TENTHS,
-        MAX_LEVELS_GAMMA_HUNDREDTHS, MAX_POSITION_BASIS_POINTS, MAX_TINT_AMOUNT_BASIS_POINTS,
-        MIN_GAMMA_EXPONENT_TENTHS, MIN_LEVELS_GAMMA_HUNDREDTHS, MIN_POSTERIZE_LEVELS,
+        LUMA_RANGE_CAPABILITY, MAX_BRIGHTNESS_STEPS, MAX_CHANNEL_MIX_BASIS_POINTS,
+        MAX_CONTRAST_BASIS_POINTS, MAX_CROP_BASIS_POINTS, MAX_EFFECTS, MAX_ENABLE_KEYS,
+        MAX_GAMMA_EXPONENT_TENTHS, MAX_LEVELS_GAMMA_HUNDREDTHS, MAX_LUMA_SOFTNESS_BASIS_POINTS,
+        MAX_POSITION_BASIS_POINTS, MAX_TINT_AMOUNT_BASIS_POINTS, MIN_GAMMA_EXPONENT_TENTHS,
+        MIN_LEVELS_GAMMA_HUNDREDTHS, MIN_POSTERIZE_LEVELS,
     },
     transitions,
 };
@@ -49,6 +50,15 @@ pub(super) fn definitions(defs: &mut Map<String, Value>) {
         variant("nw.video.color.monochrome", vec![
             ("method", json!({"const":"luminance_matrix"})),
             ("signal_domain", json!({"const":"srgb8"})),
+        ]),
+        variant(LUMA_RANGE_CAPABILITY, vec![
+            ("signal_domain", json!({"const":"srgb8"})),
+            ("settings", object([
+                ("low_luma",byte.clone()),
+                ("high_luma",byte.clone()),
+                ("softness_basis_points",json!({"type":"integer","minimum":0,"maximum":MAX_LUMA_SOFTNESS_BASIS_POINTS})),
+                ("invert",boolean()),
+            ])),
         ]),
         variant("nw.video.color.posterize", vec![
             ("signal_domain", json!({"const":"rgb8"})),

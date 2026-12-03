@@ -7,8 +7,10 @@ use std::collections::BTreeSet;
 
 mod arithmetic;
 mod channel_matrix;
+mod luma_range;
 pub use arithmetic::{ArithmeticOperation, ArithmeticOverflow, CHANNEL_ARITHMETIC_CAPABILITY};
 pub use channel_matrix::{ChannelMixSettings, MAX_CHANNEL_MIX_BASIS_POINTS};
+pub use luma_range::{LUMA_RANGE_CAPABILITY, LumaRangeSettings, MAX_LUMA_SOFTNESS_BASIS_POINTS};
 
 pub const CLIP_EFFECTS_EXTENSION: &str = "numera_clip_effects_v1";
 pub const MAX_EFFECTS: usize = 4;
@@ -240,6 +242,15 @@ pub enum PictureEffect {
         #[schemars(length(max = 16))]
         enable_keys: Vec<EnableKeyframe>,
     },
+    #[serde(rename = "nw.video.color.luma_range_visualizer")]
+    LumaRange {
+        signal_domain: MonochromeSignal,
+        settings: LumaRangeSettings,
+        bypass: bool,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        #[schemars(length(max = 16))]
+        enable_keys: Vec<EnableKeyframe>,
+    },
     #[serde(rename = "nw.video.color.posterize")]
     Posterize {
         signal_domain: SignalDomain,
@@ -347,6 +358,7 @@ impl PictureEffect {
             Self::Invert { .. } => "nw.video.color.invert_channels",
             Self::BrightnessContrast { .. } => "nw.video.color.brightness_contrast",
             Self::Monochrome { .. } => "nw.video.color.monochrome",
+            Self::LumaRange { .. } => LUMA_RANGE_CAPABILITY,
             Self::Posterize { .. } => "nw.video.color.posterize",
             Self::Gamma { .. } => "nw.video.color.gamma",
             Self::Levels { .. } => "nw.video.color.levels",
@@ -367,6 +379,7 @@ impl PictureEffect {
             Self::Invert { bypass, .. }
             | Self::BrightnessContrast { bypass, .. }
             | Self::Monochrome { bypass, .. }
+            | Self::LumaRange { bypass, .. }
             | Self::Posterize { bypass, .. }
             | Self::Gamma { bypass, .. }
             | Self::Levels { bypass, .. }
@@ -387,6 +400,7 @@ impl PictureEffect {
             Self::Invert { enable_keys, .. }
             | Self::BrightnessContrast { enable_keys, .. }
             | Self::Monochrome { enable_keys, .. }
+            | Self::LumaRange { enable_keys, .. }
             | Self::Posterize { enable_keys, .. }
             | Self::Gamma { enable_keys, .. }
             | Self::Levels { enable_keys, .. }
@@ -407,6 +421,7 @@ impl PictureEffect {
             Self::Transform { placement, .. } => placement.validate()?,
             Self::CropMask { margins, .. } => margins.validate()?,
             Self::ChannelMix { settings, .. } => settings.validate()?,
+            Self::LumaRange { settings, .. } => settings.validate()?,
             Self::Posterize { levels, .. } if *levels < MIN_POSTERIZE_LEVELS => {
                 return Err(invalid(
                     "Posterize requires 2 to 255 levels per RGB channel",

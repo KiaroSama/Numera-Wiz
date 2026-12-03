@@ -15,13 +15,13 @@ fn sorted(values: &[String]) -> Value {
     json!(values)
 }
 
-struct Journey<'a, 'b> {
+pub(super) struct Journey<'a, 'b> {
     conformance: &'b mut schema_validation::Batch,
     case_base: u16,
     initial_projections: u16,
-    adapter: Adapter<'a>,
-    tag: &'static str,
-    scope: String,
+    pub(super) adapter: Adapter<'a>,
+    pub(super) tag: &'static str,
+    pub(super) scope: String,
     accepted: Vec<(Invocation, Value)>,
     receipts: BTreeSet<String>,
     request_ids: BTreeSet<String>,
@@ -664,5 +664,13 @@ pub(super) async fn journey(
         .reject_copy(case_base + 50, case_base + 1, |v| {
             v["extra"] = json!(true);
         });
+    super::add_edit::selected(
+        &journey,
+        &project.id,
+        &project.sequence,
+        right,
+        &project.clips[1],
+    )
+    .await;
     journey.receipts
 }

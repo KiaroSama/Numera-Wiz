@@ -265,7 +265,9 @@ pub(super) fn result_schema(id: &str) -> Option<Value> {
         | crate::projects::clip_gain::COMMAND => Some(contracts::edit(EditResult::Move)),
         "clips.link" => Some(contracts::edit(EditResult::Link)),
         "clips.unlink" => Some(contracts::edit(EditResult::Unlink)),
-        "clips.split" => Some(contracts::edit(EditResult::Split)),
+        "clips.split" | crate::projects::add_edit::COMMAND => {
+            Some(contracts::edit(EditResult::Split))
+        }
         "clips.remove" | "clips.join_through_edit" => Some(contracts::edit(EditResult::Remove)),
         crate::projects::through_edits::JOIN => Some(contracts::edit(EditResult::JoinThroughEdits)),
         "markers.place" => Some(contracts::edit(EditResult::Marker)),
@@ -278,6 +280,9 @@ pub(super) fn result_schema(id: &str) -> Option<Value> {
         crate::projects::source_timecode::COMMAND => Some(
             serde_json::to_value(schema_for!(crate::projects::source_timecode::Report))
                 .expect("schema"),
+        ),
+        crate::projects::frame_match::COMMAND => Some(
+            serde_json::to_value(schema_for!(crate::projects::frame_match::Match)).expect("schema"),
         ),
         crate::projects::reverse_match::COMMAND => Some(
             serde_json::to_value(schema_for!(crate::projects::reverse_match::Match))

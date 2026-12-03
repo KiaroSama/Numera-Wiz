@@ -128,6 +128,7 @@ impl<'a> Fixture<'a> {
             ProjectEditIntent::Place(input, _) => {
                 ("clips.place", serde_json::to_value(input).unwrap())
             }
+            ProjectEditIntent::Link(input) => ("clips.link", serde_json::to_value(input).unwrap()),
             _ => panic!("Unexpected compiler fixture edit"),
         };
         let read = self.store.project_read(self.project.as_str()).unwrap();
@@ -499,6 +500,7 @@ fn mixed_track_capture_preserves_original_clocks_and_rows() {
         serde_json::from_value::<EntityId>(result["created"]["sequence_id"].clone()).unwrap();
     let expected = [0, 2, 5];
     let mut asset_ids = Vec::new();
+    let mut clip_ids = Vec::new();
     for (index, physical_stream) in expected.into_iter().enumerate() {
         let track =
             serde_json::from_value::<EntityId>(result["created"]["tracks"][index]["id"].clone())
@@ -510,7 +512,7 @@ fn mixed_track_capture_preserves_original_clocks_and_rows() {
             TrackKind::Video
         };
         let origin = index as i64 + 1;
-        fixture.apply(
+        let placed = fixture.apply(
             ProjectEditIntent::Place(
                 Box::new(PlaceInput {
                     sequence_id: sequence.clone(),
@@ -540,7 +542,15 @@ fn mixed_track_capture_preserves_original_clocks_and_rows() {
             false,
         );
         asset_ids.push((asset_id, kind, physical_stream, origin));
+        clip_ids.push(serde_json::from_value(placed["created"]["clip_ids"][0].clone()).unwrap());
     }
+    fixture.apply(
+        ProjectEditIntent::Link(LinkInput {
+            clip_ids: clip_ids[..2].to_vec(),
+            link_policy: LinkPolicy::Expand,
+        }),
+        false,
+    );
     let read = store.project_read(fixture.project.as_str()).unwrap();
     let revision = read.header().revision;
     let range = nw_domain::time::TimeRange {
@@ -694,6 +704,82 @@ fn mixed_track_capture_preserves_original_clocks_and_rows() {
         media::capture(&read, &legacy).unwrap_err().code,
         "UNSUPPORTED_AUDIO_TRACK"
     );
+    drop(read);
+    verify_gain_capture(&fixture, &graph, &legacy);
+}
+
+fn verify_gain_capture(
+    fixture: &Fixture<'_>,
+    baseline: &media::MixedCapture,
+    legacy: &RenderInput,
+) {
+    let store = fixture.store;
+    let project = &fixture.project;
+    let sequence = &legacy.sequence_id;
+    let revision = legacy.revision;
+    let range = baseline.range;
+    let video = &baseline.tracks[0];
+    let audio = &baseline.tracks[1];
+    let clip = &audio.clips[0].id;
+    let snapshot = || store.project_read(project.as_str()).unwrap();
+    let read = snapshot();
+    let stored =
+        |id| -> Value { serde_json::from_str(&read.raw_entity(id).unwrap().unwrap()).unwrap() };
+    let mut audio_clip = stored(clip);
+    let mut audio_track = stored(&audio.id);
+    let video_clip = stored(&video.clips[0].id);
+    let video_track = stored(&video.id);
+    drop(read);
+    let replace = |id, value: &Value| {
+        replace_raw(store, project, id, &serde_json::to_string(value).unwrap());
+    };
+    let read_mixed = || media::capture_mixed(&snapshot(), sequence, revision, range);
+    audio_clip["kind_version"] = json!(2);
+    audio_clip["numera_clip_gain_centidb"] = json!(-1700);
+    audio_track["kind_version"] = json!(2);
+    audio_track["numera_track_gain_centidb"] = json!(-300);
+    replace(clip, &audio_clip);
+    replace(&audio.id, &audio_track);
+    let gained = read_mixed().unwrap();
+    assert_eq!(gained.tracks[0].clips[0].gain_centidb, 0);
+    assert_eq!(gained.tracks[1].clips[0].gain_centidb, -1700);
+    assert_eq!(gained.tracks[1].gain_centidb, -300);
+    assert_eq!(
+        media::compile_mixed_graph(&gained).unwrap().audio[0].gain_centidb,
+        -2000
+    );
+    assert_eq!(
+        media::capture(&snapshot(), legacy).unwrap_err().code,
+        "UNSUPPORTED_SEMANTIC_NODE"
+    );
+    let frame = media::capture_mixed_frame(&snapshot(), sequence, revision, range.start).unwrap();
+    assert_eq!(frame.tracks.len(), 2);
+    assert!(frame.facts.iter().any(|fact| &fact.id == clip));
+
+    let mut wrong_clip = video_clip.clone();
+    wrong_clip["kind_version"] = json!(2);
+    wrong_clip["numera_clip_gain_centidb"] = json!(-1700);
+    replace(&video.clips[0].id, &wrong_clip);
+    assert_eq!(read_mixed().unwrap_err().code, "PROJECT_CORRUPT");
+    replace(&video.clips[0].id, &video_clip);
+    let mut wrong_track = video_track.clone();
+    wrong_track["kind_version"] = json!(2);
+    wrong_track["numera_track_gain_centidb"] = json!(-300);
+    replace(&video.id, &wrong_track);
+    assert_eq!(read_mixed().unwrap_err().code, "UNSUPPORTED_SEMANTIC_NODE");
+    replace(&video.id, &video_track);
+
+    audio_clip["kind_version"] = json!(1);
+    replace(clip, &audio_clip);
+    assert_eq!(read_mixed().unwrap_err().code, "UNSUPPORTED_SEMANTIC_NODE");
+    audio_clip["kind_version"] = json!(2);
+    audio_clip["numera_clip_gain_centidb"] = json!(-9601);
+    replace(clip, &audio_clip);
+    assert_eq!(read_mixed().unwrap_err().code, "VALIDATION_ERROR");
+    audio_clip["numera_clip_gain_centidb"] = json!(-1700);
+    audio_clip["future_audio_semantics"] = json!(true);
+    replace(clip, &audio_clip);
+    assert_eq!(read_mixed().unwrap_err().code, "UNSUPPORTED_SEMANTIC_NODE");
 }
 
 pub(super) fn run() {

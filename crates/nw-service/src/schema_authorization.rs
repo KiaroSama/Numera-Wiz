@@ -71,6 +71,7 @@ pub(super) fn project_authorization_requirements_are_static() {
                 | nw_domain::projects::clipboard::COPY
                 | nw_domain::projects::through_edits::COMMAND
                 | nw_domain::projects::reverse_match::COMMAND
+                | nw_domain::projects::frame_match::COMMAND
                 | nw_domain::projects::source_timecode::COMMAND
                 | nw_domain::projects::source_availability::COMMAND
                 | nw_domain::projects::marker_csv::COMMAND
@@ -111,6 +112,7 @@ pub(super) fn project_authorization_requirements_are_static() {
                     | nw_domain::projects::asset_log::INSPECT
                     | nw_domain::projects::relink::REVIEW
                     | nw_domain::projects::reverse_match::COMMAND
+                    | nw_domain::projects::frame_match::COMMAND
                     | nw_domain::projects::source_timecode::COMMAND
                     | nw_domain::projects::source_availability::COMMAND
                     | nw_domain::gif_export::COMMAND
@@ -173,6 +175,7 @@ pub(super) fn project_authorization_requirements_are_static() {
                 | "tracks.set_enabled"
                 | "tracks.set_locked"
                 | "timeline.remove_gap"
+                | nw_domain::projects::add_edit::COMMAND
                 | "mixer.set_track_gain"
                 | nw_domain::projects::clip_gain::COMMAND
                 | "clips.join_through_edit"

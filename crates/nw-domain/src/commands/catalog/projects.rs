@@ -257,6 +257,12 @@ pub(super) fn rows() -> Vec<Descriptor> {
             crate::projects::SplitInput
         ),
         row!(
+            crate::projects::add_edit::COMMAND,
+            "Split selected clips or the focused track at an exact playhead",
+            DurableMutation,
+            crate::projects::add_edit::Input
+        ),
+        row!(
             "clips.join_through_edit",
             "Rejoin adjacent source-contiguous halves and preserve the left clip identities",
             DurableMutation,
@@ -585,6 +591,12 @@ pub(super) fn rows() -> Vec<Descriptor> {
             "Find a decoded original frame on one committed timeline track",
             Query,
             crate::projects::reverse_match::Input
+        ),
+        row!(
+            crate::projects::frame_match::COMMAND,
+            "Find the observed original video frame at one exact point of a selected timeline clip",
+            Query,
+            crate::projects::frame_match::Input
         ),
         row!(
             crate::projects::through_edits::COMMAND,

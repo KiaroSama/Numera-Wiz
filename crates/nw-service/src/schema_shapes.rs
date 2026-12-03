@@ -517,6 +517,11 @@ pub(super) fn project_family_result_schemas_are_published_and_self_contained() {
         ("clips.link", vec!["link_group_id", "clip_ids"], true),
         ("clips.unlink", vec!["clip_ids"], true),
         ("clips.split", vec!["clip_ids", "no_change"], true),
+        (
+            nw_domain::projects::add_edit::COMMAND,
+            vec!["clip_ids", "no_change"],
+            true,
+        ),
         ("clips.trim", vec![], true),
         ("clips.slip", vec![], true),
         ("clips.roll", vec![], true),
@@ -623,7 +628,7 @@ pub(super) fn project_family_result_schemas_are_published_and_self_contained() {
         } else {
             assert!(root.get("oneOf").is_none());
         }
-        if id == "clips.split" {
+        if matches!(id, "clips.split" | nw_domain::projects::add_edit::COMMAND) {
             assert_eq!(
                 changed["properties"]["created"]["properties"]["no_change"],
                 serde_json::json!({"const":false})

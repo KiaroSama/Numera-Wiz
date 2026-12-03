@@ -66,6 +66,71 @@ pub(super) fn reverse_match_preserves_source_marks() {
     assert_eq!(view.revision.as_deref(), Some("1"));
 }
 
+pub(super) fn forward_match_uses_one_current_original() {
+    let (mut app, port, ctx) = group_selection_ready(2);
+    let mut asset = fixture_asset();
+    asset.id = "00000000-0000-4000-8000-000000000057".into();
+    asset.identity.sha256 = "f1".repeat(32);
+    let tick = Rational::new(1, 25).unwrap();
+    let pts = Rational::new(9, 25).unwrap();
+    let group = app.projects.group.as_mut().unwrap();
+    let clip = group.clip.as_mut().unwrap();
+    clip.source_range.start = pts;
+    clip.source_range.end = pts.checked_add(tick).unwrap();
+    let at = clip.sequence_start;
+    group.source = Some(
+        json!({"id":clip.source_id,"source_kind":"registered","media_kind":"video",
+        "asset_id":asset.id,"content_sha256":asset.identity.sha256,"stream_index":7}),
+    );
+    let group = group.clone();
+    app.set_project_playhead(at);
+    let selection =
+        json!({"sequence_id":group.view.sequence,"clip_id":group.view.clip,"revision":"1","at":at});
+    let response = json!({"project_id":PROJECT,"selection":selection,"asset_id":asset.id,
+        "source_sha256":asset.identity.sha256,"stream_index":7,"frame":{"frame_index":9,
+        "time_base":tick,"source_pts":pts,"duration":tick}});
+    app.request_match_frame(&ctx);
+    let mut different = response.clone();
+    different["selection"]["revision"] = json!("2");
+    let request = port.complete(different);
+    assert_eq!(
+        request.command.id,
+        nw_domain::projects::frame_match::COMMAND
+    );
+    assert_eq!(request.params, selection);
+    assert!(request.project.unwrap().expected_revision.is_none());
+    assert!(request.idempotency_key.is_none());
+    app.receive(&ctx);
+    assert!(port.empty() && !app.projects.source_form);
+    app.request_match_frame(&ctx);
+    port.complete(response.clone());
+    app.receive(&ctx);
+    app.set_project_playhead(at.checked_add(tick).unwrap());
+    let inspect = port.complete(json!(asset));
+    assert_eq!(inspect.command.id, "assets.inspect");
+    app.receive(&ctx);
+    assert!(port.empty() && !app.projects.source_form);
+    app.set_project_playhead(at);
+    app.request_match_frame(&ctx);
+    port.complete(response);
+    app.receive(&ctx);
+    port.complete(json!(asset));
+    app.receive(&ctx);
+    assert!(!app.projects.source_form && app.projects.asset.is_none());
+    let rgba = STANDARD.encode(vec![0u8; nw_domain::preview::RGBA_BYTES]);
+    let preview = port.complete(json!({"asset_id":asset.id,"source_sha256":asset.identity.sha256,"stream_index":7,
+        "frame":9,"width":nw_domain::preview::WIDTH,"height":nw_domain::preview::HEIGHT,"rgba_base64":rgba}));
+    assert_eq!(preview.command.id, "media.preview_frame");
+    assert_eq!(
+        preview.params,
+        json!({"asset_id":asset.id,"stream_index":7,"frame":9})
+    );
+    app.receive(&ctx);
+    assert_eq!(app.displayed_source_frame(&asset.id, 7), Some(9));
+    assert!(app.projects.source_form && app.projects.forms.registered);
+    assert_eq!(app.projects.forms.preview_at.value().unwrap(), at);
+}
+
 pub(super) fn explicit_labels_capture_exact_project_targets() {
     use nw_domain::projects::asset_labels::{LabelId, UPDATE};
     let (mut app, port, ctx) = group_selection_ready(2);

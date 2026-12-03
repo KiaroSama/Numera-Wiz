@@ -1,6 +1,9 @@
 //! Verify mixed timeline acknowledgement, recovery and submission.
 use super::{Cli, FiniteTimeline, Value, json};
 
+#[path = "mixed_gain.rs"]
+mod gain;
+
 async fn enable_mixed(cli: &Cli, scope: &str, key: &str) -> String {
     let (reviewed, code) = cli
         .human(&["maintenance", "media-v2", "promotion-plan"])
@@ -195,6 +198,8 @@ pub(super) async fn accepted_mixed_timeline(
         .await;
     assert_ne!(code, 0);
     assert_eq!(refused["error"]["code"], "RESTORATION_REFUSED");
+
+    gain::verify_mixed_cli_pcm(cli, scope).await;
 }
 
 async fn submit_media_after_restoration(cli: &Cli, scope: &str, finite: &FiniteTimeline) -> Value {

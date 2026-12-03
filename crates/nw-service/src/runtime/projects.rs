@@ -12,6 +12,7 @@ use nw_domain::projects::{
 use nw_store::projects::{HistoryAction, ProjectCommit, ProjectReadSnapshot};
 use std::collections::{BTreeMap, VecDeque};
 mod dispatch;
+mod frame_match;
 mod gap_navigation;
 mod import_place;
 mod marker_csv;
@@ -117,6 +118,26 @@ impl Service {
                 record_hash,
             },
         ))
+    }
+
+    fn recheck_matched_source(
+        &self,
+        context: &Context,
+        asset: &Asset,
+        stamp: &files::SourceStamp,
+        record_hash: &str,
+    ) -> Result<()> {
+        self.object(context, &asset.id, &asset.creator)?;
+        let registered = Path::new(&asset.identity.path);
+        if self.path(context, registered, false)? != registered
+            || self.store.project_fact_hash(&named("asset", &asset.id)?)? != record_hash
+        {
+            return Err(DomainError::new(
+                "SOURCE_CHANGED",
+                "The matched source differs from its committed identity",
+            ));
+        }
+        stamp.revalidate()
     }
 
     pub(super) fn export_binary_track(

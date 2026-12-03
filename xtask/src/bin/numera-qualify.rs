@@ -41,6 +41,10 @@ mod decode;
 mod compute;
 
 #[cfg(all(windows, target_arch = "x86_64"))]
+#[path = "numera-qualify/hosted_cpu.rs"]
+mod hosted_cpu;
+
+#[cfg(all(windows, target_arch = "x86_64"))]
 #[path = "numera-qualify/nvenc.rs"]
 mod nvenc;
 
@@ -65,8 +69,7 @@ mod windows {
     pub(super) use crate::proof_files::{hash_bytes, hash_file, read_document, write_report};
     use crate::{
         application_contender, application_lifecycle, application_nvenc, application_window,
-        case_inputs, compute, decode, nvenc, overlap, owner_case_inputs,
-        preflight_contract as policy,
+        case_inputs, compute, decode, nvenc, overlap, preflight_contract as policy,
     };
     use anyhow::{Context, Result, ensure};
     use nw_domain::avc_export::{NvidiaBinding, NvidiaDeviceId};
@@ -79,7 +82,8 @@ mod windows {
     };
     use tokio_util::sync::CancellationToken;
 
-    const PROBE: [&str; 5] = ["media", "capabilities", "refresh", "--force", "--devices"];
+    pub(super) const PROBE: [&str; 5] =
+        ["media", "capabilities", "refresh", "--force", "--devices"];
     const OS_QUERY: &str = r#"
         $ErrorActionPreference = 'Stop'
         $os = Get-CimInstance Win32_OperatingSystem
@@ -94,14 +98,18 @@ mod windows {
         } | ConvertTo-Json -Compress
     "#;
 
-    struct Candidate {
-        manifest: Value,
+    pub(super) struct Candidate {
+        pub(super) manifest: Value,
         package: Value,
-        executable: PathBuf,
-        executable_sha256: [u8; 32],
+        pub(super) executable: PathBuf,
+        pub(super) executable_sha256: [u8; 32],
     }
 
-    fn candidate(manifest_path: &Path, expected: &str, application: &Path) -> Result<Candidate> {
+    pub(super) fn candidate(
+        manifest_path: &Path,
+        expected: &str,
+        application: &Path,
+    ) -> Result<Candidate> {
         let manifest_bytes = read_document(manifest_path)?;
         ensure!(
             hash_bytes(&manifest_bytes) == expected,
@@ -272,7 +280,7 @@ mod windows {
         }
     }
 
-    fn path_arg(
+    pub(super) fn path_arg(
         args: &mut impl Iterator<Item = std::ffi::OsString>,
         name: &str,
     ) -> Result<PathBuf> {
@@ -281,7 +289,9 @@ mod windows {
         ))
     }
 
-    fn digest_arg(args: &mut impl Iterator<Item = std::ffi::OsString>) -> Result<String> {
+    pub(super) fn digest_arg(
+        args: &mut impl Iterator<Item = std::ffi::OsString>,
+    ) -> Result<String> {
         let digest = args
             .next()
             .context("Missing expected manifest SHA-256")?
@@ -317,7 +327,7 @@ mod windows {
             .context("Missing candidate response")
     }
 
-    fn admitted_components(
+    pub(super) fn admitted_components(
         candidate: &Candidate,
         root: &Path,
         report: &CapabilityReport,
@@ -446,46 +456,17 @@ mod windows {
         let output = path_arg(&mut args, "new report directory")?;
         let contender_path = args.next().map(PathBuf::from);
         ensure!(args.next().is_none(), "Unexpected preflight argument");
-        let bundle_root = manifest
-            .parent()
-            .context("Missing owner bundle directory")?;
-        let bundle_bytes = read_document(&manifest)?;
-        ensure!(
-            hash_bytes(&bundle_bytes) == bundle_digest,
-            "Owner bundle manifest checksum mismatch"
-        );
-        let bundle: Value = serde_json::from_slice(&bundle_bytes)?;
-        ensure!(
-            bundle["schema_version"] == 1 && bundle["scope"] == policy::SCOPE,
-            "Unexpected owner bundle manifest"
-        );
-        let expected = bundle["candidate_sha256"]
-            .as_str()
-            .context("Missing candidate manifest digest")?;
-        let candidate = candidate(
-            &bundle_root.join("candidate-manifest.json"),
-            expected,
-            &application.canonicalize()?,
-        )?;
-        let (_, harness) = hash_file(&env::current_exe()?)?;
-        ensure!(
-            bundle["harness_sha256"] == harness
-                && bundle["source_sha"] == candidate.manifest["source_sha"],
-            "Owner harness identity does not match the candidate"
-        );
-        let fixtures_root = bundle_root.join("fixtures").canonicalize()?;
-        let fixtures_digest = bundle["decode_fixtures_sha256"]
-            .as_str()
-            .context("Missing decode fixture manifest digest")?;
-        let fixtures = decode::load_fixtures(&fixtures_root, expected, fixtures_digest)?;
-        let policy_bytes = read_document(&bundle_root.join("owner-preflight-policy.json"))?;
-        let device_policy_sha256 = hash_bytes(&policy_bytes);
-        ensure!(
-            bundle["device_policy_sha256"] == device_policy_sha256
-                && serde_json::from_slice::<Value>(&policy_bytes)? == policy::policy(),
-            "Owner preflight policy differs from the compiled source"
-        );
-        let inputs = owner_case_inputs::authenticate(bundle_root, &candidate.manifest, &bundle)?;
+        let case_inputs::PreparedBundle {
+            bundle,
+            candidate,
+            fixtures_root,
+            fixtures,
+            device_policy_sha256,
+            inputs,
+        } = case_inputs::open(&manifest, &bundle_digest, &application)?;
+        let expected = compute::string(&bundle, "candidate_sha256")?;
+        let fixtures_digest = compute::string(&bundle, "decode_fixtures_sha256")?;
+        let harness = compute::string(&bundle, "harness_sha256")?;
         let (device, nvidia_binding) = device().await?;
         let device_sha256 = hash_bytes(&serde_json::to_vec(&device)?);
 
@@ -550,7 +531,7 @@ mod windows {
                 &fixtures_root,
                 &output,
                 &nvidia_binding,
-                (&report.ffmpeg.sha256, &harness),
+                (&report.ffmpeg.sha256, harness),
                 overlap_fixture,
             )
             .await
@@ -774,6 +755,7 @@ async fn main() -> std::process::ExitCode {
     let result = match mode.as_deref().and_then(std::ffi::OsStr::to_str) {
         Some("--prepare-decode-fixtures") => windows::prepare_fixtures().await,
         Some("--write-preflight-policy") => windows::write_preflight_policy(),
+        Some("--observe-hosted-cpu-reference") => hosted_cpu::run(args).await,
         _ => windows::run_preflight().await,
     };
     match result {

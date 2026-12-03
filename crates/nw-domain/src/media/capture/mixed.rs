@@ -223,9 +223,6 @@ fn occurrence<R: RenderRead>(
         return Err(corrupt("Picture effect stack is attached to an audio clip"));
     }
     let gain_centidb = entity.clip_gain_centidb()?;
-    if track.kind != TrackKind::Audio && gain_centidb != 0 {
-        return Err(corrupt("Clip gain is attached to a video clip"));
-    }
     let sequence_range = TimeRange {
         start: range.start.max(clip.sequence_start),
         end: range.end.min(end),

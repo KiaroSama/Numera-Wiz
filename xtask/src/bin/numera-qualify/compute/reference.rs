@@ -272,7 +272,7 @@ async fn observe(
     }))
 }
 
-pub(super) async fn exercise(
+pub(crate) async fn exercise(
     app: &Path,
     application_sha256: [u8; 32],
     input: &Path,

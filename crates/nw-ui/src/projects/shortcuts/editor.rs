@@ -254,7 +254,12 @@ impl WizApp {
             .unwrap();
         let key = split.chord.unwrap().label();
         let alternate = split.browser_alternative.unwrap().label();
-        assert!(matches_search(split, &key, Some(&alternate), "clips.split"));
+        assert!(matches_search(
+            split,
+            &key,
+            Some(&alternate),
+            nw_domain::projects::add_edit::COMMAND
+        ));
         assert!(matches_search(
             split,
             &key,

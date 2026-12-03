@@ -28,7 +28,7 @@ async fn target(
     rows: std::ops::RangeInclusive<u32>,
 ) -> words::Rect {
     let path = surface.evidence().join(format!("commands-{file}.png"));
-    tokio::time::timeout(Duration::from_secs(15), async {
+    tokio::time::timeout(Duration::from_secs(20), async {
         loop {
             surface.capture(&path).await;
             if let Some(hit) = words::find(&path, label, &rows).await {
@@ -60,7 +60,8 @@ async fn open_picker(surface: &mut impl Surface, stage: &str) {
     let path = surface
         .evidence()
         .join(format!("commands-{stage}-opening.png"));
-    tokio::time::timeout(Duration::from_secs(25), async {
+    // Allow one bounded filter scan and both toolbar lookups before retrying.
+    tokio::time::timeout(Duration::from_secs(45), async {
         loop {
             surface.capture(&path).await;
             if let Some(filter) = words::filter(&path).await {

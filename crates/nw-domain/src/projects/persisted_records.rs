@@ -298,8 +298,8 @@ impl<'de> Deserialize<'de> for EntityEnvelope {
         deserializer.deserialize_map(RecordVisitor)
     }
 }
-pub(super) const TRACK_GAIN_EXTENSION: &str = "numera_track_gain_centidb";
-pub(super) const CLIP_GAIN_EXTENSION: &str = "numera_clip_gain_centidb";
+pub(crate) const TRACK_GAIN_EXTENSION: &str = "numera_track_gain_centidb";
+pub(crate) const CLIP_GAIN_EXTENSION: &str = "numera_clip_gain_centidb";
 
 pub const MIN_TRACK_GAIN_CENTIDB: i16 = -9600;
 pub const MAX_TRACK_GAIN_CENTIDB: i16 = 2400;
@@ -470,7 +470,7 @@ impl EntityEnvelope {
         Ok(())
     }
 
-    fn gain_track_codec(&self) -> bool {
+    pub(crate) fn gain_track_codec(&self) -> bool {
         self.kind == "track"
             && self.kind_version == 2
             && self.extensions.contains_key(TRACK_GAIN_EXTENSION)

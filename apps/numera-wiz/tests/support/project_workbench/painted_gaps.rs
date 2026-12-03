@@ -15,9 +15,9 @@ use tokio_util::sync::CancellationToken;
 
 const WIDTH: u32 = 1440;
 const HEIGHT: u32 = 861;
-const SPARSE_TEXT: &str = "11";
+pub(super) const SPARSE_TEXT: &str = "11";
 // Block segmentation reads action labels even when a button has a focus border.
-const BLOCK_TEXT: &str = "6";
+pub(super) const BLOCK_TEXT: &str = "6";
 const CENTRAL: Rect = Rect {
     left: 259,
     top: 139,
@@ -237,7 +237,7 @@ fn assert_browser_gap(
     assert_eq!(result.gap, Some(gap));
 }
 
-async fn verify_head<D: Driver>(driver: &mut D, graph: &Graph) -> String {
+pub(super) async fn verify_head<D: Driver>(driver: &mut D, graph: &Graph) -> String {
     let catalog = read(driver, "projects.list", json!({"limit":64}), None).await;
     assert_eq!(catalog["projection"], "projects.summary.v1");
     assert_eq!(catalog["count_accuracy"], "exact");
@@ -258,7 +258,7 @@ async fn job_ids<D: Driver>(driver: &mut D) -> Vec<String> {
     ids(&read(driver, "jobs.list", json!({"limit":PAGE}), None).await)
 }
 
-async fn click_label<D: Driver>(
+pub(super) async fn click_label<D: Driver>(
     driver: &mut D,
     name: &str,
     label: &str,

@@ -13,6 +13,7 @@ pub(super) struct SourcePreview {
     stream: Option<u32>,
     frame: u32,
     texture: Option<egui::TextureHandle>,
+    reveal_frame: bool,
     nvidia_device: String,
     native_nvdec: bool,
     audio_stream: Option<u32>,
@@ -49,6 +50,36 @@ impl WizApp {
         .then_some(preview.frame)
     }
 
+    pub(super) fn accept_matched_source_preview(
+        &mut self,
+        request: &Request,
+        result: Value,
+        asset: &Asset,
+        stream: u32,
+        frame: u32,
+        ctx: &egui::Context,
+    ) -> Result<(), String> {
+        if self.source_preview.save.active() {
+            return Err("Finish the current source save before opening Match Frame".into());
+        }
+        let (image, native_nvdec) =
+            decode_source_preview(request, result, asset, Some(stream), frame)?;
+        if self.source_preview.asset_id.as_deref() != Some(asset.id.as_str())
+            || self.source_preview.asset_sha256.as_deref() != Some(asset.identity.sha256.as_str())
+        {
+            self.source_preview = SourcePreview::default();
+        }
+        self.source_preview.asset_id = Some(asset.id.clone());
+        self.source_preview.asset_sha256 = Some(asset.identity.sha256.clone());
+        self.source_preview.stream = Some(stream);
+        self.source_preview.frame = frame;
+        self.source_preview.native_nvdec = native_nvdec;
+        self.source_preview.texture =
+            Some(ctx.load_texture("source-frame-preview", image, egui::TextureOptions::LINEAR));
+        self.source_preview.reveal_frame = true;
+        Ok(())
+    }
+
     pub(super) fn preview_source_panel(&mut self, ui: &mut egui::Ui, asset: &Asset) {
         if self.source_preview.asset_id.as_deref() != Some(asset.id.as_str())
             || self.source_preview.asset_sha256.as_deref() != Some(asset.identity.sha256.as_str())
@@ -76,7 +107,10 @@ impl WizApp {
         let mut save = None;
         #[cfg(target_arch = "wasm32")]
         let mut playback = None;
-        ui.collapsing("Source frame preview", |ui| {
+        let reveal_frame = std::mem::take(&mut self.source_preview.reveal_frame);
+        let panel =
+            egui::CollapsingHeader::new("Source frame preview").open(reveal_frame.then_some(true));
+        panel.show(ui, |ui| {
             let state = &mut self.source_preview;
             let stream = state.stream.get_or_insert(first.index);
             let mut changed = false;
@@ -188,7 +222,10 @@ impl WizApp {
                 }
                 let width = ui.available_width().clamp(1.0, (preview::WIDTH * 2) as f32);
                 let height = width * preview::HEIGHT as f32 / preview::WIDTH as f32;
-                ui.image((texture.id(), egui::vec2(width, height)));
+                let image = ui.image((texture.id(), egui::vec2(width, height)));
+                if reveal_frame {
+                    image.scroll_to_me(Some(egui::Align::Center));
+                }
             }
             if !still_image {
                 state.save.show(ui, "source");
@@ -289,47 +326,17 @@ impl WizApp {
         result: Value,
         ctx: &egui::Context,
     ) -> Result<(), String> {
-        let input: preview::FrameInput =
-            serde_json::from_value(request.params.clone()).map_err(|error| error.to_string())?;
-        let reply: preview::Frame =
-            serde_json::from_value(result).map_err(|error| error.to_string())?;
         let asset = self
             .source_preview_asset()
             .ok_or("No source selected for preview")?;
-        if request.command.id != "media.preview_frame"
-            || reply.asset_id != asset.id
-            || reply.asset_id != input.asset_id
-            || reply.stream_index != input.stream_index
-            || reply.frame != input.frame
-            || reply.source_sha256 != asset.identity.sha256
-            || reply.width != preview::WIDTH
-            || reply.height != preview::HEIGHT
-            || Some(reply.stream_index) != self.source_preview.stream
-            || reply.frame != self.source_preview.frame
-            || reply.rgba_base64.len() != preview::RGBA_BYTES.div_ceil(3) * 4
-        {
-            return Err("The preview does not match the selected source and frame".into());
-        }
-        let pixels = STANDARD
-            .decode(&reply.rgba_base64)
-            .map_err(|_| "Invalid preview pixel encoding")?;
-        if pixels.len() != preview::RGBA_BYTES {
-            return Err("The decoded preview has an invalid byte count".into());
-        }
-        self.source_preview.native_nvdec = match (input.compute, reply.native_nvdec) {
-            (None, None) => false,
-            (Some(required), Some(receipt))
-                if required.device() == &receipt.device
-                    && receipt.closure.is_closed()
-                    && preview::nvdec::valid_sha256(&receipt.component_sha256)
-                    && preview::nvdec::valid_sha256(&receipt.device_snapshot_sha256)
-                    && receipt.rgba_sha256 == nw_domain::projects::hash(&pixels) =>
-            {
-                true
-            }
-            _ => return Err("The preview does not match the requested decode route".into()),
-        };
-        let image = egui::ColorImage::from_rgba_unmultiplied([reply.width, reply.height], &pixels);
+        let (image, native_nvdec) = decode_source_preview(
+            request,
+            result,
+            asset,
+            self.source_preview.stream,
+            self.source_preview.frame,
+        )?;
+        self.source_preview.native_nvdec = native_nvdec;
         self.source_preview.texture =
             Some(ctx.load_texture("source-frame-preview", image, egui::TextureOptions::LINEAR));
         Ok(())
@@ -344,4 +351,52 @@ impl WizApp {
                 .filter(|asset| self.selected.as_ref() == Some(&asset.id))
         }
     }
+}
+
+fn decode_source_preview(
+    request: &Request,
+    result: Value,
+    asset: &Asset,
+    stream: Option<u32>,
+    frame: u32,
+) -> Result<(egui::ColorImage, bool), String> {
+    let input: preview::FrameInput =
+        serde_json::from_value(request.params.clone()).map_err(|error| error.to_string())?;
+    let reply: preview::Frame =
+        serde_json::from_value(result).map_err(|error| error.to_string())?;
+    if request.command.id != "media.preview_frame"
+        || reply.asset_id != asset.id
+        || reply.asset_id != input.asset_id
+        || reply.stream_index != input.stream_index
+        || reply.frame != input.frame
+        || reply.source_sha256 != asset.identity.sha256
+        || reply.width != preview::WIDTH
+        || reply.height != preview::HEIGHT
+        || Some(reply.stream_index) != stream
+        || reply.frame != frame
+        || reply.rgba_base64.len() != preview::RGBA_BYTES.div_ceil(3) * 4
+    {
+        return Err("The preview does not match the selected source and frame".into());
+    }
+    let pixels = STANDARD
+        .decode(&reply.rgba_base64)
+        .map_err(|_| "Invalid preview pixel encoding")?;
+    if pixels.len() != preview::RGBA_BYTES {
+        return Err("The decoded preview has an invalid byte count".into());
+    }
+    let native_nvdec = match (input.compute, reply.native_nvdec) {
+        (None, None) => false,
+        (Some(required), Some(receipt))
+            if required.device() == &receipt.device
+                && receipt.closure.is_closed()
+                && preview::nvdec::valid_sha256(&receipt.component_sha256)
+                && preview::nvdec::valid_sha256(&receipt.device_snapshot_sha256)
+                && receipt.rgba_sha256 == nw_domain::projects::hash(&pixels) =>
+        {
+            true
+        }
+        _ => return Err("The preview does not match the requested decode route".into()),
+    };
+    let image = egui::ColorImage::from_rgba_unmultiplied([reply.width, reply.height], &pixels);
+    Ok((image, native_nvdec))
 }

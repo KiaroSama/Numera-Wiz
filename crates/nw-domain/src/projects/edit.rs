@@ -9,6 +9,8 @@ mod asset_label_edit;
 mod asset_log_edit;
 mod clipboard;
 pub use clipboard::capture_clipboard;
+#[path = "edit/add_edit.rs"]
+mod add_edit_resolver;
 mod apply;
 mod compatibility;
 pub use apply::resolve_edit;
@@ -89,6 +91,7 @@ pub enum ProjectEditIntent {
     Unlink(UnlinkInput),
     SetClipLocked(SetClipLockedInput),
     Split(SplitInput),
+    AddEdit(super::add_edit::Input),
     ApplyScenes(crate::scene_analysis::Mode, EntityId, Vec<Rational>),
     PlaceSceneSubclip(crate::scene_analysis::PlaceSubclip),
     UpdateNotes(notes::UpdateInput),
@@ -640,11 +643,21 @@ fn split_at<R: ProjectRead>(
     clip_id: &EntityId,
     at: Rational,
 ) -> Result<Vec<EntityId>> {
+    let closure = expand_links(edit.read, std::slice::from_ref(clip_id))?;
+    split_closure(edit, ids, closure, at)
+}
+
+fn split_closure<R: ProjectRead>(
+    edit: &mut Edit<'_, R>,
+    ids: &mut AllocatedIds,
+    closure: Vec<EntityEnvelope>,
+    at: Rational,
+) -> Result<Vec<EntityId>> {
     let mut right_ids = Vec::new();
     let mut right_entities = Vec::new();
     let mut right_mapping = BTreeMap::new();
     let mut right_groups: BTreeMap<EntityId, EntityId> = BTreeMap::new();
-    for seed in expand_links(edit.read, std::slice::from_ref(clip_id))? {
+    for seed in closure {
         let mut entity = edit.get(&seed.id)?;
         let mut left: Clip = entity.payload("clip")?;
         let track = edit.clip_context(&left)?;

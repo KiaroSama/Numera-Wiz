@@ -175,6 +175,16 @@ impl Service {
             nw_domain::projects::source_timecode::COMMAND => value(
                 &self.project_source_timecode(&context, &request, commands::parse(params)?)?,
             )?,
+            nw_domain::projects::frame_match::COMMAND => {
+                drop(guard);
+                let found = self.project_match_frame(
+                    &context,
+                    &request,
+                    commands::parse(params)?,
+                    &cancellation,
+                )?;
+                return Ok(Response::success(&request.request_id, value(&found)?).bounded());
+            }
             nw_domain::projects::reverse_match::COMMAND => {
                 drop(guard);
                 let found = self.project_reverse_match(
@@ -380,6 +390,7 @@ impl Service {
             | "clips.link"
             | "clips.unlink"
             | "clips.split"
+            | nw_domain::projects::add_edit::COMMAND
             | "clips.join_through_edit"
             | nw_domain::projects::through_edits::JOIN
             | "clips.trim"

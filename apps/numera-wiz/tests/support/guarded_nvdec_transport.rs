@@ -235,6 +235,31 @@ pub(super) async fn verify(directory: &Path) {
         "VIDEO_DECODE_UNSUPPORTED"
     );
 
+    let av1 = nvdec::Profile::Av1MainMatroska;
+    let av1_header = "av01.0.00M.08.0.110.01.01.01.0";
+    for probe_profile in [json!("Main"), json!("0"), json!(0)] {
+        assert!(av1.accepts_probe_details(&json!({
+            "profile":probe_profile,"mime_codec_string":av1_header,
+        })));
+    }
+    for wrong_header in [
+        "av01.0.00M.10.0.110.01.01.01.0",
+        "av01.0.00M.08.0.110.02.02.01.0",
+        "av01.0.00M.08.0.110.01.01.01.1",
+        "av01.0.00M.08",
+    ] {
+        assert!(!av1.accepts_probe_details(&json!({
+            "profile":"Main","mime_codec_string":wrong_header,
+        })));
+    }
+    assert!(!av1.accepts_probe_details(&json!({
+        "profile":"High","mime_codec_string":av1_header,
+    })));
+    assert_eq!(
+        av1.source_bytes(&asset, 0).unwrap_err().code,
+        "VIDEO_DECODE_UNSUPPORTED"
+    );
+
     let mut input = FrameInput {
         asset_id: asset.id.clone(),
         stream_index: 0,
@@ -292,24 +317,26 @@ pub(super) async fn verify(directory: &Path) {
     let (guarded, status) = typed_cli(&cli, &asset, true, true).await;
     assert_eq!(status, exit, "{guarded}");
     assert_same_response(guarded, scoped_error.clone());
-    let (guarded_hevc, status) = cli
-        .human(&[
-            "--access-profile",
-            PROFILE,
-            "media",
-            "preview-frame",
-            "--asset",
-            &asset.id,
-            "--stream",
-            "0",
-            "--gpu-device",
-            DEVICE,
-            "--gpu-profile",
-            "hevc-main",
-        ])
-        .await;
-    assert_eq!(status, exit, "{guarded_hevc}");
-    assert_same_response(guarded_hevc, scoped_error.clone());
+    for selected in ["hevc-main", "av1-main"] {
+        let (guarded, status) = cli
+            .human(&[
+                "--access-profile",
+                PROFILE,
+                "media",
+                "preview-frame",
+                "--asset",
+                &asset.id,
+                "--stream",
+                "0",
+                "--gpu-device",
+                DEVICE,
+                "--gpu-profile",
+                selected,
+            ])
+            .await;
+        assert_eq!(status, exit, "{guarded}");
+        assert_same_response(guarded, scoped_error.clone());
+    }
     let (scoped_cpu, status) = typed_cli(&cli, &asset, true, false).await;
     assert_eq!(status, 0, "{scoped_cpu}");
     assert_same_response(scoped_cpu, baseline.clone());

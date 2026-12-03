@@ -19,7 +19,10 @@ pub(super) fn project_command(command: &str) -> bool {
     shared::project_commands().contains(&command)
         || matches!(
             command,
-            nw_domain::projects::gap_navigation::COMMAND | "timeline.remove_gap"
+            nw_domain::projects::gap_navigation::COMMAND
+                | nw_domain::projects::frame_match::COMMAND
+                | "media.preview_frame"
+                | "timeline.remove_gap"
         )
 }
 pub(super) async fn run(
@@ -327,6 +330,12 @@ impl shared::Driver for BrowserProjects<'_> {
                         },
                         receipt: response.response["receipt_id"].as_str().map(str::to_owned),
                         navigated_gap,
+                        matched_source_result: (ok
+                            && matches!(
+                                command,
+                                nw_domain::projects::frame_match::COMMAND | "media.preview_frame"
+                            ))
+                        .then(|| response.response["result"].clone()),
                         inspected_asset: if command == "assets.inspect" {
                             response.response["result"]["id"]
                                 .as_str()

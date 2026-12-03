@@ -93,12 +93,12 @@ fn strict_references(raw: &str) -> Result<()> {
     Ok(())
 }
 // Legacy payload codecs preserve unknown fields. Rendering admits an explicit closed projection.
-fn closed(entity: &EntityEnvelope, allow_picture_effects: bool) -> Result<()> {
+fn closed(entity: &EntityEnvelope, allow_mixed_semantics: bool) -> Result<()> {
     const CAPTIONS_KEY: &str = "numera_sequence_captions_v1";
     if !entity.enabled || entity.semantic_scope == "annotation" {
         return Ok(());
     }
-    editor_annotations::validate(entity, allow_picture_effects)?;
+    editor_annotations::validate(entity, allow_mixed_semantics)?;
     let fields: BTreeMap<String, serde_json::Value> = serde_json::from_str(&entity.payload_json)
         .map_err(|_| corrupt("Invalid compiler payload object"))?;
     let allowed: &[&str] = match entity.kind.as_str() {
@@ -205,7 +205,7 @@ struct Closure<'a, R> {
     entities: BTreeMap<EntityId, EntityEnvelope>,
     facts: Vec<RawFact>,
     bytes: usize,
-    allow_picture_effects: bool,
+    allow_mixed_semantics: bool,
 }
 impl<R: RenderRead> Closure<'_, R> {
     fn queue(&mut self, id: &EntityId) -> Result<()> {
@@ -258,7 +258,7 @@ impl<R: RenderRead> Closure<'_, R> {
         }
         entity.validate()?;
         entity.semantics()?;
-        closed(&entity, self.allow_picture_effects)?;
+        closed(&entity, self.allow_mixed_semantics)?;
         self.facts.push(RawFact {
             id: id.clone(),
             sha256: projects::hash(raw.as_bytes()),
@@ -374,7 +374,7 @@ fn capture_sequence<'a, R: RenderRead>(
     header_bytes: usize,
     sequence_id: &EntityId,
     selection: CaptureRange,
-    allow_picture_effects: bool,
+    allow_mixed_semantics: bool,
 ) -> Result<CaptureSequence<'a, R>> {
     let mut closure = Closure {
         read,
@@ -383,7 +383,7 @@ fn capture_sequence<'a, R: RenderRead>(
         entities: BTreeMap::new(),
         facts: Vec::new(),
         bytes: header_bytes,
-        allow_picture_effects,
+        allow_mixed_semantics,
     };
     closure.queue(root)?;
     closure.load(sequence_id)?;
@@ -399,7 +399,7 @@ fn capture_sequence<'a, R: RenderRead>(
     let sequence: Sequence = sequence_entity.payload("sequence")?;
     sequence.settings.validate()?;
     let composition = sequence.settings.composition;
-    if composition.is_some() && !allow_picture_effects {
+    if composition.is_some() && !allow_mixed_semantics {
         return Err(DomainError::new(
             "UNSUPPORTED_COMPOSITION",
             "Straight-alpha sequences require the mixed render profile",
@@ -474,6 +474,17 @@ fn drain_and_check_root<R: RenderRead>(
         .values()
         .filter(|entity| entity.enabled && entity.semantic_scope != "annotation")
     {
+        if entity.clip_gain_codec() {
+            let clip: Clip = entity.payload("clip")?;
+            let owner = closure.entity(&clip.track_id)?;
+            let track: Track = owner.payload("track")?;
+            if entity.owner_id.as_ref() != Some(&owner.id)
+                || track.kind != TrackKind::Audio
+                || track.sequence_id != clip.sequence_id
+            {
+                return Err(corrupt("Clip gain requires an audio track in its sequence"));
+            }
+        }
         for reference in entity.references.iter().filter(|r| r.role == "link") {
             if closure.entity(&reference.target)?.kind != "clip" {
                 return Err(corrupt("Compiler clip link target is not a clip"));

@@ -20,6 +20,7 @@ pub(super) fn read() -> std::collections::BTreeMap<&'static str, serde_json::Val
         "clips.link",
         "clips.unlink",
         "clips.split",
+        nw_domain::projects::add_edit::COMMAND,
         "clips.join_through_edit",
         nw_domain::projects::through_edits::JOIN,
         "clips.trim",

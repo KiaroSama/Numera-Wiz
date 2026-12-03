@@ -325,6 +325,9 @@ impl WizApp {
                     | Phase::PackagePlan
                     | Phase::SourceMark(_)
                     | Phase::ReverseMatch
+                    | Phase::MatchFrame
+                    | Phase::MatchFrameAsset
+                    | Phase::MatchFramePreview
                     | Phase::SourceTimecode
                     | Phase::SourceAvailability
                     | Phase::ExportReview

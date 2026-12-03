@@ -46,6 +46,7 @@ fn filter_name(effect: &PictureEffect) -> &'static str {
         PictureEffect::Transform { .. }
         | PictureEffect::DipToBlack { .. }
         | PictureEffect::Monochrome { .. }
+        | PictureEffect::LumaRange { .. }
         | PictureEffect::TwoColorTint { .. }
         | PictureEffect::ChannelMix { .. } => "geq",
     }
@@ -252,6 +253,10 @@ pub(super) fn filters(
         } = &item.effect
         {
             monochrome::append(&mut chain, enable.as_deref());
+            continue;
+        }
+        if let PictureEffect::LumaRange { settings, .. } = &item.effect {
+            monochrome::append_range(&mut chain, *settings, enable.as_deref());
             continue;
         }
         if let PictureEffect::TwoColorTint { settings, .. } = &item.effect {

@@ -9,9 +9,9 @@ It writes the report and receipt
 under a new directory in your Documents folder. The template below is the
 source used to generate that block.
 
-When the packaged H.264 component passes the independent NVDEC comparison,
-the harness requests its first frame through the ordinary CLI with the
-selected GPU UUID. The local Windows x64 owner must admit the original source,
+For each H.264, HEVC Main 8-bit, or AV1 Main 8-bit fixture that passes the
+independent NVDEC comparison, the harness requests its first frame through
+the ordinary CLI with the selected GPU UUID. The local Windows x64 owner must admit the original source,
 installed device and pinned components. The decoded frame needs a matching
 native process closure receipt. If the component comparison fails, the
 packaged decode is recorded as `not_run`. A refusal from the packaged owner
@@ -399,7 +399,8 @@ after a component pass is recorded as `supported_but_failed`.
     $decodeReports = @{}
     foreach ($selected in @(
         @{ Fixture = 'h264_8bit'; CaseId = 'application_nvdec_h264_8bit_first_frame'; Profile = 'h264_nvdec_8bit_matroska'; Name = 'owner-application-nvdec-observation.json' },
-        @{ Fixture = 'hevc_8bit'; CaseId = 'application_nvdec_hevc_main_8bit_first_frame'; Profile = 'hevc_nvdec_main_8bit_matroska'; Name = 'owner-application-nvdec-hevc-observation.json' }
+        @{ Fixture = 'hevc_8bit'; CaseId = 'application_nvdec_hevc_main_8bit_first_frame'; Profile = 'hevc_nvdec_main_8bit_matroska'; Name = 'owner-application-nvdec-hevc-observation.json' },
+        @{ Fixture = 'av1_8bit'; CaseId = 'application_nvdec_av1_main_8bit_first_frame'; Profile = 'av1_nvdec_main_8bit_matroska'; Name = 'owner-application-nvdec-av1-observation.json' }
     )) {
         $nvdecPath = Join-Path $receiptRoot $selected.Name
         $nvdecReport = Read-BoundedJson $nvdecPath 16KB
@@ -488,6 +489,9 @@ after a component pass is recorded as `supported_but_failed`.
         PackagedHevcNvdecStatus = $decodeReports['hevc_8bit'].Status
         LocalPackagedHevcNvdecObservation = $decodeReports['hevc_8bit'].Path
         PackagedHevcNvdecObservationSha256 = $decodeReports['hevc_8bit'].Sha256
+        PackagedAv1NvdecStatus = $decodeReports['av1_8bit'].Status
+        LocalPackagedAv1NvdecObservation = $decodeReports['av1_8bit'].Path
+        PackagedAv1NvdecObservationSha256 = $decodeReports['av1_8bit'].Sha256
     }
 } -SourceCommit '<exact commit>' -CandidateRunId '<initial release run ID>' -BundleRunId '<owner candidate run ID>' -BundleManifestSha256 '<owner bundle manifest hash>'
 ```
@@ -527,8 +531,9 @@ observation contains no screenshots, window titles, raw handles, or user data.
 Normal in-app quit has separate scope.
 
 The command prints separate status, local path and SHA-256 entries for the
-packaged H.264 and HEVC Main 8-bit NVDEC first-frame observations. A passing
-observation requires the matching component decode, identical CPU and CUDA
-reference pixels, the reviewed device and the closed native process group.
+packaged H.264, HEVC Main 8-bit, and AV1 Main 8-bit NVDEC first-frame
+observations. A passing observation requires the matching component decode,
+identical CPU and CUDA reference pixels, the reviewed device and the closed
+native process group.
 A missing component pass reports `not_run`. Report files stay on your PC for
 review. Full codec qualification and promotion are separate.

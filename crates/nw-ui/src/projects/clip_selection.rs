@@ -1,6 +1,6 @@
 //! Build linked edit intents from the captured project revision and selection.
 use super::*;
-use nw_domain::projects::{EntityId, clip_gain};
+use nw_domain::projects::{EntityId, add_edit, clip_gain};
 
 pub(super) fn captured_gain(entity: &Value, track: Option<TrackKind>) -> Result<i16, String> {
     let gain = entity
@@ -26,6 +26,52 @@ pub(super) enum ClipEdit {
 }
 
 impl WizApp {
+    pub(super) fn project_add_edit_input(&self) -> Option<add_edit::Input> {
+        if !self.project_ready() {
+            return None;
+        }
+        let group = self.projects.group.as_ref()?;
+        if group.sequence.as_ref()?.locked
+            || self
+                .projects
+                .clip_selection
+                .as_ref()
+                .is_some_and(|selection| !selection.matches(group))
+        {
+            return None;
+        }
+        let at_sequence = self.projects.forms.preview_at.value().ok()?;
+        if at_sequence < group.view.range.start || at_sequence >= group.view.range.end {
+            return None;
+        }
+        let input = add_edit::Input {
+            sequence_id: EntityId::parse(group.view.sequence.as_deref()?).ok()?,
+            at_sequence,
+            selected_clip_ids: self
+                .project_clip_ids_for_navigation(group)
+                .unwrap_or_default()
+                .into_iter()
+                .map(EntityId::parse)
+                .collect::<nw_domain::Result<_>>()
+                .ok()?,
+            target_track_id: group
+                .view
+                .track
+                .as_deref()
+                .map(EntityId::parse)
+                .transpose()
+                .ok()?,
+        };
+        input.validate().ok()?;
+        Some(input)
+    }
+
+    pub(super) fn project_add_edit(&mut self, ctx: &egui::Context) {
+        if let Some(input) = self.project_add_edit_input() {
+            self.mutate_project(add_edit::COMMAND, json!(input), ctx);
+        }
+    }
+
     pub(super) fn has_project_clip_selection(&self, group: &Group) -> bool {
         self.projects
             .clip_selection

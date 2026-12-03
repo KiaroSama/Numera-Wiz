@@ -52,6 +52,16 @@ const HEVC: PreviewCase = PreviewCase {
     graph_sha256: "460b49a48a409547d07a7cc8dfd8eda26fb80552cc1ea0896bab489d276bd183",
 };
 
+const AV1: PreviewCase = PreviewCase {
+    profile: nvdec::Profile::Av1MainMatroska,
+    fixture_id: DECODE_CASES[3].0,
+    case_id: "application_nvdec_av1_main_8bit_first_frame",
+    root: "nvdec-av1-application",
+    report: "owner-application-nvdec-av1-observation.json",
+    cli_flags: &["--gpu-profile", "av1-main"],
+    graph_sha256: "7fe7529b361359978a862c24dca2736193c3f23f26cabd9a5eb9fdb97b962c9f",
+};
+
 struct Observation<'a> {
     expected: &'a PreviewCase,
     app: &'a Path,
@@ -123,16 +133,17 @@ pub(super) async fn record(
     let corpus = nw_domain::commands::decode_json(&bytes)?;
     ensure!(
         corpus["schema_version"] == 1 && corpus["candidate_sha256"] == custody["candidate_sha256"],
-        "The prepared HEVC source belongs to a different candidate"
+        "The prepared decode corpus belongs to a different candidate"
     );
-    let record = only_case(
-        corpus["fixtures"]
-            .as_array()
-            .context("Missing fixture corpus")?,
-        HEVC.fixture_id,
-    )?;
-    let fixture = directory.join(format!("{}.mkv", HEVC.fixture_id));
-    record_case(route, &HEVC, &fixture, record, cases, custody).await
+    let fixtures = corpus["fixtures"]
+        .as_array()
+        .context("Missing fixture corpus")?;
+    for expected in [&HEVC, &AV1] {
+        let record = only_case(fixtures, expected.fixture_id)?;
+        let fixture = directory.join(format!("{}.mkv", expected.fixture_id));
+        record_case(route, expected, &fixture, record, cases, custody.clone()).await?;
+    }
+    Ok(())
 }
 
 fn only_case<'a>(rows: &'a [Value], id: &str) -> Result<&'a Value> {

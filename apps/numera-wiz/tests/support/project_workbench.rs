@@ -1,6 +1,8 @@
 //! Shared actual-input journey. Adapters send OS/WebDriver input; queries only observe.
 #[path = "project_workbench/clip_groups.rs"]
 mod clip_groups;
+#[path = "project_workbench/forward_match.rs"]
+mod forward_match;
 #[path = "project_workbench/painted_gaps.rs"]
 mod painted_gaps;
 #[path = "project_workbench/track_input.rs"]
@@ -81,6 +83,7 @@ pub struct Observation {
     pub receipt: Option<String>,
     pub inspected_asset: Option<String>,
     pub navigated_gap: Option<nw_domain::projects::gap_navigation::Neighbor>,
+    pub matched_source_result: Option<Value>,
 }
 impl Observation {
     pub fn evidence(&self, command: &str) -> Value {
@@ -321,12 +324,12 @@ async fn select_track<D: Driver>(
     driver.observed("projects.list").await;
     driver.loaded(reads).await;
 }
-async fn catalog_open<D: Driver>(driver: &mut D, project: &str, name: &str) {
+async fn catalog_open<D: Driver>(driver: &mut D, project: &str, name: &str, capture: &str) {
     let catalog = read(driver, "projects.list", json!({"limit":64}), None).await;
     assert_eq!(catalog["items"].as_array().unwrap().len(), 1);
     assert_eq!(catalog["items"][0]["name"], name);
     assert_eq!(catalog["items"][0]["id"], project);
-    driver.screenshot("reopened-catalog").await;
+    driver.screenshot(capture).await;
     // Fresh catalog focus starts at the name field: Create, Refresh, then visible Open.
     driver.mark().await;
     tab(driver, 3).await;
@@ -727,7 +730,7 @@ pub async fn run<D: Driver>(driver: &mut D, name: &str) {
     );
     driver.screenshot("refreshed-deliberate-edit").await;
     activate(driver, 70, 95, "projects.list", 0).await;
-    catalog_open(driver, &graph.project, name).await;
+    catalog_open(driver, &graph.project, name, "reopened-catalog").await;
     clip_at(
         &entity(driver, &graph, &graph.left).await,
         left_start + 3,
@@ -741,7 +744,7 @@ pub async fn run<D: Driver>(driver: &mut D, name: &str) {
     driver.mark().await;
     driver.click(358, 13).await;
     assert_eq!(driver.observed("projects.list").await.code, "OK");
-    catalog_open(driver, &graph.project, name).await;
+    catalog_open(driver, &graph.project, name, "reopened-catalog").await;
     clip_at(
         &entity(driver, &graph, &graph.left).await,
         left_start + 3,
@@ -774,4 +777,7 @@ pub async fn run<D: Driver>(driver: &mut D, name: &str) {
     // Append topology qualification only after every original journey assertion
     // and its original evidence write. The aggregate HOST deadline is unchanged.
     clip_group_journey(driver, &mut graph, name).await;
+    if driver.browser() {
+        forward_match::verify(driver, &graph, name, &registered_id, &jobs).await;
+    }
 }

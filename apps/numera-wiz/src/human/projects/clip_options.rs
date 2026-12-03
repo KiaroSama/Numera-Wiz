@@ -110,6 +110,27 @@ pub enum Clips {
         #[arg(long = "enable-key")]
         enable_keys: Vec<String>,
     },
+    /// Visualize the selected sRGB luma interval as a grayscale mask.
+    AddLumaRange {
+        #[command(flatten)]
+        context: WriteContext,
+        #[arg(long)]
+        clip: String,
+        #[arg(long, default_value_t = 0)]
+        low_luma: u8,
+        #[arg(long, default_value_t = u8::MAX)]
+        high_luma: u8,
+        #[arg(long, default_value_t = 0,
+            value_parser = clap::value_parser!(u16).range(0..=i64::from(model::effects::MAX_LUMA_SOFTNESS_BASIS_POINTS)))]
+        softness_basis_points: u16,
+        #[arg(long)]
+        invert: bool,
+        #[arg(long)]
+        bypass: bool,
+        /// Repeat with one canonical enable-key JSON object per option.
+        #[arg(long = "enable-key")]
+        enable_keys: Vec<String>,
+    },
     /// Round each display RGB code to one of 2 to 255 levels.
     AddPosterize {
         #[command(flatten)]

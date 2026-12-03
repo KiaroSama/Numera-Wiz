@@ -193,6 +193,16 @@ impl WizApp {
                 {
                     self.mutate_project("history.redo", json!({}), ui.ctx());
                 }
+                if ui
+                    .add_enabled(
+                        self.project_add_edit_input().is_some(),
+                        egui::Button::new("Add Edit"),
+                    )
+                    .on_hover_text("Split selected clips at the playhead, or use the focused track")
+                    .clicked()
+                {
+                    self.project_add_edit(ui.ctx());
+                }
                 let label = if group.view.show_lanes {
                     "Single track"
                 } else {
@@ -248,6 +258,7 @@ impl WizApp {
                 self.live_viewport_controls(ui, &group);
                 self.gap_navigation_controls(ui, &group);
                 self.subsequence_controls(ui, &group);
+                self.match_frame_control(ui);
             });
         });
         if toggle_lanes {

@@ -30,7 +30,8 @@ continuous playback, general export and the complete editor remain required work
 | `clips.move` | `clips move` | Move the selected/link-expanded clips by one exact delta. |
 | `clips.link` | `clips link` | Expand complete clip topology and assign one shared opaque group. |
 | `clips.unlink` | `clips unlink` | Expand complete clip topology and clear its groups and known link references. |
-| `clips.split` | `clips split` | Split the selected/link-expanded clips at an exact sequence time. |
+| `clips.split` | `clips split` | Split one clip and its linked partners at an exact sequence time. |
+| `timeline.add_edit` | `timeline add-edit` | Split the selected clips crossing the playhead, or use one focused track. |
 | `clips.trim` | `clips trim` | Shorten linked clips from the beginning or end. |
 | `clips.slip` | `clips slip` | Move linked source windows while retaining timeline positions and durations. |
 | `clips.remove` | `clips remove` | Lift clips without moving neighboring material. |
@@ -557,10 +558,23 @@ operating system uses the key combination.
 [FilmCraft sequence gap bindings](https://github.com/storytold/filmcraft/blob/d643a886650bfbf16f24762274054575aa1e8f20/crates/engine/src/sequence_tools.rs#L78-L91)
 
 `D` selects the clip under the exact time shown in **Timeline frame**.
-Command/Ctrl+K splits there when the position is inside an editable clip.
+Use **Add Edit** or Command/Ctrl+K to split the selected clips that cross
+the playhead. In the browser, Shift+B also invokes **Add Edit**. If none of
+the selected clips crosses the playhead, Numera uses the focused track.
 Backspace or Delete lifts the selected clip. Edit fields retain their
-keyboard input. If the browser captures the split shortcut, **Split selected clip**
-accepts the same exact time.
+keyboard input.
+
+On the CLI, run `timeline add-edit` with `--sequence`, an exact rational
+`--at`, the project and expected revision. Repeat `--clip` to pass a
+selection and provide `--track` for an explicit fallback. MCP takes the
+same values as `sequence_id`, `at_sequence`, `selected_clip_ids` and
+optional `target_track_id`.
+
+This operation splits plain unit-rate clips. Linked clips are split
+together, and locked clips, unsupported attributes or an off-grid
+point reject the entire edit. A playhead on a cut or in a gap with
+no crossing clip leaves the history unchanged. Undo once to restore
+the whole cut.
 
 Command/Ctrl+Left or Right moves the selected clips one frame, or five with
 Shift. Add Alt to slip the source window by those frame counts. The left slip
@@ -948,6 +962,25 @@ In the canonical request, use `nw.video.color.monochrome` with
 `method: "luminance_matrix"` and `signal_domain: "srgb8"`. The filter
 uses the luminance-matrix variant from the pinned FilmCraft operator.
 [FilmCraft Black & White](https://github.com/storytold/filmcraft/blob/d643a886650bfbf16f24762274054575aa1e8f20/crates/render/src/gpufx.rs#L207)
+
+### Luma range (Extract)
+
+Choose **Add luma range** in **Picture effects**, then select the new effect
+to edit its cutoffs. Low and high are sRGB luma codes from 0 to 255. With
+softness at zero, pixels strictly between the cutoffs become white. Pixels
+at either cutoff or outside the interval become black. Increase softness to
+feather both edges. **Invert mask** reverses the grayscale selection. The
+effect preserves alpha and uses the existing source-clock hold keys and bypass.
+
+```text
+numera-wiz clips add-luma-range --project PROJECT --expected-revision REVISION --clip CLIP --low-luma 90 --high-luma 160 --softness-basis-points 5000 --replay-scope SCOPE --idempotency-key extract-1
+```
+
+Use `nw.video.color.luma_range_visualizer` with `signal_domain: "srgb8"`
+in `effects.add` or `effects.update`. The `settings` object accepts
+`low_luma`, `high_luma`, `softness_basis_points` from 0 to 10000, and
+`invert`. The effect uses the project's admitted sRGB8 picture route.
+[Pinned FilmCraft Extract](https://github.com/storytold/filmcraft/blob/d643a886650bfbf16f24762274054575aa1e8f20/crates/render/src/gpufx.rs#L736-L749)
 
 ### Posterize
 
@@ -1502,7 +1535,34 @@ bytes, add a fresh Asset Read/path-grant check or establish current-byte validit
 or decoded extent. Registered placement and media-consuming operations retain
 their current source rights and held-source preflight requirements.
 
-### Find a source frame in the timeline
+### Match a selected clip to its original frame
+
+Select a registered picture clip and set the playhead to a picture position in
+that clip. Under **Visible sequence range**, choose **Match selected clip frame**.
+The Source preview opens the actual physical video stream at its observed frame
+index. The timeline playhead stays in place.
+
+```text
+numera-wiz timeline match-frame --project PROJECT --sequence SEQUENCE --clip CLIP --revision REVISION --at 9/4
+```
+
+MCP uses `timeline.match_frame` with `sequence_id`, `clip_id`, `revision` and
+exact `at` in `params`. Put the project ID in the project context. The result
+records the original asset ID, source digest, stream index, decoded frame index,
+time base and observed source PTS. The `duration` can be unknown. This is a
+project and registered-source read without a durable receipt. Scoped profiles
+need the new command grant and source read rights. Opening the source in the
+editor also uses `assets.inspect` and `media.preview_frame`.
+
+The selected sequence time must be inside the clip on its picture grid. The
+admitted registered streams share a proven zero origin, and the clip maps
+forward at unit rate. Gaps, disabled clips, generated clips, stills and unsupported
+clock profiles have explicit errors. The exact source scan allows up to 45
+seconds and 128 MiB of probe records. A point between observed frame starts
+returns `FRAME_UNAVAILABLE`. The editor publishes the new source only after
+its frame is decoded and checked.
+
+## Find a source frame in the timeline
 
 Select a picture track, open a registered video in the Source Monitor and
 choose **Decode frame**. **Reverse Match Frame on selected track** selects the

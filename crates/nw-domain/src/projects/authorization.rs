@@ -103,6 +103,7 @@ pub fn requirements(command: &str) -> Option<AuthorizationRequirements> {
         | crate::projects::gap_navigation::COMMAND
         | crate::projects::through_edits::COMMAND
         | crate::projects::reverse_match::COMMAND
+        | crate::projects::frame_match::COMMAND
         | crate::projects::source_timecode::COMMAND
         | crate::projects::source_availability::COMMAND
         | "timeline.render"
@@ -145,6 +146,7 @@ pub fn requirements(command: &str) -> Option<AuthorizationRequirements> {
         | "clips.link"
         | "clips.unlink"
         | "clips.split"
+        | crate::projects::add_edit::COMMAND
         | "clips.join_through_edit"
         | crate::projects::through_edits::JOIN
         | "clips.trim"
@@ -213,6 +215,7 @@ pub fn requirements(command: &str) -> Option<AuthorizationRequirements> {
             | crate::projects::gap_navigation::COMMAND
             | crate::projects::through_edits::COMMAND
             | crate::projects::reverse_match::COMMAND
+            | crate::projects::frame_match::COMMAND
             | crate::projects::source_timecode::COMMAND
             | crate::projects::source_availability::COMMAND
             | "interchange.edl.export"
@@ -238,6 +241,7 @@ pub fn requirements(command: &str) -> Option<AuthorizationRequirements> {
         command,
         "clips.place"
             | crate::projects::reverse_match::COMMAND
+            | crate::projects::frame_match::COMMAND
             | crate::projects::source_timecode::COMMAND
             | crate::projects::source_availability::COMMAND
             | crate::projects::package_plan::COMMAND

@@ -1,4 +1,5 @@
 //! Exact, bounded project records. Payload JSON remains opaque until a known codec is needed.
+pub mod add_edit;
 pub mod asset_labels;
 pub mod asset_log;
 pub mod asset_presets;
@@ -11,6 +12,7 @@ pub mod clipboard;
 pub mod contracts;
 pub mod edit;
 pub mod effects;
+pub mod frame_match;
 pub mod gap_navigation;
 pub mod import_place;
 mod json;
@@ -21,6 +23,7 @@ pub use markers::*;
 pub mod notes;
 pub mod package_plan;
 mod persisted_records;
+pub(crate) use persisted_records::{CLIP_GAIN_EXTENSION, TRACK_GAIN_EXTENSION};
 pub use persisted_records::{
     EntityEnvelope, EntityReference, MAX_TRACK_GAIN_CENTIDB, MIN_TRACK_GAIN_CENTIDB, ProjectHeader,
     is_unity_gain, validate_track_gain,

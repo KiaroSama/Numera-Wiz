@@ -18,6 +18,9 @@ struct EmbeddedFile {
 
 include!(concat!(env!("OUT_DIR"), "/embedded_media.rs"));
 
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+mod repair;
+
 #[cfg(unix)]
 fn helper(file: &EmbeddedFile) -> bool {
     file.group == "bin" && matches!(file.name, "ffmpeg" | "ffprobe")
@@ -123,4 +126,18 @@ pub(super) fn installed(root: &Path) -> Result<PathBuf> {
         Err(_) if destination.try_exists()? => verify(&destination),
         Err(error) => Err(error).context("Publish the complete embedded media profile"),
     }
+}
+
+// Ordinary owner startup already holds the protected log root lease.
+pub(super) fn installed_for_owner_startup(root: &Path) -> Result<PathBuf> {
+    let result = installed(root);
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    if let Err(error) = &result
+        && error
+            .downcast_ref::<DomainError>()
+            .is_some_and(|error| error.code == "COMPONENT_CHANGED")
+    {
+        return repair::restore(root);
+    }
+    result
 }

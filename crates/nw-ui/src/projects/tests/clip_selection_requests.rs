@@ -10,6 +10,7 @@ pub(super) fn clip_group_selection_and_requests() {
     follow_viewport_validates_owner_state_before_painting();
     targeted_edit_point_keys();
     copy_and_paste_use_the_exact_captured_request();
+    add_edit_uses_captured_selection_and_focused_track();
     let (mut app, port, ctx) = group_selection_ready(129);
     let group = app.projects.group.as_ref().unwrap().clone();
     app.projects.timeline_key_scope = true;
@@ -383,4 +384,57 @@ fn copy_and_paste_use_the_exact_captured_request() {
         serde_json::to_value(retry).unwrap(),
         serde_json::to_value(request).unwrap()
     );
+}
+
+fn add_edit_uses_captured_selection_and_focused_track() {
+    use nw_domain::projects::add_edit;
+    let (mut app, port, ctx) = group_selection_ready(2);
+    let group = app.projects.group.as_ref().unwrap().clone();
+    app.projects.timeline_key_scope = true;
+    let track = group.view.track.as_deref().expect("Captured focused track");
+    let first = selected_clip_id(0);
+    let second = selected_clip_id(1);
+    app.projects.forms.preview_at = forms::ExactForm::new("1", "50");
+    app.project_toggle_clip_seed(&first);
+    app.project_toggle_clip_seed(&second);
+    let params = json!({
+        "sequence_id":SELECT_SEQUENCE,"at_sequence":{"num":"1","den":"50"},
+        "selected_clip_ids":[first,second],"target_track_id":track
+    });
+    assert_eq!(json!(app.project_add_edit_input().unwrap()), params);
+
+    let keys = || {
+        [true, false]
+            .into_iter()
+            .map(|pressed| egui::Event::Key {
+                key: egui::Key::K,
+                physical_key: None,
+                pressed,
+                repeat: false,
+                modifiers: egui::Modifiers::COMMAND,
+            })
+            .collect()
+    };
+    app.projects.clip_selection.as_mut().unwrap().sequence = BIN.into();
+    widget_frame(&ctx, keys(), |ui| app.timeline_keys(ui, &group));
+    assert!(port.empty(), "An old selection cannot submit an edit");
+    app.projects.clip_selection.as_mut().unwrap().sequence = SELECT_SEQUENCE.into();
+    widget_frame(&ctx, keys(), |ui| app.timeline_keys(ui, &group));
+    let (request, _) = port.pop();
+    assert_eq!(request.command.id, add_edit::COMMAND);
+    assert_eq!(request.params, params);
+    assert_eq!(
+        request.project.unwrap().expected_revision.as_deref(),
+        Some("1")
+    );
+
+    let (mut app, port, ctx) = group_selection_ready(2);
+    app.projects.group.as_mut().unwrap().view.clip = None;
+    app.projects.group.as_mut().unwrap().clip = None;
+    app.projects.forms.preview_at = forms::ExactForm::new("1", "50");
+    app.project_add_edit(&ctx);
+    let (request, _) = port.pop();
+    assert_eq!(request.command.id, add_edit::COMMAND);
+    assert_eq!(request.params["selected_clip_ids"], json!([]));
+    assert_eq!(request.params["target_track_id"], track);
 }

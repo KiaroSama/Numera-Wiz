@@ -97,6 +97,21 @@ impl Clips {
                 let input = AddInput { clip_id: model::EntityId::parse(clip)?, effect };
                 context.request("effects.add", serde_json::to_value(input)?)
             }
+            Self::AddLumaRange {
+                context, clip, low_luma, high_luma, softness_basis_points, invert, bypass, enable_keys,
+            } => {
+                use model::effects::{AddInput, LumaRangeSettings, MonochromeSignal, PictureEffect};
+                let effect = PictureEffect::LumaRange {
+                    signal_domain: MonochromeSignal::Srgb8,
+                    settings: LumaRangeSettings { low_luma, high_luma, softness_basis_points, invert },
+                    bypass,
+                    enable_keys: enable_keys.iter().map(|key| serde_json::from_str(key))
+                        .collect::<std::result::Result<Vec<_>, _>>()?,
+                };
+                effect.validate()?;
+                let input = AddInput { clip_id: model::EntityId::parse(clip)?, effect };
+                context.request("effects.add", serde_json::to_value(input)?)
+            }
             Self::AddPosterize { context, clip, levels, bypass, enable_keys } => {
                 use model::effects::{AddInput, PictureEffect, SignalDomain};
                 let effect = PictureEffect::Posterize {

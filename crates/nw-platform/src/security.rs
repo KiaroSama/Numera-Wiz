@@ -8,6 +8,10 @@ use std::{
     io::Write,
     path::{Path, PathBuf},
 };
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+mod embedded_repair;
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+pub use embedded_repair::replace_embedded_executable;
 #[cfg(windows)]
 mod windows;
 #[cfg(windows)]

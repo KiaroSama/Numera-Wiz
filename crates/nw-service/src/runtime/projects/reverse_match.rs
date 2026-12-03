@@ -117,14 +117,7 @@ impl Service {
         }
         let current = self.read_project(context, &project.id, ObjectAction::Read)?;
         check_revision(&current, &selection)?;
-        self.object(context, &asset.id, &asset.creator)?;
-        let registered = Path::new(&asset.identity.path);
-        if self.path(context, registered, false)? != registered
-            || self.store.project_fact_hash(&named("asset", &asset.id)?)? != record_hash
-        {
-            return Err(source_changed());
-        }
-        stamp.revalidate()?;
+        self.recheck_matched_source(context, &asset, &stamp, &record_hash)?;
         cancelled(cancel)?;
         Ok(Match {
             project_id,

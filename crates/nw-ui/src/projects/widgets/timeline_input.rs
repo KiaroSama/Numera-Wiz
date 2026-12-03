@@ -201,6 +201,14 @@ impl WizApp {
                 return;
             }
         }
+        if self
+            .projects
+            .shortcuts
+            .pressed(ctx, EditKey::SplitAtPlayhead)
+        {
+            self.project_add_edit(ctx);
+            return;
+        }
         let Some(clip) = group.viewport.items.iter().find(|clip| {
             Some(clip.track_id.as_str()) == group.view.track.as_deref()
                 && clip.sequence_start <= at
@@ -219,20 +227,6 @@ impl WizApp {
             let mut view = group.view.clone();
             view.clip = Some(clip.id.to_string());
             self.project_reselect(view, ctx);
-        } else if clip.sequence_start < at
-            && group.track.as_ref().is_some_and(|track| {
-                !track.locked && nw_domain::projects::grid_tick(at, track.grid).is_ok()
-            })
-            && self
-                .projects
-                .shortcuts
-                .pressed(ctx, EditKey::SplitAtPlayhead)
-        {
-            self.mutate_project(
-                "clips.split",
-                json!({"clip_id":clip.id,"at_sequence":at,"link_policy":"expand"}),
-                ctx,
-            );
         }
     }
 

@@ -160,11 +160,13 @@ impl WizApp {
                 }
                 // Topology results list expanded members, which may be on a
                 // different track. Keep primary inspection separate from seeds.
-                if !matches!(request.command.id.as_str(), "clips.link" | "clips.unlink")
-                    && let Some(clip) = result["created"]["clip_ids"]
-                        .as_array()
-                        .and_then(|items| items.first())
-                        .and_then(Value::as_str)
+                if !matches!(
+                    request.command.id.as_str(),
+                    "clips.link" | "clips.unlink" | nw_domain::projects::add_edit::COMMAND
+                ) && let Some(clip) = result["created"]["clip_ids"]
+                    .as_array()
+                    .and_then(|items| items.first())
+                    .and_then(Value::as_str)
                 {
                     nw_domain::projects::validate_id(clip).map_err(|e| e.message)?;
                     view.clip = Some(clip.into());
@@ -428,6 +430,9 @@ impl WizApp {
             }
             Phase::SourceTimecode => {
                 return self.accept_project_source_timecode(result, request, receipt);
+            }
+            Phase::MatchFrame | Phase::MatchFrameAsset | Phase::MatchFramePreview => {
+                return self.accept_match_frame_phase(action.phase, request, result, receipt, ctx);
             }
             Phase::ReverseMatch => {
                 return self.accept_project_reverse_match(result, request, receipt, ctx);

@@ -1,6 +1,7 @@
 //! The shared clip Inspector edits a revision-bound draft through project commands.
 mod arithmetic;
 mod channel_matrix;
+mod luma_range;
 
 use super::*;
 use nw_domain::projects::{
@@ -21,6 +22,7 @@ pub(in crate::projects) enum EffectEdit {
     Add,
     AddBrightnessContrast,
     AddMonochrome,
+    AddLumaRange,
     AddPosterize,
     AddGamma,
     AddLevels,
@@ -140,6 +142,9 @@ impl EffectDraft {
                 enable_keys: keys, ..
             }
             | PictureEffect::Monochrome {
+                enable_keys: keys, ..
+            }
+            | PictureEffect::LumaRange {
                 enable_keys: keys, ..
             }
             | PictureEffect::Posterize {
@@ -267,6 +272,12 @@ impl EffectDraft {
             }
             PictureEffect::Monochrome { bypass, .. } => {
                 ui.small("sRGB input · Rec.709 linear luminance");
+                ui.checkbox(bypass, "Bypass");
+            }
+            PictureEffect::LumaRange {
+                settings, bypass, ..
+            } => {
+                luma_range::controls(ui, settings);
                 ui.checkbox(bypass, "Bypass");
             }
             PictureEffect::Posterize { levels, bypass, .. } => {
@@ -498,6 +509,13 @@ impl WizApp {
                     bypass:false,enable_keys:Vec::new()
                 }}),
             ),
+            EffectEdit::AddLumaRange => (
+                "effects.add",
+                json!({"clip_id":id,"effect":PictureEffect::LumaRange{
+                    signal_domain:MonochromeSignal::Srgb8,settings:Default::default(),
+                    bypass:false,enable_keys:Vec::new()
+                }}),
+            ),
             EffectEdit::AddPosterize => (
                 "effects.add",
                 json!({"clip_id":id,"effect":PictureEffect::Posterize{
@@ -619,6 +637,7 @@ impl WizApp {
                                 "Brightness & contrast".into()
                             }
                             PictureEffect::Monochrome { .. } => "Black & white (sRGB)".into(),
+                            PictureEffect::LumaRange { .. } => "Luma range (Extract)".into(),
                             PictureEffect::Posterize { levels, .. } => {
                                 format!("Posterize ({levels} levels)")
                             }
@@ -711,6 +730,7 @@ impl WizApp {
                         ("Add channel mix", EffectEdit::AddChannelMix),
                         ("Add box blur", EffectEdit::AddBoxBlur),
                         ("Add channel arithmetic", EffectEdit::AddArithmetic),
+                        ("Add luma range", EffectEdit::AddLumaRange),
                     ] {
                         if ui.add_enabled(can_add, egui::Button::new(label)).clicked() {
                             action = Some(edit);

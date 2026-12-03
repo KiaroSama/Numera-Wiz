@@ -87,6 +87,21 @@ impl TrackExport {
 
 #[derive(Subcommand)]
 pub enum Timeline {
+    /// Split selected clips at the playhead, or use one explicitly focused track.
+    AddEdit {
+        #[command(flatten)]
+        context: super::projects::WriteContext,
+        #[arg(long)]
+        sequence: String,
+        #[arg(long, allow_hyphen_values = true)]
+        at: String,
+        /// Repeat for every selected clip.
+        #[arg(long)]
+        clip: Vec<String>,
+        /// Fallback only when none of the selected clips crosses the playhead.
+        #[arg(long)]
+        track: Option<String>,
+    },
     /// Blend two adjacent video clips through an opaque black cut.
     AddDipToBlack {
         #[command(flatten)]
@@ -111,6 +126,19 @@ pub enum Timeline {
     Viewport {
         #[command(subcommand)]
         command: super::viewport::Command,
+    },
+    /// Find the observed original video frame at a selected clip's exact sequence time.
+    MatchFrame {
+        #[arg(long)]
+        project: String,
+        #[arg(long)]
+        revision: String,
+        #[arg(long)]
+        sequence: String,
+        #[arg(long)]
+        clip: String,
+        #[arg(long)]
+        at: String,
     },
     /// Find an original decoded frame on one captured picture track.
     ReverseMatchFrame {

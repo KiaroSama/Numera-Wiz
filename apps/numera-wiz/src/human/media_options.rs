@@ -5,6 +5,7 @@ use super::*;
 pub enum PreviewGpuProfile {
     H264,
     HevcMain,
+    Av1Main,
 }
 
 impl From<PreviewGpuProfile> for nw_domain::preview::nvdec::Profile {
@@ -12,6 +13,7 @@ impl From<PreviewGpuProfile> for nw_domain::preview::nvdec::Profile {
         match profile {
             PreviewGpuProfile::H264 => Self::H264Matroska,
             PreviewGpuProfile::HevcMain => Self::HevcMainMatroska,
+            PreviewGpuProfile::Av1Main => Self::Av1MainMatroska,
         }
     }
 }

@@ -27,6 +27,11 @@ implementation uses and where the remaining work lives.
 | [egui and eframe](https://github.com/emilk/egui) | The shared native and browser UI uses the eframe dependency pinned in [Cargo.toml](../../Cargo.toml). |
 | [Official Rust MCP SDK](https://github.com/modelcontextprotocol/rust-sdk) | The pinned `rmcp` dependency supplies actual stdio and Streamable HTTP transports. [MCP manual](../manuals/MCP.md) |
 
+Add Edit follows FilmCraft's selection-first playhead cut. Numera resolves
+the selected clips and one explicit focused fallback in the committed
+sequence, then splits complete link groups in one project edit.
+[FilmCraft Add Edit](https://github.com/storytold/filmcraft/blob/d643a886650bfbf16f24762274054575aa1e8f20/crates/engine/src/commands.rs#L2056-L2069) · [FilmCraft razor](https://github.com/storytold/filmcraft/blob/d643a886650bfbf16f24762274054575aa1e8f20/crates/edit/src/lib.rs#L308-L340)
+
 Sequence marker navigation follows FilmCraft's strict earlier/later search by
 marker start. Numera resolves the destination from the committed sequence index
 and exposes it to the shared editor and registry clients. [FilmCraft next marker](https://github.com/storytold/filmcraft/blob/d643a886650bfbf16f24762274054575aa1e8f20/crates/engine/src/commands.rs#L2412) · [FilmCraft previous marker](https://github.com/storytold/filmcraft/blob/d643a886650bfbf16f24762274054575aa1e8f20/crates/engine/src/commands.rs#L2423)
@@ -39,6 +44,10 @@ that would change transition dependencies. [FilmCraft join command](https://gith
 Make Subsequence follows FilmCraft's range intersection and rebase behavior.
 The shared owner copies the selected tracks and complete current link groups with
 fresh IDs while retaining source bindings. [FilmCraft sequence extraction](https://github.com/storytold/filmcraft/blob/d643a886650bfbf16f24762274054575aa1e8f20/crates/engine/src/sequence_tools.rs#L393-L487) · [FilmCraft interval trim](https://github.com/storytold/filmcraft/blob/d643a886650bfbf16f24762274054575aa1e8f20/crates/edit/src/through.rs#L131-L154)
+
+Match Frame follows FilmCraft's playhead-to-source navigation on explicitly
+selected eligible video clips. The owner resolves the original physical stream
+and an observed exact PTS before the shared editor opens its frame. [FilmCraft Match Frame](https://github.com/storytold/filmcraft/blob/d643a886650bfbf16f24762274054575aa1e8f20/crates/engine/src/commands.rs#L2269-L2278)
 
 ## Verified donor cases
 

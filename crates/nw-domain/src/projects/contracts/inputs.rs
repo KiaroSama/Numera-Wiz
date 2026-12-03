@@ -151,6 +151,7 @@ pub fn refine(command: &str, mut schema: Value) -> Value {
         | crate::projects::captions::REMOVE
         | crate::projects::captions::ADD
         | crate::projects::captions::MOVE => {}
+        crate::projects::frame_match::COMMAND => {}
         crate::projects::reverse_match::COMMAND => {
             field(&mut schema, "asset_id")["pattern"] = json!(UUID);
         }
@@ -278,6 +279,12 @@ pub fn refine(command: &str, mut schema: Value) -> Value {
         | "interchange.otio.import"
         | "clips.join_through_edit"
         | crate::projects::through_edits::JOIN => {} // Typed parameters.
+        crate::projects::add_edit::COMMAND => {
+            schema["anyOf"] = json!([
+                {"properties":{"selected_clip_ids":{"minItems":1}}},
+                {"required":["target_track_id"],"properties":{"target_track_id":{"type":"string"}}}
+            ]);
+        }
         "clips.split" => enumeration(&mut schema, "link_policy", &["expand"]),
         "clips.remove" => {
             bounded_array(&mut schema, "clip_ids", 1, 128);

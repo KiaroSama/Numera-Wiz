@@ -128,8 +128,10 @@ pub async fn run_owner(
         None => {
             let root = root.clone();
             Some(
-                tokio::task::spawn_blocking(move || crate::portable_media::installed(&root))
-                    .await??,
+                tokio::task::spawn_blocking(move || {
+                    crate::portable_media::installed_for_owner_startup(&root)
+                })
+                .await??,
             )
         }
     };

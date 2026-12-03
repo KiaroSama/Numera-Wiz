@@ -7,6 +7,7 @@ use crate::{
 use nw_domain::{
     DomainError, Result,
     mux::StreamKind,
+    projects::frame_match::SourceFrame,
     records::Asset,
     stream_observations::{Detail, Input, Kind, Report, Row},
     time::Rational,
@@ -29,13 +30,20 @@ fn malformed() -> DomainError {
     DomainError::new("INVALID_PROBE", "Invalid ffprobe stream observation")
 }
 
+#[derive(Clone, Copy)]
+enum VideoClock {
+    General,
+    Strict,
+    ExactPoint(Rational),
+}
+
 struct Scan {
     kind: Kind,
     stream_index: u32,
     clock: Rational,
     window: Range<u64>,
     observed: u64,
-    strict_video_clock: bool,
+    video_clock: VideoClock,
     previous_pts: Option<Rational>,
     rows: Vec<Row>,
 }
@@ -45,11 +53,13 @@ impl Scan {
         if record["stream_index"].as_u64() != Some(u64::from(self.stream_index)) {
             return Err(malformed());
         }
-        if self.strict_video_clock {
+        let pts = if matches!(self.video_clock, VideoClock::General) {
+            None
+        } else {
             let refuse = || {
                 DomainError::new(
                     "FRAME_MATCH_CLOCK_UNSUPPORTED",
-                    "Reverse match requires an exact, strictly increasing source presentation clock",
+                    "Frame matching requires an exact, strictly increasing source presentation clock",
                 )
             };
             let pts = preservation::timestamp(&record["pts"], self.clock)?.ok_or_else(refuse)?;
@@ -57,8 +67,13 @@ impl Scan {
                 return Err(refuse());
             }
             self.previous_pts = Some(pts);
-        }
-        if self.window.contains(&self.observed) {
+            Some(pts)
+        };
+        let keep = match self.video_clock {
+            VideoClock::ExactPoint(at) => pts == Some(at),
+            _ => self.window.contains(&self.observed),
+        };
+        if keep {
             let row = self.row(&record)?;
             self.rows.push(row);
         }
@@ -127,7 +142,7 @@ impl Engine {
         selection: Input,
         cancel: CancellationToken,
     ) -> Result<Report> {
-        self.observe_captured_stream(asset, source, selection, cancel, false)
+        self.observe_captured_stream(asset, source, selection, cancel, VideoClock::General)
             .await
             .map(|(report, _)| report)
     }
@@ -139,8 +154,57 @@ impl Engine {
         selection: Input,
         cancel: CancellationToken,
     ) -> Result<(Report, SourceStamp)> {
-        self.observe_captured_stream(asset, source, selection, cancel, true)
+        self.observe_captured_stream(asset, source, selection, cancel, VideoClock::Strict)
             .await
+    }
+
+    pub async fn locate_exact_video_frame(
+        &self,
+        asset: &Asset,
+        source: SourceStamp,
+        stream_index: u32,
+        at: Rational,
+        cancel: CancellationToken,
+    ) -> Result<(SourceFrame, SourceStamp)> {
+        let selection = Input {
+            asset_id: asset.id.clone(),
+            stream_index,
+            kind: Kind::Frames,
+            first: 0,
+            limit: 1,
+        };
+        let (mut report, source) = self
+            .observe_captured_stream(asset, source, selection, cancel, VideoClock::ExactPoint(at))
+            .await?;
+        let row = report
+            .rows
+            .pop()
+            .filter(|row| row.pts == Some(at))
+            .ok_or_else(|| {
+                DomainError::new(
+                    "FRAME_UNAVAILABLE",
+                    "No decoded original frame begins at the exact selected source time",
+                )
+            })?;
+        let frame_index = row
+            .ordinal
+            .parse::<u32>()
+            .ok()
+            .filter(|index| *index <= nw_domain::preview::MAX_FRAME)
+            .ok_or_else(|| {
+                DomainError::new(
+                    "RESOURCE_LIMIT",
+                    "The exact source frame exceeds the admitted monitor index",
+                )
+            })?;
+        let frame = SourceFrame {
+            frame_index,
+            time_base: report.time_base,
+            source_pts: row.pts.ok_or_else(malformed)?,
+            duration: row.duration,
+        };
+        frame.validate()?;
+        Ok((frame, source))
     }
 
     async fn observe_captured_stream(
@@ -149,7 +213,7 @@ impl Engine {
         source: SourceStamp,
         selection: Input,
         cancel: CancellationToken,
-        strict_video_clock: bool,
+        video_clock: VideoClock,
     ) -> Result<(Report, SourceStamp)> {
         let window = selection.window()?;
         let role = asset
@@ -159,7 +223,9 @@ impl Engine {
             .find(|stream| stream.index == selection.stream_index)
             .map(|stream| stream.kind.clone())
             .ok_or_else(malformed)?;
-        if strict_video_clock && (selection.kind != Kind::Frames || role != StreamKind::Video) {
+        if !matches!(video_clock, VideoClock::General)
+            && (selection.kind != Kind::Frames || role != StreamKind::Video)
+        {
             return Err(DomainError::new(
                 "INPUT_DENIED",
                 "Exact source timing requires a video frame observation",
@@ -241,7 +307,7 @@ impl Engine {
                 clock,
                 window,
                 observed: 0,
-                strict_video_clock,
+                video_clock,
                 previous_pts: None,
                 rows: Vec::new(),
             },

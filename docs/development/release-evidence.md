@@ -19,8 +19,11 @@ matching FFmpeg source TAR against the candidate size and checksum.
 On both Linux architectures the smoke command starts the application with
 spaces and Unicode in the executable and data paths. It uses an empty helper
 search path and verifies the installed media executables against the same-run
-component and first-launch receipt. The full launch and repair journey
-remains unresolved until its other cases run.
+component and first-launch receipt. The Linux x64 verifier also checks that
+startup restores one damaged embedded executable from the packaged bytes.
+It verifies the existing project, job receipt and exported artifact after
+restart. The full launch and repair journey remains unresolved until its
+other cases run.
 
 The candidate run retains `numera-client-track-lanes` after the exact Chrome
 and packaged Linux X11 jobs pass. It checks five acknowledged edit and undo
@@ -46,6 +49,14 @@ covers the source-owned software encode settings, presentation ticks and
 pixel fidelity bounds. The owner harness and protected importer both verify
 the prepared inputs before relying on the resulting receipt. The runtime
 command plan has a separate digest.
+
+The protected Windows x64 candidate job also runs this CPU-only reference on
+the verified package and prepared H.264 fixture. It retains
+`numera-candidate-hosted-cpu-reference` with the candidate and bundle digests,
+the reviewed plan, actual output and clock, independent pixel comparison,
+elapsed time and private owner Job closure. The hosted result covers one
+Windows x64 CLI case on GitHub's runner. Owner device qualification and the
+release gate require their own evidence.
 
 The same file pins inputs for a supplementary owned native window and Job
 closure observation. The complete desktop startup and CPU baseline remains

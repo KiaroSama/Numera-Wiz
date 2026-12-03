@@ -111,6 +111,39 @@ pub async fn verify(cli: &Cli, scope: &str, asset: &Value) {
         found["result"]["clip_id"],
         first["result"]["created"]["clip_ids"][0]
     );
+    let clip = first["result"]["created"]["clip_ids"][0].as_str().unwrap();
+    let forward = |revision: &'static str, at: &'static str| async move {
+        cli.human(&[
+            "timeline",
+            "match-frame",
+            "--project",
+            project,
+            "--revision",
+            revision,
+            "--sequence",
+            sequence_id,
+            "--clip",
+            clip,
+            "--at",
+            at,
+        ])
+        .await
+    };
+    let (matched, exit) = forward("2", "9/4").await;
+    assert_eq!(exit, 0, "{matched}");
+    assert!(matched["receipt_id"].is_null());
+    assert_eq!(matched["result"]["asset_id"], asset_id);
+    assert_eq!(matched["result"]["source_sha256"], digest);
+    assert_eq!(matched["result"]["stream_index"], 0);
+    assert_eq!(matched["result"]["frame"]["frame_index"], 2);
+    assert_eq!(
+        matched["result"]["frame"]["source_pts"],
+        found["result"]["source_pts"]
+    );
+    let (outside, exit) = forward("2", "5/2").await;
+    assert_ne!(exit, 0, "{outside}");
+    assert_eq!(outside["error"]["code"], "FRAME_MATCH_NOT_FOUND");
+    assert!(outside["receipt_id"].is_null());
     let (out_point, exit) = query("2", "3").await;
     assert_ne!(exit, 0, "{out_point}");
     assert_eq!(out_point["error"]["code"], "FRAME_MATCH_NOT_FOUND");
@@ -123,4 +156,87 @@ pub async fn verify(cli: &Cli, scope: &str, asset: &Value) {
     let (stale, exit) = query("2", "2").await;
     assert_ne!(exit, 0, "{stale}");
     assert_eq!(stale["error"]["code"], "STALE_REVISION");
+    let (stale, exit) = forward("2", "9/4").await;
+    assert_ne!(exit, 0, "{stale}");
+    assert_eq!(stale["error"]["code"], "STALE_REVISION");
+    let (finer, exit) = cli
+        .human(&[
+            "sequences",
+            "create",
+            "--project",
+            project,
+            "--expected-revision",
+            "3",
+            "--name",
+            "Fine sequence",
+            "--width",
+            "64",
+            "--height",
+            "48",
+            "--frame-rate",
+            "8",
+            "--video-track",
+            "Picture",
+            "--replay-scope",
+            scope,
+            "--idempotency-key",
+            "match-fine-sequence",
+        ])
+        .await;
+    assert_eq!(exit, 0, "{finer}");
+    let finer_id = finer["result"]["created"]["sequence_id"].as_str().unwrap();
+    let finer_track = finer["result"]["created"]["tracks"][0]["id"]
+        .as_str()
+        .unwrap();
+    let (finer_clip, exit) = cli
+        .human(&[
+            "clips",
+            "place",
+            "--project",
+            project,
+            "--expected-revision",
+            "4",
+            "--sequence",
+            finer_id,
+            "--track",
+            finer_track,
+            "--asset",
+            asset_id,
+            "--stream-index",
+            "0",
+            "--source-start",
+            "1/4",
+            "--source-end",
+            "3/4",
+            "--sequence-start",
+            "2",
+            "--replay-scope",
+            scope,
+            "--idempotency-key",
+            "match-fine-place",
+        ])
+        .await;
+    assert_eq!(exit, 0, "{finer_clip}");
+    let finer_clip = finer_clip["result"]["created"]["clip_ids"][0]
+        .as_str()
+        .unwrap();
+    let (between, exit) = cli
+        .human(&[
+            "timeline",
+            "match-frame",
+            "--project",
+            project,
+            "--revision",
+            "5",
+            "--sequence",
+            finer_id,
+            "--clip",
+            finer_clip,
+            "--at",
+            "17/8",
+        ])
+        .await;
+    assert_ne!(exit, 0, "{between}");
+    assert_eq!(between["error"]["code"], "FRAME_UNAVAILABLE");
+    assert!(between["receipt_id"].is_null());
 }

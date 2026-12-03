@@ -6,7 +6,7 @@ use crate::{
 };
 use anyhow::{Context, Result, ensure};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use nw_domain::avc_export::H264Profile;
+use nw_domain::{avc_export::H264Profile, preview::nvdec};
 use serde_json::{Value, json};
 use std::{
     fs,
@@ -98,7 +98,7 @@ fn identity(path: &Path) -> Result<Value> {
 async fn probe(ffprobe: &Path, input: &Path, case: &Case, frames: usize) -> Result<Value> {
     let args = [
         "-v", "error", "-count_packets", "-show_entries",
-        "stream=codec_name,codec_type,profile,width,height,pix_fmt,field_order,avg_frame_rate,nb_read_packets,color_range,color_space,color_transfer,color_primaries",
+        "stream=codec_name,codec_type,profile,width,height,pix_fmt,field_order,avg_frame_rate,nb_read_packets,color_range,color_space,color_transfer,color_primaries,mime_codec_string",
         "-of", "json", "-i", path_text(input)?,
     ].map(String::from);
     let probe: Value = serde_json::from_slice(&run(ffprobe, &args, 15, 16 * 1024).await?)?;
@@ -108,6 +108,11 @@ async fn probe(ffprobe: &Path, input: &Path, case: &Case, frames: usize) -> Resu
     ensure!(streams.len() == 1, "Fixture must contain one video stream");
     let stream = &streams[0];
     let packet_count = frames.to_string();
+    let preview_profile = match case.id {
+        "hevc_8bit" => Some(nvdec::Profile::HevcMainMatroska),
+        "av1_8bit" => Some(nvdec::Profile::Av1MainMatroska),
+        _ => None,
+    };
     ensure!(
         stream["codec_name"] == case.codec
             && stream["codec_type"] == "video"
@@ -120,17 +125,15 @@ async fn probe(ffprobe: &Path, input: &Path, case: &Case, frames: usize) -> Resu
             && stream["color_space"] == "bt709"
             && stream["color_transfer"] == "bt709"
             && stream["color_primaries"] == "bt709"
-            && (case.id != "hevc_8bit"
-                || (nw_domain::preview::nvdec::Profile::HevcMainMatroska
-                    .accepts_probe_profile(&stream["profile"])
-                    && stream["field_order"] == "progressive")),
+            && preview_profile.is_none_or(|profile| {
+                profile.accepts_probe_details(stream) && stream["field_order"] == "progressive"
+            }),
         "Fixture codec, bit depth, packet count, cadence or color metadata differs"
     );
     let mut retained = stream.clone();
-    retained
-        .as_object_mut()
-        .context("Fixture stream object")?
-        .remove("field_order");
+    let detail = retained.as_object_mut().context("Fixture stream object")?;
+    detail.remove("field_order");
+    detail.remove("mime_codec_string");
     Ok(retained)
 }
 
@@ -285,7 +288,14 @@ pub(super) async fn prepare(
             "tv",
         ];
         match case.encoder {
-            "libsvtav1" => args.extend(["-preset", "12", "-svtav1-params", "lp=1"]),
+            "libsvtav1" => args.extend([
+                "-preset",
+                "12",
+                "-vf",
+                "setparams=range=limited:color_primaries=bt709:color_trc=bt709:colorspace=bt709",
+                "-svtav1-params",
+                "lp=1",
+            ]),
             "libx264" => args.extend([
                 "-preset",
                 "ultrafast",

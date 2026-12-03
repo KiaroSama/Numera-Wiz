@@ -222,6 +222,40 @@ pub(super) fn durable_cli_retry_keeps_identity_and_never_allocates_a_fresh_scope
         json!({"clip_id":id,"effect":{"capability_id":"nw.video.color.monochrome",
             "method":"luminance_matrix","signal_domain":"srgb8","bypass":false}})
     );
+    let extract = |high| {
+        ClipCli::try_parse_from([
+            "test",
+            "add-luma-range",
+            "--project",
+            id,
+            "--expected-revision",
+            "4",
+            "--clip",
+            id,
+            "--low-luma",
+            "90",
+            "--high-luma",
+            high,
+            "--softness-basis-points",
+            "5000",
+            "--invert",
+            "--replay-scope",
+            "retained-scope",
+            "--idempotency-key",
+            "extract-1",
+        ])
+        .unwrap()
+        .command
+    };
+    assert!(prepare(Command::Clips(extract("90"))).is_err());
+    let extract = prepare(Command::Clips(extract("160"))).unwrap();
+    assert_eq!(extract.command.id, "effects.add");
+    assert_eq!(
+        extract.params,
+        json!({"clip_id":id,"effect":{"capability_id":"nw.video.color.luma_range_visualizer",
+            "signal_domain":"srgb8","bypass":false,
+            "settings":{"low_luma":90,"high_luma":160,"softness_basis_points":5000,"invert":true}}})
+    );
     let posterize = |levels| {
         ClipCli::try_parse_from([
             "test",

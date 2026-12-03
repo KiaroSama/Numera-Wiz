@@ -409,6 +409,13 @@ fn picture_effect_controls_match_canonical_requests() {
                 "method":"luminance_matrix","signal_domain":"srgb8","bypass":false}}),
         ),
         (
+            EffectEdit::AddLumaRange,
+            "effects.add",
+            json!({"clip_id":clip,"effect":{"capability_id":"nw.video.color.luma_range_visualizer",
+                "signal_domain":"srgb8","bypass":false,
+                "settings":{"low_luma":0,"high_luma":255,"softness_basis_points":0,"invert":false}}}),
+        ),
+        (
             EffectEdit::AddPosterize,
             "effects.add",
             json!({"clip_id":clip,"effect":{"capability_id":"nw.video.color.posterize",

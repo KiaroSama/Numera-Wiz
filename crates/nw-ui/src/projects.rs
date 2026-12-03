@@ -11,6 +11,7 @@ mod clipboard;
 mod export;
 mod forms;
 mod frame_export;
+mod frame_match;
 mod gap_navigation;
 mod gif_export;
 mod import_place;
@@ -117,6 +118,9 @@ pub(super) enum Phase {
     GifExport,
     SourceMark(SourceMark),
     ReverseMatch,
+    MatchFrame,
+    MatchFrameAsset,
+    MatchFramePreview,
     SourceTimecode,
     SourceAvailability,
     CopyClips,
@@ -381,6 +385,7 @@ pub(super) struct ProjectsUi {
     marker_edit: Option<nw_domain::projects::EntityId>,
     wave_projection: Option<nw_domain::projects::wave_projection::Projection>,
     through_edits: Option<nw_domain::projects::through_edits::Matches>,
+    matched_source: Option<frame_match::Pending>,
     marked_through_edits: BTreeSet<nw_domain::projects::EntityId>,
     effect_draft: Option<widgets::effects::EffectDraft>,
     scene_edit: scenes::State,
@@ -438,6 +443,7 @@ impl ProjectsUi {
         self.wave_projection = None;
         self.relink = relink::Draft::default();
         self.through_edits = None;
+        self.matched_source = None;
         self.marked_through_edits.clear();
         self.captions = None;
         self.generation = self

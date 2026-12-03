@@ -9,6 +9,9 @@ use std::{
     process::Command,
 };
 
+#[cfg(target_arch = "x86_64")]
+mod repair_custody;
+
 #[cfg(target_arch = "aarch64")]
 const TARGET: &str = "aarch64-unknown-linux-gnu";
 #[cfg(target_arch = "x86_64")]
@@ -216,6 +219,14 @@ fn assemble(root: &Path, work: &Path, app_source: &str) -> Result<()> {
             .arg(&state);
         command
     };
+    #[cfg(target_arch = "x86_64")]
+    let build = digest(&executable)?;
+    #[cfg(target_arch = "x86_64")]
+    let build_sha = build["sha256"]
+        .as_str()
+        .context("Missing portable executable digest")?;
+    #[cfg(target_arch = "x86_64")]
+    let owner = repair_custody::Owner::start(command(), &state, build_sha, None)?;
     let first_launch = crate::package::qualify_portable_application(
         command().args(["media", "capabilities", "refresh", "--force"]),
         work,
@@ -254,7 +265,17 @@ fn assemble(root: &Path, work: &Path, app_source: &str) -> Result<()> {
             "The extracted Linux media helper differs from the qualified or launched bytes: {name}"
         );
     }
-    let first_export = crate::package::qualify_portable_export(&bundle, work, command)?;
+    let first_export = crate::package::qualify_portable_export(&bundle, work, &command)?;
+    #[cfg(target_arch = "x86_64")]
+    let repair = repair_custody::verify(
+        owner,
+        &state,
+        work,
+        (&tools, &media_build(&proof)["runtime"]["files"]),
+        &command,
+        &first_export,
+        build_sha,
+    )?;
     ensure!(
         fs::read_dir(&empty_path)?.next().is_none(),
         "The portable application must keep its helper search path empty"
@@ -271,6 +292,16 @@ fn assemble(root: &Path, work: &Path, app_source: &str) -> Result<()> {
     let receipt = json!({"source":app_source,"target":TARGET,"executable":digest(&executable)?,
         "application_archive":digest(&archive)?,"component":proof,"first_launch":first_launch,
         "first_export":first_export,"release_ready":false});
+    #[cfg(target_arch = "x86_64")]
+    let receipt = {
+        ensure!(
+            receipt["executable"] == build,
+            "Packaged executable changed during repair fixture"
+        );
+        let mut receipt = receipt;
+        receipt["embedded_helper_repair"] = repair;
+        receipt
+    };
     fs::write(
         delivery.join("linux-portable-package.json"),
         serde_json::to_vec_pretty(&receipt)?,
