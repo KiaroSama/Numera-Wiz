@@ -3,7 +3,7 @@ mod archive;
 mod offline;
 mod sources;
 
-pub(super) use self::archive::{download, verify};
+pub(super) use self::archive::{arm64_expat_transport_case, download, verify};
 use self::offline::offline_install;
 pub(super) use self::offline::qualify_relocated;
 use self::sources::{source_archive, source_closure};

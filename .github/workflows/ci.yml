@@ -685,6 +685,10 @@ jobs:
               ' "$update_out"
               verified_releases=4
             fi
+          elif [[ "$capture_kind" == strict-update-http && $(<"$update_status") == 'exit status: 100' ]] &&
+            bash ci/qualification/verify-snapshot-inrelease-outage.bash "$snapshot" "$update_out" "$update_err"; then
+            # The immutable reviewed capture supplies the signature proof after all four requests failed.
+            verified_releases=0
           elif [[ "$capture_kind" == strict-update-http ]]; then
             [[ $(<"$update_status") == 'exit status: 100' ]]
             LC_ALL=C awk -v snapshot="$snapshot" '

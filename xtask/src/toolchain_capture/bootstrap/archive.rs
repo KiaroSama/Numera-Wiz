@@ -141,6 +141,25 @@ fn retryable_transfer(response: &process::Output) -> bool {
 }
 
 fn archive_transports(url: &str, redirects: bool) -> Result<Vec<(String, bool)>> {
+    // The historical ARM64 lock authenticates this original. Canonical also
+    // serves the identical original in its live and security pools.
+    if url
+        == "https://snapshot.ubuntu.com/ubuntu/20261129T000000Z/pool/main/e/expat/expat_2.6.1.orig.tar.gz"
+    {
+        return Ok(vec![
+            (
+                "https://archive.ubuntu.com/ubuntu/pool/main/e/expat/expat_2.6.1.orig.tar.gz"
+                    .into(),
+                false,
+            ),
+            (
+                "https://security.ubuntu.com/ubuntu/pool/main/e/expat/expat_2.6.1.orig.tar.gz"
+                    .into(),
+                false,
+            ),
+            (url.to_owned(), false),
+        ]);
+    }
     let Some(pool) = url
         .strip_prefix(metadata::SNAPSHOT)
         .and_then(|path| path.strip_prefix("/pool/"))
@@ -171,6 +190,40 @@ fn archive_transports(url: &str, redirects: bool) -> Result<Vec<(String, bool)>>
         (url.to_owned(), false),
         (format!("{url}?numera-ci-retry={nonce}"), false),
     ])
+}
+
+pub(in super::super) fn arm64_expat_transport_case() -> Result<()> {
+    let original = "https://snapshot.ubuntu.com/ubuntu/20261129T000000Z/pool/main/e/expat/expat_2.6.1.orig.tar.gz";
+    let routes = archive_transports(original, false)?;
+    ensure!(
+        routes
+            .iter()
+            .map(|(url, redirects)| (url.as_str(), *redirects))
+            .eq([
+                (
+                    "https://archive.ubuntu.com/ubuntu/pool/main/e/expat/expat_2.6.1.orig.tar.gz",
+                    false
+                ),
+                (
+                    "https://security.ubuntu.com/ubuntu/pool/main/e/expat/expat_2.6.1.orig.tar.gz",
+                    false
+                ),
+                (original, false),
+            ]),
+        "The historical ARM64 Expat original needs its exact Canonical archive routes"
+    );
+    for unchanged in [
+        original.replace(".orig.tar.gz", "-2ubuntu0.7.debian.tar.xz"),
+        original.replace(".orig.tar.gz", "-2ubuntu0.7.dsc"),
+        original.replace("20261129T000000Z", "20261128T000000Z"),
+        original.replace("snapshot.ubuntu.com", "snapshot.ubuntu.com.invalid"),
+    ] {
+        ensure!(
+            archive_transports(&unchanged, false)? == [(unchanged, false)],
+            "Only the exact historical ARM64 Expat original receives these routes"
+        );
+    }
+    Ok(())
 }
 
 pub(in super::super) fn download(

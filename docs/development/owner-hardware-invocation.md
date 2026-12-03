@@ -518,7 +518,15 @@ SHA-256. Keep the protected `nvenc-lifecycle` working folder on your PC.
 
 The CPU-only reference runs the packaged CLI in a fresh data root. It checks
 the software plan, original and exported clocks, pixels, published digest,
-and native Job closure. Its result and SHA-256 stay local.
+and native Job closure. Review its JSON and SHA-256 before sharing it.
+
+If the harness writes `owner-application-gpu-required-rejection-observation.json`
+beside the CPU reference, review both reports. In PowerShell, get the refusal
+report's lowercase SHA-256 with
+`(Get-FileHash -LiteralPath '<report-path>' -Algorithm SHA256).Hash.ToLowerInvariant()`.
+For the `gpu_required_rejection` input, join that digest and the printed
+`CpuReferenceObservationSha256` with a colon, in that order.
+[Import a completed hardware preflight](release-evidence.md#import-a-completed-hardware-preflight)
 
 The verified app also opens one window on the signed-in desktop using a fresh
 local data directory. The qualification command checks the window's process

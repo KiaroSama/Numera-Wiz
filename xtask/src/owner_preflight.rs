@@ -15,6 +15,7 @@ mod cpu_reference;
 mod lifecycle;
 mod observations;
 mod packaged_nvdec;
+mod required_rejection;
 
 const MIB: u64 = 1024 * 1024;
 const REPOSITORY: &str = "KiaroSama/Numera-Wiz";
@@ -335,6 +336,7 @@ pub(crate) fn import() -> Result<()> {
     let lifecycle = lifecycle::optional_import(&work, &origin, &observation)?;
     let cpu_reference = cpu_reference::optional_import(&work, &origin, &observation)?;
     let nvdec = packaged_nvdec::optional_import(&work, &origin, &observation)?;
+    let required_rejection = required_rejection::optional_import(&work, &origin, &observation)?;
     let output = work.join("result");
     fs::create_dir(&output)?;
     write_observation(
@@ -356,6 +358,12 @@ pub(crate) fn import() -> Result<()> {
     if let Some(receipt) = nvdec {
         write_observation(&output.join("owner-packaged-nvdec-receipt.json"), &receipt)?;
     }
+    if let Some(receipt) = required_rejection {
+        write_observation(
+            &output.join("owner-packaged-gpu-required-rejection-receipt.json"),
+            &receipt,
+        )?;
+    }
     Ok(())
 }
 
@@ -370,6 +378,7 @@ pub(crate) fn self_check() -> Result<()> {
     observations::self_check()?;
     cpu_reference::self_check()?;
     packaged_nvdec::self_check()?;
+    required_rejection::self_check()?;
     check_case_inputs()
 }
 

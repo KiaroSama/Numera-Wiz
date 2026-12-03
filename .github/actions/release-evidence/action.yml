@@ -172,9 +172,24 @@ runs:
             "$manifest_artifact" "$owner_payload_artifact" >> "$GITHUB_OUTPUT"
         }
 
+        reviewed_cpu_reference_sha256() {
+          local cpu_sha=${OWNER_CPU_REFERENCE_SHA256:-} rejection=${OWNER_GPU_REQUIRED_REJECTION:-}
+          [[ -z "$cpu_sha" || "$cpu_sha" =~ ^[0-9a-f]{64}$ ]] ||
+            fail 'A pinned CPU reference observation SHA-256 is required.'
+          if [[ -n "$rejection" ]]; then
+            [[ "$rejection" =~ ^[0-9a-f]{64}:[0-9a-f]{64}$ ]] ||
+              fail 'The GPU refusal input requires two lowercase SHA-256 digests.'
+            [[ -z "$cpu_sha" || "$cpu_sha" == "${rejection#*:}" ]] ||
+              fail 'Both inputs must identify the same CPU reference observation.'
+            cpu_sha=${rejection#*:}
+          fi
+          printf '%s' "$cpu_sha"
+        }
+
         select_preflight_import() {
-          local manifest_artifact bundle_artifact bundle_sha bundle_attempt bundle_job job_id
+          local manifest_artifact bundle_artifact bundle_sha bundle_attempt bundle_job job_id cpu_sha
           require_owner_main
+          cpu_sha=$(reviewed_cpu_reference_sha256)
           [[ "$OWNER_REPORT_COMMIT" =~ ^[0-9a-f]{40}$ && "$OWNER_RECEIPT_SHA256" =~ ^[0-9a-f]{64}$ ]] ||
             fail 'A pinned receipt commit and SHA-256 are required.'
           manifest_artifact=$(select_artifact "$CANDIDATE_RUN_ID" .github/workflows/initial-release.yml \
@@ -200,9 +215,7 @@ runs:
           [[ "$bundle_attempt" =~ ^[1-9][0-9]{0,9}$ ]]
           printf 'manifest_artifact=%s\npreflight_bundle_artifact=%s\npreflight_bundle_sha256=%s\npreflight_bundle_attempt=%s\n' \
             "$manifest_artifact" "$bundle_artifact" "$bundle_sha" "$bundle_attempt" >> "$GITHUB_OUTPUT"
-          [[ -z "${OWNER_CPU_REFERENCE_SHA256:-}" || "$OWNER_CPU_REFERENCE_SHA256" =~ ^[0-9a-f]{64}$ ]] ||
-            fail 'A pinned CPU reference observation SHA-256 is required.'
-          if [[ -n "${OWNER_LIFECYCLE_SHA256:-}${OWNER_CPU_REFERENCE_SHA256:-}" ]]; then
+          if [[ -n "${OWNER_LIFECYCLE_SHA256:-}$cpu_sha" ]]; then
             bundle_job=$(protected_preflight_job "$bundle_artifact" "$bundle_attempt" "$bundle_sha")
             job_id=$(jq -er '.id | tostring | select(test("^[1-9][0-9]{0,19}$"))' <<< "$bundle_job")
             printf 'preflight_bundle_job_id=%s\n' "$job_id" >> "$GITHUB_OUTPUT"
@@ -307,10 +320,13 @@ runs:
         }
 
         fetch_preflight_receipt() {
-          local work=$1 candidate receipt path report_sha
+          local work=$1 candidate receipt path report_sha cpu_sha
           local cpu_report=owner-application-cpu-reference-observation.json
+          local rejection_report=owner-application-gpu-required-rejection-observation.json
+          local rejection=${OWNER_GPU_REQUIRED_REJECTION:-}
           local nvdec_report nvdec_sha
           require_owner_main
+          cpu_sha=$(reviewed_cpu_reference_sha256)
           [[ "$OWNER_REPORT_COMMIT" =~ ^[0-9a-f]{40}$ && "$OWNER_RECEIPT_SHA256" =~ ^[0-9a-f]{64}$ ]] ||
             fail 'A pinned receipt commit and SHA-256 are required.'
           candidate=$(file_sha256 "$work/candidate/candidate-manifest.json")
@@ -324,9 +340,11 @@ runs:
             | .report.sha256 | strings | select(test("^[0-9a-f]{64}$"))
           ' "$receipt")
           read_blob "$path/owner-preflight.json" "$work/receipt/owner-preflight.json" 262144 "$report_sha"
-          if [[ -n "${OWNER_CPU_REFERENCE_SHA256:-}" ]]; then
-            [[ "$OWNER_CPU_REFERENCE_SHA256" =~ ^[0-9a-f]{64}$ ]]
-            read_blob "$path/$cpu_report" "$work/receipt/$cpu_report" 16384 "$OWNER_CPU_REFERENCE_SHA256"
+          if [[ -n "$cpu_sha" ]]; then
+            read_blob "$path/$cpu_report" "$work/receipt/$cpu_report" 16384 "$cpu_sha"
+          fi
+          if [[ -n "$rejection" ]]; then
+            read_blob "$path/$rejection_report" "$work/receipt/$rejection_report" 16384 "${rejection%%:*}"
           fi
           if [[ -n "${OWNER_LIFECYCLE_SHA256:-}" ]]; then
             [[ "$OWNER_LIFECYCLE_SHA256" =~ ^[0-9a-f]{64}$ ]]

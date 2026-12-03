@@ -11,7 +11,7 @@ use nw_domain::{
 use serde_json::{Value, json};
 use std::{env, path::Path};
 
-const REPORT: &str = "owner-application-cpu-reference-observation.json";
+pub(super) const REPORT: &str = "owner-application-cpu-reference-observation.json";
 const FRAME_BYTES: u64 = (policy::WIDTH * policy::HEIGHT * 3 / 2) as u64;
 
 fn clock(value: &Value) -> Result<()> {
@@ -37,7 +37,7 @@ fn presentation_stream(value: &Value) -> Result<Value> {
     Ok(projected)
 }
 
-fn closure(value: &Value) -> Result<()> {
+pub(super) fn closure(value: &Value) -> Result<()> {
     const SETTLED: &[&str] = &[
         "child_spawned",
         "child_reaped",
@@ -170,19 +170,12 @@ fn validate_pass(value: &Value, fixture: &Value, owner: &Value) -> Result<()> {
     closure(&value["owner_job_closure"])
 }
 
-pub(super) fn optional_import(
+pub(super) fn reviewed_report(
     work: &Path,
-    origin: &Origin,
     preflight: &Value,
-) -> Result<Option<Value>> {
-    if env::var("OWNER_CPU_REFERENCE_SHA256")
-        .unwrap_or_default()
-        .is_empty()
-    {
-        return Ok(None);
-    }
-    let expected = env_hash("OWNER_CPU_REFERENCE_SHA256", 64)?;
-    let bundle_job = decimal("PREFLIGHT_BUNDLE_JOB_ID")?;
+    expected: &str,
+    recording_window_seconds: u64,
+) -> Result<Value> {
     let bytes = read_file(&work.join("receipt").join(REPORT), 16 * 1024)?;
     ensure!(
         sha256(&bytes) == expected,
@@ -235,24 +228,53 @@ pub(super) fn optional_import(
             && report["recorded_epoch_seconds"]
                 .as_u64()
                 .is_some_and(|epoch| {
-                    (preflight_epoch..=preflight_epoch.saturating_add(60)).contains(&epoch)
+                    (preflight_epoch..=preflight_epoch.saturating_add(recording_window_seconds))
+                        .contains(&epoch)
                 }),
         "The CPU reference did not come from the exact reviewed preflight family"
     );
+    Ok(report)
+}
+
+pub(super) fn validate_pass_in_family(
+    work: &Path,
+    preflight: &Value,
+    measured: &Value,
+) -> Result<()> {
     let (fixtures, _, fixtures_sha) = read_json(
         &work.join("bundle/fixtures/decode-fixtures.json"),
         128 * 1024,
     )?;
     let (owner, _, owner_sha) = read_json(&work.join("receipt/owner-preflight.json"), 256 * 1024)?;
+    ensure!(
+        fixtures_sha == digest(preflight, "decode_fixtures_sha256")?
+            && owner_sha == digest(preflight, "owner_report_sha256")?,
+        "Protected fixture corpus or owner report changed during CPU import"
+    );
+    let fixture = one(&fixtures["fixtures"], "id", "h264_8bit")?;
+    validate_pass(measured, fixture, &owner)
+}
+
+pub(super) fn optional_import(
+    work: &Path,
+    origin: &Origin,
+    preflight: &Value,
+) -> Result<Option<Value>> {
+    if env::var("OWNER_CPU_REFERENCE_SHA256")
+        .unwrap_or_default()
+        .is_empty()
+    {
+        return Ok(None);
+    }
+    let expected = env_hash("OWNER_CPU_REFERENCE_SHA256", 64)?;
+    let bundle_job = decimal("PREFLIGHT_BUNDLE_JOB_ID")?;
+    let report = reviewed_report(work, preflight, &expected, 60)?;
     let (candidate, _, candidate_sha) =
         read_json(&work.join("candidate/candidate-manifest.json"), super::MIB)?;
     ensure!(
-        fixtures_sha == digest(preflight, "decode_fixtures_sha256")?
-            && owner_sha == digest(preflight, "owner_report_sha256")?
-            && candidate_sha == digest(preflight, "candidate_sha256")?,
-        "Protected candidate, fixture corpus or owner report changed during import"
+        candidate_sha == digest(preflight, "candidate_sha256")?,
+        "The protected candidate changed during CPU import"
     );
-    let fixture = one(&fixtures["fixtures"], "id", "h264_8bit")?;
     let release = text(&candidate, "release_tag", 32)?
         .strip_prefix('v')
         .context("Invalid candidate tag")?;
@@ -264,7 +286,7 @@ pub(super) fn optional_import(
         .context("Missing candidate Windows archive size")?;
     let archive_sha = digest(archive, "sha256")?;
     let measured = &report["observation"];
-    validate_pass(measured, fixture, &owner)?;
+    validate_pass_in_family(work, preflight, measured)?;
     Ok(Some(json!({
         "schema_version":1, "scope":"verified_packaged_cpu_reference_observation", "case_id":CASE,
         "release_qualified":false, "source_sha":origin.source, "candidate_sha256":candidate_sha,
@@ -275,10 +297,10 @@ pub(super) fn optional_import(
         "windows_package":{"name":archive_name,"bytes":archive_bytes,"sha256":archive_sha},
         "profile_sha256":preflight["profile_sha256"], "harness_sha256":preflight["harness_sha256"],
         "owner_case_inputs_sha256":preflight["owner_case_inputs_sha256"], "case_input_sha256":report["case_input_sha256"],
-        "decode_fixtures_sha256":fixtures_sha, "recorded_epoch_seconds":report["recorded_epoch_seconds"],
+        "decode_fixtures_sha256":preflight["decode_fixtures_sha256"], "recorded_epoch_seconds":report["recorded_epoch_seconds"],
         "device_sha256":preflight["device_sha256"], "device_policy_sha256":preflight["device_policy_sha256"],
         "receipt_commit":origin.receipt_commit, "owner_preflight_receipt_sha256":preflight["owner_receipt_sha256"],
-        "owner_preflight_report_sha256":owner_sha, "cpu_reference_report_sha256":expected,
+        "owner_preflight_report_sha256":preflight["owner_report_sha256"], "cpu_reference_report_sha256":expected,
         "import_run_id":decimal("GITHUB_RUN_ID")?, "import_run_attempt":decimal("GITHUB_RUN_ATTEMPT")?,
         "observation":measured,
     })))

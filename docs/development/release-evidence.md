@@ -181,6 +181,24 @@ and private owner Job closure. The receipt binds that observation to the
 candidate-issued CPU input digest and covers this single Windows x64 CLI case.
 Release qualification is checked separately.
 
+To import the packaged GPU-required refusal, put the exact bytes of
+`owner-application-gpu-required-rejection-observation.json` and
+`owner-application-cpu-reference-observation.json` beside the preflight
+receipt and report in the same evidence commit. Supply `gpu_required_rejection`
+as `<rejection-sha256>:<cpu-reference-sha256>`. To request the separate CPU
+receipt too, use the same digest for `cpu_reference_sha256`. The separate
+receipt requires a passing CPU reference recorded within 60 seconds of
+preflight. Leave `cpu_reference_sha256` empty to import just the pair, including
+a failed CPU reference that verifies a `not_run` refusal.
+
+The protected import checks both reports against the candidate and the
+prepared input. A pass requires the matching CPU-only reference, the typed
+refusal for the absent device, an empty job list, an absent output file,
+unchanged source bytes, and native Job closure. The retained
+`numera-owner-packaged-gpu-required-rejection-receipt` carries the observed
+status and `release_qualified: false`. Peak RSS and VRAM still require separate
+measurements for product qualification.
+
 To import one packaged NVDEC first-frame observation, review the printed
 status and matching JSON. Place its exact bytes beside the preflight receipt
 and report in the same evidence commit. For `nvdec_observation`, join the
