@@ -29,6 +29,10 @@ pub struct CapturedTrack {
 }
 
 impl CapturedTrack {
+    pub fn has_clip_gain(&self) -> bool {
+        self.clips.iter().any(|clip| clip.gain_centidb != 0)
+    }
+
     pub fn has_picture_effects(&self) -> bool {
         self.clips
             .iter()
@@ -50,6 +54,8 @@ pub struct CapturedOccurrence {
     pub picture_effects: Vec<projects::effects::ClipEffect>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub straight_alpha: Option<u8>,
+    #[serde(default, skip_serializing_if = "projects::is_unity_gain")]
+    pub gain_centidb: i16,
 }
 
 impl CapturedOccurrence {
@@ -216,6 +222,10 @@ fn occurrence<R: RenderRead>(
     if track.kind != TrackKind::Video && !picture_effects.is_empty() {
         return Err(corrupt("Picture effect stack is attached to an audio clip"));
     }
+    let gain_centidb = entity.clip_gain_centidb()?;
+    if track.kind != TrackKind::Audio && gain_centidb != 0 {
+        return Err(corrupt("Clip gain is attached to a video clip"));
+    }
     let sequence_range = TimeRange {
         start: range.start.max(clip.sequence_start),
         end: range.end.min(end),
@@ -240,6 +250,7 @@ fn occurrence<R: RenderRead>(
         source,
         picture_effects,
         straight_alpha,
+        gain_centidb,
     }))
 }
 

@@ -617,4 +617,41 @@ pub(super) fn verify_move_destination() {
         pasted.project.unwrap().expected_revision.as_deref(),
         Some("5")
     );
+    for (mode, argument, value) in [("set", "-9600", -9600), ("adjust", "12000", 12000)] {
+        let gain = ClipCommand::try_parse_from([
+            "numera-wiz",
+            "gain",
+            "--project",
+            source,
+            "--expected-revision",
+            "5",
+            "--replay-scope",
+            "retained-scope",
+            "--idempotency-key",
+            "audio-clip-gain",
+            "--clip",
+            target,
+            "--clip",
+            source,
+            "--mode",
+            mode,
+            "--centidb",
+            argument,
+        ])
+        .unwrap()
+        .edit
+        .prepare()
+        .unwrap();
+        assert_eq!(gain.command.id, model::clip_gain::COMMAND);
+        assert_eq!(
+            gain.params,
+            json!({"clip_ids":[target,source],"mode":mode,"value_centidb":value})
+        );
+        assert_eq!(
+            gain.project.unwrap().expected_revision.as_deref(),
+            Some("5")
+        );
+        assert_eq!(gain.replay_scope.as_deref(), Some("retained-scope"));
+        assert_eq!(gain.idempotency_key.as_deref(), Some("audio-clip-gain"));
+    }
 }

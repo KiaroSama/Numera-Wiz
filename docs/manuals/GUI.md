@@ -363,11 +363,12 @@ to a previous or next marker in the active sequence.
 
 ## Timeline gap navigation
 
-Open **Visible sequence range (exact seconds)**, then **Gap navigation**.
-Use **Previous sequence gap** or **Next sequence gap** to seek an empty interval
-across the whole sequence. Select a track to see its own previous and next
-gap buttons. Each button moves the playhead to a strictly earlier or later
-gap start. The timeline and its edit history stay intact.
+Click the timeline. Press Shift+Semicolon for the next sequence gap or
+Ctrl/Command+Shift+Semicolon for the previous one. If the browser or operating
+system uses the chord, open **Visible sequence range (exact seconds)**, then
+**Gap navigation**, and click **Previous sequence gap** or **Next sequence gap**.
+Select a track to see its own previous and next gap buttons. Gap navigation moves
+the playhead to a strictly earlier or later gap start and preserves edit history.
 
 Fresh browser profiles include this operation. For an existing browser
 profile, use the owner-only [inspect and update recipe](CLI.md#authority-and-errors)

@@ -13,6 +13,19 @@ fn srgb_hex(value: &str) -> std::result::Result<[u8; 3], String> {
 
 #[derive(Subcommand)]
 pub enum Clips {
+    /// Set or adjust the gain of one or more audio clips.
+    Gain {
+        #[command(flatten)]
+        context: WriteContext,
+        /// Repeat for each audio clip.
+        #[arg(long = "clip", required = true)]
+        clips: Vec<String>,
+        #[arg(long, value_parser = ["set", "adjust"])]
+        mode: String,
+        /// Absolute gain or relative change in hundredths of a decibel.
+        #[arg(long, allow_hyphen_values = true)]
+        centidb: i16,
+    },
     /// Rename one committed timeline clip without changing its source.
     Rename {
         #[command(flatten)]

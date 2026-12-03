@@ -41,6 +41,12 @@ pub struct MixedGraph {
     pub audio: Vec<AudioSpan>,
 }
 
+impl MixedGraph {
+    pub fn requires_volume(&self) -> bool {
+        self.audio.iter().any(|span| span.gain_centidb != 0)
+    }
+}
+
 fn validate_capture(capture: &MixedCapture, require_audio_grid: bool) -> Result<()> {
     capture.range.validate()?;
     capture.settings.validate()?;
@@ -117,6 +123,10 @@ fn validate_capture(capture: &MixedCapture, require_audio_grid: bool) -> Result<
             projects::effects::validate_stack(&clip.picture_effects)?;
             if track.kind != TrackKind::Video && !clip.picture_effects.is_empty() {
                 return Err(invalid("Picture effects require a video occurrence"));
+            }
+            projects::clip_gain::validate_clip_gain(clip.gain_centidb)?;
+            if track.kind != TrackKind::Audio && clip.gain_centidb != 0 {
+                return Err(invalid("Clip gain requires an audio occurrence"));
             }
             if !facts.contains(&clip.id)
                 || !facts.contains(&clip.source_id)
@@ -287,19 +297,14 @@ pub fn compile_mixed_graph(capture: &MixedCapture) -> Result<MixedGraph> {
         .tracks
         .iter()
         .filter(|track| track.kind == TrackKind::Audio)
-        .flat_map(|track| {
-            track
-                .clips
-                .iter()
-                .map(move |clip| (track.gain_centidb, clip))
-        })
-        .map(|(gain_centidb, clip)| {
+        .flat_map(|track| track.clips.iter().map(move |clip| (track, clip)))
+        .map(|(track, clip)| {
             let range = clip.sequence_range;
             Ok(AudioSpan {
                 start_sample: offset(range.start, capture.range.start, audio_grid)?.to_string(),
                 sample_count: offset(range.end, range.start, audio_grid)?.to_string(),
                 window: original_window(clip, range)?,
-                gain_centidb,
+                gain_centidb: track.gain_centidb + clip.gain_centidb,
             })
         })
         .collect::<Result<_>>()?;

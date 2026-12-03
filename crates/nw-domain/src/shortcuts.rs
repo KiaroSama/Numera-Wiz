@@ -30,6 +30,8 @@ pub enum Action {
     NextAnyEdit,
     PreviousMarker,
     NextMarker,
+    PreviousGap,
+    NextGap,
     BackFrame,
     ForwardFrame,
     BackFiveFrames,
@@ -173,7 +175,12 @@ impl Keymap {
         // Preserve explicit assignments when a release adds timeline defaults.
         if matches!(
             action,
-            Action::CopyClips | Action::PasteClips | Action::PreviousMarker | Action::NextMarker
+            Action::CopyClips
+                | Action::PasteClips
+                | Action::PreviousMarker
+                | Action::NextMarker
+                | Action::PreviousGap
+                | Action::NextGap
         ) {
             let available = |chord: &Chord| {
                 !self.overrides.iter().any(|row| {

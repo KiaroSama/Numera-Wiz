@@ -466,6 +466,7 @@ pub fn resolve_edit<R: ProjectRead>(
                     || entity.enabled != following_entity.enabled
                     || entity.label != following_entity.label
                     || entity.clip_effects()? != following_entity.clip_effects()?
+                    || entity.clip_gain_centidb()? != following_entity.clip_gain_centidb()?
                     || asset_labels::read(&entity)? != asset_labels::read(&following_entity)?
                     || !read
                         .dependents(&following_entity.id, MAX_CLOSURE)?
@@ -736,6 +737,7 @@ pub fn resolve_edit<R: ProjectRead>(
         ProjectEditIntent::RemoveEffect(input) => edit.remove_effect(input)?,
         ProjectEditIntent::AddDip(input) => edit.add_dip(input, &mut ids)?,
         ProjectEditIntent::RemoveDip(input) => edit.remove_dip(input)?,
+        ProjectEditIntent::SetClipGain(input) => clip_gain_edit::apply(&mut edit, input)?,
         ProjectEditIntent::SetTrackGain(input) => {
             validate_track_gain(input.gain_centidb)?;
             let mut entity = edit.get(&input.track_id)?;

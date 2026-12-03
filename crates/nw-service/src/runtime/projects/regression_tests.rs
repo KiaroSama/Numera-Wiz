@@ -1,6 +1,8 @@
 //! Review regressions use isolated projects and retain the original test entrypoints.
 #[path = "regression_tests/asset_presets.rs"]
 mod asset_presets;
+#[path = "regression_tests/clip_gain.rs"]
+mod clip_gain_test;
 #[path = "regression_tests/clip_history.rs"]
 mod clip_history;
 #[path = "regression_tests/clip_rename.rs"]
@@ -367,6 +369,7 @@ pub(in crate::runtime) async fn compatibility_and_zero_delta() {
 
 pub(in crate::runtime) async fn linked_edits() {
     linked_operations::linked_edits().await;
+    clip_gain_test::cases().await;
     marker_navigation::cases().await;
     gap_navigation::cases().await;
 }

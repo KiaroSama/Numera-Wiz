@@ -13,6 +13,9 @@ The same run retains `numera-candidate-package-smoke` with the four native
 package observations for the CPU quickstart portion of `D6-J01`. Each entry
 identifies the exact CI attempt and artifact, candidate archive, verification
 receipt, embedded tools, and reviewed CLI export and output checksums.
+Each observation also records the three packaged Numera and FFmpeg notice
+checksums after comparing their bytes with the pinned source. It verifies the
+matching FFmpeg source TAR against the candidate size and checksum.
 On both Linux architectures the smoke command starts the application with
 spaces and Unicode in the executable and data paths. It uses an empty helper
 search path and verifies the installed media executables against the same-run

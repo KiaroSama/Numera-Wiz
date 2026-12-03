@@ -49,6 +49,7 @@ fn capture() -> MixedCapture {
                 source: OccurrenceSource::SolidColor { rgb },
                 picture_effects: Vec::new(),
                 straight_alpha: None,
+                gain_centidb: 0,
             })
             .collect(),
     };

@@ -4,6 +4,7 @@ use super::*;
 pub(super) fn cases() {
     bin_sort_uses_the_canonical_projection();
     selected_clips_drive_shared_edits();
+    clip_gain_uses_the_held_audio_selection();
     clip_rename_captures_one_committed_clip();
     timeline_export_modes_match_canonical_requests();
     program_save_keeps_the_selected_range();
@@ -15,6 +16,59 @@ pub(super) fn cases() {
     paste_picture_effects_keeps_the_capture_and_destination_distinct();
     signal_scope_requests_match_the_captured_frame();
     signal_statistics_discard_an_older_frame();
+}
+
+fn clip_gain_uses_the_held_audio_selection() {
+    use nw_domain::projects::clip_gain::{COMMAND, Mode};
+
+    let (mut app, port, ctx) = group_selection_ready(2);
+    let ids = [selected_clip_id(0), selected_clip_id(1)];
+    app.project_toggle_clip_seed(&ids[1]);
+    app.project_toggle_clip_seed(&ids[0]);
+    app.apply_project_clip_gain(Mode::Set, -1000, &ctx);
+    assert!(
+        port.empty(),
+        "Known video targets cannot receive audio gain"
+    );
+    let group = Arc::make_mut(app.projects.group.as_mut().unwrap());
+    group.track.as_mut().unwrap().kind = TrackKind::Audio;
+    group.tracks.items[0].kind = TrackKind::Audio;
+    group.clip.as_mut().unwrap().locked = true;
+    app.apply_project_clip_gain(Mode::Set, -1000, &ctx);
+    assert!(port.empty(), "A locked target blocks the whole selection");
+    Arc::make_mut(app.projects.group.as_mut().unwrap())
+        .clip
+        .as_mut()
+        .unwrap()
+        .locked = false;
+    app.projects.clip_selection.as_mut().unwrap().revision = "0".into();
+    app.apply_project_clip_gain(Mode::Set, -1000, &ctx);
+    assert!(
+        port.empty(),
+        "A stale selection cannot target the inspected clip"
+    );
+    app.projects.clip_selection.as_mut().unwrap().revision = "1".into();
+    app.apply_project_clip_gain(Mode::Set, 2401, &ctx);
+    assert!(port.empty(), "An invalid value cannot reach the owner");
+    assert!(
+        Arc::make_mut(app.projects.group.as_mut().unwrap())
+            .viewport
+            .items
+            .pop()
+            .is_some()
+    );
+    app.apply_project_clip_gain(Mode::Adjust, 250, &ctx);
+    let (request, _) = port.pop();
+    assert_eq!(request.command.id, COMMAND);
+    assert_eq!(
+        request.params,
+        json!({"clip_ids":ids,"mode":"adjust","value_centidb":250})
+    );
+    let project = request.project.unwrap();
+    assert_eq!(project.id, PROJECT);
+    assert_eq!(project.expected_revision.as_deref(), Some("1"));
+    assert_eq!(request.idempotency_key, Some(request.request_id));
+    assert!(app.projects.stale && port.empty());
 }
 
 fn paste_picture_effects_keeps_the_capture_and_destination_distinct() {

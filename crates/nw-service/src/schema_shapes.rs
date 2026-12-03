@@ -340,6 +340,19 @@ pub(super) fn project_family_result_schemas_are_published_and_self_contained() {
                 effected["properties"]["kind_version"],
                 serde_json::json!({"const":2})
             );
+
+            let mut gained_keys = keys.clone();
+            gained_keys.push("gain_centidb");
+            let gained = &defs["GainedClipEntity"];
+            fields_with_optional(inspect, gained, &gained_keys, optional);
+            let props = &gained["properties"];
+            assert_eq!(props["kind"]["const"], "clip");
+            assert_eq!(props["kind_version"]["const"], 2);
+            assert_eq!(props["envelope_version"]["const"], 1);
+            assert_eq!(
+                props["gain_centidb"],
+                serde_json::json!({"type":"integer","minimum":-9600,"maximum":2400,"not":{"const":0}})
+            );
         }
         assert_eq!(
             node["properties"]["compatibility"]["enum"],
@@ -434,8 +447,9 @@ pub(super) fn project_family_result_schemas_are_published_and_self_contained() {
         ])
     );
     let variants = defs["Entity"]["anyOf"].as_array().unwrap();
-    assert_eq!(variants.len(), 9);
+    assert_eq!(variants.len(), 10);
     assert!(variants.contains(&serde_json::json!({"$ref":"#/$defs/EffectedClipEntity"})));
+    assert!(variants.contains(&serde_json::json!({"$ref":"#/$defs/GainedClipEntity"})));
     assert!(variants.contains(&serde_json::json!({"$ref":"#/$defs/SequenceMarkerEntity"})));
     assert!(defs["Entity"].get("oneOf").is_none());
     let mut opaque_keys = entity_common.to_vec();
@@ -507,6 +521,7 @@ pub(super) fn project_family_result_schemas_are_published_and_self_contained() {
         ("tracks.set_locked", vec![], true),
         ("timeline.remove_gap", vec![], true),
         ("mixer.set_track_gain", vec![], true),
+        (nw_domain::projects::clip_gain::COMMAND, vec![], true),
         (
             "assets.relink",
             vec!["source_id", "asset_id", "affected_clip_ids"],

@@ -15,6 +15,9 @@ use tokio_util::sync::CancellationToken;
 
 const WIDTH: u32 = 1440;
 const HEIGHT: u32 = 861;
+const SPARSE_TEXT: &str = "11";
+// Block segmentation reads action labels even when a button has a focus border.
+const BLOCK_TEXT: &str = "6";
 const CENTRAL: Rect = Rect {
     left: 259,
     top: 139,
@@ -36,9 +39,9 @@ pub(super) async fn verify<D: Driver>(driver: &mut D, graph: &Graph, viewport: &
 
     let head_before = verify_head(driver, graph).await;
     let range_header = "Visible sequence range (exact seconds)";
-    let range_pointer = click_label(driver, "gap-before-range", range_header).await;
+    let range_pointer = click_label(driver, "gap-before-range", range_header, SPARSE_TEXT).await;
     let gap_header = "Gap navigation";
-    let gap_pointer = click_label(driver, "gap-before-expansion", gap_header).await;
+    let gap_pointer = click_label(driver, "gap-before-expansion", gap_header, SPARSE_TEXT).await;
 
     let zero = Rational::ZERO;
     let one = Rational::new(1, 1).unwrap();
@@ -65,7 +68,7 @@ pub(super) async fn verify<D: Driver>(driver: &mut D, graph: &Graph, viewport: &
         let before = format!("gap-{name}-button");
         let after = format!("gap-{name}-playhead");
         driver.mark().await;
-        let pointer = click_label(driver, &before, label).await;
+        let pointer = click_label(driver, &before, label, BLOCK_TEXT).await;
         let observed = driver.observed(COMMAND).await;
         assert_eq!(observed.code, "OK", "{label}");
         assert!(observed.receipt.is_none(), "Gap seeking is a query");
@@ -179,23 +182,34 @@ async fn job_ids<D: Driver>(driver: &mut D) -> Vec<String> {
     ids(&read(driver, "jobs.list", json!({"limit":PAGE}), None).await)
 }
 
-async fn click_label<D: Driver>(driver: &mut D, name: &str, label: &str) -> (u32, u32) {
-    let hit = wait_for_label(driver, name, label, CENTRAL).await;
+async fn click_label<D: Driver>(
+    driver: &mut D,
+    name: &str,
+    label: &str,
+    segmentation: &str,
+) -> (u32, u32) {
+    let hit = wait_for_label(driver, name, label, CENTRAL, segmentation).await;
     let target = ((hit.left + hit.right) / 2, (hit.top + hit.bottom) / 2);
     driver.click(target.0, target.1).await;
     target
 }
 
 async fn wait_for_status<D: Driver>(driver: &mut D, name: &str, label: &str) {
-    wait_for_label(driver, name, label, STATUS).await;
+    wait_for_label(driver, name, label, STATUS, SPARSE_TEXT).await;
 }
 
-async fn wait_for_label<D: Driver>(driver: &mut D, name: &str, label: &str, bounds: Rect) -> Rect {
+async fn wait_for_label<D: Driver>(
+    driver: &mut D,
+    name: &str,
+    label: &str,
+    bounds: Rect,
+    segmentation: &str,
+) -> Rect {
     let started = Instant::now();
     loop {
         driver.screenshot(name).await;
         let path = driver.screenshot_path(name);
-        let words = picture_words(&path).await;
+        let words = picture_words(&path, segmentation).await;
         if let Some(hit) = unique_label(&words, bounds, label) {
             return hit;
         }
@@ -288,7 +302,7 @@ fn unique_label(tsv: &str, bounds: Rect, label: &str) -> Option<Rect> {
     matches.next().is_none().then_some(found)
 }
 
-async fn picture_words(path: &Path) -> String {
+async fn picture_words(path: &Path, segmentation: &str) -> String {
     let mut file = File::open(path).expect("Open retained workbench screenshot");
     let metadata = file.metadata().expect("Inspect workbench screenshot");
     assert!(metadata.is_file() && (24..=8 * 1024 * 1024).contains(&metadata.len()));
@@ -300,7 +314,15 @@ async fn picture_words(path: &Path) -> String {
     assert_eq!(png[20..24], HEIGHT.to_be_bytes());
     file.rewind().expect("Rewind bounded workbench PNG");
     let args = [
-        "stdin", "stdout", "-l", "eng", "--dpi", "300", "--psm", "11", "tsv",
+        "stdin",
+        "stdout",
+        "-l",
+        "eng",
+        "--dpi",
+        "300",
+        "--psm",
+        segmentation,
+        "tsv",
     ]
     .map(str::to_owned);
     let result = nw_platform::process::run_readonly(

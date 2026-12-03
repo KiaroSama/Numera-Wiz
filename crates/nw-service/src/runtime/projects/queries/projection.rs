@@ -329,6 +329,11 @@ fn entity_projection(entity: &EntityEnvelope) -> Result<Value> {
         let mut payload = value(&entity.payload::<Clip>("clip")?)?;
         payload["picture_effects"] = value(&entity.clip_effects()?)?;
         payload
+    } else if entity.envelope_version == 1 && entity.clip_gain_codec() && entity.semantics().is_ok()
+    {
+        let mut payload = value(&entity.payload::<Clip>("clip")?)?;
+        payload["gain_centidb"] = json!(entity.clip_gain_centidb()?);
+        payload
     } else if entity.envelope_version == 1 && entity.kind_version == 1 {
         match entity.kind.as_str() {
             "clip" => value(&entity.payload::<Clip>("clip")?)?,

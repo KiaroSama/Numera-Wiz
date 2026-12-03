@@ -29,6 +29,7 @@ pub(super) fn read() -> std::collections::BTreeMap<&'static str, serde_json::Val
         "tracks.set_locked",
         "timeline.remove_gap",
         "mixer.set_track_gain",
+        nw_domain::projects::clip_gain::COMMAND,
         "assets.relink.review",
         "assets.relink",
         "interchange.edl.import",

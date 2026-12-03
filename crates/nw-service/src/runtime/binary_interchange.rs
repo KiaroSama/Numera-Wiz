@@ -505,6 +505,11 @@ pub(crate) fn export(
             format.unsupported("Interchange cannot preserve picture effects on the selected track")
         );
     }
+    if track.has_clip_gain() {
+        return Err(
+            format.unsupported("Interchange cannot preserve clip gain on the selected track")
+        );
+    }
     if track.clips.is_empty() || track.clips.len() > MAX_CUTS {
         return Err(format.unsupported("Export requires one to 63 registered media cuts"));
     }

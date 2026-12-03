@@ -173,6 +173,7 @@ pub(super) fn project_authorization_requirements_are_static() {
                 | "tracks.set_locked"
                 | "timeline.remove_gap"
                 | "mixer.set_track_gain"
+                | nw_domain::projects::clip_gain::COMMAND
                 | "clips.join_through_edit"
                 | "interchange.edl.import"
                 | "interchange.fcp7.import"

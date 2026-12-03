@@ -4,7 +4,7 @@ use crate::runtime::projects::HeldSource;
 use nw_domain::{
     media::{
         BoundSource, CapturedOccurrence, MediaPlanV2, MixedReview, MuxedCaptions, OccurrenceSource,
-        RenderContractV2, RenderRead, bind_mixed_source, capture_mixed,
+        RenderContractV2, RenderRead, bind_mixed_source, capture_mixed, compile_mixed_graph,
     },
     media_execution::{self as execution, MediaJobState},
     media_v2_execution::{
@@ -156,10 +156,7 @@ impl Service {
             cancel,
         )?;
         let engine = self.engine()?;
-        let gain_required = capture
-            .tracks
-            .iter()
-            .any(|track| track.gain_centidb != 0 && !track.clips.is_empty());
+        let gain_required = compile_mixed_graph(&capture)?.requires_volume();
         let tools = tokio::runtime::Handle::current().block_on(async {
             let tools = engine
                 .qualify_mixed_compiler(gain_required, &capture, cancel.clone())

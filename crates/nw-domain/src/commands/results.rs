@@ -259,7 +259,8 @@ pub(super) fn result_schema(id: &str) -> Option<Value> {
         | "tracks.set_enabled"
         | "tracks.set_locked"
         | "timeline.remove_gap"
-        | "mixer.set_track_gain" => Some(contracts::edit(EditResult::Move)),
+        | "mixer.set_track_gain"
+        | crate::projects::clip_gain::COMMAND => Some(contracts::edit(EditResult::Move)),
         "clips.link" => Some(contracts::edit(EditResult::Link)),
         "clips.unlink" => Some(contracts::edit(EditResult::Unlink)),
         "clips.split" => Some(contracts::edit(EditResult::Split)),

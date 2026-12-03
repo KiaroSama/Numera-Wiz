@@ -74,7 +74,8 @@ macro_rules! call {
 // These SDK mutations use distinct scope/key identities and real registered source facts.
 macro_rules! project_sdk {
     ($client:expr, $scope:expr, $asset:expr, $tag:expr) => {{
-        let project = call!($client,"projects.create",json!({"name":format!("SDK project {}",$tag)}),json!({"replay_scope":$scope,"idempotency_key":format!("project-create-{}",$tag)}));
+        let tag: &str = $tag;
+        let project = call!($client,"projects.create",json!({"name":format!("SDK project {tag}")}),json!({"replay_scope":$scope,"idempotency_key":format!("project-create-{tag}")}));
         let id = project["project_id"].as_str().unwrap();
         let tools = $client.list_all_tools().await.unwrap();
         let tool = tools.iter().find(|tool| tool.name == "projects.list").expect("Catalog must be exposed by the official MCP registry");
@@ -90,9 +91,9 @@ macro_rules! project_sdk {
         assert_eq!(catalog["projection"], "projects.summary.v1");
         assert!(catalog["next_cursor"].is_null());
         let row = catalog["items"].as_array().unwrap().iter().find(|row| row["id"] == id).expect("SDK-created project must be discoverable by its creator");
-        assert_eq!(legacy_catalog_fields(row), json!({"id":id,"name":format!("SDK project {}",$tag),"revision":"0","schema_major":1,"envelope_version":1,"compatibility":"supported"}));
-        let sequence = call!($client,"sequences.create",json!({"name":"Sequence","settings":{"width":64,"height":48,"frame_rate":{"num":"4","den":"1"},"sample_rate":48000,"audio_layout":"stereo"},"tracks":[{"kind":"video","name":"Video"}]}),json!({"project":{"id":id,"expected_revision":"0"},"replay_scope":$scope,"idempotency_key":format!("project-sequence-{}",$tag)}));
-        let placed = call!($client,"clips.place",json!({"sequence_id":sequence["created"]["sequence_id"],"track_id":sequence["created"]["tracks"][0]["id"],"source":{"kind":"registered","asset_id":$asset["id"],"stream_index":0},"source_range":{"start":{"num":"0","den":"1"},"end":{"num":"1","den":"1"}},"sequence_start":{"num":"0","den":"1"},"collision":"reject"}),json!({"project":{"id":id,"expected_revision":"1"},"replay_scope":$scope,"idempotency_key":format!("project-place-{}",$tag)}));
+        assert_eq!(legacy_catalog_fields(row), json!({"id":id,"name":format!("SDK project {tag}"),"revision":"0","schema_major":1,"envelope_version":1,"compatibility":"supported"}));
+        let sequence = call!($client,"sequences.create",json!({"name":"Sequence","settings":{"width":64,"height":48,"frame_rate":{"num":"4","den":"1"},"sample_rate":48000,"audio_layout":"stereo"},"tracks":[{"kind":"video","name":"Video"},{"kind":"audio","name":"Audio"}]}),json!({"project":{"id":id,"expected_revision":"0"},"replay_scope":$scope,"idempotency_key":format!("project-sequence-{tag}")}));
+        let placed = call!($client,"clips.place",json!({"sequence_id":sequence["created"]["sequence_id"],"track_id":sequence["created"]["tracks"][0]["id"],"source":{"kind":"registered","asset_id":$asset["id"],"stream_index":0},"source_range":{"start":{"num":"0","den":"1"},"end":{"num":"1","den":"1"}},"sequence_start":{"num":"0","den":"1"},"collision":"reject"}),json!({"project":{"id":id,"expected_revision":"1"},"replay_scope":$scope,"idempotency_key":format!("project-place-{tag}")}));
         let inspected = call!($client,"projects.inspect",json!({"projection":"entity","entity_id":placed["created"]["clip_ids"][0],"revision":"2"}),json!({"project":{"id":id}}));
         let source = call!($client,"projects.inspect",json!({"projection":"entity","entity_id":placed["created"]["source_id"],"revision":"2"}),json!({"project":{"id":id}}));
         assert_eq!(inspected["snapshot_id"],source["snapshot_id"]);
@@ -109,7 +110,7 @@ macro_rules! project_sdk {
             "sequence_start":{"num":"2","den":"1"},"collision":"reject"
         }), json!({
             "project":{"id":id,"expected_revision":"2"},"replay_scope":$scope,
-            "idempotency_key":format!("gap-tail-{}",$tag)
+            "idempotency_key":format!("gap-tail-{tag}")
         }));
         assert_eq!(tail["revision"], "3");
         let tail_id = &tail["created"]["clip_ids"][0];
@@ -124,7 +125,9 @@ macro_rules! project_sdk {
             "project_id":id,"selection":gap_input,
             "gap":{"start":{"num":"1","den":"1"},"end":{"num":"2","den":"1"}}
         }));
-        json!({"start":inspected["entity"]["sequence_start"],"duration":inspected["entity"]["duration"],"source_range":inspected["entity"]["source_range"],"content_sha256":source["entity"]["content_sha256"],"stream_index":source["entity"]["stream_index"],"media_kind":source["entity"]["media_kind"]})
+        let audio_track = sequence["created"]["tracks"][1]["id"].as_str().unwrap();
+        let audio_gain = clip_gain_case::sdk(&$client, &$scope, id, sequence_id.as_str().unwrap(), audio_track, $asset["id"].as_str().unwrap(), tag).await;
+        json!({"start":inspected["entity"]["sequence_start"],"duration":inspected["entity"]["duration"],"source_range":inspected["entity"]["source_range"],"content_sha256":source["entity"]["content_sha256"],"stream_index":source["entity"]["stream_index"],"media_kind":source["entity"]["media_kind"],"audio_gain":audio_gain})
     }};
 }
 #[path = "support/capability_cache.rs"]
@@ -152,6 +155,8 @@ mod source_availability;
 #[path = "support/source_timecode.rs"]
 mod source_timecode;
 
+#[path = "owner_media/clip_gain_case.rs"]
+mod clip_gain_case;
 #[path = "owner_media/export_case.rs"]
 mod export_case;
 #[path = "owner_media/http_case.rs"]

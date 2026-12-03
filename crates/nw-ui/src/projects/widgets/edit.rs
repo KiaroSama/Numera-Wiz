@@ -167,6 +167,7 @@ impl WizApp {
             self.project_selected_clip_labels(ui, &group);
             self.project_through_edit_controls(ui, &group);
             self.sequence_marker_navigation_without_clip(ui, &group);
+            self.project_clip_gain(ui, &group, selected);
             return;
         }
         ui.add_enabled_ui(edit_ready, |ui| {
@@ -213,6 +214,55 @@ impl WizApp {
         self.project_selected_clip_labels(ui, &group);
         self.project_inspector_availability(ui, &group);
         self.clip_rename_control(ui, &group, edit_ready);
+        self.project_clip_gain(ui, &group, selected);
+    }
+
+    fn project_clip_gain(&mut self, ui: &mut egui::Ui, group: &Group, selected: bool) {
+        use nw_domain::projects::clip_gain::{
+            MAX_CLIP_GAIN_CENTIDB, MAX_GAIN_ADJUSTMENT_CENTIDB, MIN_CLIP_GAIN_CENTIDB, Mode,
+        };
+
+        let inspecting_audio = group.clip.is_some()
+            && group
+                .track
+                .as_ref()
+                .is_some_and(|track| track.kind == TrackKind::Audio);
+        if !selected && !inspecting_audio {
+            return;
+        }
+        let editable = self.project_clip_gain_targets(group).is_some();
+        ui.collapsing("Clip gain", |ui| {
+            if inspecting_audio {
+                ui.label(format!(
+                    "Inspected clip gain {:.2} dB",
+                    f64::from(group.clip_gain_centidb) / 100.0
+                ));
+            }
+            if !editable && self.project_ready() {
+                ui.small("Choose unlocked audio clips to change their gain.");
+            }
+            ui.add_enabled_ui(editable, |ui| {
+                let forms = &mut self.projects.forms;
+                ui.horizontal_wrapped(|ui| {
+                    ui.radio_value(&mut forms.clip_gain_mode, Mode::Set, "Set");
+                    ui.radio_value(&mut forms.clip_gain_mode, Mode::Adjust, "Adjust");
+                });
+                let range = match forms.clip_gain_mode {
+                    Mode::Set => MIN_CLIP_GAIN_CENTIDB..=MAX_CLIP_GAIN_CENTIDB,
+                    Mode::Adjust => -MAX_GAIN_ADJUSTMENT_CENTIDB..=MAX_GAIN_ADJUSTMENT_CENTIDB,
+                };
+                ui.horizontal_wrapped(|ui| {
+                    let label = ui.label("Hundredths of a dB");
+                    ui.add(egui::DragValue::new(&mut forms.clip_gain_centidb).range(range))
+                        .labelled_by(label.id);
+                });
+                let mode = forms.clip_gain_mode;
+                let value = forms.clip_gain_centidb;
+                if ui.button("Apply clip gain").clicked() {
+                    self.apply_project_clip_gain(mode, value, ui.ctx());
+                }
+            });
+        });
     }
 
     fn project_slide_controls(&mut self, ui: &mut egui::Ui, group: &Group) {

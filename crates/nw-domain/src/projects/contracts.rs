@@ -4,6 +4,7 @@
 //! In particular, a known payload is decoded by version/kind even when its semantics are
 //! read-only. Its typed projection may contain values that a new edit would reject.
 use serde_json::{Map, Value, json};
+mod audio_gain;
 mod inputs;
 mod picture_effects;
 pub use inputs::refine as input_schema;
@@ -412,11 +413,13 @@ fn entity_definitions(defs: &mut Map<String, Value>) {
     registered["properties"]["scene_range"] = reference("SourceSpan");
     defs.insert("RegisteredSourceEntity".into(), registered);
     picture_effects::definitions(defs);
+    audio_gain::definitions(defs);
     for name in [
         "BinEntity",
         "SequenceEntity",
         "ClipEntity",
         "EffectedClipEntity",
+        "GainedClipEntity",
         "SolidSourceEntity",
         "RegisteredSourceEntity",
     ] {
@@ -442,7 +445,8 @@ fn entity_definitions(defs: &mut Map<String, Value>) {
     defs.insert(
         "Entity".into(),
         json!({"anyOf":[reference("BinEntity"),reference("SequenceEntity"),
-            reference("TrackEntity"),reference("ClipEntity"),reference("EffectedClipEntity"),reference("SolidSourceEntity"),
+            reference("TrackEntity"),reference("ClipEntity"),reference("EffectedClipEntity"),reference("GainedClipEntity"),
+            reference("SolidSourceEntity"),
             reference("RegisteredSourceEntity"),reference("SequenceMarkerEntity"),reference("OpaqueEntity")]}),
     );
     defs.insert(

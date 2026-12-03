@@ -272,7 +272,8 @@ pub(super) async fn run(
             ),
             &asset,
         );
-        let http_project_semantics = project_sdk!(http, scope, asset, format!("http-{ordinal}"));
+        let tag = format!("http-{ordinal}");
+        let http_project_semantics = project_sdk!(http, scope, asset, &tag);
         assert_eq!(http_project_semantics, *cli_project_semantics);
         let http_preview = call!(
             http,

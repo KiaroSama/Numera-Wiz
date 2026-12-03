@@ -560,6 +560,7 @@ impl WizApp {
                 clip_name: None,
                 clip_enabled: false,
                 clip_label: None,
+                clip_gain_centidb: 0,
                 picture_effects: Vec::new(),
                 source: None,
                 bytes,
@@ -736,6 +737,10 @@ impl WizApp {
                     .unwrap_or_default();
                 validate_stack(&effects).map_err(|error| error.message)?;
                 group.picture_effects = effects;
+                group.clip_gain_centidb = clip_selection::captured_gain(
+                    entity,
+                    group.track.as_ref().map(|track| track.kind),
+                )?;
                 group.clip_enabled = entity["enabled"].as_bool().unwrap_or(true);
                 group.clip_name = clip_rename::captured_name(entity);
                 group.clip_label = entity

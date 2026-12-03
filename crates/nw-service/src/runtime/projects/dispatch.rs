@@ -493,6 +493,9 @@ impl Service {
                     "mixer.set_track_gain" => {
                         ProjectEditIntent::SetTrackGain(commands::parse(request.params.clone())?)
                     }
+                    domain::clip_gain::COMMAND => {
+                        ProjectEditIntent::SetClipGain(commands::parse(request.params.clone())?)
+                    }
                     domain::clipboard::APPLY_PICTURE_ATTRIBUTES => {
                         ProjectEditIntent::ApplyPictureAttributes(commands::parse(
                             request.params.clone(),
@@ -560,6 +563,7 @@ impl Service {
                     | ProjectEditIntent::Slide(_)
                     | ProjectEditIntent::RemoveGap(_)
                     | ProjectEditIntent::SetTrackGain(_)
+                    | ProjectEditIntent::SetClipGain(_)
                     | ProjectEditIntent::UpdateEffect(_)
                     | ProjectEditIntent::RemoveEffect(_)
                     | ProjectEditIntent::RemoveDip(_)

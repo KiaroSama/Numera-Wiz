@@ -29,12 +29,7 @@ impl Engine {
                     )
                 })
         };
-        let gain_required = plan
-            .payload
-            .graph
-            .audio
-            .iter()
-            .any(|span| span.gain_centidb != 0);
+        let gain_required = plan.payload.graph.requires_volume();
         let current = self
             .qualify_mixed_compiler(gain_required, &plan.payload.capture, cancel.clone())
             .await?;

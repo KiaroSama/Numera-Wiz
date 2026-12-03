@@ -43,8 +43,9 @@ impl Engine {
             ));
         }
         let graph = compile_mixed_graph(capture)?;
-        self.require_picture_effect_filters(
+        self.require_composition_filters(
             picture_effects::required_capture_filters(capture),
+            graph.requires_volume(),
             cancel.clone(),
         )
         .await?;
@@ -125,8 +126,9 @@ impl Engine {
             ));
         }
         let graph = compile_mixed_graph(capture)?;
-        self.require_picture_effect_filters(
+        self.require_composition_filters(
             picture_effects::required_capture_filters(capture),
+            graph.requires_volume(),
             cancel.clone(),
         )
         .await?;
@@ -228,8 +230,9 @@ impl Engine {
             ));
         }
         let stdout_bytes = (decoded_bytes + 1024 * 1024).min(max_bytes);
-        self.require_picture_effect_filters(
+        self.require_composition_filters(
             picture_effects::required_capture_filters(capture),
+            graph.requires_volume(),
             cancel.clone(),
         )
         .await?;

@@ -2,6 +2,8 @@
 use super::source_controls::verify_source_relink_controller;
 use super::*;
 
+mod gap_shortcuts;
+
 pub(super) fn structured_shortcuts_use_the_cli_request() {
     let (mut app, port, ctx) = group_selection_ready(2);
     app.projects.shortcuts.open = true;
@@ -282,6 +284,7 @@ pub(super) fn targeted_edit_point_keys() {
     marker_shortcuts_select_the_platform_chord();
     marker_navigation_uses_the_current_playhead();
     gap_navigation_seeks_only_on_a_current_capture();
+    gap_shortcuts::use_the_current_sequence();
     let (mut app, port, ctx) = group_selection_ready(2);
     let group = app.projects.group.as_ref().unwrap().clone();
     let press = |app: &mut WizApp, key, expected| {

@@ -223,6 +223,13 @@ pub fn refine(command: &str, mut schema: Value) -> Value {
             schema["if"] = json!({"required":["target_track_id"],"properties":{"target_track_id":{"type":"string"}}});
             schema["then"] = json!({"properties":{"clip_ids":{"maxItems":1}}});
         }
+        crate::projects::clip_gain::COMMAND => {
+            use crate::projects::clip_gain::{MAX_CLIP_GAIN_CENTIDB, MIN_CLIP_GAIN_CENTIDB};
+            schema["if"] = json!({"properties":{"mode":{"const":"set"}}});
+            schema["then"] = json!({"properties":{"value_centidb":{
+                "minimum":MIN_CLIP_GAIN_CENTIDB,"maximum":MAX_CLIP_GAIN_CENTIDB
+            }}});
+        }
         crate::projects::clipboard::COPY => {}
         crate::projects::clipboard::APPLY_PICTURE_ATTRIBUTES => {
             field(&mut schema, "source")["properties"] = json!({

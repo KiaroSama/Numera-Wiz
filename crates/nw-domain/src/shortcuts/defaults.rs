@@ -27,8 +27,8 @@ const fn binding(
 
 use super::{Action::*, Key::*, Scope::*, *};
 
-// FilmCraft Default, pinned keyboard.rs and shortcut_presets.rs. Browser alternatives
-// ensure a usable input when the page or OS reserves a canonical combination.
+// FilmCraft Default from the pinned command and shortcut tables, with browser
+// alternatives where documented.
 pub const DEFAULTS: &[DefaultBinding] = &[
     binding(
         CopyClips,
@@ -141,6 +141,22 @@ pub const DEFAULTS: &[DefaultBinding] = &[
         chord(M, false, false, true),
         None,
         Some(crate::projects::marker_navigation::COMMAND),
+    ),
+    binding(
+        PreviousGap,
+        "Previous sequence gap",
+        Timeline,
+        chord(Semicolon, true, false, true),
+        None,
+        Some(crate::projects::gap_navigation::COMMAND),
+    ),
+    binding(
+        NextGap,
+        "Next sequence gap",
+        Timeline,
+        chord(Semicolon, false, false, true),
+        None,
+        Some(crate::projects::gap_navigation::COMMAND),
     ),
     binding(
         BackFrame,

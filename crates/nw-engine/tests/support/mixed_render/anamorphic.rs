@@ -165,6 +165,7 @@ async fn render_picture(
             .map(|effect| ClipEffect { id: id(), effect })
             .collect(),
         straight_alpha: None,
+        gain_centidb: 0,
     };
     let binding = bind_mixed_source(&clip, &original, "a".repeat(64)).unwrap();
     let sequence_id = id();

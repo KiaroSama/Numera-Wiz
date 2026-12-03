@@ -508,6 +508,12 @@ Apply a smaller range if the viewport has another page. The new position
 appears in **Timeline frame** and the status bar. Choose **Decode timeline
 frame** to display that frame. [FilmCraft Default bindings](https://github.com/storytold/filmcraft/blob/d643a886650bfbf16f24762274054575aa1e8f20/crates/engine/src/shortcut_presets.rs#L158)
 
+Shift+Semicolon seeks the next gap in the whole sequence. Ctrl/Command+Shift+Semicolon
+seeks the previous one. [Gap navigation](GUI.md#timeline-gap-navigation) has buttons
+for both directions and for the selected track. Use the buttons if the browser or
+operating system uses the key combination.
+[FilmCraft sequence gap bindings](https://github.com/storytold/filmcraft/blob/d643a886650bfbf16f24762274054575aa1e8f20/crates/engine/src/sequence_tools.rs#L78-L91)
+
 `D` selects the clip under the exact time shown in **Timeline frame**.
 Command/Ctrl+K splits there when the position is inside an editable clip.
 Backspace or Delete lifts the selected clip. Edit fields retain their
@@ -776,6 +782,35 @@ MCP uses `mixer.set_track_gain` with `track_id` and `gain_centidb`, from −9,60
 to +2,400. The track page includes the gain for tracks with an adjustment.
 Current mixed exports use the FFmpeg `volume` filter for an adjusted track.
 The track record carries a codec version that requires gain support from the reader.
+
+## Audio clip gain
+
+Select one or more audio clips on the timeline. Open **Clip gain** in the clip
+inspector, choose **Set** or **Adjust**, and enter a value in hundredths of a
+decibel. Set replaces each selected level. Adjust adds the entered value to
+each clip's current level. For example, `-600` lowers the gain by 6.00 dB in
+Adjust mode. Set to `0` to restore unity.
+
+```text
+numera-wiz clips gain --clip CLIP --mode adjust --centidb -600 --project PROJECT --expected-revision REVISION --replay-scope SCOPE --idempotency-key lower-clips
+```
+
+Repeat `--clip` to target more clips. Both MCP transports use
+`audio.gain.update` with `clip_ids`, `mode` and `value_centidb` in the normal
+project write request. A scoped profile needs permission for this command and
+edit access to the project. The entity projection reports nonzero
+`gain_centidb`. The absence of this field means unity.
+
+New default browser profiles include `audio.gain.update`. For an existing
+browser profile, use the owner-only [profile update procedure](CLI.md#authority-and-errors)
+with `--name browser` and the inspected revision. Add `audio.gain.update` to
+`allowed_command_ids` and carry over every other field and grant, including
+`client_sessions`, in the replacement profile.
+
+Every resulting clip level must fall between −96.00 dB and +24.00 dB.
+The selection is applied as one undoable edit. Linked picture clips keep
+their timing and contents. Program playback and mixed export add each
+clip's gain to its track gain before mixing.
 
 ## Clip picture effects
 

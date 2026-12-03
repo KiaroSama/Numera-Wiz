@@ -299,6 +299,7 @@ impl<'de> Deserialize<'de> for EntityEnvelope {
     }
 }
 const TRACK_GAIN_EXTENSION: &str = "numera_track_gain_centidb";
+const CLIP_GAIN_EXTENSION: &str = "numera_clip_gain_centidb";
 
 pub const MIN_TRACK_GAIN_CENTIDB: i16 = -9600;
 pub const MAX_TRACK_GAIN_CENTIDB: i16 = 2400;
@@ -368,8 +369,14 @@ impl EntityEnvelope {
     }
     pub fn known(&self) -> bool {
         self.envelope_version == 1
-            && (self.kind_version == 1 || self.gain_track_codec() || self.clip_effects_codec())
+            && self.payload_codec_supported()
             && KNOWN_ENTITY_KINDS.contains(&self.kind.as_str())
+    }
+    fn payload_codec_supported(&self) -> bool {
+        self.kind_version == 1
+            || self.gain_track_codec()
+            || self.clip_effects_codec()
+            || self.clip_gain_codec()
     }
     pub fn clip_effects_codec(&self) -> bool {
         self.kind == "clip"
@@ -398,7 +405,7 @@ impl EntityEnvelope {
         Ok(stack)
     }
     pub fn set_clip_effects(&mut self, stack: &[effects::ClipEffect]) -> Result<()> {
-        if self.kind != "clip" || !self.known() {
+        if self.kind != "clip" || !self.known() || self.clip_gain_codec() {
             return Err(invalid(
                 "A supported clip entity is required for an effect stack",
             ));
@@ -417,6 +424,52 @@ impl EntityEnvelope {
         }
         Ok(())
     }
+    pub fn clip_gain_codec(&self) -> bool {
+        self.kind == "clip"
+            && self.kind_version == 2
+            && self.extensions.contains_key(CLIP_GAIN_EXTENSION)
+    }
+
+    pub fn clip_gain_centidb(&self) -> Result<i16> {
+        if !self.clip_gain_codec() {
+            return Ok(0);
+        }
+        if self.clip_effects_codec() {
+            return Err(invalid(
+                "An audio clip gain record cannot carry picture effects",
+            ));
+        }
+        let raw = &self.extensions[CLIP_GAIN_EXTENSION];
+        let gain = serde_json::from_str::<i16>(raw.get())
+            .map_err(|_| invalid("Invalid audio clip gain field"))?;
+        clip_gain::validate_clip_gain(gain)?;
+        if gain == 0 {
+            return Err(invalid("Unity gain uses the original clip codec"));
+        }
+        Ok(gain)
+    }
+
+    pub(super) fn set_clip_gain(&mut self, gain: i16) -> Result<()> {
+        clip_gain::validate_clip_gain(gain)?;
+        if self.kind != "clip"
+            || !self.known()
+            || self.clip_effects_codec()
+            || (self.kind_version == 1 && self.extensions.contains_key(CLIP_GAIN_EXTENSION))
+        {
+            return Err(invalid("The clip record cannot be updated with audio gain"));
+        }
+        if gain == 0 {
+            self.kind_version = 1;
+            self.extensions.remove(CLIP_GAIN_EXTENSION);
+        } else {
+            let gain = serde_json::value::to_raw_value(&gain)
+                .map_err(|error| invalid(error.to_string()))?;
+            self.kind_version = 2;
+            self.extensions.insert(CLIP_GAIN_EXTENSION.into(), gain);
+        }
+        Ok(())
+    }
+
     fn gain_track_codec(&self) -> bool {
         self.kind == "track"
             && self.kind_version == 2
@@ -468,6 +521,7 @@ impl EntityEnvelope {
         if self.gain_track_codec() {
             self.track_gain_centidb()?;
         }
+        self.clip_gain_centidb()?;
         if self.kind == "clip"
             && self
                 .extensions
@@ -485,10 +539,7 @@ impl EntityEnvelope {
     }
     pub fn payload<T: DeserializeOwned>(&self, kind: &str) -> Result<T> {
         self.validate()?;
-        if self.envelope_version != 1
-            || (self.kind_version != 1 && !self.gain_track_codec() && !self.clip_effects_codec())
-            || self.kind != kind
-        {
+        if self.envelope_version != 1 || !self.payload_codec_supported() || self.kind != kind {
             return Err(DomainError::new(
                 "UNSUPPORTED_SEMANTIC_NODE",
                 "A supported entity codec is required",

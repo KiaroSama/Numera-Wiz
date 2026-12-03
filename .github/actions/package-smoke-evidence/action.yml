@@ -1,5 +1,5 @@
-name: Packaged CPU quickstart evidence
-description: Link the exact four packaged CPU smoke receipts to their pinned source scenario
+name: Packaged CPU quickstart and distribution inputs
+description: Verify the four CPU smoke receipts, packaged notices, and corresponding source assets
 inputs:
   directory:
     description: Runner-owned directory holding the verified release candidate
@@ -40,6 +40,91 @@ runs:
           jq -e --argjson bytes "$bytes" --arg digest "$(sha256 "$file")" '
             .bytes == $bytes and .sha256 == $digest
           ' <<< "$expected" >/dev/null
+        }
+        verify_notices() {
+          python3 - "$1" "$2" "$GITHUB_SHA" <<'PY'
+        import gzip
+        import hashlib
+        import json
+        import stat
+        import subprocess
+        import sys
+        import tarfile
+        import zipfile
+
+        package, extension, revision = sys.argv[1:]
+        windows = extension == "zip"
+        if windows:
+            paths = ("notices/Numera-Wiz.LICENSE.txt", "notices/THIRD-PARTY-NOTICES.md", "notices/FFmpeg.GPLv3.txt")
+        else:
+            paths = ("LICENSE", "THIRD-PARTY-NOTICES.md", "notices/COPYING.FFmpeg.GPLv3")
+        references = ("LICENSE", "THIRD-PARTY-NOTICES.md", "docs/vendor/ffmpeg/n9.0.2/COPYING.GPLv3")
+        expected = {
+            path: subprocess.check_output(["git", "show", f"{revision}:{reference}"])
+            for path, reference in zip(paths, references, strict=True)
+        }
+        seen = set()
+        checks = {}
+
+        def check_member(raw, directory, regular, size, open_member):
+            name = raw if windows else raw.removeprefix("./")
+            if directory and name.endswith("/"):
+                name = name[:-1]
+            if directory and not windows and raw in {".", "./"}:
+                name = "."
+            else:
+                segments = name.split("/")
+                if (any(part in {"", ".", ".."} or (windows and part.endswith((" ", "."))) for part in segments)
+                        or any(ch in "\\:" or ord(ch) < 32 or ord(ch) == 127 for ch in name)):
+                    raise ValueError(f"Unsafe package member {raw!r}")
+            key = name.casefold() if windows else name
+            if key in seen or len(seen) >= 4096:
+                raise ValueError(f"Duplicate member or excessive package entries at {raw!r}")
+            seen.add(key)
+            if not directory and not regular:
+                raise ValueError(f"Nonregular package member {raw!r}")
+            if name in expected:
+                reference = expected[name]
+                if not regular or size != len(reference):
+                    raise ValueError(f"Unexpected notice size or type for {name!r}")
+                with open_member() as member:
+                    data = member.read(len(reference) + 1)
+                if data != reference:
+                    raise ValueError(f"Notice does not match pinned source: {name!r}")
+                checks[name] = {"path": name, "bytes": len(data), "sha256": hashlib.sha256(data).hexdigest()}
+
+        class BoundedTarStream:
+            def __init__(self, stream):
+                self.stream = stream
+                self.remaining = 1024 ** 3
+
+            def read(self, count):
+                data = self.stream.read(min(count, self.remaining + 1))
+                self.remaining -= len(data)
+                if self.remaining < 0:
+                    raise ValueError("Package TAR exceeds the uncompressed scan limit")
+                return data
+
+        try:
+            if windows:
+                with zipfile.ZipFile(package) as bundle:
+                    for entry in bundle.infolist():
+                        mode = stat.S_IFMT(entry.external_attr >> 16)
+                        directory = entry.is_dir() and mode in {0, stat.S_IFDIR}
+                        regular = not entry.is_dir() and mode in {0, stat.S_IFREG} and not entry.external_attr & 0x10
+                        check_member(entry.orig_filename, directory, regular, entry.file_size, lambda: bundle.open(entry))
+            else:
+                with gzip.open(package, "rb") as stream, tarfile.open(fileobj=BoundedTarStream(stream), mode="r|") as bundle:
+                    for entry in bundle:
+                        regular = entry.type in {tarfile.REGTYPE, tarfile.AREGTYPE}
+                        check_member(entry.name, entry.isdir(), regular, entry.size, lambda: bundle.extractfile(entry))
+            missing = expected.keys() - checks.keys()
+            if missing:
+                raise ValueError(f"Missing package notices: {', '.join(sorted(missing))}")
+        except (ValueError, OSError, EOFError, tarfile.TarError, zipfile.BadZipFile) as error:
+            sys.exit(f"Distribution notices failed for {package}: {error}")
+        print(json.dumps([checks[path] for path in paths]))
+        PY
         }
 
         test "$GITHUB_REPOSITORY" = KiaroSama/Numera-Wiz
@@ -109,6 +194,8 @@ runs:
           package="$work/assets/$prefix.$extension"
           verify_file "$proof" "$verification" 1048576
           verify_file "$package" "$archive" 2147483647
+          verify_file "$work/assets/$prefix-ffmpeg-source.tar" "$sources" 2147483647
+          notices=$(verify_notices "$package" "$extension")
 
           first_launch="$work/package-first-launch.json"
           if [[ "$extension" == zip ]]; then
@@ -120,7 +207,7 @@ runs:
           jq -cse --arg sha "$GITHUB_SHA" --arg target "$target" --arg platform "$label" --arg build "$build_key" \
             --arg fixture_sha "$fixture_sha" --argjson fixture_bytes "$fixture_bytes" --slurpfile launch "$first_launch" \
             --argjson verification "$verification" --argjson archive "$archive" --argjson sources "$sources" \
-            --argjson provenance "$provenance" '
+            --argjson notices "$notices" --argjson provenance "$provenance" '
             def hash: type == "string" and test("^[0-9a-f]{64}$") and . != ("0" * 64);
             def file_id: (.sha256 | hash) and (.bytes | type == "number" and . > 0 and . == floor);
             def same_file($expected): file_id and .sha256 == $expected.sha256 and .bytes == $expected.bytes;
@@ -148,6 +235,7 @@ runs:
               and (.first_export.output | file_id))
             | {target: $target, platform: $platform, surface: "cli",
                 source_ci_artifact: $provenance, candidate_package: $archive, verification_receipt: $verification,
+                distribution_inputs: {corresponding_source: $sources, notices: $notices},
                 executable: .executable, media_helpers: {ffmpeg: ($ffmpeg | {sha256, bytes}), ffprobe: ($ffprobe | {sha256, bytes})},
                 cpu_round_trip: $launch.result.cpu_round_trip, export: (.first_export | {plan_hash, job_state, output})}
           ' "$proof" >> "$rows"
@@ -159,6 +247,6 @@ runs:
           {schema_version: 1, source_sha: $source, candidate_sha256: $candidate, rust_ci_run_id: $run,
            rust_ci_attempt: $attempt, release_qualified: false,
            source_contract: {obligation: "scenario:D6-J01", source: $scenario, sha256: $scenario_sha, status: "unresolved"},
-           measured_scope: ["packaged_cpu_capability_round_trip", "packaged_cli_h264_quickstart"],
+           measured_scope: ["packaged_cpu_capability_round_trip", "packaged_cli_h264_quickstart", "packaged_distribution_inputs"],
            input: {fixture: $fixture, sha256: $fixture_sha, bytes: $fixture_bytes}, observations: $observations}
         ' > "$work/candidate-package-smoke.json"

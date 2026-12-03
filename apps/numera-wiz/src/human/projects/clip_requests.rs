@@ -12,6 +12,22 @@ use std::path::Path;
 impl Clips {
     pub(in crate::human) fn prepare(self) -> Result<Request> {
         match self {
+            Self::Gain { context, clips, mode, centidb } => {
+                use model::clip_gain::{COMMAND, Input, Mode};
+                let mode = match mode.as_str() {
+                    "set" => Mode::Set,
+                    "adjust" => Mode::Adjust,
+                    _ => return Err(model::invalid("Choose set or adjust for clip gain").into()),
+                };
+                let input = Input {
+                    clip_ids: clips.into_iter().map(model::EntityId::parse)
+                        .collect::<nw_domain::Result<_>>()?,
+                    mode,
+                    value_centidb: centidb,
+                };
+                input.validate()?;
+                context.request(COMMAND, serde_json::to_value(input)?)
+            }
             Self::Rename { context, clip, name } => {
                 model::label(&name)?;
                 let input = model::clip_rename::Input { clip_id: model::EntityId::parse(clip)?, name };

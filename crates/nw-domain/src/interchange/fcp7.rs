@@ -108,6 +108,11 @@ pub fn export(capture: &MixedCapture, track_id: &EntityId) -> Result<OtioExport>
             "xmeml cannot preserve picture effects on the selected track",
         ));
     }
+    if track.has_clip_gain() {
+        return Err(unsupported(
+            "xmeml cannot preserve clip gain on the selected track",
+        ));
+    }
     if track.clips.is_empty() || track.clips.len() > MAX_CUTS {
         return Err(unsupported("xmeml exports one track with one to 63 cuts"));
     }

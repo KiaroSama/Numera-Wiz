@@ -283,6 +283,7 @@ fn project_context(id: &str) -> ProjectContextRule {
         | crate::scene_analysis::PLACE_COMMAND
         | "timeline.remove_gap"
         | "mixer.set_track_gain"
+        | crate::projects::clip_gain::COMMAND
         | crate::projects::clipboard::APPLY_PICTURE_ATTRIBUTES
         | "effects.add"
         | "effects.update"

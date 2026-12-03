@@ -302,11 +302,30 @@ impl Engine {
         required: BTreeSet<&str>,
         cancel: CancellationToken,
     ) -> Result<()> {
-        if required.is_empty() {
+        self.require_composition_filters(required, false, cancel)
+            .await
+    }
+
+    pub(super) async fn require_composition_filters(
+        &self,
+        required_picture: BTreeSet<&str>,
+        require_volume: bool,
+        cancel: CancellationToken,
+    ) -> Result<()> {
+        if required_picture.is_empty() && !require_volume {
             return Ok(());
         }
         let available = listing(self, "-filters", Listing::Filters, cancel).await?;
-        if let Some(missing) = required.into_iter().find(|name| !available.contains(*name)) {
+        if require_volume && !available.contains("volume") {
+            return Err(DomainError::new(
+                "COMPONENT_UNAVAILABLE",
+                "Selected FFmpeg lacks the audio filter volume",
+            ));
+        }
+        if let Some(missing) = required_picture
+            .into_iter()
+            .find(|name| !available.contains(*name))
+        {
             return Err(DomainError::new(
                 "COMPONENT_UNAVAILABLE",
                 format!("Selected FFmpeg lacks the picture filter {missing}"),

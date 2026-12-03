@@ -16,6 +16,8 @@ use compatibility::{check_affected_closure, unchanged_patch, validate_unchanged}
 pub use compatibility::{check_compatibility, validate_patch_clips};
 mod captions;
 mod clip_effects;
+#[path = "edit/clip_gain.rs"]
+mod clip_gain_edit;
 #[path = "edit/clip_rename.rs"]
 mod clip_rename_edit;
 mod dip_to_black;
@@ -105,6 +107,7 @@ pub enum ProjectEditIntent {
     SetTrackEnabled(SetTrackEnabledInput),
     SetTrackLocked(SetTrackLockedInput),
     SetTrackGain(SetTrackGainInput),
+    SetClipGain(super::clip_gain::Input),
     ApplyPictureAttributes(super::clipboard::ApplyPictureAttributes),
     AddEffect(effects::AddInput),
     UpdateEffect(effects::UpdateInput),

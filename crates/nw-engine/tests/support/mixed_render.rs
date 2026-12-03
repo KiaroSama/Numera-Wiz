@@ -32,6 +32,8 @@ pub(crate) mod anamorphic;
 mod channel_arithmetic;
 #[path = "mixed_render/channel_matrix.rs"]
 mod channel_matrix;
+#[path = "mixed_render/gain.rs"]
+mod gain;
 #[path = "mixed_render/gamma.rs"]
 mod gamma;
 #[path = "mixed_render/levels.rs"]
@@ -135,6 +137,7 @@ fn clip(source: OccurrenceSource, start: i64, end: i64, placement: i64) -> Captu
         source,
         picture_effects: Vec::new(),
         straight_alpha: None,
+        gain_centidb: 0,
     }
 }
 
@@ -435,75 +438,13 @@ pub(crate) async fn exercise(engine: &Engine, media: &fixture::Media, token: &Ca
     channel_arithmetic::exercise(engine, &picture_fixture, &limits).await;
     straight_alpha::exercise(engine, &picture_fixture, &limits).await;
 
+    let attenuated_pcm =
+        gain::exercise(engine, &picture_fixture, &audio, &av, &limits, token).await;
     let (inverted, expected_pixels) =
         picture_composition::exercise(engine, picture_fixture, workspace, &limits, token).await;
 
-    let mut gained = plan.payload.capture.clone();
-    gained.tracks[1].gain_centidb = -2000;
-    let tools = engine
-        .qualify_mixed_compiler(true, &gained, token.clone())
-        .await
-        .unwrap();
-    let gained = MediaPlanV2::compile(
-        &request,
-        gained,
-        plan.payload.sources.clone(),
-        tools,
-        MixedReview {
-            root_id: id().as_str(),
-            application_build: &"c".repeat(64),
-            principal: "fixture",
-            id: id().as_str(),
-            now: 10,
-        },
-    )
-    .unwrap();
-    assert_eq!(gained.payload.graph.audio[0].gain_centidb, -2000);
-    let audible = engine
-        .verify_mixed_candidate(&gained, &originals, &staged, limits())
-        .await
-        .unwrap();
-    let mut attenuated = vec![0_f32; 96000];
-    for (path, first, output, scale) in [(&audio, 12000, 24000, 0.1_f32), (&av, 0, 36000, 1.0)] {
-        let bytes = ffmpeg(
-            engine,
-            &[
-                "-i",
-                path.to_str().unwrap(),
-                "-map",
-                "0:a:0",
-                "-c:a",
-                "pcm_s16le",
-                "-f",
-                "s16le",
-                "pipe:1",
-            ],
-            token,
-        )
-        .await;
-        for (index, sample) in bytes[2 * first..2 * (first + 24000)]
-            .as_chunks::<2>()
-            .0
-            .iter()
-            .enumerate()
-        {
-            attenuated[output + index] += f32::from(i16::from_le_bytes(*sample)) * scale;
-        }
-    }
-    let independent = attenuated
-        .into_iter()
-        .flat_map(|sample| (sample.round_ties_even() as i16).to_le_bytes())
-        .collect::<Vec<_>>();
-    assert_eq!(
-        audible.proof().pcm_sha256,
-        hex::encode(Sha256::digest(&independent))
-    );
-    assert_ne!(
-        audible.proof().pcm_sha256,
-        hex::encode(Sha256::digest(&expected_pcm))
-    );
-    drop(audible);
-
+    let mut preview_capture = inverted.payload.capture.clone();
+    preview_capture.tracks[1].clips[0].gain_centidb = -2000;
     let profile = NativePreviewProfile {
         generation: 17,
         range: plan.payload.capture.range,
@@ -514,7 +455,7 @@ pub(crate) async fn exercise(engine: &Engine, media: &fixture::Media, token: &Ca
     };
     let (mut pipe, sink) = NativePreviewPipe::start(profile, token).unwrap();
     let preview = engine.stream_native_program(
-        &inverted.payload.capture,
+        &preview_capture,
         &inverted.payload.sources,
         &originals,
         staged,
@@ -560,7 +501,7 @@ pub(crate) async fn exercise(engine: &Engine, media: &fixture::Media, token: &Ca
                     Rational::new(sample_frames as i64, 48_000).unwrap()
                 );
                 for stereo in packet.bytes.as_chunks::<8>().0 {
-                    let mono = &expected_pcm[sample_frames * 2..][..2];
+                    let mono = &attenuated_pcm[sample_frames * 2..][..2];
                     let mono = f32::from(i16::from_le_bytes(mono.try_into().unwrap())) / 32_768.0;
                     let expected = mono * std::f32::consts::FRAC_1_SQRT_2;
                     for channel in stereo.as_chunks::<4>().0 {

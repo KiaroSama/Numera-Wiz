@@ -5,6 +5,7 @@ pub mod asset_presets;
 pub mod asset_query;
 pub mod authorization;
 pub mod captions;
+pub mod clip_gain;
 pub mod clip_rename;
 pub mod clipboard;
 pub mod contracts;

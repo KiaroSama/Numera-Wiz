@@ -2,6 +2,7 @@
 use super::*;
 use nw_domain::projects::{
     CompositionPolicy, PlaceSourceClock, SequenceInput, SequenceSettings, TrackInput, TrackKind,
+    clip_gain,
 };
 
 #[derive(Clone)]
@@ -82,6 +83,8 @@ pub(super) struct Forms {
     pub slide_delta: ExactForm,
     pub dip_frames: u16,
     pub track_gain_centidb: i16,
+    pub clip_gain_mode: clip_gain::Mode,
+    pub clip_gain_centidb: i16,
     pub viewport_start: ExactForm,
     pub viewport_end: ExactForm,
     pub preview_at: ExactForm,
@@ -129,6 +132,8 @@ impl Default for Forms {
             slide_delta: ExactForm::new("0", "1"),
             dip_frames: 2,
             track_gain_centidb: 0,
+            clip_gain_mode: clip_gain::Mode::Set,
+            clip_gain_centidb: 0,
             viewport_start: ExactForm::new("0", "1"),
             viewport_end: ExactForm::new("8", "1"),
             preview_at: ExactForm::new("0", "1"),

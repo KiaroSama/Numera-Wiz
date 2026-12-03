@@ -101,6 +101,11 @@ pub fn export(capture: &MixedCapture, track_id: &EntityId) -> Result<OtioExport>
             "FCPXML cannot preserve picture effects on the selected track",
         ));
     }
+    if track.has_clip_gain() {
+        return Err(unsupported(
+            "FCPXML cannot preserve clip gain on the selected track",
+        ));
+    }
     if track.clips.is_empty() || track.clips.len() > MAX_CUTS {
         return Err(unsupported("FCPXML exports one track with one to 63 cuts"));
     }

@@ -141,6 +141,11 @@ pub fn export_otio(capture: &MixedCapture, track_id: &EntityId) -> Result<OtioEx
             "OTIO cannot preserve picture effects on the selected track",
         ));
     }
+    if track.has_clip_gain() {
+        return Err(unsupported(
+            "OTIO cannot preserve clip gain on the selected track",
+        ));
+    }
     if track.clips.len() > MAX_CUTS {
         return Err(crate::projects::limit(
             "OTIO exceeds the reversible cut count",

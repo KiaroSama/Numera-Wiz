@@ -28,6 +28,27 @@ pub(super) async fn cases() {
         initial["effective"].as_array().unwrap().len(),
         shortcuts::DEFAULTS.len()
     );
+    let effective = |view: &Value, action: &str| {
+        view["effective"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["action"] == action)
+            .unwrap()
+            .clone()
+    };
+    let previous = json!({"key":"semicolon","command":true,"shift":true});
+    let next = json!({"key":"semicolon","shift":true});
+    for (action, chord) in [("previous_gap", &previous), ("next_gap", &next)] {
+        let row = effective(&initial, action);
+        assert_eq!(row["scope"], "timeline");
+        assert_eq!(
+            row["canonical_command"],
+            nw_domain::projects::gap_navigation::COMMAND
+        );
+        assert_eq!(&row["chord"], chord);
+        assert_eq!(row["browser_alternative"], Value::Null);
+    }
     let update = |key, revision, overrides| {
         let mut request = Request::query(
             shortcuts::UPDATE,
@@ -44,13 +65,21 @@ pub(super) async fn cases() {
             "SHORTCUT_CONFLICT",
         )
         .await;
-    let draft =
-        json!([{"action":"mark_in","chord":{"key":"d"}},{"action":"slip_right","chord":null}]);
+    let draft = json!([
+        {"action":"mark_in","chord":{"key":"d"}},
+        {"action":"slip_right","chord":null},
+        {"action":"next_edit","chord":next},
+        {"action":"undo","chord":previous}
+    ]);
     let request = update("shortcut-update", "0", draft.clone());
     let accepted = fixture.accept(request.clone()).await;
     assert_eq!(fixture.accept(request).await, accepted);
     assert_eq!(accepted["revision"], "1");
     assert_eq!(accepted["keymap"]["overrides"], draft);
+    assert_eq!(effective(&accepted, "previous_gap")["chord"], Value::Null);
+    assert_eq!(effective(&accepted, "next_gap")["chord"], Value::Null);
+    assert_eq!(effective(&accepted, "undo")["chord"], previous);
+    assert_eq!(effective(&accepted, "next_edit")["chord"], next);
     assert_eq!(inspect().await.result.unwrap(), accepted);
     let other = fixture.service.profile_context("browser").unwrap();
     let untouched = fixture
@@ -61,11 +90,23 @@ pub(super) async fn cases() {
     fixture
         .reject_unchanged(update("shortcut-stale", "0", json!([])), "STALE_REVISION")
         .await;
+    let cleared = json!([
+        {"action":"next_gap","chord":null},
+        {"action":"mark_in","chord":previous}
+    ]);
+    let revised = fixture
+        .accept(update("shortcut-gap-clear", "1", cleared.clone()))
+        .await;
+    assert_eq!(revised["keymap"]["overrides"], cleared);
+    assert_eq!(effective(&revised, "next_gap")["chord"], Value::Null);
+    assert_eq!(effective(&revised, "previous_gap")["chord"], previous);
+    assert_eq!(effective(&revised, "mark_in")["chord"], previous);
+    assert_eq!(inspect().await.result.unwrap(), revised);
     let restored = fixture
-        .accept(update("shortcut-reset", "1", json!([])))
+        .accept(update("shortcut-reset", "2", json!([])))
         .await;
     assert_eq!(restored["effective"], initial["effective"]);
-    assert_eq!(restored["revision"], "2");
+    assert_eq!(restored["revision"], "3");
 }
 
 fn new_marker_defaults_preserve_saved_assignments() {

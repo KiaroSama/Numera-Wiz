@@ -50,6 +50,7 @@ pub(super) fn project_mcp_output_contract(pages: &[rmcp::model::ListToolsResult]
         "tracks.set_enabled",
         "tracks.set_locked",
         "mixer.set_track_gain",
+        nw_domain::projects::clip_gain::COMMAND,
         "timeline.remove_gap",
         "captions.update_srt",
         "captions.export_srt",

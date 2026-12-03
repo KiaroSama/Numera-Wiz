@@ -359,6 +359,12 @@ pub(super) fn rows() -> Vec<Descriptor> {
             crate::projects::SetTrackGainInput
         ),
         row!(
+            crate::projects::clip_gain::COMMAND,
+            "Set or adjust the gain of explicitly selected audio clips",
+            DurableMutation,
+            crate::projects::clip_gain::Input
+        ),
+        row!(
             "tracks.set_enabled",
             "Set a committed audio or video track's participation in preview and render",
             DurableMutation,

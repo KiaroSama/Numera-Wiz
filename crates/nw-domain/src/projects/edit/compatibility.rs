@@ -239,7 +239,10 @@ pub fn validate_patch_clips<R: ProjectRead>(read: &R, patch: &ProjectPatch) -> R
                 serde_json::from_str(raw).map_err(|e| invalid(e.to_string()))?;
             if entity.kind == "clip" {
                 let clip: Clip = entity.payload("clip")?;
-                edit.clip_context(&clip)?;
+                let track = edit.clip_context(&clip)?;
+                if track.kind != TrackKind::Audio && entity.clip_gain_centidb()? != 0 {
+                    return Err(invalid("Audio gain requires an audio clip"));
+                }
                 after_clips.push((entity.id, clip));
             }
         }

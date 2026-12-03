@@ -48,6 +48,8 @@ pub(super) async fn run(cli: &Cli, media: &fixture::Media, scope: &str, asset: &
             "4/1",
             "--video-track",
             "Video",
+            "--audio-track",
+            "Audio",
             "--replay-scope",
             scope,
             "--idempotency-key",
@@ -178,7 +180,7 @@ pub(super) async fn run(cli: &Cli, media: &fixture::Media, scope: &str, asset: &
     reverse_match::verify(cli, scope, asset).await;
     source_timecode::verify_missing(cli, cli_project, clip_id, asset).await;
     source_timecode::verify(cli, scope, media).await;
-    let cli_project_semantics = json!({"start":clip["result"]["entity"]["sequence_start"],"duration":clip["result"]["entity"]["duration"],"source_range":clip["result"]["entity"]["source_range"],"content_sha256":binding["result"]["entity"]["content_sha256"],"stream_index":binding["result"]["entity"]["stream_index"],"media_kind":binding["result"]["entity"]["media_kind"]});
+    let mut cli_project_semantics = json!({"start":clip["result"]["entity"]["sequence_start"],"duration":clip["result"]["entity"]["duration"],"source_range":clip["result"]["entity"]["source_range"],"content_sha256":binding["result"]["entity"]["content_sha256"],"stream_index":binding["result"]["entity"]["stream_index"],"media_kind":binding["result"]["entity"]["media_kind"]});
     let reader = json!({"name":"project-only-reader","expected_revision":null,"enabled":true,"mode":"operate","owned_object_access":false,"allowed_command_ids":["projects.inspect","assets.inspect","media.probe",nw_domain::projects::source_timecode::COMMAND],"object_grants":[{"kind":"project","id":cli_project,"actions":["read"]}],"read_roots":[],"write_roots":[]});
     assert_eq!(
         cli.mutation(
@@ -310,5 +312,17 @@ pub(super) async fn run(cli: &Cli, media: &fixture::Media, scope: &str, asset: &
             "gap":{"start":{"num":"1","den":"1"},"end":{"num":"2","den":"1"}}
         })
     );
+    let audio_track = project_sequence["result"]["created"]["tracks"][1]["id"]
+        .as_str()
+        .unwrap();
+    cli_project_semantics["audio_gain"] = clip_gain_case::cli(
+        cli,
+        scope,
+        cli_project,
+        sequence_id,
+        audio_track,
+        asset["id"].as_str().unwrap(),
+    )
+    .await;
     cli_project_semantics
 }

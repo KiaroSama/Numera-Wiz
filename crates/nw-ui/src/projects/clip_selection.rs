@@ -1,5 +1,20 @@
 //! Build linked edit intents from the captured project revision and selection.
 use super::*;
+use nw_domain::projects::{EntityId, clip_gain};
+
+pub(super) fn captured_gain(entity: &Value, track: Option<TrackKind>) -> Result<i16, String> {
+    let gain = entity
+        .get("gain_centidb")
+        .map(|value| serde_json::from_value::<i16>(value.clone()))
+        .transpose()
+        .map_err(|error| error.to_string())?
+        .unwrap_or_default();
+    clip_gain::validate_clip_gain(gain).map_err(|error| error.message)?;
+    if gain != 0 && track != Some(TrackKind::Audio) {
+        return Err("Clip gain requires an audio track".into());
+    }
+    Ok(gain)
+}
 
 #[derive(Clone, Copy)]
 pub(super) enum ClipEdit {
@@ -53,6 +68,77 @@ impl WizApp {
             return None;
         }
         self.project_clip_ids_for_navigation(group)
+    }
+    pub(super) fn project_clip_gain_targets(&self, group: &Group) -> Option<Vec<EntityId>> {
+        if !self.project_ready()
+            || group
+                .sequence
+                .as_ref()
+                .is_none_or(|sequence| sequence.locked)
+        {
+            return None;
+        }
+        let ids = self.project_clip_ids_for_navigation(group)?;
+        for id in &ids {
+            let blocked = if group.view.clip.as_ref() == Some(id)
+                && let Some(clip) = &group.clip
+            {
+                clip.locked
+                    || group
+                        .track
+                        .as_ref()
+                        .is_none_or(|track| track.locked || track.kind != TrackKind::Audio)
+            } else {
+                group
+                    .viewport
+                    .items
+                    .iter()
+                    .find(|clip| clip.id.as_str() == id.as_str())
+                    .and_then(|clip| {
+                        group
+                            .tracks
+                            .items
+                            .iter()
+                            .find(|track| track.id == clip.track_id)
+                    })
+                    .is_some_and(|track| track.locked || track.kind != TrackKind::Audio)
+            };
+            if blocked {
+                return None;
+            }
+        }
+        ids.into_iter()
+            .map(EntityId::parse)
+            .collect::<nw_domain::Result<_>>()
+            .ok()
+    }
+    pub(super) fn apply_project_clip_gain(
+        &mut self,
+        mode: clip_gain::Mode,
+        value_centidb: i16,
+        ctx: &egui::Context,
+    ) {
+        let Some(clip_ids) = self
+            .projects
+            .group
+            .as_ref()
+            .and_then(|group| self.project_clip_gain_targets(group))
+        else {
+            return;
+        };
+        if let Err(error) = clip_gain::validate_value(mode, value_centidb) {
+            self.error = Some(error.message);
+            return;
+        }
+        self.mutate_project(
+            clip_gain::COMMAND,
+            json!(clip_gain::Input {
+                clip_ids,
+                mode,
+                value_centidb
+            }),
+            ctx,
+        );
     }
     pub(super) fn project_clip_ids_for_navigation(&self, group: &Group) -> Option<Vec<String>> {
         match &self.projects.clip_selection {

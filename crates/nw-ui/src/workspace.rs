@@ -2,6 +2,24 @@
 use super::*;
 
 impl eframe::App for WizApp {
+    fn raw_input_hook(&mut self, _ctx: &egui::Context, input: &mut egui::RawInput) {
+        // egui's repeat tracking needs the same key on press and release, even
+        // when Shift is released first. Typed punctuation arrives as Event::Text.
+        for event in &mut input.events {
+            if let egui::Event::Key {
+                key,
+                physical_key: Some(egui::Key::Semicolon),
+                modifiers,
+                ..
+            } = event
+                && *key == egui::Key::Colon
+                && modifiers.shift
+            {
+                *key = egui::Key::Semicolon;
+            }
+        }
+    }
+
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.projects.program_save.receive();
         self.source_preview.save.receive();

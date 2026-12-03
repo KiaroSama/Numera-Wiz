@@ -177,6 +177,15 @@ impl WizApp {
                     return;
                 }
             }
+            for (key, direction) in [
+                (EditKey::NextGap, Direction::Next),
+                (EditKey::PreviousGap, Direction::Previous),
+            ] {
+                if self.projects.shortcuts.pressed(ctx, key) {
+                    self.request_project_gap_navigation(group, direction, false, ctx);
+                    return;
+                }
+            }
         }
         let Ok(at) = self.projects.forms.preview_at.value() else {
             return;

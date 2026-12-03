@@ -277,6 +277,7 @@ struct Group {
     clip_name: Option<String>,
     clip_enabled: bool,
     clip_label: Option<nw_domain::projects::asset_labels::LabelId>,
+    clip_gain_centidb: i16,
     picture_effects: Vec<ClipEffect>,
     source: Option<Value>,
     bytes: usize,
