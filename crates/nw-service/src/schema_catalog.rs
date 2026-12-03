@@ -30,6 +30,7 @@ pub(super) fn read() -> std::collections::BTreeMap<&'static str, serde_json::Val
         "clips.set_locked",
         "tracks.set_enabled",
         "tracks.set_locked",
+        nw_domain::projects::track_remove::COMMAND,
         "timeline.remove_gap",
         "mixer.set_track_gain",
         nw_domain::projects::clip_gain::COMMAND,

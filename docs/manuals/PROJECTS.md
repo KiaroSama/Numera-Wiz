@@ -26,6 +26,7 @@ continuous playback, general export and the complete editor remain required work
 | `markers.update` | `markers update` | Edit a sequence marker and preserve its ID. |
 | `tracks.set_enabled` | `tracks set-enabled` | Include or exclude one track from preview and render at the expected revision. |
 | `tracks.set_locked` | `tracks set-locked` | Prevent track and clip edits until the track is unlocked. |
+| `tracks.remove` | `tracks remove` | Remove one empty, unlocked audio or video track with no dependents. |
 | `clips.place` | `clips place` | Place a registered physical stream or finite solid-color source. |
 | `clips.move` | `clips move` | Move the selected/link-expanded clips by one exact delta. |
 | `clips.link` | `clips link` | Expand complete clip topology and assign one shared opaque group. |
@@ -415,6 +416,24 @@ numera-wiz tracks set-locked TRACK --locked true --project PROJECT --expected-re
 
 The MCP command is `tracks.set_locked` with `track_id` and `locked`.
 The track page includes `locked: true` for a committed lock.
+
+## Remove an empty track
+
+In Projects, select an empty track under **Tracks**, expand **Remove track**,
+and choose **Remove empty track**. The sequence must keep at
+least one track. The owner also checks for stored references to the track.
+A locked track, a locked sequence, or any dependent blocks the edit.
+
+```text
+numera-wiz tracks remove TRACK --sequence SEQUENCE --project PROJECT --expected-revision REVISION --replay-scope SCOPE --idempotency-key remove-empty-track
+```
+
+The MCP command is `tracks.remove`. Send `sequence_id`, one ID in `track_ids`,
+`content_policy: "require_empty"`, and `reroute_policy: "reject_dependents"`
+with the same project write context. The owner checks at most 16 MiB of project
+entity records to prove that the track has no live dependents. Undo restores
+the original track ID and order. Surviving tracks and clips keep their order,
+IDs and contents.
 
 ## Lock or unlock clips
 

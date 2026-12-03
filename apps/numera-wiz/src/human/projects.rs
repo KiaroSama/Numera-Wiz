@@ -391,6 +391,14 @@ impl Sequences {
 }
 #[derive(Subcommand)]
 pub enum Tracks {
+    /// Remove one empty, unlocked track that has no live dependents.
+    Remove {
+        #[command(flatten)]
+        context: WriteContext,
+        track: String,
+        #[arg(long)]
+        sequence: String,
+    },
     /// Set the audio track gain in hundredths of a decibel before mixing.
     #[command(name = "set-gain")]
     Gain {
@@ -423,6 +431,17 @@ pub enum Tracks {
 impl Tracks {
     pub(super) fn prepare(self) -> Result<Request> {
         match self {
+            Self::Remove {
+                context,
+                track,
+                sequence,
+            } => {
+                let input = model::track_remove::Input::empty(
+                    model::EntityId::parse(sequence)?,
+                    model::EntityId::parse(track)?,
+                );
+                context.request(model::track_remove::COMMAND, json!(input))
+            }
             Self::Enabled {
                 context,
                 track,

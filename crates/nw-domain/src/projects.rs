@@ -34,6 +34,7 @@ pub mod source_availability;
 pub mod source_timecode;
 pub mod subsequence;
 pub mod through_edits;
+pub mod track_remove;
 pub mod transitions;
 pub mod views;
 pub mod wave_projection;

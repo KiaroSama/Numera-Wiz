@@ -72,6 +72,7 @@ impl Store {
             }
             if !creating && prepared.patch.changes.is_empty() && matches!(&prepared.history_action, HistoryAction::Normal) {
                 if imported.is_some() { return Err(domain::invalid("Import requires a placement in the same edit")); }
+                if request.command.id == domain::track_remove::COMMAND { return Err(domain::invalid("Track removal requires an exact track and sequence patch")); }
                 let history: ProjectHistory = table_value(table, &format!("project-history/{project}"))?.ok_or_else(|| DomainError::new("PROJECT_CORRUPT", "Project history checkpoint missing"))?;
                 return Ok(json!({"project_id":project,"base_revision":header.revision,"revision":header.revision,"operation_id":prepared.operation_id,"created":prepared.created,"changed_ids":[],"history":history.summary(),"no_change":true}));
             }
@@ -83,6 +84,9 @@ impl Store {
                 let after: Option<EntityEnvelope> = change.after.as_ref().map(|raw| serde_json::from_str(raw).map_err(storage)).transpose()?;
                 for entity in before.iter().chain(after.iter()) { if entity.project_id != project || entity.id != change.id { return Err(domain::invalid("Cross-project entity change")); } }
                 changes.insert(change.id.clone(), (before, after));
+            }
+            if request.command.id == domain::track_remove::COMMAND {
+                super::track_remove::verify_patch(table, &header, request, &changes)?;
             }
             let mut rows: BTreeMap<String, Option<Vec<u8>>> = BTreeMap::new();
             if let Some(asset) = imported {

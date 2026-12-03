@@ -166,3 +166,9 @@ For CodeQL, open **Settings → Advanced Security → Code Security** and choose
 including **GitHub Actions**. Save the configuration, then confirm a completed
 Rust analysis under **Security → Code scanning → Tool status**.
 [Repository security settings](https://github.com/KiaroSama/Numera-Wiz/settings/security_analysis) · [Edit CodeQL default setup](https://docs.github.com/en/code-security/how-tos/find-and-fix-code-vulnerabilities/manage-your-configuration/edit-default-setup) · [Check CodeQL tool status](https://docs.github.com/en/code-security/how-tos/find-and-fix-code-vulnerabilities/manage-your-configuration/use-the-tools-status-page-for-code-scanning)
+
+Create the environments before dispatching hardware preparation, evidence import,
+or publication. These workflows check that the applicable environment requires
+review from `KiaroSama` and allows exactly the `main` branch. Resolve any reported
+environment mismatch in the repository settings before rerunning. The unpublished
+`initial-release.yml` run with `publish=false` can still assemble the packages.

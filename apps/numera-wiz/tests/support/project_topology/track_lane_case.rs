@@ -1,7 +1,7 @@
 //! Observe the same bounded cross-lane edit through each real machine adapter.
 use super::{Adapter, Invocation, args, bounded, text};
 use nw_domain::{
-    projects::{Clip, hash},
+    projects::{Clip, hash, track_remove},
     time::Rational,
 };
 use serde_json::{Value, json, value::RawValue};
@@ -408,6 +408,8 @@ pub(super) async fn run(adapter: Adapter<'_>, surface: &'static str) -> Value {
     assert_eq!(restored.source, before.source);
     assert_eq!(restored.viewport, before.viewport);
 
+    verify_track_removal(&case, &mut journey, &restored).await;
+
     let geometry = [
         case.geometry(&before),
         case.geometry(&moved),
@@ -427,6 +429,70 @@ pub(super) async fn run(adapter: Adapter<'_>, surface: &'static str) -> Value {
     );
     json!({"surface":surface,"sequence_id":case.sequence,"clip_id":case.clip,"source_id":case.source,
         "track_ids":case.tracks,"observed_geometry":geometry,"mutations":[moved_receipt,undo_receipt]})
+}
+
+async fn verify_track_removal(case: &LaneCase, journey: &mut Journey<'_>, before: &Checkpoint) {
+    let empty = &case.tracks[1];
+    let (removed, _) = journey
+        .write(
+            track_remove::COMMAND,
+            "remove-empty",
+            json!({"sequence_id":case.sequence,"track_ids":[empty],
+                "content_policy":"require_empty","reroute_policy":"reject_dependents"}),
+            args(&["tracks", "remove", empty, "--sequence", &case.sequence]),
+            Some((&case.project, before.revision)),
+        )
+        .await;
+    let changed: BTreeSet<String> = serde_json::from_value(removed["changed_ids"].clone()).unwrap();
+    assert_eq!(
+        changed,
+        BTreeSet::from([case.sequence.clone(), empty.clone()])
+    );
+    let revision = before.revision + 1;
+    let tracks = journey
+        .read(
+            &case.project,
+            revision,
+            "sequences.inspect",
+            json!({"sequence_id":case.sequence,"projection":"track_page"}),
+            args(&[
+                "sequences",
+                "inspect",
+                "--sequence",
+                &case.sequence,
+                "--projection",
+                "track_page",
+            ]),
+        )
+        .await;
+    assert_eq!(tracks["total_count"], 1);
+    let rows = tracks["items"].as_array().unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["id"], case.tracks[0]);
+    assert_eq!(rows[0]["order"], 0);
+    assert_eq!(rows[0]["kind"], "video");
+    assert_eq!(
+        journey.entity(&case.project, revision, &case.clip).await,
+        before.clip
+    );
+    assert_eq!(
+        journey.entity(&case.project, revision, &case.source).await,
+        before.source
+    );
+
+    journey
+        .write(
+            "history.undo",
+            "undo-remove-empty",
+            json!({}),
+            args(&["history", "undo"]),
+            Some((&case.project, revision)),
+        )
+        .await;
+    let restored = case.checkpoint(journey, revision + 1).await;
+    assert_eq!(restored.clip, before.clip);
+    assert_eq!(restored.source, before.source);
+    assert_eq!(restored.viewport, before.viewport);
 }
 
 pub(super) fn retain(observations: [Value; 3]) {

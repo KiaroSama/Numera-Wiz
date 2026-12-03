@@ -268,7 +268,9 @@ pub(super) fn result_schema(id: &str) -> Option<Value> {
         "clips.split" | crate::projects::add_edit::COMMAND => {
             Some(contracts::edit(EditResult::Split))
         }
-        "clips.remove" | "clips.join_through_edit" => Some(contracts::edit(EditResult::Remove)),
+        "clips.remove" | "clips.join_through_edit" | crate::projects::track_remove::COMMAND => {
+            Some(contracts::edit(EditResult::Remove))
+        }
         crate::projects::through_edits::JOIN => Some(contracts::edit(EditResult::JoinThroughEdits)),
         "markers.place" => Some(contracts::edit(EditResult::Marker)),
         crate::projects::MARKER_UPDATE => Some(contracts::edit(EditResult::MarkerUpdate)),

@@ -32,6 +32,11 @@ the selected clips and one explicit focused fallback in the committed
 sequence, then splits complete link groups in one project edit.
 [FilmCraft Add Edit](https://github.com/storytold/filmcraft/blob/d643a886650bfbf16f24762274054575aa1e8f20/crates/engine/src/commands.rs#L2056-L2069) · [FilmCraft razor](https://github.com/storytold/filmcraft/blob/d643a886650bfbf16f24762274054575aa1e8f20/crates/edit/src/lib.rs#L308-L340)
 
+FilmCraft exposes Delete Track and an empty-track selection in Delete Tracks.
+Numera's `tracks.remove` accepts one identified empty track with explicit
+content and routing policies. The project retains the edit for Undo and Redo.
+[FilmCraft Delete Track](https://github.com/storytold/filmcraft/blob/d643a886650bfbf16f24762274054575aa1e8f20/crates/engine/src/commands.rs#L2174-L2182) · [FilmCraft empty-track selection](https://github.com/storytold/filmcraft/blob/d643a886650bfbf16f24762274054575aa1e8f20/crates/engine/src/sequence_tools.rs#L771-L837)
+
 Sequence marker navigation follows FilmCraft's strict earlier/later search by
 marker start. Numera resolves the destination from the committed sequence index
 and exposes it to the shared editor and registry clients. [FilmCraft next marker](https://github.com/storytold/filmcraft/blob/d643a886650bfbf16f24762274054575aa1e8f20/crates/engine/src/commands.rs#L2412) · [FilmCraft previous marker](https://github.com/storytold/filmcraft/blob/d643a886650bfbf16f24762274054575aa1e8f20/crates/engine/src/commands.rs#L2423)

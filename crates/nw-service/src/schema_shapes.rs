@@ -529,6 +529,7 @@ pub(super) fn project_family_result_schemas_are_published_and_self_contained() {
         ("clips.set_locked", vec![], true),
         ("tracks.set_enabled", vec![], true),
         ("tracks.set_locked", vec![], true),
+        (nw_domain::projects::track_remove::COMMAND, vec![], false),
         ("timeline.remove_gap", vec![], true),
         ("mixer.set_track_gain", vec![], true),
         (nw_domain::projects::clip_gain::COMMAND, vec![], true),

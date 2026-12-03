@@ -53,6 +53,7 @@ pub(super) fn project_mcp_output_contract(pages: &[rmcp::model::ListToolsResult]
         "clips.set_locked",
         "tracks.set_enabled",
         "tracks.set_locked",
+        nw_domain::projects::track_remove::COMMAND,
         "mixer.set_track_gain",
         nw_domain::projects::clip_gain::COMMAND,
         "timeline.remove_gap",
@@ -94,6 +95,53 @@ pub(super) fn project_mcp_output_contract(pages: &[rmcp::model::ListToolsResult]
         let requirement = &serialized["_meta"]["numera-wiz/authorization_requirements"];
         assert_eq!(requirement["schema_version"], 1);
         assert_eq!(requirement["command_id"], id);
+        if id == nw_domain::projects::track_remove::COMMAND {
+            assert_eq!(requirement["project_action"], "edit");
+            assert_eq!(
+                requirement["request_gates"],
+                serde_json::json!([
+                    "current_policy",
+                    "project_context",
+                    "project_rights",
+                    "request_parameters",
+                    "expected_revision",
+                    "writer_lease",
+                    "affected_scope"
+                ])
+            );
+            let input = Value::Object(tool.input_schema.as_ref().clone());
+            let params = &input["properties"]["params"];
+            assert_eq!(params["additionalProperties"], false);
+            let required: BTreeSet<_> = params["required"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|field| field.as_str().unwrap())
+                .collect();
+            assert_eq!(
+                required,
+                BTreeSet::from([
+                    "sequence_id",
+                    "track_ids",
+                    "content_policy",
+                    "reroute_policy"
+                ])
+            );
+            assert_eq!(params["properties"]["track_ids"]["minItems"], 1);
+            assert_eq!(params["properties"]["track_ids"]["maxItems"], 1);
+            assert_eq!(
+                params["properties"]["content_policy"]["const"],
+                "require_empty"
+            );
+            assert_eq!(
+                params["properties"]["reroute_policy"]["const"],
+                "reject_dependents"
+            );
+            assert_eq!(
+                input["properties"]["context"]["properties"]["project"]["required"],
+                serde_json::json!(["id", "expected_revision"])
+            );
+        }
         assert!(
             requirement.get("policy_revision").is_none()
                 && serialized["_meta"].get("authorization").is_none()

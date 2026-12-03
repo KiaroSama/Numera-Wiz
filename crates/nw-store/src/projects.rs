@@ -9,6 +9,7 @@ mod import_place;
 mod render;
 mod restoration;
 mod snapshot;
+mod track_remove;
 mod writes;
 use writes::index_rows;
 

@@ -45,6 +45,8 @@ mod relocate;
 mod shortcut_map;
 #[path = "regression_tests/source_patch.rs"]
 mod source_patch;
+#[path = "regression_tests/track_remove.rs"]
+mod track_remove;
 #[path = "regression_tests/unlink.rs"]
 mod unlink;
 #[path = "regression_tests/viewport.rs"]
@@ -376,6 +378,7 @@ pub(in crate::runtime) async fn compatibility_and_zero_delta() {
 pub(in crate::runtime) async fn linked_edits() {
     linked_operations::linked_edits().await;
     add_edit_test::cases().await;
+    track_remove::cases().await;
     extract_subsequence::cases().await;
     plural_through_edits::cases().await;
     clip_gain_test::cases().await;

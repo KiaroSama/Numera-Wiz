@@ -41,8 +41,26 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  verify-environment:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Check out the exact trusted source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Require the owner qualification environment
+        uses: ./.github/actions/require-release-environment
+        env:
+          GH_TOKEN: ${{ github.token }}
+        with:
+          environment: owner-qualification
+
   import-preflight:
     if: github.repository == 'KiaroSama/Numera-Wiz' && github.ref == 'refs/heads/main' && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner
+    needs: verify-environment
     environment: owner-qualification
     runs-on: ubuntu-24.04
     timeout-minutes: 12

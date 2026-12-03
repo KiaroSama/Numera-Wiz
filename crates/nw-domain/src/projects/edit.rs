@@ -31,6 +31,8 @@ mod source_timecode_edit;
 mod subsequence_edit;
 #[path = "edit/through_edit_join.rs"]
 mod through_edit_join;
+#[path = "edit/track_remove.rs"]
+mod track_removal;
 
 pub trait ProjectRead {
     fn header(&self) -> &ProjectHeader;
@@ -114,6 +116,7 @@ pub enum ProjectEditIntent {
     Slip(SlipInput),
     RemoveGap(RemoveGapInput),
     SetTrackEnabled(SetTrackEnabledInput),
+    RemoveTrack(super::track_remove::Input),
     SetTrackLocked(SetTrackLockedInput),
     SetTrackGain(SetTrackGainInput),
     SetClipGain(super::clip_gain::Input),

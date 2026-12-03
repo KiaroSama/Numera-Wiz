@@ -365,6 +365,7 @@ impl WizApp {
                 });
             }
         }
+        self.project_track_removal(ui, &group);
         self.project_notes(ui, &group);
         self.project_captions_controls(ui, &group);
         self.bin_rename_control(ui, &group, ready);

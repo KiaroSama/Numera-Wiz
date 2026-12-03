@@ -401,6 +401,7 @@ impl Service {
             | "clips.remove"
             | "tracks.set_enabled"
             | "tracks.set_locked"
+            | nw_domain::projects::track_remove::COMMAND
             | "markers.place"
             | nw_domain::projects::MARKER_UPDATE
             | "markers.remove"

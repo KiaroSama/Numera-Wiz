@@ -183,6 +183,7 @@ pub(super) fn project_authorization_requirements_are_static() {
                 | "clips.set_locked"
                 | "tracks.set_enabled"
                 | "tracks.set_locked"
+                | nw_domain::projects::track_remove::COMMAND
                 | "timeline.remove_gap"
                 | nw_domain::projects::add_edit::COMMAND
                 | "mixer.set_track_gain"

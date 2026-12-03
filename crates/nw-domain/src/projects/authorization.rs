@@ -157,6 +157,7 @@ pub fn requirements(command: &str) -> Option<AuthorizationRequirements> {
         | "clips.remove"
         | "tracks.set_enabled"
         | "tracks.set_locked"
+        | crate::projects::track_remove::COMMAND
         | "markers.place"
         | crate::projects::MARKER_UPDATE
         | "markers.remove"

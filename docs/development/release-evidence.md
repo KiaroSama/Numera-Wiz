@@ -21,9 +21,11 @@ spaces and Unicode in the executable and data paths. It uses an empty helper
 search path and verifies the installed media executables against the same-run
 component and first-launch receipt. The Linux x64 verifier also checks that
 startup restores one damaged embedded executable from the packaged bytes.
-It verifies the existing project, job receipt and exported artifact after
-restart. The full launch and repair journey remains unresolved until its
-other cases run.
+It checks the existing project, accepted job, and exported artifact after
+restart. The candidate records this result against the same executable,
+FFprobe, export plan, and retrieved output. The Linux x64 row reports
+`not_recorded` when the verification receipt predates the repair check.
+The full `D6-J01` journey remains unresolved.
 
 The candidate run retains `numera-client-track-lanes` after the exact Chrome
 and packaged Linux X11 jobs pass. It checks five acknowledged edit and undo
@@ -40,6 +42,17 @@ The `numera-owner-hardware-preflight` artifact contains the executable,
 candidate manifest, CPU fixture corpus, and an identity manifest. The run
 summary provides that manifest's SHA-256.
 Configure the `owner-qualification` deployment environment before dispatch.
+
+The protected candidate job retains `numera-browser-forward-match-frame-observation`
+after the same-source Chrome and WebAssembly jobs pass on `main`. It links
+the candidate manifest, exact CI attempt, browser receipt, and WebAssembly
+checksum. It retains the Chrome screenshots taken before the toolbar click
+and after the source monitor paints. The three read-only requests preserve
+the project revision, edit history and existing jobs. This covers the original
+video stream at zero presentation time in Chrome on Linux x64. Nonzero and
+variable-rate source mapping, native interaction and release qualification
+still require separate proof. Use a successful main push with both producer
+jobs completed in the same attempt.
 
 The bundle also retains `owner-qualification-inputs.json`. Its protected
 manifest pins the expected input digest for the packaged Windows CPU

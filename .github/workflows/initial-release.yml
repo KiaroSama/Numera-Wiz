@@ -45,6 +45,21 @@ jobs:
       ci_attempt: ${{ steps.evidence.outputs.ci_attempt }}
       scan_run_id: ${{ steps.evidence.outputs.scan_run_id }}
     steps:
+      - name: Check out the exact source for publication
+        if: inputs.publish
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Require the initial release environment
+        if: inputs.publish
+        uses: ./.github/actions/require-release-environment
+        env:
+          GH_TOKEN: ${{ github.token }}
+        with:
+          environment: initial-release
+
       - name: Verify main and identify exact-run release artifacts
         id: evidence
         env:

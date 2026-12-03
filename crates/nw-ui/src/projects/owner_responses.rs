@@ -152,6 +152,7 @@ impl WizApp {
                 };
                 view.project = project;
                 view.revision = Some(revision);
+                track_removal::clear_removed_track(request, &mut view);
                 if let Some(sequence) = result["created"]["sequence_id"].as_str() {
                     nw_domain::projects::validate_id(sequence).map_err(|e| e.message)?;
                     view.sequence = Some(sequence.into());

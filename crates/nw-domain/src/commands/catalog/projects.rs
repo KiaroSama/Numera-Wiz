@@ -389,6 +389,12 @@ pub(super) fn rows() -> Vec<Descriptor> {
             crate::projects::clip_gain::Input
         ),
         row!(
+            crate::projects::track_remove::COMMAND,
+            "Remove one empty, unlocked track with no live dependents",
+            DurableMutation,
+            crate::projects::track_remove::Input
+        ),
+        row!(
             "tracks.set_enabled",
             "Set a committed audio or video track's participation in preview and render",
             DurableMutation,

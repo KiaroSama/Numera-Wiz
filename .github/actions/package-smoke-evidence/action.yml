@@ -208,15 +208,54 @@ runs:
             --arg fixture_sha "$fixture_sha" --argjson fixture_bytes "$fixture_bytes" --slurpfile launch "$first_launch" \
             --argjson verification "$verification" --argjson archive "$archive" --argjson sources "$sources" \
             --argjson notices "$notices" --argjson provenance "$provenance" '
-            def hash: type == "string" and test("^[0-9a-f]{64}$") and . != ("0" * 64);
+            def hash: type == "string" and test("\\A[0-9a-f]{64}\\z") and . != ("0" * 64);
             def file_id: (.sha256 | hash) and (.bytes | type == "number" and . > 0 and . == floor);
             def same_file($expected): file_id and .sha256 == $expected.sha256 and .bytes == $expected.bytes;
+            def uuid: type == "string" and test("\\A[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}\\z");
             def runtime($name):
               if $build == "" then
                 [.component.files[] | select(.path == ("bin/" + $name + ".exe"))] |
                 if length == 1 then .[0] else error("Expected one Windows helper identity") end
               else .component[$build].ffmpeg.runtime.files[$name]
               end;
+            def embedded_repair($ffprobe):
+              if $platform != "linux-x64" then
+                if has("embedded_helper_repair") then error("Unexpected helper repair target") else {} end
+              elif has("embedded_helper_repair") then
+                . as $proof | .embedded_helper_repair |
+                if type == "object"
+                  and keys == ["after_epoch", "artifact", "before_epoch", "both_owned_owners_exited_cleanly",
+                    "executable_sha256", "helper", "job", "post_repair_cpu_round_trip", "project",
+                    "release_qualified", "root_id", "schema_version", "scope"]
+                  and .schema_version == 1 and .scope == "linux_x64_single_same_size_embedded_ffprobe_repair"
+                  and .release_qualified == false and .executable_sha256 == $proof.executable.sha256
+                  and ([.root_id, .before_epoch, .after_epoch] | all(uuid))
+                  and .before_epoch != .after_epoch and .both_owned_owners_exited_cleanly == true
+                  and (.helper | type == "object" and keys == ["damaged", "name", "restored", "same_filesystem_distinct_inode"]
+                    and .name == "ffprobe" and .same_filesystem_distinct_inode == true
+                    and (.restored | type == "object" and keys == ["bytes", "sha256"] and same_file($ffprobe))
+                    and (.damaged | type == "object" and keys == ["bytes", "sha256"] and file_id
+                      and .bytes == $ffprobe.bytes and .sha256 != $ffprobe.sha256))
+                  and (.project | type == "object" and keys == ["clip_id", "clip_receipt_id", "create_receipt_id", "id",
+                      "revision", "source_asset_id", "source_id"]
+                    and (.revision | type == "string" and test("\\A[1-9][0-9]{0,19}\\z"))
+                    and ([.id, .clip_id, .source_id, .source_asset_id, .create_receipt_id, .clip_receipt_id] | all(uuid))
+                    and .create_receipt_id != .clip_receipt_id)
+                  and (.job | type == "object" and keys == ["id", "plan_sha256", "receipt_id", "state"]
+                    and (.id | uuid) and (.receipt_id | uuid)
+                    and .state == $proof.first_export.job_state and .plan_sha256 == $proof.first_export.plan_hash)
+                  and (.artifact | type == "object" and keys == ["id", "identity", "retrieved_same_bytes_after_restart"])
+                  and .artifact.id == ("job-" + .job.id) and .artifact.retrieved_same_bytes_after_restart == true
+                  and (.artifact.identity | type == "object" and keys == ["bytes", "sha256"]
+                    and same_file($proof.first_export.output))
+                  and .post_repair_cpu_round_trip == "exercised"
+                then {embedded_helper_repair: {
+                  status: "observed", scope, helper, both_owned_owners_exited_cleanly, post_repair_cpu_round_trip,
+                  retained_project_revision: .project.revision,
+                  retrieved_same_bytes_after_restart: .artifact.retrieved_same_bytes_after_restart
+                }}
+                else error("Invalid packaged Linux x64 helper repair observation") end
+              else {embedded_helper_repair: {status: "not_recorded"}} end;
             select(length == 1 and ($launch | length) == 1) | .[0] |
             runtime("ffmpeg") as $ffmpeg | runtime("ffprobe") as $ffprobe | $launch[0] as $launch |
             select(.source == $sha and .target == $target and .component.app_source == $sha
@@ -238,6 +277,7 @@ runs:
                 distribution_inputs: {corresponding_source: $sources, notices: $notices},
                 executable: .executable, media_helpers: {ffmpeg: ($ffmpeg | {sha256, bytes}), ffprobe: ($ffprobe | {sha256, bytes})},
                 cpu_round_trip: $launch.result.cpu_round_trip, export: (.first_export | {plan_hash, job_state, output})}
+              + embedded_repair($ffprobe)
           ' "$proof" >> "$rows"
         done
         jq -nS --arg source "$GITHUB_SHA" --arg candidate "$candidate_sha" --arg run "$CI_RUN_ID" \
@@ -247,6 +287,8 @@ runs:
           {schema_version: 1, source_sha: $source, candidate_sha256: $candidate, rust_ci_run_id: $run,
            rust_ci_attempt: $attempt, release_qualified: false,
            source_contract: {obligation: "scenario:D6-J01", source: $scenario, sha256: $scenario_sha, status: "unresolved"},
-           measured_scope: ["packaged_cpu_capability_round_trip", "packaged_cli_h264_quickstart", "packaged_distribution_inputs"],
+           measured_scope: ["packaged_cpu_capability_round_trip", "packaged_cli_h264_quickstart", "packaged_distribution_inputs"]
+             + [($observations[] | select(.embedded_helper_repair.status == "observed")
+                  | "packaged_linux_x64_embedded_ffprobe_repair")],
            input: {fixture: $fixture, sha256: $fixture_sha, bytes: $fixture_bytes}, observations: $observations}
         ' > "$work/candidate-package-smoke.json"

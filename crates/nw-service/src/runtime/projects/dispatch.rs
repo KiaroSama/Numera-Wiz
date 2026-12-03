@@ -525,6 +525,9 @@ impl Service {
                     nw_domain::projects::transitions::REMOVE => {
                         ProjectEditIntent::RemoveDip(commands::parse(request.params.clone())?)
                     }
+                    domain::track_remove::COMMAND => {
+                        ProjectEditIntent::RemoveTrack(commands::parse(request.params.clone())?)
+                    }
                     "tracks.set_locked" => {
                         ProjectEditIntent::SetTrackLocked(commands::parse(request.params.clone())?)
                     }
@@ -578,6 +581,7 @@ impl Service {
                     | ProjectEditIntent::RemoveEffect(_)
                     | ProjectEditIntent::RemoveDip(_)
                     | ProjectEditIntent::SetTrackEnabled(_)
+                    | ProjectEditIntent::RemoveTrack(_)
                     | ProjectEditIntent::SetTrackLocked(_) => 0,
                     ProjectEditIntent::Link(_)
                     | ProjectEditIntent::CreateBin(_)

@@ -36,6 +36,7 @@ mod subsequence;
 #[cfg(test)]
 pub(super) mod tests;
 mod through_edits;
+mod track_removal;
 mod viewport;
 mod widgets;
 use crate::{Action, Asset, AssetSummary, Request, SnapshotPage, WizApp, egui};

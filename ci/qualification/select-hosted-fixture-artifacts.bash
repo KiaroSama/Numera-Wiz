@@ -60,6 +60,17 @@ select_fixture() {
         '
 }
 
+upload_interval() {
+    local job=$1 upload=$2
+    jq -er --arg job "$job" --arg upload "$upload" --arg start "$started" '
+        [.jobs[] | select((.id | tostring) == $job and (.labels | index("ubuntu-24.04")))
+            | .steps[] | select(.name == $upload and .started_at >= $start and .completed_at >= .started_at)
+            | [.started_at, .completed_at]
+            | select(all(.[]; test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T")))]
+        | if length == 1 then .[0] | @tsv else error("Missing or ambiguous fixture upload interval") end
+    ' <<< "$jobs"
+}
+
 case "$scope" in
     fixtures)
         engine_job=$(select_job media 'Execute actual media preservation regressions' 'Retain hosted media engine assertions')
@@ -76,6 +87,22 @@ case "$scope" in
         second=$(select_fixture native-gui numera-track-lanes-native "$native_job" 8388608)
         first_output=browser_id
         second_output=native_id
+        ;;
+    match-frame)
+        browser_upload='Retain Chrome Forward Match Frame proof'
+        wasm_upload='Save immutable web namespace and provenance'
+        browser_job=$(select_job browser "Boot real shared UI in the runner's Chrome" "$browser_upload")
+        wasm_job=$(select_job web 'Build same-source shared browser application' "$wasm_upload")
+        test "$browser_job" != "$wasm_job"
+        browser_window=$(upload_interval "$browser_job" "$browser_upload")
+        wasm_window=$(upload_interval "$wasm_job" "$wasm_upload")
+        read -r browser_started browser_finished <<< "$browser_window"
+        read -r wasm_started wasm_finished <<< "$wasm_window"
+        first=$(select_fixture browser-match-frame "numera-browser-forward-match-frame-$attempt" "$browser_job" \
+            1048576 "$browser_started" "$browser_finished")
+        second=$(select_fixture embedded-web embedded-web "$wasm_job" 8388608 "$wasm_started" "$wasm_finished")
+        first_output=browser_id
+        second_output=wasm_id
         ;;
     artifact-http)
         upload='Retain actual owner diagnostics'

@@ -161,10 +161,12 @@ jobs:
         with:
           ref: ${{ env.NW_SOURCE_SHA }}
           persist-credentials: false
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      - name: Download the same-run WebAssembly namespace
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: embedded-web
           path: target/web-ui
+          digest-mismatch: error
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: ffmpeg-development-fixture-profile-linux
@@ -209,6 +211,17 @@ jobs:
             target/browser-evidence/browser-project-multitrack-source-placed.png
             target/browser-evidence/browser-project-multitrack-clip-relocated.png
             target/browser-evidence/browser-project-multitrack-relocation-restored.png
+          if-no-files-found: error
+          retention-days: 30
+      - name: Retain Chrome Forward Match Frame proof
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: numera-browser-forward-match-frame-${{ github.run_attempt }}
+          path: |
+            target/browser-evidence/boot.json
+            target/browser-evidence/browser-project-forward-match-frame.json
+            target/browser-evidence/browser-project-match-frame-before-click.png
+            target/browser-evidence/browser-project-match-frame-source-monitor.png
           if-no-files-found: error
           retention-days: 30
       - name: Retain the paired Chrome Commands workspace receipt

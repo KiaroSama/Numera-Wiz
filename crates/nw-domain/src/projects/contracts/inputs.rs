@@ -255,6 +255,13 @@ pub fn refine(command: &str, mut schema: Value) -> Value {
         "interchange.edl.import" => {
             schema["properties"]["frames_per_second"]["enum"] = json!([24, 25, 30]);
         }
+        super::super::track_remove::COMMAND => {
+            field(&mut schema, "sequence_id")["pattern"] = json!(UUID);
+            bounded_array(&mut schema, "track_ids", 1, 1);
+            field(&mut schema, "track_ids")["items"] = json!({"type":"string","pattern":UUID});
+            field(&mut schema, "content_policy")["const"] = json!("require_empty");
+            field(&mut schema, "reroute_policy")["const"] = json!("reject_dependents");
+        }
         "clips.link"
         | "clips.unlink"
         | "clips.trim"

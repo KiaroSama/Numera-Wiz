@@ -650,6 +650,10 @@ pub fn resolve_edit<R: ProjectRead>(
             }
             json!({})
         }
+        ProjectEditIntent::RemoveTrack(input) => {
+            track_removal::apply(&mut edit, input)?;
+            json!({})
+        }
         ProjectEditIntent::SetTrackEnabled(input) => {
             let mut entity = edit.get(&input.track_id)?;
             entity.semantics()?;
