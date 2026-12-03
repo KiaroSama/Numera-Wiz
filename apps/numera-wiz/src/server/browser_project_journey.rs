@@ -20,6 +20,7 @@ pub(super) fn project_command(command: &str) -> bool {
         || matches!(
             command,
             nw_domain::projects::gap_navigation::COMMAND
+                | nw_domain::projects::add_edit::COMMAND
                 | nw_domain::projects::frame_match::COMMAND
                 | "media.preview_frame"
                 | "timeline.remove_gap"

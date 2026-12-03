@@ -73,7 +73,6 @@ fn same_identity(left: &Metadata, right: &Metadata) -> bool {
     left.dev() == right.dev() && left.ino() == right.ino()
 }
 
-#[derive(PartialEq)]
 struct Snapshot {
     project: Value,
     clip: Value,
@@ -274,13 +273,23 @@ pub(super) fn verify(
     let stable = |owner: &mut Owner, phase: &str, file: &str, args: &[&str]| {
         call(owner, &format!("{phase}-{file}"), args)
     };
-    let snapshot = |owner: &mut Owner, phase: &str| -> Result<Snapshot> {
+    let snapshot = |owner: &mut Owner, phase: &str, writer_status: &str| -> Result<Snapshot> {
+        let mut project = projection(
+            &stable(owner, phase, "project", &summary_args)?,
+            revision,
+            "summary",
+        )?;
+        // The live owner holds the writer lease. Replaying a stored receipt leaves it available.
+        let observed_writer = project
+            .as_object_mut()
+            .and_then(|fields| fields.remove("writer_status"))
+            .context("Missing repair fixture project writer status")?;
+        ensure!(
+            observed_writer == writer_status && project["read_only"] == false,
+            "Repair fixture expected an editable project with writer status {writer_status} at {phase}"
+        );
         Ok(Snapshot {
-            project: projection(
-                &stable(owner, phase, "project", &summary_args)?,
-                revision,
-                "summary",
-            )?,
+            project,
             clip: projection(
                 &stable(owner, phase, "clip", &clip_args)?,
                 revision,
@@ -295,7 +304,7 @@ pub(super) fn verify(
             manifest: stable(owner, phase, "manifest", &manifest_args)?["result"].clone(),
         })
     };
-    let before = snapshot(&mut owner, "before")?;
+    let before = snapshot(&mut owner, "before", "this_owner")?;
     ensure!(
         before.project["project_id"] == project_id
             && before.project["root_bin_id"] == root_bin
@@ -407,10 +416,16 @@ pub(super) fn verify(
             ],
         )?,
     )?;
-    ensure!(
-        snapshot(&mut repaired, "after")? == before,
-        "Repair changed the original project, source, terminal job or artifact projection"
-    );
+    let after = snapshot(&mut repaired, "after", "available")?;
+    for (subject, before, after) in [
+        ("project summary", &before.project, &after.project),
+        ("placed clip", &before.clip, &after.clip),
+        ("registered source", &before.source, &after.source),
+        ("terminal job", &before.job, &after.job),
+        ("artifact manifest", &before.manifest, &after.manifest),
+    ] {
+        ensure!(after == before, "Repair changed the retained {subject}");
+    }
     let saved = scratch.join("verified-after-repair.mp4");
     call(
         &mut repaired,

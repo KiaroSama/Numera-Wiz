@@ -29,15 +29,18 @@ async fn lanes_viewport<D: Driver>(driver: &mut D, graph: &Graph) -> Value {
 
 pub(super) async fn run<D: Driver>(driver: &mut D, graph: &mut Graph, first: &Value) {
     let first_id = id(&first["id"]);
-    let (toolbar_y, toggle_x, undo_x) = if driver.browser() {
-        (128, 524, 398)
+    let (undo_x, undo_y) = if driver.browser() {
+        (398, 128)
     } else {
-        (TIMELINE_TOOLBAR_Y, 512, 396)
+        (396, TIMELINE_TOOLBAR_Y)
     };
     // Both 1440 × 861 captures paint the unarmed Solid C clip at this height.
     let from = (448, 262);
     let to = (493, 262);
-    activate(driver, toggle_x, toolbar_y, "projects.list", 8).await;
+    let (x, y) =
+        painted_gaps::toolbar_label(driver, "track-lanes-before-toggle", "Track lanes").await;
+    activate(driver, x, y, "projects.list", 8).await;
+    painted_gaps::toolbar_label(driver, "track-lanes-after-toggle", "Single track").await;
     let before = lanes_viewport(driver, graph).await;
     assert_eq!(before["count_accuracy"], "exact");
     assert!(
@@ -87,7 +90,7 @@ pub(super) async fn run<D: Driver>(driver: &mut D, graph: &mut Graph, first: &Va
         other_rows(&after),
         "A drag changes exactly the captured clip geometry"
     );
-    let undo = activate(driver, undo_x, toolbar_y, "history.undo", 8).await;
+    let undo = activate(driver, undo_x, undo_y, "history.undo", 8).await;
     graph.accept(&undo);
     let restored = lanes_viewport(driver, graph).await;
     assert_eq!(restored["items"], before["items"]);
@@ -166,7 +169,7 @@ pub(super) async fn run<D: Driver>(driver: &mut D, graph: &mut Graph, first: &Va
     assert_eq!(rows.len(), placed_page["items"].as_array().unwrap().len());
     assert_eq!(rows.iter().filter(|row| row["id"] == first_id).count(), 1);
     driver.screenshot("multitrack-clip-relocated").await;
-    let undo_relocation = activate(driver, undo_x, toolbar_y, "history.undo", 8).await;
+    let undo_relocation = activate(driver, undo_x, undo_y, "history.undo", 8).await;
     graph.accept(&undo_relocation);
     let restored_relocation = lanes_viewport(driver, graph).await;
     assert_eq!(restored_relocation["items"], placed_page["items"]);

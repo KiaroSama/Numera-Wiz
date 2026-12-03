@@ -1,8 +1,6 @@
 //! Import one reviewed packaged first-frame decode observation on supplemental scope.
 
-use super::{
-    MIB, Origin, decimal, digest, fields, is_hex, one, read_file, read_json, sha256, text,
-};
+use super::{MIB, Origin, decimal, digest, fields, is_hex, one, read_file, sha256, text};
 use crate::preflight_contract::{
     PACKAGED_NVDEC_CASES, PACKAGED_NVDEC_CLOCK, PACKAGED_NVDEC_SCOPE, PackagedNvdecCase,
 };

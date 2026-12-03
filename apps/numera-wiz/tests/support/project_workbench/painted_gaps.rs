@@ -18,6 +18,12 @@ const HEIGHT: u32 = 861;
 pub(super) const SPARSE_TEXT: &str = "11";
 // Block segmentation reads action labels even when a button has a focus border.
 pub(super) const BLOCK_TEXT: &str = "6";
+const TOOLBAR: Rect = Rect {
+    left: 259,
+    top: 112,
+    right: 1076,
+    bottom: 138,
+};
 const CENTRAL: Rect = Rect {
     left: 259,
     top: 139,
@@ -258,14 +264,25 @@ async fn job_ids<D: Driver>(driver: &mut D) -> Vec<String> {
     ids(&read(driver, "jobs.list", json!({"limit":PAGE}), None).await)
 }
 
+pub(super) async fn toolbar_label<D: Driver>(
+    driver: &mut D,
+    name: &str,
+    label: &str,
+) -> (u32, u32) {
+    wait_for_label(driver, name, label, TOOLBAR, SPARSE_TEXT)
+        .await
+        .center()
+}
+
 pub(super) async fn click_label<D: Driver>(
     driver: &mut D,
     name: &str,
     label: &str,
     segmentation: &str,
 ) -> (u32, u32) {
-    let hit = wait_for_label(driver, name, label, CENTRAL, segmentation).await;
-    let target = ((hit.left + hit.right) / 2, (hit.top + hit.bottom) / 2);
+    let target = wait_for_label(driver, name, label, CENTRAL, segmentation)
+        .await
+        .center();
     driver.click(target.0, target.1).await;
     target
 }
@@ -306,6 +323,10 @@ struct Rect {
     bottom: u32,
 }
 impl Rect {
+    fn center(self) -> (u32, u32) {
+        ((self.left + self.right) / 2, (self.top + self.bottom) / 2)
+    }
+
     fn encloses(self, other: Self) -> bool {
         self.left <= other.left
             && other.right <= self.right
@@ -389,7 +410,10 @@ async fn picture_words(path: &Path, segmentation: &str) -> String {
     assert_eq!(png[16..20], WIDTH.to_be_bytes());
     assert_eq!(png[20..24], HEIGHT.to_be_bytes());
     file.rewind().expect("Rewind bounded workbench PNG");
+    // Set the OCR worker count after the owned runner clears inherited variables.
     let args = [
+        "OMP_THREAD_LIMIT=1",
+        "/usr/bin/tesseract",
         "stdin",
         "stdout",
         "-l",
@@ -402,9 +426,9 @@ async fn picture_words(path: &Path, segmentation: &str) -> String {
     ]
     .map(str::to_owned);
     let result = nw_platform::process::run_readonly(
-        Path::new("/usr/bin/tesseract"),
+        Path::new("/usr/bin/env"),
         &args,
-        Duration::from_secs(4),
+        Duration::from_secs(6),
         96 * 1024,
         file,
         CancellationToken::new(),

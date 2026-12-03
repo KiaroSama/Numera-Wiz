@@ -46,6 +46,7 @@ pub fn project_mutation(command: &str) -> bool {
             | "clips.place"
             | "clips.move"
             | "clips.split"
+            | nw_domain::projects::add_edit::COMMAND
             | "clips.remove"
             | "clips.link"
             | "clips.unlink"
@@ -133,7 +134,7 @@ async fn read<D: Driver>(
         .await;
     assert!(
         response.ok,
-        "Independent project observation failed: {:?}",
+        "Independent project observation {command} failed: {:?}",
         response.error
     );
     assert!(response.receipt_id.is_none());

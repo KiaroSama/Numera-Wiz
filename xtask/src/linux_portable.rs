@@ -265,7 +265,7 @@ fn assemble(root: &Path, work: &Path, app_source: &str) -> Result<()> {
             "The extracted Linux media helper differs from the qualified or launched bytes: {name}"
         );
     }
-    let first_export = crate::package::qualify_portable_export(&bundle, work, &command)?;
+    let first_export = crate::package::qualify_portable_export(&bundle, work, command)?;
     #[cfg(target_arch = "x86_64")]
     let repair = repair_custody::verify(
         owner,
