@@ -340,6 +340,38 @@ pub(super) async fn lane_source_label<D: Driver>(
         .center()
 }
 
+pub(super) async fn inspector_label<D: Driver>(
+    driver: &mut D,
+    name: &str,
+    label: &str,
+    vertical: std::ops::Range<u32>,
+    caption: Option<&str>,
+) -> (u32, u32) {
+    let crop = Rect {
+        left: 1100,
+        top: vertical.start,
+        right: 1430,
+        bottom: vertical.end,
+    };
+    let started = Instant::now();
+    loop {
+        driver.screenshot(name).await;
+        let path = driver.screenshot_path(name);
+        let words = picture_words(&path, SPARSE_TEXT, Some(crop)).await;
+        if let Some(target) = unique_label(&words, crop, label, Some(crop))
+            && caption.is_none_or(|text| unique_label(&words, crop, text, Some(crop)).is_some())
+        {
+            return target.center();
+        }
+        assert!(
+            started.elapsed() < Duration::from_secs(8),
+            "No uniquely painted inspector control {label:?} with caption {caption:?} in {}",
+            path.display()
+        );
+        tokio::time::sleep(Duration::from_millis(125)).await;
+    }
+}
+
 async fn wait_for_status<D: Driver>(driver: &mut D, name: &str, label: &str) {
     wait_for_label(driver, name, label, STATUS, SPARSE_TEXT, None).await;
 }

@@ -8,6 +8,7 @@ pub(super) fn read() -> std::collections::BTreeMap<&'static str, serde_json::Val
         "projects.list",
         "projects.inspect",
         "bins.add",
+        nw_domain::projects::BIN_UPDATE,
         "sequences.create",
         nw_domain::projects::subsequence::COMMAND,
         "sequences.inspect",

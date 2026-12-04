@@ -1,4 +1,6 @@
 //! Shared actual-input journey. Adapters send OS/WebDriver input; queries only observe.
+#[path = "project_workbench/clip_contribution.rs"]
+mod clip_contribution;
 #[path = "project_workbench/clip_groups.rs"]
 mod clip_groups;
 #[path = "project_workbench/forward_match.rs"]
@@ -22,7 +24,7 @@ pub const REVIEW_CLEANUP_BUTTON: (u32, u32) = (331, 694);
 const TIMELINE_TOOLBAR_Y: u32 = 130;
 const SOURCE_TABS_Y: u32 = 145;
 const PAGE: usize = 128;
-const PROJECT_COMMANDS: [&str; 14] = [
+const PROJECT_COMMANDS: [&str; 15] = [
     "projects.list",
     "projects.create",
     "projects.inspect",
@@ -34,6 +36,7 @@ const PROJECT_COMMANDS: [&str; 14] = [
     "clips.remove",
     "clips.link",
     "clips.unlink",
+    nw_domain::projects::clip_participation::COMMAND,
     nw_domain::projects::track_remove::COMMAND,
     "history.undo",
     "history.redo",
@@ -53,6 +56,7 @@ pub fn project_mutation(command: &str) -> bool {
             | "clips.remove"
             | "clips.link"
             | "clips.unlink"
+            | nw_domain::projects::clip_participation::COMMAND
             | "history.undo"
             | "history.redo"
             | "timeline.remove_gap"
@@ -89,6 +93,7 @@ pub struct Observation {
     pub inspected_asset: Option<String>,
     pub navigated_gap: Option<nw_domain::projects::gap_navigation::Neighbor>,
     pub matched_source_result: Option<Value>,
+    pub committed_edit: Option<Value>,
 }
 impl Observation {
     pub fn evidence(&self, command: &str) -> Value {
@@ -105,6 +110,9 @@ pub trait Driver {
     fn drag(&mut self, from: (u32, u32), to: (u32, u32)) -> impl Future<Output = ()>;
     fn reveal_sources(&mut self) -> impl Future<Output = ()> {
         async {}
+    }
+    fn scroll_inspector(&mut self, _delta: i32) -> impl Future<Output = ()> {
+        async { panic!("The browser contribution journey requires real inspector scroll") }
     }
     fn key(&mut self, key: Key) -> impl Future<Output = ()>;
     fn replace(&mut self, text: &str) -> impl Future<Output = ()>;

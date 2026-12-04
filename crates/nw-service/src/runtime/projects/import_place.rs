@@ -81,8 +81,14 @@ impl Service {
                 "The admitted import path changed during probe",
             ));
         }
-        let binding = registered_binding(&asset, input.stream_index)?;
+        let mut binding = registered_binding(&asset, input.stream_index)?;
         validate_asset_relative_place_window(&asset, input.stream_index, &input.source_range)?;
+        record_placement_clock(
+            &mut binding,
+            &asset,
+            &input.source_range,
+            Some(PlaceSourceClock::AssetRelative),
+        )?;
         let intent = ProjectEditIntent::Place(Box::new(input.placement(asset.id.clone())), binding);
         Ok((
             intent,

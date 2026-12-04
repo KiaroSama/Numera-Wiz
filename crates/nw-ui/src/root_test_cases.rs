@@ -283,8 +283,14 @@ fn exercise_inventory_saves(
 ) {
     use nw_domain::reports::registered_inventory::{COMMAND, Format, render};
 
+    let mut replaced = asset.clone();
+    replaced.identity.sha256 = "ab".repeat(32);
     app.select_asset(asset, ctx);
-    for format in [Format::Html, Format::Text, Format::Json] {
+    for (format, other) in [
+        (Format::Html, other),
+        (Format::Text, other),
+        (Format::Json, &replaced),
+    ] {
         app.set_inventory_format(format);
         app.prepare_inventory_report(asset, ctx);
         app.save_inventory_report(ctx);
@@ -309,26 +315,26 @@ fn exercise_inventory_saves(
                 .is_err()
         );
 
+        app.select_asset(asset, ctx);
+        app.select_asset(other, ctx);
         app.prepare_inventory_report(other, ctx);
         let other_report = render(other, Format::Html).unwrap();
         port.complete(json!(other_report));
         app.receive(ctx);
+        assert_eq!(
+            app.inventory_report.prepared_sha256(),
+            Some(other_report.document_sha256.as_str())
+        );
         app.save_inventory_report(ctx);
         assert!(port.document.lock().unwrap().is_none());
 
-        let completed_path = document.filename;
-        reply(Ok(completed_path.clone()));
-        app.select_asset(asset, ctx);
-        app.select_asset(other, ctx);
+        reply(Ok(document.filename));
         app.receive_inventory_save();
+        assert!(app.inventory_report.save_notice().is_none());
         assert_eq!(
-            app.inventory_report.save_notice(),
-            Some(format!("Saved verified file to {completed_path}").as_str())
+            app.inventory_report.prepared_sha256(),
+            Some(other_report.document_sha256.as_str())
         );
-
-        app.prepare_inventory_report(other, ctx);
-        port.complete(json!(other_report));
-        app.receive(ctx);
         app.save_inventory_report(ctx);
         let (next, reply) = port.document.lock().unwrap().take().unwrap();
         assert_eq!(next.sha256, other_report.document_sha256);
@@ -336,6 +342,7 @@ fn exercise_inventory_saves(
         app.receive_inventory_save();
         assert_eq!(app.inventory_report.save_notice(), Some("Save cancelled"));
         app.select_asset(asset, ctx);
+        assert!(app.inventory_report.save_notice().is_none());
         if format != Format::Html {
             assert!(
                 app.accept_inventory_report(&request, json!(report), None)

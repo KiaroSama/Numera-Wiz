@@ -82,10 +82,8 @@ pub const PROJECT_TARGET_COMMANDS: [&str; 12] = [
     "history.redo",
 ];
 
-/// The shared table contains static requirements only, independent of any caller.
-pub fn requirements(command: &str) -> Option<AuthorizationRequirements> {
-    let project_action = match command {
-        "projects.create" | "projects.list" => None,
+pub(crate) fn project_action(command: &str) -> Option<ProjectAction> {
+    match command {
         "projects.inspect"
         | crate::projects::package_plan::COMMAND
         | crate::projects::asset_query::COMMAND
@@ -182,8 +180,16 @@ pub fn requirements(command: &str) -> Option<AuthorizationRequirements> {
         | "interchange.otio.import"
         | "history.undo"
         | "history.redo" => Some(ProjectAction::Edit),
-        _ => return None,
-    };
+        _ => None,
+    }
+}
+
+/// The shared table contains static requirements only, independent of any caller.
+pub fn requirements(command: &str) -> Option<AuthorizationRequirements> {
+    let project_action = project_action(command);
+    if project_action.is_none() && !matches!(command, "projects.create" | "projects.list") {
+        return None;
+    }
     let write = project_action == Some(ProjectAction::Edit);
     let mut request_gates = vec![RequestGate::CurrentPolicy];
     if project_action.is_some() {

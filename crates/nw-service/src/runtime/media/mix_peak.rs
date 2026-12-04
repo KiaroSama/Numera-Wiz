@@ -38,7 +38,7 @@ impl Service {
         let fingerprint = capture_fingerprint(&capture)?;
         drop(read);
         if capture.settings.sample_rate != SAMPLE_RATE
-            || capture.settings.audio_layout != AudioLayout::Stereo
+            || !matches!(capture.settings.audio_layout, AudioLayout::Stereo)
         {
             return Err(DomainError::new(
                 "UNSUPPORTED_MIX_PEAK",
@@ -135,6 +135,7 @@ impl Service {
         }
         drop(current);
         originals.revalidate(self, context)?;
+        program_time_left(started, budget)?;
         Ok(result)
     }
 }

@@ -1,5 +1,7 @@
 //! Exercise finite timeline and linked-audio interchange round trips.
 use super::{Cli, ProjectRef, Request, Value, edit, json};
+#[path = "interchange/selected_picture.rs"]
+mod selected_picture;
 
 pub(super) async fn otio_round_trip(
     cli: &Cli,
@@ -256,7 +258,7 @@ pub(super) async fn otio_round_trip(
         "<xmeml version=\"5\"><sequence><name>Selected cuts</name><duration>36</duration>",
         "<rate><timebase>24</timebase><ntsc>FALSE</ntsc></rate>",
         "<media><video><track><clipitem id=\"cut1\">",
-        "<name>Picture &#38; sound</name><start>12</start><end>24</end><in>24</in><out>36</out>",
+        "<name>Picture &#38; sound</name><start>12</start><end>24</end><in>48</in><out>60</out>",
         "<file id=\"file1\"><pathurl>file://localhost/example.mov</pathurl></file>",
         "</clipitem></track></video></media></sequence></xmeml>"
     );
@@ -355,6 +357,27 @@ pub(super) async fn otio_round_trip(
     )
     .await;
     assert_eq!(replay["created"]["document_sha256"], xml["document_sha256"]);
+    let (round_trip, status) = cli
+        .human(&[
+            "timeline",
+            "export-fcp7",
+            "--project",
+            project,
+            "--revision",
+            "18",
+            "--sequence",
+            sequence,
+            "--track",
+            video,
+            "--start",
+            "6",
+            "--end",
+            "15/2",
+        ])
+        .await;
+    assert_eq!(status, 0, "{round_trip}");
+    assert_eq!(round_trip["result"]["document"], xml["document"]);
+    assert_eq!(round_trip["result"]["sources"], xml["sources"]);
     if let Some(evidence_dir) = std::env::var_os("NW_SCHEMA_VALIDATOR_EVIDENCE_DIR") {
         std::fs::write(
             std::path::PathBuf::from(evidence_dir).join("fcp7-round-trip.xml"),
@@ -364,6 +387,7 @@ pub(super) async fn otio_round_trip(
     }
     fcpxml_round_trip(cli, scope, project, sequence, video, exported, directory).await;
     linked_audio_round_trip(cli, scope, project, sequence, audio, audio_track, directory).await;
+    selected_picture::verify(cli, scope, &exported["sources"][0], wave_asset).await;
 }
 
 async fn fcpxml_round_trip(
@@ -470,6 +494,27 @@ async fn fcpxml_round_trip(
         rebound["created"]["document_sha256"],
         result["document_sha256"]
     );
+    let (round_trip, status) = cli
+        .human(&[
+            "timeline",
+            "export-fcpxml",
+            "--project",
+            project,
+            "--revision",
+            "20",
+            "--sequence",
+            sequence,
+            "--track",
+            video,
+            "--start",
+            "10",
+            "--end",
+            "23/2",
+        ])
+        .await;
+    assert_eq!(status, 0, "{round_trip}");
+    assert_eq!(round_trip["result"]["document"], result["document"]);
+    assert_eq!(round_trip["result"]["sources"], result["sources"]);
     if let Some(evidence_dir) = std::env::var_os("NW_SCHEMA_VALIDATOR_EVIDENCE_DIR") {
         std::fs::write(
             std::path::PathBuf::from(evidence_dir).join("fcpxml-round-trip.fcpxml"),

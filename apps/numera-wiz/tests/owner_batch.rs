@@ -192,6 +192,8 @@ mod intake_case;
 mod media_cases;
 #[path = "owner_batch/media_mutation_case.rs"]
 mod media_mutation_case;
+#[path = "owner_batch/subrip_case.rs"]
+mod subrip_case;
 
 type Peer = RunningService<RoleClient, ()>;
 
@@ -261,6 +263,7 @@ async fn real_batches_preserve_members_retries_partial_results_and_confirmed_can
     let media_mutation_case::EditEvidence {
         append_job,
         font_append,
+        standalone_subrip,
         cut_job,
         accurate_job,
         split_batch,
@@ -277,7 +280,8 @@ async fn real_batches_preserve_members_retries_partial_results_and_confirmed_can
         "stream_extraction":{"batch":extract_submit["result"]["batch_id"],"published":2,"missing_selector":1,
             "folder_snapshot_batch":folder_extract_batch["batch_id"],"folder_published":1,
             "folder_missing_selector":1,"folder_retained_intake_failure":true,
-            "independent_packet_equality":true,"matching_stdio_and_http_review":true},
+            "independent_packet_equality":true,"matching_stdio_and_http_review":true,
+            "standalone_subrip":standalone_subrip},
         "folder_intake":{"native_cli":owner_folder["id"],"official_sdk_stdio":sdk_folder["id"],
             "same_normalized_outcomes":true,"retained_probe_failures":1,"registered_media":2,
             "companion_inventory_only":true,"jobs_wait_cli":true,"verified_copy_job":folder_accepted["job_id"]},

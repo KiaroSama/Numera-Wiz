@@ -42,10 +42,11 @@ impl Service {
     ) -> Result<nw_domain::views::PlanReview> {
         let policy = self.policy(context)?;
         let source_visible = policy.as_ref().is_none_or(|profile| {
-            profile
-                .read_roots
-                .iter()
-                .any(|root| Path::new(&plan.source.identity.path).starts_with(root))
+            profile.allows_asset(&plan.source.creator)
+                && profile
+                    .read_roots
+                    .iter()
+                    .any(|root| Path::new(&plan.source.identity.path).starts_with(root))
         });
         let output_visible = policy.as_ref().is_none_or(|profile| {
             profile
@@ -70,6 +71,9 @@ impl Service {
             policy.as_ref().map_or(0, |profile| profile.revision),
             actions,
         );
+        if !source_visible {
+            return Ok(review);
+        }
         let mut first_output_index =
             nw_domain::track_append::first_added_output_index(&plan.resolution, &plan.added_tracks);
         for (slot, input) in plan.added_tracks.iter().enumerate() {
@@ -112,9 +116,7 @@ impl Service {
                 offset = offset.checked_add(duration)?;
             }
         }
-        if let Some(burn) = &plan.subtitle_burn
-            && source_visible
-        {
+        if let Some(burn) = &plan.subtitle_burn {
             use nw_domain::subtitle_burn::{BurnReview, SubtitleSource};
             let (embedded_subtitle_stream, external_subtitle_asset) = match &burn.subtitle {
                 SubtitleSource::Embedded { stream_index } => (Some(*stream_index), None),
@@ -144,15 +146,12 @@ impl Service {
                     .is_ok()
         };
         if let Some(cover) = &plan.cover_add
-            && source_visible
             && cover_visible(cover)
         {
             let target = nw_domain::cover_add::target(&plan.source, &plan.output)?;
             review.cover_add = Some(cover.review_for(plan.resolution.streams.len() as u32, target));
         }
-        if let Some(edit) = &plan.cover_edit
-            && source_visible
-        {
+        if let Some(edit) = &plan.cover_edit {
             let target = nw_domain::cover_edit::target(&plan.source, &plan.output)?;
             review.cover_edit =
                 Some(edit.review_for(edit.replacement().is_some_and(cover_visible), target));

@@ -143,6 +143,34 @@ pub(in crate::runtime) async fn held_source_current_grants() {
     assert_eq!(binding["entity"]["stream_index"], 7);
     assert_eq!(binding["entity"]["content_sha256"], asset.identity.sha256);
     assert!(!binding.to_string().contains(file.to_str().unwrap()));
+    assert_eq!(binding["entity"]["source_clock"]["axis"], "original_pts");
+    assert_eq!(
+        binding["entity"]["source_clock"]["asset_origin"],
+        json!({"num":"-1","den":"1"})
+    );
+    {
+        let read = service.store.project_read(project).unwrap();
+        let sequence_id = EntityId::parse(
+            sequence["created"]["sequence_id"]
+                .as_str()
+                .unwrap()
+                .to_owned(),
+        )
+        .unwrap();
+        let captured = nw_domain::media::capture_mixed_frame(
+            &read,
+            &sequence_id,
+            Revision(2),
+            nw_domain::time::Rational::ZERO,
+        )
+        .unwrap();
+        let clip = &captured.tracks[0].clips[0];
+        assert_eq!(clip.source_range.start, nw_domain::time::Rational::ZERO);
+        assert_eq!(
+            clip.editor_source_time(clip.source_range.start).unwrap(),
+            nw_domain::time::Rational::new(-1, 1).unwrap()
+        );
+    }
     let mut different = Request::query("clips.place", json!({"bad":"changed"}));
     different.project = Some(ProjectRef {
         id: project.into(),
@@ -308,7 +336,7 @@ pub(in crate::runtime) async fn held_source_current_grants() {
             Some((project, "6")),
             "clips.place",
             "delayed-picture",
-            delayed_params,
+            delayed_params.clone(),
         )
         .await,
     );
@@ -328,5 +356,205 @@ pub(in crate::runtime) async fn held_source_current_grants() {
     assert_eq!(
         retained.source_range.end,
         nw_domain::time::Rational::new(3, 2).unwrap()
+    );
+    linked_clock_axes(
+        &service,
+        &actor,
+        &scope,
+        project,
+        &delayed_id,
+        delayed_params,
+    )
+    .await;
+}
+
+async fn linked_clock_axes(
+    service: &Arc<Service>,
+    actor: &Context,
+    scope: &str,
+    project: &str,
+    relative: &EntityId,
+    mut original_params: Value,
+) {
+    use nw_domain::time::{Rational, TimeRange};
+
+    let t = |num: i64, den: i64| json!({"num":num.to_string(),"den":den.to_string()});
+    let sequence_id =
+        EntityId::parse(original_params["sequence_id"].as_str().unwrap().to_owned()).unwrap();
+    original_params
+        .as_object_mut()
+        .unwrap()
+        .remove("source_clock");
+    original_params["source_range"] = json!({"start":t(2,1),"end":t(3,1)});
+    original_params["sequence_start"] = t(4, 1);
+    let placed = good(
+        write(
+            service,
+            actor,
+            scope,
+            Some((project, "7")),
+            "clips.place",
+            "delayed-original-clock",
+            original_params,
+        )
+        .await,
+    );
+    let original = EntityId::parse(
+        placed["created"]["clip_ids"][0]
+            .as_str()
+            .unwrap()
+            .to_owned(),
+    )
+    .unwrap();
+    let original_source =
+        EntityId::parse(placed["created"]["source_id"].as_str().unwrap().to_owned()).unwrap();
+    let slip = |num, den| json!({"clip_ids":[original],"delta":t(num,den),"link_policy":"expand"});
+    failed(
+        write(
+            service,
+            actor,
+            scope,
+            Some((project, "8")),
+            "clips.slip",
+            "original-before-declared-start",
+            slip(-1, 4),
+        )
+        .await,
+        "VALIDATION_ERROR",
+    );
+    good(
+        write(
+            service,
+            actor,
+            scope,
+            Some((project, "8")),
+            "clips.link",
+            "link-different-clock-axes",
+            json!({"clip_ids":[relative,original],"link_policy":"expand"}),
+        )
+        .await,
+    );
+    let ids = [&original, relative];
+    let originals = {
+        let read = service.store.project_read(project).unwrap();
+        let relative_clip = read
+            .entity(relative)
+            .unwrap()
+            .payload::<Clip>("clip")
+            .unwrap();
+        assert_ne!(relative_clip.source_id, original_source);
+        let binding: SourceBinding = read
+            .entity(&relative_clip.source_id)
+            .unwrap()
+            .payload("source_binding")
+            .unwrap();
+        assert!(matches!(
+            binding,
+            SourceBinding::Registered {
+                source_clock: Some(clock),
+                ..
+            } if clock.axis == nw_domain::projects::source_clock::Axis::AssetRelative
+        ));
+        ids.map(|id| read.raw_entity(id).unwrap().unwrap())
+    };
+    let slipped = good(
+        write(
+            service,
+            actor,
+            scope,
+            Some((project, "9")),
+            "clips.slip",
+            "linked-axes-slide",
+            slip(2, 1),
+        )
+        .await,
+    );
+    assert_eq!(slipped["changed_ids"].as_array().unwrap().len(), 2);
+    let interval = TimeRange {
+        start: Rational::new(2, 1).unwrap(),
+        end: Rational::new(5, 1).unwrap(),
+    };
+    {
+        let read = service.store.project_read(project).unwrap();
+        let captured =
+            nw_domain::media::capture_mixed(&read, &sequence_id, Revision(10), interval).unwrap();
+        let clips = &captured.tracks[0].clips;
+        let normalized = TimeRange {
+            start: Rational::new(5, 2).unwrap(),
+            end: Rational::new(7, 2).unwrap(),
+        };
+        assert_eq!(clips.len(), 2);
+        assert!(clips.iter().all(|clip| clip.source_range == normalized));
+        assert_eq!(
+            clips[1].editor_source_time(normalized.start).unwrap(),
+            Rational::new(4, 1).unwrap()
+        );
+    }
+    good(
+        write(
+            service,
+            actor,
+            scope,
+            Some((project, "10")),
+            "history.undo",
+            "undo-linked-clock-axes",
+            json!({}),
+        )
+        .await,
+    );
+    let mut retained_binding = {
+        let read = service.store.project_read(project).unwrap();
+        assert_eq!(
+            ids.map(|id| read.raw_entity(id).unwrap().unwrap()),
+            originals
+        );
+        read.entity(&original_source).unwrap()
+    };
+    let mut old_payload: Value = serde_json::from_str(&retained_binding.payload_json).unwrap();
+    assert!(
+        old_payload
+            .as_object_mut()
+            .unwrap()
+            .remove("source_clock")
+            .is_some()
+    );
+    retained_binding.payload_json = old_payload.to_string();
+    retained_binding.payload_sha256 = domain::hash(retained_binding.payload_json.as_bytes());
+    service
+        .store
+        .put(
+            &format!("project-entity/{project}/{original_source}"),
+            &retained_binding,
+        )
+        .unwrap();
+    let retained_bytes = retained_binding.bytes().unwrap();
+    failed(
+        write(
+            service,
+            actor,
+            scope,
+            Some((project, "11")),
+            "clips.slip",
+            "unrecorded-axes-review",
+            slip(2, 1),
+        )
+        .await,
+        "SOURCE_CLOCK_REVIEW_REQUIRED",
+    );
+    let read = service.store.project_read(project).unwrap();
+    assert_eq!(read.header().revision, Revision(11));
+    assert_eq!(
+        read.raw_entity(&original_source).unwrap().unwrap(),
+        retained_bytes
+    );
+    assert_eq!(
+        ids.map(|id| read.raw_entity(id).unwrap().unwrap()),
+        originals
+    );
+    let captured =
+        nw_domain::media::capture_mixed(&read, &sequence_id, Revision(11), interval).unwrap();
+    assert_eq!(
+        captured.tracks[0].clips[1].source_range.start,
+        Rational::new(2, 1).unwrap()
     );
 }

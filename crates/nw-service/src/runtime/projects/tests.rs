@@ -128,6 +128,13 @@ pub(in crate::runtime) async fn indexed_snapshot_and_edit_cases() {
                 .to_owned(),
         );
     }
+    let selection = serde_json::from_value(json!({
+        "sequence_id":sequence_id,"revision":revision,
+        "range":{"start":{"num":"0","den":"1"},"end":{"num":"1","den":"1"}}
+    }))
+    .unwrap();
+    crate::runtime::media::browser_segment::browser_delivery_cases(&service, project, selection)
+        .await;
     let first = view(
         conformance.capture(
             3,

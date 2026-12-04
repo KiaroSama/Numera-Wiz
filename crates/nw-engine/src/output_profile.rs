@@ -11,6 +11,7 @@ use std::path::Path;
 pub enum OutputProfile {
     Matroska,
     WavePcm,
+    SubRip,
     AvcMp4,
     QuickTimeMpeg4,
     IsoMp4Mpeg4,
@@ -27,6 +28,7 @@ impl OutputProfile {
         {
             Some("mkv" | "mka") => Ok(Self::Matroska),
             Some("wav") => Ok(Self::WavePcm),
+            Some("srt") => Ok(Self::SubRip),
             Some("mov") => Ok(Self::QuickTimeMpeg4),
             Some("mp4" | "m4v") => Ok(Self::IsoMp4Mpeg4),
             _ => Err(DomainError::new(
@@ -39,6 +41,7 @@ impl OutputProfile {
         match self {
             Self::Matroska => "matroska",
             Self::WavePcm => "wav",
+            Self::SubRip => "srt",
             Self::QuickTimeMpeg4 => "mov",
             Self::IsoMp4Mpeg4 | Self::IsoMp4AvcAppend | Self::AvcMp4 | Self::IsoMp4Cover => "mp4",
         }
@@ -47,6 +50,7 @@ impl OutputProfile {
         match self {
             Self::Matroska => crate::preservation::SCOPE,
             Self::WavePcm => crate::audio_edit::SCOPE,
+            Self::SubRip => crate::subrip_extract::SCOPE,
             Self::AvcMp4 => crate::avc_export::SCOPE,
             Self::IsoMp4Cover => crate::cover_add::mp4::SCOPE,
             Self::IsoMp4AvcAppend => crate::track_append::AVC_SCOPE,
@@ -96,6 +100,9 @@ impl OutputProfile {
         if self == Self::Matroska {
             return Ok(());
         }
+        if self == Self::SubRip {
+            return crate::subrip_extract::admit(source, outcome);
+        }
         if self == Self::WavePcm {
             return if matches!(
                 admission::frozen_demuxer(&source.probe.format)?,
@@ -127,6 +134,7 @@ impl OutputProfile {
             Self::IsoMp4Mpeg4 => matches!(extension.as_deref(), Some("mp4" | "m4v")),
             Self::Matroska
             | Self::WavePcm
+            | Self::SubRip
             | Self::AvcMp4
             | Self::IsoMp4AvcAppend
             | Self::IsoMp4Cover => unreachable!(),
@@ -141,6 +149,7 @@ impl OutputProfile {
             Self::IsoMp4Mpeg4 => ("isom", "isomiso2mp41", None),
             Self::Matroska
             | Self::WavePcm
+            | Self::SubRip
             | Self::AvcMp4
             | Self::IsoMp4AvcAppend
             | Self::IsoMp4Cover => unreachable!(),
@@ -314,8 +323,35 @@ mod tests {
         };
         (source, resolution)
     }
+    fn check_standalone_subrip() {
+        let (mut source, _) = fixture();
+        source.probe.format = "matroska,webm".into();
+        let subtitle = &mut source.probe.streams[0];
+        subtitle.kind = StreamKind::Subtitle;
+        subtitle.codec = "subrip".into();
+        source
+            .probe
+            .stream_details
+            .insert(0, serde_json::json!({"time_base": "1/1000"}));
+        let standalone = OutputProfile::from_output(Path::new("/output.srt")).unwrap();
+        let review = crate::subrip_extract::resolve(&source.probe.streams, 0).unwrap();
+        standalone.admit(&source, &review).unwrap();
+        let standard = extract_one(&source.probe.streams, 0).unwrap();
+        assert!(standalone.admit(&source, &standard).is_err());
+
+        source.probe.stream_details.get_mut(&0).unwrap()["time_base"] =
+            serde_json::json!("1/90000");
+        assert!(standalone.admit(&source, &review).is_err());
+        for codec in ["ass", "hdmv_pgs_subtitle"] {
+            source.probe.streams[0].codec = codec.into();
+            let result = crate::subrip_extract::resolve(&source.probe.streams, 0);
+            assert_eq!(result.unwrap_err().code, "INCOMPATIBLE_PRESERVATION");
+        }
+    }
+
     #[test]
     fn iso_profile_refuses_unrepresentable_tags_streams_defaults_and_brand_changes() {
+        check_standalone_subrip();
         let profile = OutputProfile::from_output(Path::new("/output.mp4")).unwrap();
         let (source, resolution) = fixture();
         profile.admit(&source, &resolution).unwrap();

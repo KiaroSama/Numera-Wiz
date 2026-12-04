@@ -5,13 +5,16 @@ umask 077
 
 root=$1
 output=$2
+attempt=${NW_DISCOVERY_PRODUCER_ATTEMPT:-$GITHUB_RUN_ATTEMPT}
 [[ "$NW_SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]]
 [[ "$GITHUB_RUN_ID" =~ ^[1-9][0-9]{0,19}$ && "$GITHUB_RUN_ATTEMPT" =~ ^[1-9][0-9]{0,9}$ ]]
+[[ "$attempt" =~ ^[1-9][0-9]{0,9}$ ]]
+(( attempt <= GITHUB_RUN_ATTEMPT ))
 test "$(git rev-parse HEAD)" = "$NW_SOURCE_SHA"
 
-machine="$root/numera-discovery-machine-$GITHUB_RUN_ATTEMPT/mcp-discovery-receipt.json"
-browser="$root/numera-discovery-browser-$GITHUB_RUN_ATTEMPT/commands-discovery.json"
-native="$root/numera-discovery-native-$GITHUB_RUN_ATTEMPT/commands-discovery.json"
+machine="$root/numera-discovery-machine-$attempt/mcp-discovery-receipt.json"
+browser="$root/numera-discovery-browser-$attempt/commands-discovery.json"
+native="$root/numera-discovery-native-$attempt/commands-discovery.json"
 for receipt in "$machine" "$browser" "$native"; do
   test -f "$receipt" && test ! -L "$receipt"
   bytes=$(stat -c '%s' -- "$receipt")
@@ -19,7 +22,9 @@ for receipt in "$machine" "$browser" "$native"; do
 done
 
 mkdir -p "$output"
-jq -es --arg source "$NW_SOURCE_SHA" --arg run "$GITHUB_RUN_ID" --arg attempt "$GITHUB_RUN_ATTEMPT" '
+comparison=$(mktemp "$output/.command-discovery.XXXXXX")
+trap 'rm -f -- "$comparison"' EXIT
+jq -es --arg source "$NW_SOURCE_SHA" --arg run "$GITHUB_RUN_ID" --arg attempt "$attempt" '
   def hash: type == "string" and test("^[a-f0-9]{64}$") and . != ("0" * 64);
   def axes: {registry_fingerprint, catalog_command_count, static_catalog_sha256, schema_sample_id, schema_sample_sha256};
   def identified:
@@ -40,7 +45,8 @@ jq -es --arg source "$NW_SOURCE_SHA" --arg run "$GITHUB_RUN_ID" --arg attempt "$
           and (.identity.executable.sha256 | hash) and .authorization.policy_revision == "0")) |
   ($machine | axes | .schema_sample_sha256 = $machine.cli.schema_sample_sha256) as $canonical |
   select(($canonical.registry_fingerprint | hash) and ($canonical.static_catalog_sha256 | hash)
-     and ($canonical.schema_sample_sha256 | hash) and $canonical.catalog_command_count > 0
+     and ($canonical.schema_sample_sha256 | hash)
+     and ($canonical.catalog_command_count | type == "number" and isfinite and . > 0 and . == floor)
      and ($browser | axes) == $canonical and ($native | axes) == $canonical
      and $machine.stdio.schema_sample_sha256 == $canonical.schema_sample_sha256
      and $machine.streamable_http.schema_sample_sha256 == $canonical.schema_sample_sha256
@@ -53,4 +59,5 @@ jq -es --arg source "$NW_SOURCE_SHA" --arg run "$GITHUB_RUN_ID" --arg attempt "$
    surfaces:["cli", "stdio-mcp", "http-mcp", "browser-gui", "native-gui"],
    runtime_authorization:{agent:$machine.authorization_sha256, browser:$browser.authorization.sha256, native:$native.authorization.sha256},
    qualifies_all_operations:false}
-' "$machine" "$browser" "$native" > "$output/command-discovery.json"
+' "$machine" "$browser" "$native" > "$comparison"
+mv -fT -- "$comparison" "$output/command-discovery.json"

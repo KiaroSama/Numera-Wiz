@@ -402,7 +402,7 @@ pub fn parse_otio(input: OtioImportInput) -> Result<ImportedOtio> {
         }) {
             return Err(invalid("OTIO cut exceeds the declared available range"));
         }
-        let (source, expected_sha256) = match reference["OTIO_SCHEMA"].as_str() {
+        let (source, expected_sha256, source_clock) = match reference["OTIO_SCHEMA"].as_str() {
             Some("ExternalReference.1") => {
                 let (url, binding) = reference["target_url"]
                     .as_str()
@@ -411,12 +411,19 @@ pub fn parse_otio(input: OtioImportInput) -> Result<ImportedOtio> {
                         invalid("Every OTIO media URL needs an explicit registered source binding")
                     })?;
                 used.insert(*url);
+                let own_locator = format!(
+                    "urn:numera-wiz:asset:{}:{}",
+                    binding.asset_id, binding.stream_index
+                );
+                let clock = (*url == own_locator.as_str())
+                    .then_some(crate::projects::PlaceSourceClock::AssetRelative);
                 (
                     PlaceSource::Registered {
                         asset_id: binding.asset_id.clone(),
                         stream_index: binding.stream_index,
                     },
                     Some(binding.content_sha256.clone()),
+                    clock,
                 )
             }
             Some("GeneratorReference.1")
@@ -434,6 +441,7 @@ pub fn parse_otio(input: OtioImportInput) -> Result<ImportedOtio> {
                         duration: available.map_or(source_range.end, |bounds| bounds.end),
                     },
                     None,
+                    None,
                 )
             }
             _ => {
@@ -450,7 +458,7 @@ pub fn parse_otio(input: OtioImportInput) -> Result<ImportedOtio> {
                 source,
                 source_range,
                 sequence_start: cursor,
-                source_clock: None,
+                source_clock,
                 collision: "reject".into(),
             },
             expected_sha256,

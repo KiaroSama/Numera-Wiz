@@ -1,7 +1,7 @@
 //! Real indexed clip rows at a fractional frame rate exercise selected exchange capture.
 use super::*;
 use nw_domain::{
-    interchange::{CutTrack, otio::export_otio},
+    interchange::{CutTrack, export_otio},
     media::{InterchangeGrid, capture_interchange_track, capture_mixed},
     time::TimeRange,
 };
@@ -108,7 +108,7 @@ pub(super) fn cases() {
             Revision(revision.0 - 1),
             frames(0, 1),
             &tracks[0],
-            InterchangeGrid::Otio,
+            InterchangeGrid::SelectedPicture,
         )
         .unwrap_err()
         .code,
@@ -133,7 +133,7 @@ pub(super) fn cases() {
             revision,
             range,
             &tracks[0],
-            InterchangeGrid::Otio,
+            InterchangeGrid::SelectedPicture,
         )
         .unwrap();
         assert_eq!(capture.tracks.len(), 1);

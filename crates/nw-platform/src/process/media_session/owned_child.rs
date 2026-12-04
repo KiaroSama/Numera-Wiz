@@ -7,10 +7,12 @@ mod windows;
 pub(super) use unix::OwnedChild;
 #[cfg(windows)]
 pub(super) use windows::OwnedChild;
-#[cfg(all(test, windows, target_arch = "x86_64"))]
-pub(super) use windows::custody_cases;
 #[cfg(all(windows, target_arch = "x86_64"))]
-pub use windows::window::{NativeWindowObservation, observe_native_window};
+pub use windows::window::{
+    NativeFrameProbe, NativeFrameReadback, NativeWindowObservation, observe_native_window,
+};
+#[cfg(all(test, windows, target_arch = "x86_64"))]
+pub(super) use windows::{custody_cases, window::readback_cases};
 
 #[cfg(windows)]
 pub(super) struct OutputReader {

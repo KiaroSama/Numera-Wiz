@@ -295,10 +295,11 @@ impl WizApp {
                     }
                 }
                 Action::Submit => {
-                    self.status = format!(
-                        "Job accepted: {}",
-                        result["job_id"].as_str().unwrap_or("unknown")
-                    );
+                    let job = result["job_id"]
+                        .as_str()
+                        .filter(|id| !id.trim().is_empty())
+                        .ok_or("Accepted job identity is missing")?;
+                    self.status = format!("Job accepted: {job}");
                     self.plan = None;
                     self.last_jobs = Instant::now() - Duration::from_secs(2);
                 }
@@ -505,7 +506,7 @@ impl WizApp {
                 self.status="Mutation acknowledgement is incomplete. Retry the exact captured intent before navigating.".into();
             } else if matches!(
                 received.action,
-                Action::CommandOutput | Action::AssetPresets
+                Action::CommandOutput | Action::AssetPresets | Action::Submit
             ) && completed
                 .as_ref()
                 .is_some_and(|pending| pending.request.idempotency_key.is_some())

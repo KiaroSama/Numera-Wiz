@@ -134,6 +134,7 @@ fn closed(entity: &EntityEnvelope, allow_mixed_semantics: bool) -> Result<()> {
                 "stream_index",
                 "media_kind",
                 "extent_verification",
+                "source_clock",
                 "locked",
             ],
             _ => return Err(unsupported("Compiler requires a known source binding kind")),
@@ -450,7 +451,7 @@ fn capture_sequence<'a, R: RenderRead>(
         } => true,
         CaptureRange::Interchange {
             track,
-            grid: mixed::InterchangeGrid::Otio,
+            grid: mixed::InterchangeGrid::SelectedPicture,
             ..
         } => {
             let indexed = capture_track_ids(read, sequence_id, sequence.track_count)?;

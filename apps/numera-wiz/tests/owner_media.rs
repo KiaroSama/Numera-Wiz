@@ -185,6 +185,8 @@ mod source_timecode;
 
 #[path = "owner_media/clip_gain_case.rs"]
 mod clip_gain_case;
+#[path = "owner_media/clock_case.rs"]
+mod clock_case;
 #[path = "owner_media/export_case.rs"]
 mod export_case;
 #[path = "owner_media/http_case.rs"]

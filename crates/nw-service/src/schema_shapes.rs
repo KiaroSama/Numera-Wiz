@@ -326,11 +326,31 @@ pub(super) fn project_family_result_schemas_are_published_and_self_contained() {
         keys.extend(extra);
         let optional: &[&str] = match name {
             "BinEntity" | "SequenceEntity" | "ClipEntity" | "SolidSourceEntity" => &["label_id"],
-            "RegisteredSourceEntity" => &["scene_range", "label_id"],
+            "RegisteredSourceEntity" => &["scene_range", "source_clock", "label_id"],
             "SequenceMarkerEntity" => &["comment", "marker_kind"],
             _ => &[],
         };
         fields_with_optional(inspect, node, &keys, optional);
+        if name == "TrackEntity" {
+            let mut gained_keys = keys.clone();
+            gained_keys.push("gain_centidb");
+            let gained = &defs["GainedTrackEntity"];
+            fields(inspect, gained, &gained_keys);
+            assert_eq!(gained["properties"]["kind"]["const"], "audio");
+            assert_eq!(gained["properties"]["kind_version"]["const"], 2);
+            assert_eq!(gained["properties"]["envelope_version"]["const"], 1);
+            assert_eq!(
+                gained["properties"]["gain_centidb"],
+                serde_json::json!({"type":"integer","minimum":-9600,"maximum":2400,"not":{"const":0}})
+            );
+            assert!(
+                defs["Entity"]["anyOf"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|branch| { branch["$ref"] == "#/$defs/GainedTrackEntity" })
+            );
+        }
         if name == "ClipEntity" {
             let mut effected_keys = keys.clone();
             effected_keys.push("picture_effects");
@@ -410,6 +430,24 @@ pub(super) fn project_family_result_schemas_are_published_and_self_contained() {
     assert_eq!(
         defs["SolidSourceEntity"]["properties"]["source_kind"]["const"],
         "solid_color"
+    );
+    let clock = &defs["RegisteredSourceClock"];
+    fields_with_optional(
+        inspect,
+        clock,
+        &[
+            "version",
+            "axis",
+            "time_base",
+            "asset_origin",
+            "stream_start",
+        ],
+        &["stream_end"],
+    );
+    assert_eq!(clock["properties"]["version"]["const"], 1);
+    assert_eq!(
+        clock["properties"]["axis"]["enum"],
+        serde_json::json!(["original_pts", "asset_relative"])
     );
     assert_eq!(
         defs["RegisteredSourceEntity"]["properties"]["source_kind"]["const"],
@@ -491,6 +529,7 @@ pub(super) fn project_family_result_schemas_are_published_and_self_contained() {
     ];
     for (id, created_keys, noop) in [
         ("bins.add", vec!["bin_id"], false),
+        (nw_domain::projects::BIN_UPDATE, vec!["bin_id"], true),
         ("sequences.create", vec!["sequence_id", "tracks"], false),
         (
             nw_domain::projects::subsequence::COMMAND,

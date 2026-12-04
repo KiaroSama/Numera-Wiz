@@ -52,6 +52,13 @@ impl WizApp {
                 if let Some(asset) = source["asset_id"].as_str() {
                     ui.label(format!("Original registered asset: {asset}"));
                     ui.label(format!("Physical stream: {}", source["stream_index"]));
+                    if let Some(axis) = match source["source_clock"]["axis"].as_str() {
+                        Some("original_pts") => Some("original presentation time"),
+                        Some("asset_relative") => Some("asset-relative time"),
+                        _ => None,
+                    } {
+                        ui.small(format!("Range clock: {axis}"));
+                    }
                 }
             }
             ui.separator();

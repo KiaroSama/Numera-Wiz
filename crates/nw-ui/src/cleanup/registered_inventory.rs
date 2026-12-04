@@ -8,11 +8,17 @@ use std::sync::{Arc, Mutex};
 
 type SaveResult = Arc<Mutex<Option<Result<String, String>>>>;
 
+struct PendingSave {
+    asset_id: String,
+    source_sha256: String,
+    result: SaveResult,
+}
+
 #[derive(Default)]
 pub(crate) struct InventoryReport {
     format: Format,
     document: Option<InlineDocument>,
-    pending_save: Option<SaveResult>,
+    pending_save: Option<PendingSave>,
     notice: Option<String>,
 }
 
@@ -20,6 +26,14 @@ impl InventoryReport {
     pub(crate) fn reset_source(&mut self) {
         self.format = Format::default();
         self.document = None;
+        self.notice = None;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn prepared_sha256(&self) -> Option<&str> {
+        self.document
+            .as_ref()
+            .map(|document| document.sha256.as_str())
     }
 
     pub(crate) fn save_notice(&self) -> Option<&str> {
@@ -29,13 +43,22 @@ impl InventoryReport {
 
 impl WizApp {
     pub(crate) fn receive_inventory_save(&mut self) {
-        let saved = self
-            .inventory_report
-            .pending_save
-            .as_ref()
-            .and_then(|slot| slot.lock().ok()?.take());
-        if let Some(saved) = saved {
-            self.inventory_report.pending_save = None;
+        let Some(pending) = self.inventory_report.pending_save.as_ref() else {
+            return;
+        };
+        let Some(saved) = pending
+            .result
+            .lock()
+            .ok()
+            .and_then(|mut result| result.take())
+        else {
+            return;
+        };
+        let current = self.selected_asset().is_some_and(|asset| {
+            asset.id == pending.asset_id && asset.identity.sha256 == pending.source_sha256
+        });
+        self.inventory_report.pending_save = None;
+        if current {
             self.inventory_report.notice = Some(match saved {
                 Ok(destination) => format!("Saved verified file to {destination}"),
                 Err(error) => error,
@@ -104,11 +127,18 @@ impl WizApp {
         if !self.request_idle() || self.inventory_report.pending_save.is_some() {
             return;
         }
-        let Some(document) = self.inventory_report.document.clone() else {
+        let (Some(asset), Some(document)) = (
+            self.selected_asset(),
+            self.inventory_report.document.clone(),
+        ) else {
             return;
         };
         let slot = Arc::new(Mutex::new(None));
-        self.inventory_report.pending_save = Some(slot.clone());
+        self.inventory_report.pending_save = Some(PendingSave {
+            asset_id: asset.id.clone(),
+            source_sha256: asset.identity.sha256.clone(),
+            result: slot.clone(),
+        });
         self.inventory_report.notice = None;
         let ctx = ctx.clone();
         self.client.save_inline_document(

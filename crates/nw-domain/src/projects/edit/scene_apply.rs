@@ -11,10 +11,14 @@ pub(super) fn apply<R: ProjectRead>(
 ) -> Result<serde_json::Value> {
     let clip: Clip = edit.get(clip_id)?.payload("clip")?;
     let track = edit.clip_context(&clip)?;
-    if clip.source_range.start < Rational::ZERO {
-        return Err(invalid(
-            "Scene edits require a clip on the asset-relative source clock",
-        ));
+    if clip.source_range.start < Rational::ZERO
+        && !matches!(
+            edit.get(&clip.source_id)?.payload::<SourceBinding>("source_binding")?,
+            SourceBinding::Registered { source_clock: Some(clock), .. }
+                if clock.axis == source_clock::Axis::OriginalPts
+        )
+    {
+        return Err(source_clock::review_required());
     }
     let mut positions = Vec::with_capacity(source_offsets.len());
     for &offset in source_offsets {

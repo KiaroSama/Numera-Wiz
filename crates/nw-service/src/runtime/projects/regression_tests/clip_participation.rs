@@ -141,6 +141,16 @@ pub(super) async fn cases() {
     f.accept(f.request("history.redo", "redo-enable-toggle", json!({})))
         .await;
     assert_eq!(observed.map(|id| f.raw(id)), expected);
+    let current_revision = || {
+        f.service
+            .store
+            .project_read(f.project.as_str())
+            .unwrap()
+            .header()
+            .revision
+    };
+    let revision_before_replay = current_revision();
+    let history_before_replay = f.history_hash();
     let replay = f
         .service
         .dispatch(f.context.clone(), accepted_request)
@@ -148,5 +158,7 @@ pub(super) async fn cases() {
     assert!(replay.ok, "{:?}", replay.error);
     assert_eq!(replay.receipt_id, accepted.receipt_id);
     assert_eq!(replay.result, accepted.result);
+    assert_eq!(current_revision(), revision_before_replay);
+    assert_eq!(f.history_hash(), history_before_replay);
     assert_eq!(visible(), BTreeSet::from([second.clone()]));
 }

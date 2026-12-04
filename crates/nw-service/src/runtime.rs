@@ -210,12 +210,6 @@ impl Service {
     ) -> Result<Response> {
         request.validate()?;
         let _admission = self.command_admission(&request.command.id)?;
-        if ["maintenance.plan", "maintenance.migrate"].contains(&request.command.id.as_str()) {
-            self.snapshots
-                .lock()
-                .map_err(|_| lock_error())?
-                .clear_project_reads();
-        }
         let descriptor = commands::descriptor(&request.command.id)
             .ok_or_else(|| DomainError::new("UNKNOWN_COMMAND", "Unregistered command"))?;
         let durable = matches!(descriptor.state_class, StateClass::DurableMutation);
@@ -235,6 +229,10 @@ impl Service {
                 && policy.is_none()
                 && !self.execution_quarantined.load(Ordering::Acquire)
             {
+                self.snapshots
+                    .lock()
+                    .map_err(|_| lock_error())?
+                    .clear_project_reads();
                 self.store
                     .recover_migration(&self.root_lease, || self.clock.now())?;
             }
@@ -303,6 +301,7 @@ impl Service {
                 nw_domain::cover_edit::REPLACE,
                 nw_domain::scene_analysis::COMMAND,
                 "media.analyze.audio_tracks",
+                nw_domain::projects::frame_match::COMMAND,
                 nw_domain::projects::reverse_match::COMMAND,
                 nw_domain::projects::source_availability::COMMAND,
                 "media.preview_frame",

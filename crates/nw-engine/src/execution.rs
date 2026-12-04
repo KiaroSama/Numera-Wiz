@@ -334,8 +334,14 @@ impl Engine {
                 )
                 .await;
                 if let Err(error) = ticket.finish(process) {
-                    let (_, retained) = staging.keep().map_err(|e| io_error(e.error))?;
-                    tracing::warn!(target: "nw_engine", staging=%retained.display(),"Owned staging retained after process failure; no output was published");
+                    match staging.keep() {
+                        Ok((_, retained)) => {
+                            tracing::warn!(target: "nw_engine", staging=%retained.display(),"Owned staging retained after process failure; no output was published");
+                        }
+                        Err(retention) => {
+                            tracing::warn!(target: "nw_engine", error=%retention.error,"Could not retain owned staging after process failure");
+                        }
+                    }
                     return Err(error);
                 }
             }
@@ -381,8 +387,13 @@ impl Engine {
             let token = cancel.clone();
             blocking(move || sidecar.verify(&token)).await?;
         }
-        staging.as_file().sync_all().map_err(io_error)?;
-        if staging.as_file().metadata().map_err(io_error)?.len() == 0 {
+        let owned_stage = staging.as_file().try_clone().map_err(io_error)?;
+        let staged_bytes = blocking(move || {
+            owned_stage.sync_all().map_err(io_error)?;
+            Ok(owned_stage.metadata().map_err(io_error)?.len())
+        })
+        .await?;
+        if staged_bytes == 0 {
             return Err(DomainError::new(
                 "VERIFICATION_FAILED",
                 "This attempt produced no new staging bytes",

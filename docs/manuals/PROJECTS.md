@@ -1576,6 +1576,14 @@ the earliest audio or picture start. For manual entry, choose **Source times
 relative to asset start**, pass `--asset-relative` in the CLI, or supply
 `source_clock: "asset_relative"` to `clips.place`. With the setting off, manual
 entry uses the original presentation clock and accepts signed timestamps.
+A placement on a verified nonzero source origin keeps its entered range and
+records the range clock in its source binding. The clip details show that clock.
+Preview and export translate the range to the same physical original frame or
+audio sample. Slip and other source-window extensions check the declared stream
+interval for each linked clip. If an older clip returns
+`SOURCE_CLOCK_REVIEW_REQUIRED`, inspect the original timestamps and place the
+source again using the intended clock. Existing project and history bytes stay
+intact.
 Registration and placement require the current asset
 and native source rights. The binding captures asset ID, content/probe digests,
 physical index and media kind; `extent_verification:"pending"` is not decoded

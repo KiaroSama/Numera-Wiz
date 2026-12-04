@@ -545,6 +545,7 @@ fn mixed_track_capture_preserves_original_clocks_and_rows() {
                     media_kind: kind,
                     extent_verification: "pending".into(),
                     scene_range: None,
+                    source_clock: None,
                 },
             ),
             false,
@@ -622,6 +623,7 @@ fn mixed_track_capture_preserves_original_clocks_and_rows() {
                 probe_sha256,
                 stream_index,
                 media_kind,
+                ..
             } = &clip.source
             else {
                 panic!("Expected a registered occurrence");

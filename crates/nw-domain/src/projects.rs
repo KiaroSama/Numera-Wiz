@@ -33,6 +33,7 @@ pub use persisted_records::{
 pub mod relink;
 pub mod reverse_match;
 pub mod source_availability;
+pub mod source_clock;
 pub mod source_timecode;
 pub mod subsequence;
 pub mod through_edits;
@@ -313,6 +314,8 @@ pub enum SourceBinding {
         extent_verification: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         scene_range: Option<SourceSpan>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        source_clock: Option<source_clock::RegisteredClock>,
     },
 }
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]

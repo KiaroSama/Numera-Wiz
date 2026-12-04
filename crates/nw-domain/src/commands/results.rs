@@ -236,7 +236,8 @@ pub(super) fn result_schema(id: &str) -> Option<Value> {
                 .expect("schema"),
         ),
         "sequences.inspect" => Some(contracts::inspect(true)),
-        "bins.add" | crate::projects::BIN_UPDATE => Some(contracts::edit(EditResult::Bin)),
+        "bins.add" => Some(contracts::edit(EditResult::Bin)),
+        crate::projects::BIN_UPDATE => Some(contracts::edit(EditResult::BinUpdate)),
         "sequences.create" | crate::projects::subsequence::COMMAND => {
             Some(contracts::edit(EditResult::Sequence))
         }

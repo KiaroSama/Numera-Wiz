@@ -156,6 +156,9 @@ pub fn inline_document(command: &str, result: &Value) -> Result<Option<InlineDoc
             "Inline result does not match its byte count or SHA-256",
         ));
     }
+    if filename == "frame.png" && !bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        return Err(invalid("The inline frame is not encoded as PNG"));
+    }
     Ok(Some(InlineDocument {
         filename: filename.into(),
         bytes,
@@ -194,13 +197,10 @@ pub fn inline_document_for_request(
             return Err(mismatch());
         }
         let document = inline_document(&request.command.id, result)?.ok_or_else(mismatch)?;
-        let matches_encoding = if still {
-            document.bytes.starts_with(b"\x89PNG\r\n\x1a\n")
-        } else {
-            document.bytes.starts_with(b"RIFF")
-                && document.bytes.get(8..12) == Some(b"WAVE".as_slice())
-        };
-        if !matches_encoding {
+        if !still
+            && (!document.bytes.starts_with(b"RIFF")
+                || document.bytes.get(8..12) != Some(b"WAVE".as_slice()))
+        {
             return Err(mismatch());
         }
         return Ok(Some(document));
@@ -305,8 +305,9 @@ pub(super) fn observation_saves_keep_the_captured_media_type() {
         commands::Request,
         media::AudioLayout,
         preview::{
-            AudioEncoding, AudioObservationInput, AudioTarget, Delivery, OBSERVE_COMMAND,
-            ObserveInput, PNG_MIME_TYPE, SampleRange, SourcePolicy, WAVE_MIME_TYPE,
+            AudioEncoding, AudioObservationInput, AudioTarget, Delivery, FRAME_EXPORT_COMMAND,
+            OBSERVE_COMMAND, ObserveInput, PNG_MIME_TYPE, SampleRange, SourcePolicy,
+            WAVE_MIME_TYPE,
         },
     };
     use base64::{Engine as _, engine::general_purpose::STANDARD};
@@ -374,6 +375,33 @@ pub(super) fn observation_saves_keep_the_captured_media_type() {
     }
     let mislabeled = result("png_base64", PNG_MIME_TYPE, wave);
     assert!(inline_document_for_request(&still, &mislabeled).is_err());
+    let frame = Request::query(FRAME_EXPORT_COMMAND, json!({}));
+    let saved = inline_document_for_request(&frame, &png_result)
+        .unwrap()
+        .unwrap();
+    assert_eq!(saved.filename, "frame.png");
+    assert_eq!(saved.bytes.as_slice(), png);
+    assert_eq!(
+        inline_document(FRAME_EXPORT_COMMAND, &mislabeled)
+            .err()
+            .unwrap()
+            .code,
+        "INVALID_RESPONSE"
+    );
+    for (field, change) in [
+        ("encoded_byte_count", json!(png.len() + 1)),
+        ("encoded_sha256", json!(hash(wave))),
+    ] {
+        let mut wrong = png_result.clone();
+        wrong["metadata"][field] = change;
+        assert_eq!(
+            inline_document_for_request(&frame, &wrong)
+                .err()
+                .unwrap()
+                .code,
+            "ARTIFACT_CHANGED"
+        );
+    }
     let mut ambiguous = png_result;
     ambiguous["audio_base64"] = wave_result["audio_base64"].clone();
     assert!(inline_document_for_request(&still, &ambiguous).is_err());

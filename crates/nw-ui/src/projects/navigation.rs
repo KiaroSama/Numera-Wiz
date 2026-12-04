@@ -272,6 +272,13 @@ impl WizApp {
             return Ok(false);
         }
         let restoration = group.view.clone();
+        if action.phase == Phase::Clip
+            && let Some(clip) = &restoration.clip
+            && let Some(selection) = self.projects.clip_selection.as_mut()
+            && selection.matches(group)
+        {
+            selection.seeds.remove(clip);
+        }
         if action.phase == Phase::Sequence {
             group.view.sequence = None;
             group.sequence = None;

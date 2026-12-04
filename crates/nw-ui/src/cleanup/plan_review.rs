@@ -314,7 +314,9 @@ impl WizApp {
                     }
                     ui.small(format!("Plan {}", plan.id));
                     ui.monospace(&plan.hash);
-                    ui.small(format!("Source SHA-256: {}", plan.source_sha256));
+                    if !plan.source_sha256.is_empty() {
+                        ui.small(format!("Source SHA-256: {}", plan.source_sha256));
+                    }
                     ui.small(format!(
                         "{} SHA-256: {}",
                         plan.ffmpeg.file_name, plan.ffmpeg.sha256

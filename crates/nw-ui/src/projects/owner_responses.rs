@@ -465,11 +465,10 @@ impl WizApp {
                     .group
                     .as_ref()
                     .ok_or("No displayed sequence for markers")?;
+                verify(group, request, &result)?;
                 let page: SnapshotPage<MarkerSummary> =
                     serde_json::from_value(result).map_err(|error| error.to_string())?;
-                if page.schema_version != 1
-                    || page.projection != "marker_page"
-                    || page.project_revision.as_deref() != Some(group.key.revision.as_str())
+                if page.projection != "marker_page"
                     || group.view.sequence.as_deref() != request.params["sequence_id"].as_str()
                     || page.items.len() > 32
                 {

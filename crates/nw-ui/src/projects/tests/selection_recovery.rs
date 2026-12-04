@@ -475,7 +475,15 @@ fn selected_track_and_clip_recovery() {
 
     let (mut app, port, ctx) = selected_sequence_created();
     let mut view = app.projects.group.as_ref().unwrap().view.clone();
-    view.clip = Some(selected_clip_id(128));
+    let missing = selected_clip_id(128);
+    let surviving = selected_clip_id(0);
+    view.clip = Some(missing.clone());
+    app.projects.clip_selection = Some(ClipSelection {
+        project: PROJECT.into(),
+        sequence: SELECT_SEQUENCE.into(),
+        revision: "1".into(),
+        seeds: BTreeSet::from([surviving.clone(), missing.clone()]),
+    });
     app.project_reselect(view, &ctx);
     selected_prefix(
         &mut app,
@@ -505,7 +513,15 @@ fn selected_track_and_clip_recovery() {
     assert!(app.project_ready() && port.empty());
     assert!(group.sequence.is_some() && group.track.is_some());
     assert!(group.view.clip.is_none() && group.clip.is_none() && group.source.is_none());
-    assert_eq!(group.viewport.items[0].id.as_str(), selected_clip_id(0));
+    assert_eq!(group.viewport.items[0].id.as_str(), surviving);
+    assert_eq!(
+        app.project_clip_ids_for_navigation(group),
+        Some(vec![surviving])
+    );
+    assert_eq!(
+        app.projects.restoration.as_ref().unwrap().1.clip.as_deref(),
+        Some(missing.as_str())
+    );
     assert_eq!(app.projects.handles[0].bindings.len(), bindings);
     app.project_refresh(&ctx);
     selected_prefix(

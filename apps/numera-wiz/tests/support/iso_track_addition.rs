@@ -242,13 +242,21 @@ async fn serve_http(cli: &Cli, root: &Path) -> (Peer, tokio::process::Child) {
 }
 
 async fn verify_avc(cli: &Cli, scope: &str, root: &Path, audio: &Path, subtitle: &Path) {
-    accepted(cli, scope, "f05-avc-profile", "access.profiles.put", json!({
-        "name":PROFILE,"expected_revision":null,"enabled":true,"mode":"operate",
-        "owned_object_access":true,"allowed_command_ids":[
-            "access.replay_scope.create","assets.register","streams.add","jobs.submit","jobs.inspect"
-        ],
-        "object_grants":[],"read_roots":[root,subtitle.parent().unwrap()],"write_roots":[root]
-    })).await;
+    accepted(
+        cli,
+        scope,
+        "f05-avc-profile",
+        "access.profiles.put",
+        json!({
+            "name":PROFILE,"expected_revision":null,"enabled":true,"mode":"operate",
+            "owned_object_access":true,"allowed_command_ids":[
+                "access.replay_scope.create","assets.register","streams.add","streams.replace",
+                "jobs.submit","jobs.inspect"
+            ],
+            "object_grants":[],"read_roots":[root,subtitle.parent().unwrap()],"write_roots":[root]
+        }),
+    )
+    .await;
     let mut command = cli.command();
     command.args(["bridge", "--access-profile", PROFILE]);
     let stdio = ().serve(TokioChildProcess::new(command).unwrap()).await.unwrap();
@@ -307,6 +315,7 @@ async fn verify_avc(cli: &Cli, scope: &str, root: &Path, audio: &Path, subtitle:
     assert_eq!(opened["added_tracks"], reviewed["added_tracks"]);
     assert_eq!(reviewed["added_tracks"][0]["first_output_index"], 1);
     assert!(!output.exists());
+    let replacement = review_avc_replacement(cli, root, &stdio, &http, &params, &reviewed).await;
 
     let m4v_dest = root.join("refused-avc.m4v");
     for (key, value) in [
@@ -343,7 +352,7 @@ async fn verify_avc(cli: &Cli, scope: &str, root: &Path, audio: &Path, subtitle:
     let job = call!(
         http,
         "jobs.submit",
-        json!({"plan_id":reviewed["id"],"plan_hash":reviewed["hash"]}),
+        json!({"plan_id":replacement["id"],"plan_hash":replacement["hash"]}),
         json!({"replay_scope":http_scope["replay_scope"],"idempotency_key":"f05-h264-aac-copy"})
     );
     succeeded(cli, &job).await;
@@ -373,4 +382,45 @@ async fn verify_avc(cli: &Cli, scope: &str, root: &Path, audio: &Path, subtitle:
     http.cancel().await.unwrap();
     server.kill().await.unwrap();
     stdio.cancel().await.unwrap();
+}
+
+async fn review_avc_replacement(
+    cli: &Cli,
+    root: &Path,
+    stdio: &Peer,
+    http: &Peer,
+    params: &Value,
+    appended: &Value,
+) -> Value {
+    let mut preserving = params.clone();
+    preserving["metadata"] = json!("preserve");
+    let request = root.join("replace-avc.json");
+    std::fs::write(&request, serde_json::to_vec(&preserving).unwrap()).unwrap();
+    let (typed, status) = cli
+        .human(&[
+            "--access-profile",
+            PROFILE,
+            "streams",
+            "replace",
+            "--file",
+            request.to_str().unwrap(),
+        ])
+        .await;
+    assert_eq!(status, 0, "{typed}");
+    assert!(typed["receipt_id"].is_null());
+    let opened = call!(stdio, "streams.replace", preserving.clone(), json!({}));
+    let reviewed = call!(http, "streams.replace", preserving.clone(), json!({}));
+    for replacement in [&typed["result"], &opened, &reviewed] {
+        assert_eq!(replacement["hash"], appended["hash"]);
+        assert_eq!(replacement["added_tracks"], appended["added_tracks"]);
+    }
+
+    let stripped = root.join("refused-strip-global-avc.mp4");
+    preserving["metadata"] = json!("strip_global");
+    preserving["output"] = json!(stripped);
+    let rejected = sdk!(http, "streams.replace", preserving, json!({}));
+    assert_eq!(rejected["error"]["code"], "INCOMPATIBLE_PRESERVATION");
+    assert!(rejected["result"].is_null());
+    assert!(!stripped.exists());
+    reviewed
 }

@@ -1,6 +1,6 @@
 //! Separately framed review contract for registered mixed media.
 use super::*;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -99,6 +99,7 @@ fn source_set(capture: &MixedCapture, sources: &[BoundSource]) -> Result<()> {
                 probe_sha256,
                 stream_index,
                 media_kind,
+                ..
             } = &clip.source
             else {
                 return None;
@@ -113,6 +114,7 @@ fn source_set(capture: &MixedCapture, sources: &[BoundSource]) -> Result<()> {
         })
         .collect::<BTreeSet<_>>();
     let mut keys = BTreeSet::new();
+    let mut physical = BTreeMap::new();
     let mut last = None;
     for source in sources {
         projects::validate_id(&source.asset_id)?;
@@ -131,6 +133,7 @@ fn source_set(capture: &MixedCapture, sources: &[BoundSource]) -> Result<()> {
             ));
         }
         last = Some(key);
+        physical.insert(key, source);
         keys.insert((
             key.0,
             key.1,
@@ -143,6 +146,36 @@ fn source_set(capture: &MixedCapture, sources: &[BoundSource]) -> Result<()> {
         return Err(invalid(
             "Registered bindings differ from the captured source set",
         ));
+    }
+    for clip in capture.tracks.iter().flat_map(|track| &track.clips) {
+        let OccurrenceSource::Registered {
+            asset_id,
+            stream_index,
+            source_clock: Some(clock),
+            ..
+        } = &clip.source
+        else {
+            continue;
+        };
+        let binding = physical
+            .get(&(asset_id.as_str(), *stream_index))
+            .ok_or_else(|| invalid("Registered capture has no bound physical clock"))?;
+        if clock.asset_origin != binding.asset_origin
+            || clock.stream_start != binding.stream_start
+            || clock.time_base != binding.time_base
+        {
+            return Err(invalid(
+                "Registered capture and bound physical clocks differ",
+            ));
+        }
+        projects::source_clock::RegisteredClock {
+            axis: projects::source_clock::Axis::AssetRelative,
+            ..*clock
+        }
+        .relative_window(projects::SourceSpan {
+            start: clip.source_range.start,
+            end: clip.source_range.end,
+        })?;
     }
     Ok(())
 }

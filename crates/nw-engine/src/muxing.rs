@@ -93,7 +93,8 @@ pub(super) fn lower_remux(
     resolution: &mux::CleanResolution,
     profile: OutputProfile,
 ) -> Result<Vec<String>> {
-    lower_with_additions(asset, resolution, profile, &[])
+    // Specialized routes retain their independently reviewed argument profiles.
+    lower_legacy_remux(asset, resolution, profile, &[])
 }
 
 pub(super) fn lower_with_additions(
@@ -102,6 +103,26 @@ pub(super) fn lower_with_additions(
     profile: OutputProfile,
     additions: &[nw_domain::track_append::AddedInput],
 ) -> Result<Vec<String>> {
+    remux_arguments(asset, resolution, profile, additions, true)
+}
+
+pub(super) fn lower_legacy_remux(
+    asset: &Asset,
+    resolution: &mux::CleanResolution,
+    profile: OutputProfile,
+    additions: &[nw_domain::track_append::AddedInput],
+) -> Result<Vec<String>> {
+    remux_arguments(asset, resolution, profile, additions, false)
+}
+
+fn remux_arguments(
+    asset: &Asset,
+    resolution: &mux::CleanResolution,
+    profile: OutputProfile,
+    additions: &[nw_domain::track_append::AddedInput],
+    timestamp_on_output: bool,
+) -> Result<Vec<String>> {
+    const KEEP_TIMESTAMPS: [&str; 2] = ["-avoid_negative_ts", "disabled"];
     let demuxer = admission::frozen_demuxer(&asset.probe.format)?;
     let mut args = [
         "-hide_banner",
@@ -117,11 +138,12 @@ pub(super) fn lower_with_additions(
         "67108864",
         "-y",
         "-copyts",
-        "-avoid_negative_ts",
-        "disabled",
     ]
     .map(String::from)
     .to_vec();
+    if !timestamp_on_output {
+        args.extend(KEEP_TIMESTAMPS.map(String::from));
+    }
     args.extend(admission::options(demuxer));
     args.extend(["-i".into(), "fd:".into()]);
     for (index, added) in additions.iter().enumerate() {
@@ -267,6 +289,9 @@ pub(super) fn lower_with_additions(
             "-video_track_timescale".into(),
             timescale.to_string(),
         ]);
+    }
+    if timestamp_on_output {
+        args.extend(KEEP_TIMESTAMPS.map(String::from));
     }
     args.extend([
         "-f".into(),

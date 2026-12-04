@@ -2,7 +2,9 @@
 use crate::{
     DomainError, Result,
     media::{MixedCapture, OccurrenceSource},
-    projects::{EntityId, PlaceInput, PlaceSource, SourceSpan, TrackKind, grid_tick, hash},
+    projects::{
+        EntityId, PlaceInput, PlaceSource, PlaceSourceClock, SourceSpan, TrackKind, grid_tick, hash,
+    },
     time::{Rational, TimeRange},
 };
 use std::{
@@ -95,6 +97,10 @@ fn frame(time: Rational, rate: Rational) -> Result<u64> {
     grid_tick(time, rate).map_err(|_| unsupported("xmeml boundaries must be on their frame grid"))
 }
 
+fn numera_locator(asset_id: &str, stream_index: u32) -> String {
+    format!("file://localhost/__numera_wiz_assets__/{asset_id}/{stream_index}")
+}
+
 pub fn export(capture: &MixedCapture, track_id: &EntityId) -> Result<OtioExport> {
     super::require_opaque_exchange(capture)?;
     capture.range.validate()?;
@@ -165,8 +171,7 @@ pub fn export(capture: &MixedCapture, track_id: &EntityId) -> Result<OtioExport>
         let end = frame(record.end.checked_sub(capture.range.start)?, rate)?;
         let source_in = frame(source.start, rate)?;
         let source_out = frame(source.end, rate)?;
-        let target_url =
-            format!("file://localhost/__numera_wiz_assets__/{asset_id}/{stream_index}");
+        let target_url = numera_locator(asset_id, *stream_index);
         let binding = OtioSource {
             target_url: target_url.clone(),
             asset_id: asset_id.clone(),
@@ -354,7 +359,8 @@ pub fn import(input: OtioImportInput) -> Result<ImportedOtio> {
                 },
                 source_range,
                 sequence_start: record_start,
-                source_clock: None,
+                source_clock: (url == numera_locator(&binding.asset_id, binding.stream_index))
+                    .then_some(PlaceSourceClock::AssetRelative),
                 collision: "reject".into(),
             },
             Some(binding.content_sha256.clone()),

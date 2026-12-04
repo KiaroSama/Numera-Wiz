@@ -8,6 +8,7 @@ pub(super) struct ObservedReport {
     pub(super) response: Value,
     pub(super) project_id: Option<String>,
     pub(super) expected_revision: Option<String>,
+    pub(super) contribution_input: Option<Value>,
 }
 #[derive(Default)]
 pub(super) struct ObservedState {
@@ -75,6 +76,15 @@ async fn observe_reports(
                         value["project"]["expected_revision"]
                             .as_str()
                             .map(str::to_owned),
+                        (projects_enabled
+                            && command == nw_domain::projects::clip_participation::COMMAND)
+                            .then(|| {
+                                json!({
+                                    "clip_ids": value["params"]["clip_ids"],
+                                    "enabled": value["params"]["enabled"],
+                                    "link_policy": value["params"]["link_policy"],
+                                })
+                            }),
                     )
                 })
             } else {
@@ -83,7 +93,9 @@ async fn observe_reports(
         });
     let request = Request::from_parts(parts, axum::body::Body::from(bytes));
     let response = next.run(request).await;
-    let Some((command_id, request_id, project_id, expected_revision)) = report_id else {
+    let Some((command_id, request_id, project_id, expected_revision, contribution_input)) =
+        report_id
+    else {
         return response;
     };
     // This test-only wire observer records the actual canonical response,
@@ -133,6 +145,7 @@ async fn observe_reports(
                 response: result,
                 project_id,
                 expected_revision,
+                contribution_input,
             });
         }
     }

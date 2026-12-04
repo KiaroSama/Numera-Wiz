@@ -52,8 +52,13 @@ impl Service {
                     )
                 })?;
                 let read = self.read_project(&context, &project.id, ObjectAction::Read)?;
-                let grid = if request.command.id == "interchange.otio.export" {
-                    InterchangeGrid::Otio
+                let grid = if matches!(
+                    request.command.id.as_str(),
+                    "interchange.otio.export"
+                        | "interchange.fcp7.export"
+                        | "interchange.fcpxml.export"
+                ) {
+                    InterchangeGrid::SelectedPicture
                 } else {
                     InterchangeGrid::Mixed
                 };

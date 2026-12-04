@@ -213,6 +213,8 @@ pub struct WizApp {
     projects: projects::ProjectsUi,
     command_workspace: command_workspace::CommandWorkspace,
     event_window: presentation_events::EventWindow,
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    native_startup_frame: Option<workspace::NativeStartupFrame>,
 }
 impl WizApp {
     pub fn new(
@@ -251,6 +253,8 @@ impl WizApp {
             session,
             command_workspace: command_workspace::CommandWorkspace::default(),
             event_window: presentation_events::EventWindow::default(),
+            #[cfg(all(windows, target_arch = "x86_64"))]
+            native_startup_frame: None,
             sequence: 0,
             inbox: Arc::new(Mutex::new(None)),
             pending: None,

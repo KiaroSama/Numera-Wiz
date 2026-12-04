@@ -1,9 +1,9 @@
 //! Freeze and validate reviewed stream-copy plans and their authorization.
 use super::{
     Engine, admit_matroska, audio_edit, audio_normalization, avc_export, cover_add, cover_edit,
-    lower_remux, lower_with_additions, media_join, output_profile::OutputProfile, packet_cut,
-    plan_digest, publication::reviewed_parent, registered_object, subtitle_burn, track_append,
-    video_retime, video_signaling,
+    lower_with_additions, media_join, muxing::lower_legacy_remux, output_profile::OutputProfile,
+    packet_cut, plan_digest, publication::reviewed_parent, registered_object, subrip_extract,
+    subtitle_burn, track_append, video_retime, video_signaling,
 };
 use nw_domain::{
     DomainError, Result,
@@ -63,25 +63,28 @@ impl Engine {
         creator: &str,
         now: u64,
     ) -> Result<Plan> {
-        if !output
-            .extension()
-            .and_then(|value| value.to_str())
-            .is_some_and(|value| {
-                value.eq_ignore_ascii_case("mkv") || value.eq_ignore_ascii_case("mka")
-            })
-        {
-            return Err(DomainError::new(
-                "CONTAINER_UNQUALIFIED",
-                "Select a .mkv output, or .mka for audio-only extraction",
-            ));
-        }
+        let profile = match OutputProfile::from_output(output) {
+            Ok(profile @ (OutputProfile::Matroska | OutputProfile::SubRip)) => profile,
+            _ => {
+                return Err(DomainError::new(
+                    "CONTAINER_UNQUALIFIED",
+                    "Select .mkv, .mka for audio, or .srt for original SubRip subtitles",
+                ));
+            }
+        };
         self.review_stream_copy(
             asset,
             output,
             nw_domain::file_times::FileTimeRequest::default(),
             creator,
             now,
-            |streams| mux::extract_one(streams, stream_index),
+            |streams| {
+                if profile == OutputProfile::SubRip {
+                    subrip_extract::resolve(streams, stream_index)
+                } else {
+                    mux::extract_one(streams, stream_index)
+                }
+            },
         )
     }
 
@@ -180,7 +183,7 @@ impl Engine {
             ));
         }
         let args = if resolution.action == CleanAction::Remux {
-            lower_remux(&asset, &resolution, profile)?
+            lower_with_additions(&asset, &resolution, profile, &[])?
         } else {
             vec![]
         };
@@ -345,7 +348,17 @@ impl Engine {
             } else if !plan.audio_normalization.is_empty() {
                 audio_normalization::invocation(plan, profile)?
             } else {
-                lower_with_additions(&plan.source, &plan.resolution, profile, &plan.added_tracks)?
+                let current = lower_with_additions(
+                    &plan.source,
+                    &plan.resolution,
+                    profile,
+                    &plan.added_tracks,
+                )?;
+                if plan.argv_template == current {
+                    current
+                } else {
+                    lower_legacy_remux(&plan.source, &plan.resolution, profile, &plan.added_tracks)?
+                }
             };
             if plan.argv_template != expected {
                 return Err(DomainError::new(

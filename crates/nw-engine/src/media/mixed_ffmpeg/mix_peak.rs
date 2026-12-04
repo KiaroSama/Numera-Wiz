@@ -9,6 +9,13 @@ use nw_domain::{
 
 const ASTATS: &str = "astats@numera_mix_peak=metadata=0:reset=0:measure_perchannel=none:measure_overall=Peak_level+RMS_level+Number_of_samples";
 
+fn deadline_exceeded() -> DomainError {
+    DomainError::new(
+        "PROCESS_TIMEOUT",
+        "Mix peak review exceeded its complete deadline",
+    )
+}
+
 impl Engine {
     pub async fn review_mix_peak(
         &self,
@@ -24,7 +31,7 @@ impl Engine {
             || capture.sequence_id != input.sequence_id
             || capture.range != input.range
             || capture.settings.sample_rate != SAMPLE_RATE
-            || capture.settings.audio_layout != AudioLayout::Stereo
+            || !matches!(capture.settings.audio_layout, AudioLayout::Stereo)
             || assets.len() > MAX_ORIGINALS
         {
             return Err(invalid(
@@ -42,12 +49,7 @@ impl Engine {
             deadline
                 .checked_sub(started.elapsed())
                 .filter(|left| !left.is_zero())
-                .ok_or_else(|| {
-                    DomainError::new(
-                        "PROCESS_TIMEOUT",
-                        "Mix peak review exceeded its complete deadline",
-                    )
-                })
+                .ok_or_else(deadline_exceeded)
         };
         let graph = compile_mixed_graph(capture)?;
         let samples = nw_domain::media_execution::exact(&graph.output_samples)?;
@@ -70,7 +72,7 @@ impl Engine {
                 &mut staged,
                 workspace,
                 samples,
-                remaining()?,
+                remaining,
                 &cancel,
             )
             .await?;
@@ -89,7 +91,7 @@ impl Engine {
                     &mut staged,
                     workspace,
                     samples,
-                    remaining()?,
+                    remaining,
                     &cancel,
                 )
                 .await?;
@@ -103,6 +105,7 @@ impl Engine {
         validate_staged_inputs(sources, assets, &staged, &cancel).await?;
         workspace.revalidate()?;
         identities(self, cancel).await?;
+        remaining()?;
         Ok(Review {
             project_id: capture.project_id.clone(),
             sequence_id: capture.sequence_id.clone(),
@@ -122,7 +125,7 @@ impl Engine {
         staged: &mut Vec<StagedMixedInput>,
         workspace: &DirectoryStamp,
         samples: u64,
-        deadline: Duration,
+        remaining: impl Fn() -> Result<Duration>,
         cancel: &CancellationToken,
     ) -> Result<Decibels> {
         let script = chains.join(";\n");
@@ -150,7 +153,13 @@ impl Engine {
         );
         workspace.revalidate()?;
         identities(self, cancel.clone()).await?;
-        let ticket = self.process_budget.acquire(cancel).await?;
+        let ticket = tokio::time::timeout(remaining()?, self.process_budget.acquire(cancel))
+            .await
+            .map_err(|_| deadline_exceeded())??;
+        let deadline = match remaining() {
+            Ok(left) => left,
+            Err(error) => return ticket.finish(Err(error)),
+        };
         let result = process::run_with_output_limits(
             Path::new(&self.ffmpeg.path),
             &args,

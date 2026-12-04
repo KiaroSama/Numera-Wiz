@@ -23,7 +23,9 @@ pub use held::probe::{WddmCapture, WddmPreflightTarget};
 use nw_domain::{DomainError, Result};
 use owned_child::OwnedChild;
 #[cfg(all(windows, target_arch = "x86_64"))]
-pub use owned_child::{NativeWindowObservation, observe_native_window};
+pub use owned_child::{
+    NativeFrameProbe, NativeFrameReadback, NativeWindowObservation, observe_native_window,
+};
 use sha2::{Digest, Sha256};
 use std::{
     future::Future,
@@ -284,7 +286,10 @@ pub(crate) fn foundation_cases() {
     registry::foundation_cases();
     preparation_cases();
     #[cfg(all(windows, target_arch = "x86_64"))]
-    owned_child::custody_cases();
+    {
+        owned_child::readback_cases();
+        owned_child::custody_cases();
+    }
 }
 #[cfg(test)]
 #[path = "../bin/nw-process-fixture/relay.rs"]

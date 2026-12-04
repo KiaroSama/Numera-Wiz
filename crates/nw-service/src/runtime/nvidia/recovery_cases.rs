@@ -201,6 +201,13 @@ async fn restart_from(phase: JobState, mutate: fn(&mut Job), expected_state: Job
     );
     assert_eq!(restarted.heavy.try_acquire().is_err(), quarantined);
     if quarantined {
+        let mut request = Request::query(nw_domain::projects::frame_match::COMMAND, json!({}));
+        request.project = Some(nw_domain::commands::ProjectRef {
+            id: "00000000-0000-0000-0000-000000000001".into(),
+            expected_revision: None,
+        });
+        let denied = restarted.dispatch(restarted.owner(), request).await;
+        assert_eq!(denied.error.unwrap().code, "RESOURCE_LIMIT");
         assert_eq!(
             recovered.error.map(|e| e.code),
             fixture.error.map(|e| e.code)

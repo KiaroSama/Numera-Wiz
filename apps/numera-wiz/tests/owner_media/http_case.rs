@@ -612,6 +612,12 @@ pub(super) async fn run(
     )
     .await
     .expect("Mix peak parity exceeded 90 seconds");
+    let clock_bearer = tokio::time::timeout(
+        Duration::from_secs(90),
+        clock_case::verify(cli, media, scope, port),
+    )
+    .await
+    .expect("Original source clock parity exceeded 90 seconds");
     let status = cli.query("logs.status", json!({})).await;
     assert_eq!(status["configured"], true);
     assert_eq!(status["writer_healthy"], true);
@@ -632,6 +638,7 @@ pub(super) async fn run(
                 &browser_bearer,
                 &topology_bearer,
                 &mix_peak_bearer,
+                &clock_bearer,
             ] {
                 assert!(
                     !text.contains(value.as_str()),

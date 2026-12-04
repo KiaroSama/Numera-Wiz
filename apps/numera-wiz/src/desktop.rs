@@ -6,6 +6,9 @@ use nw_domain::commands::Request;
 #[cfg(feature = "desktop")]
 use std::path::PathBuf;
 
+#[cfg(all(feature = "desktop", windows, target_arch = "x86_64"))]
+mod frame_observer;
+
 #[cfg(not(feature = "desktop"))]
 pub(super) async fn run(_client: NativeClient) -> Result<()> {
     Err(nw_domain::DomainError::new("CAPABILITY_UNAVAILABLE", "This CI artifact is headless. Use commands/request/bridge/doctor, or select the desktop artifact.").into())
@@ -22,6 +25,8 @@ pub(super) async fn run(client: NativeClient) -> Result<()> {
     let session = uuid::Uuid::new_v4().simple().to_string();
     let lease = uuid::Uuid::new_v4().to_string();
     client.client_lease(&lease, false).await?;
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    let startup_frame = frame_observer::FrameObserver::open(&client.root);
     tracing::info!(
         elapsed_ms = bootstrap_started.elapsed().as_millis(),
         "Native desktop owner and lease are ready"
@@ -49,6 +54,14 @@ pub(super) async fn run(client: NativeClient) -> Result<()> {
         },
         Box::new(move |cc| {
             let workspace = nw_ui::WizApp::new(cc, port, session);
+            #[cfg(all(windows, target_arch = "x86_64"))]
+            let workspace = if let Some(observer) = startup_frame {
+                let mut workspace = workspace;
+                workspace.observe_native_startup_frame(move |image| observer.record(image));
+                workspace
+            } else {
+                workspace
+            };
             tracing::info!(
                 elapsed_ms = bootstrap_started.elapsed().as_millis(),
                 "Shared native workspace constructed"

@@ -55,6 +55,7 @@ pub(super) fn stage_asset(
         stream_index,
         media_kind,
         scene_range: None,
+        source_clock,
         ..
     } = source.payload("source_binding")?
     else {
@@ -79,6 +80,18 @@ pub(super) fn stage_asset(
         return Err(domain::invalid(
             "Imported asset bytes, probe or placement stream differ",
         ));
+    }
+
+    if let Some(clock) = source_clock {
+        use nw_domain::projects::source_clock::Axis;
+        if clock
+            != nw_domain::media::registered_source_clock(&asset, stream_index, Axis::AssetRelative)?
+        {
+            return Err(domain::invalid(
+                "Imported source clock differs from its physical probe",
+            ));
+        }
+        clock.relative_window(clip.source_range)?;
     }
 
     let asset_key = format!("asset/{}", asset.id);

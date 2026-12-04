@@ -113,6 +113,34 @@ pub(super) async fn check_copy_and_remux(
             .any(|pair| pair == ["-protocol_whitelist", "fd"])
     );
     assert!(!plan.argv_template.contains(&plan.source.identity.path));
+    let output_option = plan
+        .argv_template
+        .windows(2)
+        .position(|pair| pair == ["-avoid_negative_ts", "disabled"])
+        .unwrap();
+    let last_input = plan
+        .argv_template
+        .iter()
+        .rposition(|argument| argument == "-i")
+        .unwrap();
+    assert!(output_option > last_input);
+    let mut historical = plan.clone();
+    let global = historical
+        .argv_template
+        .iter()
+        .position(|argument| argument == "-copyts")
+        .unwrap();
+    let options: Vec<_> = historical
+        .argv_template
+        .drain(output_option..output_option + 2)
+        .collect();
+    drop(
+        historical
+            .argv_template
+            .splice(global + 1..global + 1, options),
+    );
+    historical.hash = nw_engine::plan_digest(&historical).unwrap();
+    engine.validate_plan(&historical).unwrap();
     let mut old_route = plan.clone();
     for argument in &mut old_route.argv_template {
         if argument == "fd:" {

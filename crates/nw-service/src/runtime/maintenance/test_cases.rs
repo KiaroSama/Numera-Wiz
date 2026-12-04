@@ -1,5 +1,6 @@
 //! Verify protected owner admission, generation promotion and restoration.
 use super::*;
+mod snapshot_admission;
 pub(super) async fn actual_service_admission_receipts_owner_lock_and_selected_generation_survive_restart()
  {
     let temporary = tempfile::tempdir().unwrap();
@@ -14,11 +15,6 @@ pub(super) async fn actual_service_admission_receipts_owner_lock_and_selected_ge
     let ordinary = service.ordinary_admission().unwrap();
     assert!(service.command_admission("maintenance.plan").is_err());
     drop(ordinary);
-    let browser = service.profile_context("browser").unwrap();
-    let denied = service
-        .dispatch(browser, Request::query("maintenance.plan", json!({})))
-        .await;
-    assert_eq!(denied.error.unwrap().code, "PERMISSION_DENIED");
     assert!(!nw_domain::access::ordinary_commands().contains("maintenance.migrate"));
     let scope = service
         .dispatch(
@@ -38,9 +34,8 @@ pub(super) async fn actual_service_admission_receipts_owner_lock_and_selected_ge
     original.idempotency_key = Some("before".into());
     let accepted_before = service.dispatch(owner.clone(), original.clone()).await;
     assert!(accepted_before.ok, "{:?}", accepted_before.error);
-    let reviewed = service
-        .dispatch(owner.clone(), Request::query("maintenance.plan", json!({})))
-        .await;
+    let reviewed =
+        snapshot_admission::review_after_denied_maintenance(&service, &owner, &scope).await;
     assert!(reviewed.ok, "{:?}", reviewed.error);
     let plan: nw_domain::maintenance::MigrationPlan =
         serde_json::from_value(reviewed.result.unwrap()).unwrap();

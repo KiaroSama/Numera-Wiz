@@ -426,7 +426,7 @@ pub(super) fn verify_scene_and_cut_cli(id: &str) {
         assert!(error.message.contains(expected));
     }
     for (flags, strategy) in [
-        (&["--drop-chapters"][..], "copy"),
+        (&["--drop-chapters"][..], None),
         (
             &[
                 "--drop-chapters",
@@ -436,11 +436,11 @@ pub(super) fn verify_scene_and_cut_cli(id: &str) {
                 "0",
                 "--drop-audio",
             ][..],
-            "accurate",
+            Some(json!("accurate")),
         ),
     ] {
         let request = cut(flags).unwrap();
         assert_eq!(request.command.id, "media.cut");
-        assert_eq!(request.params["strategy"], strategy);
+        assert_eq!(request.params.get("strategy"), strategy.as_ref());
     }
 }

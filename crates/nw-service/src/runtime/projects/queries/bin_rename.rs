@@ -67,6 +67,8 @@ pub(super) async fn exercise(
     let repeated = repeated.result.unwrap();
     assert_eq!(repeated["revision"], "6");
     assert_eq!(repeated["no_change"], true);
+    assert_eq!(repeated["created"]["bin_id"], parent_id);
+    assert_eq!(repeated["changed_ids"], json!([]));
     let undone = service
         .dispatch(
             context,

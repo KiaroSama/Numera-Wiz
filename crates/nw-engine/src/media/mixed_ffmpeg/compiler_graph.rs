@@ -5,6 +5,7 @@ pub(super) struct Inputs<'a> {
     assets: BTreeMap<&'a str, (usize, &'a Asset)>,
     streams: BTreeMap<(&'a str, u32), (usize, &'a BoundSource)>,
     clips: BTreeMap<&'a str, &'a CapturedOccurrence>,
+    stage_clocks: Vec<StageClock>,
 }
 
 impl<'a> Inputs<'a> {
@@ -55,10 +56,17 @@ impl<'a> Inputs<'a> {
             .flat_map(|track| &track.clips)
             .map(|clip| (clip.occurrence_id.as_str(), clip))
             .collect();
+        let stage_clocks = assets
+            .iter()
+            .map(|asset| {
+                StageClock::choose(sources.iter().filter(|stream| stream.asset_id == asset.id))
+            })
+            .collect::<Result<_>>()?;
         Ok(Self {
             assets: indexed,
             streams,
             clips,
+            stage_clocks,
         })
     }
 
@@ -138,7 +146,7 @@ pub(super) fn compose_picture_chains(
                     .checked_mul(Rational::new(rate.denominator(), rate.numerator())?)?;
                 effects = picture_effects::filters(
                     &clip.picture_effects,
-                    window.range.start,
+                    clip.editor_source_time(window.range.start)?,
                     source_step,
                     nw_domain::media_execution::exact(count)?,
                     (capture.settings.width, capture.settings.height),
@@ -148,8 +156,9 @@ pub(super) fn compose_picture_chains(
                 OccurrenceSource::SolidColor { rgb } => color(rgb),
                 OccurrenceSource::Registered { .. } => {
                     let (input, index, _, stream) = inputs.original(clip)?;
-                    let start = stream.original_tick(window.range.start)?;
-                    let end = stream.original_tick(window.range.end)?;
+                    let stage_clock = inputs.stage_clocks[input];
+                    let start = stage_clock.picture_tick(stream, window.range.start)?;
+                    let end = stage_clock.picture_tick(stream, window.range.end)?;
                     let clock_num = stream.time_base.numerator();
                     let clock_den = stream.time_base.denominator();
                     let speed_num = clip.rate.numerator();

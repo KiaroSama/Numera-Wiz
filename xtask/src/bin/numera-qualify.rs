@@ -639,6 +639,9 @@ mod windows {
             &candidate.executable,
             &candidate.executable_sha256,
             &output,
+            inputs
+                .get(crate::owner_case_inputs::NATIVE_FRAME_INPUT)
+                .is_some(),
         );
         let passed = cases
             .iter()
@@ -698,13 +701,7 @@ mod windows {
         {
             eprintln!("Unable to retain the supplemental WDDM observation.");
         }
-        let native_receipt = case_inputs::bind(
-            receipt_family.clone(),
-            &bundle,
-            &inputs,
-            "supplemental_native_window",
-        );
-        application_window::record(&output, native_window, native_receipt)?;
+        application_window::record(&output, native_window, &receipt_family, &bundle, &inputs)?;
         compute::record_required_rejection(
             &route,
             &bundle,

@@ -14,6 +14,21 @@ use std::{
 
 const SOURCE_LOCK: &str = include_str!("../../../components/windows-standard-source-lock.json");
 const TARGET: &str = "x86_64-pc-windows-msvc";
+const MSYS_ROOT: &str = "msys64";
+const FFMPEG_ROOT: &str = "ffmpeg-9.0.2";
+const BASH: &str = "usr/bin/bash.exe";
+const BASH_FLAGS: [&str; 2] = ["--noprofile", "--norc"];
+const UCRT_BIN: &str = "ucrt64/bin";
+const MSYS_BIN: &str = "usr/bin";
+const COMPILER_ENVIRONMENT: [(&str, &str); 4] = [
+    ("MSYSTEM", "UCRT64"),
+    ("LANG", "C"),
+    ("LC_ALL", "C"),
+    ("TZ", "UTC"),
+];
+const CONFIGURE: &str = "./configure";
+const MAKE: [&str; 2] = ["-c", "exec /usr/bin/make -j4 ffmpeg.exe ffprobe.exe"];
+const GIT_PATCH: [&str; 2] = ["apply", "--whitespace=error"];
 const NVENC_BUFFER_PATCH: &str = "ffmpeg-9.0.2-nvenc-output-buffers.patch";
 const NVENC_BUFFER_PATCH_BYTES: &[u8] =
     include_bytes!("../../../components/patches/ffmpeg-9.0.2-nvenc-output-buffers.patch");
@@ -60,27 +75,20 @@ const OPTIONS: &[&str] = &[
 ];
 
 fn compiler(kit: &Path, work: &Path, system32: &Path) -> Result<Command> {
-    let mut command = Command::new(kit.join("usr/bin/bash.exe"));
+    let mut command = Command::new(kit.join(BASH));
     command
         .env_clear()
         .current_dir(work)
-        .env("MSYSTEM", "UCRT64")
+        .envs(COMPILER_ENVIRONMENT)
         .env(
             "SYSTEMROOT",
             system32.parent().context("Windows system root")?,
         )
         .env(
             "PATH",
-            env::join_paths([
-                kit.join("ucrt64/bin"),
-                kit.join("usr/bin"),
-                system32.to_owned(),
-            ])?,
+            env::join_paths([kit.join(UCRT_BIN), kit.join(MSYS_BIN), system32.to_owned()])?,
         )
-        .env("LANG", "C")
-        .env("LC_ALL", "C")
-        .env("TZ", "UTC")
-        .args(["--noprofile", "--norc"]);
+        .args(BASH_FLAGS);
     Ok(command)
 }
 
@@ -168,7 +176,7 @@ fn prepare_nvenc_source(root: &Path, work: &Path, source_dir: &Path) -> Result<P
     execute(
         Command::new("git")
             .current_dir(root)
-            .args(["apply", "--whitespace=error"])
+            .args(GIT_PATCH)
             .arg(format!("--directory={relative}"))
             .arg("--")
             .arg(relative_patch),
@@ -179,6 +187,49 @@ fn prepare_nvenc_source(root: &Path, work: &Path, source_dir: &Path) -> Result<P
         "The observed NVENC source differs from the expected patch result"
     );
     Ok(patch)
+}
+
+fn source_build_recipe() -> String {
+    let bash_flags = BASH_FLAGS.join(" ");
+    let environment = COMPILER_ENVIRONMENT
+        .map(|(name, value)| format!("`{name}={value}`"))
+        .join(", ");
+    let configure_options = OPTIONS.join(concat!(" ", "\\", "\n", "    "));
+    let make = MAKE.join(" ");
+    let git_patch = GIT_PATCH.join(" ");
+    format!(
+        "# Windows x64 FFmpeg build\n\n\
+         Use a Windows x64 host with Windows tar and Git for Windows. The\n\
+         `windows-standard-input-lock.json` records archive addresses, byte counts\n\
+         and SHA-256 values. Verify each input against the lock before unpacking.\n\n\
+         Extract the `msys-base` archive into an empty directory to create\n\
+         `{MSYS_ROOT}`. In lock order, extract each `msys-package` and\n\
+         `ucrt-package` into that tree, preserving their `usr` and `ucrt64`\n\
+         prefixes, respectively. Omit `.PKGINFO`, `.BUILDINFO`, `.MTREE`,\n\
+         `.INSTALL` and `.CHANGELOG` from the packages and omit the `usr`\n\
+         hooks from UCRT packages. The `windows-standard-source-lock.json`\n\
+         file identifies the matching Windows libraries and NVIDIA header sources.\n\n\
+         Extract the `ffmpeg-source` archive to create `{FFMPEG_ROOT}`. From\n\
+         its parent, apply the included patch with Git for Windows.\n\n\
+         ```text\n\
+         git {git_patch} --directory={FFMPEG_ROOT} -- {NVENC_BUFFER_PATCH}\n\
+         ```\n\n\
+         The SHA-256 of `libavcodec/nvenc.c` before the patch is\n\
+         `{NVENC_UPSTREAM_SHA256}`. After the patch it is\n\
+         `{NVENC_PATCHED_SHA256}`.\n\n\
+         Run `{MSYS_ROOT}/{BASH} {bash_flags}` from `{FFMPEG_ROOT}` with a clean\n\
+         environment. Set {environment}, and set `SYSTEMROOT` to the host Windows\n\
+         directory. Set `PATH` in this order to `{MSYS_ROOT}/{UCRT_BIN}`,\n\
+         `{MSYS_ROOT}/{MSYS_BIN}`, and the host Windows `System32` directory,\n\
+         using full paths on the build host. Pass this configure command to Bash.\n\n\
+         ```bash\n\
+         {CONFIGURE} \\\n    {configure_options}\n\
+         ```\n\n\
+         Confirm the configure output reports GPL version 3 or later. Launch the\n\
+         same Bash executable with the same working directory and environment\n\
+         for the build, passing `{make}` as two arguments, `-c` and the entire\n\
+         command after it. This builds `ffmpeg.exe` and `ffprobe.exe`.\n"
+    )
 }
 
 fn corresponding_sources(
@@ -287,6 +338,10 @@ fn corresponding_sources(
         SOURCE_LOCK,
     )?;
     fs::write(archive_root.join("windows-standard-input-lock.json"), LOCK)?;
+    fs::write(
+        archive_root.join("BUILD-WINDOWS-X64-FFMPEG.md"),
+        source_build_recipe(),
+    )?;
     let output = work.join("windows-x64-corresponding-source.tar");
     execute(
         Command::new(system32.join("tar.exe"))
@@ -337,9 +392,9 @@ fn assemble(root: &Path, work: &Path, lock: &Value, app_source: &str) -> Result<
         &tar,
         &inputs.join(input(rows, "msys-base")?),
         &extraction,
-        "msys64",
+        MSYS_ROOT,
     )?;
-    let kit = extraction.join("msys64");
+    let kit = extraction.join(MSYS_ROOT);
     for row in rows {
         let prefix = match field(row, "role")? {
             "msys-package" => "usr",
@@ -350,12 +405,12 @@ fn assemble(root: &Path, work: &Path, lock: &Value, app_source: &str) -> Result<
         unpack(&tar, &inputs.join(field(row, "filename")?), &kit, prefix)?;
     }
     let ffmpeg_source = inputs.join(input(rows, "ffmpeg-source")?);
-    unpack(&tar, &ffmpeg_source, work, "ffmpeg-9.0.2")?;
-    let source_dir = work.join("ffmpeg-9.0.2");
+    unpack(&tar, &ffmpeg_source, work, FFMPEG_ROOT)?;
+    let source_dir = work.join(FFMPEG_ROOT);
     let media_patch = prepare_nvenc_source(root, work, &source_dir)?;
     let configured = execute(
         compiler(&kit, &source_dir, &system32)?
-            .arg("./configure")
+            .arg(CONFIGURE)
             .args(OPTIONS),
     )
     .context("Configure FFmpeg with the pinned Windows libraries")?;
@@ -364,7 +419,7 @@ fn assemble(root: &Path, work: &Path, lock: &Value, app_source: &str) -> Result<
         "Unexpected FFmpeg license"
     );
     let compiled = compiler(&kit, &source_dir, &system32)?
-        .args(["-c", "exec /usr/bin/make -j4 ffmpeg.exe ffprobe.exe"])
+        .args(MAKE)
         .status()?;
     ensure!(compiled.success(), "Windows FFmpeg compilation failed");
     let output = work.join("profile");

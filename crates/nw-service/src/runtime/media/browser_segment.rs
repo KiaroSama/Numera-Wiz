@@ -1,8 +1,12 @@
 //! Short browser audition bytes remain tied to the current source and project authority.
+#[cfg(test)]
+mod delivery_cases;
 mod frame_export;
 mod gif_export;
 mod program_monitor;
 use super::*;
+#[cfg(test)]
+pub(in crate::runtime) use delivery_cases::browser_delivery_cases;
 use nw_domain::{
     media::{MixedCapture, OccurrenceSource, capture_mixed},
     preview::{
@@ -75,6 +79,9 @@ impl BrowserProgramTransfer {
                 "Program playback authorization worker failed",
             )
         })??;
+        if self.cancel.is_cancelled() {
+            return Err(DomainError::new("CANCELLED", "Program playback stopped"));
+        }
         Ok(part)
     }
 }
@@ -151,7 +158,7 @@ impl Service {
         let preparation_context = context.clone();
         let prepared = tokio::task::spawn_blocking(move || {
             service.check_browser_program_permission(&preparation_context)?;
-            let permit = service.browser_capture_slot(&preparation_context)?;
+            let permit = service.browser_capture_permit()?;
             let project = input.project_id.as_str();
             let selection = input.selection;
             check_playback_range(selection.range)?;
@@ -216,12 +223,15 @@ impl Service {
         })
     }
 
-    fn browser_capture_slot(&self, context: &Context) -> Result<tokio::sync::OwnedSemaphorePermit> {
-        let capacity = self
-            .browser_captures
+    fn browser_capture_permit(&self) -> Result<tokio::sync::OwnedSemaphorePermit> {
+        self.browser_captures
             .clone()
             .try_acquire_owned()
-            .map_err(|_| no_space())?;
+            .map_err(|_| no_space())
+    }
+
+    fn browser_capture_slot(&self, context: &Context) -> Result<tokio::sync::OwnedSemaphorePermit> {
+        let capacity = self.browser_capture_permit()?;
         let mut segments = self.browser_segments.lock().map_err(|_| lock_error())?;
         let now = Instant::now();
         segments.retain(|_, entry| now < entry.expires);

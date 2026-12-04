@@ -8,6 +8,7 @@ use super::{
 pub(super) struct EditEvidence {
     pub(super) append_job: Value,
     pub(super) font_append: Value,
+    pub(super) standalone_subrip: Value,
     pub(super) cut_job: Value,
     pub(super) accurate_job: Value,
     pub(super) split_batch: Value,
@@ -38,11 +39,7 @@ pub(super) async fn run(
     let append_audio = media.directory.path().join("append-external-audio.mkv");
     std::fs::copy(&media.source, &append_audio).unwrap();
     let append_captions = media.directory.path().join("زیرنویس-append.srt");
-    std::fs::write(
-        &append_captions,
-        "1\n00:00:00,125 --> 00:00:00,950\nنمونهٔ فارسی\n",
-    )
-    .unwrap();
+    std::fs::write(&append_captions, subrip_case::PERSIAN_CUES).unwrap();
     let append_translation = media.directory.path().join("append-translation.srt");
     std::fs::write(
         &append_translation,
@@ -149,6 +146,7 @@ pub(super) async fn run(
         assert_eq!(appended_packets[&(output as u64)], expected);
     }
 
+    let standalone_subrip = subrip_case::verify(media, intake, http_case, &appended).await;
     iso_track_addition::verify(media.directory.path(), &append_captions).await;
     let font_append = font_track_addition::verify(
         media.directory.path(),
@@ -676,6 +674,7 @@ pub(super) async fn run(
     EditEvidence {
         append_job,
         font_append,
+        standalone_subrip,
         cut_job,
         accurate_job,
         split_batch,

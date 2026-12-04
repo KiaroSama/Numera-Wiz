@@ -77,7 +77,7 @@ impl Request {
                 "Only application and command version 1 is admitted",
             ));
         }
-        if self.request_id.is_empty() || self.request_id.len() > 128 {
+        if !valid_request_id(&self.request_id) {
             return Err(DomainError::new(
                 "VALIDATION_ERROR",
                 "request_id must contain 1-128 bytes",
@@ -125,6 +125,9 @@ impl Request {
             serde_json::to_vec(&canonical_order(canonical)).expect("JSON value serializes"),
         ))
     }
+}
+fn valid_request_id(id: &str) -> bool {
+    (1..=128).contains(&id.len())
 }
 fn canonical_order(value: Value) -> Value {
     match value {
@@ -178,6 +181,11 @@ impl Response {
         }
     }
     pub fn error(id: &str, error: DomainError) -> Self {
+        let id = if valid_request_id(id) {
+            id
+        } else {
+            "invalid-request-id"
+        };
         Self {
             request_id: id.into(),
             ok: false,
@@ -209,104 +217,11 @@ impl ProjectContextRule {
     }
 }
 fn project_context(id: &str) -> ProjectContextRule {
-    match id {
-        "projects.inspect"
-        | crate::projects::package_plan::COMMAND
-        | crate::projects::asset_query::COMMAND
-        | crate::viewport::OPEN
-        | crate::projects::notes::GET
-        | crate::projects::asset_log::INSPECT
-        | crate::projects::relink::REVIEW
-        | crate::projects::captions::EXPORT
-        | crate::projects::captions::EXPORT_VTT
-        | "sequences.inspect"
-        | crate::projects::clipboard::COPY
-        | "markers.wave_projection"
-        | crate::projects::marker_csv::COMMAND
-        | crate::projects::marker_navigation::COMMAND
-        | crate::projects::gap_navigation::COMMAND
-        | crate::projects::through_edits::COMMAND
-        | crate::projects::reverse_match::COMMAND
-        | crate::projects::frame_match::COMMAND
-        | crate::projects::source_timecode::COMMAND
-        | crate::projects::source_availability::COMMAND
-        | "timeline.render"
-        | "timeline.preview_frame"
-        | crate::preview::FRAME_EXPORT_COMMAND
-        | crate::gif_export::COMMAND
-        | crate::scopes::COMMAND
-        | crate::scopes::STATISTICS_COMMAND
-        | crate::preview::PROGRAM_SEGMENT_COMMAND
-        | crate::preview::PROGRAM_PLAYBACK_COMMAND
-        | "timeline.render_mixed"
-        | crate::projects::mix_peak::COMMAND
-        | "interchange.edl.export"
-        | "interchange.otio.export"
-        | "interchange.fcp7.export"
-        | "interchange.fcpxml.export"
-        | "interchange.aaf.export"
-        | "interchange.omf.export" => ProjectContextRule::RequiredRead,
-        "bins.add"
-        | crate::projects::BIN_UPDATE
-        | crate::projects::notes::UPDATE
-        | crate::projects::asset_log::UPDATE
-        | crate::projects::asset_labels::UPDATE
-        | crate::projects::source_timecode::UPDATE
-        | crate::projects::relink::APPLY
-        | crate::projects::captions::UPDATE
-        | crate::projects::captions::SPLIT
-        | crate::projects::captions::RETIME
-        | crate::projects::captions::MERGE
-        | crate::projects::captions::REMOVE
-        | crate::projects::captions::ADD
-        | crate::projects::captions::MOVE
-        | "sequences.create"
-        | crate::projects::subsequence::COMMAND
-        | "clips.place"
-        | "clips.place_patched"
-        | crate::projects::import_place::COMMAND
-        | "clips.move"
-        | crate::projects::clip_rename::COMMAND
-        | crate::projects::clipboard::DUPLICATE
-        | "clips.link"
-        | "clips.unlink"
-        | "clips.split"
-        | crate::projects::add_edit::COMMAND
-        | "clips.join_through_edit"
-        | crate::projects::through_edits::JOIN
-        | "clips.trim"
-        | "clips.slip"
-        | "clips.roll"
-        | "clips.slide"
-        | "clips.set_locked"
-        | crate::projects::clip_participation::COMMAND
-        | "clips.remove"
-        | "tracks.set_enabled"
-        | "tracks.set_locked"
-        | crate::projects::track_remove::COMMAND
-        | "markers.place"
-        | crate::projects::MARKER_UPDATE
-        | "markers.remove"
-        | crate::scene_analysis::APPLY_COMMAND
-        | crate::scene_analysis::PLACE_COMMAND
-        | "timeline.remove_gap"
-        | "mixer.set_track_gain"
-        | crate::projects::clip_gain::COMMAND
-        | crate::projects::clipboard::APPLY_PICTURE_ATTRIBUTES
-        | "effects.add"
-        | "effects.update"
-        | "effects.remove"
-        | crate::projects::transitions::ADD
-        | crate::projects::transitions::REMOVE
-        | "interchange.edl.import"
-        | "interchange.otio.import"
-        | "interchange.fcp7.import"
-        | "interchange.fcpxml.import"
-        | "interchange.aaf.import"
-        | "interchange.omf.import"
-        | "history.undo"
-        | "history.redo" => ProjectContextRule::RequiredWrite,
-        _ => ProjectContextRule::Forbidden,
+    use crate::projects::authorization::{ProjectAction, project_action};
+    match project_action(id) {
+        Some(ProjectAction::Read) => ProjectContextRule::RequiredRead,
+        Some(ProjectAction::Edit) => ProjectContextRule::RequiredWrite,
+        None => ProjectContextRule::Forbidden,
     }
 }
 fn descriptor_schema_version_default() -> u32 {
@@ -471,5 +386,25 @@ mod request_budget_tests {
         let mut oversized = input.into_bytes();
         oversized.push(b' ');
         assert_eq!(decode_json(&oversized).unwrap_err().code, "RESOURCE_LIMIT");
+
+        let invalid_id = "x".repeat(MAX_RESULT_BYTES + 1);
+        let mut invalid = Request::query("commands.list", serde_json::json!({}));
+        invalid.request_id = invalid_id.clone();
+        let response = Response::error(&invalid_id, invalid.validate().unwrap_err()).bounded();
+        assert_eq!(response.request_id, "invalid-request-id");
+        assert_eq!(response.error.as_ref().unwrap().code, "VALIDATION_ERROR");
+        assert!(serde_json::to_vec(&response).unwrap().len() <= MAX_RESULT_BYTES);
+
+        let escaped_id = "\n".repeat(128);
+        let huge_result = "x".repeat(MAX_RESULT_BYTES);
+        let response = Response::success(&escaped_id, &huge_result).bounded();
+        assert_eq!(response.request_id, escaped_id);
+        assert_eq!(response.error.as_ref().unwrap().code, "RESOURCE_LIMIT");
+        assert!(serde_json::to_vec(&response).unwrap().len() <= MAX_RESULT_BYTES);
+
+        let response = Response::success(&invalid_id, serde_json::json!({})).bounded();
+        assert_eq!(response.request_id, "invalid-request-id");
+        assert_eq!(response.error.as_ref().unwrap().code, "RESOURCE_LIMIT");
+        assert!(serde_json::to_vec(&response).unwrap().len() <= MAX_RESULT_BYTES);
     }
 }

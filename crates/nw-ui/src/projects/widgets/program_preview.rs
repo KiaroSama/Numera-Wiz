@@ -3,6 +3,60 @@ use super::*;
 
 impl WizApp {
     #[cfg(not(target_arch = "wasm32"))]
+    pub(in crate::projects) fn prepare_raw_native_picture(
+        &self,
+        group: &Group,
+        sequence: &str,
+        visible: bool,
+    ) -> Result<
+        (
+            nw_domain::preview::native_wire::OpenRequest,
+            Option<Rational>,
+        ),
+        String,
+    > {
+        use nw_domain::{
+            preview::{native_wire::OpenRequest, program_window},
+            projects::{EntityId, ProjectId, Revision},
+        };
+
+        let settings = &group.sequence.as_ref().ok_or("Select a sequence")?.settings;
+        let audio = self.projects.forms.native_preview_sound;
+        let sample_rate = settings.sample_rate;
+        if sample_rate == 0 {
+            return Err("The selected sequence has no sample clock".into());
+        }
+        let (range, start) = if visible {
+            (group.view.range, None)
+        } else {
+            let start = self.projects.forms.preview_at.value()?;
+            let common_sample_grid = if audio {
+                let ratio =
+                    Rational::new(i64::from(sample_rate), 48_000).map_err(|error| error.message)?;
+                sample_rate / ratio.numerator() as u32
+            } else {
+                sample_rate
+            };
+            let range = program_window(start, settings.frame_rate, common_sample_grid)
+                .map_err(|error| error.message)?;
+            (range, Some(start))
+        };
+        Ok((
+            OpenRequest {
+                project_id: ProjectId::parse(group.key.project.clone())
+                    .map_err(|error| error.message)?,
+                sequence_id: EntityId::parse(sequence).map_err(|error| error.message)?,
+                revision: Revision::parse(&group.key.revision).map_err(|error| error.message)?,
+                range,
+                width: 320,
+                height: 180,
+                audio,
+            },
+            start,
+        ))
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
     fn native_picture(&mut self, ui: &mut egui::Ui, group: &Group, sequence: &str, idle: bool) {
         let raw = self.client.supports_native_picture();
         let retained = self.client.supports_retained_program();
@@ -77,47 +131,7 @@ impl WizApp {
                 active: true,
             });
         } else if short || visible {
-            use nw_domain::{
-                preview::{native_wire::OpenRequest, program_window},
-                projects::{EntityId, ProjectId, Revision},
-            };
-            let prepare = || -> Result<(OpenRequest, Rational), String> {
-                let settings = &group.sequence.as_ref().ok_or("Select a sequence")?.settings;
-                let start = self.projects.forms.preview_at.value()?;
-                let audio = self.projects.forms.native_preview_sound;
-                let sample_rate = settings.sample_rate;
-                if sample_rate == 0 {
-                    return Err("The selected sequence has no sample clock".into());
-                }
-                let common_sample_grid = if audio {
-                    let ratio = Rational::new(i64::from(sample_rate), 48_000)
-                        .map_err(|error| error.message)?;
-                    sample_rate / ratio.numerator() as u32
-                } else {
-                    sample_rate
-                };
-                let range = if visible {
-                    group.view.range
-                } else {
-                    program_window(start, settings.frame_rate, common_sample_grid)
-                        .map_err(|error| error.message)?
-                };
-                Ok((
-                    OpenRequest {
-                        project_id: ProjectId::parse(group.key.project.clone())
-                            .map_err(|error| error.message)?,
-                        sequence_id: EntityId::parse(sequence).map_err(|error| error.message)?,
-                        revision: Revision::parse(&group.key.revision)
-                            .map_err(|error| error.message)?,
-                        range,
-                        width: 320,
-                        height: 180,
-                        audio,
-                    },
-                    start,
-                ))
-            };
-            match prepare() {
+            match self.prepare_raw_native_picture(group, sequence, visible) {
                 Ok((request, requested_time)) => {
                     let mailbox = crate::NativePictureMailbox::default();
                     self.client
@@ -125,7 +139,7 @@ impl WizApp {
                     self.projects.preview_frame = None;
                     self.projects.native_picture = Some(NativePictureView {
                         mailbox,
-                        requested_time: Some(requested_time),
+                        requested_time,
                         picture: None,
                         active: true,
                     });

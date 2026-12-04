@@ -467,7 +467,10 @@ frame rows show video dimensions or the audio sample count where available.
 Choose a registered source, enter a new `.mkv` output path and expand
 **Extract one stream**. Select the stream by its original index and review the
 retained stream and destination. **Run reviewed plan** copies its packets and
-publishes the new file after verification.
+publishes the new file after verification. For a registered Matroska
+SubRip track, enter a new `.srt` destination to save standalone UTF-8 cues
+on the original millisecond clock. The review lists the container metadata,
+track tags and dispositions that SRT omits.
 
 To extract from several files or create multiple outputs from one file, select
 media in the library and open **Batch**. Enable **Extract streams**, select the

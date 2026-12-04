@@ -150,6 +150,33 @@ impl PlanReview {
         policy_revision: u64,
         effective_actions: BTreeSet<ObjectAction>,
     ) -> Self {
+        let (source, source_sha256, resolution) = if source_visible {
+            (
+                AssetSummary::from(&plan.source),
+                plan.source.identity.sha256.clone(),
+                plan.resolution.clone(),
+            )
+        } else {
+            (
+                AssetSummary {
+                    id: String::new(),
+                    display_name: "Restricted source".into(),
+                    bytes: String::new(),
+                    stream_count: 0,
+                },
+                String::new(),
+                CleanResolution {
+                    action: plan.resolution.action.clone(),
+                    streams: Vec::new(),
+                    outcomes: Vec::new(),
+                    reasons: Vec::new(),
+                    warnings: Vec::new(),
+                    preservation: plan.resolution.preservation.clone(),
+                    metadata_patch: None,
+                    chapter_import: None,
+                },
+            )
+        };
         Self {
             cover_add: None,
             cover_edit: None,
@@ -181,7 +208,7 @@ impl PlanReview {
                         }
                     })
                 }),
-            packet_cut: plan.packet_cut,
+            packet_cut: plan.packet_cut.filter(|_| source_visible),
             subtitle_burn: None,
             avc_export: plan
                 .avc_export
@@ -200,11 +227,15 @@ impl PlanReview {
                 .filter(|_| source_visible)
                 .cloned(),
             audio_edit: plan.audio_edit.as_ref().filter(|_| source_visible).cloned(),
-            audio_normalization: plan.audio_normalization.clone(),
+            audio_normalization: if source_visible {
+                plan.audio_normalization.clone()
+            } else {
+                Vec::new()
+            },
             added_tracks: Vec::new(),
-            source_probe_timeout: plan.source.probe.probe_timeout,
+            source_probe_timeout: plan.source.probe.probe_timeout.filter(|_| source_visible),
             execution_limits: plan.execution_limits.clone(),
-            file_times: plan.file_times.clone(),
+            file_times: plan.file_times.as_ref().filter(|_| source_visible).cloned(),
             schema_version: plan.schema_version,
             required_rights: (source_visible && output_visible)
                 .then(|| plan.required_rights.clone())
@@ -212,14 +243,14 @@ impl PlanReview {
             rights_redacted: plan.required_rights.is_some() && !(source_visible && output_visible),
             id: plan.id.clone(),
             hash: plan.hash.clone(),
-            source: AssetSummary::from(&plan.source),
-            source_sha256: plan.source.identity.sha256.clone(),
+            source,
+            source_sha256,
             ffmpeg: ComponentSummary::from(&plan.ffmpeg),
             ffprobe: ComponentSummary::from(&plan.ffprobe),
             source_path: source_visible.then(|| plan.source.identity.path.clone()),
             output_name: basename(&plan.output),
             output_path: output_visible.then(|| plan.output.clone()),
-            resolution: plan.resolution.clone(),
+            resolution,
             argv_template: owner.then(|| plan.argv_template.clone()),
             created_at: plan.created_at.clone(),
             expires_at: plan.expires_at.clone(),

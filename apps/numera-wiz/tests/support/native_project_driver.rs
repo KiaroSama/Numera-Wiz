@@ -253,6 +253,7 @@ impl project_workbench::Driver for NativeProjects<'_> {
                     inspected_asset: None,
                     navigated_gap: None,
                     matched_source_result: None,
+                    committed_edit: None,
                 };
             }
             if started.elapsed() >= Duration::from_secs(10) {

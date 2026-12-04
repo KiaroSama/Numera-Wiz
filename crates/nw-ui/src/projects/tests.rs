@@ -158,7 +158,8 @@ fn ready() -> (WizApp, Arc<MockJsonClient>, egui::Context) {
 pub(crate) fn controller_cases() {
     use cleanup_workflows::{
         cleanup_guards, focused_button_actions, focused_folder_scan,
-        folder_batch_review_and_submit, standalone_disposition_review,
+        folder_batch_review_and_submit, malformed_submit_retries_the_exact_plan,
+        standalone_disposition_review,
     };
     use clip_selection_requests::clip_group_selection_and_requests;
     use project_capture::{
@@ -190,6 +191,7 @@ pub(crate) fn controller_cases() {
     cleanup_guards();
     standalone_disposition_review();
     focused_button_actions();
+    malformed_submit_retries_the_exact_plan();
     focused_folder_scan();
     folder_batch_review_and_submit();
     bounded_handle_tracking();

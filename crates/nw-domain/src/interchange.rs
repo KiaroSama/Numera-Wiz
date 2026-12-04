@@ -33,6 +33,11 @@ pub enum CutTrack {
 pub const MAX_BINARY_BYTES: usize = 160 * 1024;
 pub const MAX_BINARY_IMPORT_BYTES: usize = 512 * 1024;
 pub const MAX_BINARY_IMPORT_BASE64_BYTES: usize = MAX_BINARY_IMPORT_BYTES.div_ceil(3) * 4;
+const NUMERA_CMX_HEADER: &str = "TITLE: NUMERA WIZ\nFCM: NON-DROP FRAME\n\n";
+
+fn cmx_reel_name(number: usize) -> String {
+    format!("R{number:07}")
+}
 
 pub fn decode_binary_document(encoded: &str, limit: usize) -> Result<Vec<u8>> {
     let too_large = || crate::projects::limit("Binary interchange document exceeds its size limit");
@@ -202,7 +207,7 @@ pub fn export_cmx3600(capture: &MixedCapture, track_id: &EntityId) -> Result<Edl
     if track.clips.len() > crate::media::MAX_CLIPS {
         return Err(crate::projects::limit("EDL exceeds the bounded clip count"));
     }
-    let mut document = String::from("TITLE: NUMERA WIZ\nFCM: NON-DROP FRAME\n\n");
+    let mut document = String::from(NUMERA_CMX_HEADER);
     let mut reels: Vec<EdlReel> = Vec::new();
     let mut aliases = BTreeMap::new();
     let mut cursor = capture.range.start;
@@ -246,7 +251,7 @@ pub fn export_cmx3600(capture: &MixedCapture, track_id: &EntityId) -> Result<Edl
                 let index = *aliases.entry((asset_id, *stream_index)).or_insert_with(|| {
                     let index = reels.len();
                     reels.push(EdlReel {
-                        name: format!("R{:07}", index + 1),
+                        name: cmx_reel_name(index + 1),
                         asset_id: asset_id.clone(),
                         stream_index: *stream_index,
                         content_sha256: content_sha256.clone(),

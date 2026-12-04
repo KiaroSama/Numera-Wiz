@@ -119,10 +119,14 @@ pub(super) async fn clip_group_journey<D: Driver>(driver: &mut D, graph: &mut Gr
     let inspected = entity(driver, graph, &id(&clips[1]["id"])).await;
     let group = id(&inspected["link_group_id"]);
     nw_domain::projects::validate_id(&group).unwrap();
+    let mut linked_clips = Vec::with_capacity(2);
     for (row, (clip, binding)) in clips.iter().zip(&bindings).enumerate() {
-        group_clip(driver, graph, row, clip, binding, Some(&group)).await;
+        linked_clips.push(group_clip(driver, graph, row, clip, binding, Some(&group)).await);
     }
     driver.screenshot("group-linked").await;
+    if driver.browser() {
+        clip_contribution::verify(driver, graph, &linked_clips, &bindings, unlink_target).await;
+    }
     // Accepted revision cleared seeds. The inspected linked clip remains, and
     // Unlink must expand its component.
     let unlinked = activate(driver, unlink_target.0, unlink_target.1, "clips.unlink", 0).await;

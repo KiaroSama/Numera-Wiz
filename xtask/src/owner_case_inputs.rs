@@ -17,6 +17,9 @@ const GPU_REJECTION_CODE: &str = "GPU_ROUTE_UNAVAILABLE";
 const GPU_REJECTION_FIELD: &str = "settings.compute.device";
 pub(crate) const CPU_TICKS: [u64; FRAMES] = [0, 42, 83, 125, 167, 208];
 const NATIVE_SUPPLEMENT: &str = "application_windows_x64_native_window_startup_owned_closure";
+pub(crate) const NATIVE_FRAME_INPUT: &str = "supplemental_native_renderer_readback";
+pub(crate) const NATIVE_FRAME_CASE: &str = "application_windows_x64_native_renderer_readback";
+pub(crate) const NATIVE_FRAME_SCOPE: &str = "packaged_windows_x64_native_renderer_readback";
 const CASE_POLICY: &[u8] = include_bytes!("../../ci/qualification/owner-gpu-cases.json");
 
 pub(crate) fn cpu_settings() -> Value {
@@ -116,7 +119,29 @@ pub(crate) fn cpu_policy_identity() -> Result<Value> {
 pub(crate) fn build(candidate: &Value, bundle: &Value, fixtures: &Value) -> Result<Value> {
     let mut document = case_inputs(candidate, bundle, fixtures, true)?;
     document["product_plan_preparation"] = product_plan_preparation(&document)?;
+    document[NATIVE_FRAME_INPUT] = native_frame_input(&document)?;
     Ok(document)
+}
+
+fn native_frame_input(document: &Value) -> Result<Value> {
+    let window = &document["supplemental_native_window"];
+    let input = json!({
+        "identities":window["input"]["identities"],
+        "window_case_input_sha256":window["input_sha256"],
+        "recipe":{
+            "root_editor":"default_workspace",
+            "preceding_command":"assets.list", "preceding_code":"OK",
+            "readback":"egui_glow_root_viewport_rgba", "one_shot":true,
+            "minimum_width":320, "minimum_height":240, "maximum_edge":4096,
+            "maximum_pixels":8_388_608, "private_metadata_max_bytes":1024,
+            "readback_wait_after_window_ms":2000,
+            "same_retained_window_and_session":true, "owned_job_must_close":true
+        }
+    });
+    Ok(json!({
+        "id":NATIVE_FRAME_CASE, "input":input,
+        "input_sha256":sha256(&serde_json::to_vec(&input)?), "status":"owner_run_pending"
+    }))
 }
 
 fn product_plan_preparation(document: &Value) -> Result<Value> {
@@ -294,7 +319,14 @@ pub(crate) fn verify(
     let document = decode_json(input)?;
     let fixtures = decode_json(fixtures)?;
     let expected = if document.get("product_plan_preparation").is_some() {
-        build(candidate, bundle, &fixtures)?
+        let mut expected = build(candidate, bundle, &fixtures)?;
+        if document.get(NATIVE_FRAME_INPUT).is_none() {
+            expected
+                .as_object_mut()
+                .context("Expected protected case inputs")?
+                .remove(NATIVE_FRAME_INPUT);
+        }
+        expected
     } else {
         case_inputs(
             candidate,

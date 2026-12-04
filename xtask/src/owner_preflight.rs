@@ -421,6 +421,7 @@ fn check_case_inputs() -> Result<()> {
     );
     check_required_gpu_case(&candidate, &bundle, &corpus_bytes, &plan)?;
     check_product_plan_preparation(&candidate, &bundle, &corpus_bytes, &plan)?;
+    check_native_frame_input(&candidate, &bundle, &corpus_bytes, &plan)?;
     let mut tampered = plan;
     tampered["cpu_reference"]["input"]["recipe"]["encoder"] = json!("h264_nvenc");
     let bytes = serde_json::to_vec_pretty(&tampered)?;
@@ -516,6 +517,50 @@ fn check_product_plan_preparation(
     Ok(())
 }
 
+fn check_native_frame_input(
+    candidate: &Value,
+    bundle: &Value,
+    corpus: &[u8],
+    plan: &Value,
+) -> Result<()> {
+    use owner_case_inputs::{NATIVE_FRAME_CASE, NATIVE_FRAME_INPUT};
+
+    let frame = &plan[NATIVE_FRAME_INPUT];
+    let window = &plan["supplemental_native_window"];
+    ensure!(
+        frame["status"] == "owner_run_pending"
+            && frame["id"] == NATIVE_FRAME_CASE
+            && frame["input"]["window_case_input_sha256"] == window["input_sha256"]
+            && frame["input"]["identities"] == window["input"]["identities"]
+            && frame["input_sha256"] == sha256(&serde_json::to_vec(&frame["input"])?),
+        "The renderer supplement must bind the prior window recipe without qualification credit"
+    );
+    let mut changed_bundle = bundle.clone();
+    let mut changed = plan.clone();
+    changed[NATIVE_FRAME_INPUT]["input"]["recipe"]["maximum_pixels"] = json!(u32::MAX);
+    changed[NATIVE_FRAME_INPUT]["input_sha256"] = json!(sha256(&serde_json::to_vec(
+        &changed[NATIVE_FRAME_INPUT]["input"],
+    )?));
+    let bytes = serde_json::to_vec(&changed)?;
+    changed_bundle["owner_case_inputs_sha256"] = json!(sha256(&bytes));
+    ensure!(
+        owner_case_inputs::verify(candidate, &changed_bundle, corpus, &bytes).is_err(),
+        "Widening the buffer limit cannot authenticate with replacement hashes"
+    );
+    let mut legacy = plan.clone();
+    legacy
+        .as_object_mut()
+        .context("Expected existing owner plan")?
+        .remove(NATIVE_FRAME_INPUT);
+    let bytes = serde_json::to_vec(&legacy)?;
+    changed_bundle["owner_case_inputs_sha256"] = json!(sha256(&bytes));
+    ensure!(
+        owner_case_inputs::verify(candidate, &changed_bundle, corpus, &bytes)? == legacy,
+        "Previous prepared inputs remain valid without the renderer recipe"
+    );
+    Ok(())
+}
+
 fn check_required_gpu_case(
     candidate: &Value,
     bundle: &Value,
@@ -549,6 +594,10 @@ fn check_required_gpu_case(
         "../../ci/qualification/owner-gpu-cases.json"
     ))?;
     let mut legacy = plan.clone();
+    legacy
+        .as_object_mut()
+        .context("Expected previous owner plan")?
+        .remove(owner_case_inputs::NATIVE_FRAME_INPUT);
     ensure!(
         legacy
             .as_object_mut()

@@ -18,14 +18,14 @@ run=$(jq -er --arg source "$GITHUB_SHA" '
 ' "$manifest")
 attempt=$(jq -er '.rust_ci_attempt | numbers | select(. >= 1 and . == floor)' "$manifest")
 [[ "$attempt" =~ ^[1-9][0-9]{0,9}$ ]]
-run_meta=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run")
-jq -e --arg sha "$GITHUB_SHA" --arg repo "$GITHUB_REPOSITORY" --arg run "$run" --arg source "$GITHUB_SHA" --argjson attempt "$attempt" '
-    .status == "completed" and .conclusion == "success" and .event == "push"
-    and .head_branch == "main" and .head_sha == $sha and .path == ".github/workflows/ci.yml"
-    and (.id | tostring) == $run and .run_attempt == $attempt
-    and .repository.full_name == $repo and .head_repository.full_name == $repo
-' <<< "$run_meta" >/dev/null
-started=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run/attempts/$attempt" --jq '.run_started_at')
+run_meta=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run/attempts/$attempt")
+started=$(jq -er --arg sha "$GITHUB_SHA" --arg repo "$GITHUB_REPOSITORY" --arg run "$run" --argjson attempt "$attempt" '
+    select(.status == "completed" and .conclusion == "success" and .event == "push"
+        and .head_branch == "main" and .head_sha == $sha and .path == ".github/workflows/ci.yml"
+        and (.id | tostring) == $run and .run_attempt == $attempt
+        and .repository.full_name == $repo and .head_repository.full_name == $repo)
+    | .run_started_at | strings
+' <<< "$run_meta")
 [[ "$started" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T ]]
 jobs=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run/attempts/$attempt/jobs?per_page=100")
 
@@ -42,13 +42,16 @@ select_job() {
 }
 
 select_fixture() {
-    local producer=$1 name=$2 job=$3 limit=${4:-131072} from=${5:-$started} until=${6:-}
+    local producer=$1 name=$2 job=$3 upload=$4 limit=${5:-131072}
+    local window from until
     [[ "$job" =~ ^[1-9][0-9]{0,19}$ ]]
+    window=$(upload_interval "$job" "$upload")
+    read -r from until <<< "$window"
     gh api -X GET "repos/$GITHUB_REPOSITORY/actions/runs/$run/artifacts" -f name="$name" -f per_page=100 |
         jq -ec --arg name "$name" --arg start "$from" --arg until "$until" --arg source "$GITHUB_SHA" \
             --arg run "$run" --arg producer "$producer" --arg job "$job" --argjson limit "$limit" '
             [.artifacts[] | select(.name == $name and .expired == false and .created_at >= $start
-                and ($until == "" or .created_at <= $until)
+                and .created_at <= $until
                 and (.size_in_bytes > 0 and .size_in_bytes <= $limit)
                 and (.digest | test("^sha256:[0-9a-f]{64}$"))
                 and .workflow_run.head_sha == $source and .workflow_run.head_branch == "main"
@@ -73,18 +76,22 @@ upload_interval() {
 
 case "$scope" in
     fixtures)
-        engine_job=$(select_job media 'Execute actual media preservation regressions' 'Retain hosted media engine assertions')
-        owner_job=$(select_job browser "Boot real shared UI in the runner's Chrome" 'Retain direct owner fixture assertions')
-        first=$(select_fixture media-engine numera-hosted-engine-fixtures "$engine_job")
-        second=$(select_fixture direct-owner numera-hosted-owner-fixtures "$owner_job")
+        engine_upload='Retain hosted media engine assertions'
+        owner_upload='Retain direct owner fixture assertions'
+        engine_job=$(select_job media 'Execute actual media preservation regressions' "$engine_upload")
+        owner_job=$(select_job browser "Boot real shared UI in the runner's Chrome" "$owner_upload")
+        first=$(select_fixture media-engine numera-hosted-engine-fixtures "$engine_job" "$engine_upload")
+        second=$(select_fixture direct-owner numera-hosted-owner-fixtures "$owner_job" "$owner_upload")
         first_output=engine_id
         second_output=owner_id
         ;;
     track-lanes)
-        browser_job=$(select_job browser "Boot real shared UI in the runner's Chrome" 'Retain Chrome track lane results')
-        native_job=$(select_job native-ui 'Exercise the native journey on the packaged executable' 'Retain packaged native track lane results')
-        first=$(select_fixture browser-gui numera-track-lanes-browser "$browser_job" 8388608)
-        second=$(select_fixture native-gui numera-track-lanes-native "$native_job" 8388608)
+        browser_upload='Retain Chrome track lane results'
+        native_upload='Retain packaged native track lane results'
+        browser_job=$(select_job browser "Boot real shared UI in the runner's Chrome" "$browser_upload")
+        native_job=$(select_job native-ui 'Exercise the native journey on the packaged executable' "$native_upload")
+        first=$(select_fixture browser-gui numera-track-lanes-browser "$browser_job" "$browser_upload" 8388608)
+        second=$(select_fixture native-gui numera-track-lanes-native "$native_job" "$native_upload" 8388608)
         first_output=browser_id
         second_output=native_id
         ;;
@@ -94,13 +101,9 @@ case "$scope" in
         browser_job=$(select_job browser "Boot real shared UI in the runner's Chrome" "$browser_upload")
         wasm_job=$(select_job web 'Build same-source shared browser application' "$wasm_upload")
         test "$browser_job" != "$wasm_job"
-        browser_window=$(upload_interval "$browser_job" "$browser_upload")
-        wasm_window=$(upload_interval "$wasm_job" "$wasm_upload")
-        read -r browser_started browser_finished <<< "$browser_window"
-        read -r wasm_started wasm_finished <<< "$wasm_window"
-        first=$(select_fixture browser-match-frame "numera-browser-forward-match-frame-$attempt" "$browser_job" \
-            1048576 "$browser_started" "$browser_finished")
-        second=$(select_fixture embedded-web embedded-web "$wasm_job" 8388608 "$wasm_started" "$wasm_finished")
+        first=$(select_fixture browser-match-frame "numera-browser-forward-match-frame-$attempt" \
+            "$browser_job" "$browser_upload" 1048576)
+        second=$(select_fixture embedded-web embedded-web "$wasm_job" "$wasm_upload" 8388608)
         first_output=browser_id
         second_output=wasm_id
         ;;
@@ -108,15 +111,7 @@ case "$scope" in
         upload='Retain actual owner diagnostics'
         job=$(select_job artifact-http \
             'Exercise actual larger-than-memory HTTP publication, cancellation and revocation' "$upload")
-        upload_window=$(jq -er --arg job "$job" --arg upload "$upload" --arg start "$started" '
-            .jobs[] | select((.id | tostring) == $job and (.labels | index("ubuntu-24.04")))
-            | .steps[] | select(.name == $upload and .started_at >= $start and .completed_at >= .started_at)
-            | [.started_at, .completed_at] | @tsv
-        ' <<< "$jobs")
-        read -r upload_started upload_finished <<< "$upload_window"
-        [[ "$upload_started" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T && "$upload_finished" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T ]]
-        receipt=$(select_fixture artifact-http artifact-http-evidence-linux "$job" 2097152 \
-            "$upload_started" "$upload_finished")
+        receipt=$(select_fixture artifact-http "artifact-http-evidence-linux-$attempt" "$job" "$upload" 2097152)
         artifact=$(jq -er '.artifact_id | select(test("^[1-9][0-9]{0,19}$"))' <<< "$receipt")
         jq -n --arg source "$GITHUB_SHA" --arg run "$run" --argjson attempt "$attempt" \
             --argjson receipt "$receipt" '

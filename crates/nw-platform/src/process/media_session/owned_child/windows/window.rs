@@ -1,5 +1,10 @@
 //! Candidate qualification on the signed-in Windows desktop.
+mod readback;
 mod readiness;
+
+#[cfg(test)]
+pub(in crate::process::media_session) use readback::readback_cases;
+pub use readback::{NativeFrameProbe, NativeFrameReadback};
 
 use super::{Attributes, failure, last_code, launch_text};
 use crate::{
@@ -48,6 +53,7 @@ use windows_sys::Win32::{
 const STARTUP_LIMIT: Duration = Duration::from_secs(30);
 const CLOSURE_LIMIT: Duration = Duration::from_secs(5);
 const SAMPLE_INTERVAL: Duration = Duration::from_millis(100);
+const READBACK_WAIT: Duration = Duration::from_secs(2);
 
 /// Kept separate from normal process, media, and release qualification.
 pub enum NativeWindowObservation {
@@ -56,7 +62,11 @@ pub enum NativeWindowObservation {
     NoOwnedWindow,
     NoInitialOwnerCommand,
     ApplicationExited,
-    WindowAndJobClosed { startup_ms: u64, closure_ms: u64 },
+    WindowAndJobClosed {
+        startup_ms: u64,
+        closure_ms: u64,
+        readback: Option<NativeFrameReadback>,
+    },
 }
 
 enum Startup {
@@ -64,7 +74,10 @@ enum Startup {
     TimedOut,
     NoInitialOwnerCommand,
     Exited,
-    Window(u64),
+    Window {
+        startup_ms: u64,
+        readback: Option<NativeFrameReadback>,
+    },
 }
 
 #[expect(
@@ -217,7 +230,7 @@ impl GuiJob {
         unsafe_code,
         reason = "Atomically launch the verified suspended primary in an unnamed private kill-on-close Job"
     )]
-    fn create(program: &Path, data: &Path) -> Result<Self> {
+    fn create(program: &Path, data: &Path, readback_nonce: Option<&str>) -> Result<Self> {
         let application = launch_text::wide(program.as_os_str())?;
         let program_parent = program
             .parent()
@@ -228,7 +241,7 @@ impl GuiJob {
             .ok_or_else(|| error("INVOCATION_DENIED", "Qualification root is not UTF-8"))?;
         let mut command_line =
             launch_text::command_line(program, &["--data-dir".into(), data.into()])?;
-        let environment = launch_text::environment(None)?;
+        let environment = launch_text::window_environment(readback_nonce)?;
         // SAFETY: no name, inherited handle, or custom security descriptor is supplied.
         let raw = unsafe { CreateJobObjectW(ptr::null(), ptr::null()) };
         if raw.is_null() {
@@ -403,7 +416,12 @@ impl GuiJob {
         ))
     }
 
-    fn startup(&self, session: u32, root: &DirectoryStamp) -> Result<Startup> {
+    fn startup(
+        &self,
+        session: u32,
+        root: &DirectoryStamp,
+        readback_nonce: Option<&str>,
+    ) -> Result<Startup> {
         let started = Instant::now();
         let mut previous = None;
         let mut owned_window_seen = false;
@@ -415,14 +433,24 @@ impl GuiJob {
                 return Ok(Startup::Exited);
             }
             let visible = self.owned_visible_window();
-            if visible.is_some() && previous == visible {
+            if let Some(window) = visible
+                && previous == visible
+            {
                 owned_window_seen = true;
                 if readiness::initial_owner_command(root, self.process_id)?
                     && started.elapsed() < STARTUP_LIMIT
                     && !self.primary_exited()?
                     && active_desktop(session)
                 {
-                    return Ok(Startup::Window(started.elapsed().as_millis() as u64));
+                    let ready = Instant::now();
+                    let startup_ms = ready.duration_since(started).as_millis() as u64;
+                    let readback = readback_nonce.and_then(|nonce| {
+                        self.readback(session, root, window, nonce, started, ready)
+                    });
+                    return Ok(Startup::Window {
+                        startup_ms,
+                        readback,
+                    });
                 }
             }
             previous = visible;
@@ -434,6 +462,43 @@ impl GuiJob {
             Startup::TimedOut
         })
     }
+    fn readback(
+        &self,
+        session: u32,
+        root: &DirectoryStamp,
+        window: HWND,
+        nonce: &str,
+        started: Instant,
+        ready: Instant,
+    ) -> Option<NativeFrameReadback> {
+        let deadline = (ready + READBACK_WAIT).min(started + STARTUP_LIMIT);
+        while Instant::now() < deadline {
+            if !active_desktop(session)
+                || process_session(self.process_id) != Some(session)
+                || self.primary_exited().ok()?
+                || self.owned_visible_window() != Some(window)
+            {
+                return None;
+            }
+            match readback::observe(root, nonce, self.process_id) {
+                Ok(Some(mut record)) => {
+                    if self.primary_exited().ok()?
+                        || !active_desktop(session)
+                        || process_session(self.process_id) != Some(session)
+                        || self.owned_visible_window() != Some(window)
+                    {
+                        return None;
+                    }
+                    let observed = Instant::now();
+                    record.observed_ms = observed.duration_since(started).as_millis() as u64;
+                    return (observed < deadline).then_some(record);
+                }
+                Ok(None) => thread::sleep(SAMPLE_INTERVAL),
+                Err(_) => return None,
+            }
+        }
+        None
+    }
 }
 
 /// Start only the held candidate in its own interactive Windows data root.
@@ -442,6 +507,7 @@ pub fn observe_native_window(
     program: &Path,
     expected_sha256: &[u8; 32],
     reports: &Path,
+    observe_readback: bool,
 ) -> Result<NativeWindowObservation> {
     if std::env::var_os("GITHUB_ACTIONS").is_some() {
         return Ok(NativeWindowObservation::NoInteractiveDesktop);
@@ -462,7 +528,10 @@ pub fn observe_native_window(
     if !active_desktop(session) {
         return Ok(NativeWindowObservation::DesktopBecameUnavailable);
     }
-    let child = GuiJob::create(program, root.path())?;
+    let nonce = observe_readback
+        .then(|| readback::prepare(&root))
+        .and_then(Result::ok);
+    let child = GuiJob::create(program, root.path(), nonce.as_deref())?;
     let observation = (|| {
         pin.revalidate()?;
         root.revalidate()?;
@@ -470,13 +539,17 @@ pub fn observe_native_window(
             return Ok(Startup::DesktopDisconnected);
         }
         child.resume(session)?;
-        child.startup(session, &root)
+        child.startup(session, &root, nonce.as_deref())
     })();
     let closure_ms = child.close()?;
     Ok(match observation? {
-        Startup::Window(startup_ms) => NativeWindowObservation::WindowAndJobClosed {
+        Startup::Window {
+            startup_ms,
+            readback,
+        } => NativeWindowObservation::WindowAndJobClosed {
             startup_ms,
             closure_ms,
+            readback,
         },
         Startup::DesktopDisconnected => NativeWindowObservation::DesktopBecameUnavailable,
         Startup::TimedOut => NativeWindowObservation::NoOwnedWindow,

@@ -230,7 +230,7 @@ pub(super) async fn delegated_metadata_read_hides_native_paths_and_does_not_gran
  {
     use nw_domain::{
         access::ObjectGrant,
-        mux::{CleanAction, CleanResolution, Preservation},
+        mux::{CleanAction, CleanResolution, Preservation, Stream, StreamKind, StreamOutcome},
         records::{FileIdentity, MediaProbe},
     };
     let root = tempfile::tempdir().unwrap();
@@ -242,6 +242,18 @@ pub(super) async fn delegated_metadata_read_hides_native_paths_and_does_not_gran
         bytes: "100".into(),
         sha256: "00".repeat(32),
     };
+    let component = FileIdentity {
+        path: files::path_text(&root.path().join("components/ffmpeg")).unwrap(),
+        bytes: "101".into(),
+        sha256: "11".repeat(32),
+    };
+    let stream = Stream {
+        index: 0,
+        kind: StreamKind::Audio,
+        codec: "pcm_s16le".into(),
+        tags: [("title".into(), "PRIVATE-SOURCE-STREAM".into())].into(),
+        dispositions: Default::default(),
+    };
     let asset = Asset {
         source_object: None,
         id: "private-asset".into(),
@@ -251,7 +263,7 @@ pub(super) async fn delegated_metadata_read_hides_native_paths_and_does_not_gran
         probe: MediaProbe {
             probe_timeout: None,
             stream_details: Default::default(),
-            streams: Vec::new(),
+            streams: vec![stream.clone()],
             format: "metadata-view-only".into(),
             container_duration: None,
             global_tags: Default::default(),
@@ -283,14 +295,18 @@ pub(super) async fn delegated_metadata_read_hides_native_paths_and_does_not_gran
         hash: "synthetic-not-executable".into(),
         source: asset,
         output: files::path_text(&root.path().join("private/export.mkv")).unwrap(),
-        ffmpeg: identity.clone(),
-        ffprobe: identity.clone(),
+        ffmpeg: component.clone(),
+        ffprobe: component,
         resolution: CleanResolution {
             action: CleanAction::CopyUnchanged,
-            streams: Vec::new(),
-            outcomes: Vec::new(),
-            reasons: Vec::new(),
-            warnings: Vec::new(),
+            streams: vec![stream],
+            outcomes: vec![StreamOutcome {
+                source_index: 0,
+                output_index: Some(0),
+                reason: "PRIVATE-SOURCE-OUTCOME".into(),
+            }],
+            reasons: vec!["PRIVATE-SOURCE-REASON".into()],
+            warnings: vec!["PRIVATE-SOURCE-WARNING".into()],
             preservation: Preservation::default(),
             metadata_patch: None,
             chapter_import: None,
@@ -322,7 +338,11 @@ pub(super) async fn delegated_metadata_read_hides_native_paths_and_does_not_gran
         prepared_argv: Some(vec![identity.path.clone()]),
         prepared_stages: vec![vec![identity.path.clone()]],
         owned_staging: None,
-        artifact: Some(identity.clone()),
+        artifact: Some(FileIdentity {
+            path: plan.output.clone(),
+            bytes: "102".into(),
+            sha256: "22".repeat(32),
+        }),
         verification: Some("Synthetic metadata view".into()),
         error: None,
     };
@@ -365,6 +385,7 @@ pub(super) async fn delegated_metadata_read_hides_native_paths_and_does_not_gran
 
     let mut policy: AccessProfile = service.store.get("profile/browser").unwrap().unwrap();
     policy.owned_object_access = false;
+    policy.allowed_command_ids.insert("plans.inspect".into());
     policy.object_grants = vec![
         ObjectGrant {
             kind: ObjectKind::Job,
@@ -397,6 +418,80 @@ pub(super) async fn delegated_metadata_read_hides_native_paths_and_does_not_gran
     assert!(observed["plan"]["source_path"].is_null());
     assert!(observed["plan"]["output_path"].is_null());
     assert!(!observed.to_string().contains(&identity.path));
+
+    policy.owned_object_access = true;
+    for (read_source_root, own_source) in
+        [(false, false), (true, false), (false, true), (true, true)]
+    {
+        policy.revision += 1;
+        policy.read_roots = if read_source_root {
+            vec![files::path_text(&root.path().join("private")).unwrap()]
+        } else {
+            Vec::new()
+        };
+        service.store.put("profile/browser", &policy).unwrap();
+        let mut stored_plan = plan.clone();
+        if own_source {
+            stored_plan.source.creator = reader.principal.clone();
+        }
+        service
+            .store
+            .put("plan/private-plan", &stored_plan)
+            .unwrap();
+        let mut stored_job = job.clone();
+        stored_job.plan = stored_plan;
+        service
+            .store
+            .put(&format!("job/{}", job.id), &stored_job)
+            .unwrap();
+        let direct = service
+            .dispatch(
+                reader.clone(),
+                Request::query("plans.inspect", json!({"id":plan.id})),
+            )
+            .await;
+        let nested = service
+            .dispatch(
+                reader.clone(),
+                Request::query("jobs.inspect", json!({"id":job.id})),
+            )
+            .await;
+        assert!(direct.ok && nested.ok, "{direct:?} {nested:?}");
+        let direct = direct.result.unwrap();
+        let nested = nested.result.unwrap();
+        assert_eq!(nested["plan"], direct);
+        assert_eq!(direct["hash"], plan.hash);
+        assert_eq!(direct["effective_actions"], json!(["read"]));
+        if read_source_root && own_source {
+            assert_eq!(direct["source"]["id"], plan.source.id);
+            assert_eq!(direct["source"]["display_name"], plan.source.display_name);
+            assert_eq!(direct["source"]["bytes"], identity.bytes);
+            assert_eq!(direct["source"]["stream_count"], 1);
+            assert_eq!(direct["source_sha256"], identity.sha256);
+            assert_eq!(direct["source_path"], identity.path);
+            assert_eq!(direct["resolution"], json!(plan.resolution));
+        } else {
+            assert_eq!(
+                direct["source"],
+                json!({"id":"","display_name":"Restricted source","bytes":"","stream_count":0})
+            );
+            assert_eq!(direct["source_sha256"], "");
+            assert!(direct["source_path"].is_null());
+            for field in ["streams", "outcomes", "reasons", "warnings"] {
+                assert_eq!(direct["resolution"][field], json!([]));
+            }
+            assert!(!direct.to_string().contains("PRIVATE-SOURCE-"));
+        }
+        if read_source_root {
+            assert_eq!(direct["output_path"], plan.output);
+            assert_eq!(nested["artifact"]["path"], plan.output);
+        } else {
+            assert!(direct["output_path"].is_null());
+            assert!(nested["artifact"]["path"].is_null());
+        }
+        assert_eq!(nested["artifact"]["sha256"], "22".repeat(32));
+    }
+
     let submit = service
         .dispatch(
             reader.clone(),

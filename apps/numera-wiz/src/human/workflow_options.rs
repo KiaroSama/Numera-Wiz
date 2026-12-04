@@ -212,7 +212,7 @@ pub enum Streams {
         #[arg(long)]
         file: PathBuf,
     },
-    /// Review a single original stream's packet-copy extraction into Matroska.
+    /// Review one original stream for Matroska or standalone SubRip packet copy.
     Extract {
         #[arg(long)]
         asset: String,

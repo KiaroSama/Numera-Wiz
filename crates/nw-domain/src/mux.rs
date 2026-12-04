@@ -214,7 +214,7 @@ pub enum CleanAction {
     Remux,
     Skip,
 }
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct StreamOutcome {
     pub source_index: u32,
     pub output_index: Option<u32>,

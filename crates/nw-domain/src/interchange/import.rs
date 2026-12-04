@@ -1,8 +1,10 @@
-use super::EdlReel;
+use super::{EdlReel, NUMERA_CMX_HEADER, append_cut, cmx_reel_name};
 use crate::{
     DomainError, Result,
-    projects::{EntityId, MAX_CHANGES, PlaceInput, PlaceSource, SourceSpan, hash},
-    time::Rational,
+    projects::{
+        EntityId, MAX_CHANGES, PlaceInput, PlaceSource, PlaceSourceClock, SourceSpan, hash,
+    },
+    time::{Rational, TimeRange},
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -104,6 +106,12 @@ pub fn parse_cmx3600(input: EdlImportInput) -> Result<ImportedEdl> {
 
     let mut cuts = Vec::new();
     let mut used = BTreeSet::new();
+    let rate = Rational::new(i64::from(fps), 1)?;
+    let mut canonical = input
+        .document
+        .starts_with(NUMERA_CMX_HEADER)
+        .then(|| NUMERA_CMX_HEADER.to_owned());
+    let mut canonical_sources = BTreeSet::new();
     let mut previous_end = None;
     for line in lines {
         if cuts.len() == MAX_CUTS {
@@ -161,7 +169,13 @@ pub fn parse_cmx3600(input: EdlImportInput) -> Result<ImportedEdl> {
             let reel = reels.get(*alias).ok_or_else(|| {
                 invalid("Every picture reel requires an explicit asset, stream and digest binding")
             })?;
-            used.insert(*alias);
+            if used.insert(*alias)
+                && canonical.is_some()
+                && (*alias != cmx_reel_name(used.len())
+                    || !canonical_sources.insert((reel.asset_id.as_str(), reel.stream_index)))
+            {
+                canonical = None;
+            }
             (
                 PlaceSource::Registered {
                     asset_id: reel.asset_id.clone(),
@@ -170,6 +184,22 @@ pub fn parse_cmx3600(input: EdlImportInput) -> Result<ImportedEdl> {
                 Some(reel.content_sha256.clone()),
             )
         };
+        if let Some(document) = &mut canonical {
+            append_cut(
+                document,
+                cuts.len() + 1,
+                alias,
+                TimeRange {
+                    start: source_range.start,
+                    end: source_range.end,
+                },
+                TimeRange {
+                    start: sequence_start,
+                    end: sequence_end,
+                },
+                rate,
+            )?;
+        }
         cuts.push((
             PlaceInput {
                 sequence_id: input.sequence_id.clone(),
@@ -188,8 +218,15 @@ pub fn parse_cmx3600(input: EdlImportInput) -> Result<ImportedEdl> {
             "EDL requires at least one cut and every reel binding must be used",
         ));
     }
+    if canonical.as_deref() == Some(input.document.as_str()) {
+        for (cut, digest) in &mut cuts {
+            if digest.is_some() {
+                cut.source_clock = Some(PlaceSourceClock::AssetRelative);
+            }
+        }
+    }
     Ok(ImportedEdl {
-        frames_per_second: Rational::new(i64::from(fps), 1)?,
+        frames_per_second: rate,
         document_sha256: hash(input.document.as_bytes()),
         cuts,
     })

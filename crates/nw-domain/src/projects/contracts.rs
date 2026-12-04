@@ -412,6 +412,16 @@ fn entity_definitions(defs: &mut Map<String, Value>) {
         ],
     );
     registered["properties"]["scene_range"] = reference("SourceSpan");
+    registered["properties"]["source_clock"] = reference("RegisteredSourceClock");
+    let mut clock = object([
+        ("version", json!({"const":1})),
+        ("axis", enumeration(&["original_pts", "asset_relative"])),
+        ("time_base", reference("Rational")),
+        ("asset_origin", reference("Rational")),
+        ("stream_start", reference("Rational")),
+    ]);
+    clock["properties"]["stream_end"] = reference("Rational");
+    defs.insert("RegisteredSourceClock".into(), clock);
     defs.insert("RegisteredSourceEntity".into(), registered);
     picture_effects::definitions(defs);
     audio_gain::definitions(defs);
@@ -446,7 +456,8 @@ fn entity_definitions(defs: &mut Map<String, Value>) {
     defs.insert(
         "Entity".into(),
         json!({"anyOf":[reference("BinEntity"),reference("SequenceEntity"),
-            reference("TrackEntity"),reference("ClipEntity"),reference("EffectedClipEntity"),reference("GainedClipEntity"),
+            reference("TrackEntity"),reference("GainedTrackEntity"),reference("ClipEntity"),
+            reference("EffectedClipEntity"),reference("GainedClipEntity"),
             reference("SolidSourceEntity"),
             reference("RegisteredSourceEntity"),reference("SequenceMarkerEntity"),reference("OpaqueEntity")]}),
     );

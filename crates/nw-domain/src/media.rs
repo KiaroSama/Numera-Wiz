@@ -24,6 +24,7 @@ pub use mixed_graph::{
 pub use mixed_plan::{MediaPlanV2, MixedReview, MixedTools, RenderContractV2};
 pub use mixed_source::{
     BoundSource, asset_relative_source_time, bind_mixed_source, declared_relative_stream_window,
+    registered_source_clock,
 };
 pub use plan::{MediaPlanV1, compile};
 use schemars::{JsonSchema, Schema, SchemaGenerator};
@@ -362,11 +363,11 @@ fn range_schema(generator: &mut SchemaGenerator) -> Schema {
     generator.subschema_for::<RangeWire>()
 }
 fn filter_schema(_: &mut SchemaGenerator) -> Schema {
-    schemars::json_schema!({"type":"array", "minItems":11, "maxItems":11, "uniqueItems":true, "items":{"type":"string", "enum":FILTERS}})
+    schemars::json_schema!({"type":"array", "const":FILTERS})
 }
 fn encoder_schema(_: &mut SchemaGenerator) -> Schema {
-    schemars::json_schema!({"type":"array", "minItems":2, "maxItems":2, "uniqueItems":true, "items":{"type":"string", "enum":ENCODERS}})
+    schemars::json_schema!({"type":"array", "const":ENCODERS})
 }
 fn muxer_schema(_: &mut SchemaGenerator) -> Schema {
-    schemars::json_schema!({"type":"array", "minItems":1, "maxItems":1, "uniqueItems":true, "items":{"type":"string", "enum":MUXERS}})
+    schemars::json_schema!({"type":"array", "const":MUXERS})
 }

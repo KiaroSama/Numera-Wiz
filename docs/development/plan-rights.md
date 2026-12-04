@@ -22,8 +22,12 @@ Raw version 2 plan JSON is hashed before typed decoding. Re-encoding must preser
 all hashed semantics; an unknown field cannot vanish in a typed round trip and
 still execute. Object authorization precedes compatibility diagnostics on plan
 lookups. Rights paths are included in the review only when both paths are visible
-under current policy; otherwise `rights_redacted` is true. Command arguments and
-job details retain their existing stricter owner projections.
+under current policy; otherwise `rights_redacted` is true. A delegated plan or
+job read does not grant access to the registered source. Its source summary
+uses a restricted label, empty identity fields and no source details unless
+the profile also has creator-bound asset access and the source read root.
+Command arguments and job details retain their existing stricter owner
+projections.
 
 Historical version 1 serialization and hashes are retained, never silently
 upgraded. Existing terminal job/artifact facts remain historical facts. Fresh

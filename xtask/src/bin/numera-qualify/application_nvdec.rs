@@ -2,7 +2,7 @@
 use crate::{
     application_lifecycle::owner::Owner,
     application_nvenc::Route,
-    compute::{string, text, with_owner},
+    compute::{owner_outcome, string, text},
     preflight_contract::{
         PACKAGED_NVDEC_CASES, PACKAGED_NVDEC_CLOCK as CLOCK, PACKAGED_NVDEC_SCOPE as SCOPE,
         PackagedNvdecCase,
@@ -205,16 +205,21 @@ impl Observation<'_> {
         );
         let root = private_directory(&root)?;
         let state = root.join("state");
-        let observed = with_owner(
+        let (observed, _) = owner_outcome(
             self.app,
             self.application_sha256,
             &state,
             self.run_cases(&root, &state, clock),
         )
         .await?;
-        self.check_fixture()?;
-        fs::remove_dir_all(&root)?;
-        Ok(observed)
+        let observed = observed.and_then(|value| {
+            self.check_fixture()?;
+            Ok(value)
+        });
+        let removed = fs::remove_dir_all(&root);
+        let value = observed?;
+        removed?;
+        Ok(value)
     }
 
     fn check_fixture(&self) -> Result<()> {

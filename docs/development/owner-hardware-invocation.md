@@ -402,6 +402,51 @@ and a CUDA P010LE surface.
         $window.reason -cnotin @('qualification_or_owned_closure_failed', 'owned_editor_window_without_initial_owner_command')) {
         throw 'The native window outcome is unknown.'
     }
+    $windowDigest = (Get-FileHash -LiteralPath $windowPath -Algorithm SHA256).Hash.ToLowerInvariant()
+    $frameStatus = 'not_prepared'
+    $framePath = $null
+    $frameDigest = $null
+    if ($bundleManifest.PSObject.Properties['owner_case_inputs_sha256']) {
+        $caseInputPath = Join-Path $bundle 'owner-qualification-inputs.json'
+        Assert-Digest $caseInputPath $bundleManifest.owner_case_inputs_sha256
+        $caseInputs = Read-BoundedJson $caseInputPath 16KB
+        $frameInput = $caseInputs.supplemental_native_renderer_readback
+        if ($null -ne $frameInput) {
+            $framePath = Join-Path $receiptRoot 'owner-application-native-renderer-readback.json'
+            $frameReport = Read-BoundedJson $framePath 16KB
+            if (!(Test-ObservationIdentity $frameReport $frameReport 'packaged_windows_x64_native_renderer_readback' 'application_windows_x64_native_renderer_readback') -or
+                $frameInput.input_sha256 -cnotmatch '^[0-9a-f]{64}$' -or
+                $frameReport.owner_case_inputs_sha256 -cne $bundleManifest.owner_case_inputs_sha256 -or
+                $windowReport.owner_case_inputs_sha256 -cne $bundleManifest.owner_case_inputs_sha256 -or
+                $frameReport.case_input_sha256 -cne $frameInput.input_sha256 -or
+                $frameReport.window_case_input_sha256 -cne $caseInputs.supplemental_native_window.input_sha256 -or
+                $frameReport.window_case_input_sha256 -cne $windowReport.case_input_sha256 -or
+                $frameReport.window_case_input_sha256 -cne $frameInput.input.window_case_input_sha256 -or
+                $frameReport.window_observation_sha256 -cne $windowDigest) {
+                throw 'The renderer readback differs from the verified candidate, recipe or window observation.'
+            }
+            $frame = $frameReport.observation
+            $frameStatus = $frame.status
+            if ($frameStatus -ceq 'observed') {
+                if ($window.status -cne 'supported_and_passed' -or
+                    $frame.readback -cne 'egui_glow_root_viewport_rgba' -or
+                    $frame.width -isnot [long] -or $frame.width -lt 320 -or $frame.width -gt 4096 -or
+                    $frame.height -isnot [long] -or $frame.height -lt 240 -or $frame.height -gt 4096 -or
+                    $frame.width * $frame.height -gt 8388608 -or
+                    $frame.rgba_sha256 -cnotmatch '^[0-9a-f]{64}$' -or $frame.rgba_sha256 -cmatch '^0{64}$' -or
+                    $frame.window_and_readback_observed_ms -isnot [long] -or
+                    $frame.window_and_readback_observed_ms -lt $window.startup_ms -or
+                    $frame.window_and_readback_observed_ms -gt [Math]::Min(30000, $window.startup_ms + 2000)) {
+                    throw 'The renderer readback lacks the verified buffer bounds or owned window closure.'
+                }
+            } elseif ($frameStatus -cne 'not_run' -or
+                ($window.status -ceq 'supported_and_passed' -and $frame.reason -cne 'bounded_owned_readback_unavailable') -or
+                ($window.status -cne 'supported_and_passed' -and $frame.reason -cne 'owned_window_startup_and_closure_unverified')) {
+                throw 'The renderer readback outcome is unknown.'
+            }
+            $frameDigest = (Get-FileHash -LiteralPath $framePath -Algorithm SHA256).Hash.ToLowerInvariant()
+        }
+    }
     $verificationName = $windows[0].name -creplace '\.zip$', '-verification.json'
     $decodeVerification = @($candidate.assets | Where-Object { $_.name -ceq $verificationName })
     $decodeFixturesPath = Join-Path $bundle 'fixtures/decode-fixtures.json'
@@ -495,7 +540,10 @@ and a CUDA P010LE surface.
         CpuReferenceObservationSha256 = (Get-FileHash -LiteralPath $cpuPath -Algorithm SHA256).Hash.ToLowerInvariant()
         NativeWindowStatus = $window.status
         LocalNativeWindowObservation = $windowPath
-        NativeWindowObservationSha256 = (Get-FileHash -LiteralPath $windowPath -Algorithm SHA256).Hash.ToLowerInvariant()
+        NativeWindowObservationSha256 = $windowDigest
+        NativeRendererReadbackStatus = $frameStatus
+        LocalNativeRendererReadback = $framePath
+        NativeRendererReadbackSha256 = $frameDigest
         PackagedNvdecStatus = $decodeReports['h264_8bit'].Status
         LocalPackagedNvdecObservation = $decodeReports['h264_8bit'].Path
         PackagedNvdecObservationSha256 = $decodeReports['h264_8bit'].Sha256
@@ -553,6 +601,14 @@ initial owner request reports `supported_but_failed`. The command prints the
 native window observation path and SHA-256 and leaves the file local. The
 observation contains no screenshots, window titles, raw handles, or user data.
 Normal in-app quit has separate scope.
+
+If the candidate includes the renderer readback recipe, the same launch tries
+one bounded capture of its default workspace after the asset list is ready.
+The separate receipt links its width, height and RGBA digest to the matching
+native window observation and closed Job. It stores metadata only and remains
+on your PC. This measures the application's rendered buffer before display
+swap. Physical presentation, warm startup, memory usage and complete owner
+qualification still require separate evidence.
 
 The command prints separate status, local path and SHA-256 entries for the
 packaged H.264, HEVC Main 8-bit, HEVC Main 10 and AV1 Main 8-bit NVDEC

@@ -470,7 +470,7 @@ impl EntityEnvelope {
         Ok(())
     }
 
-    pub(crate) fn gain_track_codec(&self) -> bool {
+    pub fn gain_track_codec(&self) -> bool {
         self.kind == "track"
             && self.kind_version == 2
             && self.extensions.contains_key(TRACK_GAIN_EXTENSION)

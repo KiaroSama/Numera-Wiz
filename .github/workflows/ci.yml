@@ -145,6 +145,9 @@ jobs:
           if-no-files-found: error
   browser:
     needs: [web, media]
+    outputs:
+      discovery_artifact_id: ${{ steps.discovery-receipt.outputs.artifact-id }}
+      discovery_attempt: ${{ steps.discovery-receipt.outcome == 'success' && github.run_attempt || '' }}
     if: ${{ !cancelled() && needs.media.outputs.fixture_ready == 'true' && needs.web.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
@@ -225,6 +228,7 @@ jobs:
           if-no-files-found: error
           retention-days: 30
       - name: Retain the paired Chrome Commands workspace receipt
+        id: discovery-receipt
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: numera-discovery-browser-${{ github.run_attempt }}
@@ -240,6 +244,9 @@ jobs:
           if-no-files-found: error
   native-ui:
     needs: [checks, media, web]
+    outputs:
+      discovery_artifact_id: ${{ steps.discovery-receipt.outputs.artifact-id }}
+      discovery_attempt: ${{ steps.discovery-receipt.outcome == 'success' && github.run_attempt || '' }}
     if: ${{ !cancelled() && needs.media.outputs.fixture_ready == 'true' && needs.web.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 25
@@ -373,6 +380,7 @@ jobs:
           if-no-files-found: error
           retention-days: 30
       - name: Retain the packaged Linux Commands workspace receipt
+        id: discovery-receipt
         if: ${{ !cancelled() && steps.native-portable-journey.outcome == 'success' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -389,6 +397,9 @@ jobs:
           if-no-files-found: warn
   checks:
     needs: web
+    outputs:
+      discovery_artifact_id: ${{ steps.discovery-receipt.outputs.artifact-id }}
+      discovery_attempt: ${{ steps.discovery-receipt.outcome == 'success' && github.run_attempt || '' }}
     if: ${{ !cancelled() }}
     permissions:
       contents: read
@@ -561,6 +572,7 @@ jobs:
           set -o pipefail
           cargo test --locked --workspace --exclude nw-platform --exclude nw-service --all-targets --no-fail-fast 2>&1 | tee target/workspace-regressions.log
       - name: Retain the Linux x64 CLI and MCP command discovery receipt
+        id: discovery-receipt
         if: ${{ !cancelled() && runner.os == 'Linux' && runner.arch == 'X64' && steps.workspace-regressions.outcome == 'success' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -1470,21 +1482,48 @@ jobs:
         run: rustup toolchain install 1.100.1 --profile minimal
       - name: Exercise actual larger-than-memory HTTP publication, cancellation and revocation
         run: cargo test --locked -p numera-wiz --test artifact_http -- --ignored --nocapture
-      - name: Download exact-attempt command discovery receipts
+      - name: Select command discovery receipts from one producer attempt
+        id: discovery-producers
         if: ${{ !cancelled() && needs.browser.result == 'success' && needs.native-ui.result == 'success' && needs.checks.result == 'success' }}
+        shell: bash
+        env:
+          MACHINE_ID: ${{ needs.checks.outputs.discovery_artifact_id }}
+          BROWSER_ID: ${{ needs.browser.outputs.discovery_artifact_id }}
+          NATIVE_ID: ${{ needs.native-ui.outputs.discovery_artifact_id }}
+          MACHINE_ATTEMPT: ${{ needs.checks.outputs.discovery_attempt }}
+          BROWSER_ATTEMPT: ${{ needs.browser.outputs.discovery_attempt }}
+          NATIVE_ATTEMPT: ${{ needs.native-ui.outputs.discovery_attempt }}
+        run: |
+          set -euo pipefail
+          for id in "$MACHINE_ID" "$BROWSER_ID" "$NATIVE_ID"; do
+            [[ "$id" =~ ^[1-9][0-9]{0,19}$ ]]
+          done
+          [[ "$MACHINE_ID" != "$BROWSER_ID" && "$MACHINE_ID" != "$NATIVE_ID" && "$BROWSER_ID" != "$NATIVE_ID" ]]
+          [[ "$MACHINE_ATTEMPT" =~ ^[1-9][0-9]{0,9}$ && "$GITHUB_RUN_ATTEMPT" =~ ^[1-9][0-9]{0,9}$ ]]
+          if [[ "$MACHINE_ATTEMPT" != "$BROWSER_ATTEMPT" || "$MACHINE_ATTEMPT" != "$NATIVE_ATTEMPT" ]] ||
+              (( MACHINE_ATTEMPT > GITHUB_RUN_ATTEMPT )); then
+            printf '%s\n' '::error::Command discovery requires three receipts from one complete producer attempt.' >&2
+            exit 1
+          fi
+          printf 'ids=%s,%s,%s\nattempt=%s\n' "$MACHINE_ID" "$BROWSER_ID" "$NATIVE_ID" "$MACHINE_ATTEMPT" >> "$GITHUB_OUTPUT"
+      - name: Download exact-attempt command discovery receipts
+        id: discovery-download
+        if: ${{ !cancelled() && steps.discovery-producers.outcome == 'success' }}
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: numera-discovery-*-${{ github.run_attempt }}
+          artifact-ids: ${{ steps.discovery-producers.outputs.ids }}
           path: target/discovery-evidence
           digest-mismatch: error
       - name: Compare live command discovery across five surfaces
-        if: ${{ !cancelled() && needs.browser.result == 'success' && needs.native-ui.result == 'success' && needs.checks.result == 'success' }}
+        if: ${{ !cancelled() && steps.discovery-download.outcome == 'success' }}
+        env:
+          NW_DISCOVERY_PRODUCER_ATTEMPT: ${{ steps.discovery-producers.outputs.attempt }}
         run: bash ci/qualification/verify-command-discovery.bash target/discovery-evidence target/ci-evidence
       - name: Retain actual owner diagnostics
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: artifact-http-evidence-linux
+          name: artifact-http-evidence-linux-${{ github.run_attempt }}
           path: target/owner-evidence/
           if-no-files-found: error
       - name: Record this exact head and current-attempt required job results
@@ -1497,7 +1536,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: exact-head-workflow-evidence
+          name: exact-head-workflow-evidence-${{ github.run_attempt }}
           path: target/ci-evidence/
           if-no-files-found: error
 

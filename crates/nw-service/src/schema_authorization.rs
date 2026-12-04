@@ -27,6 +27,7 @@ pub(super) fn project_authorization_requirements_are_static() {
         "source_object_rights",
         "source_path_and_identity",
     ];
+    let mut seen_family = std::collections::BTreeSet::new();
     let mut count = 0;
     for query in [
         "timeline.render",
@@ -235,6 +236,12 @@ pub(super) fn project_authorization_requirements_are_static() {
                 gates.extend(["source_object_rights", "source_path_and_identity"]);
             }
             assert_eq!(requirement["request_gates"], serde_json::json!(gates));
+            let schema = CommandService.dispatch(
+                Principal::DiscoveryAgent,
+                Request::query("commands.schema", serde_json::json!({"id":id})),
+            );
+            assert!(schema.ok);
+            assert_eq!(&catalog_fields(&schema.result.unwrap()), row);
             continue;
         }
         if !family.contains(id) {
@@ -245,6 +252,7 @@ pub(super) fn project_authorization_requirements_are_static() {
             continue;
         }
         count += 1;
+        assert!(seen_family.insert(id), "R2_DUPLICATE_FAMILY_COMMAND: {id}");
         let requirement = &row["authorization_requirements"];
         assert_eq!(requirement.as_object().unwrap().len(), 4);
         assert_eq!(requirement["schema_version"], 1);
@@ -304,6 +312,7 @@ pub(super) fn project_authorization_requirements_are_static() {
         assert_eq!(&catalog_fields(&schema.result.unwrap()), row);
     }
     assert_eq!(count, 13);
+    assert_eq!(seen_family, family);
     let local = CommandService.dispatch(
         Principal::LocalUser,
         Request::query("commands.list", serde_json::json!({})),

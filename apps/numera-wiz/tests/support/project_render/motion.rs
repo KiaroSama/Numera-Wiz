@@ -78,6 +78,7 @@ pub(super) async fn verify_slipped_registered_picture(
         json!({
             "sequence_id":sequence_id,"track_id":sequence["created"]["tracks"][0]["id"],
             "source":{"kind":"registered","asset_id":asset_id,"stream_index":0},
+            "source_clock":"asset_relative",
             "source_range":{"start":{"num":"1","den":"1"},"end":{"num":"3","den":"2"}},
             "sequence_start":{"num":"0","den":"1"},"collision":"reject"
         }),
@@ -164,6 +165,7 @@ pub(super) async fn verify_slipped_registered_picture(
         json!({
             "sequence_id":film_id,"track_id":film_track,
             "source":{"kind":"registered","asset_id":asset_id,"stream_index":0},
+            "source_clock":"asset_relative",
             "source_range":{"start":{"num":"1","den":"1"},"end":{"num":"3","den":"2"}},
             "sequence_start":{"num":"1","den":"2"},"collision":"reject"
         }),
@@ -395,6 +397,7 @@ async fn verify_slid_registered_picture(
             json!({
                 "sequence_id":sequence_id,"track_id":track_id,
                 "source":{"kind":"registered","asset_id":asset_id,"stream_index":0},
+                "source_clock":"asset_relative",
                 "source_range":{"start":quarter_ticks(start),"end":quarter_ticks(end)},
                 "sequence_start":quarter_ticks(sequence_start),"collision":"reject"
             }),
@@ -408,8 +411,7 @@ async fn verify_slid_registered_picture(
                 .to_owned(),
         );
     }
-    // Place uses the stream's probe-declared absolute window. Slip then selects
-    // the right clip's first frames on the asset-relative presentation clock.
+    // Slip selects the right clip's first frames on its authored relative clock.
     let slipped = edit(
         cli,
         scope,

@@ -10,6 +10,7 @@ use serde_json::{Value, json};
 #[derive(Clone, Copy)]
 pub enum EditResult {
     Bin,
+    BinUpdate,
     Sequence,
     Marker,
     MarkerUpdate,
@@ -47,7 +48,7 @@ pub fn edit(kind: EditResult) -> Value {
                 ])}),
             ),
         ]),
-        EditResult::Bin => object([("bin_id", reference("Id"))]),
+        EditResult::Bin | EditResult::BinUpdate => object([("bin_id", reference("Id"))]),
         EditResult::ClipRename => object([("clip_id", reference("Id"))]),
         EditResult::Marker | EditResult::MarkerUpdate => object([("marker_id", reference("Id"))]),
         EditResult::Effect | EditResult::EffectUpdate => object([("effect_id", reference("Id"))]),
@@ -163,6 +164,7 @@ pub fn edit(kind: EditResult) -> Value {
             | EditResult::Link
             | EditResult::Unlink
             | EditResult::Split
+            | EditResult::BinUpdate
             | EditResult::MarkerUpdate
             | EditResult::ClipRename
             | EditResult::EffectUpdate

@@ -1,4 +1,7 @@
 //! Existing grouped timeline edit and history regressions.
+#[path = "linked_operations/track_projection.rs"]
+mod track_projection;
+
 use super::{
     clip_history::{clip_effects_preserve_history, dip_to_black_keeps_both_clips_atomic},
     linked_geometry::{
@@ -628,31 +631,13 @@ pub(super) async fn linked_edits() {
         ))
         .await;
     assert_eq!(adjusted["changed_ids"], json!([audio]));
-    let track = mixer.entity(&audio);
-    assert_eq!(track.kind_version, 2);
-    assert_eq!(track.track_gain_centidb().unwrap(), -2000);
-    {
-        let payload: Track = track.payload("track").unwrap();
-        let read = mixer
-            .service
-            .store
-            .project_read(mixer.project.as_str())
-            .unwrap();
-        let rows = read
-            .track_page(&payload.sequence_id, None, 16, 65536)
-            .unwrap();
-        let projected = rows
-            .items
-            .iter()
-            .find(|row| row["id"] == audio.as_str())
-            .unwrap();
-        assert_eq!(projected["gain_centidb"], -2000);
-    }
+    track_projection::verify(&mixer, &audio, -2000).await;
     let changed = mixer.raw(&audio);
     mixer
         .accept(mixer.request("history.undo", "restore-unity-gain", json!({})))
         .await;
     assert_eq!(mixer.raw(&audio), original);
+    track_projection::verify(&mixer, &audio, 0).await;
     mixer
         .accept(mixer.request("history.redo", "restore-track-attenuation", json!({})))
         .await;

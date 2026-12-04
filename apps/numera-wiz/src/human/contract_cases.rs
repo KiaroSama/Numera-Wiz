@@ -26,6 +26,8 @@ pub(super) fn durable_cli_retry_keeps_identity_and_never_allocates_a_fresh_scope
     assert_eq!(first.request_id, second.request_id);
     assert_eq!(first.replay_scope.as_deref(), Some("retained-scope"));
     assert_eq!(first.idempotency_key.as_deref(), Some("same-operation"));
+    assert_eq!(first.replay_scope, second.replay_scope);
+    assert_eq!(first.idempotency_key, second.idempotency_key);
     assert_eq!(first.params, second.params);
     let wait = prepare(Command::Jobs(Jobs::Wait {
         id: "accepted-job".into(),

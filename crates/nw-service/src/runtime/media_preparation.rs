@@ -217,7 +217,9 @@ impl Service {
                 );
             }
             "streams.replace" => {
-                let input: nw_domain::track_append::ReplaceInput = commands::parse(params)?;
+                use nw_domain::track_append::{Metadata, ReplaceInput};
+
+                let input: ReplaceInput = commands::parse(params)?;
                 input.validate()?;
                 let additions = self.resolve_additions(context, &input.additions)?;
                 return self.prepare_native_copy(
@@ -226,6 +228,16 @@ impl Service {
                     &input.output,
                     Default::default(),
                     |engine, primary, output| {
+                        if input.remove.is_empty() && matches!(input.metadata, Metadata::Preserve) {
+                            return engine.append_tracks_plan_at(
+                                primary,
+                                additions,
+                                output,
+                                &context.principal,
+                                now,
+                                cancel,
+                            );
+                        }
                         let intent = input.primary_intent(&primary.probe.streams)?;
                         engine.replace_tracks_plan_at(
                             primary,

@@ -1,6 +1,10 @@
 //! Authoritative registered probe bindings and original presentation clocks.
 use super::*;
-use crate::{mux::StreamKind, records::Asset};
+use crate::{
+    mux::StreamKind,
+    projects::source_clock::{Axis, RegisteredClock},
+    records::Asset,
+};
 use projects::TrackKind;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -119,19 +123,42 @@ pub fn asset_relative_source_time(
     original.checked_sub(asset_origin)
 }
 
+/// Record the exact physical clock covered by the bound probe.
+pub fn registered_source_clock(
+    asset: &Asset,
+    stream_index: u32,
+    axis: Axis,
+) -> Result<RegisteredClock> {
+    let (time_base, stream_start, asset_origin) = asset_clock(asset, stream_index)?;
+    let stream_end = declared_duration_ticks(asset, stream_index)
+        .map(|ticks| stream_start.checked_add(time_base.checked_mul(Rational::new(ticks, 1)?)?))
+        .transpose()?;
+    let clock = RegisteredClock {
+        version: 1,
+        axis,
+        time_base,
+        asset_origin,
+        stream_start,
+        stream_end,
+    };
+    clock.validate()?;
+    Ok(clock)
+}
+
+fn declared_duration_ticks(asset: &Asset, stream_index: u32) -> Option<i64> {
+    let duration = &asset.probe.stream_details.get(&stream_index)?["duration_ts"];
+    duration
+        .as_i64()
+        .or_else(|| duration.as_str()?.parse().ok())
+        .filter(|duration| *duration > 0)
+}
+
 /// Return the probe-declared interval on the same asset clock used by timeline renders.
 pub fn declared_relative_stream_window(
     asset: &Asset,
     stream_index: u32,
 ) -> Result<Option<TimeRange>> {
-    let Some(row) = asset.probe.stream_details.get(&stream_index) else {
-        return Ok(None);
-    };
-    let Some(ticks) = row["duration_ts"]
-        .as_i64()
-        .or_else(|| row["duration_ts"].as_str()?.parse().ok())
-        .filter(|duration| *duration > 0)
-    else {
+    let Some(ticks) = declared_duration_ticks(asset, stream_index) else {
         return Ok(None);
     };
     let (time_base, stream_start, asset_origin) = asset_clock(asset, stream_index)?;
@@ -151,6 +178,7 @@ pub fn bind_mixed_source(
         probe_sha256,
         stream_index,
         media_kind,
+        source_clock,
     } = &occurrence.source
     else {
         return Err(invalid(
@@ -185,6 +213,14 @@ pub fn bind_mixed_source(
             )
         })?;
     let (time_base, stream_start, asset_origin) = asset_clock(asset, selected.index)?;
+    if let Some(clock) = source_clock
+        && registered_source_clock(asset, selected.index, clock.axis)? != *clock
+    {
+        return Err(DomainError::new(
+            "SOURCE_CHANGED",
+            "Registered presentation clock differs from the captured source",
+        ));
+    }
     Ok(BoundSource {
         asset_id: asset_id.clone(),
         asset_row_sha256,

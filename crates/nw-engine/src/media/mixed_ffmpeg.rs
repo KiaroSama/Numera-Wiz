@@ -5,6 +5,7 @@ mod frame_export;
 mod gif_export;
 mod held_preview;
 mod mix_peak;
+mod stage_clock;
 mod verification;
 use super::{
     BrowserSegment, Listing,
@@ -35,6 +36,7 @@ use nw_platform::{
     process::{self, AsyncChunkSink, StreamLimits},
 };
 use sha2::{Digest, Sha256};
+use stage_clock::StageClock;
 use std::{
     collections::BTreeMap,
     io::{Seek, Write},
@@ -70,6 +72,7 @@ pub struct StagedMixedInput {
     identity: FileIdentity,
     asset_id: String,
     stream_indices: Vec<u32>,
+    clock: StageClock,
 }
 
 impl StagedMixedInput {
@@ -217,6 +220,7 @@ async fn validate_staged_inputs(
     for (asset, stage) in assets.iter().zip(staged) {
         let streams = sources.iter().filter(|stream| stream.asset_id == asset.id);
         if asset.id != stage.asset_id
+            || stage.clock != StageClock::choose(streams.clone())?
             || !streams
                 .map(|stream| stream.stream_index)
                 .eq(stage.stream_indices.iter().copied())
@@ -386,6 +390,7 @@ impl Engine {
         }
         let asset_id = asset.id.clone();
         let stream_indices = streams.iter().map(|stream| stream.stream_index).collect();
+        let clock = StageClock::choose(streams.iter())?;
         let kind = match first.media_kind {
             nw_domain::projects::TrackKind::Video => nw_domain::mux::StreamKind::Video,
             nw_domain::projects::TrackKind::Audio => nw_domain::mux::StreamKind::Audio,
@@ -440,12 +445,13 @@ impl Engine {
                 "pcm_s16le",
                 "-avoid_negative_ts",
                 "disabled",
-                "-f",
-                "nut",
-                "-fs",
             ]
             .map(String::from),
         );
+        if let Some(seconds) = clock.offset_seconds() {
+            args.extend(["-output_ts_offset".into(), seconds.to_string()]);
+        }
+        args.extend(["-f", "nut", "-fs"].map(String::from));
         args.extend([max_bytes.to_string(), path]);
         identities(self, cancel.clone()).await?;
         let ticket = self.process_budget.acquire(&cancel).await?;
@@ -488,6 +494,7 @@ impl Engine {
                 identity,
                 asset_id,
                 stream_indices,
+                clock,
             })
         })
         .await

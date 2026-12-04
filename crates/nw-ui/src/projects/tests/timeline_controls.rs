@@ -222,6 +222,54 @@ fn marker_navigation_uses_the_current_playhead() {
     assert_eq!(at(&app), marker_time);
 }
 
+fn marker_page_keeps_the_displayed_capture() {
+    let (mut app, port, ctx) = group_selection_ready(2);
+    let group = app.projects.group.clone().unwrap();
+    let load = |app: &mut WizApp, ticket, name| {
+        app.query_with_project(
+            "sequences.inspect",
+            json!({"sequence_id":SELECT_SEQUENCE,"revision":group.key.revision,"projection":"marker_page","limit":32,"cursor":null}),
+            Some(ProjectRef { id: PROJECT.into(), expected_revision: None }),
+            app.project_action(Phase::Markers),
+            &ctx,
+        );
+        port.complete(projection(
+            ticket,
+            "1",
+            "marker_page",
+            json!({
+                "items":[{"id":"70000000-0000-4000-8000-000000000057","name":name,
+                    "at":Rational::ZERO,"length":Rational::ZERO,"color":"blue"}],
+                "next_cursor":null,"total_count":1,"count_accuracy":"exact"
+            }),
+        ));
+        app.receive(&ctx);
+    };
+    load(&mut app, SELECT_TICKET, "Current marker");
+    assert_eq!(
+        app.projects.marker_page.as_ref().unwrap().items[0].name,
+        "Current marker"
+    );
+    load(&mut app, RELOAD_TICKET, "Other snapshot");
+    assert_eq!(
+        app.projects.marker_page.as_ref().unwrap().items[0].name,
+        "Current marker"
+    );
+    assert!(
+        app.error
+            .as_deref()
+            .unwrap()
+            .contains("ticket or projection changed")
+    );
+    assert!(
+        app.projects
+            .handles
+            .iter()
+            .any(|handle| handle.id == RELOAD_TICKET)
+    );
+    assert!(app.project_ready() && port.empty());
+}
+
 fn gap_navigation_seeks_only_on_a_current_capture() {
     use nw_domain::projects::gap_navigation::{COMMAND, Direction};
     let (mut app, port, ctx) = group_selection_ready(2);
@@ -278,11 +326,43 @@ fn gap_navigation_seeks_only_on_a_current_capture() {
     assert!(!app.projects.stale);
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+fn native_visible_range_ignores_the_playhead_form() {
+    let (mut app, port, _) = group_selection_ready(2);
+    let group = app.projects.group.clone().unwrap();
+    app.projects.forms.preview_at.den.clear();
+    let (request, requested_time) = app
+        .prepare_raw_native_picture(&group, SELECT_SEQUENCE, true)
+        .unwrap();
+    assert_eq!(request.range, group.view.range);
+    assert!(requested_time.is_none());
+    assert!(
+        app.prepare_raw_native_picture(&group, SELECT_SEQUENCE, false)
+            .is_err()
+    );
+
+    let start = Rational::new(2, 25).unwrap();
+    app.projects.forms.preview_at = forms::ExactForm::from_time(start);
+    let (short, requested_time) = app
+        .prepare_raw_native_picture(&group, SELECT_SEQUENCE, false)
+        .unwrap();
+    assert_eq!(short.range.start, start);
+    assert_eq!(requested_time, Some(start));
+    let (visible, requested_time) = app
+        .prepare_raw_native_picture(&group, SELECT_SEQUENCE, true)
+        .unwrap();
+    assert_eq!(visible.range, request.range);
+    assert!(requested_time.is_none() && port.empty());
+}
+
 pub(super) fn targeted_edit_point_keys() {
+    #[cfg(not(target_arch = "wasm32"))]
+    native_visible_range_ignores_the_playhead_form();
     verify_source_relink_controller();
     retained_shortcuts_follow_current_capture();
     marker_shortcuts_select_the_platform_chord();
     marker_navigation_uses_the_current_playhead();
+    marker_page_keeps_the_displayed_capture();
     gap_navigation_seeks_only_on_a_current_capture();
     gap_shortcuts::use_the_current_sequence();
     let (mut app, port, ctx) = group_selection_ready(2);

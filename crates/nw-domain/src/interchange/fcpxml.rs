@@ -2,7 +2,7 @@
 use crate::{
     DomainError, Result,
     media::{MixedCapture, OccurrenceSource},
-    projects::{EntityId, PlaceInput, PlaceSource, SourceSpan, TrackKind, hash},
+    projects::{EntityId, PlaceInput, PlaceSource, PlaceSourceClock, SourceSpan, TrackKind, hash},
     time::{Rational, TimeRange},
 };
 use std::{
@@ -412,7 +412,7 @@ pub fn import(input: OtioImportInput) -> Result<ImportedOtio> {
                     end: source_end,
                 },
                 sequence_start: base.checked_add(start)?,
-                source_clock: None,
+                source_clock: Some(PlaceSourceClock::AssetRelative),
                 collision: "reject".into(),
             },
             Some(binding.content_sha256.clone()),

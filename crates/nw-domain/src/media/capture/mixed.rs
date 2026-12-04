@@ -59,6 +59,19 @@ pub struct CapturedOccurrence {
 }
 
 impl CapturedOccurrence {
+    /// Map a compiled relative point back to the clock used by stored effect keys.
+    pub fn editor_source_time(&self, relative: Rational) -> Result<Rational> {
+        if let OccurrenceSource::Registered {
+            source_clock: Some(clock),
+            ..
+        } = &self.source
+            && clock.axis == projects::source_clock::Axis::OriginalPts
+        {
+            return clock.asset_origin.checked_add(relative);
+        }
+        Ok(relative)
+    }
+
     pub fn solid_rgb(&self) -> Option<[u8; 3]> {
         match &self.source {
             OccurrenceSource::SolidColor { rgb } => Some(*rgb),
@@ -79,6 +92,8 @@ pub enum OccurrenceSource {
         probe_sha256: String,
         stream_index: u32,
         media_kind: TrackKind,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        source_clock: Option<projects::source_clock::RegisteredClock>,
     },
 }
 
@@ -130,7 +145,6 @@ fn occurrence<R: RenderRead>(
     }
     if clip.duration <= Rational::ZERO
         || clip.rate <= Rational::ZERO
-        || clip.source_range.start < Rational::ZERO
         || clip.source_range.duration()? != clip.duration.checked_mul(clip.rate)?
     {
         return Err(corrupt("Compiler clip source extent/rate map differs"));
@@ -161,63 +175,77 @@ fn occurrence<R: RenderRead>(
             "Enabled clip requires an enabled entity-scoped source",
         ));
     }
-    let (source, straight_alpha) = match source.payload::<SourceBinding>("source_binding")? {
-        SourceBinding::SolidColor { rgba, duration } => {
-            if track.kind != TrackKind::Video
-                || duration <= Rational::ZERO
-                || clip.source_range.end > duration
-            {
-                return Err(corrupt("Color source requires a finite video occurrence"));
-            }
-            let [red, green, blue, alpha] = rgba;
-            if (alpha != 1.0 && composition.is_none())
-                || rgba.iter().any(|value| !(0.0..=1.0).contains(value))
-            {
-                return Err(DomainError::new(
-                    "UNSUPPORTED_COLOR_PRECISION",
-                    if composition.is_some() {
-                        "Straight-alpha composition requires normalized sRGB colors"
-                    } else {
-                        "Mixed media requires opaque normalized sRGB colors"
+    let (source, straight_alpha, source_start) =
+        match source.payload::<SourceBinding>("source_binding")? {
+            SourceBinding::SolidColor { rgba, duration } => {
+                if track.kind != TrackKind::Video
+                    || duration <= Rational::ZERO
+                    || clip.source_range.start < Rational::ZERO
+                    || clip.source_range.end > duration
+                {
+                    return Err(corrupt("Color source requires a finite video occurrence"));
+                }
+                let [red, green, blue, alpha] = rgba;
+                if (alpha != 1.0 && composition.is_none())
+                    || rgba.iter().any(|value| !(0.0..=1.0).contains(value))
+                {
+                    return Err(DomainError::new(
+                        "UNSUPPORTED_COLOR_PRECISION",
+                        if composition.is_some() {
+                            "Straight-alpha composition requires normalized sRGB colors"
+                        } else {
+                            "Mixed media requires opaque normalized sRGB colors"
+                        },
+                    ));
+                }
+                let alpha = (alpha * 255.0).round() as u8;
+                (
+                    OccurrenceSource::SolidColor {
+                        rgb: [red, green, blue].map(|value| (value * 255.0).round() as u8),
                     },
-                ));
+                    (alpha != 255).then_some(alpha),
+                    clip.source_range.start,
+                )
             }
-            let alpha = (alpha * 255.0).round() as u8;
-            (
-                OccurrenceSource::SolidColor {
-                    rgb: [red, green, blue].map(|value| (value * 255.0).round() as u8),
-                },
-                (alpha != 255).then_some(alpha),
-            )
-        }
-        SourceBinding::Registered {
-            asset_id,
-            content_sha256,
-            probe_sha256,
-            stream_index,
-            media_kind,
-            ..
-        } => {
-            if track.kind != media_kind {
-                return Err(corrupt(
-                    "Registered stream kind differs from the owning track",
-                ));
+            SourceBinding::Registered {
+                asset_id,
+                content_sha256,
+                probe_sha256,
+                stream_index,
+                media_kind,
+                source_clock,
+                ..
+            } => {
+                let source_start = if let Some(clock) = source_clock {
+                    clock.relative_window(clip.source_range)?.start
+                } else {
+                    if clip.source_range.start < Rational::ZERO {
+                        return Err(projects::source_clock::review_required());
+                    }
+                    clip.source_range.start
+                };
+                if track.kind != media_kind {
+                    return Err(corrupt(
+                        "Registered stream kind differs from the owning track",
+                    ));
+                }
+                projects::validate_id(&asset_id)?;
+                hash_text(&content_sha256)?;
+                hash_text(&probe_sha256)?;
+                (
+                    OccurrenceSource::Registered {
+                        asset_id,
+                        content_sha256,
+                        probe_sha256,
+                        stream_index,
+                        media_kind,
+                        source_clock,
+                    },
+                    None,
+                    source_start,
+                )
             }
-            projects::validate_id(&asset_id)?;
-            hash_text(&content_sha256)?;
-            hash_text(&probe_sha256)?;
-            (
-                OccurrenceSource::Registered {
-                    asset_id,
-                    content_sha256,
-                    probe_sha256,
-                    stream_index,
-                    media_kind,
-                },
-                None,
-            )
-        }
-    };
+        };
     let picture_effects = entity.clip_effects()?;
     if track.kind != TrackKind::Video && !picture_effects.is_empty() {
         return Err(corrupt("Picture effect stack is attached to an audio clip"));
@@ -228,7 +256,7 @@ fn occurrence<R: RenderRead>(
         end: range.end.min(end),
     };
     let source_time = |point: Rational| {
-        clip.source_range.start.checked_add(
+        source_start.checked_add(
             point
                 .checked_sub(clip.sequence_start)?
                 .checked_mul(clip.rate)?,
@@ -251,11 +279,11 @@ fn occurrence<R: RenderRead>(
     }))
 }
 
-/// OTIO preserves the selected picture frame grid independently of audio.
+/// Selected picture exports can use the frame grid without constraining audio.
 #[derive(Clone, Copy)]
 pub enum InterchangeGrid {
     Mixed,
-    Otio,
+    SelectedPicture,
 }
 
 pub fn capture_interchange_track<R: RenderRead>(

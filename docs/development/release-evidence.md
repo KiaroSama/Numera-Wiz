@@ -78,9 +78,11 @@ Windows x64 CLI case on GitHub's runner. Owner device qualification and the
 release gate require their own evidence.
 
 The same file pins inputs for a supplementary owned native window and Job
-closure observation. The complete desktop startup and CPU baseline remains
-among the open product cases. The file records expected inputs before an
-owner run and carries no passed cases or release qualification.
+closure observation. New bundles also carry a separate recipe for one renderer
+readback from the same owned launch. The local readback report records
+dimensions and a buffer digest after Job closure. The complete desktop
+startup and CPU baseline remains among the open product cases. The inputs
+carry no passed cases or release qualification.
 
 On the Windows x64 owner PC, use the single verified download-and-run command.
 [Owner GPU preflight in PowerShell](owner-hardware-invocation.md)

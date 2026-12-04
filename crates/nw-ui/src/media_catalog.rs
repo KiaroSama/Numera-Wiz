@@ -112,15 +112,26 @@ impl WizApp {
     }
     pub(super) fn extraction_panel(&mut self, ui: &mut egui::Ui, asset: &Asset) {
         use nw_domain::mux::StreamKind;
+        let standalone_subrip = std::path::Path::new(&self.output)
+            .extension()
+            .and_then(|extension| extension.to_str())
+            .is_some_and(|extension| extension.eq_ignore_ascii_case("srt"));
+        let matroska = matches!(asset.probe.format.as_str(), "matroska" | "matroska,webm");
         egui::CollapsingHeader::new("Extract one stream").show(ui, |ui| {
-            ui.label("Set the Matroska output path above and choose an original stream to review.");
+            ui.label("Choose a Matroska destination, or .srt for an original SubRip subtitle.");
+            if standalone_subrip {
+                ui.label("Standalone SRT preserves cue text and timing. Track tags and dispositions are omitted.");
+            }
             egui::ScrollArea::vertical().max_height(150.0).show(ui, |ui| {
                 for stream in asset.probe.streams.iter().filter(|stream| {
                     matches!(stream.kind, StreamKind::Video | StreamKind::Audio | StreamKind::Subtitle)
                         && !stream.attached_picture()
                 }) {
+                    let eligible = !standalone_subrip || (matroska && stream.kind == StreamKind::Subtitle
+                        && stream.codec == "subrip"
+                        && asset.probe.stream_details.get(&stream.index).and_then(|details| details["time_base"].as_str()) == Some("1/1000"));
                     let label = format!("Review {:?} stream {}", stream.kind, stream.index);
-                    if ui.add_enabled(self.request_idle() && !self.output.trim().is_empty(), egui::Button::new(label)).clicked() {
+                    if ui.add_enabled(eligible && self.request_idle() && !self.output.trim().is_empty(), egui::Button::new(label)).clicked() {
                         self.changed();
                         self.query("streams.extract", json!({"asset_id":asset.id,"stream_index":stream.index,"output":self.output}),
                             Action::Plan(self.generation), ui.ctx());

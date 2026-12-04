@@ -100,7 +100,7 @@ idempotency key. The result lists fresh destination IDs in source order.
 | `streams resolve --streams-file STREAMS.json --intent-file INTENT.json` | Resolve a bounded explicit original-stream inventory. |
 | `streams report --asset ID --intent-file INTENT.json` | Inspect selection counts; repeat --asset for up to 64 assets. |
 | `streams clean --asset ID --out PATH --intent-file INTENT.json` | Prepare a cleanup plan for separate review and submission. |
-| `streams extract --asset ID --stream INDEX --out PATH.mkv` | Review packet-copy extraction of one original video, audio or subtitle stream. Use `.mka` for audio-only output. Submit the reviewed plan separately. |
+| `streams extract --asset ID --stream INDEX --out PATH` | Review packet-copy extraction of one original stream. Use `.mkv`, `.mka` for audio, or `.srt` for an admitted Matroska SubRip track. |
 | `streams extract-batch --file EXTRACTION.json` | Review up to 64 distinct Matroska outputs from registered files, including assets registered from a folder. |
 | `streams extract-folder --file FOLDER-EXTRACTION.json` | Resolve one track type and ordinal per source in a retained folder snapshot, with derived Matroska destinations in a separate directory. |
 | `plans inspect ID` | Inspect the exact admitted plan and its hash. |
@@ -624,6 +624,18 @@ The complete retained-artifact lifecycle remains open; see the save instructions
 below and the GUI guide for the exercised development scope.
 
 ## Extract tracks from registered files
+
+### Extract a standalone SubRip file
+
+Run `streams extract --asset ID --stream INDEX --out subtitles.srt` for one
+original SubRip track in a registered Matroska source. Use its original
+stream index and a new destination. Review the plan and submit its ID and
+hash with `jobs submit`. The millisecond cue timing and packet payloads
+must match before the owner publishes the verified UTF-8 file. Standalone
+SRT omits Matroska container and track tags and dispositions. Other subtitle
+codecs require their admitted Matroska route.
+
+### Extract several tracks or files
 
 Import a folder with `assets register-folder` and use the registered asset IDs
 from its report. Give each desired output a separate row and a new `.mkv`

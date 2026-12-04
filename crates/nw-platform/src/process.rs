@@ -5,8 +5,6 @@ mod media_session;
 #[cfg(all(windows, target_arch = "x86_64", feature = "wddm-preflight"))]
 pub mod wddm_probe;
 pub use gpu_device::{NvidiaDeviceObservation, observe_nvidia_device};
-#[cfg(all(windows, target_arch = "x86_64"))]
-pub use media_session::ReservedNvidiaRun;
 #[cfg(windows)]
 pub use media_session::SeekableInvocationSpec;
 pub use media_session::{
@@ -16,7 +14,10 @@ pub use media_session::{
     reconcile_finished_sessions, session_registry_status,
 };
 #[cfg(all(windows, target_arch = "x86_64"))]
-pub use media_session::{NativeWindowObservation, observe_native_window};
+pub use media_session::{
+    NativeFrameProbe, NativeFrameReadback, NativeWindowObservation, ReservedNvidiaRun,
+    observe_native_window,
+};
 #[cfg(test)]
 pub(crate) static RELAY_CASE_GATE: std::sync::Mutex<()> = std::sync::Mutex::new(());
 #[cfg(all(test, windows))]
@@ -43,7 +44,6 @@ use tokio_util::sync::CancellationToken;
 use windows_launch::{INHERITANCE_UNCERTAIN, acquire_launch_guard};
 #[cfg(windows)]
 pub use windows_stdio::prevent_stdio_inheritance;
-
 /// Serialize the short Windows handle-inheritance window across application
 /// launch sites. Process execution and pipe draining never hold this guard.
 pub fn with_process_launch<T>(launch: impl FnOnce() -> std::io::Result<T>) -> std::io::Result<T> {

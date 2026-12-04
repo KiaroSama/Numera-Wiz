@@ -52,15 +52,34 @@ pub(super) fn command_line(program: &Path, args: &[String]) -> Result<Vec<u16>> 
     result.push(0);
     Ok(result)
 }
+pub(super) const FRAME_ENV: &str = "NUMERA_WIZ_NATIVE_FRAME_NONCE";
+
 pub(super) fn environment(compute: Option<&ComputeEnvironment>) -> Result<Vec<u16>> {
+    environment_block(compute, None)
+}
+
+#[cfg(target_arch = "x86_64")]
+pub(super) fn window_environment(nonce: Option<&str>) -> Result<Vec<u16>> {
+    environment_block(None, nonce)
+}
+
+fn environment_block(
+    compute: Option<&ComputeEnvironment>,
+    nonce: Option<&str>,
+) -> Result<Vec<u16>> {
     let mut result = Vec::new();
     if let Some(compute) = compute {
         result.extend("CUDA_VISIBLE_DEVICES=".encode_utf16());
         result.extend(compute.nvidia_device.encode_utf16());
         result.push(0);
     }
-    for key in ["LANG", "SystemRoot", "TEMP", "TMP", "WINDIR"] {
-        if let Some(value) = std::env::var_os(key) {
+    for key in ["LANG", FRAME_ENV, "SystemRoot", "TEMP", "TMP", "WINDIR"] {
+        let value = if key == FRAME_ENV {
+            nonce.map(std::ffi::OsString::from)
+        } else {
+            std::env::var_os(key)
+        };
+        if let Some(value) = value {
             let value = value.encode_wide().collect::<Vec<_>>();
             if value.contains(&0) {
                 return Err(error("INVOCATION_DENIED", "Invalid environment value"));

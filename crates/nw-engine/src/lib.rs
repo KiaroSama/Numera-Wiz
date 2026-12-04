@@ -20,6 +20,7 @@ mod publication;
 mod review;
 #[cfg(all(windows, target_arch = "x86_64"))]
 mod strict_gpu;
+mod subrip_extract;
 mod subtitle_burn;
 mod track_append;
 mod video_retime;

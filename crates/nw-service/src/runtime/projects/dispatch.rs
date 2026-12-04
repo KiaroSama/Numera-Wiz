@@ -233,7 +233,7 @@ impl Service {
                     ),
                     "clips.place" => {
                         let input: PlaceInput = commands::parse(request.params.clone())?;
-                        let source = match &input.source {
+                        let mut source = match &input.source {
                             PlaceSource::SolidColor { rgba, duration } => {
                                 SourceBinding::SolidColor {
                                     rgba: *rgba,
@@ -259,6 +259,12 @@ impl Service {
                                 &held_source.asset,
                                 &input.source_range,
                                 &input.source,
+                                input.source_clock,
+                            )?;
+                            record_placement_clock(
+                                &mut source,
+                                &held_source.asset,
+                                &input.source_range,
                                 input.source_clock,
                             )?;
                         } else if input.source_clock.is_some() {
@@ -299,11 +305,18 @@ impl Service {
                                 patch.stream_index,
                                 &patch.source_range,
                             )?;
-                            bindings.push(if index == 0 {
+                            let mut binding = if index == 0 {
                                 first.clone()
                             } else {
                                 registered_binding(&source.asset, patch.stream_index)?
-                            });
+                            };
+                            record_placement_clock(
+                                &mut binding,
+                                &source.asset,
+                                &patch.source_range,
+                                Some(PlaceSourceClock::AssetRelative),
+                            )?;
+                            bindings.push(binding);
                         }
                         held.push(source);
                         ProjectEditIntent::PlacePatched(input, bindings)
@@ -417,7 +430,14 @@ impl Service {
                                         &input.source,
                                         input.source_clock,
                                     )?;
-                                    binding.clone()
+                                    let mut binding = binding.clone();
+                                    record_placement_clock(
+                                        &mut binding,
+                                        asset,
+                                        &input.source_range,
+                                        input.source_clock,
+                                    )?;
+                                    binding
                                 }
                             };
                             placements.push((input, source));

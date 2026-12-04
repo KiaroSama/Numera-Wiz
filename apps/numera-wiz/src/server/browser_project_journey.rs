@@ -89,6 +89,24 @@ impl BrowserProjects<'_> {
         assert_eq!(current.read_roots, self.original.read_roots);
         assert_eq!(current.write_roots, self.original.write_roots);
     }
+    fn committed_edit(&self, project: &str, command: &str, result: &Value) -> Value {
+        let revision = result["revision"].as_str().unwrap().parse::<u64>().unwrap();
+        let journal: Value = self
+            .fixture
+            .owner
+            .service
+            .store
+            .get(&format!("project-op/{project}/{revision:020}"))
+            .unwrap()
+            .expect("The accepted browser edit has a durable operation");
+        assert_eq!(journal["actor"], self.original.principal);
+        assert_eq!(journal["command"]["id"], command);
+        assert_eq!(journal["operation_id"], result["operation_id"]);
+        assert_eq!(journal["before_revision"], result["base_revision"]);
+        assert_eq!(journal["after_revision"], result["revision"]);
+        assert_eq!(journal["changed_ids"], result["changed_ids"]);
+        journal
+    }
     async fn capture(&self, name: &str) {
         let png = driver(
             self.client,
@@ -161,6 +179,27 @@ impl shared::Driver for BrowserProjects<'_> {
                 {"type":"wheel","id":"project-source-scroll","actions":[
                     {"type":"pause","duration":100},
                     {"type":"scroll","x":600,"y":300,"deltaX":0,"deltaY":-600,"duration":180,"origin":"viewport"}
+                ]}
+            ]}),
+        )
+        .await;
+        self.painted().await;
+    }
+    async fn scroll_inspector(&mut self, delta: i32) {
+        assert!(matches!(delta, -900 | 900));
+        driver(
+            self.client,
+            self.base,
+            reqwest::Method::POST,
+            &format!("{}/actions", self.route),
+            json!({"actions":[
+                {"type":"pointer","id":"mouse","parameters":{"pointerType":"mouse"},"actions":[
+                    {"type":"pointerMove","x":1320,"y":743,"duration":100,"origin":"viewport"},
+                    {"type":"pause","duration":180}
+                ]},
+                {"type":"wheel","id":"project-inspector-scroll","actions":[
+                    {"type":"pause","duration":100},
+                    {"type":"scroll","x":1320,"y":743,"deltaX":0,"deltaY":delta,"duration":180,"origin":"viewport"}
                 ]}
             ]}),
         )
@@ -298,6 +337,17 @@ impl shared::Driver for BrowserProjects<'_> {
                     .iter()
                     .position(|response| response.command_id == command)
                 {
+                    let check_commit = matches!(
+                        command,
+                        nw_domain::projects::clip_participation::COMMAND | "history.undo"
+                    );
+                    if check_commit {
+                        assert_eq!(
+                            mutations.len(),
+                            1,
+                            "One physical edit must have one wire completion"
+                        );
+                    }
                     let response = observed.remove(index).unwrap();
                     assert_ne!(response.request_id, "local");
                     assert!(!response.request_id.starts_with(shared::OBSERVER_PREFIX));
@@ -317,6 +367,20 @@ impl shared::Driver for BrowserProjects<'_> {
                         } else {
                             None
                         };
+                    let committed_edit = (ok && check_commit).then(|| {
+                        let result = &response.response["result"];
+                        assert_eq!(
+                            result["project_id"].as_str(),
+                            response.project_id.as_deref()
+                        );
+                        assert_eq!(
+                            result["base_revision"].as_str(),
+                            response.expected_revision.as_deref()
+                        );
+                        let project = project.as_deref().unwrap();
+                        json!({"journal": self.committed_edit(project, command, result),
+                            "input": response.contribution_input})
+                    });
                     let observation = shared::Observation {
                         request_id: response.request_id,
                         project,
@@ -331,6 +395,7 @@ impl shared::Driver for BrowserProjects<'_> {
                         },
                         receipt: response.response["receipt_id"].as_str().map(str::to_owned),
                         navigated_gap,
+                        committed_edit,
                         matched_source_result: (ok
                             && matches!(
                                 command,
@@ -380,6 +445,13 @@ impl shared::Driver for BrowserProjects<'_> {
                                         .as_array()
                                         .is_some_and(Vec::is_empty))),
                         "Captured load has no terminal canonical projection"
+                    );
+                    assert!(
+                        !observed.iter().any(|response| matches!(
+                            response.command_id.as_str(),
+                            nw_domain::projects::clip_participation::COMMAND | "history.undo"
+                        )),
+                        "A second completion followed the observed browser edit"
                     );
                     observed.clear();
                     drop(observed);

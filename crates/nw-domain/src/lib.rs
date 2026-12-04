@@ -94,6 +94,7 @@ impl DomainError {
             | "UNSUPPORTED_AUDIO_LAYOUT"
             | "UNSUPPORTED_AUDIO_TRACK"
             | "UNSUPPORTED_REGISTERED_INPUT"
+            | "SOURCE_CLOCK_REVIEW_REQUIRED"
             | "UNSUPPORTED_COLOR_PRECISION"
             | "UNSUPPORTED_LAYERING"
             | "UNSUPPORTED_OVERLAP"

@@ -152,6 +152,7 @@ fn registered(asset: &Asset, stream_index: u32, media_kind: TrackKind) -> Occurr
         probe_sha256: projects::hash(&serde_json::to_vec(&asset.probe).unwrap()),
         stream_index,
         media_kind,
+        source_clock: None,
     }
 }
 

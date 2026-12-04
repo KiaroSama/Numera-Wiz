@@ -35,6 +35,13 @@ fn exercise_cleanup_actions(app: &mut WizApp, ctx: &egui::Context) {
 
 pub(super) fn cleanup_guards() {
     let (mut app, port, ctx) = reviewed_cleanup();
+    assert!(app.intake_allowed(&ctx));
+    app.batch.open = true;
+    assert!(!app.intake_allowed(&ctx));
+    app.choose_media(&ctx);
+    assert!(app.request_idle() && port.empty());
+    app.batch.open = false;
+    assert!(app.intake_allowed(&ctx));
     app.projects.active = true;
     app.run_reviewed(&ctx);
     app.run_reviewed_batch(&ctx);
@@ -346,6 +353,41 @@ pub(super) fn focused_button_actions() {
         assert_eq!(serde_json::to_vec(&retry).unwrap(), captured);
         assert!(port.empty());
     }
+}
+
+pub(super) fn malformed_submit_retries_the_exact_plan() {
+    let (mut app, port, ctx) = reviewed_cleanup();
+    let reviewed = app.plan.clone().unwrap();
+    app.run_reviewed(&ctx);
+    let mut intent = None;
+    for result in [json!({}), json!({"job_id":42}), json!({"job_id":" "})] {
+        let request = port.accept(result);
+        assert_eq!(request.command.id, "jobs.submit");
+        let captured = serde_json::to_vec(&request).unwrap();
+        assert_eq!(
+            intent.get_or_insert_with(|| captured.clone()).as_slice(),
+            captured.as_slice()
+        );
+        app.receive(&ctx);
+        assert_eq!(
+            app.error.as_deref(),
+            Some("Invalid owner response: Accepted job identity is missing")
+        );
+        assert!(Arc::ptr_eq(app.plan.as_ref().unwrap(), &reviewed));
+        assert!(!app.waiting && port.empty());
+        let pending = app.pending.as_ref().unwrap();
+        assert!(pending.request.idempotency_key.is_some());
+        assert_eq!(serde_json::to_vec(&pending.request).unwrap(), captured);
+        app.retry_pending(&ctx);
+    }
+    let job = "70000000-0000-4000-8000-000000000057";
+    let request = port.accept(json!({"job_id":job,"state":"queued"}));
+    assert_eq!(serde_json::to_vec(&request).unwrap(), intent.unwrap());
+    app.receive(&ctx);
+    assert!(app.plan.is_none() && app.error.is_none());
+    assert_eq!(app.status, format!("Job accepted: {job}"));
+    assert_eq!(port.pop().0.command.id, "jobs.list");
+    assert!(port.empty());
 }
 
 fn folder_frame(app: &mut WizApp, ctx: &egui::Context, events: Vec<egui::Event>) {

@@ -211,7 +211,7 @@ impl Service {
             tokio::runtime::Handle::current().block_on(self.engine()?.effect_monitor_rgba(
                 pixels,
                 &clip.picture_effects,
-                clip.source_range.start,
+                clip.editor_source_time(clip.source_range.start)?,
                 self.root.join("runtime").join("timeline-monitor"),
                 cancel.clone(),
             ))?

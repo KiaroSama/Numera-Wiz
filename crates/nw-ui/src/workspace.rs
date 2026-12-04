@@ -1,6 +1,90 @@
 //! Compose the shared workspace and handle frame input.
 use super::*;
 
+#[cfg(all(windows, target_arch = "x86_64"))]
+use std::sync::atomic::{AtomicBool, Ordering};
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+type FrameObserver = Box<dyn FnOnce(Arc<egui::ColorImage>) + Send>;
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+pub(super) struct NativeStartupFrame {
+    initial_request_id: Option<String>,
+    observer: Option<FrameObserver>,
+    workspace_drawn: Arc<AtomicBool>,
+}
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+impl WizApp {
+    /// Arm the one-shot observer while the initial asset request is pending.
+    pub fn observe_native_startup_frame(
+        &mut self,
+        observer: impl FnOnce(Arc<egui::ColorImage>) + Send + 'static,
+    ) {
+        if self.sequence == 1
+            && self.native_startup_frame.is_none()
+            && self.assets_snapshot.is_none()
+            && let Some(pending) = &self.pending
+            && pending.action == Action::Assets
+            && pending.request.command.id == "assets.list"
+        {
+            self.native_startup_frame = Some(NativeStartupFrame {
+                initial_request_id: Some(pending.request.request_id.clone()),
+                observer: Some(Box::new(observer)),
+                workspace_drawn: Arc::new(AtomicBool::new(false)),
+            });
+        }
+    }
+
+    fn initial_native_asset_request_pending(&self) -> bool {
+        let initial = self
+            .native_startup_frame
+            .as_ref()
+            .and_then(|frame| frame.initial_request_id.as_deref());
+        initial.is_some_and(|id| {
+            self.pending
+                .as_ref()
+                .is_some_and(|pending| pending.request.request_id == id)
+        })
+    }
+
+    fn capture_native_startup_frame(&mut self, ctx: &egui::Context) {
+        if ctx.viewport_id() != egui::ViewportId::ROOT
+            || !self.assets.is_empty()
+            || !self.source.is_empty()
+            || self.folder.open
+            || self.batch.open
+            || self.event_window.open
+            || self.artifact_manifest.is_some()
+        {
+            return;
+        }
+        let extent = ctx.viewport_rect().size() * ctx.pixels_per_point();
+        let width = extent.x.ceil();
+        let height = extent.y.ceil();
+        if !(1.0..=4096.0).contains(&width)
+            || !(1.0..=4096.0).contains(&height)
+            || width * height > 8_388_608.0
+        {
+            return;
+        }
+        if let Some(frame) = &mut self.native_startup_frame {
+            frame.workspace_drawn.store(true, Ordering::Release);
+            if frame.initial_request_id.is_none()
+                && let Some(observer) = frame.observer.take()
+            {
+                let workspace_drawn = Arc::clone(&frame.workspace_drawn);
+                ctx.request_screenshot(move |image| {
+                    // Glow executes the request on a later redraw. Require the same workspace then.
+                    if workspace_drawn.load(Ordering::Acquire) {
+                        observer(image);
+                    }
+                });
+            }
+        }
+    }
+}
+
 impl eframe::App for WizApp {
     fn raw_input_hook(&mut self, _ctx: &egui::Context, input: &mut egui::RawInput) {
         // egui's repeat tracking needs the same key on press and release, even
@@ -41,7 +125,19 @@ impl eframe::App for WizApp {
                 Err(error) => format!("Client copy did not finish: {error}"),
             };
         }
+        #[cfg(all(windows, target_arch = "x86_64"))]
+        let initial_native_asset_request = self.initial_native_asset_request_pending();
         self.receive(ctx);
+        #[cfg(all(windows, target_arch = "x86_64"))]
+        if initial_native_asset_request
+            && self
+                .assets_snapshot
+                .as_ref()
+                .is_some_and(|snapshot| !snapshot.is_empty())
+            && let Some(frame) = &mut self.native_startup_frame
+        {
+            frame.initial_request_id = None;
+        }
         self.command_workspace.receive_save();
         self.receive_inventory_save();
         if !self.command_workspace.open {
@@ -117,6 +213,10 @@ impl eframe::App for WizApp {
         }
     }
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        #[cfg(all(windows, target_arch = "x86_64"))]
+        if let Some(frame) = &self.native_startup_frame {
+            frame.workspace_drawn.store(false, Ordering::Release);
+        }
         // Consume keyboard input in the input-bearing UI pass, never in timer-only logic ticks.
         let cleanup_shortcuts = !self.projects.active
             && !self.command_workspace.open
@@ -249,7 +349,7 @@ impl eframe::App for WizApp {
             ui.heading("Stream Cleanup");
             ui.label("Inspect the original streams, select what to keep, then review the plan before running it.");
             ui.separator();
-            if ui.add_enabled(!self.waiting && self.pending.is_none(),egui::Button::new("Choose media…")).clicked(){
+            if ui.add_enabled(self.intake_allowed(ui.ctx()),egui::Button::new("Choose media…")).clicked(){
                 self.choose_media(ui.ctx());
             }
             ui.horizontal(|ui| {
@@ -308,5 +408,9 @@ impl eframe::App for WizApp {
             self.batch_window(ui.ctx());
         }
         self.folder_window(ui.ctx());
+        #[cfg(all(windows, target_arch = "x86_64"))]
+        if self.native_startup_frame.is_some() {
+            self.capture_native_startup_frame(ui.ctx());
+        }
     }
 }

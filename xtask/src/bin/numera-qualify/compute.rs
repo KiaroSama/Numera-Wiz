@@ -448,6 +448,16 @@ async fn with_owner_closed<T>(
     state: &Path,
     observe: impl Future<Output = Result<T>>,
 ) -> Result<(T, ClosedSession)> {
+    let (observed, closed) = owner_outcome(app, application_sha256, state, observe).await?;
+    Ok((observed?, closed))
+}
+
+pub(super) async fn owner_outcome<T>(
+    app: &Path,
+    application_sha256: [u8; 32],
+    state: &Path,
+    observe: impl Future<Output = Result<T>>,
+) -> Result<(Result<T>, ClosedSession)> {
     fs::create_dir(state)?;
     let stdin_path = state.join("qualification-owner-stdin");
     let stdin = fs::OpenOptions::new()
@@ -506,5 +516,5 @@ async fn with_owner_closed<T>(
         matches!(status, Err(error) if error.code == "CANCELLED"),
         "Could not confirm the candidate owner was cancelled"
     );
-    Ok((observed?, closed))
+    Ok((observed, closed))
 }

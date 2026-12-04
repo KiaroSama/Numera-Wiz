@@ -1,0 +1,88 @@
+//! Check cancellation at the authorized delivery boundary and each capture cap.
+use super::*;
+use std::{
+    future::Future as _,
+    task::{Context as PollContext, Waker},
+};
+
+pub(in crate::runtime) async fn browser_delivery_cases(
+    service: &Arc<Service>,
+    project: &str,
+    selection: ProgramSegmentInput,
+) {
+    let owner = service.owner();
+    let capture = service
+        .browser_program_capture(&owner, project, &selection)
+        .unwrap();
+    let originals = service
+        .bind_mixed_inputs(
+            &owner,
+            capture.tracks.iter().flat_map(|track| &track.clips),
+            &CancellationToken::new(),
+        )
+        .unwrap();
+    let authority = SegmentAuthority::Program {
+        project: project.into(),
+        selection,
+        capture_sha256: capture_fingerprint(&capture).unwrap(),
+        originals: Arc::new(originals),
+    };
+
+    let (send, receive) = tokio::sync::mpsc::channel(1);
+    let cancel = CancellationToken::new();
+    let mut transfer = BrowserProgramTransfer {
+        service: service.clone(),
+        context: owner.clone(),
+        authority: authority.clone(),
+        receive,
+        worker: None,
+        cancel: cancel.clone(),
+        monitored: false,
+    };
+    assert!(send.try_send(BrowserMp4Part::Fragment(vec![1])).is_ok());
+    assert!(
+        matches!(transfer.next_part().await.unwrap(), Some(BrowserMp4Part::Fragment(bytes)) if bytes == [1])
+    );
+    assert!(send.try_send(BrowserMp4Part::Fragment(vec![2])).is_ok());
+    let mut waiting = std::pin::pin!(transfer.next_part());
+    {
+        let _publication = service.mutation.lock().unwrap();
+        let mut task = PollContext::from_waker(Waker::noop());
+        assert!(waiting.as_mut().poll(&mut task).is_pending());
+        cancel.cancel();
+    }
+    assert_eq!(waiting.await.err().unwrap().code, "CANCELLED");
+
+    let other = service.profile_context("browser").unwrap();
+    let mut retained = Vec::new();
+    for _ in 0..MAX_SEGMENTS {
+        let segment = nw_engine::BrowserSegment {
+            bytes: vec![1, 2],
+            initialization: 0..1,
+            fragments: std::iter::once(1..2).collect(),
+            mime_type: "video/mp4".into(),
+        };
+        retained.push(
+            service
+                .retain_browser_segment(&other, segment, authority.clone())
+                .unwrap()
+                .segment_id,
+        );
+    }
+    assert_eq!(
+        service.browser_capture_slot(&owner).err().unwrap().code,
+        "RESOURCE_LIMIT"
+    );
+    let first = service.browser_capture_permit().unwrap();
+    let second = service.browser_capture_permit().unwrap();
+    assert_eq!(
+        service.browser_capture_permit().err().unwrap().code,
+        "RESOURCE_LIMIT"
+    );
+    drop((first, second));
+
+    let mut segments = service.browser_segments.lock().unwrap();
+    for id in retained {
+        assert!(segments.remove(&id).is_some());
+    }
+}
