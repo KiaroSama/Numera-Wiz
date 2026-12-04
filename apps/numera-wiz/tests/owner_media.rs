@@ -191,6 +191,8 @@ mod export_case;
 mod http_case;
 #[path = "owner_media/initial_case.rs"]
 mod initial_case;
+#[path = "owner_media/mix_peak_case.rs"]
+mod mix_peak_case;
 #[path = "owner_media/observation_case.rs"]
 mod observation_case;
 #[path = "owner_media/project_case.rs"]

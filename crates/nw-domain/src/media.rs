@@ -12,9 +12,9 @@ use crate::{
 };
 pub use capture::capture;
 pub use capture::mixed::{
-    CapturedOccurrence, CapturedTrack, MixedCapture, OccurrenceSource, StillCapture, capture_mixed,
-    capture_mixed_frame, capture_mixed_picture_window, capture_still_with_cadence,
-    visible_occurrence,
+    CapturedOccurrence, CapturedTrack, InterchangeGrid, MixedCapture, OccurrenceSource,
+    StillCapture, capture_interchange_track, capture_mixed, capture_mixed_frame,
+    capture_mixed_picture_window, capture_still_with_cadence, visible_occurrence,
 };
 pub use mixed_captions::{CaptionMux, MuxedCaptions};
 pub use mixed_graph::{

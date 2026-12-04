@@ -137,6 +137,12 @@ pub(super) fn rows() -> Vec<Descriptor> {
             crate::gif_export::Input
         ),
         row!(
+            crate::projects::mix_peak::COMMAND,
+            "Measure the committed stereo sample peak and remeasure a proposed gain",
+            Query,
+            crate::projects::mix_peak::Input
+        ),
+        row!(
             "timeline.render_mixed",
             "Review opaque layered picture and mixed sound for a committed timeline range",
             Query,

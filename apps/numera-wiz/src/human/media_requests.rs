@@ -74,9 +74,11 @@ pub(super) fn media(command: Media) -> Result<Request> {
             use nw_domain::packet_cut::{AccuratePicture, ChapterPolicy, CutInput, CutStrategy};
             use nw_domain::video_retime::AudioPolicy;
             if !drop_chapters {
-                return Err(anyhow::anyhow!(
-                    "Select --drop-chapters for this cut policy"
-                ));
+                return Err(DomainError::new(
+                    "VALIDATION_ERROR",
+                    "Use --drop-chapters to confirm this cut's chapter policy",
+                )
+                .into());
             }
             let range = nw_domain::time::TimeRange {
                 start: projects::rational(&start)?,
@@ -91,10 +93,19 @@ pub(super) fn media(command: Media) -> Result<Request> {
                         audio: AudioPolicy::Drop,
                     }),
                 ),
+                ("copy", _, _) => {
+                    return Err(DomainError::new(
+                        "VALIDATION_ERROR",
+                        "--video-stream and --drop-audio require --strategy accurate",
+                    )
+                    .into());
+                }
                 _ => {
-                    return Err(anyhow::anyhow!(
-                        "Use --video-stream and --drop-audio with --strategy accurate"
-                    ));
+                    return Err(DomainError::new(
+                        "VALIDATION_ERROR",
+                        "--strategy accurate requires both --video-stream and --drop-audio",
+                    )
+                    .into());
                 }
             };
             let cut = CutInput {

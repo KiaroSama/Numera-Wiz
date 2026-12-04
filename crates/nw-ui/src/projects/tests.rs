@@ -388,6 +388,13 @@ fn selected_failure(
 const GROUP_OTHER_TRACK: &str = "70000000-0000-4000-8000-000000000005";
 
 fn group_selection_ready(count: usize) -> (WizApp, Arc<MockJsonClient>, egui::Context) {
+    group_selection_with_tracks(count, (count > PAGE).then_some(false))
+}
+
+fn group_selection_with_tracks(
+    count: usize,
+    other_locked: Option<bool>,
+) -> (WizApp, Arc<MockJsonClient>, egui::Context) {
     let (mut app, port, ctx) = ready();
     app.scope = Some(scope());
     app.project_refresh(&ctx);
@@ -400,17 +407,16 @@ fn group_selection_ready(count: usize) -> (WizApp, Arc<MockJsonClient>, egui::Co
         &[SELECT_SEQUENCE],
         false,
     );
-    if count > PAGE {
-        // Both navigation targets come from this canonical captured track page.
-        let settings = app.projects.forms.sequence().unwrap()["settings"].clone();
-        let request = port.complete(projection(SELECT_TICKET, "1", "entity", json!({"entity":{"id":SELECT_SEQUENCE,"kind":"sequence","settings":settings,"track_count":2,"locked":false}})));
-        assert_eq!(request.params["sequence_id"], SELECT_SEQUENCE);
-        app.receive(&ctx);
-        port.complete(projection(SELECT_TICKET, "1", "track_page", json!({"items":[{"id":SELECT_TRACK,"kind":"video","name":"Video","order":0,"clip_count":count},{"id":GROUP_OTHER_TRACK,"kind":"video","name":"Other video","order":1,"clip_count":0}],"next_cursor":null,"total_count":2,"count_accuracy":"exact"})));
-        app.receive(&ctx);
-        let request = port.complete(projection(SELECT_TICKET, "1", "entity", json!({"entity":{"id":SELECT_TRACK,"kind":"video","sequence_id":SELECT_SEQUENCE,"order":0,"grid":{"num":"25","den":"1"},"clip_count":count,"locked":false}})));
-        assert_eq!(request.params["entity_id"], SELECT_TRACK);
-        app.receive(&ctx);
+    if let Some(locked) = other_locked {
+        selected_group_tracks(
+            &mut app,
+            &port,
+            &ctx,
+            SELECT_TICKET,
+            count,
+            SELECT_TRACK,
+            locked,
+        );
     } else {
         selected_tracks(&mut app, &port, &ctx, SELECT_TICKET, "1", count);
     }
@@ -424,4 +430,53 @@ fn group_selection_ready(count: usize) -> (WizApp, Arc<MockJsonClient>, egui::Co
     app.receive(&ctx);
     selected_detail(&mut app, &port, &ctx, SELECT_TICKET, "1", 0);
     (app, port, ctx)
+}
+
+fn selected_group_tracks(
+    app: &mut WizApp,
+    port: &MockJsonClient,
+    ctx: &egui::Context,
+    ticket: &str,
+    count: usize,
+    active_track: &str,
+    other_locked: bool,
+) {
+    let settings = app.projects.forms.sequence().unwrap()["settings"].clone();
+    let request = port.complete(projection(ticket, "1", "entity", json!({"entity":{"id":SELECT_SEQUENCE,"kind":"sequence","settings":settings,"track_count":2,"locked":false}})));
+    assert_eq!(request.params["sequence_id"], SELECT_SEQUENCE);
+    app.receive(ctx);
+    port.complete(projection(ticket, "1", "track_page", json!({"items":[{"id":SELECT_TRACK,"kind":"video","name":"Video","order":0,"clip_count":count},{"id":GROUP_OTHER_TRACK,"kind":"video","name":"Other video","order":1,"clip_count":0,"locked":other_locked}],"next_cursor":null,"total_count":2,"count_accuracy":"exact"})));
+    app.receive(ctx);
+    let other = active_track == GROUP_OTHER_TRACK;
+    let request = port.complete(projection(ticket, "1", "entity", json!({"entity":{"id":active_track,"kind":"video","sequence_id":SELECT_SEQUENCE,"order":usize::from(other),"grid":{"num":"25","den":"1"},"clip_count":if other {0} else {count},"locked":other && other_locked}})));
+    assert_eq!(request.params["entity_id"], active_track);
+    app.receive(ctx);
+}
+
+fn open_unrelated_group_track(
+    app: &mut WizApp,
+    port: &MockJsonClient,
+    ctx: &egui::Context,
+    count: usize,
+) {
+    const TICKET: &str = "80000000-0000-4000-8000-000000000032";
+    let mut view = app.projects.group.as_ref().unwrap().view.clone();
+    view.track = Some(GROUP_OTHER_TRACK.into());
+    view.clip = None;
+    app.project_reselect(view, ctx);
+    selected_prefix(app, port, ctx, TICKET, "1", &[SELECT_SEQUENCE], false);
+    selected_group_tracks(app, port, ctx, TICKET, count, GROUP_OTHER_TRACK, true);
+    let request = port.complete(selected_page(TICKET, "1", 0, 0, None));
+    assert_eq!(request.params["track_ids"], json!([GROUP_OTHER_TRACK]));
+    app.receive(ctx);
+    let group = app.projects.group.as_ref().unwrap();
+    assert!(app.project_ready() && port.empty());
+    assert_eq!(group.view.track.as_deref(), Some(GROUP_OTHER_TRACK));
+    assert!(group.clip.is_none());
+    assert!(
+        group
+            .track
+            .as_ref()
+            .is_some_and(|track| track.order == 1 && track.locked)
+    );
 }

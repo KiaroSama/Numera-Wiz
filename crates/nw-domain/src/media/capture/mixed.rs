@@ -251,6 +251,29 @@ fn occurrence<R: RenderRead>(
     }))
 }
 
+/// OTIO preserves the selected picture frame grid independently of audio.
+#[derive(Clone, Copy)]
+pub enum InterchangeGrid {
+    Mixed,
+    Otio,
+}
+
+pub fn capture_interchange_track<R: RenderRead>(
+    read: &R,
+    sequence_id: &EntityId,
+    revision: Revision,
+    range: TimeRange,
+    track: &EntityId,
+    grid: InterchangeGrid,
+) -> Result<MixedCapture> {
+    capture_mixed_range(
+        read,
+        sequence_id,
+        revision,
+        CaptureRange::Interchange { range, track, grid },
+    )
+}
+
 pub fn capture_mixed<R: RenderRead>(
     read: &R,
     sequence_id: &EntityId,
@@ -384,7 +407,7 @@ fn capture_mixed_range<R: RenderRead>(
     read: &R,
     sequence_id: &EntityId,
     revision: Revision,
-    selection: CaptureRange,
+    selection: CaptureRange<'_>,
 ) -> Result<MixedCapture> {
     let (header, header_raw) = capture_header(read, revision)?;
     let CaptureSequence {
@@ -410,6 +433,11 @@ fn capture_mixed_range<R: RenderRead>(
         if !unique_tracks.insert(id.clone()) {
             return Err(corrupt("Compiler track index repeats identity"));
         }
+        if let CaptureRange::Interchange { track, .. } = selection
+            && id != *track
+        {
+            continue;
+        }
         closure.load(&id)?;
         let entity = closure.entity(&id)?;
         let track: Track = entity.payload("track")?;
@@ -428,7 +456,10 @@ fn capture_mixed_range<R: RenderRead>(
         }
         if !entity.enabled
             || entity.semantic_scope == "annotation"
-            || (!matches!(selection, CaptureRange::Interval(_)) && track.kind != TrackKind::Video)
+            || (matches!(
+                selection,
+                CaptureRange::VideoInterval(_) | CaptureRange::VideoFrame(_)
+            ) && track.kind != TrackKind::Video)
         {
             continue;
         }

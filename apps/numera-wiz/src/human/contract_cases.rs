@@ -716,6 +716,7 @@ pub(super) fn durable_cli_retry_keeps_identity_and_never_allocates_a_fresh_scope
         .is_err()
     );
     verify_inline_destinations(id);
+    verify_scene_and_cut_cli(id);
     super::preview_export::tests::verify_preview_destinations();
 }
 

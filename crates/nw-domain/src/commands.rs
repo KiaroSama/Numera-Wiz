@@ -239,6 +239,7 @@ fn project_context(id: &str) -> ProjectContextRule {
         | crate::preview::PROGRAM_SEGMENT_COMMAND
         | crate::preview::PROGRAM_PLAYBACK_COMMAND
         | "timeline.render_mixed"
+        | crate::projects::mix_peak::COMMAND
         | "interchange.edl.export"
         | "interchange.otio.export"
         | "interchange.fcp7.export"

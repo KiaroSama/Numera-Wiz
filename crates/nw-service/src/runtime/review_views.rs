@@ -166,6 +166,11 @@ impl Service {
     ) -> Result<nw_domain::views::JobView> {
         use nw_domain::views::{ArtifactView, ErrorView, JobView};
         let policy = self.policy(context)?;
+        if policy.as_ref().is_some_and(|profile| {
+            !profile.allows_object(ObjectKind::Job, &job.id, &job.creator, ObjectAction::Read)
+        }) {
+            return Err(DomainError::object_not_found());
+        }
         let owner = policy.is_none();
         let actions = [ObjectAction::Read, ObjectAction::Control]
             .into_iter()
@@ -175,6 +180,21 @@ impl Service {
                 })
             })
             .collect();
+        let revision = policy.as_ref().map_or(0, |profile| profile.revision);
+        let plan = self.plan_review(context, &job.plan)?;
+        let current_revision = self
+            .policy(context)?
+            .as_ref()
+            .map_or(0, |profile| profile.revision);
+        if plan.policy_revision != revision || current_revision != revision {
+            return Err(DomainError {
+                retryable: true,
+                ..DomainError::new(
+                    "POLICY_CHANGED",
+                    "Access changed while inspecting the job; retry under current policy",
+                )
+            });
+        }
         Ok(JobView {
             native_nvidia_closure: job
                 .native_nvidia_closure
@@ -189,7 +209,7 @@ impl Service {
                 .map(|value| nw_domain::views::FileTimeOutcomeView::new(value, owner)),
             id: job.id.clone(),
             state: job.state.clone(),
-            plan: self.plan_review(context, &job.plan)?,
+            plan,
             artifact: job.artifact.as_ref().map(|artifact| ArtifactView {
                 path: policy
                     .as_ref()
@@ -210,7 +230,7 @@ impl Service {
                 retryable: error.retryable,
             }),
             prepared_stages: owner.then(|| job.prepared_stages.clone()),
-            policy_revision: policy.as_ref().map_or(0, |profile| profile.revision),
+            policy_revision: revision,
             effective_actions: actions,
         })
     }

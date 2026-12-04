@@ -10,6 +10,7 @@ fn fixture() -> &'static Path {
 }
 #[tokio::test]
 async fn independent_pipe_draining_stays_bounded_under_flood() {
+    let _relay_guard = relay::RELAY_CASE_GATE.lock().await;
     let result = nw_platform::process::run(
         fixture(),
         &["flood".into()],
@@ -74,13 +75,13 @@ async fn independent_pipe_draining_stays_bounded_under_flood() {
         assert_eq!(result.stderr_tail.as_bytes(), &[b'x'; 4096]);
         assert!(result.diagnostic_bytes >= 2 * 1024 * 1024);
     }
-    let _relay_guard = relay::RELAY_CASE_GATE.lock().await;
     relay::positive(fixture()).await;
     #[cfg(windows)]
     seekable::cases(fixture()).await;
 }
 #[tokio::test]
 async fn cancellation_waits_for_termination_and_reaping() {
+    let _relay_guard = relay::RELAY_CASE_GATE.lock().await;
     let token = CancellationToken::new();
     let trigger = token.clone();
     tokio::spawn(async move {
@@ -96,12 +97,12 @@ async fn cancellation_waits_for_termination_and_reaping() {
     )
     .await;
     assert_eq!(result.unwrap_err().code, "CANCELLED");
-    let _relay_guard = relay::RELAY_CASE_GATE.lock().await;
     relay::lifecycle(fixture()).await;
 }
 
 #[tokio::test]
 async fn rejected_streamed_stdout_terminates_and_reaps_the_producer() {
+    let _relay_guard = relay::RELAY_CASE_GATE.lock().await;
     let source = tempfile::NamedTempFile::new().unwrap();
     let input = std::fs::File::open(source.path()).unwrap();
     let start = std::time::Instant::now();
@@ -139,11 +140,11 @@ async fn rejected_streamed_stdout_terminates_and_reaps_the_producer() {
     .unwrap_err();
     assert_eq!(result.code, "RESOURCE_LIMIT");
     assert!(start.elapsed() < Duration::from_secs(8));
-    let _relay_guard = relay::RELAY_CASE_GATE.lock().await;
     relay::sinks(fixture()).await;
 }
 #[tokio::test]
 async fn launch_failure_and_child_failure_remain_distinct() {
+    let _relay_guard = relay::RELAY_CASE_GATE.lock().await;
     let fail = nw_platform::process::run(
         fixture(),
         &["failure".into()],
@@ -165,12 +166,12 @@ async fn launch_failure_and_child_failure_remain_distinct() {
     .await
     .unwrap_err();
     assert_eq!(launch.code, "PROCESS_LAUNCH_FAILED");
-    let _relay_guard = relay::RELAY_CASE_GATE.lock().await;
     relay::failures(fixture()).await;
 }
 
 #[tokio::test]
 async fn explicit_finite_policy_times_out_and_disabled_policy_still_cancels() {
+    let _relay_guard = relay::RELAY_CASE_GATE.lock().await;
     use nw_domain::execution::DeadlinePolicy;
     for disabled in [false, true] {
         let source = tempfile::NamedTempFile::new().unwrap();
@@ -214,6 +215,5 @@ async fn explicit_finite_policy_times_out_and_disabled_policy_still_cancels() {
             task.await.unwrap();
         }
     }
-    let _relay_guard = relay::RELAY_CASE_GATE.lock().await;
     relay::deadlines(fixture()).await;
 }

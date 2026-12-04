@@ -110,6 +110,7 @@ async fn probe(ffprobe: &Path, input: &Path, case: &Case, frames: usize) -> Resu
     let packet_count = frames.to_string();
     let preview_profile = match case.id {
         "hevc_8bit" => Some(nvdec::Profile::HevcMainMatroska),
+        "hevc_10bit" => Some(nvdec::Profile::HevcMain10Matroska),
         "av1_8bit" => Some(nvdec::Profile::Av1MainMatroska),
         _ => None,
     };
@@ -360,6 +361,56 @@ pub(super) fn load_fixtures(root: &Path, candidate: &str, expected: &str) -> Res
     Ok(rows.clone())
 }
 
+async fn main10_first_frame(ffmpeg: &Path, input: &Path) -> Result<String> {
+    let filter = concat!(
+        "trim=start_frame=0:end_frame=1,setpts=PTS-STARTPTS,",
+        "scale=160:90:force_original_aspect_ratio=decrease:force_divisible_by=2:reset_sar=1,",
+        "pad=160:90:(ow-iw)/2:(oh-ih)/2:black,format=rgba",
+    );
+    let args = [
+        "-hide_banner",
+        "-nostdin",
+        "-v",
+        "error",
+        "-xerror",
+        "-filter_threads",
+        "1",
+        "-hwaccel",
+        "none",
+        "-threads",
+        "2",
+        "-c:v",
+        "hevc",
+        "-i",
+        path_text(input)?,
+        "-map",
+        "0:v:0",
+        "-an",
+        "-vf",
+        filter,
+        "-frames:v",
+        "1",
+        "-fps_mode",
+        "passthrough",
+        "-c:v",
+        "rawvideo",
+        "-threads",
+        "1",
+        "-pix_fmt",
+        "rgba",
+        "-f",
+        "rawvideo",
+        "pipe:1",
+    ]
+    .map(String::from);
+    let rgba = run(ffmpeg, &args, 20, nw_domain::preview::RGBA_BYTES).await?;
+    ensure!(
+        rgba.len() == nw_domain::preview::RGBA_BYTES,
+        "Independent Main 10 software preview returned incomplete RGBA"
+    );
+    Ok(hash_bytes(&rgba))
+}
+
 async fn check_native_boundaries(
     app: &Path,
     state: &Path,
@@ -485,6 +536,12 @@ pub(super) async fn exercise(
                 &fixture["encoded"]["sha256"],
             )
             .await?;
+            if case.id == "hevc_10bit" {
+                ensure!(
+                    preview == main10_first_frame(runtime.ffmpeg, &input).await?,
+                    "Main 10 application pixels differ from the direct component first frame"
+                );
+            }
             let reference = decode(runtime.ffmpeg, case, &input, PathKind::Cpu).await?;
             let reference_digest = hash_bytes(&reference);
             ensure!(

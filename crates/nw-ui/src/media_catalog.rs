@@ -42,7 +42,7 @@ impl WizApp {
             previous.id != asset.id || previous.identity.sha256 != asset.identity.sha256
         }) {
             self.chapter_exchange.reset_source();
-            self.inventory_report = Default::default();
+            self.inventory_report.reset_source();
             self.contact_sheet = Default::default();
             self.cover_extract = Default::default();
             self.cover_add_asset = None;

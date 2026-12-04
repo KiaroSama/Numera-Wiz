@@ -87,6 +87,21 @@ impl TrackExport {
 
 #[derive(Subcommand)]
 pub enum Timeline {
+    /// Review a finite stereo mix sample peak and remeasure a proposed gain.
+    MixPeakReview {
+        #[arg(long)]
+        project: String,
+        #[arg(long)]
+        sequence: String,
+        #[arg(long)]
+        revision: String,
+        #[arg(long)]
+        start: String,
+        #[arg(long)]
+        end: String,
+        #[arg(long, allow_hyphen_values = true)]
+        target_centidbfs: i16,
+    },
     /// Split selected clips at the playhead, or use one explicitly focused track.
     AddEdit {
         #[command(flatten)]

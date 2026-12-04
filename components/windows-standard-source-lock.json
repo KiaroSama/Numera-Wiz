@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "base_url": "https://repo.msys2.org/mingw/sources/",
-  "source_bytes": 320951496,
+  "source_bytes": 321169181,
   "source_packages": [
     {
       "pkgbase": "mingw-w64-brotli",
@@ -66,6 +66,19 @@
       "sha256": "8473f4c38da677e7f0f2eabf9fb60404ea2ef80c5e465258a2724ceff4c1d331",
       "signature_bytes": 566,
       "signature_sha256": "3417393d228b52ce56b43ea66c048e564c2f7de0d5e7340f10ad6f9a044bb586",
+      "signer": "5F944B027F7FE2091985AA2EFA11531AA0AA7F57"
+    },
+    {
+      "pkgbase": "mingw-w64-ffnvcodec-headers",
+      "version": "13.0.19.0-1",
+      "pkgbuild_sha256sum": "1c7c1ae03865dc13fe1da3e84689986905dea9d7ba39db0927e88a87e495fa0d",
+      "archive": "mingw-w64-ffnvcodec-headers-13.0.19.0-1.src.tar.zst",
+      "available": true,
+      "signature_available": true,
+      "bytes": 217685,
+      "sha256": "bbfe8b4bab915e862b6ea6f8a5a43e9d6a95348fc5a4efc71ffece5b349673ee",
+      "signature_bytes": 566,
+      "signature_sha256": "85358654d6acff25b76ab3e5167cfe0b36592e3f1b805cec91f6024e8c591064",
       "signer": "5F944B027F7FE2091985AA2EFA11531AA0AA7F57"
     },
     {
@@ -1441,6 +1454,13 @@
       "pkgbase": "mingw-w64-expat",
       "pkgver": "2.10.0-1",
       "pkgbuild_sha256sum": "9bd77d4a7c8c72162e477154c4ba45412061905d01e2bc601feb18b456997b24",
+      "license": "spdx:MIT"
+    },
+    {
+      "pkgname": "mingw-w64-ucrt-x86_64-ffnvcodec-headers",
+      "pkgbase": "mingw-w64-ffnvcodec-headers",
+      "pkgver": "13.0.19.0-1",
+      "pkgbuild_sha256sum": "1c7c1ae03865dc13fe1da3e84689986905dea9d7ba39db0927e88a87e495fa0d",
       "license": "spdx:MIT"
     },
     {

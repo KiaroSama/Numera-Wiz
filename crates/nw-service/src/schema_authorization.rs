@@ -93,6 +93,7 @@ pub(super) fn project_authorization_requirements_are_static() {
                 | nw_domain::preview::PROGRAM_SEGMENT_COMMAND
                 | nw_domain::preview::PROGRAM_PLAYBACK_COMMAND
                 | "timeline.render_mixed"
+                | nw_domain::projects::mix_peak::COMMAND
                 | "markers.wave_projection"
                 | "interchange.edl.export"
                 | "interchange.fcp7.export"
@@ -132,6 +133,7 @@ pub(super) fn project_authorization_requirements_are_static() {
                     | "interchange.omf.export"
                     | nw_domain::preview::PROGRAM_SEGMENT_COMMAND
                     | "timeline.render_mixed"
+                    | nw_domain::projects::mix_peak::COMMAND
                     | "markers.wave_projection"
             ) {
                 gates.extend(["source_object_rights", "source_path_and_identity"]);

@@ -14,6 +14,7 @@ pub enum OutputProfile {
     AvcMp4,
     QuickTimeMpeg4,
     IsoMp4Mpeg4,
+    IsoMp4AvcAppend,
     IsoMp4Cover,
 }
 impl OutputProfile {
@@ -39,7 +40,7 @@ impl OutputProfile {
             Self::Matroska => "matroska",
             Self::WavePcm => "wav",
             Self::QuickTimeMpeg4 => "mov",
-            Self::IsoMp4Mpeg4 | Self::AvcMp4 | Self::IsoMp4Cover => "mp4",
+            Self::IsoMp4Mpeg4 | Self::IsoMp4AvcAppend | Self::AvcMp4 | Self::IsoMp4Cover => "mp4",
         }
     }
     pub fn scope(self) -> &'static str {
@@ -48,6 +49,7 @@ impl OutputProfile {
             Self::WavePcm => crate::audio_edit::SCOPE,
             Self::AvcMp4 => crate::avc_export::SCOPE,
             Self::IsoMp4Cover => crate::cover_add::mp4::SCOPE,
+            Self::IsoMp4AvcAppend => crate::track_append::AVC_SCOPE,
             Self::QuickTimeMpeg4 | Self::IsoMp4Mpeg4 => ISO_SCOPE,
         }
     }
@@ -81,6 +83,16 @@ impl OutputProfile {
         if self == Self::IsoMp4Cover {
             return crate::cover_add::mp4::admit(source, outcome);
         }
+        if self == Self::IsoMp4AvcAppend {
+            nw_domain::track_append::avc_mp4_source_timescale(source)?;
+            if outcome.streams != source.probe.streams || outcome.preservation != Default::default()
+            {
+                return Err(incompatible(
+                    "The AVC append profile preserves the original picture, metadata and disposition",
+                ));
+            }
+            return Ok(());
+        }
         if self == Self::Matroska {
             return Ok(());
         }
@@ -113,7 +125,11 @@ impl OutputProfile {
         let same_family = match self {
             Self::QuickTimeMpeg4 => extension.as_deref() == Some("mov"),
             Self::IsoMp4Mpeg4 => matches!(extension.as_deref(), Some("mp4" | "m4v")),
-            Self::Matroska | Self::WavePcm | Self::AvcMp4 | Self::IsoMp4Cover => unreachable!(),
+            Self::Matroska
+            | Self::WavePcm
+            | Self::AvcMp4
+            | Self::IsoMp4AvcAppend
+            | Self::IsoMp4Cover => unreachable!(),
         };
         if !same_family {
             return Err(incompatible(
@@ -123,7 +139,11 @@ impl OutputProfile {
         let (brand, compatible, vendor) = match self {
             Self::QuickTimeMpeg4 => ("qt  ", "qt  ", Some("FFMP")),
             Self::IsoMp4Mpeg4 => ("isom", "isomiso2mp41", None),
-            Self::Matroska | Self::WavePcm | Self::AvcMp4 | Self::IsoMp4Cover => unreachable!(),
+            Self::Matroska
+            | Self::WavePcm
+            | Self::AvcMp4
+            | Self::IsoMp4AvcAppend
+            | Self::IsoMp4Cover => unreachable!(),
         };
         let tags = &source.probe.global_tags;
         for (key, expected) in [

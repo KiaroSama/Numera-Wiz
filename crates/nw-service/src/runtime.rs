@@ -276,6 +276,7 @@ impl Service {
                 "batches.submit",
                 "timeline.render",
                 "timeline.render_mixed",
+                nw_domain::projects::mix_peak::COMMAND,
                 "timeline.preview_frame",
                 nw_domain::preview::FRAME_EXPORT_COMMAND,
                 nw_domain::gif_export::COMMAND,

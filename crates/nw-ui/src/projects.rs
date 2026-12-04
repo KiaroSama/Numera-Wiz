@@ -18,6 +18,7 @@ mod import_place;
 mod lanes;
 mod marker_csv;
 mod marker_navigation;
+mod mix_peak;
 mod navigation;
 mod notes;
 mod owner_responses;
@@ -139,6 +140,7 @@ pub(super) enum Phase {
     MarkerNavigation,
     GapNavigation,
     PackagePlan,
+    MixPeak,
     WaveProjection,
     ThroughEdits,
     Captions,
@@ -380,6 +382,7 @@ pub(super) struct ProjectsUi {
     export_mode: TimelineExportMode,
     export_review: Option<ReviewedMediaPlan>,
     package_preview: Option<nw_domain::projects::package_plan::Preview>,
+    mix_peak: mix_peak::Draft,
     marker_page: Option<Page<MarkerSummary>>,
     subsequence: subsequence::Draft,
     marker_csv: marker_csv::Draft,

@@ -5,6 +5,8 @@ use super::*;
 pub enum PreviewGpuProfile {
     H264,
     HevcMain,
+    #[value(name = "hevc-main10")]
+    HevcMain10,
     Av1Main,
 }
 
@@ -13,6 +15,7 @@ impl From<PreviewGpuProfile> for nw_domain::preview::nvdec::Profile {
         match profile {
             PreviewGpuProfile::H264 => Self::H264Matroska,
             PreviewGpuProfile::HevcMain => Self::HevcMainMatroska,
+            PreviewGpuProfile::HevcMain10 => Self::HevcMain10Matroska,
             PreviewGpuProfile::Av1Main => Self::Av1MainMatroska,
         }
     }
@@ -189,9 +192,9 @@ pub enum Media {
         asset: String,
         #[arg(long)]
         stream: u32,
-        #[arg(long)]
+        #[arg(long, allow_hyphen_values = true)]
         start: String,
-        #[arg(long)]
+        #[arg(long, allow_hyphen_values = true)]
         end: String,
         #[arg(long, default_value_t = 10_000, value_parser = clap::value_parser!(u32).range(1..=100_000))]
         threshold_milli_percent: u32,

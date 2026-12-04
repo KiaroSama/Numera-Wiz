@@ -153,6 +153,7 @@ fn check_case(
     fixture: &str,
     filename: &str,
     codec: &str,
+    depth: u8,
     profile: &str,
     graph: &str,
 ) -> Result<()> {
@@ -162,21 +163,32 @@ fn check_case(
         case.fixture_id == fixture && case.report == filename && selected_sha == OTHER,
         "The NVDEC selection chose a different report"
     );
+    let (label, planar_format, decoded_bytes, surface, other_surface) = if depth == 10 {
+        (
+            "Main 10",
+            "yuv420p10le",
+            1_179_648,
+            "cuda_p010le",
+            "cuda_nv12",
+        )
+    } else {
+        ("Main", "yuv420p", 589_824, "cuda_nv12", "cuda_p010le")
+    };
     let component = json!({
-        "id": fixture, "status": "supported_and_passed", "codec": codec, "bit_depth": 8,
-        "stream": {"codec_name": codec, "codec_type": "video", "profile": "Main",
-            "width": 256, "height": 256, "pix_fmt": "yuv420p", "avg_frame_rate": "24/1",
+        "id": fixture, "status": "supported_and_passed", "codec": codec, "bit_depth": depth,
+        "stream": {"codec_name": codec, "codec_type": "video", "profile": label,
+            "width": 256, "height": 256, "pix_fmt": planar_format, "avg_frame_rate": "24/1",
             "nb_read_packets": "6", "color_range": "tv", "color_space": "bt709",
             "color_transfer": "bt709", "color_primaries": "bt709"},
         "native_preview_rgba_sha256": PIXELS, "cpu_reference_sha256": PLANAR,
-        "cuda_frame_sha256": PLANAR, "decoded_bytes": 589_824,
+        "cuda_frame_sha256": PLANAR, "decoded_bytes": decoded_bytes,
         "software_surface_rejected": true, "cuda_command_plan_sha256": OTHER,
         "fixture_sha256": OTHER, "elapsed_ms": 1,
     });
     let mut passed = base_observation(true, "supported_and_passed");
     passed["gpu"] = json!({
         "bytes": 57_600, "rgba_sha256": PIXELS, "profile": profile,
-        "decoded_surface": "cuda_nv12", "device_snapshot_sha256": SNAPSHOT,
+        "decoded_surface": surface, "device_snapshot_sha256": SNAPSHOT,
         "native_closure": {"observation_id": "12345678-1234-4321-8123-123456789abc",
             "graph_sha256": graph, "active_processes": 0, "outputs_joined": true,
             "coordinator_joined": true, "reservation_released": true},
@@ -198,6 +210,7 @@ fn check_case(
         ("/gpu/native_closure/reservation_released", json!(false)),
         ("/gpu/profile", json!(other_profile)),
         ("/gpu/decoded_surface", json!("software_nv12")),
+        ("/gpu/decoded_surface", json!(other_surface)),
         ("/cpu/rgba_sha256", json!(OTHER)),
         ("/source_clock/selected_timestamp", json!(42)),
         ("/component_decode_passed", json!(false)),
@@ -217,6 +230,23 @@ fn check_case(
         validate_observation(case, &passed, &wrong_reference).is_err(),
         "The NVDEC parser accepted a substituted component reference"
     );
+
+    if depth == 10 {
+        for (field, value) in [
+            ("/bit_depth", json!(8)),
+            ("/stream/profile", json!("Main")),
+            ("/stream/pix_fmt", json!("yuv420p")),
+        ] {
+            let mut invalid = component.clone();
+            *invalid
+                .pointer_mut(field)
+                .context("Missing Main 10 component field")? = value;
+            ensure!(
+                validate_observation(case, &passed, &invalid).is_err(),
+                "The Main 10 parser accepted a mismatched component at {field}"
+            );
+        }
+    }
 
     let generic = json!({"status": "supported_but_failed",
         "reason": "Packaged preview, refusal, clock or native owner settlement did not match"});
@@ -248,6 +278,7 @@ pub(super) fn self_check() -> Result<()> {
         "h264_8bit",
         "owner-application-nvdec-observation.json",
         "h264",
+        8,
         "h264_nvdec_8bit_matroska",
         "116836157d6062c5f8d410fd8b679caf81eef6be73fc26486dc883f28720e81c",
     )?;
@@ -255,6 +286,7 @@ pub(super) fn self_check() -> Result<()> {
         "hevc_8bit",
         "owner-application-nvdec-hevc-observation.json",
         "hevc",
+        8,
         "hevc_nvdec_main_8bit_matroska",
         "460b49a48a409547d07a7cc8dfd8eda26fb80552cc1ea0896bab489d276bd183",
     )?;
@@ -262,15 +294,19 @@ pub(super) fn self_check() -> Result<()> {
         "av1_8bit",
         "owner-application-nvdec-av1-observation.json",
         "av1",
+        8,
         "av1_nvdec_main_8bit_matroska",
         "7fe7529b361359978a862c24dca2736193c3f23f26cabd9a5eb9fdb97b962c9f",
     )?;
-    for fixture in [
+    check_case(
         "hevc_10bit",
-        "av1_10bit",
-        "../h264_8bit",
-        "h264_8bit,hevc_8bit",
-    ] {
+        "owner-application-nvdec-hevc-main10-observation.json",
+        "hevc",
+        10,
+        "hevc_nvdec_main10_10bit_matroska",
+        "a64e4ca7bd3ee98ce2aee165e470a498e1b8f5c7100926a9d95144b20dacec6d",
+    )?;
+    for fixture in ["av1_10bit", "../h264_8bit", "h264_8bit,hevc_8bit"] {
         ensure!(
             selection(&format!("{fixture}:{OTHER}")).is_err(),
             "The NVDEC import accepted an unsupported fixture selector"

@@ -47,6 +47,12 @@ const AV1: PreviewCase = PreviewCase {
     cli_flags: &["--gpu-profile", "av1-main"],
 };
 
+const HEVC_MAIN10: PreviewCase = PreviewCase {
+    case: &PACKAGED_NVDEC_CASES[3],
+    root: "nvdec-hevc-main10-application",
+    cli_flags: &["--gpu-profile", "hevc-main10"],
+};
+
 struct Observation<'a> {
     expected: &'a PreviewCase,
     app: &'a Path,
@@ -123,7 +129,7 @@ pub(super) async fn record(
     let fixtures = corpus["fixtures"]
         .as_array()
         .context("Missing fixture corpus")?;
-    for expected in [&HEVC, &AV1] {
+    for expected in [&HEVC, &AV1, &HEVC_MAIN10] {
         let record = only_case(fixtures, expected.case.fixture_id)?;
         let fixture = directory.join(format!("{}.mkv", expected.case.fixture_id));
         record_case(route, expected, &fixture, record, cases, custody.clone()).await?;
@@ -350,7 +356,8 @@ impl Observation<'_> {
         if component_passed {
             ensure!(
                 self.component_case["codec"] == self.expected.case.profile.decoder()
-                    && self.component_case["bit_depth"] == 8
+                    && self.component_case["bit_depth"]
+                        == self.expected.case.profile.decoded_surface().bit_depth()
                     && self.component_case["cpu_reference_sha256"]
                         == self.fixture_record["cpu_reference_sha256"]
                     && self.component_case["cuda_frame_sha256"]
@@ -516,7 +523,7 @@ impl Observation<'_> {
                 && proof.device == self.device.device
                 && proof.device_snapshot_sha256 == snapshot
                 && proof.component_sha256 == self.ffmpeg_sha256
-                && proof.decoded_surface == nvdec::Surface::CudaNv12
+                && proof.decoded_surface == self.expected.case.profile.decoded_surface()
                 && proof.rgba_sha256 == digest
                 && proof.closure.is_closed()
                 && proof.closure.graph_sha256 == self.expected.case.graph_sha256,

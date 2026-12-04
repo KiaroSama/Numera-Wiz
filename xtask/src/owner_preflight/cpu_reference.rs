@@ -1,5 +1,6 @@
 //! Verify a reviewed packaged CPU application observation on its own scope.
 
+use super::required_rejection::ReviewedRefusal;
 use super::{
     Origin, decimal, digest, env_hash, fields, one, policy, read_file, read_json, sha256, text,
 };
@@ -13,6 +14,7 @@ use std::{env, path::Path};
 
 pub(super) const REPORT: &str = "owner-application-cpu-reference-observation.json";
 const FRAME_BYTES: u64 = (policy::WIDTH * policy::HEIGHT * 3 / 2) as u64;
+const STANDALONE_RECORDING_WINDOW_SECONDS: u64 = 60;
 
 fn clock(value: &Value) -> Result<()> {
     ensure!(
@@ -182,8 +184,17 @@ pub(super) fn reviewed_report(
         "The reviewed CPU reference SHA-256 differs"
     );
     let report = decode_json(&bytes).context("Invalid reviewed CPU reference JSON")?;
+    validate_reviewed_report(&report, preflight, recording_window_seconds)?;
+    Ok(report)
+}
+
+pub(super) fn validate_reviewed_report(
+    report: &Value,
+    preflight: &Value,
+    recording_window_seconds: u64,
+) -> Result<()> {
     fields(
-        &report,
+        report,
         &[
             "schema_version",
             "scope",
@@ -221,7 +232,7 @@ pub(super) fn reviewed_report(
             && report["case_id"] == CASE
             && report["qualifies_release"] == false
             && FAMILY.iter().all(|key| report[*key] == preflight[*key])
-            && digest(&report, "case_input_sha256")?
+            && digest(report, "case_input_sha256")?
                 == digest(preflight, "cpu_reference_input_sha256")?
             && report["owner_preflight_receipt_sha256"] == preflight["owner_receipt_sha256"]
             && report["owner_preflight_report_sha256"] == preflight["owner_report_sha256"]
@@ -233,7 +244,7 @@ pub(super) fn reviewed_report(
                 }),
         "The CPU reference did not come from the exact reviewed preflight family"
     );
-    Ok(report)
+    Ok(())
 }
 
 pub(super) fn validate_pass_in_family(
@@ -259,6 +270,7 @@ pub(super) fn optional_import(
     work: &Path,
     origin: &Origin,
     preflight: &Value,
+    refusal: Option<&ReviewedRefusal>,
 ) -> Result<Option<Value>> {
     if env::var("OWNER_CPU_REFERENCE_SHA256")
         .unwrap_or_default()
@@ -268,7 +280,12 @@ pub(super) fn optional_import(
     }
     let expected = env_hash("OWNER_CPU_REFERENCE_SHA256", 64)?;
     let bundle_job = decimal("PREFLIGHT_BUNDLE_JOB_ID")?;
-    let report = reviewed_report(work, preflight, &expected, 60)?;
+    let report = reviewed_report(
+        work,
+        preflight,
+        &expected,
+        recording_window(refusal, &expected),
+    )?;
     let (candidate, _, candidate_sha) =
         read_json(&work.join("candidate/candidate-manifest.json"), super::MIB)?;
     ensure!(
@@ -304,6 +321,12 @@ pub(super) fn optional_import(
         "import_run_id":decimal("GITHUB_RUN_ID")?, "import_run_attempt":decimal("GITHUB_RUN_ATTEMPT")?,
         "observation":measured,
     })))
+}
+
+pub(super) fn recording_window(refusal: Option<&ReviewedRefusal>, expected: &str) -> u64 {
+    refusal
+        .and_then(|verified| verified.cpu_recording_window(expected))
+        .unwrap_or(STANDALONE_RECORDING_WINDOW_SECONDS)
 }
 
 pub(super) fn self_check() -> Result<()> {

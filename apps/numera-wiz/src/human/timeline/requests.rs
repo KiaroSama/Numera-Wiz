@@ -4,6 +4,31 @@ use super::*;
 impl Timeline {
     pub(in crate::human) fn prepare(self) -> Result<Request> {
         match self {
+            Self::MixPeakReview {
+                project,
+                sequence,
+                revision,
+                start,
+                end,
+                target_centidbfs,
+            } => {
+                let input = model::mix_peak::Input {
+                    sequence_id: model::EntityId::parse(sequence)?,
+                    revision: model::Revision::parse(&revision)?,
+                    range: TimeRange {
+                        start: crate::human::projects::rational(&start)?,
+                        end: crate::human::projects::rational(&end)?,
+                    },
+                    target_centidbfs,
+                };
+                input.validate()?;
+                let mut request = query(model::mix_peak::COMMAND, serde_json::to_value(input)?);
+                request.project = Some(commands::ProjectRef {
+                    id: model::ProjectId::parse(project)?.to_string(),
+                    expected_revision: None,
+                });
+                Ok(request)
+            }
             Self::AddEdit {
                 context,
                 sequence,

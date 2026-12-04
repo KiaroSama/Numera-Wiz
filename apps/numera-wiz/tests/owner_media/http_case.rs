@@ -40,49 +40,12 @@ pub(super) async fn run(
         ..
     } = initial;
     let planned_output = &configured.planned_output;
-    let bind = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = bind.local_addr().unwrap().port();
-    drop(bind);
     let token_file = media.directory.path().join("auth/http-token");
-    let evidence =
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/owner-evidence");
+    let evidence = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../target/owner-evidence")
+        .join(format!("http-controller-{}", uuid::Uuid::new_v4()));
     std::fs::create_dir_all(&evidence).unwrap();
-    let server_log = evidence.join("http-controller-stderr.log");
-    let mut server = cli
-        .command()
-        .args([
-            "serve",
-            "--port",
-            &port.to_string(),
-            "--access-profile",
-            "operator",
-            "--token-file",
-        ])
-        .arg(&token_file)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(std::fs::File::create(&server_log).unwrap())
-        .kill_on_drop(true)
-        .spawn()
-        .unwrap();
-    let started = std::time::Instant::now();
-    loop {
-        if token_file.exists() {
-            break;
-        }
-        if let Some(status) = server.try_wait().unwrap() {
-            panic!(
-                "HTTP controller exited before protected credential export: {status}; {}",
-                std::fs::read_to_string(&server_log).unwrap()
-            );
-        }
-        assert!(
-            started.elapsed() < Duration::from_secs(45),
-            "HTTP controller startup deadline exceeded; {}",
-            std::fs::read_to_string(&server_log).unwrap()
-        );
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
+    let (mut server, port) = start_controller(cli, &token_file, &evidence).await;
     let token =
         String::from_utf8(nw_platform::security::read_private(&token_file, 256).unwrap()).unwrap();
     let issued_file = media.directory.path().join("auth/revocation-token");
@@ -643,6 +606,12 @@ pub(super) async fn run(
     )
     .await
     .expect("Cross-lane transport phase exceeded 60 seconds");
+    let mix_peak_bearer = tokio::time::timeout(
+        Duration::from_secs(90),
+        mix_peak_case::verify(cli, media.directory.path(), scope, port),
+    )
+    .await
+    .expect("Mix peak parity exceeded 90 seconds");
     let status = cli.query("logs.status", json!({})).await;
     assert_eq!(status["configured"], true);
     assert_eq!(status["writer_healthy"], true);
@@ -657,7 +626,13 @@ pub(super) async fn run(
         {
             let bytes = nw_platform::security::read_private(&path, 2 * 1024 * 1024 + 1024).unwrap();
             let text = String::from_utf8(bytes.clone()).unwrap();
-            for value in [&token, &issued_bearer, &browser_bearer, &topology_bearer] {
+            for value in [
+                &token,
+                &issued_bearer,
+                &browser_bearer,
+                &topology_bearer,
+                &mix_peak_bearer,
+            ] {
                 assert!(
                     !text.contains(value.as_str()),
                     "Protected logs must not contain a transport bearer"
@@ -684,4 +659,71 @@ pub(super) async fn run(
     );
     server.kill().await.unwrap();
     server.wait().await.unwrap();
+}
+
+async fn start_controller(
+    cli: &Cli,
+    token_file: &Path,
+    evidence: &Path,
+) -> (tokio::process::Child, u16) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(45);
+    let mut attempt = 1;
+    'launch: loop {
+        let bind = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = bind.local_addr().unwrap().port();
+        let server_log = evidence.join(format!("http-controller-stderr-{attempt}.log"));
+        let log = std::fs::File::create_new(&server_log).unwrap();
+        drop(bind);
+        let mut server = cli
+            .command()
+            .args([
+                "serve",
+                "--port",
+                &port.to_string(),
+                "--access-profile",
+                "operator",
+                "--token-file",
+            ])
+            .arg(token_file)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(log)
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        loop {
+            if token_file.exists() {
+                return (server, port);
+            }
+            if let Some(status) = server.try_wait().unwrap() {
+                let log = std::fs::read_to_string(&server_log).unwrap();
+                let port_in_use = log.lines().any(|line| {
+                    line.split_once(" [ERROR] Operation failed ")
+                        .is_some_and(|(_, fields)| {
+                            fields
+                                .split_ascii_whitespace()
+                                .any(|field| field == "code=PORT_IN_USE")
+                        })
+                });
+                if attempt == 1
+                    && !status.success()
+                    && port_in_use
+                    && !token_file.exists()
+                    && std::time::Instant::now() < deadline
+                {
+                    attempt += 1;
+                    continue 'launch;
+                }
+                panic!(
+                    "HTTP controller exited before protected credential export: {status}; {log}"
+                );
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "HTTP controller startup deadline exceeded; {}",
+                std::fs::read_to_string(&server_log).unwrap()
+            );
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    }
 }

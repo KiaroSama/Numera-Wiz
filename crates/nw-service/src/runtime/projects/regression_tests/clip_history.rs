@@ -110,6 +110,30 @@ pub(super) async fn clip_effects_preserve_history(
             .enabled_at(nw_domain::time::Rational::new(1, 2).unwrap())
     );
 
+    let same = fixture
+        .accept(fixture.request(
+            "effects.update",
+            "unchanged-effect",
+            json!({"clip_id":clip,"effect_id":effect_id,"effect":effect}),
+        ))
+        .await;
+    assert_eq!(same["revision"], created["revision"]);
+    assert_eq!(same["changed_ids"], json!([]));
+    assert_eq!(same["no_change"], true);
+    assert_eq!(same["created"]["effect_id"], *effect_id);
+    assert_eq!(fixture.raw(clip), after_add);
+    let descriptor = nw_domain::commands::descriptor("effects.update").unwrap();
+    let result = descriptor.result_schema.unwrap();
+    assert_eq!(
+        result["oneOf"][0]["properties"]["changed_ids"]["minItems"],
+        1
+    );
+    assert_eq!(
+        result["oneOf"][1]["properties"]["changed_ids"]["maxItems"],
+        0
+    );
+    assert_eq!(result["oneOf"][1]["properties"]["no_change"]["const"], true);
+
     let mut malformed = effect.clone();
     malformed["enable_keys"].as_array_mut().unwrap().reverse();
     fixture

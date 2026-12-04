@@ -61,6 +61,8 @@ pub enum Profile {
     H264Matroska,
     #[serde(rename = "hevc_nvdec_main_8bit_matroska")]
     HevcMainMatroska,
+    #[serde(rename = "hevc_nvdec_main10_10bit_matroska")]
+    HevcMain10Matroska,
     #[serde(rename = "av1_nvdec_main_8bit_matroska")]
     Av1MainMatroska,
 }
@@ -69,7 +71,7 @@ impl Profile {
     pub const fn decoder(self) -> &'static str {
         match self {
             Self::H264Matroska => "h264",
-            Self::HevcMainMatroska => "hevc",
+            Self::HevcMainMatroska | Self::HevcMain10Matroska => "hevc",
             Self::Av1MainMatroska => "av1",
         }
     }
@@ -78,7 +80,17 @@ impl Profile {
         match self {
             Self::H264Matroska => PROFILE_ID,
             Self::HevcMainMatroska => "hevc-main-nvdec-8bit-matroska-preview-v1",
+            Self::HevcMain10Matroska => "hevc-main10-nvdec-10bit-matroska-preview-v1",
             Self::Av1MainMatroska => "av1-main-nvdec-8bit-matroska-preview-v1",
+        }
+    }
+
+    pub const fn decoded_surface(self) -> Surface {
+        match self {
+            Self::H264Matroska | Self::HevcMainMatroska | Self::Av1MainMatroska => {
+                Surface::CudaNv12
+            }
+            Self::HevcMain10Matroska => Surface::CudaP010le,
         }
     }
 
@@ -89,6 +101,15 @@ impl Profile {
             .first()
             .map(|stream| stream.codec.as_str())
         {
+            Some("hevc")
+                if asset
+                    .probe
+                    .stream_details
+                    .get(&index)
+                    .is_some_and(|detail| detail["pix_fmt"] == "yuv420p10le") =>
+            {
+                Self::HevcMain10Matroska
+            }
             Some("hevc") => Self::HevcMainMatroska,
             Some("av1") => Self::Av1MainMatroska,
             _ => Self::H264Matroska,
@@ -107,6 +128,9 @@ impl Profile {
             // FFprobe can emit the codec profile number when profile names are omitted.
             Self::HevcMainMatroska => {
                 matches!(value.as_str(), Some("Main" | "1")) || value.as_u64() == Some(1)
+            }
+            Self::HevcMain10Matroska => {
+                matches!(value.as_str(), Some("Main 10" | "2")) || value.as_u64() == Some(2)
             }
             Self::Av1MainMatroska => {
                 matches!(value.as_str(), Some("Main" | "0")) || value.as_u64() == Some(0)
@@ -177,6 +201,31 @@ pub struct Receipt {
 #[serde(rename_all = "snake_case")]
 pub enum Surface {
     CudaNv12,
+    #[serde(rename = "cuda_p010le")]
+    CudaP010le,
+}
+
+impl Surface {
+    pub const fn bit_depth(self) -> u8 {
+        match self {
+            Self::CudaNv12 => 8,
+            Self::CudaP010le => 10,
+        }
+    }
+
+    pub const fn download_pixel_format(self) -> &'static str {
+        match self {
+            Self::CudaNv12 => "nv12",
+            Self::CudaP010le => "p010le",
+        }
+    }
+
+    pub const fn planar_pixel_format(self) -> &'static str {
+        match self {
+            Self::CudaNv12 => "yuv420p",
+            Self::CudaP010le => "yuv420p10le",
+        }
+    }
 }
 
 pub fn device_id(device: &str) -> Result<NvidiaDeviceId> {
@@ -215,6 +264,9 @@ fn reviewed_source(profile: Profile, asset: &Asset, index: u32) -> Result<u64> {
                 Profile::HevcMainMatroska => {
                     "Required NVIDIA decode needs one progressive BT.709 HEVC Main 8-bit Matroska stream within 1920 by 1080"
                 }
+                Profile::HevcMain10Matroska => {
+                    "Required NVIDIA decode needs one progressive BT.709 HEVC Main 10 Matroska stream within 1920 by 1080"
+                }
                 Profile::Av1MainMatroska => {
                     "Required NVIDIA decode needs one progressive BT.709 AV1 Main 8-bit Matroska stream within 1920 by 1080"
                 }
@@ -247,7 +299,7 @@ fn reviewed_source(profile: Profile, asset: &Asset, index: u32) -> Result<u64> {
         || stream.attached_picture()
         || !profile.accepts_probe_details(detail)
         || !bounded_dimensions
-        || detail["pix_fmt"] != "yuv420p"
+        || detail["pix_fmt"] != profile.decoded_surface().planar_pixel_format()
         || detail["field_order"] != "progressive"
         || detail["color_range"] != "tv"
         || detail["color_space"] != "bt709"

@@ -432,8 +432,28 @@ pub(super) async fn run(adapter: Adapter<'_>, surface: &'static str) -> Value {
         "track_ids":case.tracks,"observed_geometry":geometry,"mutations":[moved_receipt,undo_receipt]})
 }
 
+async fn track_page(case: &LaneCase, journey: &mut Journey<'_>, revision: u64) -> Value {
+    journey
+        .read(
+            &case.project,
+            revision,
+            "sequences.inspect",
+            json!({"sequence_id":case.sequence,"projection":"track_page"}),
+            args(&[
+                "sequences",
+                "inspect",
+                "--sequence",
+                &case.sequence,
+                "--projection",
+                "track_page",
+            ]),
+        )
+        .await
+}
+
 async fn verify_track_removal(case: &LaneCase, journey: &mut Journey<'_>, before: &Checkpoint) {
     let empty = &case.tracks[1];
+    let original_tracks = track_page(case, journey, before.revision).await;
     let (removed, _) = journey
         .write(
             track_remove::COMMAND,
@@ -450,22 +470,7 @@ async fn verify_track_removal(case: &LaneCase, journey: &mut Journey<'_>, before
         BTreeSet::from([case.sequence.clone(), empty.clone()])
     );
     let revision = before.revision + 1;
-    let tracks = journey
-        .read(
-            &case.project,
-            revision,
-            "sequences.inspect",
-            json!({"sequence_id":case.sequence,"projection":"track_page"}),
-            args(&[
-                "sequences",
-                "inspect",
-                "--sequence",
-                &case.sequence,
-                "--projection",
-                "track_page",
-            ]),
-        )
-        .await;
+    let tracks = track_page(case, journey, revision).await;
     assert_eq!(tracks["total_count"], 1);
     let rows = tracks["items"].as_array().unwrap();
     assert_eq!(rows.len(), 1);
@@ -491,6 +496,12 @@ async fn verify_track_removal(case: &LaneCase, journey: &mut Journey<'_>, before
         )
         .await;
     let restored = case.checkpoint(journey, revision + 1).await;
+    let restored_tracks = track_page(case, journey, revision + 1).await;
+    assert_eq!(
+        restored_tracks["total_count"],
+        original_tracks["total_count"]
+    );
+    assert_eq!(restored_tracks["items"], original_tracks["items"]);
     assert_eq!(restored.clip, before.clip);
     assert_eq!(restored.source, before.source);
     assert_eq!(restored.viewport, before.viewport);

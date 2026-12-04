@@ -350,3 +350,97 @@ pub(super) fn verify_inline_destinations(id: &str) {
         );
     }
 }
+
+pub(super) fn verify_scene_and_cut_cli(id: &str) {
+    use clap::Parser;
+
+    let parse = |arguments: &[&str]| match crate::Args::try_parse_from(arguments).unwrap().command {
+        Some(crate::Mode::Media { command }) => prepare(Command::Media(command)),
+        _ => panic!("Expected a media command"),
+    };
+    for (start, end, start_num, end_num) in [("-3/2", "-1/2", "-3", "-1"), ("1/2", "3/2", "1", "3")]
+    {
+        let scene = parse(&[
+            "test",
+            "media",
+            "analyze-scenes",
+            "--asset",
+            id,
+            "--stream",
+            "0",
+            "--start",
+            start,
+            "--end",
+            end,
+        ])
+        .unwrap();
+        assert_eq!(scene.command.id, nw_domain::scene_analysis::COMMAND);
+        assert_eq!(
+            scene.params["range"],
+            json!({"start":{"num":start_num,"den":"2"},"end":{"num":end_num,"den":"2"}})
+        );
+    }
+
+    let cut = |extra: &[&str]| {
+        let base = [
+            "test",
+            "media",
+            "cut",
+            "--asset",
+            id,
+            "--start",
+            "0",
+            "--end",
+            "1",
+            "--out",
+            "reviewed-output.mkv",
+        ];
+        parse(&[base.as_slice(), extra].concat())
+    };
+    for (flags, expected) in [
+        (&[][..], "--drop-chapters"),
+        (
+            &["--drop-chapters", "--strategy", "copy", "--drop-audio"][..],
+            "require --strategy accurate",
+        ),
+        (
+            &[
+                "--drop-chapters",
+                "--strategy",
+                "accurate",
+                "--video-stream",
+                "0",
+            ][..],
+            "requires both",
+        ),
+        (
+            &["--drop-chapters", "--strategy", "accurate", "--drop-audio"][..],
+            "requires both",
+        ),
+    ] {
+        let error = cut(flags).unwrap_err();
+        let error = error
+            .downcast_ref::<DomainError>()
+            .expect("Typed cut validation");
+        assert_eq!(error.code, "VALIDATION_ERROR");
+        assert!(error.message.contains(expected));
+    }
+    for (flags, strategy) in [
+        (&["--drop-chapters"][..], "copy"),
+        (
+            &[
+                "--drop-chapters",
+                "--strategy",
+                "accurate",
+                "--video-stream",
+                "0",
+                "--drop-audio",
+            ][..],
+            "accurate",
+        ),
+    ] {
+        let request = cut(flags).unwrap();
+        assert_eq!(request.command.id, "media.cut");
+        assert_eq!(request.params["strategy"], strategy);
+    }
+}

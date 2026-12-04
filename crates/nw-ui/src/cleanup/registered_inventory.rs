@@ -16,8 +16,19 @@ pub(crate) struct InventoryReport {
     notice: Option<String>,
 }
 
+impl InventoryReport {
+    pub(crate) fn reset_source(&mut self) {
+        self.format = Format::default();
+        self.document = None;
+    }
+
+    pub(crate) fn save_notice(&self) -> Option<&str> {
+        self.notice.as_deref()
+    }
+}
+
 impl WizApp {
-    pub(super) fn inventory_report_panel(&mut self, ui: &mut egui::Ui, asset: &Asset) {
+    pub(crate) fn receive_inventory_save(&mut self) {
         let saved = self
             .inventory_report
             .pending_save
@@ -30,7 +41,9 @@ impl WizApp {
                 Err(error) => error,
             });
         }
+    }
 
+    pub(super) fn inventory_report_panel(&mut self, ui: &mut egui::Ui, asset: &Asset) {
         ui.collapsing("Media inventory report", |ui| {
             let idle = self.request_idle() && self.inventory_report.pending_save.is_none();
             let mut format = self.inventory_report.format;
@@ -59,10 +72,10 @@ impl WizApp {
             {
                 self.save_inventory_report(ui.ctx());
             }
-            if let Some(notice) = &self.inventory_report.notice {
-                ui.label(notice);
-            }
         });
+        if let Some(notice) = self.inventory_report.save_notice() {
+            ui.label(notice);
+        }
     }
 
     pub(crate) fn set_inventory_format(&mut self, format: Format) {

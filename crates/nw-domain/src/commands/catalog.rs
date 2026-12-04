@@ -104,6 +104,7 @@ pub const ACTIVE_COMMANDS: &[&str] = &[
     crate::scopes::COMMAND,
     crate::scopes::STATISTICS_COMMAND,
     "timeline.render_mixed",
+    crate::projects::mix_peak::COMMAND,
     "timeline.remove_gap",
     "interchange.edl.export",
     "interchange.edl.import",

@@ -20,9 +20,8 @@ pub(super) fn result_schema(id: &str) -> Option<Value> {
         crate::projects::clipboard::APPLY_PICTURE_ATTRIBUTES => {
             Some(contracts::edit(EditResult::PictureAttributes))
         }
-        "effects.add" | "effects.update" | "effects.remove" => {
-            Some(contracts::edit(EditResult::Effect))
-        }
+        "effects.add" | "effects.remove" => Some(contracts::edit(EditResult::Effect)),
+        "effects.update" => Some(contracts::edit(EditResult::EffectUpdate)),
         crate::projects::transitions::ADD | crate::projects::transitions::REMOVE => {
             Some(contracts::edit(EditResult::Transition))
         }
@@ -162,6 +161,9 @@ pub(super) fn result_schema(id: &str) -> Option<Value> {
         "timeline.render" => {
             Some(serde_json::to_value(schema_for!(crate::media::MediaPlanV1)).expect("schema"))
         }
+        crate::projects::mix_peak::COMMAND => Some(
+            serde_json::to_value(schema_for!(crate::projects::mix_peak::Review)).expect("schema"),
+        ),
         "timeline.render_mixed" => {
             Some(serde_json::to_value(schema_for!(crate::media::MediaPlanV2)).expect("schema"))
         }

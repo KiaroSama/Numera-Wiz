@@ -1,5 +1,10 @@
 # Owner GPU preflight in PowerShell
 
+After a failed candidate run, start a new `candidate.yml` dispatch on the same
+main commit with the same `candidate_run_id`. Use the command from the new
+successful run. A rerun of failed jobs can leave the bundle in the prior
+attempt.
+
 After the **Numera Wiz owner qualification candidate** run succeeds, copy the
 full block under **Owner GPU preflight command** from its summary. Run it once
 in PowerShell 7 from a signed-in, unlocked Windows 11 Enterprise x64 desktop
@@ -9,13 +14,19 @@ It writes the report and receipt
 under a new directory in your Documents folder. The template below is the
 source used to generate that block.
 
-For each H.264, HEVC Main 8-bit, or AV1 Main 8-bit fixture that passes the
+For each H.264, HEVC Main 8-bit, HEVC Main 10 or AV1 Main 8-bit fixture that passes the
 independent NVDEC comparison, the harness requests its first frame through
 the ordinary CLI with the selected GPU UUID. The local Windows x64 owner must admit the original source,
 installed device and pinned components. The decoded frame needs a matching
 native process closure receipt. If the component comparison fails, the
 packaged decode is recorded as `not_run`. A refusal from the packaged owner
 after a component pass is recorded as `supported_but_failed`.
+
+The local Windows x64 owner's CLI selects the HEVC Main 10 profile with
+`media preview-frame --asset ID --stream 0 --frame 0 --gpu-device GPU-UUID --gpu-profile hevc-main10`.
+In the native Source preview, **NVIDIA decode** selects it from the registered
+stream. This profile needs progressive, limited-range BT.709 Main 10 Matroska
+and a CUDA P010LE surface.
 
 ```powershell
 & {
@@ -398,9 +409,10 @@ after a component pass is recorded as `supported_but_failed`.
     $decodeFixtures = Read-BoundedJson $decodeFixturesPath 128KB
     $decodeReports = @{}
     foreach ($selected in @(
-        @{ Fixture = 'h264_8bit'; CaseId = 'application_nvdec_h264_8bit_first_frame'; Profile = 'h264_nvdec_8bit_matroska'; Name = 'owner-application-nvdec-observation.json' },
-        @{ Fixture = 'hevc_8bit'; CaseId = 'application_nvdec_hevc_main_8bit_first_frame'; Profile = 'hevc_nvdec_main_8bit_matroska'; Name = 'owner-application-nvdec-hevc-observation.json' },
-        @{ Fixture = 'av1_8bit'; CaseId = 'application_nvdec_av1_main_8bit_first_frame'; Profile = 'av1_nvdec_main_8bit_matroska'; Name = 'owner-application-nvdec-av1-observation.json' }
+        @{ Fixture = 'h264_8bit'; CaseId = 'application_nvdec_h264_8bit_first_frame'; Profile = 'h264_nvdec_8bit_matroska'; Surface = 'cuda_nv12'; Depth = 8; Name = 'owner-application-nvdec-observation.json' },
+        @{ Fixture = 'hevc_8bit'; CaseId = 'application_nvdec_hevc_main_8bit_first_frame'; Profile = 'hevc_nvdec_main_8bit_matroska'; Surface = 'cuda_nv12'; Depth = 8; Name = 'owner-application-nvdec-hevc-observation.json' },
+        @{ Fixture = 'av1_8bit'; CaseId = 'application_nvdec_av1_main_8bit_first_frame'; Profile = 'av1_nvdec_main_8bit_matroska'; Surface = 'cuda_nv12'; Depth = 8; Name = 'owner-application-nvdec-av1-observation.json' },
+        @{ Fixture = 'hevc_10bit'; CaseId = 'application_nvdec_hevc_main10_10bit_first_frame'; Profile = 'hevc_nvdec_main10_10bit_matroska'; Surface = 'cuda_p010le'; Depth = 10; Name = 'owner-application-nvdec-hevc-main10-observation.json' }
     )) {
         $nvdecPath = Join-Path $receiptRoot $selected.Name
         $nvdecReport = Read-BoundedJson $nvdecPath 16KB
@@ -434,7 +446,8 @@ after a component pass is recorded as `supported_but_failed`.
             throw 'The packaged decode observation does not match the verified candidate.'
         }
         if ($nvdec.status -ceq 'supported_and_passed' -and ($decodeCase[0].status -cne 'supported_and_passed' -or
-            $nvdec.gpu.profile -cne $selected.Profile -or $nvdec.gpu.decoded_surface -cne 'cuda_nv12')) {
+            $decodeCase[0].bit_depth -ne $selected.Depth -or $nvdec.gpu.profile -cne $selected.Profile -or
+            $nvdec.gpu.decoded_surface -cne $selected.Surface)) {
             throw 'The packaged decode observation has no matching component pass, profile or surface.'
         }
         if ($nvdec.status -ceq 'not_run' -and
@@ -489,6 +502,9 @@ after a component pass is recorded as `supported_but_failed`.
         PackagedHevcNvdecStatus = $decodeReports['hevc_8bit'].Status
         LocalPackagedHevcNvdecObservation = $decodeReports['hevc_8bit'].Path
         PackagedHevcNvdecObservationSha256 = $decodeReports['hevc_8bit'].Sha256
+        PackagedHevcMain10NvdecStatus = $decodeReports['hevc_10bit'].Status
+        LocalPackagedHevcMain10NvdecObservation = $decodeReports['hevc_10bit'].Path
+        PackagedHevcMain10NvdecObservationSha256 = $decodeReports['hevc_10bit'].Sha256
         PackagedAv1NvdecStatus = $decodeReports['av1_8bit'].Status
         LocalPackagedAv1NvdecObservation = $decodeReports['av1_8bit'].Path
         PackagedAv1NvdecObservationSha256 = $decodeReports['av1_8bit'].Sha256
@@ -539,8 +555,8 @@ observation contains no screenshots, window titles, raw handles, or user data.
 Normal in-app quit has separate scope.
 
 The command prints separate status, local path and SHA-256 entries for the
-packaged H.264, HEVC Main 8-bit, and AV1 Main 8-bit NVDEC first-frame
-observations. A passing observation requires the matching component decode,
+packaged H.264, HEVC Main 8-bit, HEVC Main 10 and AV1 Main 8-bit NVDEC
+first-frame observations. A passing observation requires the matching component decode,
 identical CPU and CUDA reference pixels, the reviewed device and the closed
 native process group.
 A missing component pass reports `not_run`. Report files stay on your PC for

@@ -33,7 +33,7 @@ pub(super) async fn cases() {
     ))
     .await;
 
-    let selected = [first, second, first, independent];
+    let selected = [first, first, independent];
     let toggle = |key| set(key, &selected, json!("toggle_each"));
     f.reject_unchanged(
         set("invalid-enabled", &[first], json!("toggle")),

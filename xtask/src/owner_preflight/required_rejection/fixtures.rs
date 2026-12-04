@@ -1,8 +1,9 @@
 //! Synthetic conformance inputs for the exact reviewed report parser.
 
 use super::{
-    CPU_FAILURE, FAILURE, GPU_REJECTION_CASE, GPU_REJECTION_INPUT, MAX_REPORT_BYTES, SKIPPED,
-    decode_report, owner_case_inputs, selection, sha256, validate_report,
+    CPU_FAILURE, FAILURE, GPU_REJECTION_CASE, GPU_REJECTION_INPUT, MAX_REPORT_BYTES,
+    ReviewedRefusal, SKIPPED, cpu_reference, decode_report, owner_case_inputs, selection, sha256,
+    validate_report,
 };
 use crate::preflight_contract::{FRAMES, HEIGHT, WIDTH};
 use anyhow::{Result, ensure};
@@ -25,6 +26,7 @@ fn paired_fixture() -> Result<(Value, Value, Value, Value)> {
     });
     let plan = owner_case_inputs::build(&candidate, &preflight, &corpus)?;
     preflight["owner_case_inputs_sha256"] = json!(sha256(&serde_json::to_vec(&plan)?));
+    preflight["cpu_reference_input_sha256"] = plan["cpu_reference"]["input_sha256"].clone();
     let planned = plan[GPU_REJECTION_INPUT].clone();
     let cpu =
         json!({"recorded_epoch_seconds":1070,"observation":{"status":"supported_and_passed"}});
@@ -152,6 +154,60 @@ pub(super) fn self_check() -> Result<()> {
     ensure!(
         validate_report(&failed, &preflight, &planned, &cpu).is_err(),
         "An unrecognized refusal failure passed"
+    );
+    check_cpu_recording_windows(&report, &preflight, &planned, &cpu)
+}
+
+fn check_cpu_recording_windows(
+    refusal: &Value,
+    preflight: &Value,
+    planned: &Value,
+    cpu: &Value,
+) -> Result<()> {
+    let mut refusal = refusal.clone();
+    refusal["recorded_epoch_seconds"] = json!(1020);
+    let mut cpu = json!({
+        "schema_version":1,"scope":"packaged_windows_x64_cpu_reference_observation",
+        "case_id":owner_case_inputs::CPU_CASE,"qualifies_release":false,
+        "source_sha":preflight["source_sha"],"candidate_sha256":preflight["candidate_sha256"],
+        "bundle_manifest_sha256":preflight["bundle_manifest_sha256"],"application_sha256":preflight["application_sha256"],
+        "profile_sha256":preflight["profile_sha256"],"harness_sha256":preflight["harness_sha256"],
+        "owner_case_inputs_sha256":preflight["owner_case_inputs_sha256"],"case_input_sha256":preflight["cpu_reference_input_sha256"],
+        "owner_preflight_receipt_sha256":preflight["owner_receipt_sha256"],"owner_preflight_report_sha256":preflight["owner_report_sha256"],
+        "observation":cpu["observation"],
+    });
+    for (epoch, standalone, paired) in [
+        (1060, true, true),
+        (1061, false, true),
+        (1720, false, true),
+        (1721, false, false),
+    ] {
+        cpu["recorded_epoch_seconds"] = json!(epoch);
+        let expected = sha256(&serde_json::to_vec(&cpu)?);
+        let distinct = sha256(b"a different reviewed CPU reference");
+        let pair = ReviewedRefusal(json!({"reviewed_cpu_reference":{"sha256":expected}}));
+        for (evidence, digest, accepted) in [
+            (None, expected.as_str(), standalone),
+            (Some(&pair), distinct.as_str(), standalone),
+            (Some(&pair), expected.as_str(), paired),
+        ] {
+            let window = cpu_reference::recording_window(evidence, digest);
+            ensure!(
+                cpu_reference::validate_reviewed_report(&cpu, preflight, window).is_ok()
+                    == accepted,
+                "CPU recording used the wrong authenticated window at epoch {epoch}"
+            );
+        }
+        ensure!(
+            validate_report(&refusal, preflight, planned, &cpu).is_ok() == paired,
+            "The paired CPU and strict refusal disagree at epoch {epoch}"
+        );
+    }
+    cpu["recorded_epoch_seconds"] = json!(1061);
+    cpu["case_input_sha256"] = json!("e".repeat(64));
+    ensure!(
+        cpu_reference::validate_reviewed_report(&cpu, preflight, 720).is_err(),
+        "The paired window cannot admit a different CPU case input"
     );
     Ok(())
 }

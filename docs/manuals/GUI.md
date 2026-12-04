@@ -201,6 +201,11 @@ individual stream indices, language, title and disposition overrides. Choose
 reviewed plan. **Remove original tracks** selects audio or subtitle streams to
 drop. **Strip global metadata** can be used by itself or with the track changes.
 
+For a supported picture-only H.264 High MP4, open **Append AAC audio**.
+Choose one registered AAC-LC M4A source, set a new `.mp4` destination and
+choose **Review track changes**. Submit the reviewed plan to preserve the
+original picture and added audio packets and timing.
+
 For selected PCM s16le mono or stereo tracks, open **Normalize PCM audio
 loudness**, select up to two tracks and set each target and peak limit. Choose
 **Measure and review**. The review lists each original measurement and target.
@@ -257,8 +262,9 @@ recorded warning counts.
 For a successful job, Output details requests its currently authorized artifact
 manifest and displays verified size, SHA-256 and job identity. Copy manifest URI
 copies only a lookup handle; the recipient still needs current job/command rights.
-The control does not grant general access to the export directory. Native/browser
-streamed Save As remains required work.
+Use the authorized [Save verified output bytes](#save-verified-output-bytes) flow
+to save a job's output. That section records the exercised native and browser
+save routes.
 
 A true unchanged copy must match complete source/output bytes. Remux must pass
 structure and full packet-read verification under the declared clock policy.

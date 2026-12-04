@@ -33,6 +33,7 @@ pub(super) fn project_mcp_output_contract(pages: &[rmcp::model::ListToolsResult]
         "sequences.create",
         nw_domain::projects::subsequence::COMMAND,
         "sequences.inspect",
+        nw_domain::projects::mix_peak::COMMAND,
         "clips.place",
         "clips.move",
         "clips.link",
@@ -89,7 +90,17 @@ pub(super) fn project_mcp_output_contract(pages: &[rmcp::model::ListToolsResult]
         assert_eq!(required, BTreeSet::from(["request_id", "ok"]));
         assert_eq!(root["properties"]["result"]["$ref"], "#/$defs/Result");
         assert_eq!(root["properties"]["error"]["$ref"], "#/$defs/Error");
-        assert_eq!(root["oneOf"].as_array().unwrap().len(), 2);
+        let branches = root["oneOf"].as_array().unwrap();
+        assert_eq!(branches.len(), 2);
+        for (ok, payload, forbidden) in [(true, "result", "error"), (false, "error", "result")] {
+            assert!(
+                branches.contains(&serde_json::json!({
+                    "required":[payload], "properties":{"ok":{"const":ok}},
+                    "not":{"required":[forbidden]}
+                })),
+                "MCP_OUTPUT_PAYLOAD_BRANCH {id} {payload}"
+            );
+        }
         assert!(root["$defs"]["Result"].is_object() && root["$defs"]["Error"].is_object());
         project_mcp_local_references(&root).expect("MCP_OUTPUT_REFERENCE_CONTRACT");
         let serialized = serde_json::to_value(tool).unwrap();
@@ -183,6 +194,7 @@ pub(super) fn project_mcp_output_contract(pages: &[rmcp::model::ListToolsResult]
         serde_json::json!({"properties":{"value":{"$ref":"https://example.invalid/schema"}}}),
         serde_json::json!({"items":{"$ref":"#/$defs/missing"}}),
         serde_json::json!({"allOf":[{"$dynamicRef":"#/$defs/missing"}]}),
+        serde_json::json!({"title":"literal text","items":{"$ref":"#/title"}}),
     ] {
         assert!(project_mcp_local_references(&invalid).is_err());
     }
@@ -202,8 +214,9 @@ fn project_mcp_local_references(root: &serde_json::Value) -> Result<(), &'static
                         .as_str()
                         .and_then(|text| text.strip_prefix('#'))
                         .ok_or("MCP_NONLOCAL_OUTPUT_REF")?;
-                    if !pointer.is_empty() && root.pointer(pointer).is_none() {
-                        return Err("MCP_DANGLING_OUTPUT_REF");
+                    let target = root.pointer(pointer).ok_or("MCP_DANGLING_OUTPUT_REF")?;
+                    if !target.is_object() && !target.is_boolean() {
+                        return Err("MCP_OUTPUT_REF_IS_NOT_SCHEMA");
                     }
                 }
                 "$defs" | "definitions" | "properties" | "patternProperties"
@@ -241,7 +254,7 @@ fn project_mcp_local_references(root: &serde_json::Value) -> Result<(), &'static
 pub(super) async fn project_mcp_wire_pages(
     root: &std::path::Path,
     expected: &[rmcp::model::ListToolsResult],
-) {
+) -> Vec<u8> {
     use tokio::io::AsyncWriteExt;
     tokio::time::timeout(std::time::Duration::from_secs(20), async {
         let mut child = tokio::process::Command::new(env!("CARGO_BIN_EXE_numera-wiz"))
@@ -250,19 +263,19 @@ pub(super) async fn project_mcp_wire_pages(
             .stderr(std::process::Stdio::null()).kill_on_drop(true).spawn().unwrap();
         let mut input = child.stdin.take().unwrap();
         let mut output = tokio::io::BufReader::new(child.stdout.take().unwrap());
-        input.write_all(b"{\"jsonrpc\":\"2.0\",\"id\":\"r4-initialize\",\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2026-07-28\",\"capabilities\":{},\"clientInfo\":{\"name\":\"numera-wiz-wire-contract\",\"version\":\"1\"}}}\n").await.unwrap();
+        input.write_all(b"{\"jsonrpc\":\"2.0\",\"id\":\"r4-initialize\",\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-11-25\",\"capabilities\":{},\"clientInfo\":{\"name\":\"numera-wiz-wire-contract\",\"version\":\"1\"}}}\n").await.unwrap();
         input.flush().await.unwrap();
         let initialized = project_mcp_wire_line(&mut output).await;
         let initialized: serde_json::Value = serde_json::from_slice(&initialized).unwrap();
         assert_eq!(initialized["id"], "r4-initialize");
-        assert!(initialized.get("error").is_none() && initialized["result"].is_object());
+        assert!(initialized.get("error").is_none());
+        assert_eq!(initialized["result"]["protocolVersion"], "2025-11-25");
         input.write_all(b"{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}\n").await.unwrap();
-        let evidence = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../target/interface-evidence/mcp-list-tools-wire.json");
-        std::fs::create_dir_all(evidence.parent().unwrap()).unwrap();
+        let mut first_page = None;
         let mut cursor = None::<String>;
         for (index, page) in expected.iter().enumerate() {
-            let mut request = serde_json::json!({"jsonrpc":"2.0","id":"r4-tools","method":"tools/list"});
+            let page_id = format!("r4-tools-{index}");
+            let mut request = serde_json::json!({"jsonrpc":"2.0","id":&page_id,"method":"tools/list"});
             if let Some(cursor) = cursor.as_deref() {
                 request["params"] = serde_json::json!({"cursor": cursor});
             }
@@ -273,13 +286,13 @@ pub(super) async fn project_mcp_wire_pages(
             let frame = project_mcp_wire_line(&mut output).await;
             let value: serde_json::Value = serde_json::from_slice(&frame).unwrap();
             assert_eq!(value["jsonrpc"], "2.0");
-            assert_eq!(value["id"], "r4-tools");
+            assert_eq!(value["id"], page_id);
             assert!(value.get("error").is_none());
             assert!(value["result"] == serde_json::to_value(page).unwrap(), "MCP_ACTUAL_WIRE_STATIC_PAGE_DIFFERS");
             cursor = value["result"]["nextCursor"].as_str().map(str::to_owned);
             eprintln!("MCP_SCHEMA_SIZE kind=actual_stdio_jsonrpc_line bytes={}", frame.len());
             if index == 0 {
-                std::fs::write(&evidence, &frame).unwrap();
+                first_page = Some(frame);
             }
         }
         assert!(cursor.is_none());
@@ -291,7 +304,8 @@ pub(super) async fn project_mcp_wire_pages(
         assert_eq!(value["error"]["code"], -32602);
         drop(input);
         assert!(child.wait().await.unwrap().success(), "MCP_WIRE_BRIDGE_DID_NOT_EXIT");
-    }).await.expect("MCP_ACTUAL_WIRE_DEADLINE");
+        first_page.expect("MCP_FIRST_WIRE_PAGE_MISSING")
+    }).await.expect("MCP_ACTUAL_WIRE_DEADLINE")
 }
 
 async fn project_mcp_wire_line<T: tokio::io::AsyncBufRead + Unpin>(reader: &mut T) -> Vec<u8> {

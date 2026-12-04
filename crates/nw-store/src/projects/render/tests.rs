@@ -20,6 +20,9 @@ use std::{
 };
 use uuid::Uuid;
 
+#[path = "tests/interchange_capture.rs"]
+mod interchange_capture;
+
 fn id() -> EntityId {
     EntityId::parse(Uuid::new_v4().to_string()).unwrap()
 }
@@ -129,6 +132,7 @@ impl<'a> Fixture<'a> {
                 ("clips.place", serde_json::to_value(input).unwrap())
             }
             ProjectEditIntent::Link(input) => ("clips.link", serde_json::to_value(input).unwrap()),
+            ProjectEditIntent::ImportCuts { .. } => ("interchange.otio.import", json!({})),
             _ => panic!("Unexpected compiler fixture edit"),
         };
         let read = self.store.project_read(self.project.as_str()).unwrap();
@@ -139,10 +143,14 @@ impl<'a> Fixture<'a> {
         });
         request.replay_scope = Some(self.scope.clone());
         request.idempotency_key = Some(format!("capture-edit-{}", self.now));
+        let budget = match &intent {
+            ProjectEditIntent::ImportCuts { placements, .. } => placements.len() * 3,
+            _ => 8,
+        };
         let mut resolved = resolve_edit(
             &read,
             intent,
-            AllocatedIds((0..8).map(|_| id()).collect::<VecDeque<_>>()),
+            AllocatedIds((0..budget).map(|_| id()).collect::<VecDeque<_>>()),
         )
         .unwrap();
         if retained_disabled_metadata {
@@ -786,4 +794,5 @@ pub(super) fn run() {
     over_budget_raw_capture();
     raw_reference_extensions();
     mixed_track_capture_preserves_original_clocks_and_rows();
+    interchange_capture::cases();
 }

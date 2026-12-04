@@ -149,6 +149,16 @@ pub(super) fn exercise() {
     );
     exercise_ale(&mut app, &port, &ctx, &a, &b);
     exercise_inventory_saves(&mut app, &port, &ctx, &a, &b);
+    crate::track_append::exercise_avc_append_form(&mut app, &ctx, a.as_ref().clone());
+    let request = port.complete(json!({}));
+    assert_eq!(request.command.id, "streams.add");
+    assert_eq!(
+        request.params,
+        json!({
+            "target":a.id,"output":"/controller-unit/with-sound.mp4","conversion":"forbid",
+            "additions":[{"asset_id":"registered-aac","selector":{"kind":"all"}}]
+        })
+    );
     crate::projects::tests::controller_cases();
     crate::command_workspace::controller_cases();
     crate::jobs::exercise();
@@ -291,7 +301,6 @@ fn exercise_inventory_saves(
         assert_eq!(document.filename, format.filename());
         assert_eq!(document.bytes, report.document.as_bytes());
         assert_eq!(document.sha256, report.document_sha256);
-        reply(Ok(document.filename));
         app.select_asset(other, ctx);
         app.save_inventory_report(ctx);
         assert!(port.document.lock().unwrap().is_none());
@@ -299,6 +308,33 @@ fn exercise_inventory_saves(
             app.accept_inventory_report(&request, json!(report), None)
                 .is_err()
         );
+
+        app.prepare_inventory_report(other, ctx);
+        let other_report = render(other, Format::Html).unwrap();
+        port.complete(json!(other_report));
+        app.receive(ctx);
+        app.save_inventory_report(ctx);
+        assert!(port.document.lock().unwrap().is_none());
+
+        let completed_path = document.filename;
+        reply(Ok(completed_path.clone()));
+        app.select_asset(asset, ctx);
+        app.select_asset(other, ctx);
+        app.receive_inventory_save();
+        assert_eq!(
+            app.inventory_report.save_notice(),
+            Some(format!("Saved verified file to {completed_path}").as_str())
+        );
+
+        app.prepare_inventory_report(other, ctx);
+        port.complete(json!(other_report));
+        app.receive(ctx);
+        app.save_inventory_report(ctx);
+        let (next, reply) = port.document.lock().unwrap().take().unwrap();
+        assert_eq!(next.sha256, other_report.document_sha256);
+        reply(Err("Save cancelled".into()));
+        app.receive_inventory_save();
+        assert_eq!(app.inventory_report.save_notice(), Some("Save cancelled"));
         app.select_asset(asset, ctx);
         if format != Format::Html {
             assert!(

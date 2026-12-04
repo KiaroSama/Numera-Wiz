@@ -194,11 +194,8 @@ impl WizApp {
                     {
                         self.mark_project_command_stale(&project.id);
                     }
-                    self.command_workspace.accept_result(
-                        &request.command.id,
-                        result,
-                        receipt.as_deref(),
-                    );
+                    self.command_workspace
+                        .accept_result(request, result, receipt.as_deref());
                 }
                 Action::ProbePath => {
                     let path = completed

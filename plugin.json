@@ -2,7 +2,7 @@
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "numera-wiz",
   "version": "0.1.0",
-  "description": "Inspect media, edit timelines and clip contribution, manage covers and subtitles, and review and save Numera Wiz output.",
+  "description": "Inspect media, edit timelines, review audio peaks, prepare media reports and subtitles, and save verified Numera Wiz output.",
   "author": {
     "name": "Numera Wiz contributors"
   },

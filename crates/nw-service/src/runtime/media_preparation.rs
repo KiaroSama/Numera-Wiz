@@ -211,6 +211,7 @@ impl Service {
                             output,
                             &context.principal,
                             now,
+                            cancel,
                         )
                     },
                 );

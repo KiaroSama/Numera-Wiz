@@ -75,15 +75,15 @@ fn run() -> Result<()> {
         "prepare-browser-preview-components" => linux_portable::prepare_browser_preview(root),
         #[cfg(target_os = "macos")]
         "build-standard-macos-profile" => macos_component::build(root),
-        #[cfg(windows)]
-        "build-standard-windows-profile" => windows_component::build(root),
+        #[cfg(all(windows, target_arch = "x86_64"))]
+        "build-standard-windows-profile" => windows_component::x64::build(root),
         #[cfg(all(windows, target_arch = "aarch64"))]
         "build-standard-windows-arm64-profile" => windows_component::arm64::build(root),
         "help" => {
             println!(
                 "xtask verify-research | schemas | release-gate | release-source-obligations | release-candidate-coverage | collect-hosted-fixture-receipts | build-fixture-profile | build-web | package-development | prepare-project-compatibility | record-ci-evidence | ci-linux-dependencies <desktop|browser|native> | capture-linux-toolchain [--self-check] | build-standard-linux-profile"
             );
-            #[cfg(windows)]
+            #[cfg(all(windows, target_arch = "x86_64"))]
             println!("xtask build-standard-windows-profile");
             #[cfg(all(windows, target_arch = "aarch64"))]
             println!("xtask build-standard-windows-arm64-profile");

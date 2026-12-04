@@ -43,6 +43,7 @@ impl eframe::App for WizApp {
         }
         self.receive(ctx);
         self.command_workspace.receive_save();
+        self.receive_inventory_save();
         if !self.command_workspace.open {
             self.schedule_projects(ctx);
             self.schedule_output(ctx);

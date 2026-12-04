@@ -192,11 +192,37 @@ pub(super) fn compose_filtergraph(
     assets: &[&Asset],
 ) -> Result<MixedFiltergraph> {
     let inputs = Inputs::new(capture, sources, assets)?;
+    let mut chains = compose_picture_chains(capture, &graph.video, &inputs)?;
+    let (audio, audio_extents) = compose_audio_chains(
+        capture,
+        graph,
+        &inputs,
+        "aformat=sample_fmts=s16,asetpts=N/SR/TB[outa]",
+    )?;
+    chains.extend(audio);
+    let script = chains.join(";\n");
+    if script.len() > nw_domain::media::MAX_PLAN_BYTES {
+        return Err(DomainError::new(
+            "RESOURCE_LIMIT",
+            "Mixed filtergraph exceeds the reviewed media budget",
+        ));
+    }
+    Ok(MixedFiltergraph {
+        script,
+        audio_extents,
+    })
+}
+
+pub(super) fn compose_audio_chains(
+    capture: &MixedCapture,
+    graph: &MixedGraph,
+    inputs: &Inputs<'_>,
+    output: &str,
+) -> Result<(Vec<String>, Vec<AudioExtent>)> {
     let sample_rate = capture.settings.sample_rate;
     let layout = capture.settings.audio_layout.name();
     let output_samples = &graph.output_samples;
-    let mut chains = compose_picture_chains(capture, &graph.video, &inputs)?;
-
+    let mut chains = Vec::new();
     chains.push(format!("anullsrc=r={sample_rate}:cl={layout},atrim=end_sample={output_samples},asetpts=N/SR/TB[abase]"));
     let mut audio_labels = String::from("[abase]");
     let mut extents = BTreeMap::<_, AudioExtent>::new();
@@ -257,16 +283,6 @@ pub(super) fn compose_filtergraph(
         chains.push(format!("[{input}:{index}]atrim=start_sample={start}:end_sample={end},asetpts=N/SR/TB,aresample={sample_rate},aformat=sample_fmts=s16:channel_layouts={layout},atrim=end_sample={count},{volume}adelay={delay}S:all=1{label}"));
         audio_labels.push_str(&label);
     }
-    chains.push(format!("{audio_labels}amix=inputs={}:normalize=0:dropout_transition=0:duration=longest,atrim=end_sample={output_samples},aformat=sample_fmts=s16,asetpts=N/SR/TB[outa]", graph.audio.len() + 1));
-    let script = chains.join(";\n");
-    if script.len() > nw_domain::media::MAX_PLAN_BYTES {
-        return Err(DomainError::new(
-            "RESOURCE_LIMIT",
-            "Mixed filtergraph exceeds the reviewed media budget",
-        ));
-    }
-    Ok(MixedFiltergraph {
-        script,
-        audio_extents: extents.into_values().collect(),
-    })
+    chains.push(format!("{audio_labels}amix=inputs={}:normalize=0:dropout_transition=0:duration=longest,atrim=end_sample={output_samples},{output}", graph.audio.len() + 1));
+    Ok((chains, extents.into_values().collect()))
 }

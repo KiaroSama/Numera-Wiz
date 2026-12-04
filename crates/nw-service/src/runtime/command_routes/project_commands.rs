@@ -1,5 +1,6 @@
 //! Resolve timeline, project and editor commands.
 use super::*;
+use nw_domain::media::{InterchangeGrid, capture_interchange_track};
 
 impl Service {
     pub(in crate::runtime) fn project_commands(
@@ -18,6 +19,15 @@ impl Service {
         } = input;
         let result = match request.command.id.as_str() {
             "timeline.render" => return self.media_review(&context, &request, &cancellation),
+            nw_domain::projects::mix_peak::COMMAND => {
+                drop(guard);
+                value(&self.project_mix_peak(
+                    &context,
+                    &request,
+                    &commands::parse(params)?,
+                    &cancellation,
+                )?)?
+            }
             "timeline.render_mixed" => {
                 drop(guard);
                 let (plan, _) = self.prepare_mixed_review(
@@ -42,11 +52,18 @@ impl Service {
                     )
                 })?;
                 let read = self.read_project(&context, &project.id, ObjectAction::Read)?;
-                let capture = nw_domain::media::capture_mixed(
+                let grid = if request.command.id == "interchange.otio.export" {
+                    InterchangeGrid::Otio
+                } else {
+                    InterchangeGrid::Mixed
+                };
+                let capture = capture_interchange_track(
                     &read,
                     &input.sequence_id,
                     input.revision,
                     input.range,
+                    &input.track_id,
+                    grid,
                 )?;
                 drop(read);
                 match request.command.id.as_str() {

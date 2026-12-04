@@ -18,7 +18,6 @@ use std::path::Path;
 use tokio_util::sync::CancellationToken;
 
 const DEMUXER: &str = "matroska";
-const DOWNLOAD: &str = "hwdownload,format=nv12,format=yuv420p";
 const DECODE_SECONDS: u32 = 7;
 
 fn arguments(index: u32, profile: nvdec::Profile) -> Vec<String> {
@@ -52,6 +51,7 @@ fn arguments(index: u32, profile: nvdec::Profile) -> Vec<String> {
     .map(str::to_owned)
     .to_vec();
     args.extend(admission::options(DEMUXER));
+    let surface = profile.decoded_surface();
     let presentation = presentation_filters(&motion_scale(), "");
     args.extend([
         "-i".into(),
@@ -59,7 +59,11 @@ fn arguments(index: u32, profile: nvdec::Profile) -> Vec<String> {
         "-map".into(),
         format!("0:{index}"),
         "-vf".into(),
-        format!("{DOWNLOAD},trim=start_frame=0:end_frame=1,{presentation}"),
+        format!(
+            "hwdownload,format={},format={},trim=start_frame=0:end_frame=1,{presentation}",
+            surface.download_pixel_format(),
+            surface.planar_pixel_format(),
+        ),
     ]);
     args.extend(
         [
@@ -181,7 +185,7 @@ impl Engine {
             device,
             device_snapshot_sha256: hash(&snapshot),
             component_sha256: self.ffmpeg.sha256.clone(),
-            decoded_surface: nvdec::Surface::CudaNv12,
+            decoded_surface: profile.decoded_surface(),
             rgba_sha256: hash(&pixels),
             closure,
         };

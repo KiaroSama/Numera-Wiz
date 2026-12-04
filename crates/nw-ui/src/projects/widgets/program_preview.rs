@@ -446,5 +446,6 @@ impl WizApp {
         }
         self.timeline_export_controls(ui, group);
         self.collection_preview_controls(ui, group, sequence);
+        self.project_mix_peak_controls(ui, group, sequence);
     }
 }

@@ -259,6 +259,15 @@ pub(super) fn lower_with_additions(
             },
         ]);
     }
+    if profile == OutputProfile::IsoMp4AvcAppend {
+        let timescale = nw_domain::track_append::avc_mp4_source_timescale(asset)?;
+        args.extend([
+            "-use_editlist".into(),
+            "1".into(),
+            "-video_track_timescale".into(),
+            timescale.to_string(),
+        ]);
+    }
     args.extend([
         "-f".into(),
         profile.muxer().into(),
@@ -272,7 +281,7 @@ pub(super) fn verify_structure(plan: &Plan, actual: &MediaProbe) -> Result<()> {
     } else if plan.cover_edit.is_some() {
         crate::cover_edit::profile(&plan.source, Path::new(&plan.output))?
     } else {
-        OutputProfile::from_output(Path::new(&plan.output))?
+        track_append::reviewed_profile(plan)?
     };
     let expected = nw_domain::track_append::output_layout(&plan.resolution, &plan.added_tracks)
         .map(|(_, stream)| stream);
@@ -305,7 +314,10 @@ pub(super) fn verify_structure(plan: &Plan, actual: &MediaProbe) -> Result<()> {
             profile,
         )?;
     }
-    if profile == OutputProfile::IsoMp4Cover {
+    if matches!(
+        profile,
+        OutputProfile::IsoMp4Cover | OutputProfile::IsoMp4AvcAppend
+    ) {
         crate::cover_add::mp4::verify_original(&plan.source.probe, actual)?;
     }
     if let Some(cover) = attachment {

@@ -120,10 +120,18 @@ artifact. Read the current schema for the exact tagged-variant fields.
   Supply the expected project revision and retain the same mutation identity on
   a retry. Use `clips update --clip ID --enabled toggle-each` in the CLI.
   Check the accepted revision and use project Undo if requested.
-- To apply Minimax to a video clip, open **Picture effects** or use
+- In development builds, apply Minimax from **Picture effects** or use
   `effects.add` with `capability_id: "nw.video.morphology.min_max"`.
   Discover the current schema first. Choose minimum, maximum, opening or
   closing, the channels and direction, and a radius of zero to four pixels.
+  The hosted Linux CPU test covers a horizontal maximum on red, source-clock
+  holds, and matching sequence still and render pixels. Packaged qualification
+  for desktop, browser, CLI, and MCP is pending.
+- To review a program audio peak, open **Mix peak review** or query
+  `audio.mix_peak_normalize.plan` for an exact range of up to two seconds
+  on an admitted 48 kHz stereo sequence. Review the measured peak,
+  proposed gain, adjusted peak and source revision. Apply any mix
+  changes through a separate reviewed project edit.
 - To encode a folder, capture it with `assets.register_folder`, then use
   `media.encode_folder_plan` with its exact ID and hash. Inspect the excluded
   entries and derived output paths. Pass the nested plan ID and hash to

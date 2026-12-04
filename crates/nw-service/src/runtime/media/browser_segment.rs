@@ -20,7 +20,7 @@ use std::{collections::BTreeSet, ops::Range};
 
 const SOURCE_COMMAND: &str = "previews.source_segment";
 const PROGRAM_ORIGINALS: usize = 4;
-const PROGRAM_STAGE_BYTES: u64 = 128 * 1024 * 1024;
+pub(super) const PROGRAM_STAGE_BYTES: u64 = 128 * 1024 * 1024;
 const PROGRAM_DEADLINE: Duration = Duration::from_secs(16);
 const PLAYBACK_DEADLINE: Duration = Duration::from_secs(PROGRAM_PLAYBACK_MAX_SECONDS as u64 + 35);
 const MAX_SEGMENTS: usize = 4;
@@ -556,7 +556,7 @@ fn captured_source_count(capture: &MixedCapture) -> usize {
         .len()
 }
 
-fn program_time_left(start: Instant, budget: Duration) -> Result<Duration> {
+pub(super) fn program_time_left(start: Instant, budget: Duration) -> Result<Duration> {
     budget
         .checked_sub(start.elapsed())
         .filter(|remaining| !remaining.is_zero())
@@ -568,7 +568,7 @@ fn program_time_left(start: Instant, budget: Duration) -> Result<Duration> {
         })
 }
 
-async fn stage_program_originals<'a>(
+pub(super) async fn stage_program_originals<'a>(
     engine: &nw_engine::Engine,
     originals: &'a super::mixed::MixedInputs,
     workspace: &files::DirectoryStamp,
@@ -610,7 +610,7 @@ async fn stage_program_originals<'a>(
     Ok((assets, staged))
 }
 
-fn capture_fingerprint(capture: &MixedCapture) -> Result<String> {
+pub(super) fn capture_fingerprint(capture: &MixedCapture) -> Result<String> {
     let encoded = serde_json::to_vec(capture).map_err(|_| {
         DomainError::new(
             "SERIALIZATION_FAILED",

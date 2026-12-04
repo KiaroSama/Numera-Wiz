@@ -323,6 +323,7 @@ impl WizApp {
                     | Phase::EdlExport
                     | Phase::TrackExport(_)
                     | Phase::PackagePlan
+                    | Phase::MixPeak
                     | Phase::SourceMark(_)
                     | Phase::ReverseMatch
                     | Phase::MatchFrame

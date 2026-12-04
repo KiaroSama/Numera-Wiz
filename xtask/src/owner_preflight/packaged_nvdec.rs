@@ -102,9 +102,15 @@ fn validate_observation(
         "The packaged NVDEC software control, clock or refusal observations differ"
     );
     if component_passed {
+        let surface = case.profile.decoded_surface();
         ensure!(
             component["codec"] == case.profile.decoder()
-                && component["bit_depth"] == 8
+                && component["bit_depth"] == surface.bit_depth()
+                && (case.profile != nvdec::Profile::HevcMain10Matroska
+                    || (case
+                        .profile
+                        .accepts_probe_profile(&component["stream"]["profile"])
+                        && component["stream"]["pix_fmt"] == surface.planar_pixel_format()))
                 && component["software_surface_rejected"] == true
                 && digest(component, "native_preview_rgba_sha256")? == rgba,
             "The packaged CPU preview differs from the validated component observation"
@@ -157,7 +163,7 @@ fn validate_cuda(
             && gpu["bytes"] == RGBA_BYTES
             && digest(gpu, "rgba_sha256")? == rgba
             && gpu["profile"] == serde_json::to_value(case.profile)?
-            && gpu["decoded_surface"] == serde_json::to_value(nvdec::Surface::CudaNv12)?
+            && gpu["decoded_surface"] == serde_json::to_value(case.profile.decoded_surface())?
             && closure.graph_sha256 == case.graph_sha256
             && closure.is_closed(),
         "The packaged NVDEC device route, pixels or native closure differ"

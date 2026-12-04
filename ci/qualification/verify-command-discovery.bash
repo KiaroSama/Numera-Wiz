@@ -43,8 +43,13 @@ jq -es --arg source "$NW_SOURCE_SHA" --arg run "$GITHUB_RUN_ID" --arg attempt "$
      and ($canonical.schema_sample_sha256 | hash) and $canonical.catalog_command_count > 0
      and ($browser | axes) == $canonical and ($native | axes) == $canonical
      and $machine.stdio.schema_sample_sha256 == $canonical.schema_sample_sha256
-     and $machine.streamable_http.schema_sample_sha256 == $canonical.schema_sample_sha256) |
+     and $machine.streamable_http.schema_sample_sha256 == $canonical.schema_sample_sha256
+     and ($machine.stdio.all_tool_contracts_sha256 | hash)
+     and $machine.stdio.all_tool_contracts_sha256 == $machine.streamable_http.all_tool_contracts_sha256
+     and ($machine.canonical_tool_inputs.schema_sha256 | hash)
+     and $machine.canonical_tool_inputs.command_count == $canonical.catalog_command_count) |
   {schema_version:1, source_sha:$source, run_id:$run, attempt:$attempt, canonical_discovery:$canonical,
+   canonical_tool_inputs:$machine.canonical_tool_inputs,
    surfaces:["cli", "stdio-mcp", "http-mcp", "browser-gui", "native-gui"],
    runtime_authorization:{agent:$machine.authorization_sha256, browser:$browser.authorization.sha256, native:$native.authorization.sha256},
    qualifies_all_operations:false}

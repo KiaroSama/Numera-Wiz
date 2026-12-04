@@ -435,8 +435,14 @@ attachments. The output preserves font bytes, attachment tags and chapter times.
 An original MP4/M4V with qualified MPEG-4 Part 2 video can append one AAC-LC
 audio track from a registered self-contained M4A. The track must start at zero,
 carry mono or stereo at 44.1 or 48 kHz, and have a reproducible language and
-default disposition. Keep the output in the original MP4 family. Subtitle
-conversion and other audio profiles require a separate request.
+default disposition. Keep the output in the original MP4 family.
+
+The same command also accepts an original picture-only `isom` MP4 with
+H.264 High, supported tags and an original video timescale. Use a new
+`.mp4` destination and one of the qualified M4A inputs. Review rejects a
+source with existing audio, another stream, chapters or cover art, and
+rejects `.m4v` for this H.264 route. Both inputs must preserve their packet
+payloads and clocks before the output is published.
 
 Use `streams replace --file replace.json` with the same `target`, `output` and
 `conversion` fields to combine removals and additions. `remove` accepts

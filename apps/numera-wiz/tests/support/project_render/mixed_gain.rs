@@ -265,35 +265,12 @@ async fn save_mixed(cli: &Cli, scope: &str, project: &str, sequence: &str, outpu
     assert_eq!(manifest["encoded_byte_count"], identity.bytes);
 }
 
-fn write_constant_stereo(path: &Path) {
-    let data_bytes = u32::try_from(SAMPLE_RATE * STEREO_FRAME_BYTES).unwrap();
-    let rate = u32::try_from(SAMPLE_RATE).unwrap();
-    let mut wave = Vec::with_capacity(44 + data_bytes as usize);
-    wave.extend_from_slice(b"RIFF");
-    wave.extend_from_slice(&(36 + data_bytes).to_le_bytes());
-    wave.extend_from_slice(b"WAVEfmt ");
-    wave.extend_from_slice(&16u32.to_le_bytes());
-    wave.extend_from_slice(&1u16.to_le_bytes());
-    wave.extend_from_slice(&2u16.to_le_bytes());
-    wave.extend_from_slice(&rate.to_le_bytes());
-    wave.extend_from_slice(&(4 * rate).to_le_bytes());
-    wave.extend_from_slice(&4u16.to_le_bytes());
-    wave.extend_from_slice(&16u16.to_le_bytes());
-    wave.extend_from_slice(b"data");
-    wave.extend_from_slice(&data_bytes.to_le_bytes());
-    for _ in 0..SAMPLE_RATE {
-        wave.extend_from_slice(&8192i16.to_le_bytes());
-        wave.extend_from_slice(&(-4096i16).to_le_bytes());
-    }
-    std::fs::write(path, wave).unwrap();
-}
-
 pub(super) async fn verify_mixed_cli_pcm(cli: &Cli, scope: &str) {
     let directory = tempfile::tempdir().unwrap();
     let source = directory.path().join("linked-gain-original.mkv");
     let output = directory.path().join("linked-gain-mixed.mkv");
     let input_wave = directory.path().join("constant-stereo.wav");
-    write_constant_stereo(&input_wave);
+    super::super::write_constant_stereo(&input_wave, [8192, -4096]);
     let ffmpeg = cli.components.join("ffmpeg");
     pcm_tool(
         &ffmpeg,

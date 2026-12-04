@@ -42,11 +42,11 @@ impl SaveControl {
             .state
             .compare_exchange(COPYING, CANCELLING, Ordering::AcqRel, Ordering::Acquire)
             .is_ok();
-        if accepted
-            && let Ok(mut wake) = self.wake.lock()
-            && let Some(wake) = wake.take()
-        {
-            wake.wake();
+        if accepted {
+            let wake = self.wake.lock().ok().and_then(|mut slot| slot.take());
+            if let Some(wake) = wake {
+                wake.wake();
+            }
         }
         accepted
     }
@@ -228,6 +228,7 @@ mod tests {
     #[test]
     fn selected_identity_rejects_changed_truncated_excess_and_foreign_route_bytes() {
         super::inline::inline_exports_preserve_utf8_bytes_and_reject_changed_digests();
+        super::inline::observation_saves_keep_the_captured_media_type();
         let m = manifest();
         assert_eq!(m.suggested_file_name(), "test-copy.mkv");
         let mut legacy = serde_json::to_value(&m).unwrap();
@@ -261,20 +262,27 @@ mod tests {
             sync::atomic::AtomicUsize,
             task::{Context, Wake, Waker},
         };
-        struct Counter(AtomicUsize);
+        struct Counter {
+            count: AtomicUsize,
+            control: Arc<SaveControl>,
+        }
         impl Wake for Counter {
             fn wake(self: Arc<Self>) {
-                self.0.fetch_add(1, Ordering::Relaxed);
+                assert!(self.control.wake.try_lock().is_ok());
+                self.count.fetch_add(1, Ordering::Relaxed);
             }
         }
-        let counter = Arc::new(Counter(AtomicUsize::new(0)));
+        let control = Arc::new(SaveControl::default());
+        let counter = Arc::new(Counter {
+            count: AtomicUsize::new(0),
+            control: control.clone(),
+        });
         let waker = Waker::from(counter.clone());
         let mut cx = Context::from_waker(&waker);
-        let control = SaveControl::default();
         let mut pending = std::pin::pin!(control.interruptible(std::future::pending::<()>()));
         assert!(pending.as_mut().poll(&mut cx).is_pending());
         assert!(control.cancel());
-        assert_eq!(counter.0.load(Ordering::Relaxed), 1);
+        assert_eq!(counter.count.load(Ordering::Relaxed), 1);
         match pending.as_mut().poll(&mut cx) {
             Poll::Ready(Err(error)) => assert_eq!(error.code, "CANCELLED"),
             _ => panic!("Cancelled network wait remained live"),

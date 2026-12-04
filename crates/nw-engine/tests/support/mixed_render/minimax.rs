@@ -112,7 +112,9 @@ pub(super) async fn exercise<'a>(
     const FRAME_BYTES: usize = 64 * 48 * 4;
     let mut expected_video = fixture.video.to_vec();
     let frame = &mut expected_video[FRAME_BYTES..2 * FRAME_BYTES];
-    for row in frame.chunks_exact_mut(64 * 4) {
+    let (rows, remainder) = frame.as_chunks_mut::<{ 64 * 4 }>();
+    assert!(remainder.is_empty());
+    for row in rows {
         for (x, pixel) in row.as_chunks_mut::<4>().0.iter_mut().enumerate() {
             assert_eq!(*pixel, [51, 34, 17, 255]);
             if x < 16 {

@@ -163,9 +163,12 @@ impl Engine {
         let source = plan.source.identity.clone();
         let token = cancel.clone();
         let frozen_demuxer = admission::frozen_demuxer(&plan.source.probe.format)?;
-        let verify_mp4_cover =
-            (plan.cover_add.is_some() || plan.cover_edit.is_some()) && frozen_demuxer == "mov";
-        let original_cover = if verify_mp4_cover && plan.cover_edit.is_some() {
+        let avc_append = !plan.added_tracks.is_empty()
+            && track_append::reviewed_profile(plan)?
+                == crate::output_profile::OutputProfile::IsoMp4AvcAppend;
+        let verify_held_mp4 = avc_append
+            || ((plan.cover_add.is_some() || plan.cover_edit.is_some()) && frozen_demuxer == "mov");
+        let original_cover = if verify_held_mp4 && plan.cover_edit.is_some() {
             Some(cover_add::mp4::original_format(&plan.source)?)
         } else {
             None
@@ -185,10 +188,18 @@ impl Engine {
                 input.file.try_clone().map_err(io_error)?,
             )?;
             stamp.require_object(&object)?;
-            if verify_mp4_cover {
+            if verify_held_mp4 {
                 cover_add::mp4::verify_source_identity(&stamp, &source, &token)?;
                 input.file.rewind().map_err(io_error)?;
-                cover_add::mp4::verify_source(&mut input.file, original_cover, &token)?;
+                cover_add::mp4::verify_source(&mut input.file, original_cover, &token).map_err(
+                    |error| {
+                        if avc_append {
+                            track_append::map_avc_cover_error(error)
+                        } else {
+                            error
+                        }
+                    },
+                )?;
             } else {
                 files::revalidate(&source, &token)?;
             }
@@ -379,7 +390,7 @@ impl Engine {
         }
         observer(ExecutionEvent::Verifying).await?;
         let probe_deadline = plan.execution_limits.clone().unwrap_or_default().probe;
-        let (observed, staged_mp4) = if verify_mp4_cover {
+        let (observed, staged_mp4) = if verify_held_mp4 {
             let expected = cover_add::mp4::expected_cover(plan)?;
             let held = staging.as_file().try_clone().map_err(io_error)?;
             let path = staging.path().to_owned();
@@ -509,7 +520,7 @@ impl Engine {
         let source = plan.source.identity.clone();
         let token = cancel.clone();
         let source_stamp = blocking(move || {
-            if verify_mp4_cover {
+            if verify_held_mp4 {
                 cover_add::mp4::verify_source_identity(&source_stamp, &source, &token)?;
             } else {
                 files::revalidate(&source, &token)?;

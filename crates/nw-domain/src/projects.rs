@@ -20,6 +20,7 @@ mod json;
 pub mod marker_csv;
 pub mod marker_navigation;
 mod markers;
+pub mod mix_peak;
 pub use markers::*;
 pub mod notes;
 pub mod package_plan;

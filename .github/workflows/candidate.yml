@@ -250,6 +250,7 @@ jobs:
             '### Owner GPU preflight command'
             ''
             'After this run succeeds, copy the full block into PowerShell 7 on the owner PC.'
+            'If this run fails, dispatch the candidate workflow again on the same main commit with the same candidate run ID. Use the command from the new successful run.'
             ''
             '```powershell'
             $command

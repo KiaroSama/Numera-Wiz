@@ -147,14 +147,15 @@ sample aspect ratio, progressive 8-bit YUV420, and limited-range BT.709 on
 each source and output frame. Dropped frames or shifted decoded presentation
 timestamps fail verification.
 
-The Windows x64 FFmpeg build includes a small observation patch and ships its
-exact bytes with the upstream archive in the matching corresponding-source TAR.
-The private six-frame test records the number of output bitstream buffers FFmpeg
-successfully created through NVENC and the output queue depth set by FFmpeg.
-It accepts
-one complete diagnostic from the verified H.264 CUDA run after native closure
-and independent output checks. The same report records a device-wide free and
-total memory sample taken before requesting the native launch.
+The Windows x64 FFmpeg build ships the exact observation patch, upstream
+archive and signed NVIDIA header source in the matching corresponding-source
+TAR. Open `owner-nvenc-reviewed-component-observation.json` beside the private
+owner preflight reports. A verified six-frame encode records the bitstream
+buffers FFmpeg created and its output queue depth when it has one complete
+diagnostic. Missing or incomplete diagnostics report `not_measured`. The
+device-wide free and total memory sample precedes the native launch request.
+If the device query fails, the report shows `unavailable`. An unverified
+encode reports which stage failed using a fixed description.
 
 The owner run is still required. Driver-internal allocations, peak memory and
 capacity reserved for an application job need separate evidence before opening
@@ -204,9 +205,11 @@ To import the packaged GPU-required refusal, put the exact bytes of
 receipt and report in the same evidence commit. Supply `gpu_required_rejection`
 as `<rejection-sha256>:<cpu-reference-sha256>`. To request the separate CPU
 receipt too, use the same digest for `cpu_reference_sha256`. The separate
-receipt requires a passing CPU reference recorded within 60 seconds of
-preflight. Leave `cpu_reference_sha256` empty to import just the pair, including
-a failed CPU reference that verifies a `not_run` refusal.
+receipt requires a passing CPU reference. A CPU-only import accepts up to
+60 seconds after preflight. When both receipts use the same verified pair,
+they use the paired 720-second window. Leave `cpu_reference_sha256` empty
+to import just the pair, including a failed CPU reference that verifies a
+`not_run` refusal.
 
 The protected import checks both reports against the candidate and the
 prepared input. A pass requires the matching CPU-only reference, the typed
@@ -225,6 +228,7 @@ fixture and its printed lowercase SHA-256 with a colon.
 | --- | --- | --- |
 | `h264_8bit` | `PackagedNvdecObservationSha256` | `owner-application-nvdec-observation.json` |
 | `hevc_8bit` | `PackagedHevcNvdecObservationSha256` | `owner-application-nvdec-hevc-observation.json` |
+| `hevc_10bit` | `PackagedHevcMain10NvdecObservationSha256` | `owner-application-nvdec-hevc-main10-observation.json` |
 | `av1_8bit` | `PackagedAv1NvdecObservationSha256` | `owner-application-nvdec-av1-observation.json` |
 
 The protected import checks the exact report against the candidate, prepared

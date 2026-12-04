@@ -286,15 +286,15 @@ fn retain_receipts(all: &mut BTreeSet<String>, fresh: BTreeSet<String>) {
     }
 }
 
-async fn official_stdio(cli: &Cli) -> RunningService<RoleClient, ()> {
+pub(super) async fn official_stdio(cli: &Cli, profile: &str) -> RunningService<RoleClient, ()> {
     let mut command = cli.command();
-    command.args(["bridge", "--access-profile", "topology"]);
+    command.args(["bridge", "--access-profile", profile]);
     ().serve(TokioChildProcess::new(command).unwrap())
         .await
         .unwrap_or_else(|_| panic!("Topology official stdio startup failed"))
 }
 
-async fn official_http(
+pub(super) async fn official_http(
     port: u16,
     token: &str,
     lifecycle: ClientLifecycleMode,
@@ -360,7 +360,7 @@ pub async fn run(cli: &Cli, owner_scope: &str, port: u16, token_file: &Path) -> 
     );
     let cli_responses = output_contracts::capture(&cli_batch);
     cli_batch.finish().await;
-    let stdio = official_stdio(cli).await;
+    let stdio = official_stdio(cli, "topology").await;
     let stdio_adapter = Adapter::Sdk(&stdio);
     let mut stdio_batch =
         schema_validation::Batch::new(12, &case_ids(&[0]), stdio_adapter.schema_documents().await);
@@ -472,7 +472,7 @@ pub async fn run(cli: &Cli, owner_scope: &str, port: u16, token_file: &Path) -> 
 pub(super) async fn verify_track_lanes(cli: &Cli, port: u16, token: &str) {
     let cli_observation = track_lane_case::run(Adapter::Cli(cli), "cli").await;
 
-    let stdio = official_stdio(cli).await;
+    let stdio = official_stdio(cli, "topology").await;
     let stdio_observation = track_lane_case::run(Adapter::Sdk(&stdio), "stdio-mcp").await;
     stdio.cancel().await.unwrap();
 

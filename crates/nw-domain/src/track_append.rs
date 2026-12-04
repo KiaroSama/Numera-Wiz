@@ -12,6 +12,20 @@ pub const MAX_ADDED_INPUTS: usize = 4;
 pub const MAX_ADDED_TRACKS: usize = 32;
 pub const MAX_STAGED_BYTES: u64 = 8 * 1024 * 1024 * 1024;
 
+/// Validate the registered picture declaration shared by the editor and copy planner.
+pub fn avc_mp4_source_timescale(source: &Asset) -> Result<u32> {
+    let unsupported = || {
+        DomainError::new(
+            "INCOMPATIBLE_PRESERVATION",
+            "Use a picture-only isom MP4 with default H.264 High, supported tags and no cover or chapters",
+        )
+    };
+    if source.probe.streams.len() != 1 {
+        return Err(unsupported());
+    }
+    crate::cover_add::mp4_source_timescale(source).map_err(|_| unsupported())
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct AppendInput {

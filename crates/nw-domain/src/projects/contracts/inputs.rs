@@ -151,6 +151,10 @@ pub fn refine(command: &str, mut schema: Value) -> Value {
         | crate::projects::captions::REMOVE
         | crate::projects::captions::ADD
         | crate::projects::captions::MOVE => {}
+        crate::projects::mix_peak::COMMAND => {
+            field(&mut schema, "sequence_id")["pattern"] = json!(UUID);
+            field(&mut schema, "revision")["pattern"] = json!(REVISION);
+        }
         crate::projects::frame_match::COMMAND => {}
         crate::projects::reverse_match::COMMAND => {
             field(&mut schema, "asset_id")["pattern"] = json!(UUID);

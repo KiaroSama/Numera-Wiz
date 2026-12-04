@@ -244,7 +244,7 @@ async fn official_stdio_discovery_is_clean_and_does_not_inherit_owner() {
         "PERMISSION_DENIED"
     );
     project_mcp_output_contract(&pages);
-    project_mcp_wire_pages(data.path(), &pages).await;
+    let wire_page = project_mcp_wire_pages(data.path(), &pages).await;
     let owner_profiles =
         native_owner_mcp_query(data.path(), "access.profiles.list", serde_json::json!({})).await;
     assert_eq!(owner_profiles["ok"], true);
@@ -278,7 +278,8 @@ async fn official_stdio_discovery_is_clean_and_does_not_inherit_owner() {
     let http_discovery = native_owner_credential_files(data.path()).await;
     reject_ambiguous_owner_bridge().await;
     client.cancel().await.unwrap();
-    discovery_receipt::compare_and_retain(data.path(), stdio_discovery, http_discovery).await;
+    discovery_receipt::compare_and_retain(data.path(), stdio_discovery, http_discovery, &wire_page)
+        .await;
 }
 
 async fn wait_for_idle_owner_unlock(root: &std::path::Path) {

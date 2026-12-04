@@ -491,6 +491,7 @@ pub(crate) async fn exercise(engine: &Engine, media: &fixture::Media, token: &Ca
             if stream == 0 {
                 assert_eq!(packet.pts, point(frames));
                 let expected = &expected_pixels[frames as usize * 64 * 48 * 4..][..64 * 48 * 4];
+                assert_eq!(packet.bytes.len(), expected.len());
                 for (rgba, bgra) in packet
                     .bytes
                     .as_chunks::<4>()
@@ -506,7 +507,9 @@ pub(crate) async fn exercise(engine: &Engine, media: &fixture::Media, token: &Ca
                     packet.pts,
                     Rational::new(sample_frames as i64, 48_000).unwrap()
                 );
-                for stereo in packet.bytes.as_chunks::<8>().0 {
+                let (stereo_frames, remainder) = packet.bytes.as_chunks::<8>();
+                assert!(remainder.is_empty());
+                for stereo in stereo_frames {
                     let mono = &attenuated_pcm[sample_frames * 2..][..2];
                     let mono = f32::from(i16::from_le_bytes(mono.try_into().unwrap())) / 32_768.0;
                     let expected = mono * std::f32::consts::FRAC_1_SQRT_2;

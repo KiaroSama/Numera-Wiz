@@ -422,6 +422,7 @@ fn link_selection<R: ProjectRead>(
     }
     let mut pending: VecDeque<_> = ids.iter().cloned().collect();
     let mut selected = BTreeMap::new();
+    let mut expanded_groups = BTreeSet::new();
     while let Some(id) = pending.pop_front() {
         if selected.contains_key(&id) {
             continue;
@@ -435,7 +436,9 @@ fn link_selection<R: ProjectRead>(
             return Err(invalid("Link relations require clips"));
         }
         let clip: Clip = entity.payload("clip")?;
-        if let Some(group) = &clip.link_group_id {
+        if let Some(group) = &clip.link_group_id
+            && expanded_groups.insert(group.clone())
+        {
             for dependent in read.dependents(group, MAX_CLOSURE)? {
                 let member = read.entity(&dependent)?;
                 member.semantics()?;

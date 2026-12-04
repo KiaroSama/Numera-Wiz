@@ -4,6 +4,7 @@ mod compiler_graph;
 mod frame_export;
 mod gif_export;
 mod held_preview;
+mod mix_peak;
 mod verification;
 use super::{
     BrowserSegment, Listing,

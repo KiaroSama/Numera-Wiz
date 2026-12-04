@@ -38,7 +38,7 @@ pub(crate) struct PackagedNvdecCase {
 
 pub(crate) const PACKAGED_NVDEC_SCOPE: &str = "packaged_application_nvdec_observation";
 pub(crate) const PACKAGED_NVDEC_CLOCK: [i64; FRAMES] = [0, 42, 83, 125, 167, 208];
-pub(crate) const PACKAGED_NVDEC_CASES: [PackagedNvdecCase; 3] = [
+pub(crate) const PACKAGED_NVDEC_CASES: [PackagedNvdecCase; 4] = [
     PackagedNvdecCase {
         profile: nvdec::Profile::H264Matroska,
         fixture_id: DECODE_CASES[0].0,
@@ -59,6 +59,13 @@ pub(crate) const PACKAGED_NVDEC_CASES: [PackagedNvdecCase; 3] = [
         case_id: "application_nvdec_av1_main_8bit_first_frame",
         report: "owner-application-nvdec-av1-observation.json",
         graph_sha256: "7fe7529b361359978a862c24dca2736193c3f23f26cabd9a5eb9fdb97b962c9f",
+    },
+    PackagedNvdecCase {
+        profile: nvdec::Profile::HevcMain10Matroska,
+        fixture_id: DECODE_CASES[2].0,
+        case_id: "application_nvdec_hevc_main10_10bit_first_frame",
+        report: "owner-application-nvdec-hevc-main10-observation.json",
+        graph_sha256: "a64e4ca7bd3ee98ce2aee165e470a498e1b8f5c7100926a9d95144b20dacec6d",
     },
 ];
 

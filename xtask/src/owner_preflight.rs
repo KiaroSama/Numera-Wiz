@@ -334,9 +334,10 @@ pub(crate) fn import() -> Result<()> {
     let origin = Origin::read()?;
     let observation = exact_family(&work, &origin)?;
     let lifecycle = lifecycle::optional_import(&work, &origin, &observation)?;
-    let cpu_reference = cpu_reference::optional_import(&work, &origin, &observation)?;
-    let nvdec = packaged_nvdec::optional_import(&work, &origin, &observation)?;
     let required_rejection = required_rejection::optional_import(&work, &origin, &observation)?;
+    let cpu_reference =
+        cpu_reference::optional_import(&work, &origin, &observation, required_rejection.as_ref())?;
+    let nvdec = packaged_nvdec::optional_import(&work, &origin, &observation)?;
     let output = work.join("result");
     fs::create_dir(&output)?;
     write_observation(
@@ -361,7 +362,7 @@ pub(crate) fn import() -> Result<()> {
     if let Some(receipt) = required_rejection {
         write_observation(
             &output.join("owner-packaged-gpu-required-rejection-receipt.json"),
-            &receipt,
+            receipt.receipt(),
         )?;
     }
     Ok(())

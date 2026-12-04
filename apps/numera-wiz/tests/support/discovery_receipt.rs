@@ -157,7 +157,105 @@ fn file_sha256(path: &Path) -> String {
         .sha256
 }
 
-pub(super) async fn compare_and_retain(root: &Path, stdio: Observation, http: Observation) {
+fn compare_tool_inputs(catalog: &[Value], tools: &BTreeMap<String, Value>) -> String {
+    let mut checked = BTreeMap::new();
+    for row in catalog {
+        let id = row["id"].as_str().expect("Catalog command ID");
+        let tool = &tools[id];
+        let descriptor = result(
+            serde_json::to_value(nw_service::CommandService.dispatch(
+                nw_service::Principal::DiscoveryAgent,
+                nw_domain::commands::Request::query("commands.schema", json!({"id":id})),
+            ))
+            .expect("Canonical command schema response"),
+        );
+        assert_eq!(descriptor["id"], id);
+        assert_eq!(tool["description"], row["label"], "{id} label");
+        assert_eq!(
+            tool["_meta"]["numera-wiz/authorization_requirements"],
+            descriptor["authorization_requirements"],
+            "{id} authorization requirements"
+        );
+
+        let wire = &tool["inputSchema"];
+        let fields = wire["properties"].as_object().expect("MCP input fields");
+        let mut params = fields["params"].clone();
+        if let Some(definitions) = wire.get("$defs") {
+            params["$defs"] = definitions.clone();
+        }
+        assert_eq!(params, descriptor["params_schema"], "{id} params");
+        assert_eq!(wire["additionalProperties"], false, "{id} input boundary");
+        let context = &fields["context"];
+        assert_eq!(
+            context["additionalProperties"], false,
+            "{id} context boundary"
+        );
+        let project = context["properties"].get("project");
+        let mut required = vec!["params"];
+        match descriptor["project_context"].as_str() {
+            None => {
+                assert!(project.is_none(), "{id} unexpected project");
+                assert!(context.get("required").is_none(), "{id} context required");
+            }
+            Some(rule @ ("required_read" | "required_write")) => {
+                required.push("context");
+                let mut project_fields = vec!["id"];
+                let project = project.expect("MCP project context");
+                assert_eq!(project["properties"]["id"]["format"], "uuid", "{id} ID");
+                assert_eq!(
+                    project["additionalProperties"], false,
+                    "{id} project boundary"
+                );
+                if rule == "required_write" {
+                    project_fields.push("expected_revision");
+                    assert_eq!(
+                        project["properties"]["expected_revision"]["pattern"], "^(0|[1-9][0-9]*)$",
+                        "{id} expected revision"
+                    );
+                } else {
+                    assert!(
+                        project["properties"].get("expected_revision").is_none(),
+                        "{id} unexpected revision input"
+                    );
+                }
+                assert_eq!(
+                    project["required"],
+                    json!(project_fields),
+                    "{id} project fields"
+                );
+                assert_eq!(
+                    context["required"],
+                    json!(["project"]),
+                    "{id} project context"
+                );
+            }
+            Some(other) => panic!("{id} has unhandled project context: {other}"),
+        }
+        let credential_delivery = matches!(id, "access.tokens.issue" | "access.credentials.issue");
+        if credential_delivery {
+            required.push("credential_file");
+            assert_eq!(
+                fields["credential_file"]["type"], "string",
+                "{id} output file"
+            );
+        }
+        assert_eq!(
+            fields.len(),
+            2 + usize::from(credential_delivery),
+            "{id} envelope"
+        );
+        assert_eq!(wire["required"], json!(required), "{id} required fields");
+        assert!(checked.insert(id, params).is_none(), "{id} repeated schema");
+    }
+    normalized_sha256(&checked)
+}
+
+pub(super) async fn compare_and_retain(
+    root: &Path,
+    stdio: Observation,
+    http: Observation,
+    wire_page: &[u8],
+) {
     let cli = cli_result(root, &["list"]).await;
     let cli_descriptor = cli_result(root, &["schema", SAMPLE]).await;
     assert_eq!(cli, stdio.catalog);
@@ -186,10 +284,7 @@ pub(super) async fn compare_and_retain(root: &Path, stdio: Observation, http: Ob
     assert_eq!(catalog.len(), ids.len());
     assert_eq!(ids, mcp_ids);
     assert_eq!(ids, nw_service::ACTIVE_COMMANDS.iter().copied().collect());
-    for row in catalog {
-        let tool = &stdio.tools[row["id"].as_str().unwrap()];
-        assert_eq!(tool["description"], row["label"]);
-    }
+    let tool_inputs_sha256 = compare_tool_inputs(catalog, &stdio.tools);
     let wire_schema = &stdio.tools[SAMPLE]["inputSchema"];
     let mut canonical_params = wire_schema["properties"]["params"].clone();
     if let Some(definitions) = wire_schema.get("$defs") {
@@ -223,8 +318,8 @@ pub(super) async fn compare_and_retain(root: &Path, stdio: Observation, http: Ob
     };
     assert_eq!(env("NW_SCHEMA_VALIDATOR_TARGET"), target);
     let evidence = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/interface-evidence");
-    let raw = std::fs::read(evidence.join("mcp-list-tools-wire.json")).unwrap();
-    assert!(raw.len() <= nw_domain::commands::MAX_RESULT_BYTES);
+    assert!(!wire_page.is_empty() && wire_page.len() <= nw_domain::commands::MAX_RESULT_BYTES);
+    std::fs::create_dir_all(&evidence).unwrap();
     let mut static_catalog = cli.clone();
     let authorization = static_catalog
         .as_object_mut()
@@ -252,13 +347,14 @@ pub(super) async fn compare_and_retain(root: &Path, stdio: Observation, http: Ob
         "authorization_sha256":normalized_sha256(&authorization),
         "schema_sample_id":SAMPLE,
         "sample_mcp_input_params_sha256":normalized_sha256(&canonical_params),
+        "canonical_tool_inputs":{"command_count":ids.len(),"schema_sha256":tool_inputs_sha256},
         "cli":{
             "catalog_sha256":normalized_sha256(&cli),
             "schema_sample_sha256":normalized_sha256(&cli_descriptor)
         },
         "stdio":stdio.digest_facts(),
         "streamable_http":http.digest_facts(),
-        "first_stdio_wire_page":{"bytes":raw.len(),"sha256":hex::encode(Sha256::digest(raw))},
+        "first_stdio_wire_page":{"bytes":wire_page.len(),"sha256":hex::encode(Sha256::digest(wire_page))},
         "qualifies_tool_execution":false
     });
     let encoded = serde_json::to_vec_pretty(&receipt).unwrap();

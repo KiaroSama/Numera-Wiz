@@ -17,6 +17,19 @@ const FAILURE: &str =
 const SKIPPED: &str = "The independent packaged CPU-only reference did not pass";
 const CPU_FAILURE: &str = "CPU-only reference or native owner closure failed";
 
+pub(super) struct ReviewedRefusal(Value);
+
+impl ReviewedRefusal {
+    pub(super) fn cpu_recording_window(&self, expected: &str) -> Option<u64> {
+        (self.0["reviewed_cpu_reference"]["sha256"].as_str() == Some(expected))
+            .then_some(RECORDING_WINDOW_SECONDS)
+    }
+
+    pub(super) fn receipt(&self) -> &Value {
+        &self.0
+    }
+}
+
 fn selection(value: &str) -> Result<(&str, &str)> {
     let (refusal, cpu) = value
         .split_once(':')
@@ -171,7 +184,7 @@ pub(super) fn optional_import(
     work: &Path,
     origin: &Origin,
     preflight: &Value,
-) -> Result<Option<Value>> {
+) -> Result<Option<ReviewedRefusal>> {
     let requested = env::var("OWNER_GPU_REQUIRED_REJECTION").unwrap_or_default();
     if requested.is_empty() {
         return Ok(None);
@@ -203,7 +216,7 @@ pub(super) fn optional_import(
         cpu_reference::validate_pass_in_family(work, preflight, &cpu["observation"])?;
     }
 
-    Ok(Some(json!({
+    Ok(Some(ReviewedRefusal(json!({
         "schema_version":1,"scope":"verified_packaged_gpu_required_rejection_observation",
         "case_id":GPU_REJECTION_CASE,"release_qualified":false,"resource_usage":"not_measured",
         "source_sha":origin.source,"candidate_sha256":preflight["candidate_sha256"],
@@ -221,7 +234,7 @@ pub(super) fn optional_import(
         "reviewed_cpu_reference":{"name":cpu_reference::REPORT,"sha256":cpu_sha,"status":cpu["observation"]["status"]},
         "import_run_id":decimal("GITHUB_RUN_ID")?,"import_run_attempt":decimal("GITHUB_RUN_ATTEMPT")?,
         "observation":report["observation"],
-    })))
+    }))))
 }
 
 pub(super) fn self_check() -> Result<()> {

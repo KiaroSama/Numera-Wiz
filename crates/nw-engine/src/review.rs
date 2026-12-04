@@ -266,7 +266,7 @@ impl Engine {
         } else if plan.cover_edit.is_some() {
             cover_edit::profile(&plan.source, Path::new(&plan.output))?
         } else if plan.resolution.action == CleanAction::Remux {
-            OutputProfile::from_output(Path::new(&plan.output))?
+            track_append::reviewed_profile(plan)?
         } else {
             OutputProfile::Matroska
         };

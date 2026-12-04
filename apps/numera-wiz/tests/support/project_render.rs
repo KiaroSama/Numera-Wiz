@@ -52,3 +52,28 @@ pub struct FiniteTimeline {
     project: String,
     sequence: String,
 }
+
+pub(super) fn write_constant_stereo(path: &std::path::Path, [left, right]: [i16; 2]) {
+    const SAMPLE_RATE: usize = 48_000;
+    const STEREO_FRAME_BYTES: usize = 4;
+    let data_bytes = u32::try_from(SAMPLE_RATE * STEREO_FRAME_BYTES).unwrap();
+    let rate = u32::try_from(SAMPLE_RATE).unwrap();
+    let mut wave = Vec::with_capacity(44 + data_bytes as usize);
+    wave.extend_from_slice(b"RIFF");
+    wave.extend_from_slice(&(36 + data_bytes).to_le_bytes());
+    wave.extend_from_slice(b"WAVEfmt ");
+    wave.extend_from_slice(&16u32.to_le_bytes());
+    wave.extend_from_slice(&1u16.to_le_bytes());
+    wave.extend_from_slice(&2u16.to_le_bytes());
+    wave.extend_from_slice(&rate.to_le_bytes());
+    wave.extend_from_slice(&(4 * rate).to_le_bytes());
+    wave.extend_from_slice(&4u16.to_le_bytes());
+    wave.extend_from_slice(&16u16.to_le_bytes());
+    wave.extend_from_slice(b"data");
+    wave.extend_from_slice(&data_bytes.to_le_bytes());
+    for _ in 0..SAMPLE_RATE {
+        wave.extend_from_slice(&left.to_le_bytes());
+        wave.extend_from_slice(&right.to_le_bytes());
+    }
+    std::fs::write(path, wave).unwrap();
+}

@@ -115,6 +115,7 @@ pub fn requirements(command: &str) -> Option<AuthorizationRequirements> {
         | crate::preview::PROGRAM_SEGMENT_COMMAND
         | crate::preview::PROGRAM_PLAYBACK_COMMAND
         | "timeline.render_mixed"
+        | crate::projects::mix_peak::COMMAND
         | "interchange.edl.export"
         | "interchange.otio.export"
         | "interchange.fcp7.export"
@@ -211,6 +212,7 @@ pub fn requirements(command: &str) -> Option<AuthorizationRequirements> {
             | crate::preview::PROGRAM_SEGMENT_COMMAND
             | crate::preview::PROGRAM_PLAYBACK_COMMAND
             | "timeline.render_mixed"
+            | crate::projects::mix_peak::COMMAND
             | "markers.wave_projection"
             | crate::projects::marker_csv::COMMAND
             | crate::projects::marker_navigation::COMMAND
@@ -274,6 +276,7 @@ pub fn requirements(command: &str) -> Option<AuthorizationRequirements> {
             | crate::scopes::STATISTICS_COMMAND
             | crate::preview::PROGRAM_SEGMENT_COMMAND
             | "timeline.render_mixed"
+            | crate::projects::mix_peak::COMMAND
             | "markers.wave_projection"
     ) {
         request_gates.extend([

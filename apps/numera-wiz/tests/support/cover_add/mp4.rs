@@ -13,7 +13,7 @@ use std::{
     time::Duration,
 };
 
-async fn original(components: &Path, path: &Path, audio: bool, timescale: &str) {
+pub(crate) async fn original(components: &Path, path: &Path, audio: bool, timescale: &str) {
     let mut args = vec![
         "-v",
         "error",

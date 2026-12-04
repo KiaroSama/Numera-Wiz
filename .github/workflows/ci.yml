@@ -942,7 +942,8 @@ jobs:
     name: arm64 (${{ matrix.os }})
     needs: web
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 100
+    # Cold native Windows codec builds can carry longer dependency builds.
+    timeout-minutes: ${{ matrix.os == 'windows-11-arm' && 130 || 100 }}
     strategy:
       fail-fast: false
       matrix:

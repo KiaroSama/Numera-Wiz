@@ -1,6 +1,6 @@
 ---
 name: numera-wiz
-description: Inspect media, edit timelines and clip contribution, manage covers and subtitles, and review and save Numera Wiz output.
+description: Inspect media, edit timelines, review audio peaks, prepare media reports and subtitles, and save verified Numera Wiz output.
 license: GPL-3.0-or-later
 compatibility: Requires a Numera Wiz executable on the same machine. MCP use requires a client that can launch local stdio servers or connect to a configured local HTTP bridge.
 metadata:
@@ -106,10 +106,11 @@ and encoding each have their own review and verification rules. Linked timeline
 edits use the committed project revision and the project mutation contract.
 
 To add a cover, register the original media and the separate PNG or JPEG.
-Review `cover.add` with a fresh output path. Supported MP4 originals use
-the attached-picture disposition and retain their reviewed timed tracks.
-Read the exact Matroska or MP4 qualification from the selected command and
-plan before submitting either output.
+Review `cover.add` with a fresh output path. A supported original MP4
+must have no existing cover. The output retains the reviewed timed tracks
+and adds the image as an attached picture. For a supported existing cover,
+review `cover.remove` or `cover.replace` using its original stream index.
+Read the Matroska or MP4 qualification in the selected plan before submitting.
 
 For a hardware request, inspect the selected profile's qualification and
 device identity. Keep CPU, Auto and explicitly required GPU settings

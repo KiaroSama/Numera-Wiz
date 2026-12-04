@@ -42,10 +42,12 @@ fn level(text: &str) -> Option<Decibels> {
 }
 
 fn measurements(stderr: &str) -> Option<(Decibels, Decibels, u64)> {
+    audio_statistics(stderr, "[Parsed_astats_0 @ 0x")
+}
+
+pub(super) fn audio_statistics(stderr: &str, prefix: &str) -> Option<(Decibels, Decibels, u64)> {
     let mut rows = stderr.lines().rev().filter_map(|row| {
-        let (logger, message) = row
-            .strip_prefix("[Parsed_astats_0 @ 0x")?
-            .split_once("] ")?;
+        let (logger, message) = row.strip_prefix(prefix)?.split_once("] ")?;
         if logger.is_empty() || !logger.bytes().all(|byte| byte.is_ascii_hexdigit()) {
             return None;
         }

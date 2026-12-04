@@ -163,13 +163,47 @@ pub fn inline_document(command: &str, result: &Value) -> Result<Option<InlineDoc
     }))
 }
 
-/// Bind direct client saves to the request's asset and format.
+/// Bind client saves to the captured request when its operation has multiple outputs.
 pub fn inline_document_for_request(
     request: &crate::commands::Request,
     result: &Value,
 ) -> Result<Option<InlineDocument>> {
     if request.command.id == crate::reports::registered_inventory::COMMAND {
         return inventory_document(Some(&request.params), result).map(Some);
+    }
+    if request.command.id == crate::preview::OBSERVE_COMMAND {
+        use crate::preview::{ObserveInput, PNG_MIME_TYPE, WAVE_MIME_TYPE};
+
+        let input: ObserveInput = crate::commands::parse(request.params.clone())?;
+        let still = matches!(input, ObserveInput::Still { .. });
+        let (payload, other, mime) = if still {
+            ("png_base64", "audio_base64", PNG_MIME_TYPE)
+        } else {
+            ("audio_base64", "png_base64", WAVE_MIME_TYPE)
+        };
+        let mismatch = || {
+            DomainError::new(
+                "INVALID_RESPONSE",
+                "The inline observation differs from the requested media type",
+            )
+        };
+        if !result[payload].is_string()
+            || result.get(other).is_some()
+            || result["metadata"]["mime_type"] != mime
+        {
+            return Err(mismatch());
+        }
+        let document = inline_document(&request.command.id, result)?.ok_or_else(mismatch)?;
+        let matches_encoding = if still {
+            document.bytes.starts_with(b"\x89PNG\r\n\x1a\n")
+        } else {
+            document.bytes.starts_with(b"RIFF")
+                && document.bytes.get(8..12) == Some(b"WAVE".as_slice())
+        };
+        if !matches_encoding {
+            return Err(mismatch());
+        }
+        return Ok(Some(document));
     }
     inline_document(&request.command.id, result)
 }
@@ -263,4 +297,84 @@ pub(super) fn inline_exports_preserve_utf8_bytes_and_reject_changed_digests() {
             "ARTIFACT_CHANGED",
         );
     }
+}
+
+#[cfg(test)]
+pub(super) fn observation_saves_keep_the_captured_media_type() {
+    use crate::{
+        commands::Request,
+        media::AudioLayout,
+        preview::{
+            AudioEncoding, AudioObservationInput, AudioTarget, Delivery, OBSERVE_COMMAND,
+            ObserveInput, PNG_MIME_TYPE, SampleRange, SourcePolicy, WAVE_MIME_TYPE,
+        },
+    };
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    use serde_json::json;
+
+    let still = ObserveInput::source("source".into(), 0, 0);
+    let audio = ObserveInput::Audio(AudioObservationInput {
+        target: AudioTarget {
+            asset_id: "source".into(),
+            stream_index: 1,
+        },
+        range: SampleRange { start: 0, end: 1 },
+        sample_rate: 48_000,
+        channel_layout: AudioLayout::Mono,
+        source_policy: SourcePolicy::OriginalRequired,
+        encoding: AudioEncoding::WavePcm16 {},
+        delivery: Delivery::Inline,
+    });
+    let make_request =
+        |input: ObserveInput| Request::query(OBSERVE_COMMAND, serde_json::to_value(input).unwrap());
+    let still = make_request(still);
+    let audio = make_request(audio);
+    let png = b"\x89PNG\r\n\x1a\n";
+    let wave = b"RIFF\x04\0\0\0WAVE";
+    let result = |field: &str, mime: &str, bytes: &[u8]| {
+        json!({
+            (field): STANDARD.encode(bytes),
+            "metadata": {
+                "mime_type": mime,
+                "encoded_byte_count": bytes.len(),
+                "encoded_sha256": hash(bytes)
+            }
+        })
+    };
+    let png_result = result("png_base64", PNG_MIME_TYPE, png);
+    let wave_result = result("audio_base64", WAVE_MIME_TYPE, wave);
+    for (request, valid, wrong, file, bytes) in [
+        (
+            &still,
+            &png_result,
+            &wave_result,
+            "frame.png",
+            png.as_slice(),
+        ),
+        (
+            &audio,
+            &wave_result,
+            &png_result,
+            "samples.wav",
+            wave.as_slice(),
+        ),
+    ] {
+        let document = inline_document_for_request(request, valid)
+            .unwrap()
+            .unwrap();
+        assert_eq!(document.filename, file);
+        assert_eq!(document.bytes, bytes);
+        assert_eq!(
+            inline_document_for_request(request, wrong)
+                .err()
+                .unwrap()
+                .code,
+            "INVALID_RESPONSE"
+        );
+    }
+    let mislabeled = result("png_base64", PNG_MIME_TYPE, wave);
+    assert!(inline_document_for_request(&still, &mislabeled).is_err());
+    let mut ambiguous = png_result;
+    ambiguous["audio_base64"] = wave_result["audio_base64"].clone();
+    assert!(inline_document_for_request(&still, &ambiguous).is_err());
 }

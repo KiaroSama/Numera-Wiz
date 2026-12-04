@@ -1,5 +1,10 @@
 # Clip Minimax
 
+Minimax is available in development builds. The hosted Linux CPU test covers a
+horizontal maximum on the red channel, source-clock holds, and matching
+decoded pixels in the sequence still and render. Packaged qualification for
+desktop, browser, CLI, and MCP is pending. [Hosted Linux media test](https://github.com/KiaroSama/Numera-Wiz/actions/runs/47402505488/job/145287006455)
+
 Select a video clip, open **Picture effects**, and choose **Add Minimax**.
 Select the effect to set the operation, direction, color channels, and
 radius. Set the radius from zero to four pixels. At zero, the picture is

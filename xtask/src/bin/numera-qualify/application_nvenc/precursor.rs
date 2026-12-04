@@ -26,6 +26,29 @@ const FIXTURE_LIMIT: u64 = 1024 * 1024;
 const OUTPUT_LIMIT: u64 = 16 * 1024 * 1024;
 const COMPONENT_LIMIT: u64 = 2 * 1024 * 1024 * 1024;
 
+#[derive(Clone, Copy)]
+enum FailureStage {
+    InputVerification,
+    DeviceVerification,
+    NativeExecution,
+    OutputVerification,
+    Cleanup,
+}
+
+impl FailureStage {
+    fn reason(self) -> &'static str {
+        match self {
+            Self::InputVerification => "The reviewed component or fixture could not be verified",
+            Self::DeviceVerification => "The selected NVIDIA device could not be verified",
+            Self::NativeExecution => "The bounded native encode could not be prepared or settled",
+            Self::OutputVerification => {
+                "The independent encode output verification did not complete"
+            }
+            Self::Cleanup => "The private encode output could not be safely cleaned up",
+        }
+    }
+}
+
 fn private_args(review: &Reviewed, output: &Path) -> Result<Vec<String>> {
     let template = review
         .plan
@@ -78,6 +101,7 @@ async fn observe(
     review: &Reviewed,
     directory: &Path,
     memory: &mut Option<NvidiaFreeMemory>,
+    failure: &mut FailureStage,
 ) -> Result<(Value, Option<NvencOutputBuffers>)> {
     let ffmpeg = route.bin.join("ffmpeg.exe");
     let ffprobe = route.bin.join("ffprobe.exe");
@@ -88,6 +112,7 @@ async fn observe(
     let mut input = source.stamp().try_clone_file()?;
     input.rewind()?;
 
+    *failure = FailureStage::DeviceVerification;
     let actual = observe_nvidia_device(route.device.device.as_str(), cancel.clone()).await?;
     ensure!(
         actual.uuid == route.device.device.as_str()
@@ -96,6 +121,7 @@ async fn observe(
         "The reviewed NVIDIA device changed"
     );
 
+    *failure = FailureStage::NativeExecution;
     let private = directory.join("reviewed-component");
     fs::create_dir(&private)?;
     let parent = DirectoryStamp::capture_resolved(&private)?;
@@ -130,6 +156,7 @@ async fn observe(
     let (encoded, closed) = witnessed_result(result)?;
     let verified = async {
         let encoded = encoded?;
+        *failure = FailureStage::OutputVerification;
         parent.revalidate()?;
         let staged = PinnedMediaSource::capture_resolved(&output)?;
         let identity = staged.stamp().identity_with_limit(&cancel, OUTPUT_LIMIT)?;
@@ -157,6 +184,9 @@ async fn observe(
         ))
     }
     .await;
+    if verified.is_ok() {
+        *failure = FailureStage::Cleanup;
+    }
     parent.revalidate()?;
     if output.try_exists()? {
         fs::remove_file(&output)?;
@@ -168,10 +198,14 @@ async fn observe(
 
 pub(super) async fn record(route: &Route<'_>, review: &Reviewed, directory: &Path) {
     let mut memory = None;
-    let (outcome, buffers) = observe(route, review, directory, &mut memory)
+    let mut failure = FailureStage::InputVerification;
+    let (outcome, buffers) = observe(route, review, directory, &mut memory, &mut failure)
         .await
         .unwrap_or_else(|_| {
-            (json!({"status":"encode_unverified","reason":"The bounded native encode or its independent verification did not complete"}), None)
+            (
+                json!({"status":"encode_unverified","reason":failure.reason()}),
+                None,
+            )
         });
     let memory = memory.map_or_else(
         || json!({"status":"unavailable"}),

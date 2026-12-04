@@ -859,6 +859,23 @@ up to 64 assets with a common audio sample rate. The supported rates are
 22.05, 24, 44.1 and 48 kHz. Source filenames support manual relinking without
 exposing absolute paths. [Avid log specification, Appendix D](https://resources.avid.com/SupportFiles/attach/XpressSupplement_v5_0.pdf)
 
+## Review the mixed audio peak
+
+Open **Mix peak review** alongside the timeline preview tools. Set a program
+range of up to two seconds on a 48 kHz stereo sequence and choose a target
+between −48 and −1 dBFS. The review measures the overlapping original PCM
+sources and the committed track and clip gains. It proposes a linear gain and
+measures the adjusted mix again after output quantization. A silent range
+has no proposed gain. The review leaves the project unchanged.
+
+```text
+numera-wiz timeline mix-peak-review --project PROJECT --sequence SEQUENCE --revision REVISION --start 0 --end 1 --target-centidbfs -602
+```
+
+The same query is available through MCP as `audio.mix_peak_normalize.plan`,
+with `sequence_id`, `revision`, exact `range`, and `target_centidbfs`.
+The scope admits up to two registered 48 kHz stereo PCM s16le originals.
+
 ## Audio track gain
 
 Select an audio track and open **Track gain**. Set the gain in hundredths of a

@@ -362,10 +362,15 @@ struct CaptureSequence<'a, R> {
 }
 
 #[derive(Clone, Copy)]
-enum CaptureRange {
+enum CaptureRange<'a> {
     Interval(TimeRange),
     VideoInterval(TimeRange),
     VideoFrame(Rational),
+    Interchange {
+        range: TimeRange,
+        track: &'a EntityId,
+        grid: mixed::InterchangeGrid,
+    },
 }
 
 fn capture_sequence<'a, R: RenderRead>(
@@ -373,7 +378,7 @@ fn capture_sequence<'a, R: RenderRead>(
     root: &EntityId,
     header_bytes: usize,
     sequence_id: &EntityId,
-    selection: CaptureRange,
+    selection: CaptureRange<'_>,
     allow_mixed_semantics: bool,
 ) -> Result<CaptureSequence<'a, R>> {
     let mut closure = Closure {
@@ -424,7 +429,9 @@ fn capture_sequence<'a, R: RenderRead>(
     settings.validate()?;
     let audio_grid = Rational::new(i64::from(settings.sample_rate), 1)?;
     let range = match selection {
-        CaptureRange::Interval(range) | CaptureRange::VideoInterval(range) => range,
+        CaptureRange::Interval(range)
+        | CaptureRange::VideoInterval(range)
+        | CaptureRange::Interchange { range, .. } => range,
         CaptureRange::VideoFrame(start) => TimeRange {
             start,
             end: start.checked_add(Rational::new(
@@ -434,18 +441,40 @@ fn capture_sequence<'a, R: RenderRead>(
         },
     };
     range.validate()?;
+    let mut interchange_tracks = None;
+    let require_audio_grid = match selection {
+        CaptureRange::Interval(_)
+        | CaptureRange::Interchange {
+            grid: mixed::InterchangeGrid::Mixed,
+            ..
+        } => true,
+        CaptureRange::Interchange {
+            track,
+            grid: mixed::InterchangeGrid::Otio,
+            ..
+        } => {
+            let indexed = capture_track_ids(read, sequence_id, sequence.track_count)?;
+            let require_audio = if indexed.contains(track) {
+                closure.load(track)?;
+                closure.entity(track)?.payload::<Track>("track")?.kind == TrackKind::Audio
+            } else {
+                true
+            };
+            interchange_tracks = Some(indexed);
+            require_audio
+        }
+        _ => false,
+    };
     for point in [range.start, range.end] {
         projects::grid_tick(point, settings.frame_rate)?;
-        if matches!(selection, CaptureRange::Interval(_)) {
+        if require_audio_grid {
             projects::grid_tick(point, audio_grid)?;
         }
     }
-    let track_ids = read.track_ids_for_render(sequence_id, sequence.track_count, MAX_TRACKS)?;
-    if track_ids.len() > MAX_TRACKS || track_ids.len() != sequence.track_count {
-        return Err(corrupt(
-            "Compiler requires complete bounded sequence tracks",
-        ));
-    }
+    let track_ids = match interchange_tracks {
+        Some(indexed) => indexed,
+        None => capture_track_ids(read, sequence_id, sequence.track_count)?,
+    };
     Ok(CaptureSequence {
         closure,
         settings,
@@ -454,6 +483,20 @@ fn capture_sequence<'a, R: RenderRead>(
         track_ids,
         range,
     })
+}
+
+fn capture_track_ids<R: RenderRead>(
+    read: &R,
+    sequence_id: &EntityId,
+    expected: usize,
+) -> Result<Vec<EntityId>> {
+    let tracks = read.track_ids_for_render(sequence_id, expected, MAX_TRACKS)?;
+    if tracks.len() > MAX_TRACKS || tracks.len() != expected {
+        return Err(corrupt(
+            "Compiler requires complete bounded sequence tracks",
+        ));
+    }
+    Ok(tracks)
 }
 
 fn drain_and_check_root<R: RenderRead>(

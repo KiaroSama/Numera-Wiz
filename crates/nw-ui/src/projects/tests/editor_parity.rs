@@ -5,6 +5,7 @@ pub(super) fn cases() {
     bin_sort_uses_the_canonical_projection();
     selected_clips_drive_shared_edits();
     clip_gain_uses_the_held_audio_selection();
+    mix_peak_keeps_the_held_scope();
     clip_rename_captures_one_committed_clip();
     timeline_export_modes_match_canonical_requests();
     program_save_keeps_the_selected_range();
@@ -16,6 +17,48 @@ pub(super) fn cases() {
     paste_picture_effects_keeps_the_capture_and_destination_distinct();
     signal_scope_requests_match_the_captured_frame();
     signal_statistics_discard_an_older_frame();
+}
+
+fn mix_peak_keeps_the_held_scope() {
+    use nw_domain::projects::{
+        EntityId,
+        mix_peak::{COMMAND, Input},
+    };
+    let (mut app, port, ctx) = group_selection_ready(2);
+    let group = Arc::make_mut(app.projects.group.as_mut().unwrap());
+    group.view.range.end = Rational::new(1, 1).unwrap();
+    let group = app.projects.group.clone().unwrap();
+    let input = Input {
+        sequence_id: EntityId::parse(group.view.sequence.as_deref().unwrap()).unwrap(),
+        revision: Revision::parse(&group.key.revision).unwrap(),
+        range: group.view.range,
+        target_centidbfs: -602,
+    };
+    let response = json!({"project_id":PROJECT, "sequence_id":input.sequence_id,
+        "revision":input.revision,"range":input.range,"target_centidbfs":-602,"sample_rate":48000,
+        "samples_per_channel":48000,"original_peak":{"kind":"finite","micro_db":-14540175},
+        "prediction":{"gain_centidb":852,"measured_peak":{"kind":"finite","micro_db":-6020070}}});
+    let mut wrong = response.clone();
+    wrong["samples_per_channel"] = json!(47999);
+    app.submit_mix_peak(&group, &input, &ctx);
+    let request = port.complete(wrong);
+    app.receive(&ctx);
+    assert_eq!(request.command.id, COMMAND);
+    assert_eq!(request.params, json!(input));
+    assert!(request.project.unwrap().expected_revision.is_none());
+    assert!(app.projects.mix_peak.review.is_none());
+    app.submit_mix_peak(&group, &input, &ctx);
+    port.complete(response);
+    app.receive(&ctx);
+    assert_eq!(
+        app.projects
+            .mix_peak
+            .review
+            .as_ref()
+            .unwrap()
+            .samples_per_channel,
+        48000
+    );
 }
 
 fn clip_gain_uses_the_held_audio_selection() {
@@ -253,7 +296,7 @@ fn signal_statistics_discard_an_older_frame() {
 #[cfg(not(target_arch = "wasm32"))]
 fn native_monitor_lease_discards_expired_pixels() {
     use crate::{NativePictureFrame, NativePictureMailbox};
-    use std::time::{Duration, Instant};
+    use std::time::Instant;
 
     let frame = || NativePictureFrame {
         width: 1,
@@ -262,14 +305,12 @@ fn native_monitor_lease_discards_expired_pixels() {
         rgba: vec![0, 0, 0, 255],
     };
     let mailbox = NativePictureMailbox::default();
-    mailbox.set_display_deadline(Instant::now());
-    mailbox.publish(frame());
-    assert!(!mailbox.display_allowed() && mailbox.take().0.is_none());
-    mailbox.set_display_deadline(Instant::now() + Duration::from_secs(4));
     mailbox.publish(frame());
     assert!(mailbox.display_allowed() && mailbox.take().0.is_some());
     mailbox.publish(frame());
     mailbox.set_display_deadline(Instant::now());
+    assert!(!mailbox.display_allowed() && mailbox.take().0.is_none());
+    mailbox.publish(frame());
     assert!(!mailbox.display_allowed() && mailbox.take().0.is_none());
 }
 
@@ -635,15 +676,10 @@ fn selected_clips_drive_shared_edits() {
             json!({"enabled":"toggle_each"}),
         ),
     ] {
-        let (mut app, port, ctx) = group_selection_ready(2);
+        let (mut app, port, ctx) = group_selection_with_tracks(2, Some(true));
         app.project_toggle_clip_seed(&ids[1]);
         app.project_toggle_clip_seed(&ids[0]);
-        let group = Arc::make_mut(app.projects.group.as_mut().unwrap());
-        // An unrelated visible track does not determine the captured seeds' eligibility.
-        group.view.track = Some(GROUP_OTHER_TRACK.into());
-        group.view.clip = None;
-        group.clip = None;
-        group.track.as_mut().unwrap().locked = true;
+        open_unrelated_group_track(&mut app, &port, &ctx, 2);
         app.project_edit_clips(edit, &ctx);
         let (request, _) = port.pop();
         let mut expected = fields;

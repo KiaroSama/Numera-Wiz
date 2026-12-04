@@ -10,14 +10,41 @@ use nw_domain::{
     mux::{self, CleanAction, CleanIntent},
     records::{Asset, FileIdentity, NativeObjectIdentity, Plan},
     track_append::{
-        AddedInput, freeze_font_attachment_tail, validate_frozen_output_layout, validate_sources,
+        AddedInput, avc_mp4_source_timescale, freeze_font_attachment_tail,
+        validate_frozen_output_layout, validate_sources,
     },
 };
 use nw_platform::files;
 use std::path::{Path, PathBuf};
 use tokio_util::sync::CancellationToken;
 
-use crate::output_profile::OutputProfile;
+use crate::{cover_add, output_profile::OutputProfile};
+
+pub(super) const AVC_SCOPE: &str = "Same-family MP4 H.264 High picture and one reviewed AAC-LC input. Both original packet payloads, exact clocks, flags, codec parameters and exposed side data must match. Reviewed global and stream tags, dispositions and original video track time base must match before publishing.";
+
+fn avc_mp4_candidate(primary: &Asset, output: &Path) -> bool {
+    output
+        .extension()
+        .and_then(|value| value.to_str())
+        .is_some_and(|value| {
+            ["mp4", "m4v"]
+                .iter()
+                .any(|ext| value.eq_ignore_ascii_case(ext))
+        })
+        && primary
+            .probe
+            .streams
+            .iter()
+            .any(|track| track.codec == "h264")
+}
+
+pub(super) fn reviewed_profile(plan: &Plan) -> Result<OutputProfile> {
+    let output = Path::new(&plan.output);
+    if !plan.added_tracks.is_empty() && avc_mp4_candidate(&plan.source, output) {
+        return Ok(OutputProfile::IsoMp4AvcAppend);
+    }
+    OutputProfile::from_output(output)
+}
 
 pub(super) fn placeholder(index: usize) -> String {
     format!("@added_track_input_{index}@")
@@ -31,8 +58,29 @@ impl Engine {
         output: &Path,
         creator: &str,
         now: u64,
+        cancel: &CancellationToken,
     ) -> Result<Plan> {
         validate_sources(&primary, &additions, &files::path_text(output)?)?;
+        if avc_mp4_candidate(&primary, output) {
+            let profile = OutputProfile::IsoMp4AvcAppend;
+            avc_mp4_source_timescale(&primary)?;
+            admit_avc_output(output)?;
+            cover_add::mp4::review_source(&primary, None, cancel).map_err(map_avc_cover_error)?;
+            let plan = self.review_resolved_output(
+                primary,
+                output,
+                Default::default(),
+                creator,
+                now,
+                |streams| {
+                    Ok((
+                        resolve_with_additions(streams, &CleanIntent::preserving_all())?,
+                        Some(profile),
+                    ))
+                },
+            )?;
+            return self.finish_additions(plan, additions, profile);
+        }
         self.replace_tracks_plan_at(
             primary,
             additions,
@@ -55,23 +103,25 @@ impl Engine {
         if additions.is_empty() {
             return self.clean_plan_at(primary, output, intent, creator, now);
         }
-        let mut plan = self.review_stream_copy(
+        let plan = self.review_stream_copy(
             primary,
             output,
             Default::default(),
             creator,
             now,
-            |streams| {
-                let mut resolution = mux::resolve(streams, intent)?;
-                resolution.action = CleanAction::Remux;
-                resolution.reasons.push(
-                    "Append the reviewed external audio and subtitles without conversion".into(),
-                );
-                Ok(resolution)
-            },
+            |streams| resolve_with_additions(streams, intent),
         )?;
-        plan.added_tracks = additions;
         let profile = OutputProfile::from_output(Path::new(&plan.output))?;
+        self.finish_additions(plan, additions, profile)
+    }
+
+    fn finish_additions(
+        &self,
+        mut plan: Plan,
+        additions: Vec<AddedInput>,
+        profile: OutputProfile,
+    ) -> Result<Plan> {
+        plan.added_tracks = additions;
         if profile == OutputProfile::Matroska {
             freeze_font_attachment_tail(&mut plan.resolution, &plan.added_tracks);
         }
@@ -82,6 +132,39 @@ impl Engine {
         plan.hash = plan_digest(&plan)?;
         self.validate_plan(&plan)?;
         Ok(plan)
+    }
+}
+
+fn resolve_with_additions(
+    streams: &[mux::Stream],
+    intent: &CleanIntent,
+) -> Result<mux::CleanResolution> {
+    let mut resolution = mux::resolve(streams, intent)?;
+    resolution.action = CleanAction::Remux;
+    resolution
+        .reasons
+        .push("Append the reviewed external audio and subtitles without conversion".into());
+    Ok(resolution)
+}
+
+fn admit_avc_output(output: &Path) -> Result<()> {
+    if !output
+        .extension()
+        .and_then(|value| value.to_str())
+        .is_some_and(|value| value.eq_ignore_ascii_case("mp4"))
+    {
+        return Err(incompatible(
+            "Use a new .mp4 destination for H.264 audio addition",
+        ));
+    }
+    Ok(())
+}
+
+pub(super) fn map_avc_cover_error(error: DomainError) -> DomainError {
+    if error.code == "COVER_UNSUPPORTED" {
+        incompatible("The original H.264 MP4 contains unsupported cover atoms")
+    } else {
+        error
     }
 }
 
@@ -113,6 +196,10 @@ pub(super) fn validate_track_additions(plan: &Plan, profile: OutputProfile) -> R
             }
         }
         OutputProfile::IsoMp4Mpeg4 if primary_demuxer == "mov" => {
+            admit_iso_aac(plan, &plan.added_tracks)?;
+        }
+        OutputProfile::IsoMp4AvcAppend if primary_demuxer == "mov" => {
+            admit_avc_output(Path::new(&plan.output))?;
             admit_iso_aac(plan, &plan.added_tracks)?;
         }
         _ => {

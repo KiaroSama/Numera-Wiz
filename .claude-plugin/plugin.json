@@ -1,7 +1,7 @@
 {
   "name": "numera-wiz",
   "version": "0.1.0",
-  "description": "Inspect media, edit timelines and clip contribution, manage covers and subtitles, and review and save Numera Wiz output.",
+  "description": "Inspect media, edit timelines, review audio peaks, prepare media reports and subtitles, and save verified Numera Wiz output.",
   "icon": "./assets/branding/numera-wiz.png",
   "author": {
     "name": "Numera Wiz contributors"

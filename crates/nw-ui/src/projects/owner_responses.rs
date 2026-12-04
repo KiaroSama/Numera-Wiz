@@ -342,6 +342,7 @@ impl WizApp {
                 return Ok(());
             }
             Phase::PackagePlan => return self.accept_collection_preview(result, request, receipt),
+            Phase::MixPeak => return self.accept_mix_peak(result, request, receipt),
             Phase::EdlExport => {
                 let edl: nw_domain::interchange::EdlExport =
                     serde_json::from_value(result).map_err(|error| error.to_string())?;

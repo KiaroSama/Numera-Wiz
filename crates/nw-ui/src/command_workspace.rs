@@ -5,7 +5,7 @@ use eframe::egui;
 use nw_domain::commands::{
     self, Descriptor, MAX_COMMAND_BYTES, ProjectContextRule, ProjectRef, Request, StateClass,
 };
-use nw_domain::download::inline_document;
+use nw_domain::download::inline_document_for_request;
 use serde_json::{Value, json};
 use std::sync::{Arc, Mutex};
 
@@ -88,8 +88,15 @@ impl CommandWorkspace {
         Ok(())
     }
 
-    pub(super) fn accept_result(&mut self, command: &str, result: Value, receipt: Option<&str>) {
-        match inline_document(command, &result) {
+    pub(super) fn accept_result(
+        &mut self,
+        request: &Request,
+        result: Value,
+        receipt: Option<&str>,
+    ) {
+        self.document = None;
+        self.document_notice = None;
+        match inline_document_for_request(request, &result) {
             Ok(document) => self.document = document,
             Err(error) => self.document_notice = Some(error.to_string()),
         }
