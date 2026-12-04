@@ -153,13 +153,10 @@ impl Engine {
         );
         workspace.revalidate()?;
         identities(self, cancel.clone()).await?;
-        let ticket = tokio::time::timeout(remaining()?, self.process_budget.acquire(cancel))
-            .await
-            .map_err(|_| deadline_exceeded())??;
-        let deadline = match remaining() {
-            Ok(left) => left,
-            Err(error) => return ticket.finish(Err(error)),
-        };
+        let (ticket, deadline) = self
+            .process_budget
+            .acquire_with_time(cancel, remaining)
+            .await?;
         let result = process::run_with_output_limits(
             Path::new(&self.ffmpeg.path),
             &args,

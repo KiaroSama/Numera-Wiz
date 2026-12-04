@@ -257,13 +257,14 @@ pub(super) async fn verify_slipped_registered_picture(
     let (rejected, status) = cli.human(&import("7", "edl-reject-invalid-timecode")).await;
     assert_ne!(status, 0, "{rejected}");
     assert_eq!(rejected["error"]["code"], "EDL_INVALID");
-    std::fs::write(&destination, text.as_bytes()).unwrap();
+    let windows_document = text.replace('\n', "\r\n");
+    std::fs::write(&destination, windows_document.as_bytes()).unwrap();
     let (accepted, status) = cli.human(&import("7", "edl-apply")).await;
     assert_eq!(status, 0, "{accepted}");
     assert_eq!(accepted["result"]["revision"], "8");
     assert_eq!(
         accepted["result"]["created"]["document_sha256"],
-        edl["document_sha256"]
+        nw_domain::projects::hash(windows_document.as_bytes())
     );
     assert_eq!(
         accepted["result"]["created"]["clip_ids"]

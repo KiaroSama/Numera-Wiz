@@ -68,12 +68,23 @@ impl WizApp {
                     ));
                 }
                 if let Some(encode) = &plan.avc_export {
+                    use nw_domain::avc_export::VideoCodec;
+                    let codec = match encode.codec {
+                        VideoCodec::H264 => "H.264",
+                        VideoCodec::Hevc => "HEVC",
+                        VideoCodec::Av1 => "AV1",
+                        VideoCodec::Vp9 => "VP9",
+                        VideoCodec::Mpeg4 => "MPEG-4",
+                    };
                     ui.label(format!(
-                        "Picture {} to H.264 · {:?} preset",
+                        "Picture {} to {codec} · {:?} preset",
                         encode.video_stream, encode.preset
                     ));
                     if let Some(crf) = encode.crf {
                         ui.label(format!("Quality CRF {crf}"));
+                    }
+                    if let Some(quantizer) = encode.quantizer {
+                        ui.label(format!("Quality quantizer {quantizer}"));
                     }
                     if let Some(bitrate) = encode.bitrate {
                         let (peak, buffer) = bitrate.limits();

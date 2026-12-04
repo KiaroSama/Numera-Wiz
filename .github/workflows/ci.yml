@@ -1482,7 +1482,7 @@ jobs:
         run: rustup toolchain install 1.100.1 --profile minimal
       - name: Exercise actual larger-than-memory HTTP publication, cancellation and revocation
         run: cargo test --locked -p numera-wiz --test artifact_http -- --ignored --nocapture
-      - name: Select command discovery receipts from one producer attempt
+      - name: Select command discovery receipts from their exact producer attempts
         id: discovery-producers
         if: ${{ !cancelled() && needs.browser.result == 'success' && needs.native-ui.result == 'success' && needs.checks.result == 'success' }}
         shell: bash
@@ -1499,14 +1499,16 @@ jobs:
             [[ "$id" =~ ^[1-9][0-9]{0,19}$ ]]
           done
           [[ "$MACHINE_ID" != "$BROWSER_ID" && "$MACHINE_ID" != "$NATIVE_ID" && "$BROWSER_ID" != "$NATIVE_ID" ]]
-          [[ "$MACHINE_ATTEMPT" =~ ^[1-9][0-9]{0,9}$ && "$GITHUB_RUN_ATTEMPT" =~ ^[1-9][0-9]{0,9}$ ]]
-          if [[ "$MACHINE_ATTEMPT" != "$BROWSER_ATTEMPT" || "$MACHINE_ATTEMPT" != "$NATIVE_ATTEMPT" ]] ||
-              (( MACHINE_ATTEMPT > GITHUB_RUN_ATTEMPT )); then
-            printf '%s\n' '::error::Command discovery requires three receipts from one complete producer attempt.' >&2
-            exit 1
-          fi
-          printf 'ids=%s,%s,%s\nattempt=%s\n' "$MACHINE_ID" "$BROWSER_ID" "$NATIVE_ID" "$MACHINE_ATTEMPT" >> "$GITHUB_OUTPUT"
-      - name: Download exact-attempt command discovery receipts
+          [[ "$GITHUB_RUN_ATTEMPT" =~ ^[1-9][0-9]{0,9}$ ]]
+          for attempt in "$MACHINE_ATTEMPT" "$BROWSER_ATTEMPT" "$NATIVE_ATTEMPT"; do
+            if [[ ! "$attempt" =~ ^[1-9][0-9]{0,9}$ ]] || (( attempt > GITHUB_RUN_ATTEMPT )); then
+              printf '%s\n' '::error::A command discovery producer attempt is invalid.' >&2
+              exit 1
+            fi
+          done
+          printf 'ids=%s,%s,%s\nmachine_attempt=%s\nbrowser_attempt=%s\nnative_attempt=%s\n' \
+            "$MACHINE_ID" "$BROWSER_ID" "$NATIVE_ID" "$MACHINE_ATTEMPT" "$BROWSER_ATTEMPT" "$NATIVE_ATTEMPT" >> "$GITHUB_OUTPUT"
+      - name: Download exact command discovery receipts
         id: discovery-download
         if: ${{ !cancelled() && steps.discovery-producers.outcome == 'success' }}
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -1517,7 +1519,9 @@ jobs:
       - name: Compare live command discovery across five surfaces
         if: ${{ !cancelled() && steps.discovery-download.outcome == 'success' }}
         env:
-          NW_DISCOVERY_PRODUCER_ATTEMPT: ${{ steps.discovery-producers.outputs.attempt }}
+          NW_DISCOVERY_MACHINE_ATTEMPT: ${{ steps.discovery-producers.outputs.machine_attempt }}
+          NW_DISCOVERY_BROWSER_ATTEMPT: ${{ steps.discovery-producers.outputs.browser_attempt }}
+          NW_DISCOVERY_NATIVE_ATTEMPT: ${{ steps.discovery-producers.outputs.native_attempt }}
         run: bash ci/qualification/verify-command-discovery.bash target/discovery-evidence target/ci-evidence
       - name: Retain actual owner diagnostics
         if: always()

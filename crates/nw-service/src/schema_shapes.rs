@@ -325,7 +325,8 @@ pub(super) fn project_family_result_schemas_are_published_and_self_contained() {
         let mut keys = entity_common.to_vec();
         keys.extend(extra);
         let optional: &[&str] = match name {
-            "BinEntity" | "SequenceEntity" | "ClipEntity" | "SolidSourceEntity" => &["label_id"],
+            "BinEntity" | "SequenceEntity" | "ClipEntity" | "SolidSourceEntity"
+            | "OpaqueEntity" => &["label_id"],
             "RegisteredSourceEntity" => &["scene_range", "source_clock", "label_id"],
             "SequenceMarkerEntity" => &["comment", "marker_kind"],
             _ => &[],
@@ -342,13 +343,6 @@ pub(super) fn project_family_result_schemas_are_published_and_self_contained() {
             assert_eq!(
                 gained["properties"]["gain_centidb"],
                 serde_json::json!({"type":"integer","minimum":-9600,"maximum":2400,"not":{"const":0}})
-            );
-            assert!(
-                defs["Entity"]["anyOf"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .any(|branch| { branch["$ref"] == "#/$defs/GainedTrackEntity" })
             );
         }
         if name == "ClipEntity" {
@@ -485,15 +479,38 @@ pub(super) fn project_family_result_schemas_are_published_and_self_contained() {
         ])
     );
     let variants = defs["Entity"]["anyOf"].as_array().unwrap();
-    assert_eq!(variants.len(), 10);
-    assert!(variants.contains(&serde_json::json!({"$ref":"#/$defs/EffectedClipEntity"})));
-    assert!(variants.contains(&serde_json::json!({"$ref":"#/$defs/GainedClipEntity"})));
-    assert!(variants.contains(&serde_json::json!({"$ref":"#/$defs/SequenceMarkerEntity"})));
+    let expected = [
+        "BinEntity",
+        "SequenceEntity",
+        "TrackEntity",
+        "GainedTrackEntity",
+        "ClipEntity",
+        "EffectedClipEntity",
+        "GainedClipEntity",
+        "SolidSourceEntity",
+        "RegisteredSourceEntity",
+        "SequenceMarkerEntity",
+        "OpaqueEntity",
+    ];
+    assert_eq!(variants.len(), expected.len());
+    for name in expected {
+        let reference = serde_json::json!({"$ref":format!("#/$defs/{name}")});
+        assert!(
+            variants.contains(&reference),
+            "Missing entity definition {name}"
+        );
+    }
     assert!(defs["Entity"].get("oneOf").is_none());
     let mut opaque_keys = entity_common.to_vec();
     assert!(!permits_keys(inspect, &defs["OpaqueEntity"], &opaque_keys));
     opaque_keys.push("payload_json");
     assert!(permits_keys(inspect, &defs["OpaqueEntity"], &opaque_keys));
+    opaque_keys.push("label_id");
+    assert!(permits_keys(inspect, &defs["OpaqueEntity"], &opaque_keys));
+    assert_eq!(
+        defs["OpaqueEntity"]["properties"]["label_id"],
+        defs["ClipEntity"]["properties"]["label_id"]
+    );
     opaque_keys.push("project_id");
     assert!(!permits_keys(inspect, &defs["OpaqueEntity"], &opaque_keys));
     let sequence = schema("sequences.inspect");

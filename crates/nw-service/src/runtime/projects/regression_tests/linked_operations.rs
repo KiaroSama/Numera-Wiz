@@ -103,12 +103,14 @@ pub(super) async fn linked_edits() {
         .link_group_id
         .unwrap();
     assert_ne!(right_group, group);
+    let left_ids = [&fixture.clips[0], &fixture.clips[2]];
+    let mut right_by_left = [None, None];
     for right in &right_entities {
         let right_clip: Clip = right.payload("clip").unwrap();
         assert_eq!(right_clip.link_group_id.as_ref(), Some(&right_group));
-        let left_id = [&fixture.clips[0], &fixture.clips[2]]
+        let left_slot = left_ids
             .into_iter()
-            .find(|id| {
+            .position(|id| {
                 fixture
                     .entity(id)
                     .payload::<Clip>("clip")
@@ -117,7 +119,8 @@ pub(super) async fn linked_edits() {
                     == right_clip.source_id
             })
             .unwrap();
-        let left: Clip = fixture.entity(left_id).payload("clip").unwrap();
+        assert!(right_by_left[left_slot].replace(right).is_none());
+        let left: Clip = fixture.entity(left_ids[left_slot]).payload("clip").unwrap();
         assert_eq!(left.link_group_id.as_ref(), Some(&group));
         assert_eq!(left.source_range.start, nw_domain::time::Rational::ZERO);
         assert_eq!(left.source_range.end, right_clip.source_range.start);
@@ -127,48 +130,30 @@ pub(super) async fn linked_edits() {
         );
         assert_eq!(left.end().unwrap(), right_clip.sequence_start);
         assert_ne!(left.occurrence_id, right_clip.occurrence_id);
-        for reference in right.references.iter().filter(|r| r.role == "link") {
-            assert!(
-                right_ids.contains(&reference.target),
-                "Right split edge must target the right closure"
-            );
-        }
     }
+    let [right_source, right_target] = right_by_left.map(Option::unwrap);
+    let targets: Vec<_> = right_source
+        .references
+        .iter()
+        .filter(|reference| reference.role == "link")
+        .map(|reference| &reference.target)
+        .collect();
+    assert_eq!(targets, [&right_target.id]);
+    assert!(
+        !right_target
+            .references
+            .iter()
+            .any(|reference| reference.role == "link")
+    );
     // Remove explicit right edges after proving their remapping: the following
     // move/lift must now expand the shared group index on its own.
-    let unchanged_right = right_entities
-        .iter()
-        .find(|entity| {
-            !entity
-                .references
-                .iter()
-                .any(|reference| reference.role == "link")
-        })
-        .unwrap();
-    let unchanged_id = unchanged_right.id.clone();
+    let unchanged_id = right_target.id.clone();
     let unchanged_bytes = fixture.raw(&unchanged_id);
-    // Only the source of the one-way edge changes; its target is already group-only.
-    let grouped_only = right_entities
-        .into_iter()
-        .filter(|entity| {
-            entity
-                .references
-                .iter()
-                .any(|reference| reference.role == "link")
-        })
-        .map(|mut entity| {
-            entity
-                .references
-                .retain(|reference| reference.role != "link");
-            entity
-        })
-        .collect::<Vec<_>>();
-    assert_eq!(
-        grouped_only.len(),
-        1,
-        "Exactly the one-way explicit edge must be removed"
-    );
-    fixture.install_envelopes(grouped_only);
+    let mut grouped_source = (*right_source).clone();
+    grouped_source
+        .references
+        .retain(|reference| reference.role != "link");
+    fixture.install_envelopes(vec![grouped_source]);
     assert_eq!(fixture.raw(&unchanged_id), unchanged_bytes);
     for id in &right_ids {
         let entity = fixture.entity(id);
@@ -192,7 +177,18 @@ pub(super) async fn linked_edits() {
         fixture.raw(&fixture.clips[2]),
     ];
     let moved=fixture.accept_observed(&mut conformance,4,fixture.request("clips.move","right-group-move",json!({"clip_ids":[right_ids[0]],"delta":{"num":"1","den":"4"},"collision":"reject","link_policy":"expand"}))).await;
-    assert_eq!(moved["changed_ids"].as_array().unwrap().len(), 2);
+    let mut changed: Vec<EntityId> = serde_json::from_value(moved["changed_ids"].clone()).unwrap();
+    changed.sort_unstable();
+    let mut expected = right_ids.clone();
+    expected.sort_unstable();
+    assert_eq!(changed, expected);
+    for id in &right_ids {
+        let clip: Clip = fixture.entity(id).payload("clip").unwrap();
+        assert_eq!(
+            clip.sequence_start,
+            nw_domain::time::Rational::new(1, 1).unwrap()
+        );
+    }
     assert_eq!(
         [
             fixture.raw(&fixture.clips[0]),

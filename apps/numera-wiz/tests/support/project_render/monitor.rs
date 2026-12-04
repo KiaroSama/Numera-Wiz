@@ -319,6 +319,7 @@ pub async fn registered_timeline_frame(
     assert!(gap["metadata"]["source_sha256"].is_null());
     sdk.cancel().await.unwrap();
     verify_cadence_resampled_frame(cli, scope, media, asset_id, &source).await;
+    verify_quantized_legacy_frame(cli, scope, media).await;
     verify_slipped_registered_picture(cli, scope, media, wave_asset).await;
     accepted_mixed_timeline(cli, project_id, sequence_id, finite).await;
     sequence_markers(cli, project_id, sequence_id).await;
@@ -429,6 +430,33 @@ async fn verify_cadence_resampled_frame(
     // The pinned original runs at 4 fps: its first two picture timestamps
     // are 1 and 5/4. The requested 8 fps output at 1/8 duplicates the first
     // picture, even though no original picture exists at the mapped 9/8.
+    let mut observed = Vec::new();
+    for at in ["0", "1/8"] {
+        let (preview, code) = cli
+            .human(&[
+                "timeline",
+                "preview-frame",
+                "--project",
+                project,
+                "--sequence",
+                sequence_id,
+                "--revision",
+                "2",
+                "--at",
+                at,
+            ])
+            .await;
+        assert_eq!(code, 0, "{preview}");
+        assert_eq!(preview["result"]["origin"]["asset_id"], asset);
+        assert!(
+            preview["result"]["rgba_base64"]
+                .as_str()
+                .is_some_and(|value| { value.len() > nw_domain::preview::RGBA_BYTES })
+        );
+        observed.push(preview["result"].clone());
+    }
+    assert_eq!(observed[0]["origin"], observed[1]["origin"]);
+    assert_eq!(observed[0]["rgba_base64"], observed[1]["rgba_base64"]);
     let poster = media
         .directory
         .path()
@@ -455,35 +483,178 @@ async fn verify_cadence_resampled_frame(
         json!({"num":"9","den":"8"})
     );
     assert!(result["result"]["metadata"]["timeline"]["original_source_pts"].is_null());
-    async fn decoded(ffmpeg: &std::path::Path, input: &std::path::Path) -> Vec<u8> {
-        let output = tokio::process::Command::new(ffmpeg)
-            .args(["-hide_banner", "-nostdin", "-v", "error", "-i"])
-            .arg(input)
-            .args([
-                "-map",
-                "0:v:0",
-                "-frames:v",
-                "1",
-                "-c:v",
-                "rawvideo",
-                "-pix_fmt",
-                "rgba",
-                "-f",
-                "rawvideo",
-                "pipe:1",
-            ])
-            .output()
-            .await
-            .unwrap();
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        output.stdout
-    }
     let tool = media.bin.join("ffmpeg");
-    let actual = decoded(&tool, &poster).await;
+    let actual = decoded_picture(&tool, &poster).await;
     assert_eq!(actual.len(), 64 * 48 * 4);
-    assert_eq!(actual, decoded(&tool, original).await);
+    assert_eq!(actual, decoded_picture(&tool, original).await);
+}
+
+async fn verify_quantized_legacy_frame(cli: &Cli, scope: &str, media: &super::fixture::Media) {
+    let raw = media.directory.path().join("cadence-quantized.bgra");
+    let original = media.directory.path().join("cadence-quantized.mkv");
+    let authored: Vec<_> = (0_u8..24)
+        .flat_map(|frame| [0x22, 0x55, 0x99 + frame, 255].repeat(64 * 48))
+        .collect();
+    std::fs::write(&raw, authored).unwrap();
+    let ffmpeg = media.bin.join("ffmpeg");
+    let output = tokio::process::Command::new(&ffmpeg)
+        .args([
+            "-hide_banner",
+            "-nostdin",
+            "-v",
+            "error",
+            "-f",
+            "rawvideo",
+            "-pixel_format",
+            "bgra",
+            "-video_size",
+            "64x48",
+            "-framerate",
+            "24",
+            "-i",
+        ])
+        .arg(&raw)
+        .args([
+            "-c:v",
+            "ffv1",
+            "-pix_fmt",
+            "bgra",
+            "-threads:v",
+            "1",
+            "-f",
+            "matroska",
+        ])
+        .arg(&original)
+        .output()
+        .await
+        .unwrap();
+    assert!(output.status.success(), "{:?}", output.stderr);
+    let timing = tokio::process::Command::new(media.bin.join("ffprobe"))
+        .args([
+            "-v",
+            "error",
+            "-select_streams",
+            "v:0",
+            "-show_frames",
+            "-show_entries",
+            "frame=pts",
+            "-of",
+            "csv=p=0",
+        ])
+        .arg(&original)
+        .output()
+        .await
+        .unwrap();
+    assert!(timing.status.success(), "{:?}", timing.stderr);
+    let pts: Vec<i64> = std::str::from_utf8(&timing.stdout)
+        .unwrap()
+        .lines()
+        .map(|tick| tick.parse().unwrap())
+        .collect();
+    assert_eq!(pts.len(), 24);
+    assert_eq!(&pts[..5], &[0, 42, 83, 125, 167]);
+    let asset = cli
+        .mutation(
+            scope,
+            "quantized-clock-source",
+            "assets.register",
+            json!({"path":original}),
+        )
+        .await;
+    assert_eq!(asset["ok"], true, "{asset}");
+    let asset = asset["result"]["id"].as_str().unwrap();
+    let asset_details = cli.query("assets.inspect", json!({"id":asset})).await;
+    assert_eq!(
+        asset_details["probe"]["stream_details"]["0"]["time_base"],
+        "1/1000"
+    );
+    assert_eq!(
+        asset_details["probe"]["stream_details"]["0"]["r_frame_rate"],
+        "24/1"
+    );
+    let created = cli
+        .mutation(
+            scope,
+            "quantized-clock-project",
+            "projects.create",
+            json!({"name":"Quantized source"}),
+        )
+        .await;
+    assert_eq!(created["ok"], true, "{created}");
+    let project = created["result"]["project_id"].as_str().unwrap();
+    let sequence = edit(cli, scope, project, "0", "quantized-clock-sequence", "sequences.create", json!({
+        "name":"25 fps sequence", "settings":{"width":64,"height":48,"frame_rate":{"num":"25","den":"1"},
+            "sample_rate":48000,"audio_layout":"mono"}, "tracks":[{"kind":"video","name":"Picture"}],
+    })).await;
+    let sequence_id = sequence["created"]["sequence_id"].as_str().unwrap();
+    let zero = json!({"num":"0","den":"1"});
+    edit(
+        cli,
+        scope,
+        project,
+        "1",
+        "quantized-clock-place",
+        "clips.place",
+        json!({
+            "sequence_id":sequence_id,"track_id":sequence["created"]["tracks"][0]["id"],
+            "source":{"kind":"registered","asset_id":asset,"stream_index":0},
+            "source_range":{"start":zero,"end":{"num":"1","den":"1"}},
+            "sequence_start":zero,"collision":"reject",
+        }),
+    )
+    .await;
+    // This source cannot establish an exact constant duration in Matroska.
+    // Its prior integral trim at [0, 40 ms) must still export the first picture.
+    let poster = media.directory.path().join("cadence-quantized-picture.png");
+    let (result, code) = cli
+        .human(&[
+            "timeline",
+            "export-frame",
+            "--project",
+            project,
+            "--revision",
+            "2",
+            "--sequence",
+            sequence_id,
+            "--at",
+            "0",
+            "--out",
+            poster.to_str().unwrap(),
+        ])
+        .await;
+    assert_eq!(code, 0, "{result}");
+    assert_eq!(
+        result["result"]["metadata"]["timeline"]["mapped_source_pts"],
+        zero
+    );
+    let pixels = decoded_picture(&ffmpeg, &poster).await;
+    assert_eq!(pixels, [0x99, 0x55, 0x22, 255].repeat(64 * 48));
+}
+
+async fn decoded_picture(ffmpeg: &std::path::Path, input: &std::path::Path) -> Vec<u8> {
+    let output = tokio::process::Command::new(ffmpeg)
+        .args(["-hide_banner", "-nostdin", "-v", "error", "-i"])
+        .arg(input)
+        .args([
+            "-map",
+            "0:v:0",
+            "-frames:v",
+            "1",
+            "-c:v",
+            "rawvideo",
+            "-pix_fmt",
+            "rgba",
+            "-f",
+            "rawvideo",
+            "pipe:1",
+        ])
+        .output()
+        .await
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    output.stdout
 }

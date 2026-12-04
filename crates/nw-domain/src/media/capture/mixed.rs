@@ -213,9 +213,19 @@ fn occurrence<R: RenderRead>(
                 probe_sha256,
                 stream_index,
                 media_kind,
+                scene_range,
                 source_clock,
                 ..
             } => {
+                if let Some(scene_range) = scene_range
+                    && (scene_range.duration().is_err()
+                        || clip.source_range.start < scene_range.start
+                        || clip.source_range.end > scene_range.end)
+                {
+                    return Err(corrupt(
+                        "Occurrence extends past the retained scene subclip",
+                    ));
+                }
                 let source_start = if let Some(clock) = source_clock {
                     clock.relative_window(clip.source_range)?.start
                 } else {

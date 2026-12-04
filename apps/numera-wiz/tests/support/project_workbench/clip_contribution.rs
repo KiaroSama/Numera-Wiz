@@ -244,8 +244,10 @@ async fn frame<D: Driver>(driver: &mut D, graph: &Graph, name: &str, clip: Optio
     let path = driver.screenshot_path(name);
     std::fs::write(&path, png).unwrap();
     let pixels = decode_pixels(&path).await;
+    let (pixels_rgba, remainder) = pixels.as_chunks::<4>();
+    assert!(remainder.is_empty(), "Incomplete RGBA pixel in {name}");
     assert!(
-        pixels.chunks_exact(4).all(|pixel| pixel == rgba),
+        pixels_rgba.iter().all(|pixel| *pixel == rgba),
         "Exact timeline color differs in {name}"
     );
     json!({"metadata":metadata,"png":image_name(driver, name),

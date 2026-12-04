@@ -366,6 +366,7 @@ pub(crate) async fn exercise(engine: &Engine, media: &fixture::Media, token: &Ca
         .unwrap();
     let proof = result.proof();
     assert_eq!((proof.video_frames, proof.audio_samples), (8, 96000));
+    reject_gapped_audio(engine, &workspace, &directory, &request, &plan, token).await;
 
     let video = ffmpeg(
         engine,
@@ -589,4 +590,76 @@ pub(crate) async fn exercise(engine: &Engine, media: &fixture::Media, token: &Ca
         "1f7454531671611117b744f10621867a6ddfba1435b5a8c880fdeb098b10b7c7"
     );
     assert_eq!(proof.audio_samples, 2112000);
+}
+
+async fn reject_gapped_audio(
+    engine: &Engine,
+    workspace: &Path,
+    directory: &DirectoryStamp,
+    request: &RenderContractV2,
+    reviewed: &MediaPlanV2,
+    token: &CancellationToken,
+) {
+    let path = workspace.join("gapped-sound-origin.mkv");
+    ffmpeg(
+        engine,
+        &[
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=880:r=48000:d=2",
+            "-af",
+            r"asetpts=PTS+(2+gte(N\,8192))/TB",
+            "-c:a",
+            "pcm_s16le",
+            path.to_str().unwrap(),
+        ],
+        token,
+    )
+    .await;
+    let asset = engine
+        .register(path, "fixture".into(), token.clone())
+        .await
+        .unwrap();
+    let mut capture = reviewed.payload.capture.clone();
+    capture.tracks.retain(|track| track.order == 1);
+    let clip = &mut capture.tracks[0].clips[0];
+    clip.source = registered(&asset, 0, TrackKind::Audio);
+    let binding = bind_mixed_source(clip, &asset, "a".repeat(64)).unwrap();
+    let plan = MediaPlanV2::compile(
+        request,
+        capture,
+        vec![binding],
+        reviewed.payload.tools.clone(),
+        MixedReview {
+            root_id: id().as_str(),
+            application_build: &"c".repeat(64),
+            principal: "fixture",
+            id: id().as_str(),
+            now: 10,
+        },
+    )
+    .unwrap();
+    let limits = || MixedProcessLimits {
+        workspace: directory,
+        max_bytes: 16 * 1024 * 1024,
+        deadline: TEST_DEADLINE,
+        cancel: token.clone(),
+    };
+    let path = source_path(Path::new(&asset.identity.path)).unwrap();
+    let stage = engine
+        .stage_mixed_original(
+            &asset,
+            SourceStamp::capture_resolved(&path).unwrap(),
+            &plan.payload.sources,
+            limits(),
+        )
+        .await
+        .unwrap();
+    let denied = engine
+        .verify_mixed_candidate(&plan, &[&asset], &[stage], limits())
+        .await
+        .err()
+        .expect("A gap can provide enough PCM bytes at the wrong source time");
+    assert_eq!(denied.code, "UNSUPPORTED_SOURCE_CLOCK");
 }

@@ -44,14 +44,40 @@ pub(in crate::runtime) async fn browser_delivery_cases(
         matches!(transfer.next_part().await.unwrap(), Some(BrowserMp4Part::Fragment(bytes)) if bytes == [1])
     );
     assert!(send.try_send(BrowserMp4Part::Fragment(vec![2])).is_ok());
+    let (ready, held) = tokio::sync::oneshot::channel();
+    let (release, released) = std::sync::mpsc::channel();
+    let shared = service.clone();
+    let holder = std::thread::spawn(move || {
+        let _publication = shared.mutation.lock().unwrap();
+        let _ = ready.send(());
+        let _ = released.recv();
+    });
+    held.await.unwrap();
     let mut waiting = std::pin::pin!(transfer.next_part());
-    {
-        let _publication = service.mutation.lock().unwrap();
-        let mut task = PollContext::from_waker(Waker::noop());
-        assert!(waiting.as_mut().poll(&mut task).is_pending());
-        cancel.cancel();
-    }
-    assert_eq!(waiting.await.err().unwrap().code, "CANCELLED");
+    let mut task = PollContext::from_waker(Waker::noop());
+    let pending = waiting.as_mut().poll(&mut task).is_pending();
+    cancel.cancel();
+    let settled = tokio::time::timeout(Duration::from_secs(2), waiting).await;
+    let shared = service.clone();
+    let expired = tokio::time::timeout(
+        Duration::from_secs(2),
+        tokio::task::spawn_blocking(move || {
+            let started = Instant::now();
+            lock_media_mutation(&shared.mutation, &CancellationToken::new(), || {
+                program_time_left(started, Duration::from_millis(25)).map(|_| ())
+            })
+            .map(|_| ())
+        }),
+    )
+    .await;
+    release.send(()).unwrap();
+    holder.join().unwrap();
+    assert!(pending);
+    assert_eq!(settled.unwrap().err().unwrap().code, "CANCELLED");
+    assert_eq!(
+        expired.unwrap().unwrap().unwrap_err().code,
+        "PROCESS_TIMEOUT"
+    );
 
     let other = service.profile_context("browser").unwrap();
     let mut retained = Vec::new();

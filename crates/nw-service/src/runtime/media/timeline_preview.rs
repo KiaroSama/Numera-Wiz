@@ -167,7 +167,7 @@ impl Service {
                         Path::new(&source.asset.identity.path),
                         source.stamp.try_clone_file()?,
                     )?;
-                    let pixels = tokio::runtime::Handle::current().block_on(
+                    let (pixels, sampled_pts) = tokio::runtime::Handle::current().block_on(
                         self.engine()?.preview_bound_frame(
                             &source.asset,
                             held,
@@ -177,8 +177,7 @@ impl Service {
                         ),
                     )?;
                     if !matches!(output, FrameOutput::Rgba) {
-                        original_source_pts =
-                            Some(binding.asset_origin.checked_add(clip.source_range.start)?);
+                        original_source_pts = Some(sampled_pts);
                     }
                     held_source = Some(source);
                     (

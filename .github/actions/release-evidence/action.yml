@@ -352,7 +352,7 @@ runs:
               "$work/receipt/owner-application-nvenc-lifecycle-observation.json" 32768 "$OWNER_LIFECYCLE_SHA256"
           fi
           if [[ -n "${OWNER_NVDEC_OBSERVATION:-}" ]]; then
-            [[ "$OWNER_NVDEC_OBSERVATION" =~ ^(h264_8bit|hevc_8bit|hevc_10bit|av1_8bit):([0-9a-f]{64})$ ]] ||
+            [[ "$OWNER_NVDEC_OBSERVATION" =~ ^(h264_8bit|hevc_8bit|hevc_10bit|av1_8bit|av1_10bit):([0-9a-f]{64})$ ]] ||
               fail 'A supported packaged NVDEC fixture and reviewed lowercase SHA-256 are required.'
             nvdec_sha=${BASH_REMATCH[2]}
             case "${BASH_REMATCH[1]}" in
@@ -360,6 +360,7 @@ runs:
               hevc_8bit) nvdec_report=owner-application-nvdec-hevc-observation.json ;;
               hevc_10bit) nvdec_report=owner-application-nvdec-hevc-main10-observation.json ;;
               av1_8bit) nvdec_report=owner-application-nvdec-av1-observation.json ;;
+              av1_10bit) nvdec_report=owner-application-nvdec-av1-main10-observation.json ;;
             esac
             read_blob "$path/$nvdec_report" "$work/receipt/$nvdec_report" 16384 "$nvdec_sha"
           fi

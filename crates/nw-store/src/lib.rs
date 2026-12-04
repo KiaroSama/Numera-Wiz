@@ -408,6 +408,12 @@ impl Store {
                 value.receipt_id = Some(Uuid::new_v4().to_string());
                 value
             };
+            if !response.fits_durable_result_budget() {
+                return Err(DomainError::new(
+                    "RESOURCE_LIMIT",
+                    "Mutation result exceeds its admitted response budget before acceptance",
+                ));
+            }
             table
                 .insert(job_key.as_str(), encode(job)?.as_slice())
                 .map_err(storage)?;

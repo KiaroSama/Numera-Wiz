@@ -1,6 +1,10 @@
 //! Exercise scene candidates and all retained edit forms on a real source in the hosted owner.
 use super::*;
-use nw_domain::scene_analysis::{APPLY_COMMAND, COMMAND, PLACE_COMMAND};
+use base64::{Engine as _, engine::general_purpose::STANDARD};
+use nw_domain::{
+    preview::{HEIGHT, WIDTH},
+    scene_analysis::{APPLY_COMMAND, COMMAND, PLACE_COMMAND},
+};
 
 pub(super) async fn verify(service: &Arc<Service>, ffmpeg: &Path, root: &Path) -> Value {
     let path = root.join("scene-owner-fixture.mkv");
@@ -142,6 +146,33 @@ pub(super) async fn verify(service: &Arc<Service>, ffmpeg: &Path, root: &Path) -
     let placed = project_edit(service,&owner,&scope,"scene-subclip-placement",PLACE_COMMAND,reference("4"),
         json!({"subclip_id":subclip,"sequence_id":sequence_id,"track_id":track,"sequence_start":t(9,1)})).await;
     assert_eq!(placed["created"]["source_id"], *subclip);
+    let mut previews = Vec::new();
+    for (at, clip_id) in [
+        (6, &clip["created"]["clip_ids"][0]),
+        (9, &placed["created"]["clip_ids"][0]),
+    ] {
+        let mut request = Request::query(
+            "timeline.preview_frame",
+            json!({"sequence_id":sequence_id,"revision":"5","at":t(at,1)}),
+        );
+        request.project = Some(ProjectRef {
+            id: project.into(),
+            expected_revision: None,
+        });
+        let response = service.dispatch(owner.clone(), request).await;
+        assert!(response.ok, "Scene preview at {at}: {:?}", response.error);
+        let preview = response.result.unwrap();
+        assert_eq!(preview["origin"]["kind"], "registered");
+        assert_eq!(&preview["origin"]["clip_id"], clip_id);
+        let pixels = preview["rgba_base64"].as_str().unwrap();
+        assert!(!pixels.is_empty());
+        previews.push(pixels.to_owned());
+    }
+    assert_eq!(previews[0], previews[1]);
+    let rgba = STANDARD.decode(&previews[0]).unwrap();
+    assert_eq!(rgba.len(), WIDTH * HEIGHT * 4);
+    let center = (WIDTH * (HEIGHT / 2) + WIDTH / 2) * 4;
+    assert!(rgba[center..center + 3].iter().all(|level| *level >= 240));
     let cuts = project_edit(
         service,
         &owner,

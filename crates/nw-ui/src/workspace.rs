@@ -85,6 +85,51 @@ impl WizApp {
     }
 }
 
+impl WizApp {
+    fn consume_file_drop(&mut self, ctx: &egui::Context) {
+        let dropped = ctx.input_mut(|input| std::mem::take(&mut input.raw.dropped_files));
+        if dropped.is_empty() || !self.intake_allowed(ctx) {
+            return;
+        }
+        #[cfg(target_arch = "wasm32")]
+        if let Some(file) = dropped.iter().find_map(|file| file.web_file().cloned()) {
+            self.waiting = true;
+            self.error = None;
+            self.status = "Uploading media to the local engine…".into();
+            let inbox = self.inbox.clone();
+            let repaint = ctx.clone();
+            self.client.upload_dropped(
+                file,
+                Box::new(move |response| {
+                    if let Ok(mut slot) = inbox.lock() {
+                        *slot = Some(Received {
+                            request_id: None,
+                            action: Action::Intake,
+                            response,
+                        });
+                    }
+                    repaint.request_repaint();
+                }),
+            );
+            return;
+        }
+        if let Some(file) = dropped.iter().find(|file| file.path().is_absolute()) {
+            let path = file.path();
+            if let Some(path) = path.to_str() {
+                self.source = path.into();
+                self.mutate(
+                    "assets.register",
+                    json!({"path":self.source}),
+                    Action::Register,
+                    ctx,
+                );
+            } else {
+                self.error = Some("This native path needs the lossless path adapter.".into());
+            }
+        }
+    }
+}
+
 impl eframe::App for WizApp {
     fn raw_input_hook(&mut self, _ctx: &egui::Context, input: &mut egui::RawInput) {
         // egui's repeat tracking needs the same key on press and release, even
@@ -156,67 +201,13 @@ impl eframe::App for WizApp {
             }
             ctx.request_repaint_after(Duration::from_millis(250));
         }
-        #[cfg(target_arch = "wasm32")]
-        if self.intake_allowed(ctx)
-            && !self.waiting
-            && self.pending.is_none()
-            && let Some(file) = ctx.input(|input| {
-                input
-                    .raw
-                    .dropped_files
-                    .iter()
-                    .find_map(|file| file.web_file().cloned())
-            })
-        {
-            self.waiting = true;
-            self.error = None;
-            self.status = "Uploading media to the local engine…".into();
-            let inbox = self.inbox.clone();
-            let repaint = ctx.clone();
-            self.client.upload_dropped(
-                file,
-                Box::new(move |response| {
-                    if let Ok(mut slot) = inbox.lock() {
-                        *slot = Some(Received {
-                            request_id: None,
-                            action: Action::Intake,
-                            response,
-                        });
-                    }
-                    repaint.request_repaint();
-                }),
-            );
-        }
-        let dropped = ctx.input(|input| {
-            input
-                .raw
-                .dropped_files
-                .iter()
-                .find_map(|file| file.path().is_absolute().then(|| file.path().to_owned()))
-        });
-        if let Some(path) = dropped
-            && self.intake_allowed(ctx)
-            && !self.waiting
-            && self.pending.is_none()
-        {
-            if let Some(path) = path.to_str() {
-                self.source = path.into();
-                self.mutate(
-                    "assets.register",
-                    json!({"path":self.source}),
-                    Action::Register,
-                    ctx,
-                );
-            } else {
-                self.error = Some("This native path needs the lossless path adapter.".into());
-            }
-        }
     }
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         #[cfg(all(windows, target_arch = "x86_64"))]
         if let Some(frame) = &self.native_startup_frame {
             frame.workspace_drawn.store(false, Ordering::Release);
         }
+        self.consume_file_drop(ui.ctx());
         // Consume keyboard input in the input-bearing UI pass, never in timer-only logic ticks.
         let cleanup_shortcuts = !self.projects.active
             && !self.command_workspace.open

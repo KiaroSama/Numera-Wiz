@@ -85,7 +85,7 @@ pub(in crate::runtime) async fn indexed_snapshot_and_edit_cases() {
         2,
         &[
             1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33,
-            50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61,
+            50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63,
         ],
     );
     let root = tempfile::tempdir().unwrap();
@@ -637,6 +637,24 @@ pub(in crate::runtime) async fn indexed_snapshot_and_edit_cases() {
     });
     conformance.reject_copy(61, 9, |v| {
         v["writer_status"] = json!("unknown");
+    });
+    conformance.reject_copy(62, 9, |v| {
+        let authorization = &mut v["authorization"];
+        assert_eq!(authorization["current_read"]["reasons"], json!([]));
+        authorization["current_read"] = json!({
+            "state":"unavailable", "reasons":["project_read_not_granted"]
+        });
+    });
+    conformance.reject_copy(63, 9, |v| {
+        let authorization = &mut v["authorization"];
+        assert_eq!(authorization["current_edit"]["reasons"], json!([]));
+        let actions = authorization["actions"].as_array_mut().unwrap();
+        let action = actions
+            .iter_mut()
+            .find(|action| action["command_id"] == "clips.move")
+            .unwrap();
+        action["state"] = json!("unavailable");
+        action["reasons"] = json!(["project_edit_not_granted"]);
     });
     conformance.finish().await;
 }

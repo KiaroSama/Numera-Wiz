@@ -97,11 +97,21 @@ impl Engine {
             cancel.clone(),
         )
         .await?;
+        validate_staged_inputs(sources, assets, &staged, &cancel).await?;
+        let clocks = self
+            .measure_picture_clocks(
+                (capture, &video),
+                sources,
+                assets,
+                &staged,
+                || gif_time_left(started, deadline),
+                &cancel,
+            )
+            .await?;
         let inputs = Inputs::new(capture, sources, assets)?;
-        let mut chains = compose_picture_chains(capture, &video, &inputs)?;
+        let mut chains = compose_picture_chains(capture, &video, &inputs, &clocks)?;
         chains.push(adapter(capture, request, timed));
         let script = chains.join(";\n");
-        validate_staged_inputs(sources, assets, &staged, &cancel).await?;
         workspace.revalidate()?;
         let files = GifStages::new(workspace)?;
         let (sidecar, mut args) = composition_invocation(workspace, &staged, &script)?;

@@ -24,7 +24,7 @@ fn paired_fixture() -> Result<(Value, Value, Value, Value)> {
         "application_sha256":"a".repeat(64),"profile_sha256":"b".repeat(64),"device_sha256":"5".repeat(64),
         "owner_receipt_sha256":"6".repeat(64),"owner_report_sha256":"7".repeat(64),"recorded_epoch_seconds":1000,
     });
-    let plan = owner_case_inputs::build(&candidate, &preflight, &corpus)?;
+    let plan = owner_case_inputs::build_legacy_preparation(&candidate, &preflight, &corpus)?;
     preflight["owner_case_inputs_sha256"] = json!(sha256(&serde_json::to_vec(&plan)?));
     preflight["cpu_reference_input_sha256"] = plan["cpu_reference"]["input_sha256"].clone();
     let planned = plan[GPU_REJECTION_INPUT].clone();

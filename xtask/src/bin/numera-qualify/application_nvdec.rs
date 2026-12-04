@@ -53,6 +53,12 @@ const HEVC_MAIN10: PreviewCase = PreviewCase {
     cli_flags: &["--gpu-profile", "hevc-main10"],
 };
 
+const AV1_MAIN10: PreviewCase = PreviewCase {
+    case: &PACKAGED_NVDEC_CASES[4],
+    root: "nvdec-av1-main10-application",
+    cli_flags: &["--gpu-profile", "av1-main10"],
+};
+
 struct Observation<'a> {
     expected: &'a PreviewCase,
     app: &'a Path,
@@ -129,7 +135,7 @@ pub(super) async fn record(
     let fixtures = corpus["fixtures"]
         .as_array()
         .context("Missing fixture corpus")?;
-    for expected in [&HEVC, &AV1, &HEVC_MAIN10] {
+    for expected in [&HEVC, &AV1, &HEVC_MAIN10, &AV1_MAIN10] {
         let record = only_case(fixtures, expected.case.fixture_id)?;
         let fixture = directory.join(format!("{}.mkv", expected.case.fixture_id));
         record_case(route, expected, &fixture, record, cases, custody.clone()).await?;

@@ -6,6 +6,7 @@ use nw_domain::{
     records::{Asset, MediaProbe, Plan},
 };
 use std::{
+    borrow::Cow,
     collections::{BTreeMap, BTreeSet},
     path::Path,
 };
@@ -308,8 +309,7 @@ pub(super) fn verify_structure(plan: &Plan, actual: &MediaProbe) -> Result<()> {
     } else {
         track_append::reviewed_profile(plan)?
     };
-    let expected = nw_domain::track_append::output_layout(&plan.resolution, &plan.added_tracks)
-        .map(|(_, stream)| stream);
+    let expected = nw_domain::track_append::output_layout(&plan.resolution, &plan.added_tracks);
     let original_count = expected.clone().count();
     let attachment = plan.cover_to_attach();
     if actual.streams.len() != original_count + usize::from(attachment.is_some()) {
@@ -318,7 +318,7 @@ pub(super) fn verify_structure(plan: &Plan, actual: &MediaProbe) -> Result<()> {
             "Output stream count differs from the frozen outcome manifest",
         ));
     }
-    for (expected, observed) in expected.zip(&actual.streams) {
+    for ((input_slot, expected), observed) in expected.zip(&actual.streams) {
         if expected.kind != observed.kind
             || expected.codec != observed.codec
             || expected.dispositions != observed.dispositions
@@ -331,13 +331,16 @@ pub(super) fn verify_structure(plan: &Plan, actual: &MediaProbe) -> Result<()> {
                 ),
             ));
         }
-        verify_tags(
-            &expected.tags,
-            &observed.tags,
-            &format!("Output stream {}", observed.index),
-            false,
-            profile,
-        )?;
+        let primary_time = if input_slot == 0 {
+            None
+        } else {
+            plan.source
+                .probe
+                .global_tags
+                .get("creation_time")
+                .map(String::as_str)
+        };
+        verify_output_stream_tags(expected, observed, profile, primary_time)?;
     }
     if matches!(
         profile,
@@ -391,6 +394,32 @@ pub(super) fn verify_structure(plan: &Plan, actual: &MediaProbe) -> Result<()> {
     }
     verify_tags(&expected, &actual.global_tags, "Container", true, profile)?;
     Ok(())
+}
+
+pub(super) fn verify_output_stream_tags(
+    expected: &Stream,
+    observed: &Stream,
+    profile: OutputProfile,
+    primary_time: Option<&str>,
+) -> Result<()> {
+    let mut actual_tags = Cow::Borrowed(&observed.tags);
+    // FFmpeg copies the movie creation time into every MP4 track header.
+    if profile == OutputProfile::IsoMp4AvcAppend
+        && expected.kind == StreamKind::Audio
+        && !expected.tags.contains_key("creation_time")
+        && primary_time.is_some_and(|time| {
+            observed.tags.get("creation_time").map(String::as_str) == Some(time)
+        })
+    {
+        actual_tags.to_mut().remove("creation_time");
+    }
+    verify_tags(
+        &expected.tags,
+        &actual_tags,
+        &format!("Output stream {}", observed.index),
+        false,
+        profile,
+    )
 }
 
 pub(super) fn verify_tags(

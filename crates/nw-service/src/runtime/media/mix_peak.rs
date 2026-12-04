@@ -1,7 +1,8 @@
 //! Capture and revalidate the authorized playback mix for a read-only peak review.
 use super::*;
 use crate::runtime::media::browser_segment::{
-    PROGRAM_STAGE_BYTES, capture_fingerprint, program_time_left, stage_program_originals,
+    PROGRAM_STAGE_BYTES, capture_fingerprint, lock_media_mutation, program_time_left,
+    stage_program_originals,
 };
 use nw_domain::{
     media::{AudioLayout, OccurrenceSource, capture_mixed},
@@ -108,7 +109,9 @@ impl Service {
                 )
                 .await
         })?;
-        let _gate = self.mutation.lock().map_err(|_| lock_error())?;
+        let _gate = lock_media_mutation(&self.mutation, cancel, || {
+            program_time_left(started, budget).map(|_| ())
+        })?;
         if cancel.is_cancelled() {
             return Err(DomainError::new(
                 "CANCELLED",

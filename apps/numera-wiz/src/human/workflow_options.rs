@@ -266,7 +266,7 @@ pub enum Jobs {
         #[command(flatten)]
         identity: MutationIdentity,
     },
-    /// Accept the exact reviewed MediaV1 JSON using the common durable job service.
+    /// Submit an exact reviewed MediaV1 or MediaV2 JSON plan as a durable job.
     SubmitMedia {
         #[arg(long)]
         plan_file: PathBuf,

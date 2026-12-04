@@ -69,9 +69,11 @@ pub(super) fn cases() {
     let first = fixture.apply(ProjectEditIntent::Place(Box::new(placed), source), false);
     let first: EntityId = serde_json::from_value(first["created"]["clip_ids"][0].clone()).unwrap();
     let mut unrelated = Vec::new();
+    // Keep each setup receipt within the reversible patch byte budget.
+    const IMPORT_BATCH: usize = 8;
     for track in &tracks[1..] {
-        for start in [0, 32] {
-            let end = start + 32;
+        for start in (0..64).step_by(IMPORT_BATCH) {
+            let end = start + IMPORT_BATCH as i64;
             let imported = fixture.apply(
                 ProjectEditIntent::ImportCuts {
                     target: CutTrack::Exact {
@@ -86,7 +88,7 @@ pub(super) fn cases() {
             );
             let ids: Vec<EntityId> =
                 serde_json::from_value(imported["created"]["clip_ids"].clone()).unwrap();
-            assert_eq!(ids.len(), 32);
+            assert_eq!(ids.len(), IMPORT_BATCH);
             unrelated.extend(ids);
         }
     }

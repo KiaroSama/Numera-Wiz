@@ -13,6 +13,7 @@ use std::{
 
 mod cpu_reference;
 mod lifecycle;
+mod nvdec_preparation;
 mod observations;
 mod packaged_nvdec;
 mod required_rejection;
@@ -380,6 +381,7 @@ pub(crate) fn self_check() -> Result<()> {
     cpu_reference::self_check()?;
     packaged_nvdec::self_check()?;
     required_rejection::self_check()?;
+    nvdec_preparation::self_check()?;
     check_case_inputs()
 }
 
@@ -395,7 +397,7 @@ fn check_case_inputs() -> Result<()> {
     let mut bundle = json!({"candidate_sha256":"c".repeat(64),"harness_sha256":"f".repeat(64),
         "decode_fixtures_sha256":sha256(&corpus_bytes), "device_policy_sha256":"9".repeat(64)
     });
-    let plan = owner_case_inputs::build(&candidate, &bundle, &corpus)?;
+    let plan = owner_case_inputs::build_legacy_preparation(&candidate, &bundle, &corpus)?;
     let plan_bytes = serde_json::to_vec_pretty(&plan)?;
     bundle["owner_case_inputs_sha256"] = json!(sha256(&plan_bytes));
     ensure!(

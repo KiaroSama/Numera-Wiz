@@ -7,6 +7,7 @@ use std::path::Path;
 
 const WINDOW_FILE: &str = "owner-application-native-window-observation.json";
 const FRAME_FILE: &str = "owner-application-native-renderer-readback.json";
+const FRAME_SCOPE: &str = "packaged_windows_x64_native_renderer_readback";
 
 pub(super) struct Observed {
     window: Value,
@@ -105,7 +106,7 @@ pub(super) fn record(
         owner_case_inputs::NATIVE_FRAME_INPUT,
     );
     renderer["schema_version"] = json!(1);
-    renderer["scope"] = json!(owner_case_inputs::NATIVE_FRAME_SCOPE);
+    renderer["scope"] = json!(FRAME_SCOPE);
     renderer["case_id"] = json!(owner_case_inputs::NATIVE_FRAME_CASE);
     renderer["qualifies_release"] = json!(false);
     renderer["window_case_input_sha256"] = window["case_input_sha256"].clone();

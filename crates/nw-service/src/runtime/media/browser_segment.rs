@@ -68,8 +68,9 @@ impl BrowserProgramTransfer {
         let service = Arc::clone(&self.service);
         let context = self.context.clone();
         let authority = self.authority.clone();
+        let cancel = self.cancel.clone();
         tokio::task::spawn_blocking(move || {
-            let _publication = service.mutation.lock().map_err(|_| lock_error())?;
+            let _publication = lock_media_mutation(&service.mutation, &cancel, || Ok(()))?;
             service.recheck_program_segment(&context, &authority)
         })
         .await
@@ -83,6 +84,25 @@ impl BrowserProgramTransfer {
             return Err(DomainError::new("CANCELLED", "Program playback stopped"));
         }
         Ok(part)
+    }
+}
+
+pub(super) fn lock_media_mutation<'a>(
+    mutation: &'a std::sync::Mutex<()>,
+    cancel: &CancellationToken,
+    within_deadline: impl Fn() -> Result<()>,
+) -> Result<std::sync::MutexGuard<'a, ()>> {
+    use std::sync::TryLockError;
+    loop {
+        if cancel.is_cancelled() {
+            return Err(DomainError::new("CANCELLED", "Media delivery stopped"));
+        }
+        within_deadline()?;
+        match mutation.try_lock() {
+            Ok(guard) => return Ok(guard),
+            Err(TryLockError::Poisoned(_)) => return Err(lock_error()),
+            Err(TryLockError::WouldBlock) => std::thread::sleep(Duration::from_millis(5)),
+        }
     }
 }
 
@@ -176,7 +196,8 @@ impl Service {
                 originals: Arc::clone(&originals),
             };
             let engine = service.engine()?.clone();
-            let _publication = service.mutation.lock().map_err(|_| lock_error())?;
+            let _publication =
+                lock_media_mutation(&service.mutation, &preparation_cancel, || Ok(()))?;
             service.recheck_program_segment(&preparation_context, &authority)?;
             Ok::<_, DomainError>((permit, authority, capture, originals, workspace, engine))
         })
@@ -336,7 +357,9 @@ impl Service {
             capture_sha256: capture_sha256.clone(),
             originals,
         };
-        let _publication = self.mutation.lock().map_err(|_| lock_error())?;
+        let _publication = lock_media_mutation(&self.mutation, &cancel, || {
+            program_time_left(started, PROGRAM_DEADLINE).map(|_| ())
+        })?;
         if cancel.is_cancelled() {
             return Err(DomainError::new(
                 "CANCELLED",

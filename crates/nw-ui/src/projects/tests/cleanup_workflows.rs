@@ -110,6 +110,44 @@ pub(super) fn cleanup_guards() {
         port.empty(),
         "Committed text still owns focus until it is transferred"
     );
+
+    let (mut app, port, ctx) = reviewed_cleanup();
+    app.choose_media(&ctx);
+    let reply = port.intake.lock().unwrap().take().unwrap();
+    text_frame(&ctx, &mut text, Vec::new(), true);
+    text_frame(&ctx, &mut text, Vec::new(), false);
+    assert!(ctx.text_edit_focused());
+
+    let upload = json!({"upload_id": "10000000-0000-4000-8000-000000000004"});
+    reply(Ok(Response::success("intake", upload.clone())));
+    app.receive(&ctx);
+    let registration = port.accept(json!(fixture_asset()));
+    assert_eq!(registration.command.id, "assets.register");
+    assert_eq!(registration.params, upload);
+    assert_eq!(
+        registration.idempotency_key.as_deref(),
+        Some(registration.request_id.as_str())
+    );
+    assert_eq!(registration.replay_scope, app.scope);
+    app.receive(&ctx);
+    assert!(app.request_idle());
+
+    *app.inbox.lock().unwrap() = Some(crate::Received {
+        request_id: None,
+        action: Action::Intake,
+        response: Ok(Response::success("intake", upload)),
+    });
+    app.receive(&ctx);
+    app.mutate(
+        "assets.register",
+        json!({"path":"/must-not-register"}),
+        Action::Register,
+        &ctx,
+    );
+    assert!(
+        port.empty(),
+        "An inactive intake or fresh registration under text focus cannot dispatch"
+    );
 }
 
 pub(super) fn standalone_disposition_review() {

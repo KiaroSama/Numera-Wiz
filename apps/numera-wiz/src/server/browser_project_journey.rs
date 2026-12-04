@@ -59,6 +59,11 @@ pub(super) async fn run(
         original: profile,
     };
     shared::run(&mut browser, "Chrome C").await;
+    browser.painted().await;
+    let mut observed = fixture.observed_reports.lock().await;
+    observed.assert_project_evidence_complete();
+    observed.projects = false;
+    observed.clear();
 }
 struct BrowserProjects<'a> {
     fixture: &'a Fixture,
@@ -148,6 +153,7 @@ impl shared::Driver for BrowserProjects<'_> {
     }
     async fn mark(&mut self) {
         let mut observed = self.fixture.observed_reports.lock().await;
+        observed.assert_project_evidence_complete();
         observed.clear();
         self.watermark = observed.project_reads;
     }
@@ -291,9 +297,8 @@ impl shared::Driver for BrowserProjects<'_> {
                 let mutations: Vec<_> = observed
                     .iter()
                     .filter(|response| shared::project_mutation(&response.command_id))
-                    .take(9)
                     .collect();
-                let overflow = mutations.len() > 8;
+                let overflow = observed.project_overflow;
                 if overflow
                     || mutations
                         .iter()
@@ -356,8 +361,8 @@ impl shared::Driver for BrowserProjects<'_> {
                     let ok = response.response["ok"] == true;
                     let project = response.response["result"]["project_id"]
                         .as_str()
-                        .map(str::to_owned)
-                        .or(response.project_id);
+                        .or(response.project_id.as_deref())
+                        .map(str::to_owned);
                     let navigated_gap =
                         if ok && command == nw_domain::projects::gap_navigation::COMMAND {
                             Some(
@@ -427,38 +432,40 @@ impl shared::Driver for BrowserProjects<'_> {
         let started = Instant::now();
         loop {
             {
-                let mut observed = self.fixture.observed_reports.lock().await;
+                let observed = self.fixture.observed_reports.lock().await;
+                observed.assert_project_evidence_complete();
                 let count = observed.project_reads.checked_sub(self.watermark).unwrap();
                 if count >= reads as u64 {
                     assert_eq!(
                         count, reads as u64,
                         "Unexpected extra UI projection request"
                     );
+                    let mut projections = observed
+                        .iter()
+                        .filter(|response| response.is_project_read());
                     assert!(
-                        observed
-                            .iter()
-                            .any(|response| response.response["ok"] == true
-                                && (response.response["result"]["entity"]["kind"]
-                                    == "source_binding"
-                                    || response.response["result"]["projection"] == "summary"
-                                    || response.response["result"]["items"]
-                                        .as_array()
-                                        .is_some_and(Vec::is_empty))),
+                        projections.clone().all(|response| response.succeeded()),
+                        "A captured project projection failed"
+                    );
+                    assert!(
+                        projections.any(|response| {
+                            let result = &response.response["result"];
+                            result["entity"]["kind"] == "source_binding"
+                                || result["projection"] == "summary"
+                                || (matches!(
+                                    result["projection"].as_str(),
+                                    Some("bin_page" | "viewport")
+                                ) && result["items"].as_array().is_some_and(Vec::is_empty))
+                        }),
                         "Captured load has no terminal canonical projection"
                     );
-                    assert!(
-                        !observed.iter().any(|response| matches!(
-                            response.command_id.as_str(),
-                            nw_domain::projects::clip_participation::COMMAND | "history.undo"
-                        )),
-                        "A second completion followed the observed browser edit"
-                    );
-                    observed.clear();
                     drop(observed);
-                    // The HTTP response is observable before the canvas applies
-                    // its terminal projection. Let Chrome paint that frame before
-                    // the next physical pointer or keyboard action.
+                    // The browser receives the reply before the canvas applies it.
                     self.painted().await;
+                    let mut observed = self.fixture.observed_reports.lock().await;
+                    observed.assert_project_evidence_complete();
+                    assert_eq!(observed.project_reads, self.watermark + reads as u64);
+                    observed.clear();
                     return;
                 }
             }

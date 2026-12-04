@@ -635,7 +635,10 @@ pub fn resolve(streams: &[Stream], intent: &CleanIntent) -> Result<CleanResoluti
             output.tags.clear();
         }
         if !intent.preservation.dispositions {
-            output.dispositions.clear();
+            let attached_picture = original.attached_picture();
+            output
+                .dispositions
+                .retain(|flag| attached_picture && flag == "attached_pic");
         }
         for patch in &intent.stream_tag_patches {
             if patch_matches(patch, original) {

@@ -93,6 +93,15 @@ pub(super) fn exercise() {
     assert_eq!(second.params["id"], "b");
     app.receive(&ctx);
     assert_eq!(app.output, "/controller-unit/b-output.mkv");
+    let generation = app.generation;
+    app.select_asset(&b, &ctx);
+    assert_eq!(app.generation, generation);
+    assert_eq!(app.output, "/controller-unit/b-output.mkv");
+    let mut reprobed = b.as_ref().clone();
+    reprobed.probe.verification_scope = "Updated probe observation".into();
+    app.select_asset(&reprobed, &ctx);
+    assert_ne!(app.generation, generation);
+    assert!(app.output.is_empty());
     app.select_asset(&a, &ctx);
     app.schedule_output(&ctx);
     app.output = "/controller-unit/manually-selected.mkv".into();

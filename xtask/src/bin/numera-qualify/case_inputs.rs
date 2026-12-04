@@ -10,6 +10,8 @@ use nw_domain::commands::decode_json;
 use serde_json::{Value, json};
 use std::{
     env,
+    fs::OpenOptions,
+    io::Write,
     path::{Path, PathBuf},
 };
 
@@ -94,7 +96,14 @@ pub(super) fn prepare(fixtures: &Path, candidate: &Value, expected: &str) -> Res
         "decode_fixtures_sha256":proof_files::hash_bytes(&manifest)
     });
     let plan = owner_case_inputs::build(candidate, &bundle, &decode_json(&manifest)?)?;
-    proof_files::write_report(&root.join(owner_case_inputs::FILE), &plan)
+    let bytes = owner_case_inputs::encode(&plan)?;
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(root.join(owner_case_inputs::FILE))?;
+    file.write_all(&bytes)?;
+    file.sync_all()?;
+    Ok(())
 }
 
 pub(super) fn bind(mut report: Value, bundle: &Value, plan: &Value, case: &str) -> Value {

@@ -43,14 +43,34 @@ impl Engine {
             cancel.clone(),
         )
         .await?;
+        validate_staged_inputs(sources, assets, &staged, &cancel).await?;
+        let clocks = self
+            .measure_picture_clocks(
+                (capture, &video),
+                sources,
+                assets,
+                &staged,
+                || {
+                    deadline
+                        .checked_sub(started.elapsed())
+                        .filter(|left| !left.is_zero())
+                        .ok_or_else(|| {
+                            DomainError::new(
+                                "PROCESS_TIMEOUT",
+                                "Still export exceeded its deadline",
+                            )
+                        })
+                },
+                &cancel,
+            )
+            .await?;
         let inputs = Inputs::new(capture, sources, assets)?;
-        let mut chains = compose_picture_chains(capture, &video, &inputs)?;
+        let mut chains = compose_picture_chains(capture, &video, &inputs, &clocks)?;
         chains.push(format!(
             "[outv]trim=start_frame={output_frame}:end_frame={},setpts=PTS-STARTPTS,sidedata=mode=delete[png]",
             output_frame + 1,
         ));
         let script = chains.join(";\n");
-        validate_staged_inputs(sources, assets, &staged, &cancel).await?;
         workspace.revalidate()?;
         let (sidecar, mut args) = composition_invocation(workspace, &staged, &script)?;
         let output = [

@@ -18,6 +18,9 @@ pub use json_wire::{decode_json, decode_request};
 
 pub const MAX_COMMAND_BYTES: usize = 1024 * 1024;
 pub const MAX_RESULT_BYTES: usize = 256 * 1024;
+const MAX_REQUEST_ID_BYTES: usize = 128;
+// Each ASCII control byte can take six JSON bytes, in addition to the enclosing quotes.
+const MAX_JSON_REQUEST_ID_BYTES: usize = MAX_REQUEST_ID_BYTES * 6 + 2;
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -127,7 +130,7 @@ impl Request {
     }
 }
 fn valid_request_id(id: &str) -> bool {
-    (1..=128).contains(&id.len())
+    (1..=MAX_REQUEST_ID_BYTES).contains(&id.len())
 }
 fn canonical_order(value: Value) -> Value {
     match value {
@@ -161,21 +164,47 @@ impl Response {
         if serde_json::to_vec(&self).is_ok_and(|bytes| bytes.len() <= MAX_RESULT_BYTES) {
             self
         } else {
-            Self::error(
+            let receipt_id = self
+                .receipt_id
+                .filter(|id| crate::projects::validate_id(id).is_ok());
+            let message = if receipt_id.is_some() {
+                "Command was committed; its result exceeds the bounded response"
+            } else {
+                "Result exceeds the bounded projection; request a narrower page"
+            };
+            let mut response = Self::error(
                 &self.request_id,
-                DomainError::new(
-                    "RESOURCE_LIMIT",
-                    "Result exceeds the bounded projection; request a narrower page",
-                ),
-            )
+                DomainError::new("RESOURCE_LIMIT", message),
+            );
+            response.receipt_id = receipt_id;
+            response
         }
     }
 
+    /// Reserve wire space for any valid request ID used to replay an accepted command.
+    pub fn fits_durable_result_budget(&self) -> bool {
+        let Ok(id) = serde_json::to_vec(&self.request_id) else {
+            return false;
+        };
+        serde_json::to_vec(self).is_ok_and(|encoded| {
+            encoded.len() - id.len() + MAX_JSON_REQUEST_ID_BYTES <= MAX_RESULT_BYTES
+        })
+    }
+
     pub fn success(id: &str, result: impl Serialize) -> Self {
+        let Ok(result) = serde_json::to_value(result) else {
+            return Self::error(
+                id,
+                DomainError::new(
+                    "SERIALIZATION_FAILED",
+                    "Command result could not be serialized",
+                ),
+            );
+        };
         Self {
             request_id: id.into(),
             ok: true,
-            result: Some(serde_json::to_value(result).expect("serializable result")),
+            result: Some(result),
             error: None,
             receipt_id: None,
         }
@@ -401,6 +430,30 @@ mod request_budget_tests {
         assert_eq!(response.request_id, escaped_id);
         assert_eq!(response.error.as_ref().unwrap().code, "RESOURCE_LIMIT");
         assert!(serde_json::to_vec(&response).unwrap().len() <= MAX_RESULT_BYTES);
+
+        let mut legacy = Response::success(&escaped_id, &huge_result);
+        legacy.receipt_id = Some("70756b61-4eed-4e08-8000-e72e91f561cc".into());
+        let bounded = legacy.clone().bounded();
+        assert_eq!(bounded.request_id, legacy.request_id);
+        assert_eq!(bounded.receipt_id, legacy.receipt_id);
+        assert_eq!(bounded.error.as_ref().unwrap().code, "RESOURCE_LIMIT");
+        assert!(serde_json::to_vec(&bounded).unwrap().len() <= MAX_RESULT_BYTES);
+
+        struct UnsupportedResult;
+        impl Serialize for UnsupportedResult {
+            fn serialize<S: serde::Serializer>(
+                &self,
+                _: S,
+            ) -> std::result::Result<S::Ok, S::Error> {
+                Err(serde::ser::Error::custom("Unsupported test result"))
+            }
+        }
+        let response = Response::success("local", UnsupportedResult);
+        assert!(!response.ok && response.result.is_none() && response.receipt_id.is_none());
+        assert_eq!(
+            response.error.as_ref().unwrap().code,
+            "SERIALIZATION_FAILED"
+        );
 
         let response = Response::success(&invalid_id, serde_json::json!({})).bounded();
         assert_eq!(response.request_id, "invalid-request-id");

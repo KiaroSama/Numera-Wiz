@@ -443,7 +443,11 @@ impl GuiJob {
                     && active_desktop(session)
                 {
                     let ready = Instant::now();
-                    let startup_ms = ready.duration_since(started).as_millis() as u64;
+                    let startup = ready.duration_since(started);
+                    if startup >= STARTUP_LIMIT {
+                        break;
+                    }
+                    let startup_ms = startup.as_millis() as u64;
                     let readback = readback_nonce.and_then(|nonce| {
                         self.readback(session, root, window, nonce, started, ready)
                     });

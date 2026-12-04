@@ -29,31 +29,104 @@ pub(super) fn project_authorization_requirements_are_static() {
     ];
     let mut seen_family = std::collections::BTreeSet::new();
     let mut count = 0;
-    for query in [
+    let reads = [
         "timeline.render",
         "timeline.preview_frame",
-        nw_domain::gif_export::COMMAND,
+        nw_domain::projects::asset_query::COMMAND,
+        nw_domain::projects::package_plan::COMMAND,
+        nw_domain::viewport::OPEN,
+        nw_domain::projects::notes::GET,
+        nw_domain::projects::asset_log::INSPECT,
+        nw_domain::projects::relink::REVIEW,
+        nw_domain::projects::captions::EXPORT,
+        nw_domain::projects::captions::EXPORT_VTT,
+        nw_domain::projects::clipboard::COPY,
+        nw_domain::projects::through_edits::COMMAND,
+        nw_domain::projects::reverse_match::COMMAND,
+        nw_domain::projects::frame_match::COMMAND,
         nw_domain::projects::source_timecode::COMMAND,
         nw_domain::projects::source_availability::COMMAND,
         nw_domain::projects::marker_csv::COMMAND,
         nw_domain::projects::marker_navigation::COMMAND,
         nw_domain::projects::gap_navigation::COMMAND,
+        nw_domain::gif_export::COMMAND,
+        nw_domain::preview::FRAME_EXPORT_COMMAND,
         nw_domain::scopes::COMMAND,
         nw_domain::scopes::STATISTICS_COMMAND,
         nw_domain::preview::PROGRAM_SEGMENT_COMMAND,
         nw_domain::preview::PROGRAM_PLAYBACK_COMMAND,
-    ] {
+        "timeline.render_mixed",
+        nw_domain::projects::mix_peak::COMMAND,
+        "markers.wave_projection",
+        "interchange.edl.export",
+        "interchange.fcp7.export",
+        "interchange.fcpxml.export",
+        "interchange.aaf.export",
+        "interchange.omf.export",
+        "interchange.otio.export",
+    ];
+    let edits = [
+        "bins.add",
+        nw_domain::projects::BIN_UPDATE,
+        nw_domain::projects::clip_rename::COMMAND,
+        nw_domain::projects::notes::UPDATE,
+        nw_domain::projects::asset_log::UPDATE,
+        nw_domain::projects::asset_labels::UPDATE,
+        nw_domain::projects::source_timecode::UPDATE,
+        nw_domain::projects::relink::APPLY,
+        nw_domain::projects::captions::UPDATE,
+        nw_domain::projects::captions::SPLIT,
+        nw_domain::projects::captions::RETIME,
+        nw_domain::projects::captions::MERGE,
+        nw_domain::projects::captions::REMOVE,
+        nw_domain::projects::captions::ADD,
+        nw_domain::projects::captions::MOVE,
+        "clips.place_patched",
+        nw_domain::projects::import_place::COMMAND,
+        nw_domain::projects::clipboard::DUPLICATE,
+        "markers.place",
+        nw_domain::projects::MARKER_UPDATE,
+        "markers.remove",
+        nw_domain::scene_analysis::APPLY_COMMAND,
+        nw_domain::scene_analysis::PLACE_COMMAND,
+        nw_domain::projects::clipboard::APPLY_PICTURE_ATTRIBUTES,
+        "effects.add",
+        "effects.update",
+        "effects.remove",
+        nw_domain::projects::transitions::ADD,
+        nw_domain::projects::transitions::REMOVE,
+        "clips.trim",
+        "clips.slip",
+        "clips.roll",
+        "clips.slide",
+        "clips.set_locked",
+        nw_domain::projects::clip_participation::COMMAND,
+        "tracks.set_enabled",
+        "tracks.set_locked",
+        nw_domain::projects::track_remove::COMMAND,
+        "timeline.remove_gap",
+        nw_domain::projects::add_edit::COMMAND,
+        "mixer.set_track_gain",
+        nw_domain::projects::clip_gain::COMMAND,
+        "clips.join_through_edit",
+        nw_domain::projects::through_edits::JOIN,
+        nw_domain::projects::subsequence::COMMAND,
+        "interchange.edl.import",
+        "interchange.fcp7.import",
+        "interchange.fcpxml.import",
+        "interchange.aaf.import",
+        "interchange.omf.import",
+        "interchange.otio.import",
+    ];
+    let rows = result["commands"].as_array().unwrap();
+    for id in reads.iter().chain(&edits) {
         assert_eq!(
-            result["commands"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .filter(|row| row["id"] == query)
-                .count(),
-            1
+            rows.iter().filter(|row| row["id"] == *id).count(),
+            1,
+            "Expected one catalog entry for {id}"
         );
     }
-    for row in result["commands"].as_array().unwrap() {
+    for row in rows {
         let id = row["id"].as_str().unwrap();
         if id == nw_domain::projects::add_edit::COMMAND {
             assert_eq!(row["project_context"], "required_write");
@@ -66,43 +139,7 @@ pub(super) fn project_authorization_requirements_are_static() {
         }
         assert!(row.get("authorization").is_none() && row.get("policy_revision").is_none());
         assert!(row.get("current_read").is_none() && row.get("current_edit").is_none());
-        if matches!(
-            id,
-            "timeline.render"
-                | "timeline.preview_frame"
-                | nw_domain::projects::asset_query::COMMAND
-                | nw_domain::projects::package_plan::COMMAND
-                | nw_domain::viewport::OPEN
-                | nw_domain::projects::notes::GET
-                | nw_domain::projects::asset_log::INSPECT
-                | nw_domain::projects::relink::REVIEW
-                | nw_domain::projects::captions::EXPORT
-                | nw_domain::projects::captions::EXPORT_VTT
-                | nw_domain::projects::clipboard::COPY
-                | nw_domain::projects::through_edits::COMMAND
-                | nw_domain::projects::reverse_match::COMMAND
-                | nw_domain::projects::frame_match::COMMAND
-                | nw_domain::projects::source_timecode::COMMAND
-                | nw_domain::projects::source_availability::COMMAND
-                | nw_domain::projects::marker_csv::COMMAND
-                | nw_domain::projects::marker_navigation::COMMAND
-                | nw_domain::projects::gap_navigation::COMMAND
-                | nw_domain::gif_export::COMMAND
-                | nw_domain::preview::FRAME_EXPORT_COMMAND
-                | nw_domain::scopes::COMMAND
-                | nw_domain::scopes::STATISTICS_COMMAND
-                | nw_domain::preview::PROGRAM_SEGMENT_COMMAND
-                | nw_domain::preview::PROGRAM_PLAYBACK_COMMAND
-                | "timeline.render_mixed"
-                | nw_domain::projects::mix_peak::COMMAND
-                | "markers.wave_projection"
-                | "interchange.edl.export"
-                | "interchange.fcp7.export"
-                | "interchange.fcpxml.export"
-                | "interchange.aaf.export"
-                | "interchange.omf.export"
-                | "interchange.otio.export"
-        ) {
+        if reads.contains(&id) {
             let requirement = &row["authorization_requirements"];
             assert_eq!(requirement["schema_version"], 1);
             assert_eq!(requirement["command_id"], id);
@@ -148,60 +185,7 @@ pub(super) fn project_authorization_requirements_are_static() {
             assert_eq!(&catalog_fields(&schema.result.unwrap()), row);
             continue;
         }
-        if matches!(
-            id,
-            "bins.add"
-                | nw_domain::projects::BIN_UPDATE
-                | nw_domain::projects::clip_rename::COMMAND
-                | nw_domain::projects::notes::UPDATE
-                | nw_domain::projects::asset_log::UPDATE
-                | nw_domain::projects::asset_labels::UPDATE
-                | nw_domain::projects::source_timecode::UPDATE
-                | nw_domain::projects::relink::APPLY
-                | nw_domain::projects::captions::UPDATE
-                | nw_domain::projects::captions::SPLIT
-                | nw_domain::projects::captions::RETIME
-                | nw_domain::projects::captions::MERGE
-                | nw_domain::projects::captions::REMOVE
-                | nw_domain::projects::captions::ADD
-                | nw_domain::projects::captions::MOVE
-                | "clips.place_patched"
-                | nw_domain::projects::import_place::COMMAND
-                | nw_domain::projects::clipboard::DUPLICATE
-                | "markers.place"
-                | nw_domain::projects::MARKER_UPDATE
-                | "markers.remove"
-                | nw_domain::scene_analysis::APPLY_COMMAND
-                | nw_domain::scene_analysis::PLACE_COMMAND
-                | nw_domain::projects::clipboard::APPLY_PICTURE_ATTRIBUTES
-                | "effects.add"
-                | "effects.update"
-                | "effects.remove"
-                | nw_domain::projects::transitions::ADD
-                | nw_domain::projects::transitions::REMOVE
-                | "clips.trim"
-                | "clips.slip"
-                | "clips.roll"
-                | "clips.slide"
-                | "clips.set_locked"
-                | nw_domain::projects::clip_participation::COMMAND
-                | "tracks.set_enabled"
-                | "tracks.set_locked"
-                | nw_domain::projects::track_remove::COMMAND
-                | "timeline.remove_gap"
-                | nw_domain::projects::add_edit::COMMAND
-                | "mixer.set_track_gain"
-                | nw_domain::projects::clip_gain::COMMAND
-                | "clips.join_through_edit"
-                | nw_domain::projects::through_edits::JOIN
-                | nw_domain::projects::subsequence::COMMAND
-                | "interchange.edl.import"
-                | "interchange.fcp7.import"
-                | "interchange.fcpxml.import"
-                | "interchange.aaf.import"
-                | "interchange.omf.import"
-                | "interchange.otio.import"
-        ) {
+        if edits.contains(&id) {
             let requirement = &row["authorization_requirements"];
             assert_eq!(requirement["command_id"], id);
             assert_eq!(requirement["project_action"], "edit");

@@ -52,6 +52,26 @@ impl ProcessBudget {
             retained_relay: false,
         })
     }
+
+    pub(super) async fn acquire_with_time(
+        &self,
+        cancel: &CancellationToken,
+        remaining: impl Fn() -> Result<Duration>,
+    ) -> Result<(Ticket, Duration)> {
+        let ticket = tokio::time::timeout(remaining()?, self.acquire(cancel))
+            .await
+            .map_err(|_| {
+                DomainError::new(
+                    "PROCESS_TIMEOUT",
+                    "The deadline expired during process admission",
+                )
+            })??;
+        match remaining() {
+            Ok(duration) => Ok((ticket, duration)),
+            Err(error) => ticket.finish(Err(error)),
+        }
+    }
+
     pub(super) fn status(&self) -> (usize, usize, usize) {
         (
             LIMIT,
@@ -126,6 +146,11 @@ mod tests {
         let token = CancellationToken::new();
         let a = budget.acquire(&token).await.unwrap();
         let b = budget.acquire(&token).await.unwrap();
+        assert_eq!(budget.status(), (2, 0, 0));
+        let timed = budget
+            .acquire_with_time(&token, || Ok(Duration::from_millis(30)))
+            .await;
+        assert!(matches!(timed, Err(error) if error.code == "PROCESS_TIMEOUT"));
         assert_eq!(budget.status(), (2, 0, 0));
         let waiting = token.child_token();
         waiting.cancel();

@@ -1,13 +1,19 @@
 //! Source-owned recipes and exact inputs prepared before the owner preflight runs.
 
-use crate::preflight_contract::{FRAMES, HEIGHT, MAX_FRAME_MSE, MAX_SAMPLE_ERROR, WIDTH};
+use crate::preflight_contract::{
+    FRAMES, HEIGHT, MAX_FRAME_MSE, MAX_SAMPLE_ERROR, PACKAGED_NVDEC_CASES, PackagedNvdecCase, WIDTH,
+};
 use anyhow::{Context, Result, ensure};
 use nw_domain::commands::{Response, decode_json};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{collections::BTreeMap, fs, fs::File, io::Read, path::Path};
 
+#[path = "owner_case_inputs/packaged_nvdec.rs"]
+mod packaged_nvdec;
+
 pub(crate) const FILE: &str = "owner-qualification-inputs.json";
+pub(crate) const MAX_INPUT_BYTES: usize = 16 * 1024;
 pub(crate) const CPU_CASE: &str = "application_cpu_only_reference";
 pub(crate) const GPU_REJECTION_CASE: &str = "application_gpu_required_rejection";
 pub(crate) const GPU_REJECTION_INPUT: &str = "gpu_required_rejection";
@@ -19,8 +25,15 @@ pub(crate) const CPU_TICKS: [u64; FRAMES] = [0, 42, 83, 125, 167, 208];
 const NATIVE_SUPPLEMENT: &str = "application_windows_x64_native_window_startup_owned_closure";
 pub(crate) const NATIVE_FRAME_INPUT: &str = "supplemental_native_renderer_readback";
 pub(crate) const NATIVE_FRAME_CASE: &str = "application_windows_x64_native_renderer_readback";
-pub(crate) const NATIVE_FRAME_SCOPE: &str = "packaged_windows_x64_native_renderer_readback";
+pub(crate) const NVDEC_INPUTS: &str = "packaged_nvdec_inputs";
+pub(crate) const NVDEC_RECIPE_VERSION: &str = "packaged_nvdec_recipe_version";
 const CASE_POLICY: &[u8] = include_bytes!("../../ci/qualification/owner-gpu-cases.json");
+
+enum NvdecPreparation {
+    Absent,
+    ExpandedFour,
+    CompactFive,
+}
 
 pub(crate) fn cpu_settings() -> Value {
     json!({"video_stream":0,"container":"matroska","crf":18,
@@ -117,8 +130,67 @@ pub(crate) fn cpu_policy_identity() -> Result<Value> {
 }
 
 pub(crate) fn build(candidate: &Value, bundle: &Value, fixtures: &Value) -> Result<Value> {
+    build_preparation(candidate, bundle, fixtures, NvdecPreparation::CompactFive)
+}
+
+pub(crate) fn encode(document: &Value) -> Result<Vec<u8>> {
+    let mut bytes = serde_json::to_vec(document)?;
+    bytes.push(b'\n');
+    ensure!(
+        bytes.len() <= MAX_INPUT_BYTES,
+        "The prepared owner input exceeds its archive budget"
+    );
+    Ok(bytes)
+}
+
+pub(crate) fn build_legacy_preparation(
+    candidate: &Value,
+    bundle: &Value,
+    fixtures: &Value,
+) -> Result<Value> {
+    build_preparation(candidate, bundle, fixtures, NvdecPreparation::Absent)
+}
+
+pub(crate) fn build_expanded_preparation(
+    candidate: &Value,
+    bundle: &Value,
+    fixtures: &Value,
+) -> Result<Value> {
+    build_preparation(candidate, bundle, fixtures, NvdecPreparation::ExpandedFour)
+}
+
+fn build_preparation(
+    candidate: &Value,
+    bundle: &Value,
+    fixtures: &Value,
+    nvdec: NvdecPreparation,
+) -> Result<Value> {
     let mut document = case_inputs(candidate, bundle, fixtures, true)?;
-    document["product_plan_preparation"] = product_plan_preparation(&document)?;
+    let policy = decode_json(CASE_POLICY)?;
+    let cases = &PACKAGED_NVDEC_CASES;
+    let (cases, compact) = match nvdec {
+        NvdecPreparation::Absent => (&cases[..0], false),
+        NvdecPreparation::ExpandedFour => (&cases[..4], false),
+        NvdecPreparation::CompactFive => (cases.as_slice(), true),
+    };
+    if !cases.is_empty() {
+        let inputs = packaged_nvdec::prepare(
+            &policy,
+            fixtures,
+            &document["cpu_reference"]["input"]["identities"],
+            cases,
+            compact,
+        )?;
+        document["unresolved_product_input_ids"]
+            .as_array_mut()
+            .context("Missing unresolved owner case IDs")?
+            .retain(|case| case.as_str().is_none_or(|id| !inputs.contains_key(id)));
+        document[NVDEC_INPUTS] = Value::Object(inputs);
+    }
+    if compact {
+        document[NVDEC_RECIPE_VERSION] = json!(2);
+    }
+    document["product_plan_preparation"] = product_plan_preparation(&document, &policy, cases)?;
     document[NATIVE_FRAME_INPUT] = native_frame_input(&document)?;
     Ok(document)
 }
@@ -144,18 +216,34 @@ fn native_frame_input(document: &Value) -> Result<Value> {
     }))
 }
 
-fn product_plan_preparation(document: &Value) -> Result<Value> {
+fn product_plan_preparation(
+    document: &Value,
+    policy: &Value,
+    nvdec_cases: &[PackagedNvdecCase],
+) -> Result<Value> {
+    let mut entries = ["cpu_reference", GPU_REJECTION_INPUT]
+        .map(|section| {
+            let prepared = &document[section];
+            (&prepared["input"]["policy"], prepared, None)
+        })
+        .to_vec();
+    for case in nvdec_cases {
+        entries.push((
+            product_case(policy, case.product_case_id, "nvidia-nvdec")?,
+            &document[NVDEC_INPUTS][case.product_case_id],
+            Some(case),
+        ));
+    }
     let mut recipes = BTreeMap::new();
     let mut prepared_cases = Vec::new();
-    for section in ["cpu_reference", GPU_REJECTION_INPUT] {
-        let prepared = &document[section];
+    for (policy, prepared, nvdec) in entries {
         let input = &prepared["input"];
-        let policy = &input["policy"];
         let case = policy["id"]
             .as_str()
             .context("Missing prepared product case")?;
+        let recipe = nvdec.map_or_else(|| input["recipe"].clone(), packaged_nvdec::recipe);
         ensure!(
-            recipes.insert(case, &input["recipe"]).is_none(),
+            recipes.insert(case, recipe).is_none(),
             "A prepared product case appears twice"
         );
         prepared_cases.push(json!({
@@ -300,7 +388,7 @@ fn read_file(path: &Path, maximum: u64) -> Result<Vec<u8>> {
 }
 
 pub(crate) fn authenticate(root: &Path, candidate: &Value, bundle: &Value) -> Result<Value> {
-    let input = read_file(&root.join(FILE), 16 * 1024)?;
+    let input = read_file(&root.join(FILE), MAX_INPUT_BYTES as u64)?;
     let fixtures = read_file(&root.join("fixtures/decode-fixtures.json"), 128 * 1024)?;
     verify(candidate, bundle, &fixtures, &input)
 }
@@ -319,7 +407,13 @@ pub(crate) fn verify(
     let document = decode_json(input)?;
     let fixtures = decode_json(fixtures)?;
     let expected = if document.get("product_plan_preparation").is_some() {
-        let mut expected = build(candidate, bundle, &fixtures)?;
+        let mut expected = if document.get(NVDEC_RECIPE_VERSION).is_some() {
+            build(candidate, bundle, &fixtures)?
+        } else if document.get(NVDEC_INPUTS).is_some() {
+            build_expanded_preparation(candidate, bundle, &fixtures)?
+        } else {
+            build_legacy_preparation(candidate, bundle, &fixtures)?
+        };
         if document.get(NATIVE_FRAME_INPUT).is_none() {
             expected
                 .as_object_mut()

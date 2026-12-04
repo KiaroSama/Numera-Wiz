@@ -639,13 +639,59 @@ pub(super) fn oversized_reply_is_rejected_before_any_mutation_or_receipt_commits
         serde_json::json!({"payload":"x".repeat(nw_domain::commands::MAX_RESULT_BYTES)});
     assert_eq!(
         store
-            .commit("alice", &request, 100, oversized, &[record])
+            .commit(
+                "alice",
+                &request,
+                100,
+                oversized,
+                std::slice::from_ref(&record)
+            )
+            .unwrap_err()
+            .code,
+        "RESOURCE_LIMIT"
+    );
+    let mut replay = request.clone();
+    replay.request_id = "\0".repeat(128);
+    assert!(replay.validate().is_ok());
+    let placeholder = serde_json::json!({"payload":""});
+    let mut wire = Response::success(&replay.request_id, placeholder);
+    wire.receipt_id = Some("70756b61-4eed-4e08-8000-e72e91f561cc".into());
+    let max_payload =
+        nw_domain::commands::MAX_RESULT_BYTES - serde_json::to_vec(&wire).unwrap().len();
+    let result = serde_json::json!({"payload":"x".repeat(max_payload + 1)});
+    assert_eq!(
+        store
+            .commit(
+                "alice",
+                &request,
+                100,
+                result,
+                std::slice::from_ref(&record)
+            )
             .unwrap_err()
             .code,
         "RESOURCE_LIMIT"
     );
     assert!(store.get::<bool>("unit/side-effect").unwrap().is_none());
     assert!(store.replay("alice", &request, 100).unwrap().is_none());
+
+    let result = serde_json::json!({"payload":"x".repeat(max_payload)});
+    let committed = store
+        .commit("alice", &request, 100, result, &[record])
+        .unwrap();
+    let recovered = store
+        .replay("alice", &replay, 100)
+        .unwrap()
+        .unwrap()
+        .bounded();
+    assert!(recovered.ok && recovered.receipt_id.is_some());
+    assert_eq!(recovered.request_id, replay.request_id);
+    assert_eq!(recovered.receipt_id, committed.receipt_id);
+    assert_eq!(recovered.result, committed.result);
+    assert_eq!(
+        serde_json::to_vec(&recovered).unwrap().len(),
+        nw_domain::commands::MAX_RESULT_BYTES
+    );
 }
 
 pub(super) fn profile_quota_rejects_only_new_records_and_keeps_existing_policy_writable() {

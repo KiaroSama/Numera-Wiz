@@ -357,6 +357,7 @@ async fn verify_avc(cli: &Cli, scope: &str, root: &Path, audio: &Path, subtitle:
     );
     succeeded(cli, &job).await;
     let original_probe = fixture::probe(&cli.components, &picture).await;
+    let donor_probe = fixture::probe(&cli.components, audio).await;
     let observed = fixture::probe(&cli.components, &output).await;
     let streams = observed["streams"].as_array().unwrap();
     assert_eq!(streams.len(), 2);
@@ -366,6 +367,11 @@ async fn verify_avc(cli: &Cli, scope: &str, root: &Path, audio: &Path, subtitle:
     assert_eq!(streams[1]["tags"]["language"], "fas");
     assert_eq!(streams[1]["disposition"]["default"], 1);
     let tags = &streams[1]["tags"];
+    assert!(donor_probe["streams"][0]["tags"]["creation_time"].is_null());
+    assert_eq!(
+        tags["creation_time"],
+        original_probe["format"]["tags"]["creation_time"]
+    );
     assert_eq!(
         tags["title"].as_str().or_else(|| tags["name"].as_str()),
         Some("گفتار فارسی")

@@ -165,7 +165,7 @@ fn check_case(
     );
     let (label, planar_format, decoded_bytes, surface, other_surface) = if depth == 10 {
         (
-            "Main 10",
+            if codec == "av1" { "Main" } else { "Main 10" },
             "yuv420p10le",
             1_179_648,
             "cuda_p010le",
@@ -234,7 +234,10 @@ fn check_case(
     if depth == 10 {
         for (field, value) in [
             ("/bit_depth", json!(8)),
-            ("/stream/profile", json!("Main")),
+            (
+                "/stream/profile",
+                json!(if codec == "av1" { "High" } else { "Main" }),
+            ),
             ("/stream/pix_fmt", json!("yuv420p")),
         ] {
             let mut invalid = component.clone();
@@ -306,7 +309,15 @@ pub(super) fn self_check() -> Result<()> {
         "hevc_nvdec_main10_10bit_matroska",
         "a64e4ca7bd3ee98ce2aee165e470a498e1b8f5c7100926a9d95144b20dacec6d",
     )?;
-    for fixture in ["av1_10bit", "../h264_8bit", "h264_8bit,hevc_8bit"] {
+    check_case(
+        "av1_10bit",
+        "owner-application-nvdec-av1-main10-observation.json",
+        "av1",
+        10,
+        "av1_nvdec_main_10bit_matroska",
+        "c58898e49be29878692b1726c4f3e955e6311bd9a4dc242f010bde45ec0bd2b1",
+    )?;
+    for fixture in ["av1_12bit", "../h264_8bit", "h264_8bit,hevc_8bit"] {
         ensure!(
             selection(&format!("{fixture}:{OTHER}")).is_err(),
             "The NVDEC import accepted an unsupported fixture selector"

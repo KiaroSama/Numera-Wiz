@@ -79,8 +79,20 @@ async fn capture_fixture(cli: &Cli, path: &Path) {
     .unwrap();
 }
 
-async fn capture_main10(cli: &Cli, path: &Path) {
-    let args = [
+async fn capture_main10(cli: &Cli, path: &Path, profile: nvdec::Profile) {
+    let (encoder, preset, setting) = match profile {
+        nvdec::Profile::HevcMain10Matroska => (
+            "libx265",
+            "ultrafast",
+            [
+                "-x265-params",
+                "colorprim=bt709:transfer=bt709:colormatrix=bt709:range=limited",
+            ],
+        ),
+        nvdec::Profile::Av1Main10Matroska => ("libsvtav1", "12", ["-svtav1-params", "lp=1"]),
+        _ => panic!("Expected a 10-bit fixture profile"),
+    };
+    let mut args = [
         "-hide_banner",
         "-nostdin",
         "-v",
@@ -97,7 +109,7 @@ async fn capture_main10(cli: &Cli, path: &Path) {
         "-frames:v",
         "6",
         "-c:v",
-        "libx265",
+        encoder,
         "-threads",
         "2",
         "-pix_fmt",
@@ -111,14 +123,14 @@ async fn capture_main10(cli: &Cli, path: &Path) {
         "-color_range",
         "tv",
         "-preset",
-        "ultrafast",
+        preset,
         "-vf",
         "setparams=range=limited:color_primaries=bt709:color_trc=bt709:colorspace=bt709",
-        "-x265-params",
-        "colorprim=bt709:transfer=bt709:colormatrix=bt709:range=limited",
-        path.to_str().unwrap(),
     ]
-    .map(String::from);
+    .map(String::from)
+    .to_vec();
+    args.extend(setting.map(String::from));
+    args.push(path.to_str().unwrap().into());
     nw_platform::process::run(
         &cli.components.join("ffmpeg"),
         &args,
@@ -135,32 +147,49 @@ async fn verify_main10(
     root: &Path,
     stdio: &RunningService<RoleClient, ()>,
     mut register: Request,
-) -> Value {
-    let source = root.join("hevc-main10.mkv");
-    capture_main10(cli, &source).await;
+    main10: nvdec::Profile,
+) -> (Value, Request) {
+    let (cli_profile, eight_bit, probe_labels) = match main10 {
+        nvdec::Profile::HevcMain10Matroska => (
+            "hevc-main10",
+            nvdec::Profile::HevcMainMatroska,
+            [json!("Main 10"), json!("2"), json!(2)],
+        ),
+        nvdec::Profile::Av1Main10Matroska => (
+            "av1-main10",
+            nvdec::Profile::Av1MainMatroska,
+            [json!("Main"), json!("0"), json!(0)],
+        ),
+        _ => panic!("Expected a 10-bit fixture profile"),
+    };
+    let source = root.join(format!("{cli_profile}.mkv"));
+    capture_main10(cli, &source, main10).await;
     register.params = json!({"path":source});
-    register.idempotency_key = Some("nvdec-transport-source-main10".into());
+    register.idempotency_key = Some(format!("nvdec-transport-source-{cli_profile}"));
     let registered = mcp(stdio, &register).await;
     assert_eq!(registered["ok"], true, "{registered}");
     let asset: Asset = serde_json::from_value(registered["result"].clone()).unwrap();
-    let main10 = nvdec::Profile::HevcMain10Matroska;
     assert_eq!(nvdec::Profile::for_source(&asset, 0).unwrap(), main10);
+    assert_eq!(main10.decoded_surface(), nvdec::Surface::CudaP010le);
+    assert_eq!(eight_bit.decoded_surface(), nvdec::Surface::CudaNv12);
     assert_eq!(
         main10.source_bytes(&asset, 0).unwrap(),
         std::fs::metadata(&source).unwrap().len()
     );
     assert_eq!(
-        nvdec::Profile::HevcMainMatroska
-            .source_bytes(&asset, 0)
-            .unwrap_err()
-            .code,
+        eight_bit.source_bytes(&asset, 0).unwrap_err().code,
         "VIDEO_DECODE_UNSUPPORTED"
     );
-    for label in [json!("Main 10"), json!("2"), json!(2)] {
+    for label in probe_labels {
         assert!(main10.accepts_probe_profile(&label));
     }
+    let wrong_profile = if main10 == nvdec::Profile::HevcMain10Matroska {
+        "Main"
+    } else {
+        "High"
+    };
     for (field, value) in [
-        ("profile", json!("Main")),
+        ("profile", json!(wrong_profile)),
         ("pix_fmt", json!("yuv420p12le")),
         ("field_order", json!("tt")),
         ("color_transfer", json!("smpte2084")),
@@ -173,6 +202,25 @@ async fn verify_main10(
         );
         assert!(nvdec::Profile::for_source(&wrong, 0).is_err());
     }
+    if main10 == nvdec::Profile::Av1Main10Matroska {
+        let detail = &asset.probe.stream_details[&0];
+        assert!(main10.accepts_probe_details(detail));
+        for invalid in [
+            "av01.0.00M.08.0.110.01.01.01.0",
+            "av01.0.00M.12.0.110.01.01.01.0",
+            "av01.0.00M.10.0.110.09.01.01.0",
+            "av01.0.00M.10.0.110.01.01.01.1",
+        ] {
+            let mut wrong = asset.clone();
+            wrong.probe.stream_details.get_mut(&0).unwrap()["mime_codec_string"] = json!(invalid);
+            assert!(nvdec::Profile::for_source(&wrong, 0).is_err());
+        }
+        let args = vec!["-c:v".into(), "av1".into()];
+        assert_ne!(
+            main10.graph_sha256(&args).unwrap(),
+            eight_bit.graph_sha256(&args).unwrap()
+        );
+    }
 
     let (cpu, status) = typed_cli(cli, &asset, false, false).await;
     assert_eq!(status, 0, "{cpu}");
@@ -182,7 +230,7 @@ async fn verify_main10(
     let rgba = STANDARD.decode(&frame.rgba_base64).unwrap();
     assert_eq!(rgba.len(), preview::RGBA_BYTES);
 
-    // The hosted Linux owner reaches the platform gate with authentic Main 10 media.
+    // The hosted Linux owner reaches the platform gate with authentic 10-bit media.
     let (required, status) = cli
         .human(&[
             "media",
@@ -194,7 +242,7 @@ async fn verify_main10(
             "--gpu-device",
             DEVICE,
             "--gpu-profile",
-            "hevc-main10",
+            cli_profile,
         ])
         .await;
     assert_eq!(
@@ -203,8 +251,24 @@ async fn verify_main10(
         "{required}"
     );
     assert_eq!(required["error"]["code"], "GPU_ROUTE_UNAVAILABLE");
-    json!({"source_sha256":asset.identity.sha256, "cpu_rgba_sha256":hash(&rgba),
-        "required_error_code":required["error"]["code"]})
+    let input = FrameInput {
+        asset_id: asset.id,
+        stream_index: 0,
+        frame: 0,
+        compute: Some(nvdec::ComputePolicy::required_profile(DEVICE, main10).unwrap()),
+    };
+    let mut request = Request::query(COMMAND, serde_json::to_value(input).unwrap());
+    request.request_id = format!("guarded-nvdec-transport-{cli_profile}");
+    let response = mcp(stdio, &request).await;
+    assert_eq!(response["error"]["code"], "PERMISSION_DENIED");
+    (
+        json!({
+            "source_sha256":asset.identity.sha256,
+            "cpu_rgba_sha256":hash(&rgba),
+            "required_error_code":required["error"]["code"],
+        }),
+        request,
+    )
 }
 
 async fn mcp(peer: &RunningService<RoleClient, ()>, request: &Request) -> Value {
@@ -336,7 +400,22 @@ pub(super) async fn verify(directory: &Path) {
     let registered = mcp(&stdio, &register).await;
     assert_eq!(registered["ok"], true, "{registered}");
     assert!(registered["receipt_id"].is_string());
-    let main10 = verify_main10(&cli, &root, &stdio, register).await;
+    let (hevc_main10, hevc_required) = verify_main10(
+        &cli,
+        &root,
+        &stdio,
+        register.clone(),
+        nvdec::Profile::HevcMain10Matroska,
+    )
+    .await;
+    let (av1_main10, av1_required) = verify_main10(
+        &cli,
+        &root,
+        &stdio,
+        register,
+        nvdec::Profile::Av1Main10Matroska,
+    )
+    .await;
     let asset: Asset = serde_json::from_value(registered["result"].clone()).unwrap();
     let profile = &asset.probe.stream_details[&0]["profile"];
     assert_eq!(H264Profile::from_probe(profile), Some(H264Profile::High));
@@ -433,6 +512,10 @@ pub(super) async fn verify(directory: &Path) {
     command.args(["bridge", "--native-owner"]);
     let owner = ().serve(TokioChildProcess::new(command).unwrap()).await.unwrap();
     assert_eq!(mcp(&owner, &required).await, owner_error);
+    for request in [&hevc_required, &av1_required] {
+        let response = mcp(&owner, request).await;
+        assert_eq!(response["error"], owner_error["error"]);
+    }
     assert_same_response(mcp(&owner, &cpu).await, baseline.clone());
     owner.cancel().await.unwrap();
 
@@ -446,7 +529,7 @@ pub(super) async fn verify(directory: &Path) {
     let (guarded, status) = typed_cli(&cli, &asset, true, true).await;
     assert_eq!(status, exit, "{guarded}");
     assert_same_response(guarded, scoped_error.clone());
-    for selected in ["hevc-main", "hevc-main10", "av1-main"] {
+    for selected in ["hevc-main", "hevc-main10", "av1-main", "av1-main10"] {
         let (guarded, status) = cli
             .human(&[
                 "--access-profile",
@@ -523,6 +606,13 @@ pub(super) async fn verify(directory: &Path) {
     );
     let http = ().serve(transport).await.unwrap();
     assert_eq!(mcp(&http, &required).await, scoped_error);
+    for request in [&hevc_required, &av1_required] {
+        assert_eq!(mcp(&http, request).await["error"], scoped_error["error"]);
+        assert_eq!(
+            direct_command(&client, &endpoint, &bearer, request).await["error"],
+            scoped_error["error"]
+        );
+    }
     assert!(
         mcp(&http, &cpu).await == cpu_reply,
         "Scoped MCP HTTP pixels differ"
@@ -547,7 +637,7 @@ pub(super) async fn verify(directory: &Path) {
             "owner_transports":["typed_cli","native_owner_stdio_mcp"],
             "scoped_transports":["typed_cli","stdio_mcp","streamable_http_mcp","canonical_http"],
             "registered_original_sha256":asset.identity.sha256,"shared_cpu_rgba_sha256":hash(&rgba),
-            "hevc_main10":main10,
+            "hevc_main10":hevc_main10,"av1_main10":av1_main10,
             "hardware_decode_exercised":false,"browser_ui_exercised":false
         })).unwrap()).unwrap();
 }

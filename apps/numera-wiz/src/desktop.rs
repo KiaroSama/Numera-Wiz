@@ -36,8 +36,21 @@ pub(super) async fn run(client: NativeClient) -> Result<()> {
     let task = tokio::spawn(async move {
         loop {
             tokio::time::sleep(std::time::Duration::from_secs(15)).await;
-            if heartbeat.client_lease(&heartbeat_id, false).await.is_err() {
-                break;
+            if let Err(error) = heartbeat.client_lease(&heartbeat_id, false).await {
+                if error
+                    .downcast_ref::<nw_domain::DomainError>()
+                    .is_some_and(|error| {
+                        matches!(
+                            error.code.as_str(),
+                            "OWNER_IDENTITY_CONFLICT"
+                                | "OWNER_VERSION_CONFLICT"
+                                | "PERMISSION_DENIED"
+                        )
+                    })
+                {
+                    break;
+                }
+                tracing::debug!("Native editor lease renewal will retry");
             }
         }
     });
@@ -150,20 +163,22 @@ impl nw_ui::CommandClient for NativeUiClient {
             reply(Err("File selection cancelled".into()));
             return;
         };
-        let limit = nw_domain::projects::captions::MAX_BYTES;
-        let result = (|| {
-            let mut bytes = Vec::new();
-            std::fs::File::open(path)
-                .map_err(|error| error.to_string())?
-                .take((limit + 1) as u64)
-                .read_to_end(&mut bytes)
-                .map_err(|error| error.to_string())?;
-            if bytes.len() > limit {
-                return Err("SubRip document exceeds 12 KiB".into());
-            }
-            String::from_utf8(bytes).map_err(|_| "SubRip document must use UTF-8".into())
-        })();
-        reply(result);
+        self.runtime.spawn_blocking(move || {
+            let limit = nw_domain::projects::captions::MAX_BYTES;
+            let result = (|| {
+                let mut bytes = Vec::new();
+                std::fs::File::open(path)
+                    .map_err(|error| error.to_string())?
+                    .take((limit + 1) as u64)
+                    .read_to_end(&mut bytes)
+                    .map_err(|error| error.to_string())?;
+                if bytes.len() > limit {
+                    return Err("SubRip document exceeds 12 KiB".into());
+                }
+                String::from_utf8(bytes).map_err(|_| "SubRip document must use UTF-8".into())
+            })();
+            reply(result);
+        });
     }
     fn save_artifact(
         &self,

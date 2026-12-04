@@ -3,7 +3,9 @@ mod relay;
 #[cfg(windows)]
 #[path = "support/seekable.rs"]
 mod seekable;
+use nw_platform::process::{AsyncChunkSink, SinkFuture, StreamLimits};
 use std::{path::Path, time::Duration};
+use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
 fn fixture() -> &'static Path {
     Path::new(env!("CARGO_BIN_EXE_nw-process-fixture"))
@@ -141,7 +143,63 @@ async fn rejected_streamed_stdout_terminates_and_reaps_the_producer() {
     assert_eq!(result.code, "RESOURCE_LIMIT");
     assert!(start.elapsed() < Duration::from_secs(8));
     relay::sinks(fixture()).await;
+    dropped_request_stops_a_pending_sink().await;
 }
+
+struct PendingFinish {
+    entered: Option<oneshot::Sender<()>>,
+    dropped: Option<oneshot::Sender<()>>,
+}
+
+impl AsyncChunkSink for PendingFinish {
+    fn write<'a>(&'a mut self, _bytes: &'a [u8]) -> SinkFuture<'a> {
+        Box::pin(async { Ok(()) })
+    }
+
+    fn finish(&mut self) -> SinkFuture<'_> {
+        let _ = self.entered.take().unwrap().send(());
+        Box::pin(std::future::pending())
+    }
+}
+
+impl Drop for PendingFinish {
+    fn drop(&mut self) {
+        let _ = self.dropped.take().unwrap().send(());
+    }
+}
+
+async fn dropped_request_stops_a_pending_sink() {
+    let (entered, ready) = oneshot::channel();
+    let (dropped, settled) = oneshot::channel();
+    let request = tokio::spawn(async move {
+        nw_platform::process::stream_with_sink(
+            fixture(),
+            &["flood".into()],
+            Duration::from_secs(10),
+            StreamLimits {
+                stdout_bytes: 2 * 1024 * 1024,
+                stderr_bytes: 4096,
+            },
+            Box::new(PendingFinish {
+                entered: Some(entered),
+                dropped: Some(dropped),
+            }),
+            CancellationToken::new(),
+        )
+        .await
+    });
+    tokio::time::timeout(Duration::from_secs(10), ready)
+        .await
+        .expect("fixture reached the sink")
+        .unwrap();
+    request.abort();
+    assert!(request.await.unwrap_err().is_cancelled());
+    tokio::time::timeout(Duration::from_secs(2), settled)
+        .await
+        .expect("pending sink dropped after caller cancellation")
+        .unwrap();
+}
+
 #[tokio::test]
 async fn launch_failure_and_child_failure_remain_distinct() {
     let _relay_guard = relay::RELAY_CASE_GATE.lock().await;

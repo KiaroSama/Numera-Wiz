@@ -126,7 +126,10 @@ pub fn plan_digest(plan: &Plan) -> Result<String> {
 #[cfg(test)]
 mod tag_tests {
     use super::*;
-    use crate::{muxing::verify_tags, output_profile::OutputProfile};
+    use crate::{
+        muxing::{verify_output_stream_tags, verify_tags},
+        output_profile::OutputProfile,
+    };
     use nw_domain::{
         mux::{self, CleanAction},
         records::Asset,
@@ -283,6 +286,40 @@ mod tag_tests {
                 assert!(verify_tags(&empty, &expected, "Stream", false, profile).is_err());
             }
         }
+        let expected = mux::Stream {
+            index: 0,
+            kind: mux::StreamKind::Audio,
+            codec: "aac".into(),
+            tags: BTreeMap::from([("language".into(), "fas".into())]),
+            dispositions: Default::default(),
+        };
+        let primary_time = "2024-01-02T03:04:05.000000Z";
+        let other_time = "2023-07-06T14:30:00.000000Z";
+        let avc = OutputProfile::IsoMp4AvcAppend;
+        let mut observed = expected.clone();
+        observed
+            .tags
+            .insert("creation_time".into(), primary_time.into());
+        assert!(verify_output_stream_tags(&expected, &observed, avc, Some(primary_time)).is_ok());
+        assert!(verify_output_stream_tags(&expected, &observed, avc, None).is_err());
+        assert!(verify_output_stream_tags(&expected, &observed, avc, Some(other_time)).is_err());
+        assert!(
+            verify_output_stream_tags(
+                &expected,
+                &observed,
+                OutputProfile::IsoMp4Mpeg4,
+                Some(primary_time),
+            )
+            .is_err()
+        );
+        let mut authored = expected.clone();
+        authored
+            .tags
+            .insert("creation_time".into(), other_time.into());
+        assert!(verify_output_stream_tags(&authored, &observed, avc, Some(primary_time)).is_err());
+        assert!(verify_output_stream_tags(&authored, &authored, avc, Some(primary_time)).is_ok());
+        observed.tags.insert("comment".into(), "unexpected".into());
+        assert!(verify_output_stream_tags(&expected, &observed, avc, Some(primary_time)).is_err());
     }
     #[test]
     fn only_matroska_undefined_stream_language_has_the_declared_omission() {

@@ -8,6 +8,8 @@ pub enum PreviewGpuProfile {
     #[value(name = "hevc-main10")]
     HevcMain10,
     Av1Main,
+    #[value(name = "av1-main10")]
+    Av1Main10,
 }
 
 impl From<PreviewGpuProfile> for nw_domain::preview::nvdec::Profile {
@@ -17,6 +19,7 @@ impl From<PreviewGpuProfile> for nw_domain::preview::nvdec::Profile {
             PreviewGpuProfile::HevcMain => Self::HevcMainMatroska,
             PreviewGpuProfile::HevcMain10 => Self::HevcMain10Matroska,
             PreviewGpuProfile::Av1Main => Self::Av1MainMatroska,
+            PreviewGpuProfile::Av1Main10 => Self::Av1Main10Matroska,
         }
     }
 }

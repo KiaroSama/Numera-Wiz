@@ -10,13 +10,45 @@ pub(super) struct ObservedReport {
     pub(super) expected_revision: Option<String>,
     pub(super) contribution_input: Option<Value>,
 }
+impl ObservedReport {
+    pub(super) fn is_project_read(&self) -> bool {
+        is_project_read(&self.command_id)
+    }
+
+    pub(super) fn succeeded(&self) -> bool {
+        self.status == 200 && self.response["ok"] == true
+    }
+}
+
+fn is_project_read(command: &str) -> bool {
+    matches!(command, "projects.inspect" | "sequences.inspect")
+}
+
 #[derive(Default)]
 pub(super) struct ObservedState {
     responses: std::collections::VecDeque<ObservedReport>,
     pub(super) projects: bool,
     pub(super) project_reads: u64,
+    pub(super) project_overflow: bool,
     pub(super) discovery: bool,
 }
+
+impl ObservedState {
+    pub(super) fn assert_project_evidence_complete(&self) {
+        assert!(
+            !self.project_overflow,
+            "Project observer responses exceeded the original eight slots"
+        );
+        assert!(
+            !self.iter().any(|response| matches!(
+                response.command_id.as_str(),
+                nw_domain::projects::clip_participation::COMMAND | "history.undo"
+            )),
+            "A second completion followed the observed browser edit"
+        );
+    }
+}
+
 impl std::ops::Deref for ObservedState {
     type Target = std::collections::VecDeque<ObservedReport>;
     fn deref(&self) -> &Self::Target {
@@ -109,11 +141,7 @@ async fn observe_reports(
     let result = nw_domain::commands::decode_json(&bytes).expect("Observed report JSON");
     {
         let mut reports = reports.lock().await;
-        let project_read = projects_enabled
-            && matches!(
-                command_id.as_str(),
-                "projects.inspect" | "sequences.inspect"
-            );
+        let project_read = projects_enabled && is_project_read(&command_id);
         if project_read {
             reports.project_reads = reports
                 .project_reads
@@ -121,6 +149,7 @@ async fn observe_reports(
                 .expect("Project observer ordinal exhausted");
         }
         let retain = !project_read
+            || status != 200
             || result["ok"] != true
             || result["result"]["projection"] == "summary"
             || result["result"]["entity"]["kind"] == "source_binding"
@@ -130,12 +159,10 @@ async fn observe_reports(
             ) && result["result"]["items"]
                 .as_array()
                 .is_some_and(Vec::is_empty));
-        if retain {
+        if retain && reports.len() == 8 && projects_enabled {
+            reports.project_overflow = true;
+        } else if retain {
             if reports.len() == 8 {
-                assert!(
-                    !projects_enabled,
-                    "Project observer responses were not drained within the original eight slots"
-                );
                 reports.pop_front();
             }
             reports.push_back(ObservedReport {

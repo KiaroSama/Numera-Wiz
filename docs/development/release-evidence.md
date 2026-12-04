@@ -63,11 +63,14 @@ pixel fidelity bounds. The owner harness and protected importer both verify
 the prepared inputs before relying on the resulting receipt. The runtime
 command plan has a separate digest.
 
-The same document records `product_plan_preparation` for the CPU reference
-and the required-GPU refusal. It uses the product plan's identity and case
-fields and hashes the two exact recipes together by case ID. The bundle
-still lists the other 19 required inputs as pending, including the complete
-desktop startup case. This section records preparation before any owner run.
+The same document records `product_plan_preparation` for the CPU reference,
+the required-GPU refusal and five packaged first-frame NVDEC recipes. The
+NVDEC inputs bind the prepared source fixture, reviewed graph and strict
+decode profiles for H.264 8-bit, HEVC Main 8-bit, HEVC Main 10 and AV1 Main
+at 8 and 10 bits. The input document stores an individual recipe digest
+for each NVDEC case and hashes all seven full recipes by case ID. The 14
+pending inputs include complete desktop startup. These digests identify
+the expected inputs before the owner run.
 
 The protected Windows x64 candidate job also runs this CPU-only reference on
 the verified package and prepared H.264 fixture. It retains
@@ -232,6 +235,7 @@ fixture and its printed lowercase SHA-256 with a colon.
 | `hevc_8bit` | `PackagedHevcNvdecObservationSha256` | `owner-application-nvdec-hevc-observation.json` |
 | `hevc_10bit` | `PackagedHevcMain10NvdecObservationSha256` | `owner-application-nvdec-hevc-main10-observation.json` |
 | `av1_8bit` | `PackagedAv1NvdecObservationSha256` | `owner-application-nvdec-av1-observation.json` |
+| `av1_10bit` | `PackagedAv1Main10NvdecObservationSha256` | `owner-application-nvdec-av1-main10-observation.json` |
 
 The protected import checks the exact report against the candidate, prepared
 fixture, component decode and independently verified public device digest.

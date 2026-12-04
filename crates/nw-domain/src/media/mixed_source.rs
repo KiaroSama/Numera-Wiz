@@ -63,7 +63,7 @@ fn incompatible(message: &str) -> DomainError {
     DomainError::new("UNSUPPORTED_SOURCE_CLOCK", message)
 }
 
-fn clock(row: &serde_json::Value) -> Result<(Rational, Rational)> {
+fn clock(asset: &Asset, index: u32, row: &serde_json::Value) -> Result<(Rational, Rational)> {
     let base = row["time_base"]
         .as_str()
         .and_then(|value| value.split_once('/'))
@@ -80,11 +80,45 @@ fn clock(row: &serde_json::Value) -> Result<(Rational, Rational)> {
         ));
     }
     let time_base = Rational::new(i64::from(num), i64::from(den))?;
-    let start = row["start_pts"]
-        .as_i64()
-        .or_else(|| row["start_pts"].as_str()?.parse().ok())
-        .ok_or_else(|| incompatible("A registered stream has no exact original start tick"))?;
+    let start = match row.get("start_pts") {
+        Some(value) => value.as_i64().or_else(|| value.as_str()?.parse().ok()),
+        None if wave_pcm_sample_clock(asset, index, row, time_base) => Some(0),
+        None => None,
+    }
+    .ok_or_else(|| incompatible("A registered stream has no exact original start tick"))?;
     Ok((time_base, time_base.checked_mul(Rational::new(start, 1)?)?))
+}
+
+fn wave_pcm_sample_clock(
+    asset: &Asset,
+    index: u32,
+    row: &serde_json::Value,
+    time_base: Rational,
+) -> bool {
+    let [stream] = asset.probe.streams.as_slice() else {
+        return false;
+    };
+    // Native admission restricts the held WAVE demuxer to RIFF and RF64. For
+    // signed 16-bit PCM it timestamps data from sample zero, even when ffprobe
+    // omits the stream start. Broadcast WAVE time_reference is metadata.
+    asset.source_object.is_some()
+        && asset.probe.format == "wav"
+        && index == 0
+        && stream.index == index
+        && stream.kind == StreamKind::Audio
+        && stream.codec == "pcm_s16le"
+        && row["index"].as_u64() == Some(u64::from(index))
+        && row["codec_type"] == "audio"
+        && row["codec_name"] == "pcm_s16le"
+        && row["codec_tag"] == "0x0001"
+        && row["sample_fmt"] == "s16"
+        && row["bits_per_sample"].as_u64() == Some(16)
+        && time_base.numerator() == 1
+        && row["sample_rate"]
+            .as_str()
+            .and_then(|rate| rate.parse().ok())
+            == Some(time_base.denominator())
+        && declared_duration_ticks(asset, index).is_some()
 }
 
 fn asset_clock(asset: &Asset, selected_index: u32) -> Result<(Rational, Rational, Rational)> {
@@ -93,7 +127,7 @@ fn asset_clock(asset: &Asset, selected_index: u32) -> Result<(Rational, Rational
             asset.probe.stream_details.get(&index).ok_or_else(|| {
                 incompatible("A registered stream has no exact clock observation")
             })?;
-        clock(row)
+        clock(asset, index, row)
     };
     let (time_base, stream_start) = timing(selected_index)?;
     let mut asset_origin = stream_start;

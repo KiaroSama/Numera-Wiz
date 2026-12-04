@@ -39,7 +39,7 @@ use tokio::{
     io::{AsyncRead, AsyncReadExt},
     process::Command,
 };
-use tokio_util::sync::CancellationToken;
+use tokio_util::{sync::CancellationToken, task::AbortOnDropHandle};
 #[cfg(windows)]
 use windows_launch::{INHERITANCE_UNCERTAIN, acquire_launch_guard};
 #[cfg(windows)]
@@ -623,7 +623,7 @@ async fn run_with_stdin(
     let streamed = consumer.is_some();
     let sink_cancel = cancel.child_token();
     let reader_cancel = sink_cancel.clone();
-    let mut out_task = tokio::spawn(async move {
+    let mut out_task = AbortOnDropHandle::new(tokio::spawn(async move {
         let result = if let Some(consumer) = consumer {
             consume(stdout, consumer, reader_cancel).await
         } else {
@@ -635,8 +635,8 @@ async fn run_with_stdin(
             failed.cancel();
         }
         result
-    });
-    let mut err_task = tokio::spawn(capture(stderr, stderr_limit, true));
+    }));
+    let mut err_task = AbortOnDropHandle::new(tokio::spawn(capture(stderr, stderr_limit, true)));
     let result = tokio::select! {
         status=child.wait()=>status.map_err(|e|DomainError::new("PROCESS_WAIT_FAILED",e.to_string())),
         _=cancel.cancelled()=>{match terminate(&mut child).await {Ok(())=>Err(DomainError::new("CANCELLED","Owned process was cancelled and reaped")),Err(error)=>Err(error)}},

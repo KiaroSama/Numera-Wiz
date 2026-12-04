@@ -12,15 +12,17 @@ pub(super) async fn verify(fixture: &Fixture, id: &EntityId, gain: i16) {
             .store
             .project_read(fixture.project.as_str())
             .unwrap();
-        if gain != 0 {
-            let rows = read
-                .track_page(&payload.sequence_id, None, 16, 65536)
-                .unwrap();
-            let projected = rows
-                .items
-                .iter()
-                .find(|row| row["id"] == id.as_str())
-                .unwrap();
+        let rows = read
+            .track_page(&payload.sequence_id, None, 16, 65536)
+            .unwrap();
+        let projected = rows
+            .items
+            .iter()
+            .find(|row| row["id"] == id.as_str())
+            .unwrap();
+        if gain == 0 {
+            assert!(projected.get("gain_centidb").is_none());
+        } else {
             assert_eq!(projected["gain_centidb"], gain);
         }
         (payload, read.header().revision)

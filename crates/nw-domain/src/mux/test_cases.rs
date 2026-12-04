@@ -90,6 +90,27 @@ pub(super) fn index_zero_and_independent_attachments() {
             .iter()
             .any(|s| s.kind == StreamKind::Audio)
     );
+
+    let mut source = source;
+    let mut cover = stream(4, StreamKind::Video, "und");
+    cover
+        .dispositions
+        .extend(["attached_pic".into(), "default".into()]);
+    source.push(cover);
+    let mut strip = intent();
+    strip.preservation.dispositions = false;
+    let kept = resolve(&source, &strip).unwrap();
+    let cover = kept.streams.last().unwrap();
+    assert!(cover.attached_picture());
+    assert_eq!(cover.dispositions, BTreeSet::from(["attached_pic".into()]));
+    assert!(
+        kept.streams[..4]
+            .iter()
+            .all(|stream| stream.dispositions.is_empty())
+    );
+    strip.preservation.attached_pictures = false;
+    let removed = resolve(&source, &strip).unwrap();
+    assert!(removed.streams.iter().all(|stream| stream.index != 4));
 }
 pub(super) fn patches_use_original_language_and_last_explicit_field() {
     let source = vec![

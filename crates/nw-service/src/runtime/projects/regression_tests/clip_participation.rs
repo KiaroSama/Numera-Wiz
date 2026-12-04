@@ -114,9 +114,12 @@ pub(super) async fn cases() {
     assert!(accepted.ok, "{:?}", accepted.error);
     assert!(accepted.receipt_id.is_some());
     let result = accepted.result.as_ref().unwrap();
-    let changes: BTreeSet<EntityId> =
-        serde_json::from_value(result["changed_ids"].clone()).unwrap();
-    assert_eq!(changes, BTreeSet::from(observed.map(Clone::clone)));
+    let changes: Vec<EntityId> = serde_json::from_value(result["changed_ids"].clone()).unwrap();
+    assert_eq!(changes.len(), observed.len());
+    assert_eq!(
+        changes.into_iter().collect::<BTreeSet<_>>(),
+        BTreeSet::from(observed.map(Clone::clone))
+    );
     let expected = before_entities.map(|mut entity| {
         entity.enabled = !entity.enabled;
         entity.bytes().unwrap()

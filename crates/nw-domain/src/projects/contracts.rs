@@ -109,7 +109,8 @@ fn availability_relation(mut schema: Value) -> Value {
 
 fn query_definitions() -> Map<String, Value> {
     use super::authorization::{
-        BlockReason as Reason, PROJECT_TARGET_COMMANDS, ProjectAction, RequestGate, requirements,
+        BlockReason as Reason, PROJECT_TARGET_COMMANDS, ProjectAction, RequestGate, project_action,
+        requirements,
     };
     let mut defs = definitions();
     defs.insert("ProjectAvailabilityState".into(), availability_states());
@@ -181,14 +182,48 @@ fn query_definitions() -> Map<String, Value> {
             json!({"allOf":[reference(class),{"properties":{"command_id":{"const":command}}}]})
         })
         .collect();
-    defs.insert("ProjectAuthorization".into(), object([
+    let mut authorization = object([
         ("schema_version", json!({"const":1})),
         ("policy_revision", reference("Revision")),
         ("observed_project_revision", reference("Revision")),
         ("current_read", reference("ProjectCurrentRead")),
         ("current_edit", reference("ProjectCurrentEdit")),
-        ("actions", json!({"type":"array","prefixItems":actions,"items":false,"minItems":PROJECT_TARGET_COMMANDS.len(),"maxItems":PROJECT_TARGET_COMMANDS.len()})),
-    ]));
+        (
+            "actions",
+            json!({"type":"array","prefixItems":actions,"items":false,"minItems":PROJECT_TARGET_COMMANDS.len(),"maxItems":PROJECT_TARGET_COMMANDS.len()}),
+        ),
+    ]);
+    let rights = [
+        (
+            "current_read",
+            ProjectAction::Read,
+            Reason::ProjectReadNotGranted,
+        ),
+        (
+            "current_edit",
+            ProjectAction::Edit,
+            Reason::ProjectEditNotGranted,
+        ),
+    ];
+    authorization["allOf"] = json!(rights.map(|(right, action, reason)| {
+        let contains = json!({"contains":{"const":reason}});
+        let action_reasons = |constraint: &Value| {
+            let entries = PROJECT_TARGET_COMMANDS.map(|command| {
+                if project_action(command) == Some(action) {
+                    json!({"properties":{"reasons":constraint}})
+                } else {
+                    json!({})
+                }
+            });
+            json!({"properties":{"actions":{"prefixItems":entries}}})
+        };
+        json!({
+            "if":{"properties":{(right):{"properties":{"reasons":{"minItems":1}}}}},
+            "then":action_reasons(&contains),
+            "else":action_reasons(&json!({"not":contains}))
+        })
+    }));
+    defs.insert("ProjectAuthorization".into(), authorization);
     defs
 }
 
@@ -437,7 +472,13 @@ fn entity_definitions(defs: &mut Map<String, Value>) {
         defs.get_mut(name).expect("Label target definition")["properties"]["label_id"] =
             color_label();
     }
-    defs.insert("OpaqueEntity".into(), opaque_entity(false));
+    let mut opaque = opaque_entity(false);
+    opaque["properties"]["label_id"] = color_label();
+    // A supported version 2 clip can retain its label when its semantics are read-only.
+    opaque["dependentSchemas"] = json!({"label_id":{"properties":{
+        "kind":{"const":"clip"},"kind_version":{"const":2},"envelope_version":{"const":1}
+    }}});
+    defs.insert("OpaqueEntity".into(), opaque);
     let mut marker = extend(
         entity_common(json!({"const":"sequence_marker"}), true),
         [

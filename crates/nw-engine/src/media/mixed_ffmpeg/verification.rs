@@ -1,6 +1,8 @@
 //! Verify, retain and publish a reviewed mixed media artifact.
 use super::*;
 
+mod pcm_clock;
+
 impl Engine {
     /// Compose verified normalized inputs into one owned candidate. The caller
     /// commits its independent signal proof before attempting publication.
@@ -49,10 +51,20 @@ impl Engine {
         }
         validate_staged_inputs(&plan.payload.sources, assets, staged, &cancel).await?;
         workspace.revalidate()?;
+        let clocks = self
+            .measure_picture_clocks(
+                (&plan.payload.capture, &plan.payload.graph.video),
+                &plan.payload.sources,
+                assets,
+                staged,
+                remaining,
+                &cancel,
+            )
+            .await?;
         let MixedFiltergraph {
             script,
             audio_extents,
-        } = mixed_filtergraph(plan, assets)?;
+        } = mixed_filtergraph(plan, assets, &clocks)?;
         self.verify_mixed_extents(staged, audio_extents, remaining, &cancel)
             .await?;
         let file = tempfile::Builder::new()
@@ -93,8 +105,10 @@ impl Engine {
         }
         args.extend(["-f", "matroska", "-fs"].map(String::from));
         args.extend([max_bytes.to_string(), files::path_text(file.path())?]);
-        let deadline = remaining()?;
-        let ticket = self.process_budget.acquire(&cancel).await?;
+        let (ticket, deadline) = self
+            .process_budget
+            .acquire_with_time(&cancel, remaining)
+            .await?;
         let run = process::run(
             Path::new(&self.ffmpeg.path),
             &args,
@@ -271,6 +285,14 @@ impl Engine {
                 stage.path(),
                 stage.stage.as_file().try_clone().map_err(files::io_error)?,
             )?;
+            self.verify_staged_pcm_clock(
+                &source,
+                &extent,
+                stage.clock.offset_seconds().unwrap_or(0),
+                &remaining,
+                cancel,
+            )
+            .await?;
             let index = format!("0:{}", extent.index);
             let stop = format!("atrim=end_sample={}", extent.samples);
             let expected = extent

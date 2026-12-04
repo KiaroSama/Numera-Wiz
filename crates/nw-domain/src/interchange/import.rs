@@ -107,8 +107,8 @@ pub fn parse_cmx3600(input: EdlImportInput) -> Result<ImportedEdl> {
     let mut cuts = Vec::new();
     let mut used = BTreeSet::new();
     let rate = Rational::new(i64::from(fps), 1)?;
-    let mut canonical = input
-        .document
+    let canonical_input = input.document.replace("\r\n", "\n");
+    let mut canonical = canonical_input
         .starts_with(NUMERA_CMX_HEADER)
         .then(|| NUMERA_CMX_HEADER.to_owned());
     let mut canonical_sources = BTreeSet::new();
@@ -218,7 +218,7 @@ pub fn parse_cmx3600(input: EdlImportInput) -> Result<ImportedEdl> {
             "EDL requires at least one cut and every reel binding must be used",
         ));
     }
-    if canonical.as_deref() == Some(input.document.as_str()) {
+    if canonical.as_deref() == Some(canonical_input.as_str()) {
         for (cut, digest) in &mut cuts {
             if digest.is_some() {
                 cut.source_clock = Some(PlaceSourceClock::AssetRelative);

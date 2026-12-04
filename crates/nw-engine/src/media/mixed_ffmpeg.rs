@@ -7,6 +7,7 @@ mod held_preview;
 mod mix_peak;
 mod stage_clock;
 mod verification;
+use super::video_cadence::VideoCadence;
 use super::{
     BrowserSegment, Listing,
     browser_preview::{append_browser_audio, append_browser_output},
@@ -157,6 +158,8 @@ struct AudioExtent {
     index: usize,
     channels: u64,
     samples: u64,
+    sample_rate: u32,
+    stream_start: Rational,
 }
 
 struct MixedFiltergraph {
@@ -204,6 +207,118 @@ fn retain_preview_inputs(sidecar: tempfile::NamedTempFile, staged: Vec<StagedMix
             tracing::error!("Could not retain a preview composition input for process settlement");
         }
     }
+}
+
+type PictureClocks = BTreeMap<(usize, usize), VideoCadence>;
+
+impl Engine {
+    async fn measure_picture_clocks(
+        &self,
+        picture: (&MixedCapture, &[nw_domain::media::VideoSpan]),
+        sources: &[BoundSource],
+        assets: &[&Asset],
+        staged: &[StagedMixedInput],
+        remaining: impl Fn() -> Result<Duration>,
+        cancel: &CancellationToken,
+    ) -> Result<PictureClocks> {
+        let requests = compiler_graph::picture_clock_requests(picture, sources, assets)?;
+        let mut optional_budget = Duration::from_secs(3);
+        let mut clocks = BTreeMap::new();
+        for (input, (asset, stage)) in assets.iter().zip(staged).enumerate() {
+            for (ordinal, stream) in sources
+                .iter()
+                .filter(|stream| stream.asset_id == asset.id)
+                .enumerate()
+            {
+                let Some(&required) = requests.get(&(input, ordinal)) else {
+                    continue;
+                };
+                let budget = remaining()?;
+                let probe_budget = if required {
+                    budget
+                } else {
+                    budget
+                        .saturating_sub(Duration::from_secs(4))
+                        .min(optional_budget)
+                };
+                if !required && probe_budget < Duration::from_secs(1) {
+                    continue;
+                }
+                let started = Instant::now();
+                let time = || {
+                    probe_budget
+                        .checked_sub(started.elapsed())
+                        .filter(|left| !left.is_zero())
+                        .ok_or_else(|| {
+                            DomainError::new(
+                                "PROCESS_TIMEOUT",
+                                "Picture clock observation exceeded its admission deadline",
+                            )
+                        })
+                };
+                let observed = async {
+                    let path = Path::new(&asset.identity.path);
+                    let original =
+                        SourceStamp::capture_open_resolved(path, stage.original.try_clone_file()?)?;
+                    let (cadence, _) = self
+                        .original_video_cadence(
+                            asset,
+                            original,
+                            stream.stream_index,
+                            stream.time_base,
+                            time()?,
+                            cancel,
+                        )
+                        .await?;
+                    let carrier = SourceStamp::capture_open_resolved(
+                        stage.path(),
+                        stage.stage.as_file().try_clone().map_err(files::io_error)?,
+                    )?;
+                    let mut file = carrier.try_clone_file()?;
+                    file.rewind().map_err(files::io_error)?;
+                    let measured = self
+                        .measure_video_clock(
+                            admission::Input {
+                                file,
+                                demuxer: "nut",
+                            },
+                            &carrier,
+                            u32::try_from(ordinal)
+                                .map_err(|_| invalid("Invalid staged video ordinal"))?,
+                            time()?,
+                            cancel,
+                        )
+                        .await?;
+                    Ok::<_, DomainError>((cadence, measured))
+                }
+                .await;
+                if !required {
+                    optional_budget = optional_budget.saturating_sub(started.elapsed());
+                }
+                let (cadence, measured) = match observed {
+                    Ok(measured) => measured,
+                    Err(error) if !required && optional_clock_unavailable(&error) => {
+                        identities(self, cancel.clone()).await?;
+                        stage.revalidate(cancel).await?;
+                        continue;
+                    }
+                    Err(error) => return Err(error),
+                };
+                cadence.verify_carrier(measured, stage.clock.offset_seconds().unwrap_or(0))?;
+                clocks.insert((input, ordinal), cadence);
+            }
+        }
+        Ok(clocks)
+    }
+}
+
+fn optional_clock_unavailable(error: &DomainError) -> bool {
+    // Failed observation preserves the existing integral route. Custody,
+    // cancellation, resource quarantine and unsettled launches still fail.
+    matches!(
+        error.code.as_str(),
+        "UNSUPPORTED_SOURCE_CLOCK" | "PROCESS_TIMEOUT" | "INVALID_PROBE"
+    )
 }
 
 async fn validate_staged_inputs(
@@ -376,6 +491,18 @@ impl Engine {
             deadline,
             cancel,
         } = limits;
+        let started = Instant::now();
+        let remaining = || {
+            deadline
+                .checked_sub(started.elapsed())
+                .filter(|left| !left.is_zero())
+                .ok_or_else(|| {
+                    DomainError::new(
+                        "PROCESS_TIMEOUT",
+                        "Mixed input staging exceeded its deadline",
+                    )
+                })
+        };
         let first = streams
             .first()
             .ok_or_else(|| invalid("Mixed source has no reviewed streams"))?;
@@ -454,7 +581,10 @@ impl Engine {
         args.extend(["-f", "nut", "-fs"].map(String::from));
         args.extend([max_bytes.to_string(), path]);
         identities(self, cancel.clone()).await?;
-        let ticket = self.process_budget.acquire(&cancel).await?;
+        let (ticket, deadline) = self
+            .process_budget
+            .acquire_with_time(&cancel, remaining)
+            .await?;
         let result = process::run_readonly(
             Path::new(&self.ffmpeg.path),
             &args,
@@ -474,7 +604,7 @@ impl Engine {
         }
         workspace.revalidate()?;
         identities(self, cancel.clone()).await?;
-        blocking(move || {
+        let staged = blocking(move || {
             source.revalidate()?;
             let file = stage.as_file();
             file.sync_all().map_err(files::io_error)?;
@@ -497,6 +627,8 @@ impl Engine {
                 clock,
             })
         })
-        .await
+        .await?;
+        remaining()?;
+        Ok(staged)
     }
 }

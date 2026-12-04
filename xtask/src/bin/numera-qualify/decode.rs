@@ -112,6 +112,7 @@ async fn probe(ffprobe: &Path, input: &Path, case: &Case, frames: usize) -> Resu
         "hevc_8bit" => Some(nvdec::Profile::HevcMainMatroska),
         "hevc_10bit" => Some(nvdec::Profile::HevcMain10Matroska),
         "av1_8bit" => Some(nvdec::Profile::Av1MainMatroska),
+        "av1_10bit" => Some(nvdec::Profile::Av1Main10Matroska),
         _ => None,
     };
     ensure!(
@@ -361,7 +362,7 @@ pub(super) fn load_fixtures(root: &Path, candidate: &str, expected: &str) -> Res
     Ok(rows.clone())
 }
 
-async fn main10_first_frame(ffmpeg: &Path, input: &Path) -> Result<String> {
+async fn high_depth_first_frame(ffmpeg: &Path, case: &Case, input: &Path) -> Result<String> {
     let filter = concat!(
         "trim=start_frame=0:end_frame=1,setpts=PTS-STARTPTS,",
         "scale=160:90:force_original_aspect_ratio=decrease:force_divisible_by=2:reset_sar=1,",
@@ -380,7 +381,7 @@ async fn main10_first_frame(ffmpeg: &Path, input: &Path) -> Result<String> {
         "-threads",
         "2",
         "-c:v",
-        "hevc",
+        case.cpu_decoder,
         "-i",
         path_text(input)?,
         "-map",
@@ -536,9 +537,9 @@ pub(super) async fn exercise(
                 &fixture["encoded"]["sha256"],
             )
             .await?;
-            if case.id == "hevc_10bit" {
+            if case.depth == 10 {
                 ensure!(
-                    preview == main10_first_frame(runtime.ffmpeg, &input).await?,
+                    preview == high_depth_first_frame(runtime.ffmpeg, case, &input).await?,
                     "Main 10 application pixels differ from the direct component first frame"
                 );
             }

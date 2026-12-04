@@ -9,7 +9,7 @@ use nw_platform::{files::SourceStamp, process};
 use std::{
     io::{Cursor, Seek, Write},
     path::{Path, PathBuf},
-    time::Duration,
+    time::{Duration, Instant},
 };
 use tokio_util::sync::CancellationToken;
 
@@ -301,7 +301,7 @@ impl Engine {
             source,
             stream_index,
             FrameSelection::Index(frame),
-            format,
+            (format, Duration::from_secs(15)),
             cancel,
         )
         .await
@@ -314,7 +314,7 @@ impl Engine {
         binding: &BoundSource,
         at: Rational,
         cancel: CancellationToken,
-    ) -> Result<Vec<u8>> {
+    ) -> Result<(Vec<u8>, Rational)> {
         if binding.media_kind != TrackKind::Video
             || binding.asset_id != asset.id
             || binding.content_sha256 != asset.identity.sha256
@@ -326,28 +326,71 @@ impl Engine {
                 "Timeline frame requires the bound original video stream",
             ));
         }
+        let started = Instant::now();
+        let left = || {
+            Duration::from_secs(15)
+                .checked_sub(started.elapsed())
+                .filter(|left| !left.is_zero())
+                .ok_or_else(|| {
+                    DomainError::new("PROCESS_TIMEOUT", "Preview exceeded its total budget")
+                })
+        };
         let point = binding.asset_origin.checked_add(at)?;
-        let tick = point.checked_mul(Rational::new(
+        if point < binding.stream_start {
+            return Err(timing_unavailable());
+        }
+        let from_tick = Rational::new(
             binding.time_base.denominator(),
             binding.time_base.numerator(),
-        )?)?;
-        if point < binding.stream_start || tick.denominator() != 1 || tick.numerator() == i64::MAX {
-            return Err(DomainError::new(
-                "FRAME_UNAVAILABLE",
-                "No exact original video tick covers the selected timeline point",
-            ));
+        )?;
+        let target = point.checked_mul(from_tick)?;
+        if target.denominator() == 1 && target.numerator() < i64::MAX {
+            let exact_source = SourceStamp::capture_open_resolved(
+                Path::new(&asset.identity.path),
+                source.try_clone_file()?,
+            )?;
+            let exact = self
+                .preview_selected_frame(
+                    asset,
+                    exact_source,
+                    binding.stream_index,
+                    FrameSelection::OriginalTick(target.numerator()),
+                    (OutputKind::Raw, left()?),
+                    cancel.clone(),
+                )
+                .await;
+            match exact {
+                Ok(frame) => return Ok((frame.bytes, point)),
+                Err(error) if error.code == "FRAME_UNAVAILABLE" => (),
+                Err(error) => return Err(error),
+            }
         }
-        Ok(self
+        let (cadence, source) = self
+            .original_video_cadence(
+                asset,
+                source,
+                binding.stream_index,
+                binding.time_base,
+                left()?,
+                &cancel,
+            )
+            .await?;
+        let (_, selected) = cadence.covering(point)?;
+        let selected_tick = selected.checked_mul(from_tick)?;
+        if selected_tick.denominator() != 1 || selected_tick.numerator() == i64::MAX {
+            return Err(timing_unavailable());
+        }
+        let frame = self
             .preview_selected_frame(
                 asset,
                 source,
                 binding.stream_index,
-                FrameSelection::OriginalTick(tick.numerator()),
-                OutputKind::Raw,
+                FrameSelection::OriginalTick(selected_tick.numerator()),
+                (OutputKind::Raw, left()?),
                 cancel,
             )
-            .await?
-            .bytes)
+            .await?;
+        Ok((frame.bytes, selected))
     }
 
     async fn preview_selected_frame(
@@ -356,9 +399,10 @@ impl Engine {
         source: SourceStamp,
         stream_index: u32,
         selection: FrameSelection,
-        format: OutputKind,
+        output: (OutputKind, Duration),
         cancel: CancellationToken,
     ) -> Result<PreviewBuffer> {
+        let (format, deadline) = output;
         let phase = cancel.child_token();
         let request = self.decode_preview(
             asset,
@@ -371,7 +415,7 @@ impl Engine {
         tokio::pin!(request);
         tokio::select! {
             result = &mut request => result,
-            () = tokio::time::sleep(Duration::from_secs(15)) => {
+            () = tokio::time::sleep(deadline) => {
                 phase.cancel();
                 match request.await {
                     Err(error) if error.code != "CANCELLED" => Err(error),

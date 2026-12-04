@@ -31,6 +31,7 @@ pub(crate) const DECODE_CASES: [(&str, &str, usize); 5] = [
 pub(crate) struct PackagedNvdecCase {
     pub(crate) profile: nvdec::Profile,
     pub(crate) fixture_id: &'static str,
+    pub(crate) product_case_id: &'static str,
     pub(crate) case_id: &'static str,
     pub(crate) report: &'static str,
     pub(crate) graph_sha256: &'static str,
@@ -38,10 +39,11 @@ pub(crate) struct PackagedNvdecCase {
 
 pub(crate) const PACKAGED_NVDEC_SCOPE: &str = "packaged_application_nvdec_observation";
 pub(crate) const PACKAGED_NVDEC_CLOCK: [i64; FRAMES] = [0, 42, 83, 125, 167, 208];
-pub(crate) const PACKAGED_NVDEC_CASES: [PackagedNvdecCase; 4] = [
+pub(crate) const PACKAGED_NVDEC_CASES: [PackagedNvdecCase; 5] = [
     PackagedNvdecCase {
         profile: nvdec::Profile::H264Matroska,
         fixture_id: DECODE_CASES[0].0,
+        product_case_id: "application_nvdec_h264_8bit",
         case_id: "application_nvdec_h264_8bit_first_frame",
         report: "owner-application-nvdec-observation.json",
         graph_sha256: "116836157d6062c5f8d410fd8b679caf81eef6be73fc26486dc883f28720e81c",
@@ -49,6 +51,7 @@ pub(crate) const PACKAGED_NVDEC_CASES: [PackagedNvdecCase; 4] = [
     PackagedNvdecCase {
         profile: nvdec::Profile::HevcMainMatroska,
         fixture_id: DECODE_CASES[1].0,
+        product_case_id: "application_nvdec_hevc_8bit",
         case_id: "application_nvdec_hevc_main_8bit_first_frame",
         report: "owner-application-nvdec-hevc-observation.json",
         graph_sha256: "460b49a48a409547d07a7cc8dfd8eda26fb80552cc1ea0896bab489d276bd183",
@@ -56,6 +59,7 @@ pub(crate) const PACKAGED_NVDEC_CASES: [PackagedNvdecCase; 4] = [
     PackagedNvdecCase {
         profile: nvdec::Profile::Av1MainMatroska,
         fixture_id: DECODE_CASES[3].0,
+        product_case_id: "application_nvdec_av1_8bit",
         case_id: "application_nvdec_av1_main_8bit_first_frame",
         report: "owner-application-nvdec-av1-observation.json",
         graph_sha256: "7fe7529b361359978a862c24dca2736193c3f23f26cabd9a5eb9fdb97b962c9f",
@@ -63,9 +67,18 @@ pub(crate) const PACKAGED_NVDEC_CASES: [PackagedNvdecCase; 4] = [
     PackagedNvdecCase {
         profile: nvdec::Profile::HevcMain10Matroska,
         fixture_id: DECODE_CASES[2].0,
+        product_case_id: "application_nvdec_hevc_10bit",
         case_id: "application_nvdec_hevc_main10_10bit_first_frame",
         report: "owner-application-nvdec-hevc-main10-observation.json",
         graph_sha256: "a64e4ca7bd3ee98ce2aee165e470a498e1b8f5c7100926a9d95144b20dacec6d",
+    },
+    PackagedNvdecCase {
+        profile: nvdec::Profile::Av1Main10Matroska,
+        fixture_id: DECODE_CASES[4].0,
+        product_case_id: "application_nvdec_av1_10bit",
+        case_id: "application_nvdec_av1_main_10bit_first_frame",
+        report: "owner-application-nvdec-av1-main10-observation.json",
+        graph_sha256: "c58898e49be29878692b1726c4f3e955e6311bd9a4dc242f010bde45ec0bd2b1",
     },
 ];
 

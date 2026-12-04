@@ -26,7 +26,7 @@ pub enum NativeObjectKind {
     UnixDeviceInode,
     WindowsFileId128,
 }
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
 pub struct MediaProbe {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub probe_timeout: Option<crate::execution::DeadlinePolicy>,

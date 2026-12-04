@@ -50,10 +50,20 @@ impl Engine {
         )
         .await?;
         validate_staged_inputs(sources, assets, &staged, &cancel).await?;
+        let clocks = self
+            .measure_picture_clocks(
+                (capture, &graph.video),
+                sources,
+                assets,
+                &staged,
+                remaining,
+                &cancel,
+            )
+            .await?;
         let MixedFiltergraph {
             script,
             audio_extents,
-        } = compose_filtergraph(capture, &graph, sources, assets)?;
+        } = compose_filtergraph(capture, &graph, sources, assets, &clocks)?;
         self.verify_mixed_extents(&staged, audio_extents, remaining, &cancel)
             .await?;
         let (sidecar, args) = browser_program_invocation(workspace, &staged, script, None)?;
@@ -133,10 +143,20 @@ impl Engine {
         )
         .await?;
         validate_staged_inputs(sources, assets, &staged, &cancel).await?;
+        let clocks = self
+            .measure_picture_clocks(
+                (capture, &graph.video),
+                sources,
+                assets,
+                &staged,
+                remaining,
+                &cancel,
+            )
+            .await?;
         let MixedFiltergraph {
             script,
             audio_extents,
-        } = compose_filtergraph(capture, &graph, sources, assets)?;
+        } = compose_filtergraph(capture, &graph, sources, assets, &clocks)?;
         self.verify_mixed_extents(&staged, audio_extents, remaining, &cancel)
             .await?;
         let samples = nw_domain::preview::program_delivery::program_audio_boundary(capture.range)?;
@@ -237,10 +257,20 @@ impl Engine {
         )
         .await?;
         validate_staged_inputs(sources, assets, &staged, &cancel).await?;
+        let clocks = self
+            .measure_picture_clocks(
+                (capture, &graph.video),
+                sources,
+                assets,
+                &staged,
+                remaining,
+                &cancel,
+            )
+            .await?;
         let MixedFiltergraph {
             mut script,
             audio_extents,
-        } = compose_filtergraph(capture, &graph, sources, assets)?;
+        } = compose_filtergraph(capture, &graph, sources, assets, &clocks)?;
         self.verify_mixed_extents(&staged, audio_extents, remaining, &cancel)
             .await?;
         let NativePreviewProfile { width, height, .. } = profile;

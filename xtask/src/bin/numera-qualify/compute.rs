@@ -230,6 +230,7 @@ impl Queue<'_> {
         plan: &Plan,
         ffprobe: &Path,
     ) -> Result<Value> {
+        ensure!(job["id"] == job_id, "Native export job identity differs");
         let resource = format!("job-{job_id}");
         let manifest = self
             .request(&["artifacts", "manifest", "--artifact-id", &resource])
@@ -509,12 +510,15 @@ pub(super) async fn owner_outcome<T>(
         terminal = &mut service => (None, terminal),
     };
     let (status, closed) = witnessed_result(terminal)?;
-    fs::remove_file(stdin_path)?;
-    let observed =
-        observed.context("The candidate owner ended before the application cases completed")?;
-    ensure!(
-        matches!(status, Err(error) if error.code == "CANCELLED"),
-        "Could not confirm the candidate owner was cancelled"
-    );
-    Ok((observed, closed))
+    let observation = (|| {
+        fs::remove_file(stdin_path)?;
+        let observed =
+            observed.context("The candidate owner ended before the application cases completed")?;
+        ensure!(
+            matches!(status, Err(error) if error.code == "CANCELLED"),
+            "Could not confirm the candidate owner was cancelled"
+        );
+        observed
+    })();
+    Ok((observation, closed))
 }

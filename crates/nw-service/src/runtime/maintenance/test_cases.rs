@@ -85,14 +85,24 @@ pub(super) async fn actual_service_admission_receipts_owner_lock_and_selected_ge
             .phase,
         nw_domain::maintenance::MigrationPhase::Succeeded
     );
-    assert_eq!(
-        restarted.dispatch(owner.clone(), migrate).await.receipt_id,
-        accepted.receipt_id
+    assert!(
+        accepted
+            .receipt_id
+            .as_ref()
+            .is_some_and(|id| !id.is_empty())
     );
-    assert_eq!(
-        restarted.dispatch(owner, original).await.receipt_id,
-        accepted_before.receipt_id
+    assert!(
+        accepted_before
+            .receipt_id
+            .as_ref()
+            .is_some_and(|id| !id.is_empty())
     );
+    let replayed_migration = restarted.dispatch(owner.clone(), migrate).await;
+    assert!(replayed_migration.ok, "{:?}", replayed_migration.error);
+    assert_eq!(replayed_migration.receipt_id, accepted.receipt_id);
+    let replayed_original = restarted.dispatch(owner, original).await;
+    assert!(replayed_original.ok, "{:?}", replayed_original.error);
+    assert_eq!(replayed_original.receipt_id, accepted_before.receipt_id);
     let retained: AccessProfile = restarted.store.get("profile/retained").unwrap().unwrap();
     assert_eq!(profile_before.principal, retained.principal);
     assert_eq!(profile_before.revision, retained.revision);

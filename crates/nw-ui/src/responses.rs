@@ -53,7 +53,12 @@ impl WizApp {
             }
         } else {
             let current = match received.action {
-                Action::Intake => !self.projects.active,
+                Action::Intake => {
+                    self.waiting
+                        && !self.projects.active
+                        && !self.command_workspace.open
+                        && self.deferred.is_none()
+                }
                 Action::ProjectImportIntake(generation) => {
                     self.project_import_intake_current(generation)
                 }
@@ -256,7 +261,13 @@ impl WizApp {
                     self.select_asset(&asset, ctx);
                 }
                 Action::Intake => {
-                    self.mutate("assets.register", result, Action::Register, ctx);
+                    if response.request_id != "intake" {
+                        return Err("File intake returned an unexpected acknowledgement".into());
+                    }
+                    // The picker already passed the focus guard when it started.
+                    if let Some(request) = self.new_request("assets.register", result, None) {
+                        self.dispatch_mutation(request, Action::Register, ctx);
+                    }
                 }
                 Action::ProjectImportIntake(_) => {
                     self.receive_project_import_intake(result, receipt.as_deref())?;

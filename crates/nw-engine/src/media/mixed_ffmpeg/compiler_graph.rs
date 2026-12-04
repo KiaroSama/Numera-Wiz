@@ -107,20 +107,106 @@ impl<'a> Inputs<'a> {
 
 /// Produce only the application-owned filtergraph for a selected input order.
 /// The execution phase freezes input handles, demuxers and component identity.
-pub(super) fn mixed_filtergraph(plan: &MediaPlanV2, assets: &[&Asset]) -> Result<MixedFiltergraph> {
+pub(super) fn mixed_filtergraph(
+    plan: &MediaPlanV2,
+    assets: &[&Asset],
+    clocks: &PictureClocks,
+) -> Result<MixedFiltergraph> {
     plan.validate_hash()?;
     compose_filtergraph(
         &plan.payload.capture,
         &plan.payload.graph,
         &plan.payload.sources,
         assets,
+        clocks,
     )
+}
+
+pub(super) fn picture_clock_requests(
+    picture: (&MixedCapture, &[nw_domain::media::VideoSpan]),
+    sources: &[BoundSource],
+    assets: &[&Asset],
+) -> Result<BTreeMap<(usize, usize), bool>> {
+    let (capture, video) = picture;
+    let inputs = Inputs::new(capture, sources, assets)?;
+    let mut requests = BTreeMap::new();
+    for window in video.iter().filter_map(|span| span.window.as_ref()) {
+        let clip = inputs.clip(window.occurrence_id.as_str())?;
+        if !matches!(
+            &clip.source,
+            OccurrenceSource::Registered {
+                source_clock: Some(_),
+                ..
+            }
+        ) {
+            continue;
+        }
+        let (input, ordinal, asset, stream) = inputs.original(clip)?;
+        let stage_clock = inputs.stage_clocks[input];
+        let needs_measurement = |at| match stage_clock.picture_tick(stream, at) {
+            Ok(_) => Ok(false),
+            Err(error) if error.code == "UNSUPPORTED_SOURCE_CLOCK" => Ok(true),
+            Err(error) => Err(error),
+        };
+        let start_off_grid = needs_measurement(window.range.start)?;
+        let end_off_grid = needs_measurement(window.range.end)?;
+        let required = start_off_grid || end_off_grid;
+        if required
+            || short_cadence_candidate(asset, stream, clip.rate, capture.settings.frame_rate)
+        {
+            requests
+                .entry((input, ordinal))
+                .and_modify(|existing| *existing |= required)
+                .or_insert(required);
+        }
+    }
+    Ok(requests)
+}
+
+fn short_cadence_candidate(
+    asset: &Asset,
+    stream: &BoundSource,
+    speed: Rational,
+    sequence_rate: Rational,
+) -> bool {
+    // A reported rate can save an unnecessary probe. Only decoded frames can
+    // authorize the new sampling route.
+    let Some((num, den)) = asset
+        .probe
+        .stream_details
+        .get(&stream.stream_index)
+        .and_then(|details| details["r_frame_rate"].as_str())
+        .and_then(|rate| rate.split_once('/'))
+    else {
+        return false;
+    };
+    let reported = num
+        .parse()
+        .ok()
+        .zip(den.parse().ok())
+        .and_then(|(num, den)| Rational::new(num, den).ok());
+    asset
+        .identity
+        .bytes
+        .parse::<u64>()
+        .is_ok_and(|bytes| bytes <= 8 * 1024 * 1024)
+        && asset
+            .probe
+            .container_duration
+            .is_some_and(|duration| Rational::new(12, 1).is_ok_and(|limit| duration <= limit))
+        && reported.is_some_and(|rate| {
+            rate > Rational::ZERO
+                && rate
+                    .checked_mul(speed)
+                    .is_ok_and(|rate| rate != sequence_rate)
+        })
 }
 
 pub(super) fn compose_picture_chains(
     capture: &MixedCapture,
     video: &[nw_domain::media::VideoSpan],
     inputs: &Inputs<'_>,
+    clocks: &PictureClocks,
 ) -> Result<Vec<String>> {
     let (width, height) = (capture.settings.width, capture.settings.height);
     let rate = capture.settings.frame_rate;
@@ -156,15 +242,51 @@ pub(super) fn compose_picture_chains(
                 OccurrenceSource::SolidColor { rgb } => color(rgb),
                 OccurrenceSource::Registered { .. } => {
                     let (input, index, _, stream) = inputs.original(clip)?;
-                    let stage_clock = inputs.stage_clocks[input];
-                    let start = stage_clock.picture_tick(stream, window.range.start)?;
-                    let end = stage_clock.picture_tick(stream, window.range.end)?;
-                    let clock_num = stream.time_base.numerator();
-                    let clock_den = stream.time_base.denominator();
-                    let speed_num = clip.rate.numerator();
-                    let speed_den = clip.rate.denominator();
+                    let exact = || {
+                        let stage_clock = inputs.stage_clocks[input];
+                        let start = stage_clock.picture_tick(stream, window.range.start)?;
+                        let end = stage_clock.picture_tick(stream, window.range.end)?;
+                        let clock_num = stream.time_base.numerator();
+                        let clock_den = stream.time_base.denominator();
+                        let speed_num = clip.rate.numerator();
+                        let speed_den = clip.rate.denominator();
+                        Ok::<_, DomainError>(format!(
+                            "settb={clock_num}/{clock_den},trim=start_pts={start}:end_pts={end},setpts=(PTS-STARTPTS)*{speed_den}/{speed_num},fps={fps}:round=near"
+                        ))
+                    };
+                    let selection = if let Some(cadence) = clocks.get(&(input, index)) {
+                        let step = clip
+                            .rate
+                            .checked_mul(Rational::new(rate.denominator(), rate.numerator())?)?;
+                        let point = stream.asset_origin.checked_add(window.range.start)?;
+                        let last_frame = nw_domain::media_execution::exact(count)?
+                            .checked_sub(1)
+                            .ok_or_else(|| {
+                            invalid("Mixed picture span contains no output frame")
+                        })?;
+                        let (first, first_pts) = cadence.covering(point)?;
+                        let last_point = sample(point, step, last_frame)?;
+                        let (last, _) = cadence.covering(last_point)?;
+                        if first_pts == point && cadence.period == step {
+                            exact()?
+                        } else {
+                            let end = (last + 2).min(cadence.frames);
+                            let phase = sequence_phase(
+                                first_pts,
+                                point,
+                                cadence.period,
+                                step,
+                                end - first,
+                            )?;
+                            format!(
+                                "trim=start_frame={first}:end_frame={end},settb={clock},setpts={phase},fps={fps}:start_time=0:round=up"
+                            )
+                        }
+                    } else {
+                        exact()?
+                    };
                     format!(
-                        "[{input}:{index}]settb={clock_num}/{clock_den},trim=start_pts={start}:end_pts={end},setpts=(PTS-STARTPTS)*{speed_den}/{speed_num},fps={fps}:round=near,scale={width}:{height}:force_original_aspect_ratio=decrease:reset_sar=1,pad={width}:{height}:(ow-iw)/2:(oh-ih)/2:color=black,setsar=1,format=bgr0,format=bgra"
+                        "[{input}:{index}]{selection},scale={width}:{height}:force_original_aspect_ratio=decrease:reset_sar=1,pad={width}:{height}:(ow-iw)/2:(oh-ih)/2:color=black,setsar=1,format=bgr0,format=bgra"
                     )
                 }
             }
@@ -194,14 +316,52 @@ pub(super) fn compose_picture_chains(
     Ok(chains)
 }
 
+fn sample(origin: Rational, step: Rational, frame: u64) -> Result<Rational> {
+    let frame = i64::try_from(frame).map_err(|_| invalid("Picture sample count overflow"))?;
+    origin.checked_add(step.checked_mul(Rational::new(frame, 1)?)?)
+}
+
+fn sequence_phase(
+    source: Rational,
+    request: Rational,
+    period: Rational,
+    step: Rational,
+    frames: i64,
+) -> Result<String> {
+    let rate = Rational::new(step.denominator(), step.numerator())?;
+    let initial = source.checked_sub(request)?.checked_mul(rate)?;
+    let pitch = period.checked_mul(rate)?;
+    let first_den = i128::from(initial.denominator());
+    let next_den = i128::from(pitch.denominator());
+    let denominator = first_den * next_den;
+    let offset = i128::from(initial.numerator()) * next_den;
+    let stride = i128::from(pitch.numerator()) * first_den;
+    let limit = 1_i128 << 48;
+    if denominator >= limit
+        || offset.abs() >= limit
+        || stride >= limit
+        || offset.abs() + i128::from(frames) * stride + denominator >= limit
+    {
+        return Err(DomainError::new(
+            "UNSUPPORTED_SOURCE_CLOCK",
+            "Requested picture phase exceeds exact filter arithmetic",
+        ));
+    }
+    Ok(format!(
+        "floor(({offset}+N*{stride}+{})/{denominator})",
+        denominator - 1
+    ))
+}
+
 pub(super) fn compose_filtergraph(
     capture: &MixedCapture,
     graph: &MixedGraph,
     sources: &[BoundSource],
     assets: &[&Asset],
+    clocks: &PictureClocks,
 ) -> Result<MixedFiltergraph> {
     let inputs = Inputs::new(capture, sources, assets)?;
-    let mut chains = compose_picture_chains(capture, &graph.video, &inputs)?;
+    let mut chains = compose_picture_chains(capture, &graph.video, &inputs, clocks)?;
     let (audio, audio_extents) = compose_audio_chains(
         capture,
         graph,
@@ -273,6 +433,8 @@ pub(super) fn compose_audio_chains(
             index,
             channels,
             samples: end,
+            sample_rate: source_rate,
+            stream_start: stream.stream_start,
         });
         extent.samples = extent.samples.max(end);
         let delay = &span.start_sample;

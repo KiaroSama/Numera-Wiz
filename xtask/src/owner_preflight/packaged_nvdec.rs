@@ -106,7 +106,7 @@ fn validate_observation(
         ensure!(
             component["codec"] == case.profile.decoder()
                 && component["bit_depth"] == surface.bit_depth()
-                && (case.profile != nvdec::Profile::HevcMain10Matroska
+                && (surface.bit_depth() != 10
                     || (case
                         .profile
                         .accepts_probe_profile(&component["stream"]["profile"])

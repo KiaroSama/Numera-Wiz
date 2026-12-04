@@ -1413,13 +1413,16 @@ samples can coexist. The heuristic cannot establish the intended range.
 
 ```text
 numera-wiz media preview-frame --asset ID --stream 0 --frame 0 --gpu-device GPU-UUID --gpu-profile hevc-main
+numera-wiz media preview-frame --asset ID --stream 0 --frame 0 --gpu-device GPU-UUID --gpu-profile hevc-main10
 numera-wiz media preview-frame --asset ID --stream 0 --frame 0 --gpu-device GPU-UUID --gpu-profile av1-main
+numera-wiz media preview-frame --asset ID --stream 0 --frame 0 --gpu-device GPU-UUID --gpu-profile av1-main10
 ```
 
 The local Windows x64 owner can select the same profile through **NVIDIA
-decode** in the native Source preview. The HEVC and AV1 routes each accept
-one progressive, limited-range BT.709 Main 8-bit video stream in Matroska.
-AV1 requires that the bitstream declare the color information and 4:2:0 chroma.
+decode** in the native Source preview. The HEVC and AV1 routes accept one
+progressive, limited-range BT.709 4:2:0 stream in Matroska. HEVC Main and AV1
+Main at 8-bit use NV12. HEVC Main 10 and AV1 Main at 10-bit use P010. AV1
+requires matching depth, color, and chroma declarations in its sequence header.
 The original must fit within 1 MiB and 1920 × 1080 pixels with even dimensions. Omitting
 `--gpu-profile` retains the H.264 selection for `--gpu-device`. Omitting both
 options uses the normal CPU preview. A required NVIDIA request returns a

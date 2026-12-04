@@ -38,6 +38,19 @@ impl WizApp {
             .filter(|asset| self.selected.as_ref() == Some(&asset.id))
     }
     pub(super) fn select_asset(&mut self, asset: &Asset, ctx: &egui::Context) {
+        if self.selected.as_ref() == Some(&asset.id)
+            && self.asset_detail.as_ref().is_some_and(|previous| {
+                previous.id == asset.id
+                    && previous.creator == asset.creator
+                    && previous.identity == asset.identity
+                    && previous.source_object == asset.source_object
+                    && previous.probe == asset.probe
+            })
+        {
+            self.asset_detail = Some(Arc::new(asset.clone()));
+            ctx.request_repaint();
+            return;
+        }
         if self.asset_detail.as_ref().is_none_or(|previous| {
             previous.id != asset.id || previous.identity.sha256 != asset.identity.sha256
         }) {

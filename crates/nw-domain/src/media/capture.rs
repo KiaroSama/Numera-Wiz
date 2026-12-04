@@ -134,6 +134,7 @@ fn closed(entity: &EntityEnvelope, allow_mixed_semantics: bool) -> Result<()> {
                 "stream_index",
                 "media_kind",
                 "extent_verification",
+                "scene_range",
                 "source_clock",
                 "locked",
             ],

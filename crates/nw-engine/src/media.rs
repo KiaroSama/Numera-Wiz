@@ -21,6 +21,7 @@ pub use signal_scopes::RenderedScope;
 pub use signal_statistics::MeasuredSignal;
 mod stream_observations;
 pub(super) mod verification;
+mod video_cadence;
 mod video_range;
 mod volume;
 use super::{Engine, blocking};

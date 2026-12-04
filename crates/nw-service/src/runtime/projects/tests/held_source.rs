@@ -527,7 +527,13 @@ async fn linked_clock_axes(
             &retained_binding,
         )
         .unwrap();
-    let retained_bytes = retained_binding.bytes().unwrap();
+    let retained_bytes = {
+        let read = service.store.project_read(project).unwrap();
+        let stored = read.entity(&original_source).unwrap();
+        assert_eq!(stored.payload_json, retained_binding.payload_json);
+        assert_eq!(stored.payload_sha256, retained_binding.payload_sha256);
+        read.raw_entity(&original_source).unwrap().unwrap()
+    };
     failed(
         write(
             service,
