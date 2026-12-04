@@ -2,6 +2,7 @@
 mod arithmetic;
 mod channel_matrix;
 mod luma_range;
+mod minimax;
 
 use super::*;
 use nw_domain::projects::{
@@ -29,6 +30,7 @@ pub(in crate::projects) enum EffectEdit {
     AddTint,
     AddChannelMix,
     AddArithmetic,
+    AddMinimax,
     AddBoxBlur,
     AddHorizontalFlip,
     AddVerticalFlip,
@@ -163,6 +165,9 @@ impl EffectDraft {
                 enable_keys: keys, ..
             }
             | PictureEffect::Arithmetic {
+                enable_keys: keys, ..
+            }
+            | PictureEffect::Minimax {
                 enable_keys: keys, ..
             }
             | PictureEffect::BoxBlur {
@@ -365,6 +370,12 @@ impl EffectDraft {
                 arithmetic::controls(ui, operation, operands_rgb);
                 ui.checkbox(bypass, "Bypass");
             }
+            PictureEffect::Minimax {
+                settings, bypass, ..
+            } => {
+                minimax::controls(ui, settings);
+                ui.checkbox(bypass, "Bypass");
+            }
             PictureEffect::BoxBlur {
                 strength, bypass, ..
             } => {
@@ -561,6 +572,10 @@ impl WizApp {
                 "effects.add",
                 json!({"clip_id":id,"effect":arithmetic::initial()}),
             ),
+            EffectEdit::AddMinimax => (
+                "effects.add",
+                json!({"clip_id":id,"effect":minimax::initial()}),
+            ),
             EffectEdit::AddHorizontalFlip => (
                 "effects.add",
                 json!({"clip_id":id,"effect":PictureEffect::FlipHorizontal{
@@ -652,6 +667,9 @@ impl WizApp {
                             PictureEffect::Arithmetic { operation, .. } => {
                                 format!("Channel arithmetic ({})", operation.label())
                             }
+                            PictureEffect::Minimax { settings, .. } => {
+                                format!("Minimax ({})", settings.operation.label())
+                            }
                             PictureEffect::BoxBlur { strength, .. } => {
                                 format!("Box Blur ({})", strength.label())
                             }
@@ -731,6 +749,7 @@ impl WizApp {
                         ("Add box blur", EffectEdit::AddBoxBlur),
                         ("Add channel arithmetic", EffectEdit::AddArithmetic),
                         ("Add luma range", EffectEdit::AddLumaRange),
+                        ("Add Minimax", EffectEdit::AddMinimax),
                     ] {
                         if ui.add_enabled(can_add, egui::Button::new(label)).clicked() {
                             action = Some(edit);

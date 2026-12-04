@@ -5,7 +5,7 @@ use crate::{
     decode::{h264_pixels, h264_stream},
     nvenc::measure_mirror,
     overlap::{QualificationCharge, closure_receipt, witnessed_result},
-    preflight_contract::FRAMES,
+    preflight_contract::{FRAMES, NvencOutputBuffers, nvenc_output_buffers},
     windows::{hash_bytes, write_report},
 };
 use anyhow::{Context, Result, ensure};
@@ -40,7 +40,12 @@ fn private_args(review: &Reviewed, output: &Path) -> Result<Vec<String>> {
             && controls.iter().filter(|arg| arg.as_str() == "-y").count() == 1,
         "The reviewed command is outside the fixed component case"
     );
+    let log_level = controls
+        .windows(2)
+        .position(|pair| pair == ["-v", "error"])
+        .context("The reviewed command did not retain its diagnostic level")?;
     let mut args = controls.to_vec();
+    args[log_level + 1] = "repeat+info".into();
     for arg in &mut args {
         if arg == "-y" {
             *arg = "-n".into();
@@ -73,7 +78,7 @@ async fn observe(
     review: &Reviewed,
     directory: &Path,
     memory: &mut Option<NvidiaFreeMemory>,
-) -> Result<Value> {
+) -> Result<(Value, Option<NvencOutputBuffers>)> {
     let ffmpeg = route.bin.join("ffmpeg.exe");
     let ffprobe = route.bin.join("ffprobe.exe");
     let cancel = CancellationToken::new();
@@ -124,7 +129,7 @@ async fn observe(
     };
     let (encoded, closed) = witnessed_result(result)?;
     let verified = async {
-        encoded?;
+        let encoded = encoded?;
         parent.revalidate()?;
         let staged = PinnedMediaSource::capture_resolved(&output)?;
         let identity = staged.stamp().identity_with_limit(&cancel, OUTPUT_LIMIT)?;
@@ -139,13 +144,17 @@ async fn observe(
         source.stamp().revalidate()?;
         encoder.stamp().revalidate()?;
         verifier.stamp().revalidate()?;
-        Ok::<_, anyhow::Error>(json!({
-            "status":"encode_verified",
-            "native_closure":closure_receipt(&closed),
-            "output":{"bytes":identity.bytes,"sha256":identity.sha256,"stream":stream,
-                "decoded_sha256":hash_bytes(&pixels)},
-            "mirror_errors":mirror_errors
-        }))
+        let buffers = nvenc_output_buffers(&encoded.stderr_tail, encoded.diagnostic_bytes);
+        Ok::<_, anyhow::Error>((
+            json!({
+                "status":"encode_verified",
+                "native_closure":closure_receipt(&closed),
+                "output":{"bytes":identity.bytes,"sha256":identity.sha256,"stream":stream,
+                    "decoded_sha256":hash_bytes(&pixels)},
+                "mirror_errors":mirror_errors
+            }),
+            buffers,
+        ))
     }
     .await;
     parent.revalidate()?;
@@ -159,17 +168,24 @@ async fn observe(
 
 pub(super) async fn record(route: &Route<'_>, review: &Reviewed, directory: &Path) {
     let mut memory = None;
-    let outcome = observe(route, review, directory, &mut memory)
+    let (outcome, buffers) = observe(route, review, directory, &mut memory)
         .await
         .unwrap_or_else(|_| {
-            json!({"status":"encode_unverified","reason":"The bounded native encode or its independent verification did not complete"})
+            (json!({"status":"encode_unverified","reason":"The bounded native encode or its independent verification did not complete"}), None)
         });
     let memory = memory.map_or_else(
         || json!({"status":"unavailable"}),
         |sample| json!({"status":"observed","free_mib":sample.free_mib,"total_mib":sample.total_mib}),
     );
+    let buffers = buffers.map_or_else(
+        || json!({"status":"not_measured"}),
+        |observed| {
+            json!({"status":"observed","successful_bitstream_slots":observed.slots,
+            "effective_async_depth":observed.async_depth})
+        },
+    );
     let report = json!({
-        "schema_version":1,
+        "schema_version":2,
         "scope":"reviewed_nvenc_component_observation",
         "application_sha256":hex::encode(route.application_sha256),
         "plan_sha256":review.plan.hash,
@@ -180,7 +196,7 @@ pub(super) async fn record(route: &Route<'_>, review: &Reviewed, directory: &Pat
         "prelaunch_device_memory":{
             "scope":"selected_device_wide","timing":"before_native_spawn_request","sample":memory
         },
-        "effective_encoder_buffers":"not_measured",
+        "effective_encoder_buffers":{"scope":"ffmpeg_cuda_h264_nvenc_output", "sample":buffers},
         "device_memory_headroom":"not_measured",
         "qualifies_release":false,
         "observation":outcome

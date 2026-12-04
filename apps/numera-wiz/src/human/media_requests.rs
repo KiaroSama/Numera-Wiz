@@ -3,10 +3,14 @@ use super::*;
 
 pub(super) fn media(command: Media) -> Result<Request> {
     Ok(match command {
-        Media::Report { asset, .. } => query(
-            nw_domain::reports::registered_inventory::COMMAND,
-            json!({"asset_id":asset}),
-        ),
+        Media::Report { asset, format, .. } => {
+            use nw_domain::reports::registered_inventory::{COMMAND, Input};
+            let input = Input {
+                asset_id: asset,
+                format: commands::parse(json!(format))?,
+            };
+            query(COMMAND, serde_json::to_value(input)?)
+        }
         Media::Probe { path, probe } => {
             let mut params = json!({"path":native_path(&path)?});
             probe.apply(&mut params)?;

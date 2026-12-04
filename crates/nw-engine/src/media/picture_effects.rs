@@ -2,6 +2,7 @@
 mod arithmetic;
 mod box_blur;
 mod channel_matrix;
+mod minimax;
 mod monochrome;
 
 use super::{Listing, identities, listing};
@@ -39,6 +40,7 @@ fn filter_name(effect: &PictureEffect) -> &'static str {
         | PictureEffect::Levels { .. }
         | PictureEffect::Posterize { .. }
         | PictureEffect::Arithmetic { .. } => RGB_LUT_FILTER,
+        PictureEffect::Minimax { settings, .. } => minimax::stages(settings.operation).0,
         PictureEffect::BoxBlur { .. } => "boxblur",
         PictureEffect::FlipHorizontal { .. } => "hflip",
         PictureEffect::FlipVertical { .. } => "vflip",
@@ -53,7 +55,22 @@ fn filter_name(effect: &PictureEffect) -> &'static str {
 }
 
 fn required_filters<'a>(effects: impl Iterator<Item = &'a ClipEffect>) -> BTreeSet<&'static str> {
-    effects.map(|item| filter_name(&item.effect)).collect()
+    let mut required = BTreeSet::new();
+    for item in effects {
+        if let PictureEffect::Minimax {
+            settings, bypass, ..
+        } = &item.effect
+        {
+            if !*bypass && settings.radius_pixels != 0 {
+                let (first, second) = minimax::stages(settings.operation);
+                required.insert(first);
+                required.extend(second);
+            }
+        } else {
+            required.insert(filter_name(&item.effect));
+        }
+    }
+    required
 }
 
 pub(super) fn required_capture_filters(capture: &MixedCapture) -> BTreeSet<&'static str> {
@@ -280,6 +297,15 @@ pub(super) fn filters(
         {
             strength.validate_raster(raster)?;
             box_blur::append(&mut chain, *strength, enable.as_deref());
+            continue;
+        }
+        if let PictureEffect::Minimax {
+            signal_domain: SignalDomain::Rgb8,
+            settings,
+            ..
+        } = &item.effect
+        {
+            minimax::append(&mut chain, *settings, enable.as_deref());
             continue;
         }
         chain.push(',');

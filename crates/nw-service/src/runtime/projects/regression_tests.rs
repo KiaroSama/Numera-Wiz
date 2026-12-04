@@ -7,6 +7,8 @@ mod asset_presets;
 mod clip_gain_test;
 #[path = "regression_tests/clip_history.rs"]
 mod clip_history;
+#[path = "regression_tests/clip_participation.rs"]
+mod clip_participation;
 #[path = "regression_tests/clip_rename.rs"]
 mod clip_rename;
 #[path = "regression_tests/clipboard.rs"]
@@ -382,6 +384,7 @@ pub(in crate::runtime) async fn linked_edits() {
     extract_subsequence::cases().await;
     plural_through_edits::cases().await;
     clip_gain_test::cases().await;
+    clip_participation::cases().await;
     marker_navigation::cases().await;
     gap_navigation::cases().await;
 }

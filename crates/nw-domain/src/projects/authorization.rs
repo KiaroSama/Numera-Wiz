@@ -154,6 +154,7 @@ pub fn requirements(command: &str) -> Option<AuthorizationRequirements> {
         | "clips.roll"
         | "clips.slide"
         | "clips.set_locked"
+        | crate::projects::clip_participation::COMMAND
         | "clips.remove"
         | "tracks.set_enabled"
         | "tracks.set_locked"

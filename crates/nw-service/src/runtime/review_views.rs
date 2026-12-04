@@ -301,7 +301,8 @@ impl Service {
             | "interchange.omf.import" => self.project_receipt_readable(context, &response)?,
             nw_domain::projects::clipboard::APPLY_PICTURE_ATTRIBUTES
             | nw_domain::projects::clip_gain::COMMAND
-            | nw_domain::projects::track_remove::COMMAND => {
+            | nw_domain::projects::track_remove::COMMAND
+            | nw_domain::projects::clip_participation::COMMAND => {
                 profile.allows_command(&request.command.id)
                     && self.project_receipt_readable(context, &response)?
             }

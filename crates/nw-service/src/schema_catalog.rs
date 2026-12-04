@@ -28,6 +28,7 @@ pub(super) fn read() -> std::collections::BTreeMap<&'static str, serde_json::Val
         "clips.roll",
         "clips.slide",
         "clips.set_locked",
+        nw_domain::projects::clip_participation::COMMAND,
         "tracks.set_enabled",
         "tracks.set_locked",
         nw_domain::projects::track_remove::COMMAND,

@@ -189,9 +189,15 @@ pub(super) async fn run(
         json!({})
     );
     assert_volume(&volume, &operator_asset);
-    let report_input = json!({"asset_id":operator_asset["id"]});
-    let report = call!(stdio, "media.report", report_input.clone(), json!({}));
-    assert_eq!(report, cli.query("media.report", report_input).await);
+    for format in [None, Some("text"), Some("json")] {
+        let mut params = json!({"asset_id":operator_asset["id"]});
+        if let Some(format) = format {
+            params["format"] = json!(format);
+        }
+        let report = call!(stdio, "media.report", params.clone(), json!({}));
+        assert_eq!(report, cli.query("media.report", params).await);
+        assert_eq!(report["format"].as_str(), format);
+    }
     assert_loudness(
         &call!(
             stdio,

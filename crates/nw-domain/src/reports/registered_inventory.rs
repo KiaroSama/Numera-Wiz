@@ -4,14 +4,42 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
+mod formats;
+
 pub const COMMAND: &str = "media.report";
 pub const MAX_HTML_BYTES: usize = 32 * 1024;
+pub const MAX_DOCUMENT_BYTES: usize = MAX_HTML_BYTES;
 
-#[derive(Debug, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Format {
+    #[default]
+    Html,
+    Text,
+    Json,
+}
+
+impl Format {
+    fn is_html(&self) -> bool {
+        *self == Self::Html
+    }
+
+    pub fn filename(self) -> &'static str {
+        match self {
+            Self::Html => "media-inventory.html",
+            Self::Text => "media-inventory.txt",
+            Self::Json => "media-inventory.json",
+        }
+    }
+}
+
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Input {
     #[schemars(length(min = 1, max = 128))]
     pub asset_id: String,
+    #[serde(default, skip_serializing_if = "Format::is_html")]
+    pub format: Format,
 }
 
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
@@ -26,12 +54,29 @@ pub struct Report {
     pub asset_id: String,
     pub source_sha256: String,
     pub origin: Origin,
+    #[serde(default, skip_serializing_if = "Format::is_html")]
+    pub format: Format,
     #[schemars(length(min = 1, max = 32768))]
     pub document: String,
     pub document_sha256: String,
 }
 
-pub fn render(asset: &Asset) -> Result<Report> {
+pub fn render(asset: &Asset, format: Format) -> Result<Report> {
+    let document = match format {
+        Format::Html => render_html(asset)?,
+        Format::Text | Format::Json => formats::render(asset, format == Format::Json)?,
+    };
+    Ok(Report {
+        asset_id: asset.id.clone(),
+        source_sha256: asset.identity.sha256.clone(),
+        origin: Origin::RegisteredProbe,
+        format,
+        document_sha256: hash(document.as_bytes()),
+        document,
+    })
+}
+
+fn render_html(asset: &Asset) -> Result<String> {
     let mut html = Html(String::from(concat!(
         "<!doctype html>\n<html lang=\"en\"><head><meta charset=\"utf-8\">\n",
         "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; base-uri 'none'; form-action 'none'\">\n",
@@ -68,14 +113,14 @@ pub fn render(asset: &Asset) -> Result<Report> {
     }
     html.0.push_str("</body></html>\n");
     html.check()?;
-    let document = html.0;
-    Ok(Report {
-        asset_id: asset.id.clone(),
-        source_sha256: asset.identity.sha256.clone(),
-        origin: Origin::RegisteredProbe,
-        document_sha256: hash(document.as_bytes()),
-        document,
-    })
+    Ok(html.0)
+}
+
+fn report_limit() -> DomainError {
+    DomainError::new(
+        "RESOURCE_LIMIT",
+        "The registered inventory exceeds the 32 KiB document limit",
+    )
 }
 
 struct Html(String);

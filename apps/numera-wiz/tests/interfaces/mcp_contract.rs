@@ -51,6 +51,7 @@ pub(super) fn project_mcp_output_contract(pages: &[rmcp::model::ListToolsResult]
         "clips.slip",
         "clips.slide",
         "clips.set_locked",
+        nw_domain::projects::clip_participation::COMMAND,
         "tracks.set_enabled",
         "tracks.set_locked",
         nw_domain::projects::track_remove::COMMAND,
@@ -95,6 +96,22 @@ pub(super) fn project_mcp_output_contract(pages: &[rmcp::model::ListToolsResult]
         let requirement = &serialized["_meta"]["numera-wiz/authorization_requirements"];
         assert_eq!(requirement["schema_version"], 1);
         assert_eq!(requirement["command_id"], id);
+        if id == nw_domain::projects::clip_participation::COMMAND {
+            let input = Value::Object(tool.input_schema.as_ref().clone());
+            let params = &input["properties"]["params"];
+            assert_eq!(params["additionalProperties"], false);
+            assert_eq!(
+                params["properties"]["enabled"]["oneOf"],
+                serde_json::json!([{"type":"boolean"},{"const":"toggle_each"}])
+            );
+            assert_eq!(params["properties"]["clip_ids"]["minItems"], 1);
+            assert_eq!(params["properties"]["clip_ids"]["maxItems"], 128);
+            assert_eq!(requirement["project_action"], "edit");
+            assert_eq!(
+                input["properties"]["context"]["properties"]["project"]["required"],
+                serde_json::json!(["id", "expected_revision"])
+            );
+        }
         if id == nw_domain::projects::track_remove::COMMAND {
             assert_eq!(requirement["project_action"], "edit");
             assert_eq!(

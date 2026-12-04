@@ -627,6 +627,13 @@ fn selected_clips_drive_shared_edits() {
             "clips.set_locked",
             json!({"locked":false}),
         ),
+        (
+            ClipEdit::UpdateEnabled(nw_domain::projects::clip_participation::Enabled::Toggle(
+                nw_domain::projects::clip_participation::Toggle::ToggleEach,
+            )),
+            nw_domain::projects::clip_participation::COMMAND,
+            json!({"enabled":"toggle_each"}),
+        ),
     ] {
         let (mut app, port, ctx) = group_selection_ready(2);
         app.project_toggle_clip_seed(&ids[1]);

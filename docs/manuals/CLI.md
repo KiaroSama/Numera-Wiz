@@ -64,7 +64,7 @@ idempotency key. The result lists fresh destination IDs in source order.
 |---|---|
 | `commands list` / `commands schema ID` | Inspect the active registry and one parameter schema. |
 | `media probe PATH` | Probe an authorized source. |
-| `media report --asset ID [--out PATH.html]` | Prepare an escaped HTML inventory from the registered probe and optionally save a verified new file. |
+| `media report --asset ID [--format html\|text\|json] [--out PATH]` | Prepare a declared media inventory and optionally save its verified bytes to a new file. |
 | `media contact-sheet --asset ID --stream-index INDEX [--out PATH.png]` | Verify a short registered video clock and prepare five percentage samples as a PNG. |
 | `media extract-cover --asset ID --stream-index INDEX [--out PATH]` | Extract one original PNG or JPEG cover up to 96 KiB from Matroska or MP4-family media and optionally save a verified new file. |
 | `media add-cover --asset ID --image ID --out PATH` | Review a new Matroska or MP4 output with one separately registered PNG or JPEG cover. |
@@ -114,6 +114,7 @@ idempotency key. The result lists fresh destination IDs in source order.
 | `projects list/create/inspect`, `sequences create/inspect` | Discover readable projects; create and inspect durable project/sequence state. |
 | `tracks set-enabled TRACK --enabled false` | Disable a track at the expected project revision while preserving clip identities. |
 | `tracks remove TRACK --sequence SEQUENCE` | Remove an empty, unlocked track with no live dependents at the expected project revision. |
+| `clips update --clip CLIP --enabled toggle-each` | Invert each selected clip and its linked companions. Also accepts `true` or `false`. |
 | `timeline remove-gap --sequence ID --track ID --start A --end B` | Close an empty range and move later clips on the selected tracks. Repeat `--track` for linked tracks. |
 | `clips place/move/link/unlink/split/trim/slip/remove`, `history undo/redo` | Apply revision-checked project edits and retained history. |
 | `markers wave-projection --project ID --clip ID --revision N` | Read original WAVE cues at their exact positions in a committed audio clip. |
@@ -296,8 +297,11 @@ For MP4 edits, use the same timed-track profile above and a fresh `.mp4` path.
 Review the exact plan in the CLI or the desktop and browser **Edit cover** panel.
 
 `media report` exports declared container and stream metadata from one
-registered probe. It identifies the registered source digest and caps the
-escaped HTML at 32 KiB. Use the analysis commands to measure the media.
+registered probe. Choose `--format html` (the default), `text`, or `json`.
+Every document is UTF-8 and capped at 32 KiB. The result identifies the
+registered source digest and the SHA-256 of the document. To save the exact
+document, use a new `--out` path ending in `.html`, `.txt`, or `.json`
+to match the chosen format. Use the analysis commands to measure the media.
 
 `media compare-video` accepts one to eight frames. Use `--reference-start`
 and `--candidate-start` for zero-based positions in the original video

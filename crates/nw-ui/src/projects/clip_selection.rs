@@ -1,6 +1,6 @@
 //! Build linked edit intents from the captured project revision and selection.
 use super::*;
-use nw_domain::projects::{EntityId, add_edit, clip_gain};
+use nw_domain::projects::{EntityId, add_edit, clip_gain, clip_participation};
 
 pub(super) fn captured_gain(entity: &Value, track: Option<TrackKind>) -> Result<i16, String> {
     let gain = entity
@@ -23,6 +23,7 @@ pub(super) enum ClipEdit {
     Trim { head: Rational, tail: Rational },
     Lift,
     SetLocked(bool),
+    UpdateEnabled(clip_participation::Enabled),
 }
 
 impl WizApp {
@@ -90,6 +91,9 @@ impl WizApp {
             ClipEdit::Trim { head, tail } => ("clips.trim", json!({"head":head,"tail":tail})),
             ClipEdit::Lift => ("clips.remove", json!({"mode":"lift"})),
             ClipEdit::SetLocked(locked) => ("clips.set_locked", json!({"locked":locked})),
+            ClipEdit::UpdateEnabled(enabled) => {
+                (clip_participation::COMMAND, json!({"enabled":enabled}))
+            }
         };
         params["clip_ids"] = json!(clip_ids);
         params["link_policy"] = json!("expand");

@@ -13,6 +13,15 @@ fn srgb_hex(value: &str) -> std::result::Result<[u8; 3], String> {
 
 #[derive(Subcommand)]
 pub enum Clips {
+    /// Enable, disable or toggle each selected clip and its linked companions.
+    Update {
+        #[command(flatten)]
+        context: WriteContext,
+        #[arg(long = "clip", required = true)]
+        clips: Vec<String>,
+        #[arg(long, value_parser = ["true", "false", "toggle-each"])]
+        enabled: String,
+    },
     /// Set or adjust the gain of one or more audio clips.
     Gain {
         #[command(flatten)]

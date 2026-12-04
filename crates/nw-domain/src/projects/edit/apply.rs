@@ -692,6 +692,10 @@ pub fn resolve_edit<R: ProjectRead>(
             }
             json!({})
         }
+        ProjectEditIntent::UpdateClip(input) => {
+            clip_participation_edit::apply(&mut edit, input)?;
+            json!({})
+        }
         ProjectEditIntent::SetClipLocked(input) => {
             let selected = match input.link_policy {
                 LinkPolicy::Expand => link_selection(read, &input.clip_ids, 1)?,

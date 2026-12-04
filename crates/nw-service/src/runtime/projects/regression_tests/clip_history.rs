@@ -30,6 +30,16 @@ pub(super) async fn dip_to_black_keeps_both_clips_atomic() {
     let attached = (fixture.raw(left), fixture.raw(right));
     fixture
         .reject_unchanged(
+            fixture.request(
+                nw_domain::projects::clip_participation::COMMAND,
+                "reject-single-arm-disable",
+                json!({"clip_ids":[left],"enabled":false,"link_policy":"expand"}),
+            ),
+            "TRANSITION_ATTACHED",
+        )
+        .await;
+    fixture
+        .reject_unchanged(
             fixture.move_request(1, 1, "reject-unpaired-move"),
             "TRANSITION_ATTACHED",
         )

@@ -168,6 +168,7 @@ impl WizApp {
             self.project_through_edit_controls(ui, &group);
             self.sequence_marker_navigation_without_clip(ui, &group);
             self.project_clip_gain(ui, &group, selected);
+            self.project_clip_participation(ui, &group, selection_ready);
             return;
         }
         ui.add_enabled_ui(edit_ready, |ui| {
@@ -215,6 +216,32 @@ impl WizApp {
         self.project_inspector_availability(ui, &group);
         self.clip_rename_control(ui, &group, edit_ready);
         self.project_clip_gain(ui, &group, selected);
+        self.project_clip_participation(ui, &group, selection_ready);
+    }
+
+    fn project_clip_participation(&mut self, ui: &mut egui::Ui, group: &Group, ready: bool) {
+        use nw_domain::projects::clip_participation::{Enabled, Toggle};
+
+        ui.collapsing("Clip contribution", |ui| {
+            if group.clip.is_some() {
+                ui.small(if group.clip_enabled {
+                    "Inspected clip is enabled"
+                } else {
+                    "Inspected clip is disabled"
+                });
+            }
+            ui.horizontal_wrapped(|ui| {
+                for (enabled, label) in [
+                    (Enabled::Set(true), "Enable"),
+                    (Enabled::Set(false), "Disable"),
+                    (Enabled::Toggle(Toggle::ToggleEach), "Toggle each"),
+                ] {
+                    if ui.add_enabled(ready, egui::Button::new(label)).clicked() {
+                        self.project_edit_clips(ClipEdit::UpdateEnabled(enabled), ui.ctx());
+                    }
+                }
+            });
+        });
     }
 
     fn project_clip_gain(&mut self, ui: &mut egui::Ui, group: &Group, selected: bool) {

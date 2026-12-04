@@ -419,6 +419,7 @@ fn check_case_inputs() -> Result<()> {
         "A source-bound case plan must reject a different profile or prepared corpus"
     );
     check_required_gpu_case(&candidate, &bundle, &corpus_bytes, &plan)?;
+    check_product_plan_preparation(&candidate, &bundle, &corpus_bytes, &plan)?;
     let mut tampered = plan;
     tampered["cpu_reference"]["input"]["recipe"]["encoder"] = json!("h264_nvenc");
     let bytes = serde_json::to_vec_pretty(&tampered)?;
@@ -426,6 +427,90 @@ fn check_case_inputs() -> Result<()> {
     ensure!(
         owner_case_inputs::verify(&candidate, &bundle, &corpus_bytes, &bytes).is_err(),
         "A replaced recipe cannot authenticate with a replacement digest"
+    );
+    Ok(())
+}
+
+fn check_product_plan_preparation(
+    candidate: &Value,
+    bundle: &Value,
+    corpus: &[u8],
+    plan: &Value,
+) -> Result<()> {
+    use owner_case_inputs::{CPU_CASE, GPU_REJECTION_CASE, GPU_REJECTION_INPUT};
+
+    let product = &plan["product_plan_preparation"];
+    let prepared = product["prepared_cases"]
+        .as_array()
+        .context("Prepared product cases")?;
+    fields(
+        &product["identities"],
+        &[
+            "application_sha256",
+            "profile_sha256",
+            "harness_sha256",
+            "fixture_manifest_sha256",
+            "settings_sha256",
+            "device_policy_sha256",
+        ],
+    )?;
+    let recipes = json!({
+        (CPU_CASE):plan["cpu_reference"]["input"]["recipe"],
+        (GPU_REJECTION_CASE):plan[GPU_REJECTION_INPUT]["input"]["recipe"],
+    });
+    ensure!(
+        product["scope"] == "owner_gpu_product_qualification_preparation"
+            && product["identities"]["settings_sha256"] == sha256(&serde_json::to_vec(&recipes)?)
+            && product["identities"]["settings_sha256"] != plan["settings_sha256"]
+            && prepared.len() == 2
+            && plan["unresolved_product_input_ids"]
+                .as_array()
+                .is_some_and(|cases| cases.len() == 19),
+        "Product preparation must bind the two actual recipes and keep all other inputs pending"
+    );
+    for (row, section) in prepared.iter().zip(["cpu_reference", GPU_REJECTION_INPUT]) {
+        let case = &plan[section];
+        let policy = &case["input"]["policy"];
+        fields(
+            row,
+            &[
+                "id",
+                "required",
+                "suite",
+                "platform",
+                "surface",
+                "backend",
+                "scope",
+                "input_sha256",
+            ],
+        )?;
+        ensure!(
+            [
+                "id", "required", "suite", "platform", "surface", "backend", "scope"
+            ]
+            .iter()
+            .all(|field| row[*field] == policy[*field])
+                && row["input_sha256"] == case["input_sha256"],
+            "Prepared product rows must match the exact independent case policy and input"
+        );
+    }
+    let mut changed_bundle = bundle.clone();
+    let mut checked = plan.clone();
+    checked["product_plan_preparation"]["identities"]["settings_sha256"] =
+        plan["settings_sha256"].clone();
+    let bytes = serde_json::to_vec(&checked)?;
+    changed_bundle["owner_case_inputs_sha256"] = json!(sha256(&bytes));
+    ensure!(
+        owner_case_inputs::verify(candidate, &changed_bundle, corpus, &bytes).is_err(),
+        "Legacy settings cannot stand in for the exact product recipe manifest"
+    );
+    checked = plan.clone();
+    checked["product_plan_preparation"]["prepared_cases"][1] = prepared[0].clone();
+    let bytes = serde_json::to_vec(&checked)?;
+    changed_bundle["owner_case_inputs_sha256"] = json!(sha256(&bytes));
+    ensure!(
+        owner_case_inputs::verify(candidate, &changed_bundle, corpus, &bytes).is_err(),
+        "Repeating one prepared case cannot replace another"
     );
     Ok(())
 }
@@ -463,6 +548,20 @@ fn check_required_gpu_case(
         "../../ci/qualification/owner-gpu-cases.json"
     ))?;
     let mut legacy = plan.clone();
+    ensure!(
+        legacy
+            .as_object_mut()
+            .context("The preflight input must be an object")?
+            .remove("product_plan_preparation")
+            .is_some(),
+        "The fixture must remove the new preparation section"
+    );
+    let old_bytes = serde_json::to_vec(&legacy)?;
+    changed_bundle["owner_case_inputs_sha256"] = json!(sha256(&old_bytes));
+    ensure!(
+        owner_case_inputs::verify(candidate, &changed_bundle, corpus, &old_bytes)? == legacy,
+        "Previous preflight inputs with strict rejection retain their exact shape"
+    );
     ensure!(
         legacy
             .as_object_mut()

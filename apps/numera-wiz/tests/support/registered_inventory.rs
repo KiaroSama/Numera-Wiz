@@ -1,4 +1,4 @@
-//! Verify escaped metadata and the bytes saved through the human CLI.
+//! Verify declared metadata and the bytes saved through the human CLI.
 use super::{Cli, fixture, json};
 
 pub(super) async fn verify(cli: &Cli, media: &fixture::Media, scope: &str) {
@@ -84,6 +84,71 @@ pub(super) async fn verify(cli: &Cli, media: &fixture::Media, scope: &str) {
     assert_eq!(report["document_sha256"], nw_domain::projects::hash(&saved));
     let owner = cli.query("media.report", json!({"asset_id":id})).await;
     assert_eq!(report, &owner);
+    assert!(report.get("format").is_none());
+    let (explicit_html, status) = cli
+        .human(&["media", "report", "--asset", id, "--format", "html"])
+        .await;
+    assert_eq!(status, 0, "{explicit_html}");
+    assert_eq!(&explicit_html["result"], report);
+    assert!(explicit_html["receipt_id"].is_null());
+
+    for (format, extension) in [("text", "txt"), ("json", "json")] {
+        let destination = media
+            .directory
+            .path()
+            .join(format!("inventory.{extension}"));
+        let (response, status) = cli
+            .human(&[
+                "media",
+                "report",
+                "--asset",
+                id,
+                "--format",
+                format,
+                "--out",
+                destination.to_str().unwrap(),
+            ])
+            .await;
+        assert_eq!(status, 0, "{response}");
+        assert!(response["receipt_id"].is_null());
+        let result = &response["result"];
+        assert_eq!(result["asset_id"], id);
+        assert_eq!(result["source_sha256"], asset["identity"]["sha256"]);
+        assert_eq!(result["origin"], "registered_probe");
+        assert_eq!(result["format"], format);
+        let document = result["document"].as_str().unwrap();
+        assert!(document.len() <= 32 * 1024);
+        assert!(!document.contains('<'));
+        assert!(!document.contains(source.to_str().unwrap()));
+        assert!(document.contains("متن"));
+        assert!(document.contains("café"));
+        let bytes = std::fs::read(&destination).unwrap();
+        assert_eq!(bytes, document.as_bytes());
+        assert_eq!(result["document_sha256"], nw_domain::projects::hash(&bytes));
+        assert_eq!(
+            result,
+            &cli.query("media.report", json!({"asset_id":id,"format":format}))
+                .await
+        );
+        if format == "json" {
+            let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(body["schema_version"], 1);
+            assert_eq!(body["origin"], "registered_probe");
+            assert_eq!(body["asset_id"], id);
+            assert_eq!(body["source_sha256"], asset["identity"]["sha256"]);
+            assert_eq!(body["container"], asset["probe"]["format"]);
+            assert_eq!(
+                body["declared_duration"],
+                asset["probe"]["container_duration"]
+            );
+            assert_eq!(body["streams"], asset["probe"]["streams"]);
+            assert_eq!(body["global_tags"], asset["probe"]["global_tags"]);
+        } else {
+            assert!(document.starts_with("Media inventory\n"));
+            assert!(document.contains("Original stream 1"));
+            assert_eq!(document.matches(r"\u003cimg").count(), 2);
+        }
+    }
     #[cfg(unix)]
     {
         let moved = source_parent.with_file_name("inventory-moved");

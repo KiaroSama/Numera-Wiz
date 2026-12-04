@@ -539,6 +539,12 @@ pub(super) fn rows() -> Vec<Descriptor> {
             crate::projects::SetTrackLockedInput
         ),
         row!(
+            crate::projects::clip_participation::COMMAND,
+            "Enable, disable or individually toggle selected clips and their linked companions",
+            DurableMutation,
+            crate::projects::clip_participation::Input
+        ),
+        row!(
             "clips.set_locked",
             "Lock or unlock the selected clips and their linked companions",
             DurableMutation,

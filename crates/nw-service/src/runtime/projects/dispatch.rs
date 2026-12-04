@@ -493,6 +493,9 @@ impl Service {
                     "clips.slide" => {
                         ProjectEditIntent::Slide(commands::parse(request.params.clone())?)
                     }
+                    domain::clip_participation::COMMAND => {
+                        ProjectEditIntent::UpdateClip(commands::parse(request.params.clone())?)
+                    }
                     "clips.set_locked" => {
                         ProjectEditIntent::SetClipLocked(commands::parse(request.params.clone())?)
                     }
@@ -568,6 +571,7 @@ impl Service {
                     | ProjectEditIntent::UpdateSourceTimecode(_)
                     | ProjectEditIntent::Relink(..)
                     | ProjectEditIntent::SetClipLocked(_)
+                    | ProjectEditIntent::UpdateClip(_)
                     | ProjectEditIntent::Trim(_)
                     | ProjectEditIntent::JoinThroughEdit(_)
                     | ProjectEditIntent::JoinThroughEdits(_)

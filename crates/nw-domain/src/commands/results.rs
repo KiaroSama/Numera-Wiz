@@ -258,6 +258,7 @@ pub(super) fn result_schema(id: &str) -> Option<Value> {
         | "clips.roll"
         | "clips.slide"
         | "clips.set_locked"
+        | crate::projects::clip_participation::COMMAND
         | "tracks.set_enabled"
         | "tracks.set_locked"
         | "timeline.remove_gap"

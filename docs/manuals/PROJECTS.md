@@ -435,6 +435,23 @@ entity records to prove that the track has no live dependents. Undo restores
 the original track ID and order. Surviving tracks and clips keep their order,
 IDs and contents.
 
+## Enable or disable clips
+
+Open **Clip contribution** in **Selected detail**. Choose **Enable** or
+**Disable** to assign the same state to the selection. **Toggle each** flips each
+clip's own state, including linked companions, exactly once. Disabled clips
+stay editable and keep their place on the timeline. Program preview and export
+omit their contribution. An attached dip to black must be removed before
+changing a clip's contribution.
+
+```text
+numera-wiz clips update --clip CLIP --enabled toggle-each --project PROJECT --expected-revision REVISION --replay-scope SCOPE --idempotency-key toggle-clips
+```
+
+Repeat `--clip` to identify multiple clips. Use `true`, `false` or `toggle-each`
+on the CLI. MCP `clips.update` takes `clip_ids`, a Boolean `enabled` or the
+string `"toggle_each"`, and `link_policy: "expand"`.
+
 ## Lock or unlock clips
 
 Select a clip and choose **Lock clip** or **Unlock clip** in **Selected detail**.

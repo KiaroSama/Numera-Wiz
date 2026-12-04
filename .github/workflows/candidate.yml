@@ -139,7 +139,22 @@ jobs:
           Copy-Item -LiteralPath $package.FullName (Join-Path $bundle 'portable-package.json')
           $policyDigest = (Get-FileHash -LiteralPath $policyPath -Algorithm SHA256).Hash.ToLowerInvariant()
           $fixtureDigest = (Get-FileHash (Join-Path $fixtureRoot 'decode-fixtures.json') -Algorithm SHA256).Hash.ToLowerInvariant()
-          $caseInputsDigest = (Get-FileHash -LiteralPath (Join-Path $bundle 'owner-qualification-inputs.json') -Algorithm SHA256).Hash.ToLowerInvariant()
+          $caseInputs = Get-Item -LiteralPath (Join-Path $bundle 'owner-qualification-inputs.json')
+          if ($caseInputs.Length -le 0 -or $caseInputs.Length -gt 16KB) {
+            throw 'The prepared owner inputs are outside their archive budget.'
+          }
+          $caseInputsDigest = (Get-FileHash -LiteralPath $caseInputs.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+          $prepared = Get-Content -LiteralPath $caseInputs.FullName -Raw -Encoding utf8 | ConvertFrom-Json
+          $preparation = $prepared.product_plan_preparation
+          if ($prepared.candidate_sha256 -cne $candidateDigest -or $prepared.release_qualified -isnot [bool] -or
+              $prepared.release_qualified -or $preparation.schema_version -ne 1 -or
+              $preparation.scope -cne 'owner_gpu_product_qualification_preparation' -or
+              $preparation.prepared_cases -isnot [array] -or !$preparation.prepared_cases.Count -or
+              $prepared.unresolved_product_input_ids -isnot [array]) {
+            throw 'The owner bundle does not record its prepared product case inputs.'
+          }
+          "Prepared product inputs for $($preparation.prepared_cases.Count) owner cases. Missing inputs: $($prepared.unresolved_product_input_ids.Count)." |
+            Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Encoding utf8
           $applicationFixturesManifest = Join-Path $applicationFixtures 'owner-application-fixtures.json'
           $manifestFile = Get-Item -LiteralPath $applicationFixturesManifest
           $contenderFile = Get-Item -LiteralPath (Join-Path $applicationFixtures 'application-contender-h264-720p.mkv')

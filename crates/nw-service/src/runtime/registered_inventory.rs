@@ -14,7 +14,7 @@ impl Service {
             &input.asset_id,
             registered_inventory::COMMAND,
             cancellation,
-            |asset| value(&registered_inventory::render(asset)?),
+            |asset| value(&registered_inventory::render(asset, input.format)?),
         )
     }
 

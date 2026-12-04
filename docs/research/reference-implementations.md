@@ -16,6 +16,10 @@ implementation uses and where the remaining work lives.
 | [FFmpeg](https://github.com/FFmpeg/FFmpeg/tree/n9.0.2) | Actual hosted component builds provide execution and probing. [Native packaging](../../xtask/src/main.rs) builds and qualifies the selected GPL-compatible configurations. | Expand platform profiles and confirm feature and hardware parity. |
 | [Numera Video Sub Finder](https://github.com/KiaroSama/Numera-Video-Sub-Finder/tree/4f96ee7fc53c391c9209a7c23d8842a5478598df) | The [Windows ARM64 component](../../xtask/src/windows_component/arm64.rs) reuses the donor's GPL-3.0 native vcpkg approach and exact vcpkg baseline. The [ARM64 manifest](../../components/windows-arm64/vcpkg.json) selects the Wiz FFmpeg profile. The donor provided the pattern for root plugin distribution and four-target release checks. Its WebVTT exporter and independent Unicode and timing checks guide the [captions sidecar format](../manuals/PROJECTS.md#sequence-captions-and-subrip-sidecars). | Complete hosted WebVTT and package evidence for the selected release commit. |
 
+Numera's media inventory offers the three document formats exposed by the
+FFmWiz single-file report. The shared owner uses the registered probe to
+produce a bounded HTML, text, or JSON document. [FFmWiz single-file reports](https://github.com/KiaroSama/FFmWiz/blob/661a0d240ee29ca7cda496b635ae8c50e43d916b/ffmwiz/modes_mediainfo.py#L394-L446)
+
 ## Supporting sources
 
 | Reference | Adaptation |

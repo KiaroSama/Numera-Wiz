@@ -20,6 +20,8 @@ mod captions;
 mod clip_effects;
 #[path = "edit/clip_gain.rs"]
 mod clip_gain_edit;
+#[path = "edit/clip_participation.rs"]
+mod clip_participation_edit;
 #[path = "edit/clip_rename.rs"]
 mod clip_rename_edit;
 mod dip_to_black;
@@ -92,6 +94,7 @@ pub enum ProjectEditIntent {
     Link(LinkInput),
     Unlink(UnlinkInput),
     SetClipLocked(SetClipLockedInput),
+    UpdateClip(clip_participation::Input),
     Split(SplitInput),
     AddEdit(super::add_edit::Input),
     ApplyScenes(crate::scene_analysis::Mode, EntityId, Vec<Rational>),

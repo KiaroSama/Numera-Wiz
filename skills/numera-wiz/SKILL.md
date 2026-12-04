@@ -1,6 +1,6 @@
 ---
 name: numera-wiz
-description: Use when inspecting local media, editing timelines and covers, preparing subtitle sidecars, or reviewing and saving Numera Wiz output.
+description: Inspect media, edit timelines and clip contribution, manage covers and subtitles, and review and save Numera Wiz output.
 license: GPL-3.0-or-later
 compatibility: Requires a Numera Wiz executable on the same machine. MCP use requires a client that can launch local stdio servers or connect to a configured local HTTP bridge.
 metadata:
@@ -53,6 +53,12 @@ admitted stereo audio. Choose **Save two-second source preview…** to save the
 verified MP4. Use a fresh desktop destination or an empty file selected through
 a supported browser picker. The CLI's `media preview-segment --out` saves the
 same authorized source segment.
+
+To change whether committed clips play or render, select them in **Projects**.
+Open **Clip contribution** in **Selected detail** and choose **Enable**,
+**Disable**, or **Toggle each**. Linked companions follow the edit. Toggle
+flips each clip's own state. Use the current captured revision and recheck
+the selection after an accepted edit or Undo.
 
 ## Run a registered command in the editor
 

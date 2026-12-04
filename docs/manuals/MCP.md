@@ -94,9 +94,13 @@ ID and hash. The destination must be a fresh Matroska path.
 ```
 
 Call the tool for `media.report` with `{"asset_id":"REGISTERED_ID"}` to
-receive escaped HTML and its SHA-256. The report uses the existing registered
-probe. A scoped profile needs the command, access to the asset it registered
-and a read root that covers its source path.
+receive escaped HTML and its SHA-256. Pass `"format":"text"` or
+`"format":"json"` for the other UTF-8 formats. The response carries the file
+contents in `document` and the SHA-256 of those exact bytes in
+`document_sha256`. The query uses the registered probe, returns no durable
+receipt, and leaves file saving to the client. A scoped profile needs the
+command, access to the asset it registered, and a read root covering its
+source path.
 
 `tools/list` is generated from the active shared registry. Follow each
 `nextCursor` with a `tools/list` request containing that `cursor` until the
@@ -504,6 +508,8 @@ regular source effects. Use that captured project revision with the ordinary
 write and replay fields. The receipt's `created.effect_ids` follows source
 stack order. This operation needs project read and edit rights. A restricted
 profile needs the command in its explicit allowlist.
+
+The same clip effect commands support [Minimax](MINIMAX.md).
 
 ## Channel arithmetic
 

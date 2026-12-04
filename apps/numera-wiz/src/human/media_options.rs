@@ -26,10 +26,12 @@ pub enum Media {
         #[command(flatten)]
         probe: ProbePolicy,
     },
-    /// Prepare an HTML report of one registered probe.
+    /// Prepare an inventory of one registered probe.
     Report {
         #[arg(long)]
         asset: String,
+        #[arg(long, value_parser = ["html", "text", "json"], default_value = "html")]
+        format: String,
         #[arg(long)]
         out: Option<PathBuf>,
     },

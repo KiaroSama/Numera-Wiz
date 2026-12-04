@@ -8,9 +8,14 @@ use std::collections::BTreeSet;
 mod arithmetic;
 mod channel_matrix;
 mod luma_range;
+mod minimax;
 pub use arithmetic::{ArithmeticOperation, ArithmeticOverflow, CHANNEL_ARITHMETIC_CAPABILITY};
 pub use channel_matrix::{ChannelMixSettings, MAX_CHANNEL_MIX_BASIS_POINTS};
 pub use luma_range::{LUMA_RANGE_CAPABILITY, LumaRangeSettings, MAX_LUMA_SOFTNESS_BASIS_POINTS};
+pub use minimax::{
+    MAX_MINIMAX_RADIUS_PIXELS, MINIMAX_CAPABILITY, MinimaxDirection, MinimaxOperation,
+    MinimaxSettings,
+};
 
 pub const CLIP_EFFECTS_EXTENSION: &str = "numera_clip_effects_v1";
 pub const MAX_EFFECTS: usize = 4;
@@ -309,6 +314,15 @@ pub enum PictureEffect {
         #[schemars(length(max = 16))]
         enable_keys: Vec<EnableKeyframe>,
     },
+    #[serde(rename = "nw.video.morphology.min_max")]
+    Minimax {
+        signal_domain: SignalDomain,
+        settings: MinimaxSettings,
+        bypass: bool,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        #[schemars(length(max = 16))]
+        enable_keys: Vec<EnableKeyframe>,
+    },
     #[serde(rename = "nw.video.blur.box")]
     BoxBlur {
         signal_domain: SignalDomain,
@@ -365,6 +379,7 @@ impl PictureEffect {
             Self::TwoColorTint { .. } => "nw.video.color.two_color_tint",
             Self::ChannelMix { .. } => "nw.video.color.channel_matrix",
             Self::Arithmetic { .. } => CHANNEL_ARITHMETIC_CAPABILITY,
+            Self::Minimax { .. } => MINIMAX_CAPABILITY,
             Self::BoxBlur { .. } => "nw.video.blur.box",
             Self::FlipHorizontal { .. } => "nw.video.geometry.flip_horizontal",
             Self::FlipVertical { .. } => "nw.video.geometry.flip_vertical",
@@ -386,6 +401,7 @@ impl PictureEffect {
             | Self::TwoColorTint { bypass, .. }
             | Self::ChannelMix { bypass, .. }
             | Self::Arithmetic { bypass, .. }
+            | Self::Minimax { bypass, .. }
             | Self::BoxBlur { bypass, .. }
             | Self::FlipHorizontal { bypass, .. }
             | Self::FlipVertical { bypass, .. }
@@ -407,6 +423,7 @@ impl PictureEffect {
             | Self::TwoColorTint { enable_keys, .. }
             | Self::ChannelMix { enable_keys, .. }
             | Self::Arithmetic { enable_keys, .. }
+            | Self::Minimax { enable_keys, .. }
             | Self::BoxBlur { enable_keys, .. }
             | Self::FlipHorizontal { enable_keys, .. }
             | Self::FlipVertical { enable_keys, .. }
@@ -422,6 +439,7 @@ impl PictureEffect {
             Self::CropMask { margins, .. } => margins.validate()?,
             Self::ChannelMix { settings, .. } => settings.validate()?,
             Self::LumaRange { settings, .. } => settings.validate()?,
+            Self::Minimax { settings, .. } => settings.validate()?,
             Self::Posterize { levels, .. } if *levels < MIN_POSTERIZE_LEVELS => {
                 return Err(invalid(
                     "Posterize requires 2 to 255 levels per RGB channel",

@@ -181,6 +181,7 @@ pub(super) fn project_authorization_requirements_are_static() {
                 | "clips.roll"
                 | "clips.slide"
                 | "clips.set_locked"
+                | nw_domain::projects::clip_participation::COMMAND
                 | "tracks.set_enabled"
                 | "tracks.set_locked"
                 | nw_domain::projects::track_remove::COMMAND

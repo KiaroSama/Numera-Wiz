@@ -527,6 +527,11 @@ pub(super) fn project_family_result_schemas_are_published_and_self_contained() {
         ("clips.roll", vec![], true),
         ("clips.slide", vec![], true),
         ("clips.set_locked", vec![], true),
+        (
+            nw_domain::projects::clip_participation::COMMAND,
+            vec![],
+            true,
+        ),
         ("tracks.set_enabled", vec![], true),
         ("tracks.set_locked", vec![], true),
         (nw_domain::projects::track_remove::COMMAND, vec![], false),

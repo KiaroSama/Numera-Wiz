@@ -5,7 +5,7 @@ use anyhow::{Context, Result, ensure};
 use nw_domain::commands::{Response, decode_json};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use std::{fs, fs::File, io::Read, path::Path};
+use std::{collections::BTreeMap, fs, fs::File, io::Read, path::Path};
 
 pub(crate) const FILE: &str = "owner-qualification-inputs.json";
 pub(crate) const CPU_CASE: &str = "application_cpu_only_reference";
@@ -114,7 +114,45 @@ pub(crate) fn cpu_policy_identity() -> Result<Value> {
 }
 
 pub(crate) fn build(candidate: &Value, bundle: &Value, fixtures: &Value) -> Result<Value> {
-    case_inputs(candidate, bundle, fixtures, true)
+    let mut document = case_inputs(candidate, bundle, fixtures, true)?;
+    document["product_plan_preparation"] = product_plan_preparation(&document)?;
+    Ok(document)
+}
+
+fn product_plan_preparation(document: &Value) -> Result<Value> {
+    let mut recipes = BTreeMap::new();
+    let mut prepared_cases = Vec::new();
+    for section in ["cpu_reference", GPU_REJECTION_INPUT] {
+        let prepared = &document[section];
+        let input = &prepared["input"];
+        let policy = &input["policy"];
+        let case = policy["id"]
+            .as_str()
+            .context("Missing prepared product case")?;
+        ensure!(
+            recipes.insert(case, &input["recipe"]).is_none(),
+            "A prepared product case appears twice"
+        );
+        prepared_cases.push(json!({
+            "id":case,"required":policy["required"],"suite":policy["suite"],
+            "platform":policy["platform"],"surface":policy["surface"],"backend":policy["backend"],
+            "scope":policy["scope"],"input_sha256":prepared["input_sha256"],
+        }));
+    }
+    let identities = &document["cpu_reference"]["input"]["identities"];
+    Ok(json!({
+        "schema_version":1,"scope":"owner_gpu_product_qualification_preparation",
+        "case_policy_sha256":identities["product_case_policy_sha256"],
+        "identities":{
+            "application_sha256":identities["application_sha256"],
+            "profile_sha256":identities["profile_sha256"],
+            "harness_sha256":identities["harness_sha256"],
+            "fixture_manifest_sha256":identities["fixture_manifest_sha256"],
+            "settings_sha256":sha256(&serde_json::to_vec(&recipes)?),
+            "device_policy_sha256":identities["device_policy_sha256"],
+        },
+        "prepared_cases":prepared_cases,
+    }))
 }
 
 fn case_inputs(
@@ -254,12 +292,17 @@ pub(crate) fn verify(
         "The protected case inputs or fixture corpus differ from the preflight manifest"
     );
     let document = decode_json(input)?;
-    let expected = case_inputs(
-        candidate,
-        bundle,
-        &decode_json(fixtures)?,
-        document.get(GPU_REJECTION_INPUT).is_some(),
-    )?;
+    let fixtures = decode_json(fixtures)?;
+    let expected = if document.get("product_plan_preparation").is_some() {
+        build(candidate, bundle, &fixtures)?
+    } else {
+        case_inputs(
+            candidate,
+            bundle,
+            &fixtures,
+            document.get(GPU_REJECTION_INPUT).is_some(),
+        )?
+    };
     ensure!(
         document == expected,
         "Protected case inputs differ from the expected recipe"

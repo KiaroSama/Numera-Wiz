@@ -278,6 +278,7 @@ fn project_context(id: &str) -> ProjectContextRule {
         | "clips.roll"
         | "clips.slide"
         | "clips.set_locked"
+        | crate::projects::clip_participation::COMMAND
         | "clips.remove"
         | "tracks.set_enabled"
         | "tracks.set_locked"

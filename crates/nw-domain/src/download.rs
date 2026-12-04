@@ -1,6 +1,6 @@
 //! Bounded client-side verification and cancellation for an authorized artifact copy.
 mod inline;
-pub use inline::{InlineDocument, inline_document};
+pub use inline::{InlineDocument, inline_document, inline_document_for_request};
 
 use crate::{
     DomainError, Result,

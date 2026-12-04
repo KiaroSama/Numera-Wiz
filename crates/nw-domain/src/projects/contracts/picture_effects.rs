@@ -6,8 +6,9 @@ use crate::projects::{
         LUMA_RANGE_CAPABILITY, MAX_BRIGHTNESS_STEPS, MAX_CHANNEL_MIX_BASIS_POINTS,
         MAX_CONTRAST_BASIS_POINTS, MAX_CROP_BASIS_POINTS, MAX_EFFECTS, MAX_ENABLE_KEYS,
         MAX_GAMMA_EXPONENT_TENTHS, MAX_LEVELS_GAMMA_HUNDREDTHS, MAX_LUMA_SOFTNESS_BASIS_POINTS,
-        MAX_POSITION_BASIS_POINTS, MAX_TINT_AMOUNT_BASIS_POINTS, MIN_GAMMA_EXPONENT_TENTHS,
-        MIN_LEVELS_GAMMA_HUNDREDTHS, MIN_POSTERIZE_LEVELS,
+        MAX_MINIMAX_RADIUS_PIXELS, MAX_POSITION_BASIS_POINTS, MAX_TINT_AMOUNT_BASIS_POINTS,
+        MIN_GAMMA_EXPONENT_TENTHS, MIN_LEVELS_GAMMA_HUNDREDTHS, MIN_POSTERIZE_LEVELS,
+        MINIMAX_CAPABILITY, MinimaxDirection, MinimaxOperation,
     },
     transitions,
 };
@@ -99,6 +100,15 @@ pub(super) fn definitions(defs: &mut Map<String, Value>) {
             ("operation",json!({"type":"string","enum":ArithmeticOperation::ALL})),
             ("operands_rgb",rgb),
             ("overflow",json!({"const":ArithmeticOverflow::Clip})),
+        ]),
+        variant(MINIMAX_CAPABILITY, vec![
+            ("signal_domain", json!({"const":"rgb8"})),
+            ("settings", object([
+                ("operation", json!({"type":"string","enum":MinimaxOperation::ALL})),
+                ("direction", json!({"type":"string","enum":MinimaxDirection::ALL})),
+                ("channels", enumeration(&["rgb","red","green","blue"])),
+                ("radius_pixels", json!({"type":"integer","minimum":0,"maximum":MAX_MINIMAX_RADIUS_PIXELS})),
+            ])),
         ]),
         variant("nw.video.blur.box", vec![
             ("signal_domain",json!({"const":"rgb8"})),

@@ -94,23 +94,7 @@ pub fn inline_document(command: &str, result: &Value) -> Result<Option<InlineDoc
         }));
     }
     if command == crate::reports::registered_inventory::COMMAND {
-        use crate::reports::registered_inventory::{MAX_HTML_BYTES, Report};
-        let report: Report = crate::commands::parse(result.clone())?;
-        let bytes = report.document.into_bytes();
-        if bytes.is_empty()
-            || bytes.len() > MAX_HTML_BYTES
-            || hash(&bytes) != report.document_sha256
-        {
-            return Err(DomainError::new(
-                "ARTIFACT_CHANGED",
-                "Inline HTML differs from its bounded inventory receipt",
-            ));
-        }
-        return Ok(Some(InlineDocument {
-            filename: "media-inventory.html".into(),
-            bytes,
-            sha256: report.document_sha256,
-        }));
+        return inventory_document(None, result).map(Some);
     }
     let filename = match command {
         "interchange.edl.export" => "timeline.edl",
@@ -179,6 +163,47 @@ pub fn inline_document(command: &str, result: &Value) -> Result<Option<InlineDoc
     }))
 }
 
+/// Bind direct client saves to the request's asset and format.
+pub fn inline_document_for_request(
+    request: &crate::commands::Request,
+    result: &Value,
+) -> Result<Option<InlineDocument>> {
+    if request.command.id == crate::reports::registered_inventory::COMMAND {
+        return inventory_document(Some(&request.params), result).map(Some);
+    }
+    inline_document(&request.command.id, result)
+}
+
+fn inventory_document(params: Option<&Value>, result: &Value) -> Result<InlineDocument> {
+    use crate::reports::registered_inventory::{Format, Input, MAX_DOCUMENT_BYTES, Report};
+    let report: Report = crate::commands::parse(result.clone())?;
+    if let Some(params) = params {
+        let input: Input = crate::commands::parse(params.clone())?;
+        if input.asset_id != report.asset_id || input.format != report.format {
+            return Err(DomainError::new(
+                "INVALID_RESPONSE",
+                "The media inventory differs from the requested asset or format",
+            ));
+        }
+    }
+    let bytes = report.document.into_bytes();
+    if bytes.is_empty()
+        || bytes.len() > MAX_DOCUMENT_BYTES
+        || hash(&bytes) != report.document_sha256
+        || (report.format != Format::Html && bytes.contains(&b'<'))
+    {
+        return Err(DomainError::new(
+            "ARTIFACT_CHANGED",
+            "Inline document differs from its bounded media inventory",
+        ));
+    }
+    Ok(InlineDocument {
+        filename: report.format.filename().into(),
+        bytes,
+        sha256: report.document_sha256,
+    })
+}
+
 #[cfg(test)]
 pub(super) fn inline_exports_preserve_utf8_bytes_and_reject_changed_digests() {
     use serde_json::json;
@@ -193,4 +218,49 @@ pub(super) fn inline_exports_preserve_utf8_bytes_and_reject_changed_digests() {
     assert_eq!(saved.bytes.as_slice(), text.as_bytes());
     result["document"] = json!("TITLE: changed\n");
     assert!(inline_document("interchange.edl.export", &result).is_err());
+
+    use crate::{
+        commands::Request,
+        reports::registered_inventory::{COMMAND, MAX_DOCUMENT_BYTES},
+    };
+    let request = Request::query(COMMAND, json!({"asset_id":"media","format":"text"}));
+    let report = json!({
+        "asset_id": "media",
+        "source_sha256": "registered",
+        "origin": "registered_probe",
+        "format": "text",
+        "document": text,
+        "document_sha256": digest,
+    });
+    let document = inline_document_for_request(&request, &report)
+        .unwrap()
+        .unwrap();
+    assert_eq!(document.filename, "media-inventory.txt");
+    assert_eq!(document.bytes, text.as_bytes());
+    for params in [
+        json!({"asset_id":"other","format":"text"}),
+        json!({"asset_id":"media"}),
+        json!({"asset_id":"media","format":"json"}),
+    ] {
+        let mismatched = Request::query(COMMAND, params);
+        assert_eq!(
+            inline_document_for_request(&mismatched, &report)
+                .err()
+                .unwrap()
+                .code,
+            "INVALID_RESPONSE",
+        );
+    }
+    for unsafe_document in ["<img>".into(), "x".repeat(MAX_DOCUMENT_BYTES + 1)] {
+        let mut invalid = report.clone();
+        invalid["document_sha256"] = json!(hash(unsafe_document.as_bytes()));
+        invalid["document"] = json!(unsafe_document);
+        assert_eq!(
+            inline_document_for_request(&request, &invalid)
+                .err()
+                .unwrap()
+                .code,
+            "ARTIFACT_CHANGED",
+        );
+    }
 }

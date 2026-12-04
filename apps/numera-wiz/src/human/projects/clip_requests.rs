@@ -272,6 +272,21 @@ impl Clips {
             })),
             Self::Trim { context, clips, head, tail } => context.request("clips.trim", json!({"clip_ids":clips,"head":rational(&head)?,"tail":rational(&tail)?,"link_policy":"expand"})),
             Self::Slip { context, clips, delta } => context.request("clips.slip", json!({"clip_ids":clips,"delta":rational(&delta)?,"link_policy":"expand"})),
+            Self::Update { context, clips, enabled } => {
+                use model::clip_participation::{COMMAND, Enabled, Input, Toggle};
+                let enabled = match enabled.as_str() {
+                    "true" => Enabled::Set(true),
+                    "false" => Enabled::Set(false),
+                    "toggle-each" => Enabled::Toggle(Toggle::ToggleEach),
+                    _ => return Err(model::invalid("Choose true, false or toggle-each").into()),
+                };
+                let input = Input {
+                    clip_ids: clips.into_iter().map(model::EntityId::parse).collect::<nw_domain::Result<_>>()?,
+                    enabled,
+                    link_policy: model::LinkPolicy::Expand,
+                };
+                context.request(COMMAND, serde_json::to_value(input)?)
+            }
             Self::Locked { context, clips, locked } => context.request("clips.set_locked", json!({
                 "clip_ids":clips,"locked":locked,"link_policy":"expand"
             })),

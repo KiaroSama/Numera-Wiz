@@ -15,6 +15,14 @@ const LOCK: &str = include_str!("../../components/windows-standard-input-lock.js
 const SOURCE_LOCK: &str = include_str!("../../components/windows-standard-source-lock.json");
 const TARGET: &str = "x86_64-pc-windows-msvc";
 const APPS: [&str; 2] = ["ffmpeg.exe", "ffprobe.exe"];
+const NVENC_BUFFER_PATCH: &str = "ffmpeg-9.0.2-nvenc-output-buffers.patch";
+const NVENC_BUFFER_PATCH_BYTES: &[u8] =
+    include_bytes!("../../components/patches/ffmpeg-9.0.2-nvenc-output-buffers.patch");
+const NVENC_UPSTREAM_SHA256: &str =
+    "72bb256ab1665d407b468d6eab7756672fe257bef87a2dcae79b0ec1b731f39c";
+const NVENC_PATCHED_SHA256: &str =
+    "6b0e6b98ec015b7ca190bad746f28c70fc0230578c70f762d51d45e411c0b637";
+
 const OPTIONS: &[&str] = &[
     "--disable-ffplay",
     "--disable-doc",
@@ -332,10 +340,43 @@ fn collect_deps(kit: &Path, directory: &Path, system32: &Path) -> Result<Vec<Str
     Ok(system.into_iter().collect())
 }
 
+fn prepare_nvenc_source(root: &Path, work: &Path, source_dir: &Path) -> Result<PathBuf> {
+    let source = source_dir.join("libavcodec/nvenc.c");
+    ensure!(
+        digest(&source)?["sha256"] == NVENC_UPSTREAM_SHA256,
+        "The pinned upstream NVENC file differs"
+    );
+    let patch = work.join(NVENC_BUFFER_PATCH);
+    fs::write(&patch, NVENC_BUFFER_PATCH_BYTES)?;
+    let canonical = source_dir.canonicalize()?;
+    let relative = canonical
+        .strip_prefix(root.canonicalize()?)
+        .context("Windows media source outside the repository")?;
+    let relative = relative
+        .to_str()
+        .context("UTF-8 Windows media build directory")?
+        .replace('\\', "/");
+    execute(
+        Command::new("git")
+            .current_dir(root)
+            .args(["apply", "--whitespace=error"])
+            .arg(format!("--directory={relative}"))
+            .arg("--")
+            .arg(&patch),
+    )
+    .context("Apply the exact NVENC output-buffer observation patch")?;
+    ensure!(
+        digest(&source)?["sha256"] == NVENC_PATCHED_SHA256,
+        "The observed NVENC source differs from the expected patch result"
+    );
+    Ok(patch)
+}
+
 fn corresponding_sources(
     files: &[Value],
     work: &Path,
     media_source: &Path,
+    media_patch: &Path,
     font_archive: &Path,
     system32: &Path,
 ) -> Result<Value> {
@@ -411,7 +452,7 @@ fn corresponding_sources(
         &archive_root,
         &system32.join("curl.exe"),
     )?;
-    for asset in [media_source, font_archive] {
+    for asset in [media_source, media_patch, font_archive] {
         fs::copy(
             asset,
             archive_root.join(asset.file_name().context("Upstream source basename")?),
@@ -574,6 +615,7 @@ fn assemble(root: &Path, work: &Path, lock: &Value, app_source: &str) -> Result<
     let ffmpeg_source = inputs.join(input(rows, "ffmpeg-source")?);
     unpack(&tar, &ffmpeg_source, work, "ffmpeg-9.0.2")?;
     let source_dir = work.join("ffmpeg-9.0.2");
+    let media_patch = prepare_nvenc_source(root, work, &source_dir)?;
     let configured = execute(
         compiler(&kit, &source_dir, &system32)?
             .arg("./configure")
@@ -638,13 +680,22 @@ fn assemble(root: &Path, work: &Path, lock: &Value, app_source: &str) -> Result<
             "Relocated Windows media executable did not identify its version"
         );
     }
-    let source_archive =
-        corresponding_sources(&files, work, &ffmpeg_source, &font_source, &system32)?;
+    let source_archive = corresponding_sources(
+        &files,
+        work,
+        &ffmpeg_source,
+        &media_patch,
+        &font_source,
+        &system32,
+    )?;
+    let mut media_patch_identity = digest(&media_patch)?;
+    media_patch_identity["filename"] = json!(NVENC_BUFFER_PATCH);
     fs::write(
         output.join("embed-profile.json"),
         serde_json::to_vec_pretty(&json!({
             "schema_version":1,"target":TARGET,"app_source":app_source,"files":files,"system_imports":imports,
             "ffmpeg_source_commit":lock["ffmpeg_source_commit"],"corresponding_sources":source_archive,
+            "ffmpeg_source_patch":media_patch_identity,
             "status":"native_build_candidate",
         }))?,
     )?;

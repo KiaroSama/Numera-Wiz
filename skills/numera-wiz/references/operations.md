@@ -10,6 +10,7 @@ to each operation/media/transport/package boundary separately.
 | `commands.list`, `commands.schema` | Live implementation/schema discovery. |
 | `access.replay_scope.create` | Bootstrap own durable retry identity. |
 | `media.probe` | Inspect authorized native media with a finite probe budget. |
+| `media.report` | Prepare a bounded UTF-8 inventory from a registered probe in HTML, text or JSON. |
 | `media.analyze.volume`, `media.analyze.loudness`, `media.analyze.audio_tracks` | Measure peak, RMS or EBU R128 loudness, or compare decoded signals across selected original tracks. |
 | `media.analyze.reference`, `media.analyze.stream` | Measure PSNR and SSIM on aligned video frames or inspect original packets and decoded frames with exact timestamps. |
 | `capabilities.inspect`, `capabilities.refresh`, `capabilities.clear` | Read or refresh FFmpeg/ffprobe observations and clear a matching component cache entry. |
@@ -18,6 +19,7 @@ to each operation/media/transport/package boundary separately.
 | `timeline.preview_frame` | Read one exact visible timeline frame when available, with project-context and source grants. |
 | `timeline.render_mixed` | Review a committed sequence range for a mixed FFV1/PCM export on an enabled MediaV2 generation. |
 | `clips.place`, `clips.move`, `clips.link`, `clips.unlink`, `clips.split`, `clips.trim`, `clips.remove` | Edit exact project clips at the reviewed revision. Trim shortens each linked clip at its start, end or both and keeps later clips at their positions. |
+| `clips.update` | Enable, disable or toggle selected clips and linked companions at the captured project revision. |
 | `assets.register` | Durably register one native path or verified upload. |
 | `assets.register_folder`, `assets.folder_inspect` | Durable bounded native folder snapshot and immutable creator-scoped inspection, including per-file failures/companion inventory. |
 | `assets.list`, `assets.inspect`, `assets.output_suggest` | Authorized inventory, details and proposed absent output. |
@@ -70,6 +72,11 @@ artifact. Read the current schema for the exact tagged-variant fields.
   Read `advertised` and `cpu_round_trip` separately. `hardware: "unknown"`
   means the request made no device observation. A device request needs
   explicit native-owner authority and a user request to check the hardware.
+- To save a registered probe inventory, call `media.report` with `asset_id`
+  and choose HTML, text or JSON. In Stream Cleanup, use **Media inventory
+  report**. In the CLI, use `media report --asset ID --format json --out PATH.json`.
+  For text or JSON over MCP, check `document_sha256` before delivering the
+  UTF-8 bytes in `document`.
 - For a chapter-only sidecar, use `chapters.export` with
   `{"params":{"asset_id":"ASSET_ID","include_global_metadata":false}}`.
   Return the `ffmetadata` text and its `sha256`. `chapters.inspect` supplies
@@ -108,6 +115,15 @@ artifact. Read the current schema for the exact tagged-variant fields.
   rational durations and `link_policy: "expand"`. Use a project context with
   the expected revision and a retained mutation identity. Reinspect the
   accepted revision before using its clips in a new plan.
+- To change clip contribution, call `clips.update` with captured `clip_ids`,
+  `link_policy: "expand"` and `enabled` set to `true`, `false` or `"toggle_each"`.
+  Supply the expected project revision and retain the same mutation identity on
+  a retry. Use `clips update --clip ID --enabled toggle-each` in the CLI.
+  Check the accepted revision and use project Undo if requested.
+- To apply Minimax to a video clip, open **Picture effects** or use
+  `effects.add` with `capability_id: "nw.video.morphology.min_max"`.
+  Discover the current schema first. Choose minimum, maximum, opening or
+  closing, the channels and direction, and a radius of zero to four pixels.
 - To encode a folder, capture it with `assets.register_folder`, then use
   `media.encode_folder_plan` with its exact ID and hash. Inspect the excluded
   entries and derived output paths. Pass the nested plan ID and hash to

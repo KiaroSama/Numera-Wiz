@@ -144,6 +144,7 @@ pub const ACTIVE_COMMANDS: &[&str] = &[
     "clips.roll",
     "clips.slide",
     "clips.set_locked",
+    crate::projects::clip_participation::COMMAND,
     "tracks.set_enabled",
     "tracks.set_locked",
     crate::projects::track_remove::COMMAND,

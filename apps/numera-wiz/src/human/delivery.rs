@@ -39,7 +39,7 @@ async fn save_inline_response(client: &NativeClient, request: Request, path: &Pa
             let value = response.result.as_ref().ok_or_else(|| {
                 DomainError::new("INVALID_RESPONSE", "Inline document result is missing")
             })?;
-            let document = nw_domain::download::inline_document(&request.command.id, value)?
+            let document = nw_domain::download::inline_document_for_request(&request, value)?
                 .ok_or_else(|| {
                     if matches!(
                         request.command.id.as_str(),

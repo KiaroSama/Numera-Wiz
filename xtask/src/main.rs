@@ -1,5 +1,5 @@
 //! Repository automation. Ordinary validation is executed by hosted CI.
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, bail, ensure};
 mod ci_host;
 mod hosted_fixture_receipts;
 mod hygiene;
@@ -112,6 +112,7 @@ fn verify_research(root: &Path) -> Result<()> {
         serde_json::from_slice(&fs::read(pack.join("research-pack-manifest.json"))?)?;
     let rows = manifest["files"].as_array().context("manifest files")?;
     owner_preflight::self_check()?;
+    check_nvenc_output_buffers()?;
     for row in rows {
         let name = row["path"].as_str().context("manifest path")?;
         let relative = PathBuf::from(name);
@@ -136,6 +137,60 @@ fn verify_research(root: &Path) -> Result<()> {
         external = manifest["external_files"].as_array().map_or(0, Vec::len),
         "Retained research members match original hashes; external source bytes are not repository contents or runtime evidence"
     );
+    Ok(())
+}
+fn check_nvenc_output_buffers() -> Result<()> {
+    use preflight_contract::{NvencOutputBuffers, nvenc_output_buffers};
+
+    let marker =
+        "[h264_nvenc @ 000002a156dc5240] numera_nvenc_output_buffers_v1 slots=4 async_depth=3";
+    let log = format!("Input #0, matroska\r\n{marker}\r\nOutput #0, matroska\r\n");
+    ensure!(
+        nvenc_output_buffers(&log, log.len() as u64)
+            == Some(NvencOutputBuffers {
+                slots: 4,
+                async_depth: 3
+            }),
+        "The exact complete NVENC allocation diagnostic should be observed"
+    );
+    let boundary = format!(
+        "[vost#0:0/h264_nvenc @ 1234] {}\n",
+        marker
+            .replace("000002a156dc5240", "0x1234")
+            .replace("slots=4 async_depth=3", "slots=64 async_depth=0")
+    );
+    ensure!(
+        nvenc_output_buffers(&boundary, boundary.len() as u64)
+            == Some(NvencOutputBuffers {
+                slots: 64,
+                async_depth: 0
+            }),
+        "A complete parent-context diagnostic can report the bounded slot and depth edges"
+    );
+    ensure!(
+        nvenc_output_buffers(&log, log.len() as u64 + 1).is_none()
+            && nvenc_output_buffers(marker, marker.len() as u64).is_none(),
+        "The NVENC allocation diagnostic must be complete"
+    );
+    for invalid in [
+        "No encoder diagnostic\n".into(),
+        format!("{marker}\n{marker}\n"),
+        format!("{marker}\n{}\n", marker.replace("slots=4", "slots=5")),
+        format!("{}{log}", " ".repeat(4096)),
+        log.replace("h264_nvenc", "hevc_nvenc"),
+        log.replace("000002a156dc5240", "non-pointer"),
+        log.replace("slots=4", "slots=0"),
+        log.replace("slots=4", "slots=65"),
+        log.replace("slots=4", "slots=04"),
+        log.replace("async_depth=3", "async_depth=4"),
+        log.replace("async_depth=3", "async_depth=+2"),
+        log.replace("async_depth=3", "async_depth=3 extra"),
+    ] {
+        ensure!(
+            nvenc_output_buffers(&invalid, invalid.len() as u64).is_none(),
+            "An unusable encoder diagnostic cannot supply effective allocation evidence"
+        );
+    }
     Ok(())
 }
 fn schemas(root: &Path) -> Result<()> {
@@ -260,7 +315,7 @@ fn build_fixture_profile(root: &Path) -> Result<()> {
         "--enable-bsf=pcm_rechunk",
         "--enable-parser=png,mjpeg,gif",
         "--enable-indev=lavfi",
-        "--enable-filter=testsrc2,sine,anull,null,aformat,format,aresample,scale,pad,setsar,select,color,trim,setpts,settb,concat,anullsrc,atrim,asettb,asetpts,setparams,adelay,amix,fps,astats,loudnorm,volume,split,psnr,ssim,showinfo,sidedata,metadata,scdet,lutrgb,hflip,vflip,histogram,waveform,vectorscope,signalstats,geq,drawbox,palettegen,paletteuse",
+        "--enable-filter=testsrc2,sine,anull,null,aformat,format,aresample,scale,pad,setsar,select,color,trim,setpts,settb,concat,anullsrc,atrim,asettb,asetpts,setparams,adelay,amix,fps,astats,loudnorm,volume,split,psnr,ssim,showinfo,sidedata,metadata,scdet,lutrgb,hflip,vflip,histogram,waveform,vectorscope,signalstats,geq,drawbox,palettegen,paletteuse,erosion,dilation",
         "--enable-swscale",
         "--enable-swresample",
     ];

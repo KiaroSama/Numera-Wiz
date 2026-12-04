@@ -2,7 +2,7 @@
   "$schema": "https://antigravity.google/schemas/v1/plugin.json",
   "name": "numera-wiz",
   "version": "0.1.0",
-  "description": "Use when inspecting local media, editing timelines and covers, preparing subtitle sidecars, or reviewing and saving Numera Wiz output.",
+  "description": "Inspect media, edit timelines and clip contribution, manage covers and subtitles, and review and save Numera Wiz output.",
   "author": {
     "name": "Numera Wiz contributors"
   },

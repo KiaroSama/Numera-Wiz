@@ -148,6 +148,7 @@ pub(super) fn exercise() {
         .is_err()
     );
     exercise_ale(&mut app, &port, &ctx, &a, &b);
+    exercise_inventory_saves(&mut app, &port, &ctx, &a, &b);
     crate::projects::tests::controller_cases();
     crate::command_workspace::controller_cases();
     crate::jobs::exercise();
@@ -261,4 +262,57 @@ fn exercise_ale(app: &mut WizApp, port: &Port, ctx: &egui::Context, a: &Asset, b
     result["document"] = json!(bytes);
     assert!(app.accept_ale(&request, result, None).is_err());
     assert!(app.ale_export.copy_text().is_none());
+}
+
+fn exercise_inventory_saves(
+    app: &mut WizApp,
+    port: &Port,
+    ctx: &egui::Context,
+    asset: &Asset,
+    other: &Asset,
+) {
+    use nw_domain::reports::registered_inventory::{COMMAND, Format, render};
+
+    app.select_asset(asset, ctx);
+    for format in [Format::Html, Format::Text, Format::Json] {
+        app.set_inventory_format(format);
+        app.prepare_inventory_report(asset, ctx);
+        app.save_inventory_report(ctx);
+        assert!(port.document.lock().unwrap().is_none());
+        let report = render(asset, format).unwrap();
+        let request = port.complete(json!(report));
+        assert_eq!(request.command.id, COMMAND);
+        assert_eq!(request.params["asset_id"], asset.id);
+        assert_eq!(request.params.get("format"), json!(report).get("format"));
+        app.receive(ctx);
+        app.save_inventory_report(ctx);
+        app.save_inventory_report(ctx);
+        let (document, reply) = port.document.lock().unwrap().take().unwrap();
+        assert_eq!(document.filename, format.filename());
+        assert_eq!(document.bytes, report.document.as_bytes());
+        assert_eq!(document.sha256, report.document_sha256);
+        reply(Ok(document.filename));
+        app.select_asset(other, ctx);
+        app.save_inventory_report(ctx);
+        assert!(port.document.lock().unwrap().is_none());
+        assert!(
+            app.accept_inventory_report(&request, json!(report), None)
+                .is_err()
+        );
+        app.select_asset(asset, ctx);
+        if format != Format::Html {
+            assert!(
+                app.accept_inventory_report(&request, json!(report), None)
+                    .is_err()
+            );
+        }
+    }
+    let mut large = asset.clone();
+    large
+        .probe
+        .global_tags
+        .insert("oversized".into(), "<".repeat(32 * 1024));
+    for format in [Format::Text, Format::Json] {
+        assert_eq!(render(&large, format).unwrap_err().code, "RESOURCE_LIMIT");
+    }
 }

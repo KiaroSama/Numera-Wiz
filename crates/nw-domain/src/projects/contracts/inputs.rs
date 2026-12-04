@@ -262,6 +262,12 @@ pub fn refine(command: &str, mut schema: Value) -> Value {
             field(&mut schema, "content_policy")["const"] = json!("require_empty");
             field(&mut schema, "reroute_policy")["const"] = json!("reject_dependents");
         }
+        super::super::clip_participation::COMMAND => {
+            bounded_array(&mut schema, "clip_ids", 1, 128);
+            field(&mut schema, "clip_ids")["items"] = json!({"type":"string","pattern":UUID});
+            *field(&mut schema, "enabled") =
+                json!({"oneOf":[{"type":"boolean"},{"const":"toggle_each"}]});
+        }
         "clips.link"
         | "clips.unlink"
         | "clips.trim"

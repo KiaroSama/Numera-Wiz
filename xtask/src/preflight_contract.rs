@@ -62,6 +62,50 @@ pub(crate) const PACKAGED_NVDEC_CASES: [PackagedNvdecCase; 3] = [
     },
 ];
 
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct NvencOutputBuffers {
+    pub(crate) slots: u8,
+    pub(crate) async_depth: u8,
+}
+
+pub(crate) fn nvenc_output_buffers(
+    stderr: &str,
+    diagnostic_bytes: u64,
+) -> Option<NvencOutputBuffers> {
+    const MARKER: &str = "numera_nvenc_output_buffers_v1";
+    // The held Windows native supervisor keeps the last 4096 diagnostic bytes.
+    if diagnostic_bytes > 4096 || diagnostic_bytes != stderr.len() as u64 || !stderr.ends_with('\n')
+    {
+        return None;
+    }
+    let mut observations = stderr.lines().filter(|line| line.contains(MARKER));
+    let line = observations.next()?;
+    if observations.next().is_some() {
+        return None;
+    }
+    let (prefix, payload) = line.rsplit_once("] ")?;
+    let (_, address) = prefix.rsplit_once("[h264_nvenc @ ")?;
+    let address = address.strip_prefix("0x").unwrap_or(address);
+    if !(1..=16).contains(&address.len()) || !address.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return None;
+    }
+    let (slots_text, depth_text) = payload
+        .strip_prefix(MARKER)?
+        .strip_prefix(" slots=")?
+        .split_once(" async_depth=")?;
+    let slots: u8 = slots_text.parse().ok()?;
+    let async_depth: u8 = depth_text.parse().ok()?;
+    // This pinned FFmpeg clamps surfaces to MAX_REGISTERED_FRAMES and async depth to slots minus one.
+    if !(1..=64).contains(&slots)
+        || async_depth >= slots
+        || slots.to_string() != slots_text
+        || async_depth.to_string() != depth_text
+    {
+        return None;
+    }
+    Some(NvencOutputBuffers { slots, async_depth })
+}
+
 pub(crate) const COMPONENT_ENCODE: &str = "component_h264_cpu_filter_cuda_nvenc_cqp18";
 pub(crate) const COMPONENT_OVERLAP: &str = "component_nvenc_overlap_and_active_cancellation";
 pub(crate) const COMPONENT_MEMORY: &str = "component_nvenc_device_memory_observation";

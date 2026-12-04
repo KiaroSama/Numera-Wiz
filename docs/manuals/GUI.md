@@ -113,8 +113,9 @@ The current view shows the outcomes until the next capability request.
 ## Media inventory report
 
 For a registered asset, open **Media inventory report** in Stream Cleanup.
-Select **Prepare HTML**, then **Save HTML**. The file shows declared
-container and stream metadata from the registered probe as plain text in a browser.
+Select **HTML**, **Text**, or **JSON**. Choose **Prepare**, then **Save**
+for the selected format. The UTF-8 file contains declared container and stream
+metadata from the registered probe. HTML opens in a browser.
 
 ## Contact sheets, covers, and video declarations
 

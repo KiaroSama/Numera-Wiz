@@ -398,7 +398,7 @@ pub(super) fn rows() -> Vec<Descriptor> {
         ),
         row!(
             crate::reports::registered_inventory::COMMAND,
-            "Prepare the registered source inventory as an escaped HTML document",
+            "Prepare the registered source inventory as HTML, text, or JSON",
             Query,
             crate::reports::registered_inventory::Input
         ),

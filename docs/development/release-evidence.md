@@ -63,6 +63,12 @@ pixel fidelity bounds. The owner harness and protected importer both verify
 the prepared inputs before relying on the resulting receipt. The runtime
 command plan has a separate digest.
 
+The same document records `product_plan_preparation` for the CPU reference
+and the required-GPU refusal. It uses the product plan's identity and case
+fields and hashes the two exact recipes together by case ID. The bundle
+still lists the other 19 required inputs as pending, including the complete
+desktop startup case. This section records preparation before any owner run.
+
 The protected Windows x64 candidate job also runs this CPU-only reference on
 the verified package and prepared H.264 fixture. It retains
 `numera-candidate-hosted-cpu-reference` with the candidate and bundle digests,
@@ -139,9 +145,20 @@ output delay. FFmpeg and the driver can adjust effective encoder buffering.
 Before publication, the decoded-frame check requires the reviewed raster and
 sample aspect ratio, progressive 8-bit YUV420, and limited-range BT.709 on
 each source and output frame. Dropped frames or shifted decoded presentation
-timestamps fail verification. Effective encoder buffering and available device
-memory still need to be measured on the owner's PC before opening application
-admission.
+timestamps fail verification.
+
+The Windows x64 FFmpeg build includes a small observation patch and ships its
+exact bytes with the upstream archive in the matching corresponding-source TAR.
+The private six-frame test records the number of output bitstream buffers FFmpeg
+successfully created through NVENC and the output queue depth set by FFmpeg.
+It accepts
+one complete diagnostic from the verified H.264 CUDA run after native closure
+and independent output checks. The same report records a device-wide free and
+total memory sample taken before requesting the native launch.
+
+The owner run is still required. Driver-internal allocations, peak memory and
+capacity reserved for an application job need separate evidence before opening
+application admission.
 
 ### Import a completed hardware preflight
 

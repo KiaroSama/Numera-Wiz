@@ -1,7 +1,7 @@
 //! Observe the same bounded cross-lane edit through each real machine adapter.
 use super::{Adapter, Invocation, args, bounded, text};
 use nw_domain::{
-    projects::{Clip, hash, track_remove},
+    projects::{Clip, clip_participation, hash, track_remove},
     time::Rational,
 };
 use serde_json::{Value, json, value::RawValue};
@@ -409,6 +409,7 @@ pub(super) async fn run(adapter: Adapter<'_>, surface: &'static str) -> Value {
     assert_eq!(restored.viewport, before.viewport);
 
     verify_track_removal(&case, &mut journey, &restored).await;
+    verify_clip_participation(&case, &mut journey, &restored.clip, restored.revision + 2).await;
 
     let geometry = [
         case.geometry(&before),
@@ -493,6 +494,49 @@ async fn verify_track_removal(case: &LaneCase, journey: &mut Journey<'_>, before
     assert_eq!(restored.clip, before.clip);
     assert_eq!(restored.source, before.source);
     assert_eq!(restored.viewport, before.viewport);
+}
+
+async fn verify_clip_participation(
+    case: &LaneCase,
+    journey: &mut Journey<'_>,
+    original: &Value,
+    revision: u64,
+) {
+    assert_eq!(original["enabled"], true);
+    let mut disabled = original.clone();
+    disabled["enabled"] = json!(false);
+    for (offset, (step, enabled, cli, expected)) in [
+        ("disable", json!(false), "false", &disabled),
+        ("toggle", json!("toggle_each"), "toggle-each", original),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let base = revision + offset as u64;
+        let (result, _) = journey
+            .write(
+                clip_participation::COMMAND,
+                step,
+                json!({"clip_ids":[case.clip,case.clip],"enabled":enabled,"link_policy":"expand"}),
+                args(&[
+                    "clips",
+                    "update",
+                    "--clip",
+                    &case.clip,
+                    "--clip",
+                    &case.clip,
+                    "--enabled",
+                    cli,
+                ]),
+                Some((&case.project, base)),
+            )
+            .await;
+        assert_eq!(result["changed_ids"], json!([case.clip]));
+        assert_eq!(
+            &journey.entity(&case.project, base + 1, &case.clip).await,
+            expected
+        );
+    }
 }
 
 pub(super) fn retain(observations: [Value; 3]) {
