@@ -231,7 +231,7 @@ async fn bootstrap_admit(
     let (parts, body) = response.into_parts();
     Response::from_parts(
         parts,
-        axum::body::Body::new(ActiveBody::new(body, expires, work)),
+        axum::body::Body::new(ActiveBody::new(body, expires, Arc::new(work))),
     )
 }
 pub(super) fn routes(owner: Arc<Owner>) -> Router {

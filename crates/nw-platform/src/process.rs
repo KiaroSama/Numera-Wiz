@@ -9,7 +9,10 @@ mod settlement;
 #[cfg(all(windows, target_arch = "x86_64", feature = "wddm-preflight"))]
 pub mod wddm_probe;
 pub use gpu_device::{NvidiaDeviceObservation, observe_nvidia_device};
-pub use launch_admission::{owner_process_quarantined, with_owner_launch_admission};
+pub use launch_admission::{
+    OwnerLaunchAdmission, owner_process_quarantined, owner_process_recovery_pending,
+    with_owner_launch_admission,
+};
 #[cfg(windows)]
 pub use media_session::SeekableInvocationSpec;
 pub use media_session::{

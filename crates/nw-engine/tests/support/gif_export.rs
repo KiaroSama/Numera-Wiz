@@ -17,6 +17,9 @@ use serde_json::{Value, json};
 use std::{path::Path, time::Duration};
 use tokio_util::sync::CancellationToken;
 
+#[path = "gif_export/encoded_witness.rs"]
+mod encoded_witness;
+
 const LIMIT: Duration = Duration::from_secs(30);
 
 fn id() -> EntityId {
@@ -610,6 +613,11 @@ pub(crate) async fn exercise(engine: &Engine, media: &Media, cancel: &Cancellati
             )
             .await
             .unwrap();
+        encoded_witness::check(
+            &gif.bytes,
+            request.resolve(&capture.settings).unwrap(),
+            mode,
+        );
         assert_eq!(gif.palette_sha256, expected_palette);
         let artifact = path.join("edited.gif");
         std::fs::write(&artifact, &gif.bytes).unwrap();

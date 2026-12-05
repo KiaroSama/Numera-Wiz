@@ -4,18 +4,31 @@ use eframe::egui;
 use nw_domain::{
     mux::StreamKind,
     records::Asset,
-    stream_observations::{Detail, Input, Kind, Report},
+    stream_observations::{Detail, Input, Kind, MAX_ROWS, Report},
     time::Rational,
 };
 use serde_json::{Value, json};
 
-#[derive(Default)]
 pub(super) struct ObservationUi {
     active: Option<Input>,
     report: Option<Report>,
     stream: Option<u32>,
     first: u32,
+    limit: u32,
     kind: Kind,
+}
+
+impl Default for ObservationUi {
+    fn default() -> Self {
+        Self {
+            active: None,
+            report: None,
+            stream: None,
+            first: 0,
+            limit: 16,
+            kind: Kind::default(),
+        }
+    }
 }
 
 fn time(value: Option<Rational>) -> String {
@@ -77,27 +90,19 @@ impl WizApp {
                         });
                     ui.label("First row");
                     changed |= ui.add(egui::DragValue::new(&mut state.first)).changed();
+                    let rows_label = ui.label("Rows");
+                    changed |= ui
+                        .add(egui::DragValue::new(&mut state.limit).range(1..=MAX_ROWS))
+                        .labelled_by(rows_label.id)
+                        .changed();
                     scan = ui.button("Scan stream").clicked();
                 });
             });
-            if changed || scan {
+            if changed {
                 state.report = None;
             }
-            if scan && let Some(stream_index) = state.stream {
-                let input = Input {
-                    asset_id: asset.id.clone(),
-                    stream_index,
-                    kind: state.kind,
-                    first: state.first,
-                    limit: 16,
-                };
-                state.active = Some(input.clone());
-                self.query(
-                    "media.analyze.stream",
-                    json!(input),
-                    Action::StreamObservations,
-                    ui.ctx(),
-                );
+            if scan {
+                self.scan_stream_observations(asset, ui.ctx());
             }
             if let Some(report) = &self.observations.report {
                 ui.label(format!("{} observed in the stream", report.observed));
@@ -154,6 +159,32 @@ impl WizApp {
         });
     }
 
+    fn scan_stream_observations(&mut self, asset: &Asset, ctx: &egui::Context) {
+        let state = &mut self.observations;
+        state.report = None;
+        let Some(stream_index) = state.stream else {
+            return;
+        };
+        let input = Input {
+            asset_id: asset.id.clone(),
+            stream_index,
+            kind: state.kind,
+            first: state.first,
+            limit: state.limit,
+        };
+        if let Err(error) = input.window() {
+            self.error = Some(format!("{}: {}", error.code, error.message));
+            return;
+        }
+        state.active = Some(input.clone());
+        self.query(
+            "media.analyze.stream",
+            json!(input),
+            Action::StreamObservations,
+            ctx,
+        );
+    }
+
     pub(super) fn accept_stream_observations(&mut self, result: Value) -> Result<(), String> {
         let report: Report = serde_json::from_value(result).map_err(|error| error.to_string())?;
         if self
@@ -165,4 +196,67 @@ impl WizApp {
         }
         Ok(())
     }
+}
+
+#[cfg(test)]
+pub(super) fn exercise_stream_rows(
+    app: &mut WizApp,
+    port: &crate::root_test_cases::Port,
+    ctx: &egui::Context,
+    asset: &Asset,
+) {
+    app.select_asset(asset, ctx);
+    assert_eq!(app.observations.limit, 16);
+    app.observations.stream = Some(0);
+    app.observations.first = 1;
+    for (limit, kind, returned_limit) in [
+        (2, Kind::Packets, 2),
+        (MAX_ROWS, Kind::Frames, MAX_ROWS - 1),
+        (MAX_ROWS, Kind::Frames, MAX_ROWS),
+    ] {
+        app.observations.kind = kind;
+        app.observations.limit = limit;
+        app.scan_stream_observations(asset, ctx);
+        let expected = Input {
+            asset_id: asset.id.clone(),
+            stream_index: 0,
+            kind,
+            first: 1,
+            limit,
+        };
+        let returned = Input {
+            limit: returned_limit,
+            ..expected.clone()
+        };
+        let request = port.complete(json!({
+            "selection": returned, "source_sha256": asset.identity.sha256,
+            "ffprobe_sha256": "aa".repeat(32), "time_base": {"num": "1", "den": "1000"},
+            "observed": "1", "rows": [],
+        }));
+        assert_eq!(request.command.id, "media.analyze.stream");
+        assert_eq!(request.command.version, 1);
+        assert_eq!(request.params, json!(expected));
+        assert!(request.project.is_none());
+        assert!(request.replay_scope.is_none());
+        assert!(request.idempotency_key.is_none());
+        app.receive(ctx);
+        assert_eq!(
+            app.observations
+                .report
+                .as_ref()
+                .map(|report| &report.selection),
+            (returned_limit == limit).then_some(&expected),
+        );
+    }
+    for limit in [0, MAX_ROWS + 1] {
+        app.observations.limit = limit;
+        app.scan_stream_observations(asset, ctx);
+        assert!(app.request_idle());
+        assert!(
+            app.error
+                .as_deref()
+                .is_some_and(|error| error.starts_with("INVALID_RANGE"))
+        );
+    }
+    app.error = None;
 }

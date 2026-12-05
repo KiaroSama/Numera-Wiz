@@ -129,7 +129,7 @@ impl Service {
                 };
                 let runtime = tokio::runtime::Handle::current();
                 let engine = self.engine()?;
-                let (pixels, graph) = if foreground.has_alpha_curve() {
+                let (pixels, graph) = if foreground.uses_generated_alpha_effect() {
                     runtime.block_on(engine.generated_alpha_monitor_rgba(
                         foreground,
                         background,

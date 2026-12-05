@@ -1,7 +1,18 @@
-//! Bound the scoped HTTP authentication wait and retain its permit while the worker runs.
-use super::{Context, OwnedSemaphorePermit, Response, StatusCode, failure};
-use std::future::Future;
+//! Bound HTTP authentication and retain admission while credential workers run.
+use super::{Context, OwnedSemaphorePermit, Response, StatusCode, Work, failure};
+use std::{future::Future, sync::Arc};
 use tokio_util::task::AbortOnDropHandle;
+
+pub(super) async fn credential_worker<T: Send + 'static>(
+    work: Arc<Work>,
+    operation: impl FnOnce() -> T + Send + 'static,
+) -> Result<T, tokio::task::JoinError> {
+    tokio::task::spawn_blocking(move || {
+        let _admission = work;
+        operation()
+    })
+    .await
+}
 
 pub(super) async fn authenticate(
     permit: OwnedSemaphorePermit,
@@ -54,7 +65,7 @@ pub(super) async fn authenticate(
 #[cfg(test)]
 pub(super) async fn verify_permit_survives_unfinished_authentication() {
     use serde_json::{Value, json};
-    use std::{sync::Arc, time::Duration};
+    use std::time::Duration;
     use tokio::sync::{Semaphore, oneshot};
 
     let bound = Duration::from_secs(5);
@@ -133,4 +144,64 @@ pub(super) async fn verify_permit_survives_unfinished_authentication() {
     assert_eq!(slots.available_permits(), 0);
     drop(handed_off);
     assert_eq!(slots.available_permits(), 1);
+}
+
+#[cfg(test)]
+pub(super) async fn verify_credential_worker_retains_admission() {
+    use super::{Instant, SyncMutex, bounded_response};
+    use axum::response::IntoResponse;
+    use std::{
+        sync::atomic::{AtomicUsize, Ordering},
+        task::Poll,
+        time::Duration,
+    };
+    use tokio::sync::{Semaphore, oneshot};
+
+    let bound = Duration::from_secs(5);
+    let slots = Arc::new(Semaphore::new(1));
+    let active = Arc::new(AtomicUsize::new(1));
+    let work = Arc::new(Work {
+        active: active.clone(),
+        public: None,
+        public_mcp: None,
+        _permit: slots.clone().try_acquire_owned().unwrap(),
+    });
+    let (started, starting) = oneshot::channel();
+    let (release, released) = oneshot::channel();
+    let mut worker = Box::pin(credential_worker(work.clone(), move || {
+        started.send(()).unwrap();
+        released.blocking_recv().unwrap();
+    }));
+    std::future::poll_fn(|cx| {
+        assert!(worker.as_mut().poll(cx).is_pending());
+        Poll::Ready(())
+    })
+    .await;
+    tokio::time::timeout(bound, starting)
+        .await
+        .unwrap()
+        .unwrap();
+
+    let idle = SyncMutex::new(Instant::now());
+    let expired = bounded_response(
+        async move {
+            worker.await.unwrap();
+            StatusCode::OK.into_response()
+        },
+        tokio::time::Instant::now(),
+        work,
+        &idle,
+        None,
+    )
+    .await;
+    assert_eq!(expired.status(), StatusCode::REQUEST_TIMEOUT);
+    assert_eq!(active.load(Ordering::Acquire), 1);
+    assert_eq!(slots.available_permits(), 0);
+    release.send(()).unwrap();
+    let returned = tokio::time::timeout(bound, slots.acquire_owned())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(active.load(Ordering::Acquire), 0);
+    drop(returned);
 }

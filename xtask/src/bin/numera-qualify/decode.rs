@@ -357,6 +357,7 @@ pub(super) async fn prepare(
     manifest[hevc_main10_review::CORPUS_FIELD] =
         hevc_main10_proof.context("Missing candidate HEVC Main10 CPU control")?;
     manifest[hevc_main8_review::PRODUCT_EPOCH] = json!(hevc_main8_review::PRODUCT_VERSION);
+    manifest[hevc_main10_review::PRODUCT_EPOCH] = json!(hevc_main10_review::PRODUCT_VERSION);
     fs::write(
         output.join("decode-fixtures.json"),
         serde_json::to_vec_pretty(&manifest)?,

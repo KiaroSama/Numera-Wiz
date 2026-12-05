@@ -2,6 +2,7 @@
 use super::{Context, Service, named};
 use nw_domain::{
     DomainError, Result,
+    access::AccessProfile,
     records::{Asset, Plan},
 };
 use nw_platform::files;
@@ -23,6 +24,29 @@ fn staging_denied() -> DomainError {
 }
 
 impl Service {
+    pub(super) fn asset_output_parent(
+        &self,
+        source: &Path,
+        profile: Option<&AccessProfile>,
+    ) -> Result<PathBuf> {
+        if let Some(profile) = profile {
+            return profile
+                .write_roots
+                .first()
+                .map(PathBuf::from)
+                .ok_or_else(|| {
+                    DomainError::new("PATH_DENIED", "Select an output grant before planning")
+                });
+        }
+        if source.starts_with(self.root.join("assets")) {
+            return Ok(self.root.join("exports"));
+        }
+        source
+            .parent()
+            .map(Path::to_path_buf)
+            .ok_or_else(|| DomainError::new("PATH_DENIED", "Source parent unavailable"))
+    }
+
     pub(super) fn path(&self, context: &Context, path: &Path, write: bool) -> Result<PathBuf> {
         self.path_with_purpose(context, path, write, None)
     }

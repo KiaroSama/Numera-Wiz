@@ -94,6 +94,23 @@ fn reserve_and_fence_at_both_limits() {
     fill_global_to(&store, 49000);
     let mut expected = publication(&job);
     store.publication_fence(&expected).unwrap();
+    assert!(
+        store
+            .get::<Value>(&format!("cancel/{}", job.id))
+            .unwrap()
+            .is_none()
+    );
+    let mut too_late = Request::query("jobs.cancel", serde_json::json!({"id":job.id}));
+    too_late.replay_scope = request.replay_scope.clone();
+    too_late.idempotency_key = Some("published-cancel-cutoff".into());
+    assert_eq!(
+        store
+            .cancel_legacy_job_with_clock("alice", &too_late, &job.id, || Ok(103))
+            .unwrap_err()
+            .code,
+        "CANCELLATION_TOO_LATE"
+    );
+    assert!(store.replay("alice", &too_late, 103).unwrap().is_none());
     store
         .published(
             &job.id,
@@ -137,6 +154,21 @@ fn keeps_earlier_unreserved_capacity() {
     let store = Store::open(root.path()).unwrap();
     let request = request(store.issue_scope("alice", 100).unwrap());
     let candidate = job();
+    let (mut plan, mut batch, _, mut batch_request, batch_auth) = batch_fixture(&store, 1, 0);
+    plan.failure_policy = nw_domain::batches::FailurePolicy::ContinueWithRejected;
+    plan.items[0].plan = None;
+    plan.items[0].action = None;
+    plan.items[0].error = Some(nw_domain::DomainError::object_not_found());
+    plan.hash = plan.digest().unwrap();
+    batch.plan_hash = plan.hash.clone();
+    batch.members[0].job_id = None;
+    batch_request.params = serde_json::json!({"plan_id":plan.id, "plan_hash":plan.hash});
+    store.put("batch-plan/batch-plan", &plan).unwrap();
+    let submit = |now| {
+        store.accept_batch_with_clock("alice", &batch_request, &plan, &batch, &batch_auth, || {
+            Ok(now)
+        })
+    };
     let mut earlier = job();
     earlier.id = "older-without-reservation".into();
     store
@@ -162,13 +194,49 @@ fn keeps_earlier_unreserved_capacity() {
     fill_journal_prefix(&store, 4095);
     refuse();
     store.remove("publication/capacity-fixture-0").unwrap();
-    fill_global_to(&store, 48996);
+    fill_global_to(&store, 48995);
     refuse();
-    store.remove("unit-quota/capacity-fixture-48995").unwrap();
+    store.remove("unit-quota/capacity-fixture-48994").unwrap();
     let accepted = admit(&store, &candidate, &request, 101).unwrap();
     assert!(accepted.receipt_id.is_some());
+    store.remove("unit-quota/capacity-fixture-48993").unwrap();
+    {
+        let read = store.db.begin_read().unwrap();
+        assert_eq!(read.open_table(RECORDS).unwrap().len().unwrap(), 48998);
+    }
+    let denied = submit(102).unwrap_err();
+    assert_eq!(denied.code, "RESOURCE_LIMIT");
+    assert_eq!(
+        denied.message,
+        "Earlier accepted jobs still need publication journal headroom"
+    );
+    assert!(store.get::<Value>("batch/batch").unwrap().is_none());
+    assert!(
+        store
+            .replay("alice", &batch_request, 102)
+            .unwrap()
+            .is_none()
+    );
+
+    store.remove("unit-quota/capacity-fixture-48992").unwrap();
+    let accepted = submit(103).unwrap();
+    assert!(accepted.receipt_id.is_some());
+    assert_eq!(accepted.result.as_ref().unwrap()["accepted_jobs"], 0);
+    assert_eq!(accepted.result.as_ref().unwrap()["rejected_candidates"], 1);
+    assert!(store.get::<Value>("job/batch-job-0").unwrap().is_none());
+    store
+        .transition_job(&earlier.id, JobState::Queued, JobState::Running)
+        .unwrap();
+    store
+        .transition_job(&earlier.id, JobState::Running, JobState::Verifying)
+        .unwrap();
+    store.publication_fence(&publication(&earlier)).unwrap();
+
+    let replay = submit(104).unwrap();
+    assert_eq!(replay.receipt_id, accepted.receipt_id);
+    assert_eq!(replay.result, accepted.result);
     let read = store.db.begin_read().unwrap();
-    assert_eq!(read.open_table(RECORDS).unwrap().len().unwrap(), 48999);
+    assert_eq!(read.open_table(RECORDS).unwrap().len().unwrap(), 49000);
 }
 
 fn occupied_and_retired() {
@@ -179,6 +247,11 @@ fn occupied_and_retired() {
     let key = format!("publication/{}", job.id);
     let expected = publication(&job);
     store.put(&key, &expected).unwrap();
+    let retained = {
+        let read = store.db.begin_read().unwrap();
+        let table = read.open_table(RECORDS).unwrap();
+        table.get(key.as_str()).unwrap().unwrap().value().to_vec()
+    };
     assert_eq!(
         admit(&store, &job, &request, 101).unwrap_err().code,
         "OBJECT_CONFLICT"
@@ -201,7 +274,7 @@ fn occupied_and_retired() {
     let table = read.open_table(RECORDS).unwrap();
     assert_eq!(
         table.get(key.as_str()).unwrap().unwrap().value(),
-        encode(&expected).unwrap()
+        retained.as_slice()
     );
     drop(table);
     drop(read);
@@ -216,21 +289,8 @@ fn occupied_and_retired() {
     let mut stop = Request::query("jobs.cancel", serde_json::json!({"id":unused.id}));
     stop.replay_scope = request.replay_scope.clone();
     stop.idempotency_key = Some("cancel-unused-legacy-reservation".into());
-    unused.state = JobState::Cancelled;
     let response = store
-        .commit_with_clock(
-            "alice",
-            &stop,
-            || Ok(103),
-            serde_json::json!({"job_id":unused.id,"state":"cancelled","cancel_requested":true}),
-            &[
-                (format!("cancel/{}", unused.id), serde_json::json!(true)),
-                (
-                    format!("job/{}", unused.id),
-                    serde_json::to_value(&unused).unwrap(),
-                ),
-            ],
-        )
+        .cancel_legacy_job_with_clock("alice", &stop, &unused.id, || Ok(103))
         .unwrap();
     assert!(response.receipt_id.is_some());
     let current = store.db.begin_read().unwrap();

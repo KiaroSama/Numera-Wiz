@@ -2,12 +2,12 @@
 use super::*;
 use nw_domain::media_execution::{MAX_QUEUE, MEDIA_OUTPUT_ARTIFACT, MediaJobState, StoredJob};
 
-#[derive(PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Reservation {
     legacy_publication_reservation: u8,
     root_id: String,
-    job_id: String,
+    pub(super) job_id: String,
     plan_hash: String,
     output: String,
 }
@@ -35,7 +35,7 @@ pub(crate) fn decode_row(raw: &[u8]) -> Result<Row> {
 }
 
 impl Reservation {
-    fn for_job(root: &str, job: &Job) -> Self {
+    pub(super) fn for_job(root: &str, job: &Job) -> Self {
         Self {
             legacy_publication_reservation: 1,
             root_id: root.into(),
@@ -53,7 +53,7 @@ impl Reservation {
             && !publication.verified.is_empty()
     }
 
-    fn retained_job(
+    pub(super) fn retained_job(
         &self,
         table: &impl ReadableTable<&'static str, &'static [u8]>,
         key: &str,
@@ -197,6 +197,7 @@ pub(crate) fn retire(
     if !job.state.terminal() || job.state == JobState::Succeeded {
         return Ok(());
     }
+    legacy_cancel::retire_pending(table, root, job)?;
     let key = format!("publication/{}", job.id);
     let owns_unused_slot = table
         .get(key.as_str())
@@ -225,6 +226,7 @@ fn media_can_publish(state: MediaJobState) -> bool {
 // transaction creates its accepting receipt and advances the clock.
 pub(super) fn preserve_earlier_headroom(
     table: &impl ReadableTable<&'static str, &'static [u8]>,
+    root: &str,
 ) -> Result<()> {
     let clock_rows = u64::from(table.get("meta/clock").map_err(storage)?.is_none());
     let rows_with_receipt = table.len().map_err(storage)?.saturating_add(1 + clock_rows);
@@ -252,25 +254,28 @@ pub(super) fn preserve_earlier_headroom(
         if job.id() != id {
             return Err(invalid("Pending job key and identity differ"));
         }
-        let (key, checks_cancel_marker) = match job {
-            StoredJob::Legacy(job) if legacy_can_publish(&job.state) => {
-                (format!("publication/{id}"), true)
+        let key = match job {
+            StoredJob::Legacy(job)
+                if legacy_can_publish(&job.state)
+                    && !legacy_cancel::is_active(table, root, &job)? =>
+            {
+                format!("publication/{id}")
             }
-            StoredJob::MediaV1(job) if media_can_publish(job.state) => {
-                (format!("publication/{id}/{MEDIA_OUTPUT_ARTIFACT}"), true)
+            StoredJob::MediaV1(job)
+                if media_can_publish(job.state)
+                    && table
+                        .get(format!("cancel/{id}").as_str())
+                        .map_err(storage)?
+                        .is_none() =>
+            {
+                format!("publication/{id}/{MEDIA_OUTPUT_ARTIFACT}")
             }
             StoredJob::MediaV2(job) if media_can_publish(job.state) => {
-                (format!("publication/{id}/{MEDIA_OUTPUT_ARTIFACT}"), false)
+                format!("publication/{id}/{MEDIA_OUTPUT_ARTIFACT}")
             }
             _ => return Ok(()),
         };
-        if table.get(key.as_str()).map_err(storage)?.is_none()
-            && (!checks_cancel_marker
-                || table
-                    .get(format!("cancel/{id}").as_str())
-                    .map_err(storage)?
-                    .is_none())
-        {
+        if table.get(key.as_str()).map_err(storage)?.is_none() {
             needed += 1;
             if needed > available {
                 return Err(DomainError::new(

@@ -48,16 +48,16 @@ impl Service {
                             "Admitted source changed before preflight",
                         )
                     })?;
-                    let result = runtime.block_on(self.with_dispatch_launch_admission(
-                        engine.register_with_policy(
-                            path,
+                    let (asset, stamp) = runtime.block_on(self.with_dispatch_launch_admission(
+                        engine.register_held_with_policy(
+                            stamp,
                             context.principal.clone(),
                             probe_timeout,
+                            256 * 1024 * 1024 * 1024,
                             cancellation.clone(),
                         ),
-                    ));
+                    ))?;
                     stamp.revalidate()?;
-                    let asset = result?;
                     Ok((asset, stamp))
                 })();
                 let accept_guard = self.mutation.lock().map_err(|_| lock_error())?;
@@ -222,25 +222,8 @@ impl Service {
                     .get(&named("asset", &input.id)?)?
                     .ok_or_else(DomainError::object_not_found)?;
                 self.object(&context, &asset.id, &asset.creator)?;
-                let parent = if let Some(policy) = &policy {
-                    policy
-                        .write_roots
-                        .first()
-                        .map(PathBuf::from)
-                        .ok_or_else(|| {
-                            DomainError::new(
-                                "PATH_DENIED",
-                                "Select an output grant before planning",
-                            )
-                        })?
-                } else {
-                    Path::new(&asset.identity.path)
-                        .parent()
-                        .ok_or_else(|| {
-                            DomainError::new("PATH_DENIED", "Source parent unavailable")
-                        })?
-                        .to_owned()
-                };
+                let source = Path::new(&asset.identity.path);
+                let parent = self.asset_output_parent(source, policy.as_ref())?;
                 let label = if asset.display_name.is_empty() {
                     &asset.identity.path
                 } else {
@@ -254,7 +237,7 @@ impl Service {
                     .filter(|ch| ch.is_alphanumeric() || *ch == '-' || *ch == '_')
                     .take(80)
                     .collect::<String>();
-                let extension = Path::new(&asset.identity.path)
+                let extension = source
                     .extension()
                     .and_then(|value| value.to_str())
                     .filter(|value| {
@@ -502,14 +485,15 @@ impl Service {
                         DomainError::new("RESOURCE_LIMIT", "Join review capacity is full")
                     })?;
                 drop(guard);
-                let (primary, join, stamps) =
-                    runtime.block_on(self.engine()?.inspect_media_join(
+                let (primary, join, stamps) = runtime.block_on(
+                    self.with_dispatch_launch_admission(self.engine()?.inspect_media_join(
                         inputs,
                         &output,
                         input.audio,
                         input.metadata,
                         cancellation.clone(),
-                    ))?;
+                    )),
+                )?;
                 let _delivery = self.mutation.lock().map_err(|_| lock_error())?;
                 if cancellation.is_cancelled() {
                     return Err(DomainError::new("CANCELLED", "Join review was cancelled"));

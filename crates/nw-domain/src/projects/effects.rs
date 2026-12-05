@@ -550,6 +550,21 @@ pub struct ClipEffect {
     pub effect: PictureEffect,
 }
 
+pub(crate) fn single_curves(stack: &[ClipEffect]) -> bool {
+    matches!(
+        stack,
+        [ClipEffect {
+            effect: PictureEffect::Curves { .. },
+            ..
+        }]
+    )
+}
+
+pub(crate) fn encoded_alpha(alpha: f64) -> Option<u8> {
+    let value = (alpha * 255.0).round() as u8;
+    (value != u8::MAX).then_some(value)
+}
+
 pub fn validate_stack(stack: &[ClipEffect]) -> Result<()> {
     if stack.len() > MAX_EFFECTS {
         return Err(limit("A clip admits at most four picture effects"));

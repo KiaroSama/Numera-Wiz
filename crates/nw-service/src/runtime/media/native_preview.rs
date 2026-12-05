@@ -225,16 +225,22 @@ impl Service {
         listener: CancellationToken,
     ) -> Result<Opened> {
         self.native_preview_owner(&context)?;
-        let slot = self
-            .native_preview_slot
-            .clone()
-            .try_acquire_owned()
-            .map_err(|_| {
-                DomainError::new(
-                    "OWNER_BUSY",
-                    "Finish the active native preview before opening another",
-                )
-            })?;
+        self.require_fresh_execution()?;
+        let owners = {
+            let _admission = self.ordinary_admission()?;
+            let slot = self
+                .native_preview_slot
+                .clone()
+                .try_acquire_owned()
+                .map_err(|_| {
+                    DomainError::new(
+                        "OWNER_BUSY",
+                        "Finish the active native preview before opening another",
+                    )
+                })?;
+            self.pending.fetch_add(1, Ordering::AcqRel);
+            (slot, Pending(self.pending.clone()))
+        };
         let engine = self.engine()?.clone();
         let width = input.width;
         let height = input.height;
@@ -251,27 +257,26 @@ impl Service {
         let service = self.clone();
         let source_cancel = listener.child_token();
         let _cancel_preparation = source_cancel.clone().drop_guard();
-        let (capture, inputs, workspace, NativeSetup { profile, opened }, slot) =
-            tokio::task::spawn_blocking(move || {
-                let (capture, inputs, workspace) =
-                    service.capture_native_program(&context, &input, &source_cancel)?;
-                #[cfg(test)]
-                service.preflight_started();
-                let setup = native_setup(&capture, generation, width, height, audio)?;
-                service.check_native_preview_authority(
-                    &context,
-                    &setup.opened.picture,
-                    &inputs,
-                    &source_cancel,
-                    Instant::now() + LIVE_STREAM_TIMEOUT,
-                )?;
-                // A dropped caller cannot release capacity while setup still owns resources.
-                Ok::<_, DomainError>((capture, inputs, workspace, setup, slot))
-            })
-            .await
-            .map_err(|_| {
-                DomainError::new("WORKER_FAILED", "Native preview preparation failed")
-            })??;
+        let (prepared, owners) = tokio::task::spawn_blocking(move || {
+            let setup_owners = owners;
+            let (capture, inputs, workspace) =
+                service.capture_native_program(&context, &input, &source_cancel)?;
+            #[cfg(test)]
+            service.preflight_started();
+            let setup = native_setup(&capture, generation, width, height, audio)?;
+            service.check_native_preview_authority(
+                &context,
+                &setup.opened.picture,
+                &inputs,
+                &source_cancel,
+                Instant::now() + LIVE_STREAM_TIMEOUT,
+            )?;
+            // Held setup resources drop before the work reservation on failure or abandonment.
+            Ok::<_, DomainError>(((capture, inputs, workspace, setup), setup_owners))
+        })
+        .await
+        .map_err(|_| DomainError::new("WORKER_FAILED", "Native preview preparation failed"))??;
+        let (capture, inputs, workspace, NativeSetup { profile, opened }) = prepared;
         let (mut pipe, sink) = NativePreviewPipe::start(profile, &listener)?;
         let [video, audio] = pipe.take_receivers();
         let session = Arc::new(Session {
@@ -285,13 +290,9 @@ impl Service {
         });
         *self.native_preview.lock().map_err(|_| lock_error())? = Some(session.clone());
         let cancel = session.control.cancellation();
-        self.pending.fetch_add(1, Ordering::AcqRel);
-        let pending = Pending(self.pending.clone());
         let owner = Arc::downgrade(self);
-        let launch_gate = self.execution_admission.clone();
-        let quarantined = self.execution_quarantined.clone();
+        let launch_admission = self.owner_launch_admission();
         tokio::spawn(async move {
-            let owners = (slot, pending);
             let mut demanded = false;
             let settled = settle_live_preview(session.deadline, &cancel, async {
                 let mut sink = Some(sink);
@@ -304,10 +305,8 @@ impl Service {
                         }
                     }
                     demanded = true;
-                    nw_platform::process::with_owner_launch_admission(
-                        launch_gate,
-                        quarantined,
-                        async {
+                    launch_admission
+                        .scope(async {
                             let staged =
                                 stage_native_program(&engine, &session.inputs, &workspace, &cancel).await?;
                             let assets = session
@@ -334,9 +333,8 @@ impl Service {
                                     },
                                 )
                                 .await
-                        },
-                    )
-                    .await
+                        })
+                        .await
                 }
                 .await;
                 drop(sink);

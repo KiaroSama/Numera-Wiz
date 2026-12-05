@@ -461,6 +461,15 @@ pub(super) async fn run(
     );
     assert_eq!(asset["id"], retry["id"]);
     assert_eq!(asset["display_name"], "Browser original.mkv");
+    let owner_suggestion = cli
+        .query("assets.output_suggest", json!({"id":asset["id"]}))
+        .await;
+    let owner_output = std::path::Path::new(owner_suggestion["output"].as_str().unwrap());
+    assert_eq!(
+        owner_output.parent().unwrap().canonicalize().unwrap(),
+        cli.data.join("exports").canonicalize().unwrap()
+    );
+    assert!(!owner_output.exists(), "The suggestion allocates no file");
     let denied: Value = client
         .post(format!("{endpoint}/api/v1/commands"))
         .bearer_auth(&token)

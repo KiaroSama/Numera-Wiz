@@ -2,11 +2,13 @@
 use super::super::*;
 use super::{mutate, preflight_fixture};
 
+mod batch_source;
 mod cancellation;
 mod plan_inspect;
 
 pub(super) async fn selection_report_requires_current_asset_and_path_rights_and_rejects_mixed_disclosure()
  {
+    batch_source::exercise().await;
     let (_root, service, context, request, _) = preflight_fixture().await;
     let plan = service
         .store

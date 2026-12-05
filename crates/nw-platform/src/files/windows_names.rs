@@ -38,10 +38,16 @@ impl DirectoryStamp {
         Ok(equivalent && !self.output_directory_is_case_sensitive()?)
     }
 
+    #[expect(
+        unsafe_code,
+        reason = "One borrowed-directory-handle query with its exact initialized output buffer"
+    )]
     fn output_directory_is_case_sensitive(&self) -> Result<bool> {
         self.revalidate()?;
         let mut info = FILE_CASE_SENSITIVE_INFO::default();
-        // The buffer describes only the exact held directory and does not change its flags.
+        // SAFETY: The held File owns its handle through the call. The initialized
+        // FILE_CASE_SENSITIVE_INFO buffer is exclusively borrowed at its exact
+        // size for the matching information class and read only after success.
         let observed = unsafe {
             GetFileInformationByHandleEx(
                 self.held_file().as_raw_handle(),
@@ -65,6 +71,10 @@ impl DirectoryStamp {
     }
 }
 
+#[expect(
+    unsafe_code,
+    reason = "One read-only Win32 comparison of UTF-16 slices with checked native lengths"
+)]
 fn ordinal_equal_ignoring_case(left: &[u16], right: &[u16]) -> Result<bool> {
     let native_length = |units: &[u16]| {
         i32::try_from(units.len())
@@ -72,7 +82,8 @@ fn ordinal_equal_ignoring_case(left: &[u16], right: &[u16]) -> Result<bool> {
     };
     let left_len = native_length(left)?;
     let right_len = native_length(right)?;
-    // Both buffers stay live for the explicit UTF-16 code-unit counts.
+    // SAFETY: The two slices stay live for the call. Each checked count is
+    // the number of initialized UTF-16 code units in its own read-only slice.
     let comparison =
         unsafe { CompareStringOrdinal(left.as_ptr(), left_len, right.as_ptr(), right_len, 1) };
     if comparison == 0 {

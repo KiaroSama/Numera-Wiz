@@ -512,5 +512,76 @@ mod inaccessible_legacy_proof {
         let second = cold_open(&data).await;
         isolated.assert_succeeded(&second);
         later.assert_succeeded(&second);
+        exercise_rebound_names(&second, template, &root);
+    }
+
+    fn exercise_rebound_names(service: &Service, template: &Job, root: &Path) {
+        let bytes = b"byte-identical replacements are not exact publication evidence";
+        for (id, replace_proof) in [
+            ("10000000-0000-4000-8000-000000000003", false),
+            ("10000000-0000-4000-8000-000000000004", true),
+        ] {
+            let case = seed(service, template, root, id, bytes);
+            let job = case.job(service);
+            let previous_job = value(&job).unwrap();
+            let previous_journal = value(&case.journal(service)).unwrap();
+            let name = if replace_proof {
+                &case.proof
+            } else {
+                &case.output
+            };
+            let held = name.with_extension("held-original");
+            let original = files::source_object(name).unwrap();
+            let substitute = move |name: &Path, held: &Path| {
+                fs::rename(name, held).unwrap();
+                fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(name)
+                    .unwrap()
+                    .write_all(bytes)
+                    .unwrap();
+            };
+            let replace = name.to_path_buf();
+            let displaced = held.clone();
+            *service.preflight_hook.lock().unwrap() = Some(Arc::new(move || {
+                substitute(&replace, &displaced);
+            }));
+            let result = service.reconcile(&job);
+            *service.preflight_hook.lock().unwrap() = None;
+            result.unwrap();
+
+            assert_ne!(files::source_object(name).unwrap(), original);
+            assert_eq!(fs::read(name).unwrap(), bytes);
+            assert_eq!(value(&case.job(service)).unwrap(), previous_job);
+            assert_eq!(value(&case.journal(service)).unwrap(), previous_journal);
+            assert_eq!(files::source_object(&held).unwrap(), original);
+            fs::remove_file(name).unwrap();
+            fs::rename(held, name).unwrap();
+            service.reconcile(&case.job(service)).unwrap();
+            case.assert_succeeded(service);
+        }
+
+        let unrelated = seed(
+            service,
+            template,
+            root,
+            "10000000-0000-4000-8000-000000000005",
+            bytes,
+        );
+        let other = root.join("already-unrelated.mkv");
+        fs::write(&other, bytes).unwrap();
+        fs::rename(&unrelated.output, root.join("exact-previous-link.mkv")).unwrap();
+        fs::rename(other, &unrelated.output).unwrap();
+        let foreign = files::source_object(&unrelated.output).unwrap();
+        assert!(!files::same_object(&unrelated.output, &unrelated.proof).unwrap());
+        service.reconcile(&unrelated.job(service)).unwrap();
+        let job = unrelated.job(service);
+        assert_eq!(job.state, JobState::Interrupted);
+        assert_eq!(job.error.unwrap().code, "PUBLICATION_UNCONFIRMED");
+        assert!(job.artifact.is_none());
+        assert!(!unrelated.journal(service).published);
+        assert_eq!(files::source_object(&unrelated.output).unwrap(), foreign);
+        assert_eq!(fs::read(unrelated.output).unwrap(), bytes);
     }
 }

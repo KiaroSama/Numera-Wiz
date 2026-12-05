@@ -499,7 +499,7 @@ impl Service {
                     }
                     return Ok(response);
                 }
-                let mut job = self.store.inspect_job(&input.id)?;
+                let job = self.store.inspect_job(&input.id)?;
                 self.object_action(
                     &context,
                     ObjectKind::Job,
@@ -507,30 +507,11 @@ impl Service {
                     &job.creator,
                     ObjectAction::Control,
                 )?;
-                if job.state == JobState::Publishing {
-                    return Err(DomainError::new(
-                        "CANCELLATION_TOO_LATE",
-                        "The durable publication fence has committed",
-                    ));
-                }
-                let cancel_requested = !job.state.terminal();
-                if job.state == JobState::Queued {
-                    job.state = JobState::Cancelled;
-                }
-                let result = json!({
-                    "job_id": job.id,
-                    "state": job.state,
-                    "cancel_requested": cancel_requested,
-                });
-                let response = self.store.commit_with_clock(
+                let response = self.store.cancel_legacy_job_with_clock(
                     &context.principal,
                     &request,
+                    &job.id,
                     || self.clock.now(),
-                    result,
-                    &[
-                        (named("cancel", &job.id)?, json!(true)),
-                        (named("job", &job.id)?, value(&job)?),
-                    ],
                 )?;
                 if let Some(token) = self
                     .cancellations

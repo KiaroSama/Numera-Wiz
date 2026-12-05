@@ -7,6 +7,8 @@ use crate::{
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+mod encoded;
+
 pub const COMMAND: &str = "timeline.gif";
 pub const MAX_INLINE_BYTES: usize = 96 * 1024;
 pub const MAX_INTERMEDIATE_BYTES: u64 = 64 * 1024 * 1024;

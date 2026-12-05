@@ -2,7 +2,10 @@
 use super::*;
 use crate::projects::{
     clipboard::{ApplyPictureAttributes, CopyInput},
-    effects::{AddInput, ClipEffect, MAX_EFFECTS, PictureEffect, RemoveInput, UpdateInput},
+    effects::{
+        AddInput, ClipEffect, MAX_EFFECTS, PictureEffect, RemoveInput, UpdateInput, encoded_alpha,
+        single_curves,
+    },
 };
 
 impl<R: ProjectRead> Edit<'_, R> {
@@ -55,6 +58,25 @@ impl<R: ProjectRead> Edit<'_, R> {
             let clip: Clip = entity.payload("clip")?;
             let sequence: Sequence = self.get(&clip.sequence_id)?.payload("sequence")?;
             strength.validate_raster((sequence.settings.width, sequence.settings.height))?;
+        }
+        Ok(())
+    }
+
+    fn admit_translucent_stack(&self, entity: &EntityEnvelope, stack: &[ClipEffect]) -> Result<()> {
+        if stack.is_empty() || single_curves(stack) {
+            return Ok(());
+        }
+        let clip: Clip = entity.payload("clip")?;
+        let sequence: Sequence = self.get(&clip.sequence_id)?.payload("sequence")?;
+        if sequence.settings.composition.is_some()
+            && let SourceBinding::SolidColor { rgba, .. } =
+                self.get(&clip.source_id)?.payload("source_binding")?
+            && encoded_alpha(rgba[3]).is_some()
+        {
+            return Err(DomainError::new(
+                "UNSUPPORTED_COMPOSITION",
+                "A translucent generated color supports only one Curves effect",
+            ));
         }
         Ok(())
     }
@@ -134,6 +156,7 @@ impl<R: ProjectRead> Edit<'_, R> {
                 },
             );
         }
+        self.admit_translucent_stack(&target_entity, &target_stack)?;
         target_entity.set_clip_effects(&target_stack)?;
         self.set(target_entity)?;
         Ok(json!({"effect_ids": created}))
@@ -156,6 +179,7 @@ impl<R: ProjectRead> Edit<'_, R> {
                 effect: input.effect,
             },
         );
+        self.admit_translucent_stack(&entity, &stack)?;
         entity.set_clip_effects(&stack)?;
         self.set(entity)?;
         Ok(json!({"effect_id":id}))
@@ -179,6 +203,7 @@ impl<R: ProjectRead> Edit<'_, R> {
             let mut item = stack.remove(old_index);
             item.effect = input.effect;
             stack.insert(index, item);
+            self.admit_translucent_stack(&entity, &stack)?;
             entity.set_clip_effects(&stack)?;
             self.set(entity)?;
         } else {

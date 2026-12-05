@@ -261,4 +261,76 @@ pub(super) async fn clip_effects_preserve_history(
         .await;
     assert_eq!(fixture.raw(clip), old_order);
     picture_effect_contracts::exercise(&fixture, clip, conformance).await;
+    translucent_effect_admission(&fixture).await;
+}
+
+async fn translucent_effect_admission(fixture: &Fixture) {
+    let sequence = fixture
+        .accept(fixture.request(
+            "sequences.create",
+            "straight-alpha-effects-sequence",
+            json!({
+                "name":"Straight alpha effects",
+                "settings":{
+                    "width":64,"height":48,"frame_rate":{"num":"4","den":"1"},
+                    "sample_rate":48000,"audio_layout":"stereo",
+                    "composition":"encoded_rgb8_straight_source_over_v1"
+                },
+                "tracks":[{"kind":"video","name":"Color"}]
+            }),
+        ))
+        .await;
+    let sequence = &sequence["created"];
+    let invert = json!({
+        "capability_id":"nw.video.color.invert_channels",
+        "channels":"red","mix_basis_points":10000,"bypass":false
+    });
+    let curves = json!({
+        "capability_id":"nw.video.color.curves","signal_domain":"rgb8","bypass":false,
+        "settings":nw_domain::projects::effects::CurvesSettings::default()
+    });
+    for (key, opacity, start) in [("partial", 0.5, "0"), ("quantized-opaque", 0.999, "2")] {
+        let placed = fixture
+            .accept(fixture.request(
+                "clips.place",
+                &format!("straight-alpha-place-{key}"),
+                json!({
+                    "sequence_id":sequence["sequence_id"],"track_id":sequence["tracks"][0]["id"],
+                    "source":{"kind":"solid_color","rgba":[0,0,0,opacity],"duration":{"num":"1","den":"1"}},
+                    "source_range":{"start":{"num":"0","den":"1"},"end":{"num":"1","den":"1"}},
+                    "sequence_start":{"num":start,"den":"1"},"collision":"reject"
+                }),
+            ))
+            .await;
+        let clip = &placed["created"]["clip_ids"][0];
+        let add_invert = fixture.request(
+            "effects.add",
+            &format!("straight-alpha-invert-{key}"),
+            json!({"clip_id":clip,"effect":invert}),
+        );
+        if key == "quantized-opaque" {
+            fixture.accept(add_invert).await;
+            continue;
+        }
+        fixture
+            .reject_unchanged(add_invert, "UNSUPPORTED_COMPOSITION")
+            .await;
+        fixture
+            .accept(fixture.request(
+                "effects.add",
+                "straight-alpha-rgb-curves",
+                json!({"clip_id":clip,"effect":curves}),
+            ))
+            .await;
+        fixture
+            .reject_unchanged(
+                fixture.request(
+                    "effects.add",
+                    "straight-alpha-reject-second-curve",
+                    json!({"clip_id":clip,"effect":curves}),
+                ),
+                "UNSUPPORTED_COMPOSITION",
+            )
+            .await;
+    }
 }

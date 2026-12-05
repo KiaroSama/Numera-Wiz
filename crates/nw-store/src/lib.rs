@@ -264,6 +264,7 @@ impl Store {
                     "Replay-scope bootstrap is limited to 32 scopes per principal per hour",
                 ));
             }
+            records::record_quota(&table, &quota_key)?;
             table
                 .insert(quota_key.as_str(), encode(&(window, count + 1))?.as_slice())
                 .map_err(storage)?;
@@ -414,9 +415,11 @@ impl Store {
                     "Mutation result exceeds its admitted response budget before acceptance",
                 ));
             }
+            records::record_quota(&table, &job_key)?;
             table
                 .insert(job_key.as_str(), encode(job)?.as_slice())
                 .map_err(storage)?;
+            records::record_quota(&table, &receipt_key)?;
             table
                 .insert(
                     receipt_key.as_str(),

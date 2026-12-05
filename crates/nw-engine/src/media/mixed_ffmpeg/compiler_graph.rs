@@ -132,27 +132,32 @@ pub(super) fn picture_clock_requests(
     let mut requests = BTreeMap::new();
     for window in video.iter().filter_map(|span| span.window.as_ref()) {
         let clip = inputs.clip(window.occurrence_id.as_str())?;
-        if !matches!(
-            &clip.source,
-            OccurrenceSource::Registered {
-                source_clock: Some(_),
-                ..
-            }
-        ) {
+        let OccurrenceSource::Registered { source_clock, .. } = &clip.source else {
             continue;
-        }
+        };
         let (input, ordinal, asset, stream) = inputs.original(clip)?;
         let stage_clock = inputs.stage_clocks[input];
         let needs_measurement = |at| match stage_clock.picture_tick(stream, at) {
             Ok(_) => Ok(false),
-            Err(error) if error.code == "UNSUPPORTED_SOURCE_CLOCK" => Ok(true),
+            Err(error) if error.code == "UNSUPPORTED_SOURCE_CLOCK" => {
+                // Omitted capture clocks still bind the original stream. Keep
+                // their existing refusal for offsets before its reviewed start.
+                if source_clock.is_none()
+                    && (at < Rational::ZERO
+                        || stream.asset_origin.checked_add(at)? < stream.stream_start)
+                {
+                    return Err(error);
+                }
+                Ok(true)
+            }
             Err(error) => Err(error),
         };
         let start_off_grid = needs_measurement(window.range.start)?;
         let end_off_grid = needs_measurement(window.range.end)?;
         let required = start_off_grid || end_off_grid;
         if required
-            || short_cadence_candidate(asset, stream, clip.rate, capture.settings.frame_rate)
+            || (source_clock.is_some()
+                && short_cadence_candidate(asset, stream, clip.rate, capture.settings.frame_rate))
         {
             requests
                 .entry((input, ordinal))
@@ -226,7 +231,7 @@ pub(super) fn compose_picture_chains(
             })
             .transpose()?;
         if let Some((clip, window)) = foreground
-            && clip.has_alpha_curve()
+            && clip.uses_generated_alpha_effect()
         {
             let background = match &span.window {
                 Some(base) => inputs

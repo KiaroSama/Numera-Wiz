@@ -2,7 +2,7 @@ use super::*;
 use nw_domain::records::{FileIdentity, MediaProbe};
 use std::collections::VecDeque;
 #[derive(Default)]
-struct Port {
+pub(super) struct Port {
     waiting: Mutex<VecDeque<(Request, Reply)>>,
     document: Mutex<Option<(client::InlineDocument, DocumentReply)>>,
 }
@@ -40,7 +40,7 @@ impl Port {
             .pop_front()
             .expect("Expected pending owner request")
     }
-    fn complete(&self, result: Value) -> Request {
+    pub(super) fn complete(&self, result: Value) -> Request {
         let (request, reply) = self.pop();
         reply(Ok(Response::success(&request.request_id, result)));
         request
@@ -159,6 +159,7 @@ pub(super) fn exercise() {
         )
         .is_err()
     );
+    crate::observations::exercise_stream_rows(&mut app, &port, &ctx, &a);
     exercise_ale(&mut app, &port, &ctx, &a, &b);
     exercise_inventory_saves(&mut app, &port, &ctx, &a, &b);
     crate::track_append::exercise_avc_append_form(&mut app, &ctx, a.as_ref().clone());
@@ -177,7 +178,12 @@ pub(super) fn exercise() {
 }
 
 fn exercise_registration_reply(app: &mut WizApp, port: &Port, ctx: &egui::Context) {
+    const RECEIPT: &str = "70000000-0000-4000-8000-000000000059";
     let registered = asset("registration-retry");
+    let previous = asset("registration-previous");
+    app.select_asset(&previous, ctx);
+    app.assets = vec![AssetSummary::from(previous.as_ref())];
+    let generation = app.generation;
     let scope = app.scope.replace(format!("c2NvcGU.{}", "A".repeat(43)));
     assert!(app.dispatch_mutation(
         Request::query(
@@ -187,25 +193,42 @@ fn exercise_registration_reply(app: &mut WizApp, port: &Port, ctx: &egui::Contex
         Action::Register,
         ctx,
     ));
-    let first = port.complete(json!({"id":registered.id}));
+    let (first, mut reply) = port.pop();
     assert_eq!(
         first.idempotency_key.as_deref(),
         Some(first.request_id.as_str())
     );
     let original = serde_json::to_vec(&first).unwrap();
-    app.receive(ctx);
-    assert!(app.selected_asset().is_none() && !app.request_idle());
-    assert!(app.status.contains("Registration is unconfirmed"));
+    let complete = json!(registered.as_ref());
+    for (result, receipt) in [
+        (json!({"id":registered.id}), Some(RECEIPT)),
+        (complete.clone(), None),
+        (complete.clone(), Some("fixture-receipt")),
+        (complete, Some("A0000000-0000-4000-8000-000000000059")),
+    ] {
+        let mut unconfirmed = Response::success(&first.request_id, result);
+        unconfirmed.receipt_id = receipt.map(str::to_owned);
+        reply(Ok(unconfirmed));
+        app.receive(ctx);
+        assert!(!app.request_idle());
+        assert!(app.status.contains("Registration is unconfirmed"));
+        assert_eq!(app.selected_asset().unwrap().id, previous.id);
+        assert_eq!(app.assets.len(), 1);
+        assert_eq!(app.assets[0].id, previous.id);
+        assert_eq!(app.generation, generation);
 
-    app.retry_pending(ctx);
-    let (retry, reply) = port.pop();
-    assert_eq!(serde_json::to_vec(&retry).unwrap(), original);
-    let mut accepted = Response::success(&retry.request_id, registered.as_ref());
-    accepted.receipt_id = Some("70000000-0000-4000-8000-000000000059".into());
+        app.retry_pending(ctx);
+        let (retry, next_reply) = port.pop();
+        assert_eq!(serde_json::to_vec(&retry).unwrap(), original);
+        reply = next_reply;
+    }
+    let mut accepted = Response::success(&first.request_id, registered.as_ref());
+    accepted.receipt_id = Some(RECEIPT.into());
     reply(Ok(accepted));
     app.receive(ctx);
     assert!(app.request_idle());
     assert_eq!(app.selected_asset().unwrap().id, registered.id);
+    assert!(app.assets.iter().any(|asset| asset.id == registered.id));
     app.scope = scope;
 }
 

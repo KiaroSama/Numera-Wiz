@@ -3,9 +3,13 @@ use super::{
     run_with_stdin, stream_with_sink,
 };
 use nw_domain::{DomainError, Result, execution::DeadlinePolicy};
+use rustix::process::{Pid, WaitId, WaitIdOptions, WaitIdStatus, waitid};
 use std::{path::PathBuf, process::Stdio, time::Duration};
 use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
+
+#[cfg(target_os = "linux")]
+mod inherited;
 
 struct GatedFinish {
     bytes: Vec<u8>,
@@ -22,7 +26,9 @@ impl AsyncChunkSink for GatedFinish {
 
     fn finish(&mut self) -> SinkFuture<'_> {
         Box::pin(async {
-            observe_exited_primary(&self.bytes).await;
+            let text = std::str::from_utf8(&self.bytes).unwrap();
+            let pid = Pid::from_raw(text.parse().unwrap()).unwrap();
+            assert_eq!(observe_exited_primary(pid).await.exit_status(), Some(0));
             self.entered.take().unwrap().send(self.bytes.len()).unwrap();
             self.release.take().unwrap().await.unwrap()
         })
@@ -35,18 +41,15 @@ impl Drop for GatedFinish {
     }
 }
 
-async fn observe_exited_primary(bytes: &[u8]) {
-    use rustix::process::{Pid, WaitId, WaitIdOptions, waitid};
-    let pid = Pid::from_raw(std::str::from_utf8(bytes).unwrap().parse().unwrap()).unwrap();
+async fn observe_exited_primary(pid: Pid) -> WaitIdStatus {
     loop {
-        if waitid(
+        if let Some(status) = waitid(
             WaitId::Pid(pid),
             WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT,
         )
         .unwrap()
-        .is_some()
         {
-            return;
+            return status;
         }
         tokio::time::sleep(Duration::from_millis(2)).await;
     }
@@ -176,5 +179,7 @@ pub(super) fn run_cases() {
             ] {
                 gated_drain(case).await;
             }
+            #[cfg(target_os = "linux")]
+            inherited::run_cases().await;
         });
 }

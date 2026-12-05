@@ -231,13 +231,21 @@ pub(crate) fn validate_removed(
     key: &str,
     raw: &[u8],
 ) -> Result<()> {
+    if key.starts_with("cancel/") {
+        return crate::records::legacy_cancel::validate_removed(before, current, key, raw);
+    }
     if key.starts_with("publication/") {
         use crate::records::legacy_reservation::{self, Row};
         let Row::Reserved(reservation) = legacy_reservation::decode_row(raw)? else {
             return Err(refused());
         };
         reservation.validate_pending(before, key)?;
-        return reservation.validate_retirement(current, key);
+        return crate::records::legacy_cancel::validate_publication_removal(
+            before,
+            current,
+            key,
+            &reservation,
+        );
     }
     if !removable(key) {
         return Err(refused());
@@ -298,9 +306,12 @@ pub(crate) fn validate_transition(
             }
         }
         // These accepted objects have no legacy editing operation.
-        "plan" | "asset" | "folder" | "batch-plan" | "batch" | "job-auth" | "cancel" => {
+        "plan" | "asset" | "folder" | "batch-plan" | "batch" | "job-auth" => {
             return Err(refused());
         }
+        "cancel" => crate::records::legacy_cancel::validate_transition(
+            preimage, current, key, before, after,
+        )?,
         "profile" => {
             let old: nw_domain::access::AccessProfile = decode(before)?;
             let new: nw_domain::access::AccessProfile = decode(after)?;

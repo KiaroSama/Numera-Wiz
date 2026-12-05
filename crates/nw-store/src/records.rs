@@ -1,5 +1,6 @@
 //! Bounded records, replay-first acceptance and atomic execution journals.
 mod batch_records;
+pub(crate) mod legacy_cancel;
 mod legacy_fence;
 pub(crate) mod legacy_reservation;
 
@@ -81,7 +82,11 @@ pub(crate) fn record_quota(
         ("receipt/", 10000),
     ] {
         if key.starts_with(prefix) {
-            let mut count = 0;
+            let mut count = if prefix == "receipt/" {
+                legacy_cancel::pending_count(table)?
+            } else {
+                0
+            };
             for row in table.range(prefix..).map_err(storage)? {
                 let (name, _) = row.map_err(storage)?;
                 if !name.value().starts_with(prefix) {
@@ -89,13 +94,16 @@ pub(crate) fn record_quota(
                 }
                 count += 1;
                 if count >= limit {
-                    return Err(DomainError::new(
-                        "RESOURCE_LIMIT",
-                        format!(
-                            "Retained {prefix} record quota reached; protected history was not evicted"
-                        ),
-                    ));
+                    break;
                 }
+            }
+            if count >= limit {
+                return Err(DomainError::new(
+                    "RESOURCE_LIMIT",
+                    format!(
+                        "Retained {prefix} record quota reached; protected history was not evicted"
+                    ),
+                ));
             }
             break;
         }
@@ -442,21 +450,8 @@ impl Store {
             for (record_key, value) in records {
                 valid_key(record_key)?;
                 record_quota(table, record_key)?;
-                let bytes = encode(value)?;
-                if request.command.id == "jobs.cancel"
-                    && let Some(id) = record_key.strip_prefix("job/")
-                {
-                    let job = decode_job(&bytes)?;
-                    if job.id != id {
-                        return Err(DomainError::new(
-                            "INVALID_RECORD",
-                            "Cancellation job key and identity differ",
-                        ));
-                    }
-                    legacy_reservation::retire(table, self.root_id(), &job)?;
-                }
                 table
-                    .insert(record_key.as_str(), bytes.as_slice())
+                    .insert(record_key.as_str(), encode(value)?.as_slice())
                     .map_err(storage)?;
             }
             Ok(result)
@@ -525,7 +520,8 @@ impl Store {
                     .map_err(storage)?;
             }
             legacy_reservation::reserve(table, self.root_id(), job)?;
-            legacy_reservation::preserve_earlier_headroom(table)?;
+            legacy_cancel::reserve(table, self.root_id(), job)?;
+            legacy_reservation::preserve_earlier_headroom(table, self.root_id())?;
             Ok(serde_json::json!({"job_id":job.id,"state":"queued"}))
         })
     }
@@ -536,6 +532,21 @@ impl Store {
         request: &Request,
         clock: impl FnOnce() -> Result<u64>,
         compose: impl FnOnce(&mut redb::Table<'_, &'static str, &'static [u8]>, u64) -> Result<Value>,
+    ) -> Result<Response> {
+        self.commit_with_receipt_context(principal, request, clock, |table, now, _| {
+            compose(table, now)
+        })
+    }
+    fn commit_with_receipt_context(
+        &self,
+        principal: &str,
+        request: &Request,
+        clock: impl FnOnce() -> Result<u64>,
+        compose: impl FnOnce(
+            &mut redb::Table<'_, &'static str, &'static [u8]>,
+            u64,
+            legacy_cancel::ReceiptContext<'_>,
+        ) -> Result<Value>,
     ) -> Result<Response> {
         request.validate()?;
         let digest = request.structural_digest();
@@ -563,7 +574,14 @@ impl Store {
                 response.request_id = request.request_id.clone();
                 return Ok(response);
             }
-            let result = compose(&mut table, now)?;
+            let result = compose(
+                &mut table,
+                now,
+                legacy_cancel::ReceiptContext {
+                    key: &key,
+                    digest: &digest,
+                },
+            )?;
             response = {
                 let mut response = Response::success(&request.request_id, result);
                 response.receipt_id = Some(Uuid::new_v4().to_string());

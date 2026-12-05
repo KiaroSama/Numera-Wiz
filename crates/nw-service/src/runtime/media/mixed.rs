@@ -3,8 +3,9 @@ use super::*;
 use crate::runtime::{media_jobs::defer_publication_recovery, projects::HeldSource};
 use nw_domain::{
     media::{
-        BoundSource, CapturedOccurrence, MediaPlanV2, MixedReview, MuxedCaptions, OccurrenceSource,
-        RenderContractV2, RenderRead, bind_mixed_source, capture_mixed, compile_mixed_graph,
+        BoundSource, CapturedOccurrence, MediaPlanV2, MixedCapture, MixedReview, MixedTools,
+        MuxedCaptions, OccurrenceSource, RenderContractV2, RenderRead, bind_mixed_source,
+        capture_mixed, compile_mixed_graph,
     },
     media_execution::{self as execution, MediaJobState},
     media_v2_execution::{
@@ -133,6 +134,26 @@ impl Service {
         })
     }
 
+    pub(in crate::runtime) fn qualify_mixed_review_tools(
+        &self,
+        capture: &MixedCapture,
+        with_captions: bool,
+        cancel: &CancellationToken,
+    ) -> Result<MixedTools> {
+        let engine = self.engine()?;
+        let gain_required = compile_mixed_graph(capture)?.requires_volume();
+        tokio::runtime::Handle::current().block_on(self.with_dispatch_launch_admission(async {
+            let tools = engine
+                .qualify_mixed_compiler(gain_required, capture, cancel.clone())
+                .await?;
+            if with_captions {
+                engine.qualify_subrip_mux(tools, cancel.clone()).await
+            } else {
+                Ok(tools)
+            }
+        }))
+    }
+
     pub(in crate::runtime) fn prepare_mixed_review(
         &self,
         context: &Context,
@@ -160,18 +181,7 @@ impl Service {
             capture.tracks.iter().flat_map(|track| &track.clips),
             cancel,
         )?;
-        let engine = self.engine()?;
-        let gain_required = compile_mixed_graph(&capture)?.requires_volume();
-        let tools = tokio::runtime::Handle::current().block_on(async {
-            let tools = engine
-                .qualify_mixed_compiler(gain_required, &capture, cancel.clone())
-                .await?;
-            if captions.is_some() {
-                engine.qualify_subrip_mux(tools, cancel.clone()).await
-            } else {
-                Ok(tools)
-            }
-        })?;
+        let tools = self.qualify_mixed_review_tools(&capture, captions.is_some(), cancel)?;
         let build =
             files::identity(&std::env::current_exe().map_err(files::io_error)?, cancel)?.sha256;
         let id = Uuid::new_v4().to_string();

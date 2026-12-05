@@ -142,8 +142,9 @@ pub(super) async fn run(
     assert!(updated.read_roots.contains(&granted_root));
     fixture.observed_reports.lock().await.clear();
     browser_key(client, base, route, "\u{E00C}").await;
-    // Open the toolbar's folder intake control. The dialog focuses its path.
-    browser_click(client, base, route, 450, 12).await;
+    // The toolbar button opens Folder intake and focuses its path.
+    let (folder_x, folder_y) = (450, 12);
+    browser_click(client, base, route, folder_x, folder_y).await;
     tokio::time::sleep(Duration::from_millis(300)).await;
     let png = driver(
         client,
@@ -366,10 +367,9 @@ pub(super) async fn run(
             .unwrap(),
     )
     .unwrap();
-    // Open closes the dialog after the actual response. Reopening
-    // retains its snapshot; wheel input affects this window only.
-    browser_click(client, base, route, 276, 680).await;
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    // Open closes the dialog. Reopen it from the same toolbar button.
+    browser_click(client, base, route, folder_x, folder_y).await;
+    tokio::time::sleep(Duration::from_millis(700)).await;
     let png = driver(
         client,
         base,
@@ -385,6 +385,22 @@ pub(super) async fn run(
             .unwrap(),
     )
     .unwrap();
+    browser_key(client, base, route, " ").await;
+    let reopened_response = observed_folder_command(
+        fixture,
+        client,
+        base,
+        route,
+        directory,
+        "assets.folder_inspect",
+    )
+    .await;
+    assert_ne!(
+        reopened_response["request_id"],
+        inspect_response["request_id"]
+    );
+    assert_eq!(reopened_response["result"]["id"], snapshot.id);
+    assert_eq!(reopened_response["result"]["hash"], snapshot.hash);
     driver(client,base,reqwest::Method::POST,&format!("{route}/actions"),json!({"actions":[{"type":"wheel","id":"folder-scroll","actions":[{"type":"scroll","x":700,"y":500,"deltaX":0,"deltaY":800,"duration":400,"origin":"viewport"}]}]})).await;
     let png = driver(
         client,
@@ -416,6 +432,7 @@ pub(super) async fn run(
     std::fs::write(directory.join("folder-intake.json"),serde_json::to_vec_pretty(&json!({
         "source":crate::web_assets::UI_SOURCE,"registration_response":registration_response,
         "inspect_response":inspect_response,"opened_response":opened_response,
+        "reopened_response":reopened_response,
         "snapshot":snapshot,"independent_source_identity":source_identity,
         "owner_grant_receipt":grant.receipt_id,"granted_host_root":granted_root,
         "producer_job_count":3,

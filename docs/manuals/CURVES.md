@@ -36,8 +36,8 @@ in a straight-alpha sequence can also use an independent Alpha map.
 Alpha edits require a current capture of the enabled generated source. The
 Inspector shows committed Alpha points read-only while that capture is stale.
 The composited foreground can use one Curves effect over a plain opaque
-finite solid or black. Master and the color curves affect RGB only. The
-combined frame is opaque.
+finite solid or black. Master and the color curves preserve the solid's
+coverage until you enable **Remap alpha**. The combined frame is opaque.
 
 ## Use the CLI
 

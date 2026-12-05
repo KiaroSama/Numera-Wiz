@@ -231,11 +231,9 @@ pub fn video_layers(capture: &MixedCapture, at: Rational) -> Result<VideoLayers<
     let base = active.next();
     let plain_solid =
         |clip: &CapturedOccurrence| clip.solid_rgb().is_some() && clip.picture_effects.is_empty();
-    let valid_foreground = if foreground.has_alpha_curve() {
-        foreground.solid_rgb().is_some() && foreground.picture_effects.len() == 1
-    } else {
-        plain_solid(foreground)
-    };
+    let valid_foreground = foreground.solid_rgb().is_some()
+        && (foreground.picture_effects.is_empty()
+            || projects::effects::single_curves(&foreground.picture_effects));
     if capture.composition.is_none()
         || !valid_foreground
         || base.is_some_and(|clip| clip.straight_alpha.is_some() || !plain_solid(clip))

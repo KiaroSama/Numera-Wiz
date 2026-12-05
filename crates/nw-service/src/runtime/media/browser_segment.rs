@@ -199,6 +199,7 @@ impl Service {
         let prepared = tokio::task::spawn_blocking(move || {
             let delivery = ProgramDelivery::Playback;
             service.check_browser_program_permission(&preparation_context, delivery)?;
+            service.require_fresh_execution()?;
             let permit = service.browser_capture_permit()?;
             let project = input.project_id.as_str();
             let selection = input.selection;
@@ -228,7 +229,8 @@ impl Service {
         let (permit, authority, capture, originals, workspace, engine) = prepared;
         let (sink, receive) = nw_engine::browser_mp4_stream();
         let cancel = cancellation.clone();
-        let worker = tokio::spawn(async move {
+        let launch_admission = self.owner_launch_admission();
+        let worker = tokio::spawn(launch_admission.scope(async move {
             let _permit = permit;
             let (assets, staged) = stage_program_originals(
                 &engine,
@@ -254,7 +256,7 @@ impl Service {
                     },
                 )
                 .await
-        });
+        }));
         Ok(BrowserProgramTransfer {
             service: Arc::clone(self),
             context,

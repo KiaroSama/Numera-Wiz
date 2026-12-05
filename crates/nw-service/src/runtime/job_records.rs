@@ -312,34 +312,58 @@ impl Service {
             return self.reconcile_reviewed_output(job, target, publication, &parent, &claims);
         }
         if let Some(publication) = publication
+            && publication.output == job.plan.output
             && Path::new(&publication.output)
                 .try_exists()
                 .map_err(files::io_error)?
         {
-            let proof = Path::new(&publication.proof);
-            let output = Path::new(&publication.output);
-            let proof_matches = proof
-                .try_exists()
-                .map_err(files::io_error)
-                .and_then(|exists| Ok(exists && files::same_object(proof, output)?));
-            let proof_matches = match proof_matches {
-                Err(error) if error.code == "FILESYSTEM_ERROR" => {
+            let verify = (|| -> Result<_> {
+                let proof = Path::new(&publication.proof);
+                if !proof.try_exists().map_err(files::io_error)? {
+                    return Ok(None);
+                }
+                let output_name = Path::new(&publication.output).file_name().ok_or_else(|| {
+                    DomainError::new("PUBLICATION_UNCONFIRMED", "Legacy output name is missing")
+                })?;
+                let output = parent.open_child_source(output_name)?;
+                let proof = files::SourceStamp::capture_resolved(proof)?;
+                if output.object_identity()? != proof.object_identity()? {
+                    output.revalidate()?;
+                    proof.revalidate()?;
+                    return Ok(None);
+                }
+                #[cfg(test)]
+                self.preflight_started();
+                let actual = output.identity_with_limit(&CancellationToken::new(), u64::MAX)?;
+                claims.revalidate()?;
+                parent.revalidate()?;
+                output.revalidate()?;
+                proof.revalidate()?;
+                if actual.sha256 != publication.identity.sha256
+                    || actual.bytes != publication.identity.bytes
+                {
+                    return Ok(None);
+                }
+                Ok(Some((actual, output, proof)))
+            })();
+            match verify {
+                Ok(Some((actual, output, proof))) => {
+                    self.store
+                        .published(&job.id, actual, publication.verified)?;
+                    drop((output, proof));
+                    return Ok(());
+                }
+                Err(error)
+                    if matches!(
+                        error.code.as_str(),
+                        "FILESYSTEM_ERROR" | "SOURCE_CHANGED" | "TARGET_CHANGED"
+                    ) =>
+                {
                     tracing::warn!(job_id=%job.id, code=%error.code, "Legacy publication proof could not be verified during recovery");
                     return Ok(());
                 }
-                result => result?,
-            };
-            if proof_matches {
-                let actual = files::identity(output, &CancellationToken::new())?;
-                if actual.sha256 == publication.identity.sha256
-                    && actual.bytes == publication.identity.bytes
-                {
-                    claims.revalidate()?;
-                    parent.revalidate()?;
-                    self.store
-                        .published(&job.id, actual, publication.verified)?;
-                    return Ok(());
-                }
+                Err(error) => return Err(error),
+                Ok(None) => {}
             }
         }
         self.store.update_job(&job.id, |job| {

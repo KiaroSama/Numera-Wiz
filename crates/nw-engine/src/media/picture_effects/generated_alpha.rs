@@ -28,7 +28,7 @@ pub(in crate::media) fn uses_curved_alpha(capture: &MixedCapture) -> bool {
         .tracks
         .iter()
         .flat_map(|track| &track.clips)
-        .any(CapturedOccurrence::has_alpha_curve)
+        .any(CapturedOccurrence::uses_generated_alpha_effect)
 }
 
 pub(in crate::media) fn picture_chains(
@@ -47,10 +47,6 @@ pub(in crate::media) fn picture_chains(
     let PictureEffect::Curves { settings, .. } = &item.effect else {
         return Err(projects::invalid("Missing generated alpha curve"));
     };
-    let alpha_curve = settings
-        .alpha
-        .as_ref()
-        .ok_or_else(|| projects::invalid("Missing generated alpha points"))?;
     let [r, g, b] = clip
         .solid_rgb()
         .ok_or_else(|| projects::invalid("Missing straight generated foreground"))?;
@@ -75,12 +71,14 @@ pub(in crate::media) fn picture_chains(
         if let Some(rgb) = curves::options(settings) {
             foreground_effects.push_str(&format!(",curves={rgb}{gate}"));
         }
-        let mut coverage_options = String::from("interp=pchip");
-        // GBR+A permits exchanging the full-resolution green and alpha planes.
-        curves::append_points(&mut coverage_options, "green", alpha_curve);
-        foreground_effects.push_str(&format!(
-            ",shuffleplanes=3:1:2:0,curves={coverage_options}{gate},shuffleplanes=3:1:2:0"
-        ));
+        if let Some(alpha_curve) = &settings.alpha {
+            let mut coverage_options = String::from("interp=pchip");
+            // GBR+A permits exchanging the full-resolution green and alpha planes.
+            curves::append_points(&mut coverage_options, "green", alpha_curve);
+            foreground_effects.push_str(&format!(
+                ",shuffleplanes=3:1:2:0,curves={coverage_options}{gate},shuffleplanes=3:1:2:0"
+            ));
+        }
     }
     Ok([
         format!(

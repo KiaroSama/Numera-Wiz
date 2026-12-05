@@ -4,7 +4,10 @@ use crate::preflight_contract::{
     FRAMES, HEIGHT, MAX_FRAME_MSE, MAX_SAMPLE_ERROR, PACKAGED_NVDEC_CASES, PackagedNvdecCase, WIDTH,
 };
 use anyhow::{Context, Result, ensure};
-use nw_domain::commands::{Response, decode_json};
+use nw_domain::{
+    avc_export::{Encode, NvencProfile},
+    commands::{Response, decode_json},
+};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{collections::BTreeMap, fs, fs::File, io::Read, path::Path};
@@ -45,6 +48,51 @@ enum Preparation {
     CompactNvdec,
     CompactWithNvenc,
     DesktopCpuV1,
+}
+
+struct PreparedEncode {
+    case: &'static str,
+    binding: Value,
+    recipe: Value,
+}
+
+impl PreparedEncode {
+    fn new(
+        case: &'static str,
+        version: u64,
+        scope: &str,
+        supplemental: &Value,
+        recipe: Value,
+    ) -> Result<Self> {
+        let input = json!({
+            "schema_version":version,
+            "scope":scope,
+            "checked_case_input_sha256":supplemental["input_sha256"],
+            "recipe_sha256":sha256(&serde_json::to_vec(&recipe)?),
+        });
+        Ok(Self {
+            case,
+            binding: json!({
+                "input_sha256":sha256(&serde_json::to_vec(&input)?),
+                "status":"owner_run_pending",
+            }),
+            recipe,
+        })
+    }
+}
+
+fn validate_encode_profile(recipe: &Value, expected: NvencProfile) -> Result<()> {
+    // The syntax-test device is here only to validate typed settings. The
+    // owner run must supply the actual verified device.
+    let mut settings = recipe["settings"].clone();
+    settings["compute"]["device"] = json!(GPU_REJECTION_DEVICE);
+    let settings: Encode = serde_json::from_value(settings)?;
+    settings.validate()?;
+    ensure!(
+        settings.nvenc_profile() == Some(expected),
+        "The encode recipe must select the fixed typed NVENC profile"
+    );
+    Ok(())
 }
 
 pub(crate) fn cpu_settings() -> Value {
@@ -241,7 +289,7 @@ fn build_preparation(
             .retain(|case| case != packaged_nvenc::CASE);
         document[packaged_nvenc::INPUT] = nvenc;
     }
-    let mut hevc_product = None;
+    let mut hevc_products = Vec::new();
     if matches!(preparation, Preparation::DesktopCpuV1) {
         let prepared = desktop_cpu_input(&document, &policy)?;
         document[DESKTOP_CPU_INPUT] = prepared;
@@ -252,7 +300,7 @@ fn build_preparation(
         let cpu = &document["cpu_reference"]["input"];
         let hevc_proof = fixtures.get(hevc_main8_review::CORPUS_FIELD);
         if let Some(epoch) = fixtures.get(hevc_main8_review::PRODUCT_EPOCH) {
-            hevc_product = Some(hevc_main8_review::prepare_product(
+            hevc_products.push(hevc_main8_review::prepare_product(
                 &policy,
                 &cpu["identities"],
                 &cpu["fixture"],
@@ -268,14 +316,32 @@ fn build_preparation(
                 hevc_main8_review::prepare(&policy, &cpu["identities"], &cpu["fixture"], proof)?;
             document[hevc_main8_review::INPUT] = supplemental;
         }
-        if let Some(proof) = fixtures.get(hevc_main10_review::CORPUS_FIELD) {
+        let hevc_proof = fixtures.get(hevc_main10_review::CORPUS_FIELD);
+        if let Some(epoch) = fixtures.get(hevc_main10_review::PRODUCT_EPOCH) {
+            ensure!(
+                fixtures.get(hevc_main8_review::PRODUCT_EPOCH).is_some(),
+                "The HEVC Main10 product input requires the versioned Main8 input"
+            );
+            let identities = &document["cpu_reference"]["input"]["identities"];
+            hevc_products.push(hevc_main10_review::prepare_product(
+                &policy,
+                identities,
+                fixtures,
+                hevc_proof.context("Missing protected HEVC Main10 CPU reference")?,
+                epoch,
+            )?);
+            document["unresolved_product_input_ids"]
+                .as_array_mut()
+                .context("Missing unresolved owner case IDs")?
+                .retain(|case| case != hevc_main10_review::CASE);
+        } else if let Some(proof) = hevc_proof {
             let identities = &document["cpu_reference"]["input"]["identities"];
             let supplemental = hevc_main10_review::prepare(&policy, identities, fixtures, proof)?;
             document[hevc_main10_review::INPUT] = supplemental;
         }
     }
     document["product_plan_preparation"] =
-        product_plan_preparation(&document, &policy, cases, hevc_product.as_ref())?;
+        product_plan_preparation(&document, &policy, cases, &hevc_products)?;
     document[NATIVE_FRAME_INPUT] = native_frame_input(&document)?;
     Ok(document)
 }
@@ -349,7 +415,7 @@ fn product_plan_preparation(
     document: &Value,
     policy: &Value,
     nvdec_cases: &[PackagedNvdecCase],
-    hevc_product: Option<&hevc_main8_review::PreparedProduct>,
+    hevc_products: &[PreparedEncode],
 ) -> Result<Value> {
     let mut entries = ["cpu_reference", GPU_REJECTION_INPUT]
         .map(|section| {
@@ -374,9 +440,9 @@ fn product_plan_preparation(
     if let Some(prepared) = document.get(DESKTOP_CPU_INPUT) {
         entries.push((&prepared["input"]["policy"], prepared, None));
     }
-    if let Some(prepared) = hevc_product {
+    for prepared in hevc_products {
         entries.push((
-            product_case(policy, hevc_main8_review::CASE, "nvidia-nvenc")?,
+            product_case(policy, prepared.case, "nvidia-nvenc")?,
             &prepared.binding,
             Some(prepared.recipe.clone()),
         ));
@@ -398,13 +464,13 @@ fn product_plan_preparation(
             "platform":policy["platform"],"surface":policy["surface"],"backend":policy["backend"],
             "scope":policy["scope"],"input_sha256":prepared["input_sha256"],
         });
-        if case == hevc_main8_review::CASE {
+        if matches!(case, hevc_main8_review::CASE | hevc_main10_review::CASE) {
             row["status"] = prepared["status"].clone();
         }
         prepared_cases.push(row);
     }
     let identities = &document["cpu_reference"]["input"]["identities"];
-    Ok(json!({
+    let mut preparation = json!({
         "schema_version":1,"scope":"owner_gpu_product_qualification_preparation",
         "case_policy_sha256":identities["product_case_policy_sha256"],
         "identities":{
@@ -416,7 +482,19 @@ fn product_plan_preparation(
             "device_policy_sha256":identities["device_policy_sha256"],
         },
         "prepared_cases":prepared_cases,
-    }))
+    });
+    // Current archives use the copy already bound by the CPU reference.
+    // Older archives retain their duplicate policy digest for exact replay.
+    if hevc_products
+        .iter()
+        .any(|prepared| prepared.case == hevc_main10_review::CASE)
+    {
+        preparation
+            .as_object_mut()
+            .context("Expected protected product preparation")?
+            .remove("case_policy_sha256");
+    }
+    Ok(preparation)
 }
 
 fn case_inputs(
@@ -570,7 +648,8 @@ pub(crate) fn verify(
     ensure!(
         (fixtures.get(hevc_main8_review::CORPUS_FIELD).is_none()
             && fixtures.get(hevc_main8_review::PRODUCT_EPOCH).is_none()
-            && fixtures.get(hevc_main10_review::CORPUS_FIELD).is_none())
+            && fixtures.get(hevc_main10_review::CORPUS_FIELD).is_none()
+            && fixtures.get(hevc_main10_review::PRODUCT_EPOCH).is_none())
             || (document.get("product_plan_preparation").is_some()
                 && document.get(DESKTOP_CPU_INPUT).is_some()),
         "A current HEVC CPU control requires the current prepared case document"

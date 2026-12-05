@@ -63,14 +63,15 @@ pixel fidelity bounds. The owner harness and protected importer both verify
 the prepared inputs before relying on the resulting receipt. The runtime
 command plan has a separate digest.
 
-The current bundle records ten prepared inputs under `product_plan_preparation`.
+The current bundle records 11 prepared inputs under `product_plan_preparation`.
 They cover desktop startup with a CPU baseline, a standalone CPU reference,
-required-GPU refusal, five first-frame NVDEC routes, and fixed H.264 and HEVC
-Main8 NVENC inputs. The NVDEC inputs bind the source fixture, reviewed graph and strict
+required-GPU refusal, five first-frame NVDEC routes, and fixed H.264, HEVC Main8
+and HEVC Main10 NVENC inputs. The NVDEC inputs bind the source fixture, reviewed graph and strict
 decode settings for H.264 8-bit, HEVC Main 8-bit, HEVC Main 10 and AV1 Main at
 8 and 10 bits. Each prepared case starts in `owner_run_pending`. The manifest
-hashes the reviewed recipes by case ID and lists the 11 remaining inputs under
-`unresolved_product_input_ids`.
+hashes the reviewed recipes by case ID and lists the 10 remaining inputs under
+`unresolved_product_input_ids`. The current archive stores the case policy
+digest with the CPU reference identities. Earlier archives retain both copies.
 
 The protected Windows x64 candidate job also runs this CPU-only reference on
 the verified package and prepared H.264 fixture. It retains
@@ -151,19 +152,14 @@ recipe. After the packaged job and the reference match, the observation
 includes the prepared product input digest. The report retains supplemental
 scope and `qualifies_release: false`.
 
-The protected candidate uses its H.264 and HEVC Main10 source fixtures to
-verify the software HEVC Main and Main10 mirrors and all six presentation ticks. The
-Main10 check compares decoded little-endian samples with an independent mirror
-and verifies that the source contains precision an 8-bit conversion would
-discard. The ten-bit receipt binds the retained source fixture and the
-reviewed Main10 NVENC recipe as supplemental case input. The owner still
-has to qualify the packaged Main10 export on hardware.
-
-The versioned Main8 input pins the held H.264 fixture, the typed HEVC Main8
-encode review, and the CPU mirror digest. It replaces the earlier supplemental
-Main8 entry in new bundles. The HEVC Main8 input is pending owner execution.
-Packaged GPU submission and the lossy quality comparison still need
-qualification.
+The protected candidate uses its H.264 and HEVC Main10 fixtures to verify
+the software HEVC Main8 and Main10 mirrors and all six presentation ticks.
+The Main10 check compares decoded little-endian samples with an independent
+mirror and checks for precision an 8-bit conversion would discard. Each
+versioned input pins its source fixture, typed NVENC encode settings and CPU
+mirror digest. Historical bundles retain their supplemental inputs. Both
+NVENC recipes still require a packaged run on the verified owner device and
+a codec-specific lossy quality comparison.
 
 The reviewed profile caps the software decoder at 2,073,600 pixels and the
 filtergraph at eight buffered frames. It sets four for the requested NVENC

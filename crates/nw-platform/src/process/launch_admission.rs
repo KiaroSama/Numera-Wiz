@@ -1,4 +1,4 @@
-//! Order actual child launch against the dispatching owner's quarantine.
+//! Order child launch against the dispatching owner's recovery and quarantine.
 use super::{ProcessInput, child_environment};
 use nw_domain::{DomainError, Result};
 #[cfg(windows)]
@@ -22,9 +22,29 @@ use tokio::{
 use tokio_util::sync::CancellationToken;
 
 #[derive(Clone)]
-pub(super) struct OwnerLaunchAdmission {
+pub struct OwnerLaunchAdmission {
     gate: Arc<Mutex<()>>,
     quarantined: Arc<AtomicBool>,
+    recovered: Option<Arc<AtomicBool>>,
+}
+
+impl OwnerLaunchAdmission {
+    /// Share the owner's launch gate with the proof that its cold scan finished.
+    pub fn with_cold_recovery(
+        gate: Arc<Mutex<()>>,
+        quarantined: Arc<AtomicBool>,
+        recovered: Arc<AtomicBool>,
+    ) -> Self {
+        Self {
+            gate,
+            quarantined,
+            recovered: Some(recovered),
+        }
+    }
+
+    pub async fn scope<T>(self, future: impl Future<Output = T>) -> T {
+        OWNER.scope(self, future).await
+    }
 }
 
 tokio::task_local! {
@@ -41,9 +61,13 @@ pub async fn with_owner_launch_admission<T>(
     quarantined: Arc<AtomicBool>,
     future: impl Future<Output = T>,
 ) -> T {
-    OWNER
-        .scope(OwnerLaunchAdmission { gate, quarantined }, future)
-        .await
+    OwnerLaunchAdmission {
+        gate,
+        quarantined,
+        recovered: None,
+    }
+    .scope(future)
+    .await
 }
 
 pub fn owner_process_quarantined() -> DomainError {
@@ -51,6 +75,15 @@ pub fn owner_process_quarantined() -> DomainError {
         "RESOURCE_LIMIT",
         "Execution capacity remains quarantined until owned-process reconciliation confirms termination",
     )
+}
+
+pub fn owner_process_recovery_pending() -> DomainError {
+    let mut error = DomainError::new(
+        "OWNER_BUSY",
+        "Native execution is waiting for cold process recovery",
+    );
+    error.retryable = true;
+    error
 }
 
 pub(super) async fn acquire<'a>(
@@ -70,8 +103,17 @@ pub(super) async fn acquire<'a>(
     if cancel.is_cancelled() {
         return Err(cancelled());
     }
-    if admission.is_some_and(|owner| owner.quarantined.load(Ordering::Acquire)) {
-        return Err(owner_process_quarantined());
+    if let Some(owner) = admission {
+        if owner.quarantined.load(Ordering::Acquire) {
+            return Err(owner_process_quarantined());
+        }
+        if owner
+            .recovered
+            .as_ref()
+            .is_some_and(|ready| !ready.load(Ordering::Acquire))
+        {
+            return Err(owner_process_recovery_pending());
+        }
     }
     Ok(gate)
 }

@@ -14,7 +14,7 @@ use tokio_util::task::AbortOnDropHandle;
 struct BodyLease {
     // Drop the actual stream and signal its cancellation before releasing its admission.
     body: Pin<Box<Body>>,
-    _work: Work,
+    _work: Arc<Work>,
 }
 
 struct BodyState {
@@ -33,7 +33,7 @@ pub(super) struct ActiveBody {
 }
 
 impl ActiveBody {
-    pub(super) fn new(body: Body, deadline: Instant, work: Work) -> Self {
+    pub(super) fn new(body: Body, deadline: Instant, work: Arc<Work>) -> Self {
         let size = body.size_hint();
         let inner_end = body.is_end_stream();
         let state = Arc::new(SyncMutex::new(BodyState {
@@ -213,7 +213,11 @@ pub(super) async fn verify_stalled_response_releases_work() {
             slots: slots.clone(),
             dropped_with_admission: dropped_with_admission.clone(),
         });
-        let mut response = ActiveBody::new(body, Instant::now() + Duration::from_millis(250), work);
+        let mut response = ActiveBody::new(
+            body,
+            Instant::now() + Duration::from_millis(250),
+            Arc::new(work),
+        );
         assert_eq!(response.size_hint().exact(), Some(12));
         let wake = Arc::new(NotifyWake(Notify::new()));
         let waker = Waker::from(wake.clone());

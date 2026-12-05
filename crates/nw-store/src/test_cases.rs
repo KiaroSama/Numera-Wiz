@@ -395,7 +395,10 @@ pub(super) fn batch_cancellation_journals_requests_without_claiming_a_running_wr
             expected_state: JobState::Queued,
         },
     ];
-    let result = serde_json::json!({"batch_id":batch.id});
+    let result = serde_json::json!({"batch_id":batch.id,"members":[
+        {"job_id":"batch-job-0","state":"running","cancel_requested":true},
+        {"job_id":"batch-job-1","state":"cancelled","cancel_requested":true}
+    ]});
     let response = store
         .cancel_batch_with_clock("alice", &request, &batch, &patches, result.clone(), || {
             Ok(102)
@@ -409,11 +412,10 @@ pub(super) fn batch_cancellation_journals_requests_without_claiming_a_running_wr
         store.inspect_job("batch-job-1").unwrap().state,
         JobState::Cancelled
     );
+    let receipt_key = store.replay_key("alice", &request, 102).unwrap().0;
     for id in ["batch-job-0", "batch-job-1"] {
-        assert_eq!(
-            store.get::<bool>(&format!("cancel/{id}")).unwrap(),
-            Some(true)
-        );
+        let active: serde_json::Value = store.get(&format!("cancel/{id}")).unwrap().unwrap();
+        assert_eq!(active["receipt"]["key"], receipt_key);
     }
     let replay = store
         .cancel_batch_with_clock("alice", &request, &batch, &patches, result.clone(), || {

@@ -3,6 +3,7 @@ use super::*;
 use nw_domain::projects::authorization::{
     AvailabilityState, BlockReason, ProjectAuthorization, RequestGate,
 };
+use widgets::effects::{EFFECT_DRAFT_CLOSED, reconcile_effect_draft};
 
 const RECOVERY_SUMMARY_CHANGED: &str =
     "Captured summary changed while reconciling the unavailable selection";
@@ -105,6 +106,7 @@ impl WizApp {
         self.client.close_browser_playback();
         if matches!(&target, Navigation::Catalog | Navigation::Cleanup) {
             self.stop_live_viewport();
+            self.projects.effect_draft = None;
         }
         self.projects.prune_handles();
         let retain_seeds = match (&target, &self.projects.clip_selection) {
@@ -521,6 +523,7 @@ impl WizApp {
             self.projects.clip_selection = None;
         }
         let read_only = group.summary["read_only"] == true;
+        let draft_closed = reconcile_effect_draft(&mut self.projects.effect_draft, &group);
         self.projects.group = Some(Arc::new(group));
         self.projects.stale = false;
         self.projects.terminal_failure = false;
@@ -528,6 +531,8 @@ impl WizApp {
             "Selected entity is unavailable in this captured view. The project is read-only. Explicitly Refresh to recheck the selection."
         } else if unavailable {
             "Selected entity is unavailable in this captured view. History is ready; explicit Refresh or history actions can recheck the same selection."
+        } else if draft_closed {
+            EFFECT_DRAFT_CLOSED
         } else {
             "Captured project view ready. Changes are applied only after the owner's projected result."
         }.into();
@@ -651,6 +656,9 @@ impl WizApp {
             .any(|handle| handle.id == group.key.snapshot)
         {
             return Err("Captured page expired before publication; explicitly Refresh".into());
+        }
+        if reconcile_effect_draft(&mut self.projects.effect_draft, &group) {
+            self.status = EFFECT_DRAFT_CLOSED.into();
         }
         self.projects.group = Some(Arc::new(group));
         Ok(())

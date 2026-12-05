@@ -98,5 +98,105 @@ pub(super) fn check(candidate: &Value, bundle: &Value, corpus: &Value) -> Result
             "The altered Main10 proof must be refused after recomputing outer checksums"
         );
     }
+    check_product(candidate, &bundle, current)
+}
+
+fn check_product(candidate: &Value, bundle: &Value, mut corpus: Value) -> Result<()> {
+    let mut bundle = bundle.clone();
+    corpus["fixtures"][0]["encoded"]["bytes"] = json!(1_048_576);
+    corpus["fixtures"][2]["encoded"]["bytes"] = json!(1_048_576);
+    let encoded = json!({"bytes":1_048_576,"sha256":"4".repeat(64)});
+    let reflected = "b".repeat(64);
+    corpus[main8::CORPUS_FIELD] =
+        main8::cpu_control(&corpus["fixtures"][0], &encoded, &reflected, &reflected)?;
+    corpus[main10::CORPUS_FIELD] =
+        main10::cpu_control(&corpus["fixtures"][2], &encoded, &reflected, &reflected)?;
+    corpus[main8::PRODUCT_EPOCH] = json!(main8::PRODUCT_VERSION);
+    let previous_corpus = serde_json::to_vec_pretty(&corpus)?;
+    bundle["decode_fixtures_sha256"] = json!(sha256(&previous_corpus));
+    let previous = owner_case_inputs::build(candidate, &bundle, &corpus)?;
+    let previous_bytes = owner_case_inputs::encode(&previous)?;
+    bundle["owner_case_inputs_sha256"] = json!(sha256(&previous_bytes));
+    let previous_plan = &previous["product_plan_preparation"];
+    ensure!(
+        previous_plan["prepared_cases"]
+            .as_array()
+            .is_some_and(|rows| rows.len() == 10 && rows[9]["id"] == main8::CASE)
+            && previous["unresolved_product_input_ids"]
+                .as_array()
+                .is_some_and(|ids| ids.len() == 11 && ids.iter().any(|id| id == main10::CASE))
+            && previous[main10::INPUT].is_object()
+            && owner_case_inputs::verify(candidate, &bundle, &previous_corpus, &previous_bytes)?
+                == previous,
+        "The Main8-only product archive must still replay with its supplemental Main10 input"
+    );
+
+    corpus[main10::PRODUCT_EPOCH] = json!(main10::PRODUCT_VERSION);
+    let corpus_bytes = serde_json::to_vec_pretty(&corpus)?;
+    bundle["decode_fixtures_sha256"] = json!(sha256(&corpus_bytes));
+    let current = owner_case_inputs::build(candidate, &bundle, &corpus)?;
+    let current_bytes = owner_case_inputs::encode(&current)?;
+    bundle["owner_case_inputs_sha256"] = json!(sha256(&current_bytes));
+    let plan = &current["product_plan_preparation"];
+    let rows = plan["prepared_cases"]
+        .as_array()
+        .context("Expected prepared product rows")?;
+    let prepared = rows
+        .last()
+        .context("Missing the prepared HEVC Main10 input")?;
+    ensure!(
+        rows.len() == 11
+            && rows[9]["id"] == main8::CASE
+            && prepared["id"] == main10::CASE
+            && prepared["required"] == true
+            && prepared["suite"] == "owner-gpu-qualification"
+            && prepared["platform"] == "windows-x64"
+            && prepared["surface"] == "cli"
+            && prepared["backend"] == "nvidia-nvenc"
+            && prepared["scope"] == "packaged_application"
+            && prepared["status"] == "owner_run_pending"
+            && prepared["input_sha256"] != previous[main10::INPUT]["input_sha256"]
+            && current["unresolved_product_input_ids"]
+                .as_array()
+                .is_some_and(|ids| ids.len() == 10 && ids.iter().all(|id| id != main10::CASE))
+            && current.get(main10::INPUT).is_none()
+            && plan.get("case_policy_sha256").is_none()
+            && previous_plan["case_policy_sha256"].is_string()
+            && current["cpu_reference"]["input"]["identities"]["product_case_policy_sha256"]
+                == previous_plan["case_policy_sha256"]
+            && current["release_qualified"] == false
+            && current_bytes.len() <= owner_case_inputs::MAX_INPUT_BYTES
+            && owner_case_inputs::verify(candidate, &bundle, &corpus_bytes, &current_bytes)?
+                == current,
+        "Main10 must join the bounded prepared inventory with owner execution pending"
+    );
+
+    let mut substituted = current.clone();
+    substituted["product_plan_preparation"]["prepared_cases"][10]["input_sha256"] =
+        previous[main10::INPUT]["input_sha256"].clone();
+    let substituted_bytes = owner_case_inputs::encode(&substituted)?;
+    for changed in [&substituted_bytes, &previous_bytes] {
+        bundle["owner_case_inputs_sha256"] = json!(sha256(changed));
+        ensure!(
+            owner_case_inputs::verify(candidate, &bundle, &corpus_bytes, changed).is_err(),
+            "The current Main10 corpus must refuse an earlier input or a substituted digest"
+        );
+    }
+
+    bundle["owner_case_inputs_sha256"] = json!(sha256(&current_bytes));
+    for (key, replacement) in [
+        (main10::PRODUCT_EPOCH, json!(2)),
+        (main10::CORPUS_FIELD, Value::Null),
+        (main8::PRODUCT_EPOCH, Value::Null),
+    ] {
+        let mut changed = corpus.clone();
+        changed[key] = replacement;
+        let changed_bytes = serde_json::to_vec_pretty(&changed)?;
+        bundle["decode_fixtures_sha256"] = json!(sha256(&changed_bytes));
+        ensure!(
+            owner_case_inputs::verify(candidate, &bundle, &changed_bytes, &current_bytes).is_err(),
+            "The Main10 input must refuse an invalid version or missing protected proof"
+        );
+    }
     Ok(())
 }

@@ -134,7 +134,9 @@ pub(super) fn batch_reserves_exact_child_count() {
                 job_id: first_id.into(),
                 expected_state: JobState::Queued,
             }],
-            json!({"batch_id":batch.id}),
+            json!({"batch_id":batch.id,"members":[
+                {"job_id":first_id,"state":"cancelled","cancel_requested":true}
+            ]}),
             || Ok(104),
         )
         .unwrap();

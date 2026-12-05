@@ -116,6 +116,7 @@ pub struct Service {
     #[cfg(test)]
     dispatch_faults: AtomicU64,
     execution_quarantined: Arc<std::sync::atomic::AtomicBool>,
+    cold_custody_recovered: Arc<std::sync::atomic::AtomicBool>,
     execution_admission: Arc<tokio::sync::Mutex<()>>,
     cancellations: Mutex<HashMap<String, CancellationToken>>,
     media_settlements: Mutex<VecDeque<Arc<scheduler::JoinedMediaSettlement>>>,
@@ -280,7 +281,7 @@ impl Service {
                 "Request cancelled before new acceptance",
             ));
         }
-        if self.execution_quarantined.load(Ordering::Acquire)
+        if let Err(error) = self.require_fresh_execution()
             && [
                 "jobs.submit",
                 "jobs.plan",
@@ -342,7 +343,7 @@ impl Service {
             ]
             .contains(&request.command.id.as_str())
         {
-            return Err(scheduler::execution_quarantined_error());
+            return Err(error);
         }
         let runtime = tokio::runtime::Handle::current();
         let params = request.params.clone();
@@ -414,6 +415,7 @@ mod tests {
     #[tokio::test]
     async fn reviewed_native_rights_revalidate_current_roots_without_rehashing_audit() {
         super::media::native_preview::exercise_live_preview_deadline().await;
+        super::media::review_deadline::exercise_media_review_deadline().await;
         authorization::reviewed_native_rights_revalidate_current_roots_without_rehashing_audit()
             .await;
     }

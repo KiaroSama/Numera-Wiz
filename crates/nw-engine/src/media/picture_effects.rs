@@ -59,12 +59,9 @@ fn filter_name(effect: &PictureEffect) -> &'static str {
 
 fn required_filters<'a>(effects: impl Iterator<Item = &'a ClipEffect>) -> BTreeSet<&'static str> {
     let mut required = BTreeSet::new();
-    for item in effects {
-        if let PictureEffect::Minimax {
-            settings, bypass, ..
-        } = &item.effect
-        {
-            if !*bypass && settings.radius_pixels != 0 {
+    for item in effects.filter(|item| !item.effect.bypassed()) {
+        if let PictureEffect::Minimax { settings, .. } = &item.effect {
+            if settings.radius_pixels != 0 {
                 let (first, second) = minimax::stages(settings.operation);
                 required.insert(first);
                 required.extend(second);

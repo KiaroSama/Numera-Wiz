@@ -2,10 +2,12 @@
 mod arithmetic;
 mod channel_matrix;
 mod curves;
+mod draft_refresh;
 mod luma_range;
 mod minimax;
 #[cfg(test)]
 pub(in crate::projects) use curves::exercise_draft as exercise_curves_draft;
+pub(in crate::projects) use draft_refresh::{EFFECT_DRAFT_CLOSED, reconcile_effect_draft};
 
 use super::*;
 use nw_domain::projects::{
@@ -48,9 +50,10 @@ pub(in crate::projects) enum EffectEdit {
 }
 
 pub(in crate::projects) struct EffectDraft {
-    generation: u64,
+    project: String,
     clip: String,
     id: EntityId,
+    baseline: PictureEffect,
     effect: PictureEffect,
     keys: Vec<KeyDraft>,
     next_at: ExactForm,
@@ -108,9 +111,10 @@ fn time_form(time: Rational) -> ExactForm {
 impl EffectDraft {
     fn new(group: &Group, clip: &str, item: &ClipEffect, source_start: Rational) -> Self {
         Self {
-            generation: group.key.generation,
+            project: group.key.project.clone(),
             clip: clip.into(),
             id: item.id.clone(),
+            baseline: item.effect.clone(),
             effect: item.effect.clone(),
             keys: item
                 .effect
@@ -126,7 +130,7 @@ impl EffectDraft {
         }
     }
 
-    fn item(&self) -> Result<ClipEffect, String> {
+    pub(in crate::projects) fn item(&self) -> Result<ClipEffect, String> {
         let mut enable_keys = self
             .keys
             .iter()
@@ -642,12 +646,6 @@ impl WizApp {
         let ready = self.project_ready() && editable(group, clip);
         let mut action = None;
         let draft = &mut self.projects.effect_draft;
-        if draft
-            .as_ref()
-            .is_some_and(|draft| draft.generation != group.key.generation || draft.clip != clip_id)
-        {
-            *draft = None;
-        }
 
         egui::CollapsingHeader::new("Picture effects")
             .id_salt(("clip-effects", clip_id))

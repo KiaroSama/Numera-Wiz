@@ -1,10 +1,7 @@
 //! Check cancellation at the authorized delivery boundary and each capture cap.
 use super::*;
 use nw_domain::access::ObjectGrant;
-use std::{
-    future::Future as _,
-    task::{Context as PollContext, Waker},
-};
+use std::task::{Context as PollContext, Waker};
 
 pub(in crate::runtime) async fn browser_delivery_cases(
     service: &Arc<Service>,

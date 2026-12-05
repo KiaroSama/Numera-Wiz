@@ -22,6 +22,51 @@ impl Service {
         plan.validate_hash()?;
         Ok(plan)
     }
+    fn batch_source_visible(&self, context: &Context, item: &PlannedItem) -> Result<bool> {
+        let identity = if let Some(companion) = &item.companion {
+            let snapshot = match self.read_folder(context, &companion.snapshot_id) {
+                Ok(snapshot) => snapshot,
+                Err(error) if matches!(error.code.as_str(), "OBJECT_NOT_FOUND" | "PATH_DENIED") => {
+                    return Ok(false);
+                }
+                Err(error) => return Err(error),
+            };
+            if item.asset_id != format!("companion-{}-{}", snapshot.id, companion.index) {
+                return Ok(false);
+            }
+            snapshot
+                .entries
+                .into_iter()
+                .nth(companion.index as usize)
+                .filter(|entry| {
+                    entry.index == companion.index
+                        && entry.outcome == FolderEntryOutcome::CompanionInventoried
+                })
+                .and_then(|entry| entry.identity)
+        } else {
+            let asset = self.store.get::<Asset>(&named("asset", &item.asset_id)?)?;
+            let Some(asset) = asset.filter(|asset| asset.id == item.asset_id) else {
+                return Ok(false);
+            };
+            if let Err(error) = self.object(context, &asset.id, &asset.creator) {
+                return if error.code == "OBJECT_NOT_FOUND" {
+                    Ok(false)
+                } else {
+                    Err(error)
+                };
+            }
+            Some(asset.identity)
+        };
+        let Some(identity) = identity else {
+            return Ok(false);
+        };
+        let path = Path::new(&identity.path);
+        Ok(identity.bytes == item.source_bytes
+            && identity.sha256 == item.source_sha256
+            && self
+                .path(context, path, false)
+                .is_ok_and(|canonical| canonical == path))
+    }
     pub(in crate::runtime) fn batch_review(
         &self,
         context: &Context,
@@ -50,13 +95,19 @@ impl Service {
             } else {
                 (owner.then(|| item.requested_output.clone()), None)
             };
+            let (source_sha256, source_bytes) =
+                if owner || self.batch_source_visible(context, item)? {
+                    (item.source_sha256.clone(), item.source_bytes.clone())
+                } else {
+                    (String::new(), String::new())
+                };
             items.push(PlannedItemView {
                 output_collision_policy,
                 companion: item.companion.clone(),
                 index: item.index,
                 asset_id: item.asset_id.clone(),
-                source_sha256: item.source_sha256.clone(),
-                source_bytes: item.source_bytes.clone(),
+                source_sha256,
+                source_bytes,
                 output_name: item.output_name.clone(),
                 output_path,
                 plan: item.plan.clone(),

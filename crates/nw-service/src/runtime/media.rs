@@ -19,6 +19,7 @@ pub(super) use browser_segment::BrowserSegmentLease;
 pub(super) use browser_segment::lock_media_mutation;
 pub(super) mod native_preview;
 mod required_nvdec;
+pub(super) mod review_deadline;
 mod timeline_preview;
 mod video_range;
 
@@ -519,20 +520,21 @@ impl Service {
         let revision = read.header().revision;
         let capture = domain::capture(&read, &input)?;
         drop(read);
-        if cancel.is_cancelled() {
-            return Err(DomainError::new(
-                "CANCELLED",
-                "Media review cancelled before component observation",
-            ));
-        }
+        let deadline =
+            review_deadline::ReviewDeadline::new(started + Duration::from_secs(30), cancel);
+        deadline.check()?;
         let engine = self.engine()?;
         #[cfg(test)]
         self.preflight_started();
-        let tools = tokio::runtime::Handle::current().block_on(
-            self.with_dispatch_launch_admission(engine.qualify_media_compiler(cancel.clone())),
-        )?;
-        let build =
-            files::identity(&std::env::current_exe().map_err(files::io_error)?, cancel)?.sha256;
+        let tools = deadline.settled(tokio::runtime::Handle::current().block_on(
+            self.with_dispatch_launch_admission(
+                engine.qualify_media_compiler(deadline.phase().clone()),
+            ),
+        ))?;
+        let executable = std::env::current_exe().map_err(files::io_error)?;
+        let build = deadline
+            .settled(files::identity(&executable, deadline.phase()))?
+            .sha256;
         let review_id = Uuid::new_v4().to_string();
         let plan = domain::compile(
             capture,
@@ -577,18 +579,7 @@ impl Service {
                 "Policy changed during media review",
             ));
         }
-        if cancel.is_cancelled() {
-            return Err(DomainError::new(
-                "CANCELLED",
-                "Media review cancelled before publication",
-            ));
-        }
-        if started.elapsed() >= Duration::from_secs(30) {
-            return Err(DomainError::new(
-                "RESOURCE_LIMIT",
-                "Media review exceeds its 30-second admission",
-            ));
-        }
+        deadline.check()?;
         Ok(response)
     }
 }

@@ -230,6 +230,7 @@ impl Service {
             #[cfg(test)]
             dispatch_faults: AtomicU64::new(0),
             execution_quarantined: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            cold_custody_recovered: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             execution_admission: Arc::new(tokio::sync::Mutex::new(())),
             cancellations: Mutex::new(HashMap::new()),
             media_settlements: Mutex::new(VecDeque::new()),

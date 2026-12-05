@@ -1,12 +1,13 @@
 //! Completion-neutral HEVC Main review and candidate CPU reference binding.
 
 use super::{
-    CPU_TICKS, GPU_REJECTION_DEVICE, identity, packaged_nvdec, packaged_nvenc, product_case, sha256,
+    CPU_TICKS, PreparedEncode, identity, packaged_nvdec, packaged_nvenc, product_case, sha256,
+    validate_encode_profile,
 };
 use crate::preflight_contract::{FRAMES, HEIGHT, WIDTH};
 use anyhow::{Context, Result, ensure};
 use nw_domain::{
-    avc_export::{Encode, NvencProfile, VideoCodec},
+    avc_export::{NvencProfile, VideoCodec},
     preview::nvdec::Profile,
 };
 use serde_json::{Value, json};
@@ -116,34 +117,20 @@ pub(super) fn prepare(
     Ok(json!({"schema_version":1,"input_sha256":sha256(&serde_json::to_vec(&input)?)}))
 }
 
-pub(super) struct PreparedProduct {
-    pub(super) binding: Value,
-    pub(super) recipe: Value,
-}
-
 pub(super) fn prepare_product(
     policy: &Value,
     identities: &Value,
     fixture: &Value,
     proof: &Value,
     epoch: &Value,
-) -> Result<PreparedProduct> {
+) -> Result<PreparedEncode> {
     ensure!(
         epoch.as_u64() == Some(PRODUCT_VERSION),
         "Unknown HEVC Main8 product input version"
     );
     let supplemental = prepare(policy, identities, fixture, proof)?;
     let mut recipe = recipe();
-    // Parse the settings with the existing syntax-test device. The archived
-    // recipe requires the actual owner device to be bound at runtime.
-    let mut settings = recipe["settings"].clone();
-    settings["compute"]["device"] = json!(GPU_REJECTION_DEVICE);
-    let settings: Encode = serde_json::from_value(settings)?;
-    settings.validate()?;
-    ensure!(
-        settings.nvenc_profile() == Some(NvencProfile::HevcMainNvencCqp18),
-        "Expected the fixed typed HEVC Main8 product profile"
-    );
+    validate_encode_profile(&recipe, NvencProfile::HevcMainNvencCqp18)?;
     recipe["expected_output"] = json!({
         "container":"matroska","codec":"hevc","profile":"Main","video_streams":1,"audio_streams":0,
         "frames":proof["frames"],"clock":proof["clock"],
@@ -151,17 +138,11 @@ pub(super) fn prepare_product(
         "comparison":"independent_cpu_decoded_horizontal_mirror",
         "requires_packaged_device_run":true,"requires_codec_specific_lossy_acceptance":true,
     });
-    let input = json!({
-        "schema_version":PRODUCT_VERSION,
-        "scope":"prepared_hevc_main8_owner_case",
-        "checked_case_input_sha256":supplemental["input_sha256"],
-        "recipe_sha256":sha256(&serde_json::to_vec(&recipe)?),
-    });
-    Ok(PreparedProduct {
-        binding: json!({
-            "input_sha256":sha256(&serde_json::to_vec(&input)?),
-            "status":"owner_run_pending",
-        }),
+    PreparedEncode::new(
+        CASE,
+        PRODUCT_VERSION,
+        "prepared_hevc_main8_owner_case",
+        &supplemental,
         recipe,
-    })
+    )
 }

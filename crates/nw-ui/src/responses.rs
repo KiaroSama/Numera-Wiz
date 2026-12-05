@@ -9,9 +9,13 @@ struct AcceptedJob {
     state: JobState,
 }
 
+fn require_receipt(receipt: Option<&str>, action: &str) -> Result<(), String> {
+    let receipt = receipt.ok_or_else(|| format!("{action} receipt is missing"))?;
+    nw_domain::projects::validate_id(receipt).map_err(|_| format!("{action} receipt is invalid"))
+}
+
 pub(super) fn accepted_job(result: Value, receipt: Option<&str>) -> Result<String, String> {
-    let receipt = receipt.ok_or("Accepted job receipt is missing")?;
-    nw_domain::projects::validate_id(receipt).map_err(|_| "Accepted job receipt is invalid")?;
+    require_receipt(receipt, "Accepted job")?;
     let job: AcceptedJob =
         serde_json::from_value(result).map_err(|error| format!("Invalid accepted job: {error}"))?;
     if job.job_id.is_empty()
@@ -344,6 +348,7 @@ impl WizApp {
                     }
                 }
                 Action::Register => {
+                    require_receipt(receipt.as_deref(), "Registration")?;
                     let asset: Asset =
                         serde_json::from_value(result).map_err(|error| error.to_string())?;
                     self.select_asset(&asset, ctx);
@@ -415,9 +420,7 @@ impl WizApp {
                     }
                 }
                 Action::BatchSubmit => {
-                    if receipt.as_deref().is_none_or(|id| id.trim().is_empty()) {
-                        return Err("Batch acceptance is missing its receipt".into());
-                    }
+                    require_receipt(receipt.as_deref(), "Batch acceptance")?;
                     self.receive_batch(received.action, result)?;
                 }
                 Action::BatchOutput(_, _)

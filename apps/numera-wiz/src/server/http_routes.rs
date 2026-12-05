@@ -258,6 +258,12 @@ async fn authenticate(State(auth): State<Auth>, mut request: Request, next: Next
     };
     let expires = tokio::time::Instant::now() + Duration::from_secs(deadline);
     let path = request.uri().path();
+    let credential_post = private
+        && request.method() == axum::http::Method::POST
+        && matches!(
+            path,
+            "/internal/credential" | "/internal/credential/release"
+        );
     if let Some(idle) = &auth.public_idle
         && (path == "/mcp" || path.starts_with("/mcp/"))
         && request.method() == axum::http::Method::POST
@@ -270,6 +276,10 @@ async fn authenticate(State(auth): State<Auth>, mut request: Request, next: Next
         };
         request.extensions_mut().insert(completion.clone());
         work.public_mcp = Some(completion);
+    }
+    let work = Arc::new(work);
+    if credential_post {
+        request.extensions_mut().insert(work.clone());
     }
     bounded_response(
         next.run(request),
@@ -284,7 +294,7 @@ async fn authenticate(State(auth): State<Auth>, mut request: Request, next: Next
 async fn bounded_response(
     handler: impl std::future::Future<Output = Response>,
     expires: tokio::time::Instant,
-    work: Work,
+    work: Arc<Work>,
     owner_idle: &SyncMutex<Instant>,
     listener_idle: Option<&SyncMutex<Instant>>,
 ) -> Response {
@@ -313,17 +323,18 @@ async fn bounded_response(
 #[cfg(test)]
 pub(super) async fn handler_timeout_keeps_its_json_body() {
     scoped_auth::verify_permit_survives_unfinished_authentication().await;
+    scoped_auth::verify_credential_worker_retains_admission().await;
     response_body::verify_stalled_response_releases_work().await;
     let active = Arc::new(AtomicUsize::new(0));
     let slots = Arc::new(Semaphore::new(1));
     let work = || {
         active.fetch_add(1, Ordering::AcqRel);
-        Work {
+        Arc::new(Work {
             active: active.clone(),
             public: None,
             public_mcp: None,
             _permit: slots.clone().try_acquire_owned().unwrap(),
-        }
+        })
     };
     let expires = tokio::time::Instant::now();
     let expired_anchor = Instant::now() - Duration::from_secs(16);
@@ -473,9 +484,10 @@ async fn health(State(owner): State<Arc<Owner>>) -> Json<Value> {
 }
 async fn credential(
     State(owner): State<Arc<Owner>>,
+    axum::Extension(work): axum::Extension<Arc<Work>>,
     Json(input): Json<nw_domain::access::CredentialInput>,
 ) -> Response {
-    match tokio::task::spawn_blocking(move || {
+    match scoped_auth::credential_worker(work, move || {
         // A timed-out handler can leave its blocking worker running. Keep the
         // listener guard here so retirement cannot race an admitted issuance.
         let public = input.port.map(|_| owner.public.blocking_lock());
@@ -514,6 +526,7 @@ async fn release_credential(
     State(owner): State<Arc<Owner>>,
     axum::Extension(context): axum::Extension<Context>,
     axum::Extension(ReleaseBearer(bearer)): axum::Extension<ReleaseBearer>,
+    axum::Extension(work): axum::Extension<Arc<Work>>,
     Json(_input): Json<commands::Empty>,
 ) -> Response {
     if context.profile.is_none() {
@@ -524,8 +537,10 @@ async fn release_credential(
         );
     }
     let service = owner.service.clone();
-    match tokio::task::spawn_blocking(move || service.release_private_credential(&bearer, &context))
-        .await
+    match scoped_auth::credential_worker(work, move || {
+        service.release_private_credential(&bearer, &context)
+    })
+    .await
     {
         Ok(Ok(())) => Json(json!({"released":true})).into_response(),
         Ok(Err(error)) => {

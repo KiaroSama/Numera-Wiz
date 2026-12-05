@@ -394,8 +394,6 @@ pub(crate) async fn exercise(engine: &Engine, media: &fixture::Media, token: &Ca
             av.to_str().unwrap(),
             "-map",
             "0:0",
-            "-vf",
-            "select=between(n\\,1\\,3)",
             "-fps_mode",
             "passthrough",
             "-pix_fmt",
@@ -409,8 +407,11 @@ pub(crate) async fn exercise(engine: &Engine, media: &fixture::Media, token: &Ca
         token,
     )
     .await;
+    let frame_bytes = 64 * 48 * 4;
+    assert_eq!(video.len(), 4 * frame_bytes);
     let mut expected_pixels = [0x33, 0x22, 0x11, 255].repeat(2 * 64 * 48);
-    expected_pixels.extend(video);
+    let picture_offset = expected_pixels.len();
+    expected_pixels.extend_from_slice(&video[frame_bytes..]);
     expected_pixels.extend([0, 0, 0, 255].repeat(3 * 64 * 48));
     assert_eq!(
         proof.video_sha256,
@@ -444,8 +445,57 @@ pub(crate) async fn exercise(engine: &Engine, media: &fixture::Media, token: &Ca
         .into_iter()
         .flat_map(|value| (value.clamp(-32768, 32767) as i16).to_le_bytes())
         .collect::<Vec<_>>();
-    assert_eq!(proof.pcm_sha256, hex::encode(Sha256::digest(&expected_pcm)));
+    let pcm_sha256 = hex::encode(Sha256::digest(&expected_pcm));
+    assert_eq!(proof.pcm_sha256, pcm_sha256);
     drop(result);
+
+    // The original picture starts at 1 s and advances by 250 ms. Move
+    // the cut back by half of its 1 ms time-base tick to select rows 0 through 2.
+    let mut capture = plan.payload.capture.clone();
+    let source = &mut capture.tracks[0].clips[1].source_range;
+    let shift = Rational::new(1, 2_000).unwrap();
+    source.start = source.start.checked_sub(shift).unwrap();
+    source.end = source.end.checked_sub(shift).unwrap();
+    let off_grid = MediaPlanV2::compile(
+        &request,
+        capture,
+        plan.payload.sources.clone(),
+        plan.payload.tools.clone(),
+        MixedReview {
+            root_id: id().as_str(),
+            application_build: &"c".repeat(64),
+            principal: "fixture",
+            id: id().as_str(),
+            now: 10,
+        },
+    )
+    .unwrap();
+    let occurrence = &off_grid.payload.capture.tracks[0].clips[1].source;
+    assert!(
+        serde_json::to_value(occurrence)
+            .unwrap()
+            .get("source_clock")
+            .is_none()
+    );
+    let retained = serde_json::to_vec(&off_grid).unwrap();
+    let restored: MediaPlanV2 = serde_json::from_slice(&retained).unwrap();
+    assert_eq!(serde_json::to_vec(&restored).unwrap(), retained);
+    let fractional = engine
+        .verify_mixed_candidate(&restored, &originals, &staged, limits())
+        .await
+        .unwrap();
+    let proof = fractional.proof();
+    let mut shifted_pixels = expected_pixels.clone();
+    shifted_pixels[picture_offset..picture_offset + 3 * frame_bytes]
+        .copy_from_slice(&video[..3 * frame_bytes]);
+    assert_eq!((proof.video_frames, proof.audio_samples), (8, 96000));
+    assert_eq!(
+        proof.video_sha256,
+        hex::encode(Sha256::digest(&shifted_pixels))
+    );
+    assert_eq!(proof.pcm_sha256, pcm_sha256);
+    drop(fractional);
+
     let picture_fixture = PictureFixture {
         request: &request,
         plan: &plan,

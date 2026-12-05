@@ -438,7 +438,8 @@ fn check_native_nvidia_closure() -> Result<()> {
         Ok(())
     };
     reject("missing receipt", None, false)?;
-    let invalid: [(&str, fn(&mut NativeNvidiaClosure)); 7] = [
+    type InvalidClosureCase = (&'static str, fn(&mut NativeNvidiaClosure));
+    let invalid: [InvalidClosureCase; 7] = [
         ("wrong job", |proof| {
             proof.job_id = "baace98f-383d-41e5-a4c9-3e53a36a44c2".into();
         }),

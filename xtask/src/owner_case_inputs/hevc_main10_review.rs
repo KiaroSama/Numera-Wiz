@@ -1,6 +1,9 @@
 //! Bind the candidate-only HEVC Main10 CPU reference to the reviewed case.
 
-use super::{CPU_TICKS, identity, packaged_nvdec, packaged_nvenc, product_case, selected, sha256};
+use super::{
+    CPU_TICKS, PreparedEncode, identity, packaged_nvdec, packaged_nvenc, product_case, selected,
+    sha256, validate_encode_profile,
+};
 use crate::preflight_contract::{FRAMES, HEIGHT, WIDTH};
 use anyhow::{Context, Result, ensure};
 use nw_domain::{
@@ -13,6 +16,8 @@ pub(crate) const CASE: &str = "application_nvenc_hevc_10bit";
 pub(crate) const FIXTURE: &str = "hevc_10bit";
 pub(crate) const CORPUS_FIELD: &str = "hevc_main10_cpu_control";
 pub(crate) const INPUT: &str = "supplemental_hevc_main10_review_input";
+pub(crate) const PRODUCT_EPOCH: &str = "hevc_main10_product_input_version";
+pub(crate) const PRODUCT_VERSION: u64 = 1;
 
 pub(crate) fn cpu_control(
     fixture: &Value,
@@ -121,4 +126,35 @@ pub(super) fn prepare(
         "recipe_sha256":sha256(&serde_json::to_vec(&recipe())?),
     });
     Ok(json!({"schema_version":1,"input_sha256":sha256(&serde_json::to_vec(&input)?)}))
+}
+
+pub(super) fn prepare_product(
+    policy: &Value,
+    identities: &Value,
+    corpus: &Value,
+    proof: &Value,
+    epoch: &Value,
+) -> Result<PreparedEncode> {
+    ensure!(
+        epoch.as_u64() == Some(PRODUCT_VERSION),
+        "Unknown HEVC Main10 product input version"
+    );
+    let supplemental = prepare(policy, identities, corpus, proof)?;
+    let mut recipe = recipe();
+    validate_encode_profile(&recipe, NvencProfile::HevcMain10NvencCqp18)?;
+    recipe["expected_output"] = json!({
+        "container":"matroska","codec":"hevc","profile":"Main 10","video_streams":1,"audio_streams":0,
+        "frames":proof["frames"],"clock":proof["clock"],
+        "comparison_reference_sha256":proof["output"]["cpu_decoded_sha256"],
+        "comparison":"independent_cpu_decoded_horizontal_mirror",
+        "requires_packaged_device_run":true,"requires_codec_specific_lossy_acceptance":true,
+        "owner_must_close":true,
+    });
+    PreparedEncode::new(
+        CASE,
+        PRODUCT_VERSION,
+        "prepared_hevc_main10_owner_case",
+        &supplemental,
+        recipe,
+    )
 }

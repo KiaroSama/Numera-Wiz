@@ -1,4 +1,4 @@
-//! Verify that a dropped setup request cannot free a still-active slot.
+//! Verify that a dropped setup request cannot release active preview work.
 use super::*;
 
 pub(super) async fn exercise_dropped_open(
@@ -8,6 +8,9 @@ pub(super) async fn exercise_dropped_open(
 ) {
     let generation = service.native_preview_generation.load(Ordering::Acquire);
     let pending = service.pending.load(Ordering::Acquire);
+    assert_eq!(pending, 0);
+    assert_eq!(service.transfers.available_permits(), 2);
+    let maintenance = Request::query("maintenance.plan", json!({}));
     let (entered, ready) = tokio::sync::oneshot::channel();
     let (resume, waiting) = std::sync::mpsc::channel();
     let barrier = Mutex::new(Some((entered, waiting)));
@@ -30,10 +33,19 @@ pub(super) async fn exercise_dropped_open(
         .expect("Blocking native preview reached its real setup boundary")
         .unwrap();
     assert!(service.root.join("runtime/native-program").is_dir());
+    assert_eq!(service.pending.load(Ordering::Acquire), pending + 1);
     *service.preflight_hook.lock().unwrap() = None;
 
     opening.abort();
     assert!(opening.await.unwrap_err().is_cancelled());
+    assert_eq!(service.pending.load(Ordering::Acquire), pending + 1);
+    let maintenance_refused = tokio::time::timeout(
+        Duration::from_secs(5),
+        service.dispatch(owner.clone(), maintenance.clone()),
+    )
+    .await
+    .expect("Maintenance answered while native preparation was still held");
+    assert_eq!(maintenance_refused.error.unwrap().code, "OWNER_BUSY");
     let refused = service
         .open_native_preview(owner.clone(), input.clone(), CancellationToken::new())
         .await
@@ -54,9 +66,17 @@ pub(super) async fn exercise_dropped_open(
         service.native_preview_generation.load(Ordering::Acquire),
         generation + 1
     );
-    assert_eq!(service.pending.load(Ordering::Acquire), pending);
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while service.pending.load(Ordering::Acquire) != pending {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("Cancelled native preparation released pending work after settling");
     assert!(service.native_preview.lock().unwrap().is_none());
     drop(slot);
+    let reviewed = service.dispatch(owner.clone(), maintenance).await;
+    assert!(reviewed.ok, "Maintenance after native setup: {reviewed:?}");
 }
 
 pub(super) async fn uncertain_settlement_holds_the_preview_slot() {

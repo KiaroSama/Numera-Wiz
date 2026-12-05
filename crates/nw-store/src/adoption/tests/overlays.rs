@@ -180,14 +180,28 @@ pub(super) fn exercise_restoration_overlay() {
             .receipt_id,
         submitted.receipt_id
     );
-    reopened
-        .transition_job(
-            &job.id,
-            nw_domain::records::JobState::Queued,
-            nw_domain::records::JobState::Cancelled,
-        )
+    let mut stop = Request::query("jobs.cancel", serde_json::json!({"id":job.id}));
+    stop.replay_scope = submit.replay_scope.clone();
+    stop.idempotency_key = Some("restored-first-Legacy-cancel".into());
+    let cancelled = reopened
+        .cancel_legacy_job_with_clock(&f.principal, &stop, &job.id, || Ok(111))
         .unwrap();
     assert!(raw_rows(&reopened, &slot).is_empty());
+    let cancel_key = format!("cancel/{}", job.id);
+    let marker = raw_rows(&reopened, &cancel_key);
+    assert_eq!(marker.len(), 1);
+    drop(reopened);
+    crate::restorations::repair_owned_suffix(&f.lease).unwrap();
+    let reopened = Store::open_selected(&f.lease).unwrap();
+    assert_eq!(raw_rows(&reopened, &cancel_key), marker);
+    assert_eq!(
+        reopened
+            .replay(&f.principal, &stop, 111)
+            .unwrap()
+            .unwrap()
+            .receipt_id,
+        cancelled.receipt_id
+    );
     assert_eq!(
         std::fs::read(&observation_path).unwrap(),
         captured,

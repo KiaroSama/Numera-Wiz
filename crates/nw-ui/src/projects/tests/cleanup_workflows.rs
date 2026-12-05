@@ -1,6 +1,8 @@
 //! Cleanup review guards and folder intake workflows.
 use super::*;
 
+const MUTATION_RECEIPT: &str = "70000000-0000-4000-8000-000000000060";
+
 fn reviewed_cleanup() -> (WizApp, Arc<MockJsonClient>, egui::Context) {
     let (mut app, port, ctx) = boot();
     let source = json!({"id":"asset","display_name":"Fixture","bytes":"0","stream_count":0});
@@ -121,7 +123,10 @@ pub(super) fn cleanup_guards() {
     let upload = json!({"upload_id": "10000000-0000-4000-8000-000000000004"});
     reply(Ok(Response::success("intake", upload.clone())));
     app.receive(&ctx);
-    let registration = port.accept(json!(fixture_asset()));
+    let (registration, reply) = port.pop();
+    let mut accepted = Response::success(&registration.request_id, fixture_asset());
+    accepted.receipt_id = Some(MUTATION_RECEIPT.into());
+    reply(Ok(accepted));
     assert_eq!(registration.command.id, "assets.register");
     assert_eq!(registration.params, upload);
     assert_eq!(
@@ -634,12 +639,22 @@ pub(super) fn folder_batch_review_and_submit() {
     assert!(port.empty());
     let wire = serde_json::to_vec(&submit).unwrap();
     for (result, receipt, contradictory) in [
-        (json!({"accepted_jobs":1}), Some("fixture-receipt"), false),
+        (json!({"accepted_jobs":1}), Some(MUTATION_RECEIPT), false),
+        (json!({"batch_id":""}), Some(MUTATION_RECEIPT), false),
         (json!({"batch_id":"folder-batch"}), None, false),
-        (json!({"batch_id":""}), Some("fixture-receipt"), false),
         (
             json!({"batch_id":"folder-batch"}),
             Some("fixture-receipt"),
+            false,
+        ),
+        (
+            json!({"batch_id":"folder-batch"}),
+            Some("A0000000-0000-4000-8000-000000000060"),
+            false,
+        ),
+        (
+            json!({"batch_id":"folder-batch"}),
+            Some(MUTATION_RECEIPT),
             true,
         ),
     ] {
@@ -653,19 +668,20 @@ pub(super) fn folder_batch_review_and_submit() {
         }
         reply(Ok(incomplete));
         app.receive(&ctx);
-        assert!(!app.request_idle());
+        assert!(!app.request_idle() && app.batch.is_folder_review());
         assert!(app.status.contains("Batch acceptance is unconfirmed"));
         app.run_reviewed_batch(&ctx);
         assert!(port.empty(), "Only the captured submission can be retried");
     }
     app.retry_pending(&ctx);
-    let retried = port.accept(json!({"batch_id":"folder-batch"}));
-    assert_eq!(
-        serde_json::to_vec(&retried).unwrap(),
-        serde_json::to_vec(&submit).unwrap()
-    );
+    let (retried, reply) = port.pop();
+    assert_eq!(serde_json::to_vec(&retried).unwrap(), wire);
+    let mut accepted = Response::success(&retried.request_id, json!({"batch_id":"folder-batch"}));
+    accepted.receipt_id = Some(MUTATION_RECEIPT.into());
+    reply(Ok(accepted));
     app.receive(&ctx);
     assert!(app.request_idle() && port.empty());
+    assert!(app.status.contains("Batch accepted: folder-batch"));
     app.run_reviewed_batch(&ctx);
     assert!(
         port.empty(),

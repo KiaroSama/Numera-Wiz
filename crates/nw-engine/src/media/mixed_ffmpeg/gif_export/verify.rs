@@ -19,30 +19,6 @@ struct Frame {
     duration: u16,
 }
 
-fn verify_loop_extension(bytes: &[u8], loop_mode: Loop) -> Result<()> {
-    // The pinned GIF muxer writes the application extension immediately
-    // after the logical screen descriptor and its optional global palette.
-    const FOREVER: &[u8] = b"\x21\xff\x0bNETSCAPE2.0\x03\x01\x00\x00\x00";
-    const FIRST_FRAME_CONTROL: &[u8] = b"\x21\xf9\x04";
-    let packed = bytes.get(10).copied().unwrap_or_default();
-    let palette_bytes = if packed & 0x80 == 0 {
-        0
-    } else {
-        3 * (1_usize << (usize::from(packed & 7) + 1))
-    };
-    let content = bytes.get(13 + palette_bytes..).unwrap_or_default();
-    let first_frame = match loop_mode {
-        Loop::Once => content,
-        Loop::Forever => content.strip_prefix(FOREVER).unwrap_or_default(),
-    };
-    if !first_frame.starts_with(FIRST_FRAME_CONTROL) {
-        return Err(invalid(
-            "GIF loop extension differs from the reviewed Once or Forever setting",
-        ));
-    }
-    Ok(())
-}
-
 pub(super) async fn verify_gif(
     engine: &Engine,
     bytes: &[u8],
@@ -53,12 +29,10 @@ pub(super) async fn verify_gif(
 ) -> Result<()> {
     gif_time_left(deadline)?;
     let token = cancel.clone();
-    if !bytes.starts_with(b"GIF89a") || bytes.last() != Some(&b';') {
-        return Err(invalid(
-            "GIF encoder did not produce a complete GIF89a document",
-        ));
-    }
-    verify_loop_extension(bytes, loop_mode)?;
+    timed
+        .verify_encoded(bytes, loop_mode)
+        .map_err(|error| DomainError::new("INVALID_PLAN", error.message))?;
+    gif_time_left(deadline)?;
     let bytes = bytes.to_vec();
     let input = blocking(move || {
         if token.is_cancelled() {

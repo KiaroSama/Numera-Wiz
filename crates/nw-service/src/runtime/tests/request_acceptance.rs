@@ -2,6 +2,8 @@
 use super::super::*;
 use super::{mutate, preflight_fixture};
 
+mod review_launches;
+
 pub(super) async fn disabled_deadlines_require_owner_at_review_and_submission() {
     use nw_domain::execution::{CleanupLimits, DeadlinePolicy};
     let (_root, service, context, request, _source) = preflight_fixture().await;
@@ -196,6 +198,7 @@ pub(super) async fn a_receipt_accepted_during_preflight_wins_over_its_later_sour
     quarantine_refuses_fresh_batch_preflight().await;
     quarantine_refuses_registered_source_launch_on_blocking_worker().await;
     quarantine_fences_standalone_media_workers().await;
+    review_launches::exercise().await;
     quarantine_fences_registration_after_initial_acceptance().await;
 }
 
@@ -637,15 +640,13 @@ async fn quarantine_fences_standalone_media_workers() {
     let error = launch_split()
         .await
         .unwrap()
-        .err()
-        .expect("packet inspection reached launch");
+        .expect_err("packet inspection reached launch");
     assert_eq!(error.code, "PROCESS_LAUNCH_FAILED", "{error:?}");
     service.quarantine_execution_async().await;
     let blocked = launch_split()
         .await
         .unwrap()
-        .err()
-        .expect("packet inspection was quarantined");
+        .expect_err("packet inspection was quarantined");
     let expected = scheduler::execution_quarantined_error();
     assert_eq!(blocked.code, expected.code);
     assert_eq!(blocked.message, expected.message);

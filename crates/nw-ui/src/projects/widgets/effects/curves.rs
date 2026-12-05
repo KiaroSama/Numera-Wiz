@@ -151,7 +151,7 @@ pub(in crate::projects) fn exercise_draft(
     clip_id: &str,
     initial: &ClipEffect,
     alpha: Option<&egui::Context>,
-) -> ClipEffect {
+) -> super::EffectDraft {
     use super::{EffectDraft, Rational, time_form};
 
     let mut draft = EffectDraft::new(group, clip_id, initial, Rational::ZERO);
@@ -200,5 +200,5 @@ pub(in crate::projects) fn exercise_draft(
     draft.next_at = time_form(Rational::new(1, key_denominator).unwrap());
     draft.add_key().unwrap();
     draft.keys[0].enabled = false;
-    draft.item().unwrap()
+    draft
 }

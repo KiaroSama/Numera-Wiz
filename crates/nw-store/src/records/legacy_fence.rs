@@ -33,11 +33,7 @@ impl Store {
                     "Publication requires verified execution",
                 ));
             }
-            if table
-                .get(format!("cancel/{id}").as_str())
-                .map_err(storage)?
-                .is_some()
-            {
+            if legacy_cancel::is_active(&table, self.root_id(), &job)? {
                 return Err(DomainError::new(
                     "CANCELLED",
                     "Cancellation committed before publication fence",
@@ -73,6 +69,7 @@ impl Store {
             }
             let fence = format!("publication/{id}");
             legacy_reservation::authorize_fence(&table, self.root_id(), &job, publication, &fence)?;
+            legacy_cancel::retire_pending(&mut table, self.root_id(), &job)?;
             job.state = JobState::Publishing;
             table
                 .insert(key.as_str(), encode(&job)?.as_slice())

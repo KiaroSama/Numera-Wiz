@@ -93,6 +93,8 @@ pub(super) async fn exercise(
             },
         ],
     )];
+    assert!(!stack[0].effect.enabled_at(point(-1)));
+    assert!(stack[0].effect.enabled_at(point(2)));
     let plan = fixture
         .review_first_picture(engine, stack.clone(), &token)
         .await;
@@ -142,7 +144,7 @@ pub(super) async fn exercise(
     let untouched = engine
         .effect_monitor_rgba(
             original.clone(),
-            &[bypassed],
+            std::slice::from_ref(&bypassed),
             point(1),
             scratch.clone(),
             token.clone(),
@@ -150,6 +152,30 @@ pub(super) async fn exercise(
         .await
         .unwrap();
     assert!(untouched.0 == original && untouched.1.is_none());
+
+    let flip = ClipEffect {
+        id: id(),
+        effect: PictureEffect::FlipHorizontal {
+            bypass: false,
+            enable_keys: vec![],
+        },
+    };
+    let moving_pixel = [191, 115, 35, 223];
+    let mut flip_input = original.clone();
+    flip_input[..4].copy_from_slice(&moving_pixel);
+    let mut flipped = original.clone();
+    flipped[(WIDTH - 1) * 4..WIDTH * 4].copy_from_slice(&moving_pixel);
+    let (pixels, graph) = engine
+        .effect_monitor_rgba(
+            flip_input,
+            &[flip, bypassed],
+            point(2),
+            scratch.clone(),
+            token.clone(),
+        )
+        .await
+        .unwrap();
+    assert!(pixels == flipped && graph.is_some());
 
     let detailed = [effect(
         CurvesSettings {

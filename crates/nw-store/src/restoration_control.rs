@@ -598,11 +598,7 @@ fn validate_changed_business(
                 return Err(invalid("Changed job authorization is empty"));
             }
         }
-        "cancel" => {
-            if !decode::<bool>(raw)? {
-                return Err(invalid("Cancellation fact cannot be false"));
-            }
-        }
+        "cancel" => crate::records::legacy_cancel::validate_changed(table, key, raw)?,
         "publication" => {
             use crate::records::legacy_reservation::{self, Row};
             let publication = match legacy_reservation::decode_row(raw)? {

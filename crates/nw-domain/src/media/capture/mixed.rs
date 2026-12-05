@@ -78,6 +78,12 @@ impl CapturedOccurrence {
             .any(|item| item.effect.has_alpha_curve())
     }
 
+    pub fn uses_generated_alpha_effect(&self) -> bool {
+        self.has_alpha_curve()
+            || (self.straight_alpha.is_some()
+                && projects::effects::single_curves(&self.picture_effects))
+    }
+
     pub fn solid_rgb(&self) -> Option<[u8; 3]> {
         match &self.source {
             OccurrenceSource::SolidColor { rgb } => Some(*rgb),
@@ -204,12 +210,11 @@ fn occurrence<R: RenderRead>(
                         },
                     ));
                 }
-                let alpha = (alpha * 255.0).round() as u8;
                 (
                     OccurrenceSource::SolidColor {
                         rgb: [red, green, blue].map(|value| (value * 255.0).round() as u8),
                     },
-                    (alpha != 255).then_some(alpha),
+                    projects::effects::encoded_alpha(alpha),
                     clip.source_range.start,
                 )
             }

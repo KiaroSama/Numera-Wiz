@@ -134,10 +134,9 @@ impl Store {
                     .insert(auth_key.as_str(), auth_bytes.as_slice())
                     .map_err(storage)?;
                 legacy_reservation::reserve(table, self.root_id(), &job)?;
+                legacy_cancel::reserve(table, self.root_id(), &job)?;
             }
-            if accepted_jobs > 0 {
-                legacy_reservation::preserve_earlier_headroom(table)?;
-            }
+            legacy_reservation::preserve_earlier_headroom(table, self.root_id())?;
             Ok(serde_json::json!({
                 "batch_id":accepted.id,"plan_id":accepted.plan_id,"plan_hash":accepted.plan_hash,
                 "members":accepted.members,"accepted_jobs":accepted_jobs,"accepted_at":accepted.accepted_at,
@@ -163,7 +162,7 @@ impl Store {
                 "Invalid bounded batch cancellation",
             ));
         }
-        self.commit_composed_with_clock(principal, request, clock, |table, _now| {
+        self.commit_with_receipt_context(principal, request, clock, |table, _now, receipt| {
             let input: nw_domain::commands::IdInput =
                 nw_domain::commands::parse(request.params.clone())?;
             let stored: nw_domain::batches::Batch = {
@@ -210,6 +209,12 @@ impl Store {
                         .ok_or_else(DomainError::object_not_found)?;
                     decode_job(value.value())?
                 };
+                if job.id != patch.job_id || job.creator != stored.creator {
+                    return Err(DomainError::new(
+                        "INVALID_RECORD",
+                        "Batch cancellation job identity differs",
+                    ));
+                }
                 if job.state != patch.expected_state
                     || !matches!(
                         job.state,
@@ -221,6 +226,14 @@ impl Store {
                         "A child passed its cancellable boundary",
                     ));
                 }
+                legacy_cancel::accept(
+                    table,
+                    self.root_id(),
+                    &job,
+                    receipt,
+                    Some(&stored.id),
+                    &result,
+                )?;
                 if job.state == JobState::Queued {
                     job.state = JobState::Cancelled;
                     legacy_reservation::retire(table, self.root_id(), &job)?;
@@ -228,10 +241,6 @@ impl Store {
                         .insert(key.as_str(), encode(&job)?.as_slice())
                         .map_err(storage)?;
                 }
-                let cancel = format!("cancel/{}", job.id);
-                table
-                    .insert(cancel.as_str(), encode(&true)?.as_slice())
-                    .map_err(storage)?;
             }
             Ok(result)
         })

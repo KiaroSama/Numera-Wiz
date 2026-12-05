@@ -6,6 +6,8 @@ use nw_domain::media_execution::{MediaJobState, StoredJob};
 use std::time::Duration;
 
 #[cfg(test)]
+mod cold_launch_cases;
+#[cfg(test)]
 mod recovery_cases;
 mod settlement;
 pub(super) use settlement::JoinedMediaSettlement;
@@ -61,23 +63,34 @@ pub(super) fn execution_quarantined_error() -> DomainError {
 }
 
 impl Service {
+    pub(super) fn owner_launch_admission(&self) -> nw_platform::process::OwnerLaunchAdmission {
+        nw_platform::process::OwnerLaunchAdmission::with_cold_recovery(
+            self.execution_admission.clone(),
+            self.execution_quarantined.clone(),
+            self.cold_custody_recovered.clone(),
+        )
+    }
+
     pub(super) async fn with_dispatch_launch_admission<T>(
         &self,
         future: impl std::future::Future<Output = T>,
     ) -> T {
-        nw_platform::process::with_owner_launch_admission(
-            self.execution_admission.clone(),
-            self.execution_quarantined.clone(),
-            future,
-        )
-        .await
+        self.owner_launch_admission().scope(future).await
+    }
+
+    pub(super) fn require_fresh_execution(&self) -> Result<()> {
+        if self.execution_quarantined.load(Ordering::Acquire) {
+            return Err(execution_quarantined_error());
+        }
+        if !self.cold_custody_recovered.load(Ordering::Acquire) {
+            return Err(nw_platform::process::owner_process_recovery_pending());
+        }
+        Ok(())
     }
 
     pub(super) fn legacy_execution_admission(&self) -> Result<tokio::sync::MutexGuard<'_, ()>> {
         let gate = self.execution_admission.blocking_lock();
-        if self.execution_quarantined.load(Ordering::Acquire) {
-            return Err(execution_quarantined_error());
-        }
+        self.require_fresh_execution()?;
         Ok(gate)
     }
 
@@ -227,7 +240,7 @@ impl Service {
             receiver.take()
         };
         let Some(mut retained) = retained else {
-            return Ok(!self.execution_quarantined.load(Ordering::Acquire));
+            return Ok(self.require_fresh_execution().is_ok());
         };
         // No await separates taking the receiver from restoring it or handing it
         // to the fixed dispatcher. Caller cancellation cannot drop this ownership.
@@ -247,6 +260,7 @@ impl Service {
         };
         // Cold recovery itself can quarantine, so acquire the launch gate only after it returns.
         let _gate = self.execution_admission.blocking_lock();
+        self.cold_custody_recovered.store(true, Ordering::Release);
         if self.execution_quarantined.load(Ordering::Acquire) {
             retained.records_recovered = true;
             *self.dispatcher_receiver.lock().map_err(|_| lock_error())? = Some(retained);
@@ -635,6 +649,7 @@ async fn exercise_live_queue_recovery() {
     ));
     settlement::exercise_quarantined_joined_retry(&service, &live).await;
     recovery_cases::exercise_quarantined_cold_retry(&live, &queued).await;
+    cold_launch_cases::exercise(&live).await;
 }
 
 #[cfg(test)]

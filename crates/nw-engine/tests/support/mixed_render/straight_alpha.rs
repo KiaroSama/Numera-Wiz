@@ -259,14 +259,20 @@ async fn curved_alpha<'a>(
         .await
         .unwrap();
 
-    for (incoming, before, after) in [
-        (0, [5, 73, 201, 255], [200, 34, 51, 255]),
-        (128, [11, 53, 126, 255], [54, 63, 163, 255]),
-        (255, [17, 34, 51, 255], [5, 73, 201, 255]),
+    let mut rgb_only = curve.clone();
+    let PictureEffect::Curves { settings, .. } = &mut rgb_only.effect else {
+        unreachable!("Frozen Curves effect");
+    };
+    settings.alpha = None;
+    for (incoming, effect, before, after) in [
+        (0, &curve, [5, 73, 201, 255], [200, 34, 51, 255]),
+        (128, &curve, [11, 53, 126, 255], [54, 63, 163, 255]),
+        (255, &curve, [17, 34, 51, 255], [5, 73, 201, 255]),
+        (128, &rgb_only, [11, 53, 126, 255], [103, 53, 126, 255]),
     ] {
         let foreground = &mut capture.tracks[1].clips[0];
         foreground.straight_alpha = (incoming != 255).then_some(incoming);
-        foreground.picture_effects = vec![curve.clone()];
+        foreground.picture_effects = vec![effect.clone()];
         let tools = engine
             .qualify_mixed_compiler(false, &capture, token.clone())
             .await
