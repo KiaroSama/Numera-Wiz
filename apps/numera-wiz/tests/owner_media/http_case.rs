@@ -9,6 +9,7 @@ pub(super) async fn run(
     media: &fixture::Media,
     scope: &str,
     evidence: &TransportEvidence<'_>,
+    cleanup_evidence: &mut CleanupEvidence,
 ) {
     let TransportEvidence {
         configuration,
@@ -114,11 +115,17 @@ pub(super) async fn run(
             .status(),
         reqwest::StatusCode::UNAUTHORIZED
     );
-    for (ordinal, lifecycle) in [
-        ClientLifecycleMode::Initialize,
-        ClientLifecycleMode::Discover {
-            preferred_versions: vec![ProtocolVersion::V_2026_07_28],
-        },
+    for (ordinal, (lifecycle, cleanup_route)) in [
+        (
+            ClientLifecycleMode::Initialize,
+            CleanupRoute::OfficialMcpHttpInitialize,
+        ),
+        (
+            ClientLifecycleMode::Discover {
+                preferred_versions: vec![ProtocolVersion::V_2026_07_28],
+            },
+            CleanupRoute::OfficialMcpHttpDiscover,
+        ),
     ]
     .into_iter()
     .enumerate()
@@ -318,14 +325,7 @@ pub(super) async fn run(
         let job = cli.completed(accepted["job_id"].as_str().unwrap()).await;
         assert_eq!(job["state"], "succeeded", "{job}");
         assert_eq!(job["plan"]["hash"], plan["hash"]);
-        cleanup_parity::assert_copy(
-            media,
-            &serde_json::from_value(plan["resolution"].clone()).unwrap(),
-            plan["source_sha256"].as_str().unwrap(),
-            &output,
-            job["artifact"]["sha256"].as_str().unwrap(),
-            job["artifact"]["bytes"].as_str().unwrap(),
-        );
+        cleanup_evidence.assert_and_observe(cleanup_route, media, &plan, &job, &output);
         let artifact_id = format!("job-{}", accepted["job_id"].as_str().unwrap());
         let manifest = call!(
             http,

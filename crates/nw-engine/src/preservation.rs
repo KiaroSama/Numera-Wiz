@@ -538,19 +538,17 @@ async fn consume_admitted_packets(
 #[derive(Clone, Copy)]
 pub(super) enum PacketFiles<'a> {
     Paths(&'a Path),
-    HeldMp4 {
+    Held {
         source: &'a SourceStamp,
         output: &'a SourceStamp,
+        demuxer: &'static str,
     },
 }
 
-fn mp4_packet_input(stamp: &SourceStamp) -> Result<admission::Input> {
+fn held_packet_input(stamp: &SourceStamp, demuxer: &'static str) -> Result<admission::Input> {
     let mut file = stamp.try_clone_file()?;
     file.rewind().map_err(crate::io_error)?;
-    Ok(admission::Input {
-        file,
-        demuxer: "mov",
-    })
+    Ok(admission::Input { file, demuxer })
 }
 
 pub(super) async fn verify(
@@ -583,8 +581,14 @@ pub(super) async fn verify(
     let mut inputs = Vec::with_capacity(1 + additional_paths.len());
     for (index, (source_path, probe)) in std::iter::once(primary).chain(additional).enumerate() {
         let ledger = Ledger::new(probe, plan.packet_cut)?;
-        let input = if let (0, PacketFiles::HeldMp4 { source, .. }) = (index, files) {
-            mp4_packet_input(source)?
+        let input = if let (
+            0,
+            PacketFiles::Held {
+                source, demuxer, ..
+            },
+        ) = (index, files)
+        {
+            held_packet_input(source, demuxer)?
         } else {
             open_packet_input(source_path, &cancel).await?
         };
@@ -598,7 +602,9 @@ pub(super) async fn verify(
     let ledger = Ledger::new(observed, None)?;
     let input = match files {
         PacketFiles::Paths(output) => open_packet_input(output, &cancel).await?,
-        PacketFiles::HeldMp4 { output, .. } => mp4_packet_input(output)?,
+        PacketFiles::Held {
+            output, demuxer, ..
+        } => held_packet_input(output, demuxer)?,
     };
     let output = scan_admitted(engine, input, ledger, cancel.clone(), observer, operation).await?;
     let mut packets = 0u64;

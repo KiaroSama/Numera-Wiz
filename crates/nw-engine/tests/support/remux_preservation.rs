@@ -14,12 +14,106 @@ fn observed_tag<'a>(value: &'a serde_json::Value, name: &str) -> Option<&'a str>
         .as_str()
 }
 
+async fn check_foreign_matroska_encoder(
+    engine: &Engine,
+    media: &fixture::Media,
+    token: &CancellationToken,
+) {
+    let source = media.directory.path().join("foreign-muxing-app.mkv");
+    let output = media.directory.path().join("foreign-muxing-app.mka");
+    nw_platform::process::run(
+        &media.bin.join("ffmpeg"),
+        &[
+            "-v",
+            "error",
+            "-i",
+            media.source.to_str().unwrap(),
+            "-map",
+            "0",
+            "-c",
+            "copy",
+            "-fflags",
+            "+bitexact",
+            "-write_crc32",
+            "0",
+            "-f",
+            "matroska",
+            source.to_str().unwrap(),
+        ]
+        .map(str::to_owned),
+        std::time::Duration::from_secs(10),
+        4096,
+        token.clone(),
+    )
+    .await
+    .unwrap();
+    let mut bytes = std::fs::read(&source).unwrap();
+    // Author a foreign MuxingApp in this synthetic CRC-free input.
+    let field = b"\x4d\x80\x84Lavf";
+    let mut matches = bytes
+        .windows(field.len())
+        .enumerate()
+        .filter(|(_, item)| *item == field);
+    let (offset, _) = matches.next().unwrap();
+    assert!(matches.next().is_none());
+    bytes[offset + 3..offset + field.len()].copy_from_slice(b"MkVx");
+    std::fs::write(&source, bytes).unwrap();
+
+    let asset = engine
+        .register(source, "fixture-owner".into(), token.clone())
+        .await
+        .unwrap();
+    assert_eq!(asset.probe.global_tags["encoder"], "MkVx");
+    let plan = engine
+        .extract_plan_at(
+            asset,
+            &output,
+            1,
+            "fixture-owner",
+            nw_platform::epoch_seconds(),
+        )
+        .unwrap();
+    let marker = [
+        "-fflags",
+        "+bitexact",
+        "-write_crc32",
+        "0",
+        "-metadata",
+        "nwencod=MkVx",
+    ];
+    let position = plan
+        .argv_template
+        .windows(marker.len())
+        .position(|window| window == marker)
+        .unwrap();
+    let mut legacy = plan.clone();
+    legacy
+        .argv_template
+        .drain(position..position + marker.len());
+    legacy.hash = nw_engine::plan_digest(&legacy).unwrap();
+    engine.validate_plan(&legacy).unwrap();
+    let failure = engine.execute(&legacy, token.clone()).await.unwrap_err();
+    assert_eq!(failure.code, "VERIFICATION_FAILED");
+    assert!(failure.message.contains("encoder"));
+    assert!(!output.exists());
+
+    let (published, verification, _) = engine.execute(&plan, token.clone()).await.unwrap();
+    assert!(published.is_some() && verification.contains("Full packet read"));
+    let observed = fixture::probe(&media.bin, &output).await;
+    assert_eq!(
+        observed_tag(&observed["format"]["tags"], "encoder"),
+        Some("MkVx")
+    );
+    assert_eq!(observed_tag(&observed["format"]["tags"], "nwencod"), None);
+}
+
 pub(super) async fn check_copy_and_remux(
     engine: &Engine,
     media: &fixture::Media,
     ffprobe: PathBuf,
     token: CancellationToken,
 ) -> (Plan, CleanIntent) {
+    check_foreign_matroska_encoder(engine, media, &token).await;
     let source = media.source.clone();
     let directory = &media.directory;
     let asset = engine

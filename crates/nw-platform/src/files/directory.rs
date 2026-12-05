@@ -310,6 +310,8 @@ pub fn private_root(path: &Path) -> Result<PathBuf> {
     }
     Ok(root)
 }
+const STARTUP_WITNESS: &str = "owner-cold-start.lock";
+
 pub struct RootLock {
     _file: File,
 }
@@ -326,6 +328,56 @@ impl RootLock {
         fs2::FileExt::try_lock_exclusive(&file)
             .map_err(|_| DomainError::new("OWNER_BUSY", "Another worker owns this data root"))?;
         Ok(Self { _file: file })
+    }
+
+    /// Publish a locked, non-authorizing witness from this exact bootstrap lease.
+    pub fn publish_startup_witness(&self, root: &Path) -> Result<Self> {
+        let directory = DirectoryStamp::capture_resolved(root)?;
+        crate::security::verify_held_private_directory(&directory)?;
+        let gate = directory.open_child_source(std::ffi::OsStr::new("owner.lock"))?;
+        gate.require_object(&native_object(&self._file)?)?;
+        let witness = tempfile::Builder::new()
+            .prefix(".owner-cold-start-")
+            .tempfile_in(directory.path())
+            .map_err(io_error)?;
+        fs2::FileExt::try_lock_exclusive(witness.as_file()).map_err(io_error)?;
+        directory.revalidate()?;
+        let file = witness
+            .persist(directory.path().join(STARTUP_WITNESS))
+            .map_err(|error| io_error(error.error))?;
+        directory.revalidate()?;
+        Ok(Self { _file: file })
+    }
+
+    /// Observe genuine native contention on a protected, retained witness.
+    pub fn startup_witness(root: &Path) -> Result<Option<NativeObjectIdentity>> {
+        let name = std::ffi::OsStr::new(STARTUP_WITNESS);
+        let directory = DirectoryStamp::capture_resolved(root)?;
+        if !directory.child_entry_exists(name)? {
+            return Ok(None);
+        }
+        crate::security::verify_private_file(&directory.path().join(name), 0)?;
+        let witness = directory.open_child_source(name)?;
+        if witness.byte_len()? != 0 {
+            return Ok(None);
+        }
+        let file = witness.held_file();
+        match fs2::FileExt::try_lock_shared(file) {
+            Ok(()) => {
+                fs2::FileExt::unlock(file).map_err(io_error)?;
+                Ok(None)
+            }
+            Err(error)
+                if error.raw_os_error().is_some_and(|code| {
+                    Some(code) == fs2::lock_contended_error().raw_os_error()
+                }) =>
+            {
+                let identity = witness.object_identity()?;
+                directory.revalidate()?;
+                Ok(Some(identity))
+            }
+            Err(error) => Err(io_error(error)),
+        }
     }
 }
 impl Drop for RootLock {

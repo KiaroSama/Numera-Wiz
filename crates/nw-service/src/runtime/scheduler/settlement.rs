@@ -97,7 +97,7 @@ impl Service {
             }
             (JoinedKind::MediaV2, StoredJob::MediaV2(job)) => {
                 if job.state == MediaJobState::Publishing {
-                    if job.error.as_ref().is_some_and(process_lifetime_uncertain) {
+                    if job.has_uncertain_process_lifetime() {
                         return Ok(());
                     }
                     if entry.uncertain {

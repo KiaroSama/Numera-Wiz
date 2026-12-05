@@ -5,9 +5,12 @@ use super::{
     registry_fingerprint,
 };
 use anyhow::{Context as _, Result};
+use nw_domain::records::NativeObjectIdentity;
+use nw_platform::files::RootLock;
 use std::{
     future::Future,
     io::{self, ErrorKind},
+    path::Path,
     process::Stdio,
     time::{Duration, Instant},
 };
@@ -27,6 +30,62 @@ pub(super) fn owner_launch_deadline(
     } else {
         ordinary_deadline
     }
+}
+
+#[derive(Default)]
+enum PeerColdStart {
+    #[default]
+    Eligible,
+    Waiting(NativeObjectIdentity),
+    Published(String),
+    Closed,
+}
+
+impl PeerColdStart {
+    fn observe(&mut self, witness: Option<NativeObjectIdentity>, now: Instant, ordinary: Instant) {
+        match self {
+            Self::Eligible if now < ordinary => {
+                if let Some(witness) = witness {
+                    *self = Self::Waiting(witness);
+                }
+            }
+            Self::Waiting(current) if witness.as_ref() == Some(&*current) => {}
+            Self::Closed => {}
+            _ => *self = Self::Closed,
+        }
+    }
+
+    fn published(&mut self, epoch: &str) {
+        match self {
+            Self::Waiting(_) => *self = Self::Published(epoch.into()),
+            Self::Published(current) if current.as_str() == epoch => {}
+            _ => *self = Self::Closed,
+        }
+    }
+
+    fn extended(&self) -> bool {
+        matches!(self, Self::Waiting(_) | Self::Published(_))
+    }
+
+    fn deadline(&self, ordinary: Instant) -> Instant {
+        if self.extended() {
+            ordinary + FRESH_OWNER_ATTACH_EXTENSION
+        } else {
+            ordinary
+        }
+    }
+}
+
+async fn observe_startup_witness(root: &Path, deadline: Instant) -> Option<NativeObjectIdentity> {
+    let root = root.to_owned();
+    before_attachment_deadline(deadline, async move {
+        tokio::task::spawn_blocking(move || RootLock::startup_witness(&root))
+            .await
+            .ok()?
+            .ok()?
+    })
+    .await
+    .flatten()
 }
 
 pub(super) fn launch_owner_before<T>(
@@ -161,7 +220,8 @@ impl NativeClient {
         }
         self.credential.ensure_open()?;
         let started = Instant::now();
-        let mut attachment_deadline = started + OWNER_ATTACH_TIMEOUT;
+        let ordinary_deadline = started + OWNER_ATTACH_TIMEOUT;
+        let mut attachment_deadline = ordinary_deadline;
         let runtime_root = self.root.join("runtime");
         let runtime_root = before_attachment_deadline(attachment_deadline, async move {
             tokio::task::spawn_blocking(move || {
@@ -175,6 +235,9 @@ impl NativeClient {
         self.credential.ensure_open()?;
         let runtime = runtime_root.join("owner.json");
         let mut bootstrap_gate = None;
+        // Drop the peer witness before releasing the bootstrap lease.
+        let mut _cold_witness = None;
+        let mut cold_peer = PeerColdStart::default();
         let mut spawned = false;
         let mut prior_owner_observed = false;
         let (send_failure, startup_failure) = watch::channel(None);
@@ -183,7 +246,20 @@ impl NativeClient {
             if Instant::now() >= attachment_deadline {
                 break;
             }
-            if runtime.try_exists()? {
+            let mut has_record = runtime.try_exists()?;
+            if !has_record && cold_peer.extended() {
+                let witness = observe_startup_witness(&runtime_root, attachment_deadline).await;
+                // Publication can complete as the winning launcher releases its witness.
+                has_record = runtime.try_exists()?;
+                if !has_record {
+                    cold_peer.observe(witness, Instant::now(), ordinary_deadline);
+                    attachment_deadline = cold_peer.deadline(ordinary_deadline);
+                    if Instant::now() >= attachment_deadline {
+                        break;
+                    }
+                }
+            }
+            if has_record {
                 prior_owner_observed = true;
                 let path = runtime.clone();
                 let Some(bytes) = before_attachment_deadline(attachment_deadline, async move {
@@ -198,6 +274,13 @@ impl NativeClient {
                 };
                 let bytes = bytes??;
                 let record: OwnerRecord = serde_json::from_slice(&bytes)?;
+                cold_peer.published(&record.epoch);
+                if !spawned {
+                    attachment_deadline = cold_peer.deadline(ordinary_deadline);
+                    if Instant::now() >= attachment_deadline {
+                        break;
+                    }
+                }
                 if record.canonical_root != nw_platform::files::path_text(&self.root)? {
                     return Err(nw_domain::DomainError::new(
                         "OWNER_IDENTITY_CONFLICT",
@@ -255,9 +338,18 @@ impl NativeClient {
                 }
             }
             if bootstrap_gate.is_none() {
-                match nw_platform::files::RootLock::acquire(&runtime_root) {
+                match RootLock::acquire(&runtime_root) {
                     Ok(gate) => bootstrap_gate = Some(gate),
-                    Err(error) if error.code == "OWNER_BUSY" => {}
+                    Err(error) if error.code == "OWNER_BUSY" => {
+                        if matches!(cold_peer, PeerColdStart::Eligible) && !has_record {
+                            let witness =
+                                observe_startup_witness(&runtime_root, ordinary_deadline).await;
+                            if !runtime.try_exists()? {
+                                cold_peer.observe(witness, Instant::now(), ordinary_deadline);
+                                attachment_deadline = cold_peer.deadline(ordinary_deadline);
+                            }
+                        }
+                    }
                     Err(error) => return Err(error.into()),
                 }
             }
@@ -292,17 +384,26 @@ impl NativeClient {
                 command.process_group(0);
                 #[cfg(windows)]
                 command.creation_flags(0x00000008 | 0x00000200);
-                let Some(mut child) = launch_owner_before(attachment_deadline, || command.spawn())
+                let Some(mut child) = launch_owner_before(ordinary_deadline, || command.spawn())
                     .context("Cannot start the protected owner")?
                 else {
                     break;
                 };
                 attachment_deadline = owner_launch_deadline(
-                    attachment_deadline,
+                    ordinary_deadline,
                     Instant::now(),
                     pristine,
                     prior_owner_observed,
                 );
+                if attachment_deadline > ordinary_deadline
+                    && let Some(gate) = &bootstrap_gate
+                {
+                    match gate.publish_startup_witness(&runtime_root) {
+                        Ok(witness) => _cold_witness = Some(witness),
+                        Err(_) => tracing::debug!(target: crate::client::LOG_TARGET,
+                            "Protected cold startup witness unavailable"),
+                    }
+                }
                 #[cfg(all(feature = "desktop", windows, target_arch = "x86_64"))]
                 if let Some(pid) = child.id()
                     && let Ok(Some(probe)) =
@@ -394,6 +495,58 @@ impl NativeClient {
 pub(super) async fn verify_fresh_attachment_deadline() {
     use super::ClientLifetime;
     use std::path::PathBuf;
+
+    let temp = tempfile::tempdir().unwrap();
+    let root = nw_platform::security::private_directory(&temp.path().join("runtime")).unwrap();
+    let gate = RootLock::acquire(&root).unwrap();
+    let now = Instant::now();
+    let ordinary = now + OWNER_ATTACH_TIMEOUT;
+    let hard_limit = ordinary + FRESH_OWNER_ATTACH_EXTENSION;
+    let mut peer = PeerColdStart::default();
+    assert!(RootLock::acquire(&root).is_err());
+    peer.observe(RootLock::startup_witness(&root).unwrap(), now, ordinary);
+    assert_eq!(peer.deadline(ordinary), ordinary);
+
+    let cold = gate.publish_startup_witness(&root).unwrap();
+    let original = RootLock::startup_witness(&root).unwrap().unwrap();
+    assert_eq!(
+        RootLock::startup_witness(&root).unwrap(),
+        Some(original.clone())
+    );
+    peer.observe(Some(original.clone()), now, ordinary);
+    assert_eq!(peer.deadline(ordinary), hard_limit);
+    peer.observe(Some(original.clone()), ordinary, ordinary);
+    assert_eq!(peer.deadline(ordinary), hard_limit);
+    let mut late = PeerColdStart::default();
+    late.observe(Some(original.clone()), ordinary, ordinary);
+    assert_eq!(late.deadline(ordinary), ordinary);
+    let mut warm = PeerColdStart::default();
+    warm.published("already-known-owner");
+    warm.observe(Some(original.clone()), now, ordinary);
+    assert_eq!(warm.deadline(ordinary), ordinary);
+
+    let mut handoff = PeerColdStart::default();
+    handoff.observe(Some(original.clone()), now, ordinary);
+    handoff.published("first-owner");
+    handoff.published("first-owner");
+    assert_eq!(handoff.deadline(ordinary), hard_limit);
+    handoff.published("different-owner");
+    assert_eq!(handoff.deadline(ordinary), ordinary);
+
+    drop(cold);
+    assert!(RootLock::startup_witness(&root).unwrap().is_none());
+    peer.observe(None, ordinary, ordinary);
+    assert_eq!(peer.deadline(ordinary), ordinary);
+    let replacement = gate.publish_startup_witness(&root).unwrap();
+    let changed = RootLock::startup_witness(&root).unwrap().unwrap();
+    assert_ne!(original, changed);
+    peer.observe(Some(changed.clone()), now, ordinary);
+    assert_eq!(peer.deadline(ordinary), ordinary);
+    let mut switched = PeerColdStart::default();
+    switched.observe(Some(original), now, ordinary);
+    switched.observe(Some(changed), now, ordinary);
+    assert_eq!(switched.deadline(ordinary), ordinary);
+    drop(replacement);
 
     let expired = Instant::now();
     let mut polled = false;

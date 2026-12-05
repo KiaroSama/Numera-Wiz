@@ -39,6 +39,19 @@ struct MixedRun {
     max_output_bytes: u64,
 }
 
+fn capture_original<T>(
+    retry_available: &mut bool,
+    mut capture: impl FnMut() -> Result<T>,
+) -> Result<T> {
+    match capture() {
+        Err(error) if *retry_available && error.code == "FILESYSTEM_ERROR" => {
+            *retry_available = false;
+            capture()
+        }
+        result => result,
+    }
+}
+
 fn capture_captions(
     read: &impl RenderRead,
     input: &RenderContractV2,
@@ -432,6 +445,7 @@ impl Service {
         let max_output_bytes = (decoded.saturating_mul(2).saturating_add(64 * 1024 * 1024))
             .min(execution::MAX_OUTPUT_BYTES);
         let mut disk = max_output_bytes;
+        let mut retry_original_capture = true;
         for original in &accepted.originals.sources {
             if originals.contains_key(&original.source.asset_id) {
                 continue;
@@ -456,7 +470,9 @@ impl Service {
             })?;
             files::DirectoryStamp::capture_resolved(parent)?
                 .require_object(&original.native_parent)?;
-            let stamp = files::SourceStamp::capture_resolved(&path)?;
+            let stamp = capture_original(&mut retry_original_capture, || {
+                files::SourceStamp::capture_resolved(&path)
+            })?;
             stamp.require_object(&original.native_object)?;
             let limit = mixed_input_bytes(&asset, &accepted.plan.payload.sources)?;
             disk = disk.checked_add(limit).ok_or_else(|| {
@@ -618,25 +634,18 @@ impl Service {
             let service = service.clone();
             let id = job_id.clone();
             Box::pin(async move {
-                tokio::task::spawn_blocking(move || {
-                    let _guard = service.mutation.lock().map_err(|_| lock_error())?;
-                    match event {
+                service
+                    .record_mixed_publication(move |service| match event {
                         nw_engine::ExecutionEvent::Fence(fence) => {
                             service.store.fence_mixed_publication(&fence)
                         }
-                        nw_engine::ExecutionEvent::Published(identity, verification) => {
-                            service.store.complete_mixed_publication(
-                                &id,
-                                identity,
-                                &verification,
-                            )?;
-                            Ok(())
-                        }
+                        nw_engine::ExecutionEvent::Published(identity, verification) => service
+                            .store
+                            .complete_mixed_publication(&id, identity, &verification)
+                            .map(|_| ()),
                         _ => Ok(()),
-                    }
-                })
-                .await
-                .map_err(|error| DomainError::new("PROCESS_WAIT_FAILED", error.to_string()))?
+                    })
+                    .await
             })
         });
         engine
@@ -690,11 +699,7 @@ impl Service {
     }
 
     pub(in crate::runtime) fn recover_mixed_job(&self, job: &MediaJobV2) -> Result<()> {
-        if job
-            .error
-            .as_ref()
-            .is_some_and(super::super::scheduler::process_lifetime_uncertain)
-        {
+        if job.has_uncertain_process_lifetime() {
             self.quarantine_execution();
         } else if job.state == MediaJobState::Publishing {
             self.reconcile_mixed_job(job)?;

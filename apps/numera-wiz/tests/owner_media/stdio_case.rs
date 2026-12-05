@@ -11,6 +11,7 @@ pub(super) async fn run(
     source: &RegisteredSource,
     id: &str,
     evidence: &TransportEvidence<'_>,
+    cleanup_evidence: &mut CleanupEvidence,
 ) {
     let RegisteredSource {
         asset,
@@ -601,13 +602,12 @@ pub(super) async fn run(
         .await;
     assert_eq!(copy["state"], "succeeded");
     assert_eq!(copy["plan"]["hash"], equivalent["hash"]);
-    cleanup_parity::assert_copy(
+    cleanup_evidence.assert_and_observe(
+        CleanupRoute::OfficialMcpStdioDelegated,
         media,
-        &serde_json::from_value(equivalent["resolution"].clone()).unwrap(),
-        equivalent["source_sha256"].as_str().unwrap(),
+        &equivalent,
+        &copy,
         &delegated_output,
-        copy["artifact"]["sha256"].as_str().unwrap(),
-        copy["artifact"]["bytes"].as_str().unwrap(),
     );
     delegated_policy["expected_revision"] = json!(2);
     delegated_policy["owned_object_access"] = json!(false);

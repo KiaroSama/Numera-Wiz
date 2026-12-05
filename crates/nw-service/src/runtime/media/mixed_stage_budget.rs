@@ -57,6 +57,7 @@ pub(super) fn mixed_input_bytes(asset: &Asset, sources: &[BoundSource]) -> Resul
 
 #[cfg(test)]
 pub(in crate::runtime) fn exercise_mixed_pcm_budget() {
+    exercise_original_capture_retry();
     let rate = 48_000;
     let duration = nw_domain::time::Rational::new(1200, 1).unwrap();
     let mut asset = Asset {
@@ -101,4 +102,56 @@ pub(in crate::runtime) fn exercise_mixed_pcm_budget() {
         mixed_input_bytes(&asset, &[source]).unwrap(),
         1024 * 1024 * 24 + 32 * 1024 * 1024
     );
+}
+
+#[cfg(test)]
+fn exercise_original_capture_retry() {
+    let mut retry_available = true;
+    assert_eq!(capture_original(&mut retry_available, || Ok(1)).unwrap(), 1);
+    assert!(retry_available);
+
+    let mut calls = 0;
+    let changed = capture_original::<()>(&mut retry_available, || {
+        calls += 1;
+        Err(DomainError::new("SOURCE_CHANGED", "First capture changed"))
+    })
+    .unwrap_err();
+    assert_eq!(changed.code, "SOURCE_CHANGED");
+    assert_eq!(calls, 1);
+    assert!(retry_available);
+
+    calls = 0;
+    let recovered = capture_original(&mut retry_available, || {
+        calls += 1;
+        if calls == 1 {
+            Err(DomainError::new("FILESYSTEM_ERROR", "First capture failed"))
+        } else {
+            Ok(2)
+        }
+    });
+    assert_eq!(recovered.unwrap(), 2);
+    assert_eq!(calls, 2);
+    assert!(!retry_available);
+
+    calls = 0;
+    let next = capture_original::<()>(&mut retry_available, || {
+        calls += 1;
+        Err(DomainError::new("FILESYSTEM_ERROR", "Next original failed"))
+    })
+    .unwrap_err();
+    assert_eq!(next.message, "Next original failed");
+    assert_eq!(calls, 1);
+
+    let mut retry_available = true;
+    let mut failures = [
+        DomainError::new("FILESYSTEM_ERROR", "First capture failed"),
+        DomainError::new("FILESYSTEM_ERROR", "Second capture failed"),
+    ]
+    .into_iter();
+    let failed =
+        capture_original::<()>(&mut retry_available, || Err(failures.next().unwrap())).unwrap_err();
+    assert_eq!(failed.code, "FILESYSTEM_ERROR");
+    assert_eq!(failed.message, "Second capture failed");
+    assert!(!retry_available);
+    assert!(failures.next().is_none());
 }

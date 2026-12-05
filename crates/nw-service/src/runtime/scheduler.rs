@@ -637,6 +637,30 @@ pub(super) async fn exercise_uncertain_cancellation() {
     let service = Service::open(temporary.path().to_owned(), None)
         .await
         .unwrap();
+    let failed = service
+        .clone()
+        .record_mixed_publication(|_| panic!("Injected mixed bookkeeping unwind"))
+        .await
+        .unwrap_err();
+    assert_eq!(failed.code, "WORKER_FAILED");
+    assert!(recovery_retryable(&failed));
+    assert!(!process_lifetime_uncertain(&failed));
+    let stored_error = service
+        .clone()
+        .record_mixed_publication(|_| {
+            Err(DomainError::new(
+                "STORAGE_ERROR",
+                "Injected completion write failure",
+            ))
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(stored_error.code, "STORAGE_ERROR");
+    service
+        .clone()
+        .record_mixed_publication(|_| Ok(()))
+        .await
+        .unwrap();
     exercise_confirmed_publication_deferred_write(&service);
     super::media::exercise_mixed_pcm_budget();
     settlement::exercise_joined_retry_custody(&service).await;

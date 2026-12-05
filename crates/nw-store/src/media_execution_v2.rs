@@ -349,10 +349,10 @@ impl Store {
                 ) => failure.is_some(),
                 (MediaJobState::Publishing, MediaJobState::Publishing) => {
                     failure.as_ref().is_some_and(process_lifetime_uncertain)
-                        && !job.error.as_ref().is_some_and(process_lifetime_uncertain)
+                        && !job.has_uncertain_process_lifetime()
                 }
                 (MediaJobState::Publishing, MediaJobState::Interrupted) => {
-                    failure.is_some() && !job.error.as_ref().is_some_and(process_lifetime_uncertain)
+                    failure.is_some() && !job.has_uncertain_process_lifetime()
                 }
                 _ => false,
             };
@@ -464,7 +464,7 @@ impl Store {
             let key = format!("publication/{id}/{}", domain::MEDIA_OUTPUT_ARTIFACT);
             let mut fence: Publication = read_required(&table, &key)?;
             if job.state != MediaJobState::Publishing
-                || job.error.as_ref().is_some_and(process_lifetime_uncertain)
+                || job.has_uncertain_process_lifetime()
                 || fence.published
                 || fence.verified != verification
                 || fence.output != authority.output
@@ -479,6 +479,7 @@ impl Store {
                 .insert(key.as_str(), encode(&fence)?.as_slice())
                 .map_err(storage)?;
             job.artifact = Some(file);
+            job.error = None;
             save_state(&mut table, &mut job, MediaJobState::Succeeded)?;
             job
         };

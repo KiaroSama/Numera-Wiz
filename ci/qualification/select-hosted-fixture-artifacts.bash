@@ -135,6 +135,31 @@ case "$scope" in
         printf 'rust_ci_run_id=%s\ncapability_cache_id=%s\n' "$run" "$artifact" >> "$GITHUB_OUTPUT"
         exit 0
         ;;
+    command-discovery)
+        machine_upload='Retain the Linux x64 CLI and MCP command discovery receipt'
+        browser_upload='Retain the paired Chrome Commands workspace receipt'
+        native_upload='Retain the packaged Linux Commands workspace receipt'
+        comparison_upload='Retain the exact-head workflow inventory'
+        machine_job=$(select_job 'checks (ubuntu-24.04)' 'Compile and run ordinary regressions' "$machine_upload")
+        browser_job=$(select_job browser "Boot real shared UI in the runner's Chrome" "$browser_upload")
+        native_job=$(select_job native-ui 'Exercise the native journey on the packaged executable' "$native_upload")
+        comparison_job=$(select_job artifact-http 'Compare live command discovery across five surfaces' "$comparison_upload")
+        machine=$(select_fixture machine "numera-discovery-machine-$attempt" "$machine_job" "$machine_upload" 65536)
+        browser=$(select_fixture browser "numera-discovery-browser-$attempt" "$browser_job" "$browser_upload" 65536)
+        native=$(select_fixture native "numera-discovery-native-$attempt" "$native_job" "$native_upload" 65536)
+        comparison=$(select_fixture comparison "exact-head-workflow-evidence-$attempt" "$comparison_job" "$comparison_upload" 65536)
+        artifact=$(jq -er '.artifact_id | select(test("^[1-9][0-9]{0,19}$"))' <<< "$comparison")
+        jq -en --arg source "$GITHUB_SHA" --arg run "$run" --argjson attempt "$attempt" \
+            --argjson machine "$machine" --argjson browser "$browser" --argjson native "$native" \
+            --argjson comparison "$comparison" '
+            [$machine, $browser, $native, $comparison] as $jobs
+            | select(($jobs | map(.artifact_id) | unique | length) == 4
+                and ($jobs | map(.job_id) | unique | length) == 4)
+            | {schema_version: 1, source_sha: $source, run_id: $run, attempt: $attempt, jobs: $jobs}
+        ' > "$metadata"
+        printf 'rust_ci_run_id=%s\ndiscovery_id=%s\n' "$run" "$artifact" >> "$GITHUB_OUTPUT"
+        exit 0
+        ;;
     artifact-http)
         upload='Retain actual owner diagnostics'
         job=$(select_job artifact-http \

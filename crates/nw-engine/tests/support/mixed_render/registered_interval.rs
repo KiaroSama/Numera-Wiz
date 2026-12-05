@@ -1,15 +1,22 @@
 use super::*;
 
-const PALETTE: [[u8; 4]; 6] = [
-    [0, 0, 255, 255],
-    [0, 255, 0, 255],
-    [255, 0, 0, 255],
-    [255, 255, 255, 255],
-    [0, 255, 255, 255],
-    [255, 0, 255, 255],
-];
+const GAP_MESSAGE: &str = "Requested sample lies in a decoded picture gap";
 
-type SampleCase<'a> = (Rational, Rational, Rational, &'a [usize]);
+#[derive(Clone, Copy)]
+enum ExpectedPictures<'a> {
+    Frames(&'a [usize]),
+    Gap,
+    End,
+}
+
+use ExpectedPictures::{End, Frames, Gap};
+
+type SampleCase<'a> = (Rational, Rational, Rational, ExpectedPictures<'a>);
+
+fn labeled_picture(ordinal: usize) -> Vec<u8> {
+    let label = u8::try_from(ordinal).unwrap();
+    [label, !label, label ^ 0x80, 255].repeat(64 * 48)
+}
 
 pub(super) async fn exercise(
     engine: &Engine,
@@ -21,9 +28,7 @@ pub(super) async fn exercise(
     let fps = |rate| Rational::new(rate, 1).unwrap();
     let ms = |time| Rational::new(time, 1_000).unwrap();
     let raw = directory.path().join("registered-clock-source.bgra");
-    let frames: Vec<_> = (0..100)
-        .flat_map(|frame| PALETTE[frame % 4].repeat(64 * 48))
-        .collect();
+    let frames: Vec<_> = (0..100).flat_map(labeled_picture).collect();
     std::fs::write(&raw, frames).unwrap();
     for (case, selection) in [
         ("continuous", "select=1"),
@@ -70,15 +75,23 @@ pub(super) async fn exercise(
         .await;
         let cases: &[SampleCase<'_>] = if case == "continuous" {
             &[
-                (fps(50), ms(20), fps(1), &[0, 1, 1, 2]),
-                (fps(60), ms(0), fps(1), &[0, 0, 0, 1, 1, 2]),
-                (fps(50), ms(9), Rational::new(3, 2).unwrap(), &[0, 0, 1, 2]),
-                (fps(50), ms(2_020), fps(1), &[2, 3, 3, 0]),
-                (fps(50), ms(3_960), fps(1), &[3, 3]),
-                (fps(25), ms(40), fps(1), &[1, 2]),
+                (fps(50), ms(20), fps(1), Frames(&[0, 1, 1, 2])),
+                (fps(60), ms(0), fps(1), Frames(&[0, 0, 0, 1, 1, 2])),
+                (
+                    fps(50),
+                    ms(9),
+                    Rational::new(3, 2).unwrap(),
+                    Frames(&[0, 0, 1, 2]),
+                ),
+                (fps(50), ms(2_020), fps(1), Frames(&[50, 51, 51, 52])),
+                (fps(50), ms(3_960), fps(1), Frames(&[99, 99])),
+                (fps(25), ms(40), fps(1), Frames(&[1, 2])),
             ]
         } else {
-            &[(fps(50), ms(420), fps(1), &[])]
+            &[
+                (fps(50), ms(480), fps(1), Frames(&[12])),
+                (fps(50), ms(420), fps(1), Gap),
+            ]
         };
 
         exercise_cases(
@@ -143,10 +156,9 @@ async fn exercise_cases(
         .unwrap();
     for (case, &(rate, first, speed, expected)) in cases.iter().enumerate() {
         let mut capture = capture.clone();
-        let count = if expected.is_empty() {
-            1
-        } else {
-            expected.len()
+        let count = match expected {
+            Frames(indices) => indices.len(),
+            Gap | End => 1,
         };
         let duration = Rational::new(rate.denominator(), rate.numerator())
             .unwrap()
@@ -216,22 +228,32 @@ async fn exercise_cases(
         let actual = engine
             .verify_mixed_candidate(&plan, &[&asset], std::slice::from_ref(&stage), limits())
             .await;
-        if expected.is_empty() {
-            assert!(actual.is_err_and(|error| error.code == "UNSUPPORTED_SOURCE_CLOCK"));
-        } else {
-            let candidate = actual.unwrap();
-            assert_eq!(
-                candidate.proof().video_frames,
-                u64::try_from(count).unwrap()
-            );
-            let expected = expected
-                .iter()
-                .flat_map(|&row| PALETTE[row].repeat(64 * 48))
-                .collect::<Vec<_>>();
-            assert_eq!(
-                candidate.proof().video_sha256,
-                hex::encode(Sha256::digest(&expected))
-            );
+        match expected {
+            Frames(indices) => {
+                let candidate = actual.unwrap();
+                assert_eq!(
+                    candidate.proof().video_frames,
+                    u64::try_from(count).unwrap()
+                );
+                let expected = indices
+                    .iter()
+                    .flat_map(|&ordinal| labeled_picture(ordinal))
+                    .collect::<Vec<_>>();
+                assert_eq!(
+                    candidate.proof().video_sha256,
+                    hex::encode(Sha256::digest(&expected))
+                );
+            }
+            Gap => {
+                let error = actual.err().expect("The sample lies in a decoded gap");
+                assert_eq!(error.code, "UNSUPPORTED_SOURCE_CLOCK");
+                assert_eq!(error.message, GAP_MESSAGE);
+            }
+            End => {
+                let error = actual.err().expect("No covering picture at EOF");
+                assert_eq!(error.code, "UNSUPPORTED_SOURCE_CLOCK");
+                assert_ne!(error.message, GAP_MESSAGE);
+            }
         }
     }
 }
@@ -246,10 +268,7 @@ async fn exercise_vfr(
     let rate = |numerator, denominator| Rational::new(numerator, denominator).unwrap();
     let ms = |time| rate(time, 1_000);
     let raw = directory.path().join("registered-vfr-source.bgra");
-    let video = PALETTE
-        .iter()
-        .flat_map(|label| label.repeat(64 * 48))
-        .collect::<Vec<_>>();
+    let video = (0..6).flat_map(labeled_picture).collect::<Vec<_>>();
     std::fs::write(&raw, video).unwrap();
     let pts = "if(eq(N,0),0,if(eq(N,1),40,if(eq(N,2),100,if(eq(N,3),160,if(eq(N,4),220,300)))))";
     let full_duration = "if(eq(N,0),40,if(eq(N,4),80,if(eq(N,5),30,60)))";
@@ -304,27 +323,27 @@ async fn exercise_vfr(
         ffmpeg(engine, &args, token).await;
         let cases: &[SampleCase<'_>] = if name == "six" {
             &[
-                (rate(100, 11), ms(0), rate(1, 1), &[0, 2, 4]),
-                (rate(50, 1), rate(1, 2_000), rate(1, 1), &[0, 0, 1]),
+                (rate(100, 11), ms(0), rate(1, 1), Frames(&[0, 2, 4])),
+                (rate(50, 1), rate(1, 2_000), rate(1, 1), Frames(&[0, 0, 1])),
                 (
                     rate(50, 1),
                     ms(9),
                     rate(3, 2),
-                    &[0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5],
+                    Frames(&[0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5]),
                 ),
-                (rate(50, 1), ms(205), rate(2, 1), &[3, 4, 4]),
-                (rate(100, 1), ms(300), rate(1, 1), &[5, 5, 5]),
-                (rate(100, 1), ms(330), rate(1, 1), &[]),
+                (rate(50, 1), ms(205), rate(2, 1), Frames(&[3, 4, 4])),
+                (rate(100, 1), ms(300), rate(1, 1), Frames(&[5, 5, 5])),
+                (rate(100, 1), ms(330), rate(1, 1), End),
             ]
         } else if name == "compact" {
             &[
-                (rate(50, 1), ms(3), rate(1, 1), &[0, 0, 1]),
-                (rate(25, 1), ms(20), rate(1, 1), &[0, 1, 2]),
+                (rate(50, 1), ms(3), rate(1, 1), Frames(&[0, 0, 1])),
+                (rate(25, 1), ms(20), rate(1, 1), Frames(&[0, 1, 2])),
             ]
         } else {
             &[
-                (rate(100, 1), ms(145), rate(1, 1), &[]),
-                (rate(30, 1), ms(120), rate(3, 2), &[2, 3]),
+                (rate(100, 1), ms(145), rate(1, 1), Gap),
+                (rate(30, 1), ms(120), rate(3, 2), Frames(&[2, 3])),
             ]
         };
         exercise_cases(
@@ -347,66 +366,17 @@ async fn exercise_windowed_export(
     request: &RenderContractV2,
     token: &CancellationToken,
 ) {
-    let seed = directory.path().join("windowed-background.pgm");
+    // The pinned source has a 24 fps clock, 240-picture GOPs, and B-frames.
     let source = directory.path().join("windowed-registered.mp4");
-    let mut image = b"P5\n96 48\n255\n".to_vec();
-    let mut random = 92_420_u32;
-    for _ in 0..96 * 48 {
-        random ^= random << 13;
-        random ^= random >> 17;
-        random ^= random << 5;
-        image.push(random.to_le_bytes()[0]);
-    }
-    std::fs::write(&seed, image).unwrap();
-    ffmpeg(
-        engine,
-        &[
-            "-filter_complex_threads",
-            "1",
-            "-loop",
-            "1",
-            "-framerate",
-            "24",
-            "-i",
-            seed.to_str().unwrap(),
-            "-f",
-            "lavfi",
-            "-i",
-            "testsrc2=s=64x32:r=24:d=90",
-            "-filter_complex",
-            "[0:v]format=yuv420p[bg];[bg][1:v]overlay=x=8:y=8:shortest=1",
-            "-an",
-            "-c:v",
-            "libx264",
-            "-threads:v",
-            "1",
-            "-preset",
-            "ultrafast",
-            "-pix_fmt",
-            "yuv420p",
-            "-qp",
-            "19",
-            "-g",
-            "240",
-            "-keyint_min",
-            "240",
-            "-sc_threshold",
-            "0",
-            "-bf",
-            "2",
-            "-frames:v",
-            "2160",
-            "-movflags",
-            "+faststart",
-            source.to_str().unwrap(),
-        ],
-        token,
-    )
-    .await;
+    std::fs::write(&source, include_bytes!("fixtures/windowed-registered.mp4")).unwrap();
     let asset = engine
         .register(source.clone(), "fixture".into(), token.clone())
         .await
         .unwrap();
+    assert_eq!(
+        asset.identity.sha256,
+        "61e8978fd7d01feba3852fcef4decc4d34df87ed56adf36ee66d85fd57829b16"
+    );
     let expected = ffmpeg(
         engine,
         &[

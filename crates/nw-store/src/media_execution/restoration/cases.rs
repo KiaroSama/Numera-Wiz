@@ -1,6 +1,6 @@
 //! Validate accepted MediaV1 snapshots using real redb readers and writers.
 use super::*;
-use crate::{RECORDS, Store, encode};
+use crate::{RECORDS, Store, encode, media_execution::Records};
 use nw_domain::{
     commands::{Request, Response},
     media::{
@@ -171,7 +171,6 @@ pub(crate) fn exercise_media_v1_continuity() {
     let (job, accepted) = accepted_gap_fixture(&store, &path);
     seed_accepted_snapshot(&store, &job, &accepted);
     let id = job.id.as_str();
-    let key = job_key(id).unwrap();
     let queue = format!("job-queue/{id}");
     let before_read = store.db.begin_read().unwrap();
     let before = before_read.open_table(RECORDS).unwrap();
@@ -252,91 +251,7 @@ pub(crate) fn exercise_media_v1_continuity() {
     drop(terminal);
     drop(terminal_read);
 
-    // Startup reconciliation can retain an unpublished fence on an interrupted job.
-    let mut interrupted = cancelled;
-    interrupted.state = MediaJobState::Interrupted;
-    interrupted.artifact.state = MediaArtifactState::Publishing;
-    interrupted.revision = "5".into();
-    let output_parent = path.parent().unwrap();
-    let staging = output_parent.join(format!(".numera-job-{id}"));
-    interrupted.owned_staging = Some(StagingIntent {
-        job_id: id.into(),
-        directory: staging.to_str().unwrap().into(),
-        payload: staging.join("payload.mkv").to_str().unwrap().into(),
-    });
-    let publication = Publication {
-        read_purpose_version: 1,
-        job_id: job.id.clone(),
-        proof: staging
-            .join(format!(".numera-proof-{id}"))
-            .to_str()
-            .unwrap()
-            .into(),
-        output: job.output.output.clone(),
-        identity: FileIdentity {
-            path: job.output.output.clone(),
-            bytes: "1".into(),
-            sha256: "56".repeat(32),
-        },
-        verified: "fixture verification".into(),
-        published: false,
-    };
-    interrupted.artifact.identity = Some(publication.identity.clone());
-    interrupted.artifact.verification = Some(publication.verified.clone());
-    let write = store.db.begin_control_write().unwrap();
-    {
-        let mut table = write.open_table(RECORDS).unwrap();
-        table
-            .insert(key.as_str(), encode(&interrupted).unwrap().as_slice())
-            .unwrap();
-        table
-            .insert(
-                publication_key(id).as_str(),
-                encode(&publication).unwrap().as_slice(),
-            )
-            .unwrap();
-    }
-    write.commit().unwrap();
-    let recovered_read = store.db.begin_read().unwrap();
-    let recovered = recovered_read.open_table(RECORDS).unwrap();
-    validate_job(&recovered, id).unwrap();
-    validate_publication(&recovered, &publication_key(id), &publication).unwrap();
-    assert!(validate_publication(&recovered, &format!("publication/{id}"), &publication).is_err());
-    let mut bad_proof = publication.clone();
-    bad_proof.proof = staging.join("retained-proof").to_str().unwrap().into();
-    assert!(validate_publication(&recovered, &publication_key(id), &bad_proof).is_err());
-    bad_proof.proof = output_parent
-        .join(format!(".numera-proof-{id}"))
-        .to_str()
-        .unwrap()
-        .into();
-    assert!(validate_publication(&recovered, &publication_key(id), &bad_proof).is_err());
-
-    let mut publishing = interrupted;
-    publishing.state = MediaJobState::Publishing;
-    seed_accepted_snapshot(&store, &publishing, &accepted);
-    let fenced_read = store.db.begin_read().unwrap();
-    let fenced = fenced_read.open_table(RECORDS).unwrap();
-    validate_job(&fenced, id).unwrap();
-    let mut regressed = publishing.clone();
-    regressed.state = MediaJobState::Verifying;
-    regressed.artifact.state = MediaArtifactState::Verified;
-    regressed.revision = "6".into();
-    seed_accepted_snapshot(&store, &regressed, &accepted);
-    let regressed_read = store.db.begin_read().unwrap();
-    let regressed_table = regressed_read.open_table(RECORDS).unwrap();
-    assert_eq!(
-        validate_job_transition(
-            &fenced,
-            &regressed_table,
-            id,
-            &encode(&publishing).unwrap(),
-            &encode(&regressed).unwrap(),
-        )
-        .unwrap_err()
-        .code,
-        "RESTORATION_REFUSED"
-    );
+    reject_publication_regression();
 
     // Direct cancellation shares the same terminal queue invariant from a queued row.
     let (queued, accepted) = accepted_gap_fixture(&store, &path);
@@ -356,6 +271,165 @@ pub(crate) fn exercise_media_v1_continuity() {
     reject_cancel_regression(&store, &path);
     exercise_cancel_capacity();
     media_v2::exercise_cancel_capacity();
+}
+
+fn seed_media_project(table: &mut Records<'_>, plan: &media::MediaPlanV1) {
+    let caps = encode(&nw_domain::maintenance::promotion::MEDIA_V1_CAPABILITIES).unwrap();
+    table.insert("meta/schema", b"3".as_slice()).unwrap();
+    table
+        .insert("meta/required-capabilities", caps.as_slice())
+        .unwrap();
+    let project = &plan.payload.capture.project_id;
+    let sequence = &plan.payload.capture.sequence_id;
+    table
+        .insert(format!("project/{project}").as_str(), HEADER)
+        .unwrap();
+    table
+        .insert(
+            format!("project-entity/{project}/{sequence}").as_str(),
+            ENTITY,
+        )
+        .unwrap();
+}
+
+fn reject_publication_regression() {
+    let data = tempfile::tempdir().unwrap();
+    let store = Store::open(data.path()).unwrap();
+    let output = files::output_path(&data.path().join("publish.mkv")).unwrap();
+    let (job, accepted) = accepted_gap_fixture(&store, &output);
+    let write = store.db.begin_control_write().unwrap();
+    {
+        let mut table = write.open_table(RECORDS).unwrap();
+        seed_media_project(&mut table, &accepted.plan().unwrap());
+    }
+    write.commit().unwrap();
+    let authorization = ExecutionAuthorization {
+        principal: job.creator.clone(),
+        profile: None,
+        revision: 0,
+    };
+    let mut request = Request::query(
+        "jobs.submit",
+        json!({"media_plan_json": &accepted.media_plan_json}),
+    );
+    request.replay_scope = Some(store.issue_scope(&job.creator, 100).unwrap());
+    request.idempotency_key = Some("restore-v1-publication".into());
+    store
+        .accept_media_with_clock(
+            &job.creator,
+            &request,
+            &job,
+            &accepted,
+            &authorization,
+            || Ok(101),
+        )
+        .unwrap();
+
+    let id = job.id.as_str();
+    let output_parent = output.parent().unwrap();
+    let staging = output_parent.join(format!(".numera-job-{id}"));
+    let verifying = store
+        .update_media_job(id, |current| {
+            current.state = MediaJobState::Verifying;
+            current.artifact.state = MediaArtifactState::Staged;
+            current.stages[0].state = MediaJobState::Succeeded;
+            current.stages[1].state = MediaJobState::Verifying;
+            current.owned_staging = Some(StagingIntent {
+                job_id: id.into(),
+                directory: files::path_text(&staging)?,
+                payload: files::path_text(&staging.join("payload.mkv"))?,
+            });
+            Ok(())
+        })
+        .unwrap();
+    let verification_read = store.db.begin_read().unwrap();
+    let verification = verification_read.open_table(RECORDS).unwrap();
+    validate_job(&verification, id).unwrap();
+
+    let fence_key = publication_key(id);
+    let publication = Publication {
+        read_purpose_version: 1,
+        job_id: id.into(),
+        proof: files::path_text(&staging.join(format!(".numera-proof-{id}"))).unwrap(),
+        output: job.output.output.clone(),
+        identity: FileIdentity {
+            path: job.output.output,
+            bytes: "1".into(),
+            sha256: "56".repeat(32),
+        },
+        verified: "fixture verification".into(),
+        published: false,
+    };
+    store.publication_fence(&publication).unwrap();
+    let fenced_read = store.db.begin_read().unwrap();
+    let fenced = fenced_read.open_table(RECORDS).unwrap();
+    let publishing = accepted_job(&fenced, id).unwrap();
+    assert_eq!(publishing.state, MediaJobState::Publishing);
+    assert!(
+        validate_job_transition(
+            &verification,
+            &fenced,
+            id,
+            &encode(&verifying).unwrap(),
+            &encode(&publishing).unwrap(),
+        )
+        .unwrap()
+    );
+
+    // Startup reconciliation retains the unpublished fence on an interrupted job.
+    let interrupted = store
+        .update_media_job(id, |current| {
+            current.state = MediaJobState::Interrupted;
+            Ok(())
+        })
+        .unwrap();
+    let recovered_read = store.db.begin_read().unwrap();
+    let recovered = recovered_read.open_table(RECORDS).unwrap();
+    validate_job(&recovered, id).unwrap();
+    validate_publication(&recovered, &fence_key, &publication).unwrap();
+    assert!(validate_publication(&recovered, &format!("publication/{id}"), &publication).is_err());
+    let mut bad_proof = publication.clone();
+    bad_proof.proof = files::path_text(&staging.join("retained-proof")).unwrap();
+    assert!(validate_publication(&recovered, &fence_key, &bad_proof).is_err());
+    bad_proof.proof = files::path_text(&output_parent.join(format!(".numera-proof-{id}"))).unwrap();
+    assert!(validate_publication(&recovered, &fence_key, &bad_proof).is_err());
+
+    // Roll back to the actual earlier snapshot while keeping a newer revision.
+    let mut regressed = verifying;
+    regressed.revision = (domain::exact(&interrupted.revision).unwrap() + 1).to_string();
+    let write = store.db.begin_control_write().unwrap();
+    {
+        let mut table = write.open_table(RECORDS).unwrap();
+        assert!(table.remove(fence_key.as_str()).unwrap().is_some());
+        table
+            .insert(
+                job_key(id).unwrap().as_str(),
+                encode(&regressed).unwrap().as_slice(),
+            )
+            .unwrap();
+        let queue_key = format!("job-queue/{id}");
+        let prior_queue = verification.get(queue_key.as_str()).unwrap().unwrap();
+        table
+            .insert(queue_key.as_str(), prior_queue.value())
+            .unwrap();
+    }
+    write.commit().unwrap();
+    let restored_read = store.db.begin_read().unwrap();
+    let restored = restored_read.open_table(RECORDS).unwrap();
+    validate_job(&restored, id).unwrap();
+    let refused = validate_job_transition(
+        &fenced,
+        &restored,
+        id,
+        &encode(&publishing).unwrap(),
+        &encode(&regressed).unwrap(),
+    )
+    .unwrap_err();
+    assert_eq!(refused.code, "RESTORATION_REFUSED");
+    assert_eq!(
+        refused.message,
+        "Restored MediaV1 job changed its acceptance or regressed"
+    );
 }
 
 fn reject_cancel_regression(store: &Store, output: &std::path::Path) {
@@ -433,22 +507,7 @@ fn exercise_cancel_capacity() {
     let history_key = format!("receipt/{:064x}", 9_999);
     {
         let mut table = write.open_table(RECORDS).unwrap();
-        let caps = encode(&nw_domain::maintenance::promotion::MEDIA_V1_CAPABILITIES).unwrap();
-        table.insert("meta/schema", b"3".as_slice()).unwrap();
-        table
-            .insert("meta/required-capabilities", caps.as_slice())
-            .unwrap();
-        let project = plan.payload.capture.project_id;
-        let sequence = plan.payload.capture.sequence_id;
-        table
-            .insert(format!("project/{project}").as_str(), HEADER)
-            .unwrap();
-        table
-            .insert(
-                format!("project-entity/{project}/{sequence}").as_str(),
-                ENTITY,
-            )
-            .unwrap();
+        seed_media_project(&mut table, &plan);
         let mut response = Response::success("historical", json!({"job_id":"historical"}));
         response.receipt_id = Some(uuid::Uuid::new_v4().to_string());
         let receipt = encode(&crate::Receipt {

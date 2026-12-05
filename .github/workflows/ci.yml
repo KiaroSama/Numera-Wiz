@@ -1431,7 +1431,16 @@ jobs:
           mkdir -p "$NW_SCHEMA_VALIDATOR_EVIDENCE_DIR"
           cargo tree --locked --manifest-path xtask/schema-validator/Cargo.toml --format '{p} {l}' --prefix none > "$NW_SCHEMA_VALIDATOR_EVIDENCE_DIR/dependency-licenses.txt"
       - name: Exercise actual typed CLI and official SDK transport media parity
-        run: cargo test --locked -p numera-wiz --test owner_media -- --ignored --nocapture
+        shell: bash
+        env:
+          NW_CLEANUP_PARITY_EVIDENCE: ${{ github.workspace }}/target/retain-all-cleanup/retain-all-cleanup.v1.json
+        run: |
+          cargo test --locked -p numera-wiz --test owner_media -- --ignored --nocapture
+          test -s "$NW_CLEANUP_PARITY_EVIDENCE"
+          destination=target/owner-evidence/retain-all-cleanup.v1.json
+          mkdir -p target/owner-evidence
+          ln -T -- "$NW_CLEANUP_PARITY_EVIDENCE" "$destination"
+          rm -- "$NW_CLEANUP_PARITY_EVIDENCE"
       - name: Retain verified machine track lane receipts
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

@@ -9,6 +9,7 @@ mod cover_add;
 mod cover_edit;
 mod execution;
 mod intake;
+mod matroska_encoder;
 mod media;
 mod media_join;
 mod muxing;

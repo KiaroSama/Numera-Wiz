@@ -1,5 +1,5 @@
 //! Lower reviewed stream maps and check the observed container layout.
-use super::{admission, output_profile::OutputProfile, track_append};
+use super::{admission, matroska_encoder, output_profile::OutputProfile, track_append};
 use nw_domain::{
     DomainError, Result,
     mux::{self, Stream, StreamKind},
@@ -105,9 +105,12 @@ pub(super) fn lower_with_additions(
     additions: &[nw_domain::track_append::AddedInput],
 ) -> Result<Vec<String>> {
     let args = remux_arguments(asset, resolution, profile, additions, true)?;
-    Ok(with_frozen_matroska_encoder(
-        args, asset, resolution, profile,
-    ))
+    Ok(
+        match matroska_encoder::Recipe::select(asset, resolution, profile) {
+            Some(recipe) => recipe.lower(args),
+            None => with_frozen_matroska_encoder(args, asset, resolution, profile),
+        },
+    )
 }
 
 pub(super) fn rebuild_generic_remux(plan: &Plan, profile: OutputProfile) -> Result<Vec<String>> {
@@ -124,6 +127,13 @@ pub(super) fn rebuild_generic_remux(plan: &Plan, profile: OutputProfile) -> Resu
     let current = with_frozen_matroska_encoder(previous, &plan.source, &plan.resolution, profile);
     if plan.argv_template == current {
         return Ok(current);
+    }
+    if let Some(recipe) = matroska_encoder::Recipe::select(&plan.source, &plan.resolution, profile)
+    {
+        let marked = recipe.lower(current);
+        if plan.argv_template == marked {
+            return Ok(marked);
+        }
     }
     lower_legacy_remux(&plan.source, &plan.resolution, profile, &plan.added_tracks)
 }
@@ -425,19 +435,7 @@ pub(super) fn verify_structure(plan: &Plan, actual: &MediaProbe) -> Result<()> {
             "Preserved chapters differ from the frozen source snapshot",
         ));
     }
-    let mut expected = if plan.resolution.preservation.global_tags {
-        plan.source.probe.global_tags.clone()
-    } else {
-        BTreeMap::new()
-    };
-    if let Some(patch) = &plan.resolution.metadata_patch
-        && matches!(patch.target, nw_domain::metadata::Target::Global {})
-    {
-        patch.apply(&mut expected);
-    }
-    if let Some(import) = &plan.resolution.chapter_import {
-        expected.extend(import.global_tags.clone());
-    }
+    let expected = expected_container_tags(&plan.source, &plan.resolution);
     verify_tags(
         &expected,
         &actual.global_tags,
@@ -446,6 +444,26 @@ pub(super) fn verify_structure(plan: &Plan, actual: &MediaProbe) -> Result<()> {
         profile,
     )?;
     Ok(())
+}
+
+pub(super) fn expected_container_tags(
+    source: &Asset,
+    resolution: &mux::CleanResolution,
+) -> BTreeMap<String, String> {
+    let mut expected = if resolution.preservation.global_tags {
+        source.probe.global_tags.clone()
+    } else {
+        BTreeMap::new()
+    };
+    if let Some(patch) = &resolution.metadata_patch
+        && matches!(patch.target, nw_domain::metadata::Target::Global {})
+    {
+        patch.apply(&mut expected);
+    }
+    if let Some(import) = &resolution.chapter_import {
+        expected.extend(import.global_tags.clone());
+    }
+    expected
 }
 
 pub(super) fn verify_output_stream_tags(

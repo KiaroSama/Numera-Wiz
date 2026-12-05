@@ -9,6 +9,7 @@ use nw_domain::{
         MixedOriginalBindings, MixedReservation,
     },
 };
+use tokio_util::sync::CancellationToken;
 
 pub(super) fn exercise_cancel_capacity() {
     let data = tempfile::tempdir().unwrap();
@@ -271,4 +272,139 @@ pub(super) fn exercise_cancel_capacity() {
         saved.owned_staging.as_ref().unwrap().directory,
         workspace.to_str().unwrap()
     );
+    drop(table);
+    drop(read);
+
+    // Retire only this fixture's synthetic quota entries for a fresh accepted job.
+    let write = store.db.begin_control_write().unwrap();
+    {
+        let mut table = write.open_table(RECORDS).unwrap();
+        for index in 48_950..48_999 {
+            assert!(
+                table
+                    .remove(format!("unit-quota/media-v2-{index}").as_str())
+                    .unwrap()
+                    .is_some()
+            );
+        }
+        for index in 1..=2 {
+            assert!(
+                table
+                    .remove(format!("receipt/{index:064x}").as_str())
+                    .unwrap()
+                    .is_some()
+            );
+        }
+    }
+    write.commit().unwrap();
+
+    let id = uuid::Uuid::new_v4().to_string();
+    let mut job = job;
+    let mut payload = payload;
+    let mut originals = originals;
+    let mut authority = authority;
+    job.id.clone_from(&id);
+    payload.job_id.clone_from(&id);
+    originals.job_id.clone_from(&id);
+    authority.job_id.clone_from(&id);
+    let input_digest = originals.digest().unwrap();
+    job.original_bindings_sha256.clone_from(&input_digest);
+    payload.original_bindings_sha256.clone_from(&input_digest);
+    authority.original_bindings_sha256 = input_digest;
+    let submit = command(
+        "jobs.submit",
+        json!({"media_plan_json":payload.raw_plan}),
+        "v2-publication-recovery",
+    );
+    store
+        .accept_mixed_with_clock(
+            &principal,
+            &submit,
+            MixedAcceptance {
+                job: &job,
+                payload: &payload,
+                originals: &originals,
+                authority: &authority,
+            },
+            || Ok(105),
+        )
+        .unwrap();
+    store
+        .advance_mixed_job(&id, MediaJobState::Preparing, None)
+        .unwrap();
+    let workspace =
+        nw_platform::security::private_directory(&output_parent.join(format!(".numera-job-{id}")))
+            .unwrap();
+    store.journal_mixed_workspace(&id, &workspace).unwrap();
+    store
+        .advance_mixed_job(&id, MediaJobState::Running, None)
+        .unwrap();
+    store
+        .advance_mixed_job(&id, MediaJobState::Verifying, None)
+        .unwrap();
+
+    let proof = workspace.join(format!(".numera-proof-{}", uuid::Uuid::new_v4()));
+    let media_bytes = b"the exact retained verified publication";
+    std::fs::write(&proof, media_bytes).unwrap();
+    let mut identity = files::identity(&proof, &CancellationToken::new()).unwrap();
+    identity.path.clone_from(&authority.output);
+    let publication = Publication {
+        read_purpose_version: 1,
+        job_id: id.clone(),
+        proof: files::path_text(&proof).unwrap(),
+        output: authority.output,
+        identity,
+        verified: "Observed verified mixed bytes".into(),
+        published: false,
+    };
+    store.fence_mixed_publication(&publication).unwrap();
+    std::fs::hard_link(&proof, &output).unwrap();
+    let observed = files::identity(&output, &CancellationToken::new()).unwrap();
+    assert_eq!(observed, publication.identity);
+    assert_eq!(
+        files::source_object(&output).unwrap(),
+        files::source_object(&proof).unwrap()
+    );
+
+    let mut historical = store
+        .advance_mixed_job(
+            &id,
+            MediaJobState::Publishing,
+            Some(DomainError::new(
+                "TREE_TERMINATION_UNCERTAIN",
+                "Retained native child uncertainty",
+            )),
+        )
+        .unwrap();
+    assert!(historical.has_uncertain_process_lifetime());
+    assert_eq!(
+        store
+            .complete_mixed_publication(&id, observed.clone(), &publication.verified)
+            .unwrap_err()
+            .code,
+        "PERMISSION_DENIED"
+    );
+    historical.error = Some(DomainError::new(
+        "PROCESS_WAIT_FAILED",
+        "Retained old worker join error",
+    ));
+    let mut earlier = historical.clone();
+    earlier.state = MediaJobState::Verifying;
+    assert!(earlier.has_uncertain_process_lifetime());
+    assert!(!historical.has_uncertain_process_lifetime());
+    store.put(&format!("job/{id}"), &historical).unwrap();
+
+    let completed = store
+        .complete_mixed_publication(&id, observed.clone(), &publication.verified)
+        .unwrap();
+    assert_eq!(completed.state, MediaJobState::Succeeded);
+    assert!(completed.error.is_none());
+    assert_eq!(completed.artifact.as_ref(), Some(&observed));
+    let journal: Publication = store
+        .get(&format!("publication/{id}/output"))
+        .unwrap()
+        .unwrap();
+    assert!(journal.published);
+    assert_eq!(journal.identity, observed);
+    assert_eq!(std::fs::read(output).unwrap().as_slice(), media_bytes);
 }

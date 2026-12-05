@@ -399,9 +399,16 @@ impl Engine {
             blocking(move || sidecar.verify(&token)).await?;
         }
         let owned_stage = staging.as_file().try_clone().map_err(io_error)?;
-        let staged_bytes = blocking(move || {
+        let encoder = crate::matroska_encoder::Recipe::approved(plan);
+        let stage_path = staging.path().to_owned();
+        let token = cancel.clone();
+        let (staged_bytes, encoder_stamp) = blocking(move || {
+            if let Some(encoder) = encoder {
+                let stamp = encoder.apply(owned_stage, &stage_path, &token)?;
+                return Ok((stamp.byte_len()?, Some(stamp)));
+            }
             owned_stage.sync_all().map_err(io_error)?;
-            Ok(owned_stage.metadata().map_err(io_error)?.len())
+            Ok((owned_stage.metadata().map_err(io_error)?.len(), None))
         })
         .await?;
         if staged_bytes == 0 {
@@ -412,7 +419,25 @@ impl Engine {
         }
         observer(ExecutionEvent::Verifying).await?;
         let probe_deadline = plan.execution_limits.clone().unwrap_or_default().probe;
-        let (observed, staged_mp4) = if verify_held_mp4 {
+        let (observed, held_stage) = if let Some(stamp) = encoder_stamp {
+            let token = cancel.clone();
+            let (input, stamp) = blocking(move || {
+                let input = admission::from_file(stamp.try_clone_file()?, &token)?;
+                if input.demuxer != "matroska" {
+                    return Err(DomainError::new(
+                        "VERIFICATION_FAILED",
+                        "Modified staging is not Matroska",
+                    ));
+                }
+                Ok((input, stamp))
+            })
+            .await?;
+            (
+                self.probe_input(input, probe_deadline, cancel.clone())
+                    .await?,
+                Some(stamp),
+            )
+        } else if verify_held_mp4 {
             let expected = cover_add::mp4::expected_cover(plan)?;
             let held = staging.as_file().try_clone().map_err(io_error)?;
             let path = staging.path().to_owned();
@@ -478,10 +503,11 @@ impl Engine {
             preservation::verify(
                 self,
                 plan,
-                match &staged_mp4 {
-                    Some(output) => preservation::PacketFiles::HeldMp4 {
+                match &held_stage {
+                    Some(output) => preservation::PacketFiles::Held {
                         source: &source_stamp,
                         output,
+                        demuxer: frozen_demuxer,
                     },
                     None => preservation::PacketFiles::Paths(staging.path()),
                 },
@@ -526,7 +552,7 @@ impl Engine {
         }
         let stage_path = staging.path().to_owned();
         let token = cancel.clone();
-        let actual = blocking(move || match staged_mp4 {
+        let actual = blocking(move || match held_stage {
             Some(stamp) => stamp.identity_with_limit(&token, stamp.byte_len()?),
             None => files::identity(&stage_path, &token),
         })

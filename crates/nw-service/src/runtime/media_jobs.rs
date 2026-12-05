@@ -562,6 +562,27 @@ impl Service {
         Ok(())
     }
 
+    pub(super) async fn record_mixed_publication(
+        self: Arc<Self>,
+        record: impl FnOnce(&Self) -> Result<()> + Send + 'static,
+    ) -> Result<()> {
+        let failed = || {
+            DomainError::new(
+                "WORKER_FAILED",
+                "Mixed publication bookkeeping did not complete",
+            )
+        };
+        tokio::task::spawn_blocking(move || {
+            let _guard = self.mutation.lock().map_err(|_| lock_error())?;
+            // An unwind must release the database transaction without poisoning
+            // the owner guard used to reconcile the durable publication.
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| record(&self)))
+                .map_err(|_| failed())?
+        })
+        .await
+        .map_err(|_| failed())?
+    }
+
     /// Confirm the retained output before invoking completion under the destination claim.
     /// The callback's result stays separate from errors that prevented confirmation.
     pub(super) fn confirmed_media_publication(

@@ -137,8 +137,18 @@ impl ObservedWindow {
         let index = self.frames.partition_point(|frame| frame.pts <= sample);
         let index = index.checked_sub(1).ok_or_else(unsupported)?;
         let frame = &self.frames[index];
-        if frame.duration <= Rational::ZERO || frame.pts.checked_add(frame.duration)? <= sample {
+        if frame.duration <= Rational::ZERO {
             return Err(unsupported());
+        }
+        if frame.pts.checked_add(frame.duration)? <= sample {
+            return Err(if index + 1 < self.frames.len() {
+                DomainError::new(
+                    "UNSUPPORTED_SOURCE_CLOCK",
+                    "Requested sample lies in a decoded picture gap",
+                )
+            } else {
+                unsupported()
+            });
         }
         Ok(index)
     }

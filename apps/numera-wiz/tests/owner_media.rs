@@ -25,6 +25,9 @@ use std::{
 #[path = "support/owner.rs"]
 mod owner;
 use owner::Cli;
+#[path = "owner_media/cleanup_evidence.rs"]
+mod cleanup_evidence;
+use cleanup_evidence::{CleanupEvidence, CleanupRoute};
 #[path = "support/guarded_nvdec_transport.rs"]
 mod guarded_nvdec_transport;
 #[path = "support/registered_inventory.rs"]
@@ -243,7 +246,16 @@ async fn cli_and_both_official_mcp_transports_share_real_verified_jobs() {
         source_case::plan_configured_copy(&cli, &configuration.directory, &source.asset).await;
     let observation = observation_case::run(&cli, &media, &scope, &source.asset).await;
     let cli_project_semantics = project_case::run(&cli, &media, &scope, &source.asset).await;
-    let local_job = export_case::run(&cli, &media, &scope, &source, &initial).await;
+    let mut cleanup_evidence = CleanupEvidence::from_environment();
+    let local_job = export_case::run(
+        &cli,
+        &media,
+        &scope,
+        &source,
+        &initial,
+        &mut cleanup_evidence,
+    )
+    .await;
     let evidence = TransportEvidence {
         configuration: &configuration,
         initial: &initial,
@@ -251,8 +263,17 @@ async fn cli_and_both_official_mcp_transports_share_real_verified_jobs() {
         observation: &observation,
         cli_project_semantics: &cli_project_semantics,
     };
-    stdio_case::run(&cli, &media, &scope, &source, &local_job, &evidence).await;
-    http_case::run(&cli, &media, &scope, &evidence).await;
+    stdio_case::run(
+        &cli,
+        &media,
+        &scope,
+        &source,
+        &local_job,
+        &evidence,
+        &mut cleanup_evidence,
+    )
+    .await;
+    http_case::run(&cli, &media, &scope, &evidence, &mut cleanup_evidence).await;
     lost_ack::verify(&media, None).await;
     let finite = tokio::time::timeout(
         Duration::from_secs(40),
@@ -267,4 +288,5 @@ async fn cli_and_both_official_mcp_transports_share_real_verified_jobs() {
     registered_inventory::verify(&cli, &media, &scope).await;
     guarded_nvdec_transport::verify(media.directory.path()).await;
     project_render::straight_alpha::verify(&cli, &media, &scope).await;
+    cleanup_evidence.finish();
 }

@@ -1,6 +1,18 @@
 //! Review and complete CLI exports, verify transfer integrity and exercise chapter and audio operations.
 use super::*;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
+use nw_domain::execution::{CleanupLimits, DeadlinePolicy};
+
+fn contains_manifest_path(value: &Value, path: &str) -> bool {
+    match value {
+        Value::String(text) => text.contains(path),
+        Value::Array(items) => items.iter().any(|item| contains_manifest_path(item, path)),
+        Value::Object(fields) => fields
+            .iter()
+            .any(|(key, value)| key.contains(path) || contains_manifest_path(value, path)),
+        _ => false,
+    }
+}
 
 pub(super) async fn run(
     cli: &Cli,
@@ -8,6 +20,7 @@ pub(super) async fn run(
     scope: &str,
     source: &RegisteredSource,
     initial: &InitialEvidence,
+    cleanup_evidence: &mut CleanupEvidence,
 ) -> String {
     let RegisteredSource {
         asset, intent_file, ..
@@ -37,11 +50,13 @@ pub(super) async fn run(
     assert_eq!(report["unique_streams"].as_array().unwrap().len(), 3);
     let output = media.directory.path().join("cli-copy.mkv");
     let limits_file = media.directory.path().join("cli-limits.json");
-    std::fs::write(
-        &limits_file,
-        serde_json::to_vec(&nw_domain::execution::CleanupLimits::default()).unwrap(),
-    )
-    .unwrap();
+    let limits = CleanupLimits {
+        probe: DeadlinePolicy::Finite { seconds: 150 },
+        ..CleanupLimits::default()
+    };
+    limits.validate().unwrap();
+    assert_ne!(limits, CleanupLimits::default());
+    std::fs::write(&limits_file, serde_json::to_vec(&limits).unwrap()).unwrap();
     let (plan, exit) = cli
         .human(&[
             "streams",
@@ -58,15 +73,14 @@ pub(super) async fn run(
         .await;
     assert_eq!(exit, 0, "{plan}");
     let plan = plan["result"].clone();
-    assert_eq!(
-        plan["execution_limits"],
-        serde_json::to_value(nw_domain::execution::CleanupLimits::default()).unwrap()
-    );
+    let expected_limits = serde_json::to_value(&limits).unwrap();
+    assert_eq!(plan["execution_limits"], expected_limits);
     let (inspected, exit) = cli
         .human(&["plans", "inspect", plan["id"].as_str().unwrap()])
         .await;
     assert_eq!(exit, 0, "{inspected}");
     assert_eq!(inspected["result"]["hash"], plan["hash"]);
+    assert_eq!(inspected["result"]["execution_limits"], expected_limits);
     let submit = json!({"plan_id":plan["id"],"plan_hash":plan["hash"]});
     let submission_args = [
         "jobs",
@@ -96,14 +110,7 @@ pub(super) async fn run(
     assert_eq!(job["file_times"]["policy"], "preserve_best_effort");
     assert_eq!(job["file_times"]["preserved"], true);
     assert_eq!(job["plan"]["hash"], plan["hash"]);
-    cleanup_parity::assert_copy(
-        media,
-        &serde_json::from_value(plan["resolution"].clone()).unwrap(),
-        plan["source_sha256"].as_str().unwrap(),
-        &output,
-        job["artifact"]["sha256"].as_str().unwrap(),
-        job["artifact"]["bytes"].as_str().unwrap(),
-    );
+    cleanup_evidence.assert_and_observe(CleanupRoute::TypedCli, media, &plan, &job, &output);
     let artifact_id = format!("job-{id}");
     let (manifest, exit) = cli
         .human(&["artifacts", "manifest", "--artifact-id", &artifact_id])
@@ -112,11 +119,20 @@ pub(super) async fn run(
     let manifest = manifest["result"].clone();
     assert_eq!(manifest["sha256"], job["artifact"]["sha256"]);
     assert_eq!(manifest["suggested_name"], "cli-copy.mkv");
-    assert!(
-        !manifest
-            .to_string()
-            .contains(media.directory.path().to_str().unwrap())
-    );
+    let escaped_path = r#"{"nested":[{"local":"C:\\Numera Wiz\\workspace\\clip.mkv"}]}"#;
+    let decoded_path: Value = serde_json::from_str(escaped_path).unwrap();
+    assert!(contains_manifest_path(
+        &decoded_path,
+        r"C:\Numera Wiz\workspace"
+    ));
+    let directory = media.directory.path();
+    let canonical_directory = directory.canonicalize().unwrap();
+    for path in [directory, canonical_directory.as_path()] {
+        assert!(
+            !contains_manifest_path(&manifest, path.to_str().unwrap()),
+            "Artifact manifest exposed its local workspace"
+        );
+    }
     let saved_path = media.directory.path().join("client-saved-copy.mkv");
     let (saved, exit) = cli
         .human(&[
@@ -136,10 +152,11 @@ pub(super) async fn run(
         saved["result"]["encoded_byte_count"],
         manifest["encoded_byte_count"]
     );
-    assert_eq!(
-        std::fs::read(&saved_path).unwrap(),
-        std::fs::read(&output).unwrap()
-    );
+    let saved_bytes = std::fs::read(&saved_path).unwrap();
+    assert_eq!(saved_bytes, std::fs::read(&output).unwrap());
+    let sentinel = b"Unrelated existing destination\n";
+    assert_ne!(saved_bytes.as_slice(), &sentinel[..]);
+    std::fs::write(&saved_path, sentinel).unwrap();
     let (collision, exit) = cli
         .human(&[
             "artifacts",
@@ -155,8 +172,8 @@ pub(super) async fn run(
     assert_ne!(exit, 0);
     assert_eq!(collision["error"]["code"], "OUTPUT_COLLISION");
     assert_eq!(
-        std::fs::read(&saved_path).unwrap(),
-        std::fs::read(&output).unwrap()
+        std::fs::read(&saved_path).unwrap().as_slice(),
+        &sentinel[..]
     );
     let wrong_path = media.directory.path().join("wrong-client-digest.mkv");
     let (changed, exit) = cli

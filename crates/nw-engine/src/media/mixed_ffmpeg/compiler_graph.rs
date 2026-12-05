@@ -161,7 +161,9 @@ pub(super) fn picture_clock_requests(
         };
         let start_off_grid = needs_measurement(window.range.start)?;
         let end_off_grid = needs_measurement(window.range.end)?;
-        let required = start_off_grid || end_off_grid;
+        let required = start_off_grid
+            || end_off_grid
+            || picture_speed_clock(stream.time_base, clip.rate).is_none();
         let key = (input, ordinal);
         let nominal = reported_rate(asset, stream, "r_frame_rate");
         let seek_conversion = nominal.is_some_and(|rate| {
@@ -211,6 +213,15 @@ pub(super) fn picture_clock_requests(
         }
     }
     Ok(requests)
+}
+
+fn picture_speed_clock(time_base: Rational, speed: Rational) -> Option<Rational> {
+    let tick = time_base
+        .checked_mul(Rational::new(1, speed.numerator()).ok()?)
+        .ok()?;
+    i32::try_from(tick.numerator()).ok()?;
+    i32::try_from(tick.denominator()).ok()?;
+    Some(tick)
 }
 
 fn reported_rate(asset: &Asset, stream: &BoundSource, field: &str) -> Option<Rational> {
@@ -337,6 +348,7 @@ pub(super) fn compose_picture_chains(
                 OccurrenceSource::SolidColor { rgb } => color(rgb),
                 OccurrenceSource::Registered { .. } => {
                     let (input, index, _, stream) = inputs.original(clip)?;
+                    let speed_clock = picture_speed_clock(stream.time_base, clip.rate);
                     let exact = || {
                         let stage_clock = inputs.stage_clocks[input];
                         let start = stage_clock.picture_tick(stream, window.range.start)?;
@@ -345,8 +357,25 @@ pub(super) fn compose_picture_chains(
                         let clock_den = stream.time_base.denominator();
                         let speed_num = clip.rate.numerator();
                         let speed_den = clip.rate.denominator();
+                        let retime = if speed_num == 1 {
+                            format!("setpts=(PTS-STARTPTS)*{speed_den}/{speed_num}")
+                        } else {
+                            let tick = speed_clock.ok_or_else(|| {
+                                DomainError::new(
+                                    "UNSUPPORTED_SOURCE_CLOCK",
+                                    "Playback speed requires a measured source picture clock",
+                                )
+                            })?;
+                            // Normalize after the original trim, then give every scaled source
+                            // timestamp an integral tick before the FPS filter samples it.
+                            format!(
+                                "setpts=PTS-STARTPTS,settb={}/{},setpts=PTS/{speed_num}*{speed_den}",
+                                tick.numerator(),
+                                tick.denominator(),
+                            )
+                        };
                         Ok::<_, DomainError>(format!(
-                            "settb={clock_num}/{clock_den},trim=start_pts={start}:end_pts={end},setpts=(PTS-STARTPTS)*{speed_den}/{speed_num},fps={fps}:round=near"
+                            "settb={clock_num}/{clock_den},trim=start_pts={start}:end_pts={end},{retime},fps={fps}:round=near"
                         ))
                     };
                     let samples =
@@ -377,7 +406,10 @@ pub(super) fn compose_picture_chains(
                         let step = samples.step;
                         let (first, first_pts) = cadence.covering(samples.first)?;
                         let (last, _) = cadence.covering(samples.last)?;
-                        if first_pts == samples.first && cadence.period == step {
+                        if first_pts == samples.first
+                            && cadence.period == step
+                            && speed_clock.is_some()
+                        {
                             exact()?
                         } else {
                             let end = (last + 2).min(cadence.frames);

@@ -41,6 +41,11 @@ reframing fallback, unexposed raw side-data identity, all containers, folder/
 companion behavior, full publication recovery and all-interface qualification
 remain required.
 
+Eligible newly reviewed Matroska remuxes preserve a foreign container
+`encoder` value from the source. Verification checks the resulting tag and
+rejects publication if any retained field changes. Reviewed byte copies
+keep the original container bytes.
+
 ## Qualification boundary
 
 The hosted domain fixtures cover index-zero, original-language precedence,

@@ -185,6 +185,15 @@ impl MixedOriginalBindings {
 }
 
 impl MediaJobV2 {
+    /// A legacy mixed publication observer used the process wait code for its
+    /// database worker. At the durable fence all renderer children had joined.
+    pub fn has_uncertain_process_lifetime(&self) -> bool {
+        self.error.as_ref().is_some_and(|error| {
+            (self.state != MediaJobState::Publishing || error.code != "PROCESS_WAIT_FAILED")
+                && crate::execution::process_lifetime_uncertain(error)
+        })
+    }
+
     pub fn validate_accepted(
         &self,
         accepted: &AcceptedMixedPayload,
