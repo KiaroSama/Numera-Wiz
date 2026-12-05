@@ -1,5 +1,9 @@
 //! Native owner binding, private startup frames, and credential lifecycle checks.
-use super::*;
+use super::{
+    owner_connection::{OWNER_ATTACH_TIMEOUT, owner_launch_deadline},
+    *,
+};
+use std::time::Instant;
 pub(super) fn reconnect_keeps_root_and_principal_anchors_after_cache_eviction() {
     let mut binding = SessionBinding::default();
     binding.bind_root("root-original").unwrap();
@@ -163,8 +167,8 @@ pub(super) fn reconnect_keeps_root_and_principal_anchors_after_cache_eviction() 
                     stage: OwnerStartupStage::OwnerLogActivation,
                     code: OwnerStartupCode::OwnerBusy,
                 };
-                let closed_valid =
-                    mock_owner_startup_io(canonical, true, std::time::Instant::now()).await;
+                let ordinary_deadline = || Instant::now() + OWNER_ATTACH_TIMEOUT;
+                let closed_valid = mock_owner_startup_io(canonical, true, ordinary_deadline()).await;
                 assert_eq!(closed_valid.record(), Some(&expected));
 
                 let (send_failure, startup_failure) = tokio::sync::watch::channel(None);
@@ -193,7 +197,7 @@ pub(super) fn reconnect_keeps_root_and_principal_anchors_after_cache_eviction() 
                     };
                     let frame = record.frame().unwrap();
                     let observation =
-                        mock_owner_startup_io(&frame, true, std::time::Instant::now()).await;
+                        mock_owner_startup_io(&frame, true, ordinary_deadline()).await;
                     send_failure.send(observation.record().map(|record| record.code)).unwrap();
                     let failure = (*startup_failure.borrow()).and_then(OwnerStartupCode::attachment_error);
                     assert_eq!(
@@ -205,32 +209,46 @@ pub(super) fn reconnect_keeps_root_and_principal_anchors_after_cache_eviction() 
                 // A valid prefix cannot make a 513-byte stream a record,
                 // even when its writer is still open when the limit is hit.
                 assert!(matches!(
-                    mock_owner_startup_io(&at_limit, false, std::time::Instant::now()).await,
+                    mock_owner_startup_io(&at_limit, false, ordinary_deadline()).await,
                     OwnerStartupObservation::Overflow
                 ));
                 // The writer remains alive across collection. Only the
                 // production 50-ms read deadline can complete this case.
                 assert!(matches!(
-                    mock_owner_startup_io(canonical, false, std::time::Instant::now()).await,
+                    mock_owner_startup_io(canonical, false, ordinary_deadline()).await,
                     OwnerStartupObservation::Missing
                 ));
                 assert!(matches!(
-                    mock_owner_startup_io(&[], true, std::time::Instant::now()).await,
+                    mock_owner_startup_io(&[], true, ordinary_deadline()).await,
                     OwnerStartupObservation::Missing
                 ));
                 assert!(matches!(
-                    mock_owner_startup_io(b"not JSON\n", true, std::time::Instant::now()).await,
+                    mock_owner_startup_io(b"not JSON\n", true, ordinary_deadline()).await,
                     OwnerStartupObservation::Malformed
                 ));
-                let expired_attach = std::time::Instant::now()
+                let started = Instant::now()
                     .checked_sub(Duration::from_secs(21))
-                    .expect("mock attach start must precede the original horizon");
+                    .expect("mock attachment must precede the ordinary deadline");
+                let ordinary = started + OWNER_ATTACH_TIMEOUT;
+                for (pristine, prior_owner, launch_seconds, expected_seconds) in [
+                    (true, false, 0, 35),
+                    (false, false, 0, 20),
+                    (true, true, 0, 20),
+                    (true, false, 20, 20),
+                ] {
+                    let launch = started + Duration::from_secs(launch_seconds);
+                    let deadline = owner_launch_deadline(ordinary, launch, pristine, prior_owner);
+                    assert_eq!(deadline, started + Duration::from_secs(expected_seconds));
+                }
                 assert!(matches!(
-                    mock_owner_startup_io(canonical, true, expired_attach).await,
+                    mock_owner_startup_io(canonical, true, ordinary).await,
                     OwnerStartupObservation::Missing
                 ));
+                let cold = owner_launch_deadline(ordinary, started, true, false);
+                let late = mock_owner_startup_io(canonical, true, cold).await;
+                assert_eq!(late.record(), Some(&expected));
                 assert!(matches!(
-                    collect_owner_startup_failure(None, std::time::Instant::now()).await,
+                    collect_owner_startup_failure(None, ordinary_deadline()).await,
                     OwnerStartupObservation::Missing
                 ));
                 let client = NativeClient::from_identity(
@@ -310,14 +328,18 @@ fn credential_lifecycle_bookkeeping() {
     state
         .prepare_issuance(&next, "agent", Some("principal-original"))
         .unwrap();
-    assert!(state.owned.is_empty());
+    assert_eq!(state.owned.len(), 32);
+    let next_candidate = |ordinal| ScopedCredential {
+        issuer: next.clone(),
+        ..candidate(ordinal)
+    };
     for ordinal in 0..3 {
-        state.record_issued(candidate(ordinal), ClientLifetime::OneShot);
+        state.record_issued(next_candidate(ordinal), ClientLifetime::OneShot);
     }
-    state.record_issued(candidate(0), ClientLifetime::OneShot);
+    state.record_issued(next_candidate(0), ClientLifetime::OneShot);
     let drained = state.take_owned_current_first();
     assert_eq!(drained.len(), 3);
-    assert!(drained[0] == candidate(0));
+    assert!(drained[0] == next_candidate(0));
     assert!(state.owned.is_empty() && state.cached.is_none());
     assert!(state.take_owned_current_first().is_empty());
     state.record_issued(candidate(0), ClientLifetime::LongLived);
@@ -336,7 +358,7 @@ fn credential_lifecycle_bookkeeping() {
 async fn mock_owner_startup_io(
     bytes: &[u8],
     close_writer: bool,
-    attach_started: std::time::Instant,
+    attachment_deadline: Instant,
 ) -> OwnerStartupObservation {
     use tokio::io::AsyncWriteExt;
 
@@ -348,7 +370,7 @@ async fn mock_owner_startup_io(
     } else {
         Some(writer)
     };
-    let observation = read_owner_startup_failure(Some(reader), attach_started).await;
+    let observation = read_owner_startup_failure(Some(reader), attachment_deadline).await;
     // Keep a live writer explicitly owned until after the collector returns.
     drop(held_writer);
     observation

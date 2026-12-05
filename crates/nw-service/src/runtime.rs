@@ -48,14 +48,14 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::{BTreeSet, HashMap},
+    collections::{BTreeSet, HashMap, VecDeque},
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
         atomic::{AtomicU64, AtomicUsize, Ordering},
     },
 };
-use tokio::sync::{Semaphore, broadcast};
+use tokio::sync::{Notify, Semaphore, broadcast};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
@@ -109,8 +109,13 @@ pub struct Service {
     dispatcher: tokio::sync::mpsc::Sender<String>,
     dispatcher_receiver: Mutex<Option<tokio::sync::mpsc::Receiver<String>>>,
     dispatcher_ready: std::sync::atomic::AtomicBool,
+    dispatcher_recovering: std::sync::atomic::AtomicBool,
+    dispatch_recovery_wake: Arc<Notify>,
+    #[cfg(test)]
+    dispatch_faults: AtomicU64,
     execution_quarantined: std::sync::atomic::AtomicBool,
     cancellations: Mutex<HashMap<String, CancellationToken>>,
+    media_settlements: Mutex<VecDeque<Arc<scheduler::JoinedMediaSettlement>>>,
     events: broadcast::Sender<String>,
     presentation_events: Mutex<presentation_events::Journal>,
     #[cfg(test)]
@@ -181,12 +186,15 @@ impl Service {
             if resumes_maintenance && result.as_ref().is_ok_and(|response| response.ok) {
                 service.preflight_started();
             }
-            // This owner work continues if its caller disconnects. dispatch_sync
-            // has released its admission/mutation guards before recovery starts.
-            if resumes_maintenance && result.as_ref().is_ok_and(|response| response.ok)
-                && let Err(error) = service.resume_dispatcher()
+            // Wake the owner after dispatch_sync releases the admission and mutation guards.
+            if resumes_maintenance
+                && result.as_ref().is_ok_and(|response| response.ok)
+                && service
+                    .dispatcher_receiver
+                    .lock()
+                    .is_ok_and(|receiver| receiver.is_some())
             {
-                tracing::error!(code=%error.code, "Accepted maintenance retains deferred dispatcher recovery");
+                service.request_dispatch_recovery();
             }
             result
         })

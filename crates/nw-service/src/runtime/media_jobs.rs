@@ -6,6 +6,69 @@ use nw_domain::media_execution::{
     MediaResourceReservation, MediaStage, StoredJob,
 };
 
+fn publication_unconfirmed(message: &str) -> DomainError {
+    DomainError::new("PUBLICATION_UNCONFIRMED", message)
+}
+
+pub(super) fn defer_publication_recovery(mut error: DomainError) -> DomainError {
+    if matches!(
+        error.code.as_str(),
+        "FILESYSTEM_ERROR"
+            | "STORAGE_ERROR"
+            | "PUBLICATION_CLAIM_UNAVAILABLE"
+            | "SOURCE_CHANGED"
+            | "TARGET_CHANGED"
+    ) {
+        error.retryable = true;
+    }
+    error
+}
+
+fn publication_parent(path: &Path) -> Result<files::DirectoryStamp> {
+    let parent = path
+        .parent()
+        .filter(|parent| parent.is_absolute())
+        .ok_or_else(|| DomainError::new("INVALID_RECORD", "Media output parent is invalid"))?;
+    match std::fs::symlink_metadata(parent) {
+        Ok(metadata) if metadata.is_dir() => {}
+        Ok(_) => {
+            return Err(publication_unconfirmed(
+                "Publication requires a direct output parent directory",
+            ));
+        }
+        Err(error)
+            if matches!(
+                error.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+            ) =>
+        {
+            return Err(publication_unconfirmed(
+                "The reviewed output parent is absent",
+            ));
+        }
+        Err(error) => return Err(files::io_error(error)),
+    }
+    if std::fs::canonicalize(parent).map_err(files::io_error)? != parent {
+        return Err(publication_unconfirmed(
+            "The reviewed output parent resolves to a different path",
+        ));
+    }
+    files::DirectoryStamp::capture_resolved(parent)
+}
+
+fn require_publication_file(path: &Path) -> Result<()> {
+    match std::fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.is_file() => Ok(()),
+        Ok(_) => Err(publication_unconfirmed(
+            "Publication requires a direct regular file",
+        )),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Err(publication_unconfirmed(
+            "A retained publication file is absent",
+        )),
+        Err(error) => Err(files::io_error(error)),
+    }
+}
+
 impl Service {
     fn recompile_media(
         &self,
@@ -483,55 +546,75 @@ impl Service {
         finish: impl FnOnce(nw_domain::records::FileIdentity, String) -> Result<()>,
     ) -> Result<Result<()>> {
         let path = Path::new(output);
-        let parent = files::DirectoryStamp::capture_resolved(
-            path.parent()
-                .ok_or_else(|| DomainError::new("TARGET_CHANGED", "Media parent missing"))?,
-        )?;
-        parent.require_object(object)?;
+        let parent = publication_parent(path)?;
+        if parent.object_identity()? != *object {
+            return Err(publication_unconfirmed(
+                "The reviewed output parent was replaced",
+            ));
+        }
         let destination = nw_platform::claims::Destination::reviewed(path, object)?;
         let claims = nw_platform::claims::DestinationClaims::try_acquire(vec![destination])?;
         let publication: Publication = self
             .store
             .get(&format!("publication/{id}/output"))?
             .ok_or_else(DomainError::object_not_found)?;
-        if publication.output != output || !files::same_object(Path::new(&publication.proof), path)?
-        {
+        if publication.published {
             return Err(DomainError::new(
-                "PUBLICATION_UNCONFIRMED",
+                "INVALID_RECORD",
+                "Retained publication is already marked complete",
+            ));
+        }
+        if publication.job_id != id || publication.output != output {
+            return Err(publication_unconfirmed(
+                "Media output differs from the durable fence",
+            ));
+        }
+        let proof = Path::new(&publication.proof);
+        require_publication_file(proof)?;
+        require_publication_file(path)?;
+        let proof = files::SourceStamp::capture_resolved(proof)?;
+        let target = files::SourceStamp::capture_resolved(path)?;
+        let expected = domain::exact(&publication.identity.bytes)?;
+        if proof.object_identity()? != target.object_identity()? || target.byte_len()? != expected {
+            return Err(publication_unconfirmed(
                 "Media output is not the retained verified object",
             ));
         }
-        let actual = files::identity(path, &CancellationToken::new())?;
+        let actual = target.identity_with_limit(&CancellationToken::new(), expected)?;
         if actual != publication.identity {
-            return Err(DomainError::new(
-                "PUBLICATION_UNCONFIRMED",
+            return Err(publication_unconfirmed(
                 "Media output bytes differ from the durable fence",
             ));
         }
+        proof.revalidate()?;
+        target.revalidate()?;
         claims.revalidate()?;
         parent.revalidate()?;
         Ok(finish(actual, publication.verified))
     }
 
     pub(super) fn reconcile_media(&self, job: &MediaJobV1) -> Result<()> {
-        let confirmed = self
-            .confirmed_media_publication(
-                &job.id,
-                &job.output.output,
-                &job.output.parent,
-                |actual, verification| {
-                    self.store.media_published(&job.id, actual, verification)?;
-                    Ok(())
-                },
-            )
-            .flatten();
-        if let Err(error) = confirmed {
-            self.store.update_media_job(&job.id, |job| {
-                job.state = MediaJobState::Interrupted;
-                job.error = Some(error);
+        let confirmation = self.confirmed_media_publication(
+            &job.id,
+            &job.output.output,
+            &job.output.parent,
+            |actual, verification| {
+                self.store.media_published(&job.id, actual, verification)?;
                 Ok(())
-            })?;
+            },
+        );
+        match confirmation {
+            Ok(completion) => completion,
+            Err(error) if error.code == "PUBLICATION_UNCONFIRMED" => self
+                .store
+                .update_media_job(&job.id, |job| {
+                    job.state = MediaJobState::Interrupted;
+                    job.error = Some(error);
+                    Ok(())
+                })
+                .map(|_| ()),
+            Err(error) => Err(error),
         }
-        Ok(())
+        .map_err(defer_publication_recovery)
     }
 }

@@ -5,7 +5,7 @@ impl Service {
     pub(super) fn schedule(self: &Arc<Self>, id: String) -> Result<()> {
         let token = CancellationToken::new();
         let mut tokens = self.cancellations.lock().map_err(|_| lock_error())?;
-        if tokens.contains_key(&id) {
+        if tokens.contains_key(&id) || self.has_joined_media_settlement(&id)? {
             return Ok(());
         }
         tokens.insert(id.clone(), token);
@@ -13,6 +13,9 @@ impl Service {
         if self.dispatcher.try_send(id.clone()).is_err() {
             tokens.remove(&id);
             self.pending.fetch_sub(1, Ordering::AcqRel);
+            if !self.dispatcher.is_closed() {
+                self.request_dispatch_recovery();
+            }
             return Err(DomainError::new(
                 "RESOURCE_LIMIT",
                 "Fixed job dispatcher is at capacity",

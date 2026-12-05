@@ -1,6 +1,6 @@
 //! Revalidate the authoritative project and original-file bindings for mixed work.
 use super::*;
-use crate::runtime::projects::HeldSource;
+use crate::runtime::{media_jobs::defer_publication_recovery, projects::HeldSource};
 use nw_domain::{
     media::{
         BoundSource, CapturedOccurrence, MediaPlanV2, MixedReview, MuxedCaptions, OccurrenceSource,
@@ -325,12 +325,9 @@ impl Service {
             retained_buffer_bytes: retained.to_string(),
             source_count: originals.sources.len(),
         };
-        let _guard = self.mutation.lock().map_err(|_| lock_error())?;
-        if cancel.is_cancelled() {
-            return Err(DomainError::new(
-                "CANCELLED",
-                "Mixed rendering was cancelled before acceptance",
-            ));
+        let acceptance = self.mutation.lock().map_err(|_| lock_error())?;
+        if let Some(replay) = self.refresh_acceptance(&context, &request, &cancel, &acceptance)? {
+            return Ok(replay);
         }
         if self.pending.load(Ordering::Acquire) >= execution::MAX_QUEUE {
             return Err(DomainError::new(
@@ -600,7 +597,10 @@ impl Service {
     }
 
     pub(in crate::runtime) fn reconcile_mixed_job(&self, job: &MediaJobV2) -> Result<()> {
-        let accepted = self.store.inspect_mixed_execution(&job.id)?;
+        let accepted = self
+            .store
+            .inspect_mixed_execution(&job.id)
+            .map_err(defer_publication_recovery)?;
         let confirmed = self.confirmed_media_publication(
             &job.id,
             &job.output,
@@ -611,11 +611,15 @@ impl Service {
                 Ok(())
             },
         );
-        confirmed.unwrap_or_else(|error| {
-            self.store
-                .advance_mixed_job(&job.id, MediaJobState::Interrupted, Some(error))?;
-            Ok(())
-        })
+        match confirmed {
+            Ok(completion) => completion,
+            Err(error) if error.code == "PUBLICATION_UNCONFIRMED" => self
+                .store
+                .advance_mixed_job(&job.id, MediaJobState::Interrupted, Some(error))
+                .map(|_| ()),
+            Err(error) => Err(error),
+        }
+        .map_err(defer_publication_recovery)
     }
 
     pub(in crate::runtime) fn recover_mixed_job(&self, job: &MediaJobV2) -> Result<()> {

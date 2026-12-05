@@ -9,6 +9,7 @@ use lifecycle::{
 };
 
 pub(super) async fn actual_http_checks_host_origin_bearer_and_profile() {
+    http_routes::handler_timeout_keeps_its_json_body().await;
     let data = tempfile::tempdir().unwrap();
     let service = Service::open(data.path().to_owned(), None).await.unwrap();
     let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))

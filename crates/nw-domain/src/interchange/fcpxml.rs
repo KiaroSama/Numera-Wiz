@@ -358,6 +358,9 @@ pub fn import(input: OtioImportInput) -> Result<ImportedOtio> {
         }
         let start = match time_attr(clip, "offset")? {
             Some(offset) => offset.checked_sub(origin)?,
+            None if version == "1.10" && clip.name == "asset-clip" => {
+                Rational::ZERO.checked_sub(origin)?
+            }
             None => cursor,
         };
         let asset = if clip.name == "asset-clip" {

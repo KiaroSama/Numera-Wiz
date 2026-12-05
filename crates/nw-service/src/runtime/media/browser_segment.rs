@@ -547,7 +547,8 @@ impl Service {
                 .ok_or_else(DomainError::object_not_found)?;
             (entry.segment.clone(), entry.authority.clone())
         };
-        match &authority {
+        // Keep program authorization and the exact cached lease aligned at handoff.
+        let _delivery = match &authority {
             SegmentAuthority::Source {
                 asset_id,
                 sha256,
@@ -570,13 +571,34 @@ impl Service {
                     &CancellationToken::new(),
                 )?;
                 stamp.revalidate()?;
+                None
             }
             SegmentAuthority::Program { .. } => {
-                let _delivery = self.mutation.lock().map_err(|_| lock_error())?;
+                let delivery = self.mutation.lock().map_err(|_| lock_error())?;
                 self.recheck_program_capture(context, &authority)?;
+                Some(delivery)
             }
-        }
+        };
+        self.revalidate_browser_segment_lease(context, id, &segment)?;
         Ok(segment)
+    }
+
+    pub fn revalidate_browser_segment_lease(
+        &self,
+        context: &Context,
+        id: &str,
+        segment: &Arc<nw_engine::BrowserSegment>,
+    ) -> Result<()> {
+        let segments = self.browser_segments.lock().map_err(|_| lock_error())?;
+        segments
+            .get(id)
+            .filter(|entry| {
+                entry.owned_by(context)
+                    && Instant::now() < entry.expires
+                    && Arc::ptr_eq(&entry.segment, segment)
+            })
+            .ok_or_else(DomainError::object_not_found)?;
+        Ok(())
     }
 }
 

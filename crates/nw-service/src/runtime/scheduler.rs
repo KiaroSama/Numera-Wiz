@@ -1,6 +1,41 @@
 //! One fixed dispatcher consumes accepted durable work without one waiting task per job.
 use super::*;
 use nw_domain::media_execution::{MediaJobState, StoredJob};
+use std::time::Duration;
+
+mod settlement;
+pub(super) use settlement::JoinedMediaSettlement;
+
+const RETRY_DELAY: Duration = Duration::from_millis(50);
+const MAX_RETRY_DELAY: Duration = Duration::from_secs(1);
+
+#[derive(Default)]
+struct QueueRecovery {
+    after: Option<String>,
+    revisit: bool,
+    uploads_recovered: bool,
+}
+
+enum QueueStep {
+    Finished,
+    Continue,
+    Retry,
+}
+
+fn recovery_retryable(error: &DomainError) -> bool {
+    error.retryable
+        || matches!(
+            error.code.as_str(),
+            "STORAGE_ERROR" | "FILESYSTEM_ERROR" | "WORKER_FAILED" | "OWNER_BUSY"
+        )
+}
+
+#[cfg(test)]
+pub(super) const FAIL_HANDOFF: u64 = 1;
+#[cfg(test)]
+const FAIL_PAGE: u64 = 2;
+#[cfg(test)]
+const FAIL_INSPECTION: u64 = 4;
 
 pub(super) fn process_lifetime_uncertain(error: &DomainError) -> bool {
     matches!(
@@ -27,20 +62,6 @@ fn media_failure_state(state: MediaJobState, error: &DomainError) -> MediaJobSta
 }
 
 impl Service {
-    fn finish_mixed_dispatch(&self, id: &str, settle: impl FnOnce() -> Result<()>) -> Result<()> {
-        let _guard = self.mutation.lock().map_err(|_| lock_error())?;
-        let settlement = settle();
-        let cancellation_cleanup = self
-            .cancellations
-            .lock()
-            .map(|mut cancellations| {
-                let _ = cancellations.remove(id);
-            })
-            .map_err(|_| lock_error());
-        let _ = self.events.send(id.to_owned());
-        settlement.and(cancellation_cleanup)
-    }
-
     pub(super) fn quarantine_execution(&self) {
         if !self.execution_quarantined.swap(true, Ordering::AcqRel) {
             // Keep one job-wide reservation after the ordinary Pending guard is
@@ -53,28 +74,124 @@ impl Service {
         }
     }
 
-    pub(super) fn resume_dispatcher(self: &Arc<Self>) -> Result<()> {
+    pub(super) fn request_dispatch_recovery(&self) {
+        self.dispatcher_recovering.store(true, Ordering::Release);
+        self.dispatch_recovery_wake.notify_one();
+    }
+
+    pub(super) fn start_dispatch_recovery(service: &Arc<Self>, mut uploads_recovered: bool) {
+        let weak = Arc::downgrade(service);
+        let wake = service.dispatch_recovery_wake.clone();
+        tokio::spawn(async move {
+            let mut retry_at = tokio::time::Instant::now();
+            while weak.strong_count() != 0 {
+                if tokio::time::timeout(Duration::from_secs(1), wake.notified())
+                    .await
+                    .is_err()
+                {
+                    if let Some(service) = weak.upgrade()
+                        && service.has_media_retries()
+                    {
+                        retry_at = tokio::time::Instant::now() + MAX_RETRY_DELAY;
+                        if let Err(error) =
+                            tokio::task::spawn_blocking(move || service.retry_joined_media()).await
+                        {
+                            tracing::error!(%error, "Media settlement retry worker failed");
+                        }
+                    }
+                    continue;
+                }
+                let mut scan = QueueRecovery {
+                    uploads_recovered,
+                    ..QueueRecovery::default()
+                };
+                let mut delay = RETRY_DELAY;
+                loop {
+                    let Some(service) = weak.upgrade() else {
+                        return;
+                    };
+                    service.dispatcher_recovering.store(true, Ordering::Release);
+                    let retry_due = tokio::time::Instant::now() >= retry_at;
+                    if retry_due {
+                        retry_at = tokio::time::Instant::now() + MAX_RETRY_DELAY;
+                    }
+                    let step = tokio::task::spawn_blocking(move || {
+                        if retry_due {
+                            service.retry_joined_media();
+                        }
+                        let step = service.reconcile_queue_page(&mut scan);
+                        (scan, step)
+                    })
+                    .await;
+                    let step = match step {
+                        Ok((progress, result)) => {
+                            uploads_recovered = progress.uploads_recovered;
+                            scan = progress;
+                            result
+                        }
+                        Err(error) => {
+                            scan = QueueRecovery {
+                                uploads_recovered,
+                                ..QueueRecovery::default()
+                            };
+                            Err(DomainError::new("WORKER_FAILED", error.to_string()))
+                        }
+                    };
+                    match step {
+                        Ok(QueueStep::Finished) => break,
+                        Ok(QueueStep::Continue) => tokio::task::yield_now().await,
+                        outcome => {
+                            if let Err(error) = outcome {
+                                tracing::warn!(code=%error.code, "Accepted dispatch recovery remains deferred");
+                                if !recovery_retryable(&error) {
+                                    break;
+                                }
+                            }
+                            tokio::time::sleep(delay).await;
+                            delay = delay.saturating_mul(2).min(MAX_RETRY_DELAY);
+                        }
+                    }
+                }
+                if let Some(service) = weak.upgrade() {
+                    service
+                        .dispatcher_recovering
+                        .store(false, Ordering::Release);
+                }
+            }
+        });
+    }
+
+    pub(super) fn resume_dispatcher(
+        self: &Arc<Self>,
+        uploads_recovered: &mut bool,
+    ) -> Result<bool> {
         if !self.dispatcher_ready.load(Ordering::Acquire)
             || self.execution_quarantined.load(Ordering::Acquire)
+            || self.dispatcher.is_closed()
+            || self.store.pending_migration()?.is_some()
+            || self.store.pending_media_maintenance()?
         {
-            return Ok(());
+            return Ok(false);
         }
-        if self.store.pending_migration()?.is_some() || self.store.pending_media_maintenance()? {
-            return Ok(());
-        }
+        let _admission = self.ordinary_admission()?;
         let receiver = self
             .dispatcher_receiver
             .lock()
             .map_err(|_| lock_error())?
             .take();
         let Some(receiver) = receiver else {
-            return Ok(());
+            return Ok(true);
         };
         // No await separates taking the receiver from restoring it or handing it
         // to the fixed dispatcher. Caller cancellation cannot drop this ownership.
         let recovered = (|| {
             let _guard = self.mutation.lock().map_err(|_| lock_error())?;
-            self.recover_uploads()?;
+            if !*uploads_recovered {
+                self.recover_uploads()?;
+                *uploads_recovered = true;
+            }
+            #[cfg(test)]
+            self.dispatch_fault(FAIL_HANDOFF)?;
             self.recover()
         })();
         if let Err(error) = recovered {
@@ -83,16 +200,65 @@ impl Service {
         }
         if self.execution_quarantined.load(Ordering::Acquire) {
             *self.dispatcher_receiver.lock().map_err(|_| lock_error())? = Some(receiver);
-            return Ok(());
+            return Ok(false);
         }
         Self::start_dispatcher(self, receiver);
-        self.store.visit_executions(|job| {
-            if job.queued() {
-                self.schedule(job.id().to_owned())?;
-            }
-            Ok(())
-        })
+        Ok(true)
     }
+
+    fn reconcile_queue_page(self: &Arc<Self>, scan: &mut QueueRecovery) -> Result<QueueStep> {
+        if !self.resume_dispatcher(&mut scan.uploads_recovered)? {
+            return Ok(QueueStep::Finished);
+        }
+        let _admission = self.ordinary_admission()?;
+        let _guard = self.mutation.lock().map_err(|_| lock_error())?;
+        #[cfg(test)]
+        self.dispatch_fault(FAIL_PAGE)?;
+        let ids = self.store.execution_ids_after(scan.after.as_deref())?;
+        if ids.is_empty() {
+            scan.after = None;
+            return if std::mem::take(&mut scan.revisit) {
+                Ok(QueueStep::Retry)
+            } else {
+                Ok(QueueStep::Finished)
+            };
+        }
+        for id in ids {
+            if self.execution_quarantined.load(Ordering::Acquire) || self.dispatcher.is_closed() {
+                return Ok(QueueStep::Finished);
+            }
+            match self.store.execution_is_queued(&id) {
+                Ok(true) => {
+                    if let Err(error) = self.schedule(id.clone()) {
+                        if error.code != "RESOURCE_LIMIT" {
+                            return Err(error);
+                        }
+                        return Ok(QueueStep::Retry);
+                    }
+                }
+                Ok(false) => {}
+                Err(error) if error.code == "OBJECT_NOT_FOUND" => {}
+                Err(error) => {
+                    tracing::warn!(code=%error.code, job_id=%id, "Retained job cannot enter dispatch");
+                    scan.revisit |= recovery_retryable(&error);
+                }
+            }
+            scan.after = Some(id);
+        }
+        Ok(QueueStep::Continue)
+    }
+
+    #[cfg(test)]
+    fn dispatch_fault(&self, flag: u64) -> Result<()> {
+        if self.dispatch_faults.fetch_and(!flag, Ordering::AcqRel) & flag != 0 {
+            return Err(DomainError::new(
+                "STORAGE_ERROR",
+                "Injected dispatcher storage failure",
+            ));
+        }
+        Ok(())
+    }
+
     pub(super) fn start_dispatcher(
         service: &Arc<Self>,
         mut receiver: tokio::sync::mpsc::Receiver<String>,
@@ -103,7 +269,7 @@ impl Service {
                 let Some(service) = weak.upgrade() else {
                     break;
                 };
-                let _pending = Pending(service.pending.clone());
+                let pending = Pending(service.pending.clone());
                 let token = match service.cancellations.lock() {
                     Ok(tokens) => tokens.get(&id).cloned(),
                     Err(_) => None,
@@ -117,11 +283,39 @@ impl Service {
                 };
                 let inspect = service.clone();
                 let job_id = id.clone();
-                let kind =
-                    tokio::task::spawn_blocking(move || inspect.store.inspect_execution(&job_id))
-                        .await;
+                let inspected = tokio::task::spawn_blocking(move || {
+                    #[cfg(test)]
+                    inspect.dispatch_fault(FAIL_INSPECTION)?;
+                    let job = inspect.store.inspect_execution(&job_id)?;
+                    if job.id() != job_id {
+                        return Err(DomainError::new(
+                            "INVALID_RECORD",
+                            "Dispatch job identity differs from its queue key",
+                        ));
+                    }
+                    Ok(job)
+                })
+                .await
+                .map_err(|error| DomainError::new("WORKER_FAILED", error.to_string()))
+                .flatten();
+                let kind = match inspected {
+                    Ok(job) => job,
+                    Err(error) => {
+                        if let Ok(mut tokens) = service.cancellations.lock() {
+                            tokens.remove(&id);
+                        }
+                        tracing::error!(code=%error.code, job_id=%id, "Retained queued job failed closed during dispatch");
+                        drop(permit);
+                        drop(pending);
+                        if recovery_retryable(&error) {
+                            service.request_dispatch_recovery();
+                        }
+                        continue;
+                    }
+                };
+                let mixed = matches!(&kind, StoredJob::MediaV2(_));
                 match kind {
-                    Ok(Ok(StoredJob::Legacy(job))) => {
+                    StoredJob::Legacy(job) => {
                         let required_nvidia = nvidia::required_device(&job.plan).is_some();
                         if service
                             .run_legacy_scheduled(id, token, required_nvidia)
@@ -131,98 +325,23 @@ impl Service {
                             break;
                         }
                     }
-                    Ok(Ok(StoredJob::MediaV1(_))) => {
-                        let outcome = service.run_media_job(&id, token).await;
+                    StoredJob::MediaV1(_) | StoredJob::MediaV2(_) => {
+                        let outcome = if mixed {
+                            service.run_mixed_job(&id, token).await
+                        } else {
+                            service.run_media_job(&id, token).await
+                        };
                         let uncertain = outcome.as_ref().is_err_and(process_lifetime_uncertain);
                         if uncertain {
                             service.quarantine_execution();
                             permit.forget();
                         }
-                        let finish = service.clone();
-                        let _ = tokio::task::spawn_blocking(move || {
-                            let _guard = finish.mutation.lock().map_err(|_| lock_error())?;
-                            let StoredJob::MediaV1(job) = finish.store.inspect_execution(&id)?
-                            else {
-                                return Err(DomainError::new(
-                                    "INVALID_RECORD",
-                                    "Media dispatcher identity changed",
-                                ));
-                            };
-                            if job.state == MediaJobState::Publishing && !uncertain {
-                                finish.reconcile_media(&job)?;
-                            } else if !job.state.terminal() {
-                                finish.store.update_media_job(&id, |job| {
-                                    let error = outcome.err().unwrap_or_else(|| {
-                                        DomainError::new(
-                                            "VERIFICATION_REQUIRED",
-                                            "Media engine ended without a verified publication",
-                                        )
-                                    });
-                                    job.state = media_failure_state(job.state, &error);
-                                    job.error = Some(error);
-                                    Ok(())
-                                })?;
-                            }
-                            finish
-                                .cancellations
-                                .lock()
-                                .map_err(|_| lock_error())?
-                                .remove(&id);
-                            let _ = finish.events.send(id);
-                            Ok::<_, DomainError>(())
-                        })
-                        .await;
+                        service
+                            .finish_joined_media(id, mixed, outcome, uncertain, pending)
+                            .await;
                         if uncertain {
                             break;
                         }
-                    }
-                    Ok(Ok(StoredJob::MediaV2(_))) => {
-                        let outcome = service.run_mixed_job(&id, token).await;
-                        let uncertain = outcome.as_ref().is_err_and(process_lifetime_uncertain);
-                        if uncertain {
-                            service.quarantine_execution();
-                            permit.forget();
-                        }
-                        let finish = service.clone();
-                        let finished = tokio::task::spawn_blocking(move || {
-                            finish.finish_mixed_dispatch(&id, || {
-                                let job = finish.store.inspect_mixed_execution(&id)?.job;
-                                if job.state == MediaJobState::Publishing && !uncertain {
-                                    finish.reconcile_mixed_job(&job)?;
-                                } else if !job.state.terminal()
-                                    && job.state != MediaJobState::Publishing
-                                {
-                                    let error = outcome.err().unwrap_or_else(|| {
-                                        DomainError::new(
-                                            "VERIFICATION_REQUIRED",
-                                            "Mixed renderer finished without a verified publication",
-                                        )
-                                    });
-                                    let state = media_failure_state(job.state, &error);
-                                    finish.store.advance_mixed_job(&id, state, Some(error))?;
-                                }
-                                Ok(())
-                            })
-                        })
-                        .await;
-                        if let Ok(Err(error)) = finished {
-                            tracing::error!(code = %error.code, "Mixed execution settlement remains retained");
-                        }
-                        if uncertain {
-                            break;
-                        }
-                    }
-                    Ok(Err(error)) => {
-                        if let Ok(mut tokens) = service.cancellations.lock() {
-                            tokens.remove(&id);
-                        }
-                        tracing::error!(code=%error.code, job_id=%id, "Retained queued job failed closed during dispatch");
-                    }
-                    Err(error) => {
-                        if let Ok(mut tokens) = service.cancellations.lock() {
-                            tokens.remove(&id);
-                        }
-                        tracing::error!(job_id=%id, %error, "Job dispatcher worker failed");
                     }
                 }
             }
@@ -262,37 +381,31 @@ fn exercise_confirmed_publication_deferred_write(service: &Service) {
     };
     let key = format!("publication/{id}/output");
     service.store.put(&key, &fence).unwrap();
-    assert!(
-        service
-            .cancellations
-            .lock()
-            .unwrap()
-            .insert(id.clone(), CancellationToken::new())
-            .is_none()
-    );
-    let mut events = service.events.subscribe();
-    let error = service
-        .finish_mixed_dispatch(&id, || {
-            service.confirmed_media_publication(
-                &id,
-                &fence.output,
-                &parent,
-                |actual, verified| {
-                    assert_eq!(actual, fence.identity);
-                    assert_eq!(verified, fence.verified);
-                    let contender = Destination::reviewed(&output, &parent).unwrap();
-                    let blocked = DestinationClaims::try_acquire(vec![contender])
-                        .err()
-                        .unwrap();
-                    assert_eq!(blocked.code, "PUBLICATION_BUSY");
-                    Err(DomainError::new("STORAGE_ERROR", "Completion write failed"))
-                },
-            )?
+    let contender = Destination::reviewed(&output, &parent).unwrap();
+    let claim = DestinationClaims::try_acquire(vec![contender]).unwrap();
+    let unknown = service
+        .confirmed_media_publication(&id, &fence.output, &parent, |_, _| {
+            panic!("Contended evidence must never reach the completion write")
         })
         .unwrap_err();
+    assert_eq!(unknown.code, "PUBLICATION_BUSY");
+    assert!(unknown.retryable);
+    drop(claim);
+
+    let error = service
+        .confirmed_media_publication(&id, &fence.output, &parent, |actual, verified| {
+            assert_eq!(actual, fence.identity);
+            assert_eq!(verified, fence.verified);
+            let contender = Destination::reviewed(&output, &parent).unwrap();
+            let blocked = DestinationClaims::try_acquire(vec![contender])
+                .err()
+                .unwrap();
+            assert_eq!(blocked.code, "PUBLICATION_BUSY");
+            Err(DomainError::new("STORAGE_ERROR", "Completion write failed"))
+        })
+        .unwrap()
+        .unwrap_err();
     assert_eq!(error.code, "STORAGE_ERROR");
-    assert!(!service.cancellations.lock().unwrap().contains_key(&id));
-    assert_eq!(events.try_recv().unwrap(), id);
     let retained: Publication = service.store.get(&key).unwrap().unwrap();
     assert!(!retained.published);
     assert_eq!(retained.identity, fence.identity);
@@ -312,11 +425,124 @@ fn exercise_confirmed_publication_deferred_write(service: &Service) {
         })
         .unwrap_err();
     assert_eq!(error.code, "PUBLICATION_UNCONFIRMED");
-    assert_eq!(std::fs::read(output).unwrap().as_slice(), bytes);
+    assert_eq!(std::fs::read(&output).unwrap().as_slice(), bytes);
+    std::fs::remove_file(output).unwrap();
+    let absent = service
+        .confirmed_media_publication(&id, &fence.output, &parent, |_, _| {
+            panic!("An absent output must never reach the completion write")
+        })
+        .unwrap_err();
+    assert_eq!(absent.code, "PUBLICATION_UNCONFIRMED");
+
+    let check_parent = |path: &Path| {
+        let output = files::path_text(&path.join("output.mkv")).unwrap();
+        let error = service
+            .confirmed_media_publication(&id, &output, &parent, |_, _| {
+                panic!("An invalid parent must never reach the completion write")
+            })
+            .unwrap_err();
+        assert_eq!(error.code, "PUBLICATION_UNCONFIRMED");
+    };
+    check_parent(&directory.join("absent parent"));
+    check_parent(&proof);
+    check_parent(&proof.join("blocked child"));
+    #[cfg(unix)]
+    {
+        let alias = directory.join("ancestor alias");
+        std::os::unix::fs::symlink(&directory, &alias).unwrap();
+        check_parent(&alias.join(staging.file_name().unwrap()));
+    }
+    let ambiguous = super::media_jobs::defer_publication_recovery(DomainError::new(
+        "TARGET_CHANGED",
+        "A held output parent could not be revalidated",
+    ));
+    assert_eq!(ambiguous.code, "TARGET_CHANGED");
+    assert!(ambiguous.retryable && recovery_retryable(&ambiguous));
+}
+
+#[cfg(test)]
+async fn exercise_live_queue_recovery() {
+    let (_root, service, profile, request, _) = super::tests::preflight_fixture().await;
+    let plan_id = request.params["plan_id"].as_str().unwrap();
+    let plan: Plan = service
+        .store
+        .get(&format!("plan/{plan_id}"))
+        .unwrap()
+        .unwrap();
+    let job = |id: &str, state| Job {
+        native_nvidia_closure: None,
+        remux_progress: None,
+        progress: None,
+        file_times: None,
+        id: id.into(),
+        creator: profile.principal.clone(),
+        plan: plan.clone(),
+        state,
+        prepared_argv: None,
+        prepared_stages: Vec::new(),
+        owned_staging: None,
+        artifact: None,
+        verification: None,
+        error: None,
+    };
+    let live = job("live-publisher", JobState::Publishing);
+    let running = job("live-runner", JobState::Running);
+    let queued = job("retained-queued", JobState::Queued);
+    let mut events = service.events.subscribe();
+    {
+        let _guard = service.mutation.lock().unwrap();
+        // This fixture lacks execution authorization, so retry reaches dispatch but
+        // stops at the existing authority check before launching a process.
+        service
+            .dispatch_faults
+            .store(FAIL_PAGE | FAIL_INSPECTION, Ordering::Release);
+        // Cross a page boundary and keep the publisher under its original owner.
+        for index in 0..32 {
+            let id = format!("closed-{index:02}");
+            service
+                .store
+                .put(&format!("job/{id}"), &job(&id, JobState::Cancelled))
+                .unwrap();
+        }
+        service.store.put("job/live-publisher", &live).unwrap();
+        service.store.put("job/live-runner", &running).unwrap();
+        service.store.put("job/retained-queued", &queued).unwrap();
+    }
+    service.request_dispatch_recovery();
+    let settled = tokio::time::timeout(Duration::from_secs(5), events.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(settled, queued.id);
+    let committed = service.store.inspect_job(&queued.id).unwrap();
+    assert_eq!(committed.state, JobState::Failed);
+    assert_eq!(committed.error.unwrap().code, "PERMISSION_DENIED");
+    assert_eq!(
+        service.store.inspect_job(&live.id).unwrap().state,
+        JobState::Publishing
+    );
+    assert_eq!(
+        service.store.inspect_job(&running.id).unwrap().state,
+        JobState::Running
+    );
+    assert_eq!(service.dispatch_faults.load(Ordering::Acquire), 0);
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while service.busy() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(service.cancellations.lock().unwrap().is_empty());
+    assert!(matches!(
+        events.try_recv(),
+        Err(broadcast::error::TryRecvError::Empty)
+    ));
 }
 
 #[cfg(test)]
 pub(super) async fn exercise_uncertain_cancellation() {
+    exercise_live_queue_recovery().await;
     for code in [
         "TREE_TERMINATION_UNCERTAIN",
         "PROCESS_WAIT_FAILED",
@@ -348,6 +574,7 @@ pub(super) async fn exercise_uncertain_cancellation() {
         .await
         .unwrap();
     exercise_confirmed_publication_deferred_write(&service);
+    settlement::exercise_joined_retry_custody(&service).await;
     let scope = service
         .store
         .issue_scope(&service.owner().principal, service.clock.now().unwrap())

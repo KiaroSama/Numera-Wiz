@@ -208,22 +208,27 @@ impl Service {
                 "Refresh the project before opening its marker snapshot",
             ));
         }
-        if let Some(id) = &query.replacement
-            && cache.projects.get(id).is_some_and(|ticket| {
-                ticket.principal == context.principal
-                    && ticket.profile == context.profile
-                    && ticket.project_id == reference.id
-                    && (!query.marker_snapshot || ticket.marker_snapshot)
-            })
-        {
-            cache.projects.remove(id);
-        }
+        // Credit the eligible retirement while its cursor and MVCC read remain live.
+        let replacement = query.replacement.as_deref().and_then(|id| {
+            cache
+                .projects
+                .get(id)
+                .filter(|ticket| {
+                    ticket.owned_by(context)
+                        && ticket.project_id == reference.id
+                        && (!query.marker_snapshot || ticket.marker_snapshot)
+                })
+                .map(|ticket| (id, ticket.bytes()))
+        });
+        let retiree = replacement.map(|(id, _)| id);
+        let retired_count = usize::from(retiree.is_some());
+        let retained_bytes = cache.bytes() - replacement.map_or(0, |(_, bytes)| bytes);
         let existing = cache
             .projects
             .iter()
-            .find(|(_, ticket)| {
-                ticket.principal == context.principal
-                    && ticket.profile == context.profile
+            .find(|(id, ticket)| {
+                Some(id.as_str()) != retiree
+                    && ticket.owned_by(context)
                     && ticket.policy_revision == policy_revision
                     && ticket.project_id == reference.id
                     && ticket.project_revision == desired
@@ -232,7 +237,7 @@ impl Service {
             })
             .map(|(id, _)| id.clone());
         if let Some(id) = existing {
-            if cache.bytes() + captured.bytes + MAX_PAGE_BYTES > MAX_GLOBAL_BYTES {
+            if retained_bytes + captured.bytes + MAX_PAGE_BYTES > MAX_GLOBAL_BYTES {
                 return Err(domain::limit("Global snapshot metadata budget reached"));
             }
             let ticket = cache.projects.get_mut(&id).ok_or_else(expired)?;
@@ -269,6 +274,9 @@ impl Service {
                 cancel,
             )?;
             ticket.query_bindings.insert(binding, captured);
+            if let Some(retiree) = retiree {
+                cache.projects.remove(retiree);
+            }
             return Ok(response);
         }
         if desired != current.header().revision {
@@ -277,8 +285,8 @@ impl Service {
                 "Requested project revision has no live captured ticket",
             ));
         }
-        if cache.count() >= MAX_SNAPSHOTS
-            || cache.principal_count(&context.principal) >= MAX_PER_PRINCIPAL
+        if cache.count() - retired_count >= MAX_SNAPSHOTS
+            || cache.principal_count(&context.principal) - retired_count >= MAX_PER_PRINCIPAL
         {
             return Err(domain::limit(
                 "Active snapshot lease quota reached; replace or reuse a captured project snapshot",
@@ -304,7 +312,7 @@ impl Service {
             query_bindings: BTreeMap::from([(binding.clone(), captured)]),
             generation_bytes: self.store.project_generation_bytes()?,
         };
-        if cache.bytes() + ticket.bytes() + MAX_PAGE_BYTES > MAX_GLOBAL_BYTES {
+        if retained_bytes + ticket.bytes() + MAX_PAGE_BYTES > MAX_GLOBAL_BYTES {
             return Err(domain::limit(
                 "Global snapshot serialization/metadata budget reached",
             ));
@@ -336,6 +344,9 @@ impl Service {
             created,
             cancel,
         )?;
+        if let Some(retiree) = retiree {
+            cache.projects.remove(retiree);
+        }
         cache.projects.insert(id, ticket);
         Ok(response)
     }

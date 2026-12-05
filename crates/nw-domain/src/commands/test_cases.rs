@@ -75,6 +75,72 @@ fn finite_input_descriptor_vocabularies() {
             == Some("label"),
         "R1_FINITE_INSPECT_SORT_DEFAULT_CHANGED"
     );
+    inspect_adjacency_schema(&project.params_schema, &sequence.params_schema);
+}
+
+fn inspect_adjacency_schema(project: &Value, sequence: &Value) {
+    use crate::projects::views::InspectInput;
+    use serde_json::json;
+
+    let branches = finite_input_node(project, project)["oneOf"]
+        .as_array()
+        .unwrap();
+    assert_eq!(
+        finite_input_property(project, "include_adjacent")["type"],
+        "boolean"
+    );
+    for (projection, restriction) in [
+        ("summary", Some(json!({"const":false}))),
+        ("entity", None),
+        ("bin_page", Some(json!({"const":false}))),
+    ] {
+        let branch = branches
+            .iter()
+            .find(|branch| branch["properties"]["projection"]["const"] == projection)
+            .unwrap();
+        assert_eq!(
+            branch["properties"].get("include_adjacent"),
+            restriction.as_ref()
+        );
+        assert!(
+            !branch["required"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .any(|field| field == "include_adjacent")
+        );
+    }
+    let sequence = finite_input_node(sequence, sequence);
+    assert!(sequence["properties"].get("include_adjacent").is_none());
+    assert_eq!(
+        sequence["then"]["properties"]["projection"]["const"],
+        "marker_page"
+    );
+    assert_eq!(sequence["then"]["required"], json!(["revision"]));
+
+    let id = "11111111-1111-4111-8111-111111111111";
+    for (params, adjacent) in [
+        (json!({"projection":"summary"}), false),
+        (
+            json!({"projection":"bin_page","bin_id":id,"include_adjacent":false}),
+            false,
+        ),
+        (
+            json!({"projection":"entity","entity_id":id,"include_adjacent":true}),
+            true,
+        ),
+    ] {
+        assert_eq!(
+            parse::<InspectInput>(params).unwrap().include_adjacent,
+            adjacent
+        );
+    }
+    assert!(
+        parse::<InspectInput>(
+            json!({"projection":"entity","entity_id":id,"include_adjacent":null})
+        )
+        .is_err()
+    );
 }
 
 fn rgb_arithmetic_wire_and_schema_are_closed() {

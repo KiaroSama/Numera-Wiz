@@ -220,8 +220,13 @@ impl Service {
             dispatcher,
             dispatcher_receiver: Mutex::new(Some(receiver)),
             dispatcher_ready: std::sync::atomic::AtomicBool::new(false),
+            dispatcher_recovering: std::sync::atomic::AtomicBool::new(false),
+            dispatch_recovery_wake: Arc::new(Notify::new()),
+            #[cfg(test)]
+            dispatch_faults: AtomicU64::new(0),
             execution_quarantined: std::sync::atomic::AtomicBool::new(false),
             cancellations: Mutex::new(HashMap::new()),
+            media_settlements: Mutex::new(VecDeque::new()),
             events,
             presentation_events: Mutex::default(),
             #[cfg(test)]
@@ -235,21 +240,35 @@ impl Service {
             || service.store.pending_media_maintenance()?
         {
             service.dispatcher_ready.store(true, Ordering::Release);
+            Self::start_dispatch_recovery(&service, false);
             return Ok(service);
         }
         if application_startup {
             service.initialize_application_media().await?;
         }
         if defer_dispatcher {
+            Self::start_dispatch_recovery(&service, false);
             return Ok(service);
         }
         let dispatcher_stage =
             startup::StageTiming::start(application_startup, "Recover durable dispatcher");
         service.dispatcher_ready.store(true, Ordering::Release);
         let starting = service.clone();
-        tokio::task::spawn_blocking(move || starting.resume_dispatcher())
-            .await
-            .map_err(|error| DomainError::new("RECOVERY_FAILED", error.to_string()))??;
+        let (uploads_recovered, recovery) = tokio::task::spawn_blocking(move || {
+            let mut uploads_recovered = false;
+            let recovery = starting.resume_dispatcher(&mut uploads_recovered);
+            (uploads_recovered, recovery)
+        })
+        .await
+        .map_err(|error| DomainError::new("RECOVERY_FAILED", error.to_string()))?;
+        if let Err(error) = recovery {
+            if !error.retryable {
+                return Err(error);
+            }
+            tracing::warn!(code = %error.code, "Initial dispatch recovery remains deferred");
+        }
+        Self::start_dispatch_recovery(&service, uploads_recovered);
+        service.request_dispatch_recovery();
         drop(dispatcher_stage);
         Ok(service)
     }

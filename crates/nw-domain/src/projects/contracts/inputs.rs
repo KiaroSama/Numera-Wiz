@@ -85,9 +85,9 @@ fn inspect(schema: &mut Value, sequence: bool) {
             "A 1–128 UTF-8 byte case-insensitive display-name substring without controls, for bin_page only."
         );
         schema["oneOf"] = json!([
-            {"properties":{"projection":{"const":"summary"},"entity_id":{"type":"null"},"bin_id":{"type":"null"},"cursor":{"type":"null"},"query":{"type":"null"}}},
+            {"properties":{"projection":{"const":"summary"},"include_adjacent":{"const":false},"entity_id":{"type":"null"},"bin_id":{"type":"null"},"cursor":{"type":"null"},"query":{"type":"null"}}},
             {"required":["entity_id"],"properties":{"projection":{"const":"entity"},"entity_id":{"not":{"type":"null"}},"bin_id":{"type":"null"},"cursor":{"type":"null"},"query":{"type":"null"}}},
-            {"required":["bin_id"],"properties":{"projection":{"const":"bin_page"},"bin_id":{"not":{"type":"null"}},"entity_id":{"type":"null"}}}
+            {"required":["bin_id"],"properties":{"projection":{"const":"bin_page"},"include_adjacent":{"const":false},"bin_id":{"not":{"type":"null"}},"entity_id":{"type":"null"}}}
         ]);
     }
 }

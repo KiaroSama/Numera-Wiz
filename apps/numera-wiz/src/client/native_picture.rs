@@ -221,11 +221,13 @@ impl NativeClient {
                         packet = body.packet(&mut order) => packet?,
                     };
                 }
-                ensure!(
-                    order.next_time() == expected.range.end,
-                    "Native picture stream ended before its last frame"
-                );
-                Ok::<_, anyhow::Error>(())
+                finish_native_picture(
+                    &order,
+                    expected.range.end,
+                    (!input.audio).then_some(&mut picture_clock),
+                    &done,
+                )
+                .await
             }
             .await;
             if result.is_err() {
@@ -413,6 +415,22 @@ async fn wait_for_time(
     Ok(())
 }
 
+async fn finish_native_picture(
+    order: &PacketOrder,
+    end: Rational,
+    silent_position: Option<&mut watch::Receiver<Rational>>,
+    done: &CancellationToken,
+) -> Result<()> {
+    ensure!(
+        order.next_time() == end,
+        "Native picture stream ended before its last frame"
+    );
+    if let Some(position) = silent_position {
+        wait_for_time(position, end, done).await?;
+    }
+    Ok(())
+}
+
 fn live_stream_request(
     client: &reqwest::Client,
     session: &str,
@@ -439,6 +457,99 @@ pub(super) fn verify_live_stream_request_timeouts() {
         assert_eq!(request.url().as_str(), format!("{session}/{track}"));
         assert_eq!(request.timeout(), Some(&Duration::from_secs(155)));
     }
+}
+
+#[cfg(test)]
+pub(super) fn verify_silent_picture_completion() {
+    use nw_domain::{
+        projects::{EntityId, ProjectId, Revision},
+        time::TimeRange,
+    };
+    use std::{
+        future::Future,
+        task::{Context, Poll, Waker},
+    };
+
+    let start = Rational::new(2, 1).unwrap();
+    let duration = Rational::new(1, 4).unwrap();
+    let end = start.checked_add(duration).unwrap();
+    let descriptor = Descriptor {
+        version: 1,
+        session_id: EntityId::parse("00000000-0000-4000-8000-000000000001").unwrap(),
+        generation: 1,
+        project_id: ProjectId::parse("00000000-0000-4000-8000-000000000002").unwrap(),
+        sequence_id: EntityId::parse("00000000-0000-4000-8000-000000000003").unwrap(),
+        revision: Revision(1),
+        range: TimeRange { start, end },
+        format: Format::Rgba8 {
+            width: 1,
+            height: 1,
+            frame_rate: Rational::new(4, 1).unwrap(),
+        },
+    };
+    let missing = PacketOrder::new(descriptor.clone()).unwrap();
+    let mut complete = PacketOrder::new(descriptor.clone()).unwrap();
+    assert_eq!(
+        complete
+            .admit(&Header {
+                generation: descriptor.generation,
+                sequence: 0,
+                pts: start,
+                duration,
+                format: descriptor.format,
+                payload_bytes: 4,
+            })
+            .unwrap(),
+        4
+    );
+    tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap()
+        .block_on(async {
+            let mut context = Context::from_waker(Waker::noop());
+            for stop in [false, true] {
+                let done = CancellationToken::new();
+                let (position, mut clock) = watch::channel(start);
+                let mut finish = std::pin::pin!(finish_native_picture(
+                    &complete,
+                    end,
+                    Some(&mut clock),
+                    &done
+                ));
+                assert!(finish.as_mut().poll(&mut context).is_pending());
+                let middle = Rational::new(17, 8).unwrap();
+                position.send_replace(middle);
+                assert!(finish.as_mut().poll(&mut context).is_pending());
+                if stop {
+                    done.cancel();
+                    assert_eq!(*position.borrow(), middle);
+                } else {
+                    position.send_replace(end);
+                }
+                assert!(matches!(
+                    finish.as_mut().poll(&mut context),
+                    Poll::Ready(Ok(()))
+                ));
+            }
+
+            let done = CancellationToken::new();
+            let (_position, mut clock) = watch::channel(start);
+            let mut truncated = std::pin::pin!(finish_native_picture(
+                &missing,
+                end,
+                Some(&mut clock),
+                &done
+            ));
+            assert!(matches!(
+                truncated.as_mut().poll(&mut context),
+                Poll::Ready(Err(_))
+            ));
+            let mut with_sound = std::pin::pin!(finish_native_picture(&complete, end, None, &done));
+            assert!(matches!(
+                with_sound.as_mut().poll(&mut context),
+                Poll::Ready(Ok(()))
+            ));
+        });
 }
 
 fn delay(time: Rational) -> Result<Duration> {

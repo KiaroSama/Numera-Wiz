@@ -447,6 +447,72 @@ pub(super) fn receipt_and_queued_job_survive_restart_and_replay_precedes_target_
             .code,
         "IDEMPOTENCY_CONFLICT"
     );
+    legacy_acceptance_uses_transaction_time_and_keeps_exact_receipts();
+}
+
+fn legacy_acceptance_uses_transaction_time_and_keeps_exact_receipts() {
+    use nw_domain::access::ExecutionAuthorization;
+    use tokio_util::sync::CancellationToken;
+
+    let root = tempfile::tempdir().unwrap();
+    let store = Store::open(root.path()).unwrap();
+    let request = request(store.issue_scope("alice", 100).unwrap());
+    let mut candidate = job();
+    candidate.plan.expires_at = "102".into();
+    let authorization = ExecutionAuthorization {
+        principal: "alice".into(),
+        profile: None,
+        revision: 0,
+    };
+    let cancel = CancellationToken::new();
+    let submit = |request: &Request, candidate: &Job, now| {
+        store.accept_legacy_job_with_clock(request, candidate, &authorization, &cancel, || Ok(now))
+    };
+    assert_eq!(
+        submit(&request, &candidate, 102).unwrap_err().code,
+        "INVALID_PLAN"
+    );
+    assert!(store.get::<Job>("job/test-job").unwrap().is_none());
+    assert!(
+        store
+            .get::<ExecutionAuthorization>("job-auth/test-job")
+            .unwrap()
+            .is_none()
+    );
+    assert!(store.replay("alice", &request, 102).unwrap().is_none());
+
+    candidate.plan.expires_at = "104".into();
+    let accepted = submit(&request, &candidate, 103).unwrap();
+    assert_eq!(
+        store.inspect_job("test-job").unwrap().state,
+        JobState::Queued
+    );
+    assert_eq!(
+        store
+            .get::<ExecutionAuthorization>("job-auth/test-job")
+            .unwrap()
+            .unwrap()
+            .principal,
+        "alice"
+    );
+
+    cancel.cancel();
+    let mut retry = request.clone();
+    retry.request_id = "expired-cancelled-retry".into();
+    candidate.id = "proposed-job".into();
+    let replay = submit(&retry, &candidate, 105).unwrap();
+    assert_eq!(replay.request_id, retry.request_id);
+    assert_eq!(replay.receipt_id, accepted.receipt_id);
+    assert_eq!(replay.result, accepted.result);
+
+    retry.idempotency_key = Some("cancelled-fresh-acceptance".into());
+    candidate.plan.expires_at = "200".into();
+    assert_eq!(
+        submit(&retry, &candidate, 105).unwrap_err().code,
+        "CANCELLED"
+    );
+    assert!(store.get::<Job>("job/proposed-job").unwrap().is_none());
+    assert!(store.replay("alice", &retry, 105).unwrap().is_none());
 }
 pub(super) fn scope_is_bound_to_principal_root_expiry_and_monotonic_clock() {
     let root = tempfile::tempdir().unwrap();

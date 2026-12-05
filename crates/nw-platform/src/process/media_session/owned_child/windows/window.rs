@@ -453,6 +453,7 @@ impl GuiJob {
                     && started.elapsed() < STARTUP_LIMIT
                     && !self.primary_exited()?
                     && active_desktop(session)
+                    && self.owned_visible_window() == Some(window)
                 {
                     let ready = Instant::now();
                     let startup = ready.duration_since(started);
@@ -460,11 +461,11 @@ impl GuiJob {
                         break;
                     }
                     let startup_ms = startup.as_millis() as u64;
-                    let readback = readback_nonce.and_then(|nonce| {
-                        self.readback(session, root, window, nonce, started, ready)
-                    });
                     let ready_owner_job = readback_nonce.and_then(|nonce| {
                         self.ready_owner_job(session, root, window, nonce, started)
+                    });
+                    let readback = readback_nonce.and_then(|nonce| {
+                        self.readback(session, root, window, nonce, started, ready)
                     });
                     return Ok(Startup::Window {
                         startup_ms,

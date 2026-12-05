@@ -134,7 +134,64 @@ pub(in crate::runtime) async fn browser_delivery_cases(
             assert!(segments.remove(&id).is_some());
         }
     }
+    withheld_segments_stay_unavailable(service, &owner, &authority).await;
     program_delivery_grants(service, project, selection, authority).await;
+}
+
+async fn withheld_segments_stay_unavailable(
+    service: &Arc<Service>,
+    context: &Context,
+    authority: &SegmentAuthority,
+) {
+    for evict in [false, true] {
+        let retained = service
+            .retain_browser_segment(context, fixture_segment(), authority.clone())
+            .unwrap();
+        let id = retained.segment_id;
+        assert_eq!(
+            service.browser_segment_bytes(context, &id).unwrap().bytes,
+            [1, 2]
+        );
+        let (reader, captured) = {
+            let _publication = service.mutation.lock().unwrap();
+            let shared = service.clone();
+            let context = context.clone();
+            let requested_id = id.clone();
+            let reader = tokio::task::spawn_blocking(move || {
+                shared.browser_segment_bytes(&context, &requested_id)
+            });
+            let cutoff = Instant::now() + Duration::from_secs(2);
+            let captured = loop {
+                {
+                    let mut segments = service.browser_segments.lock().unwrap();
+                    let entry = segments.get_mut(&id).unwrap();
+                    // Retention is the only strong reference until delivery captures it.
+                    if Arc::strong_count(&entry.segment) > 1 {
+                        if evict {
+                            segments.remove(&id);
+                        } else {
+                            entry.expires = Instant::now();
+                        }
+                        break true;
+                    }
+                }
+                if Instant::now() >= cutoff {
+                    break false;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            };
+            (reader, captured)
+        };
+        let result = tokio::time::timeout(Duration::from_secs(2), reader)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(
+            captured,
+            "Delivery did not capture its lease while the guard was held"
+        );
+        assert_eq!(result.err().unwrap().code, "OBJECT_NOT_FOUND");
+    }
 }
 
 fn fixture_segment() -> nw_engine::BrowserSegment {

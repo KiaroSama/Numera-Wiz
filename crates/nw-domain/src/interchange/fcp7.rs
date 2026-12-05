@@ -341,6 +341,21 @@ pub fn import(input: OtioImportInput) -> Result<ImportedOtio> {
                 "xmeml requires enabled cuts without links, effects, markers or subframe edits",
             ));
         }
+        if child(item, "compositemode")?
+            .map(text)
+            .transpose()?
+            .is_some_and(|mode| mode != "normal")
+        {
+            return Err(unsupported("xmeml cannot preserve the clip composite mode"));
+        }
+        if let Some(offset) = child(item, "mixedratesoffset")? {
+            let offset = text(offset)?
+                .parse::<i64>()
+                .map_err(|_| invalid("xmeml mixedratesoffset must be an integer"))?;
+            if offset != 0 {
+                return Err(unsupported("xmeml cannot preserve a mixed-rate offset"));
+            }
+        }
         if let Some(offset) = child(item, "subframeoffset")? {
             let offset = text(offset)?
                 .parse::<i64>()

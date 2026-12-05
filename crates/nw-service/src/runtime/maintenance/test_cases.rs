@@ -634,6 +634,9 @@ async fn exercise_true_fresh_and_disconnected_resume() {
             .unwrap();
     }));
     service.dispatcher_ready.store(true, Ordering::Release);
+    service
+        .dispatch_faults
+        .store(super::super::scheduler::FAIL_HANDOFF, Ordering::Release);
     let retained_receipt = service
         .store
         .replay_with_clock(&service.owner().principal, &restoration_replay, || {
@@ -654,6 +657,7 @@ async fn exercise_true_fresh_and_disconnected_resume() {
     release_tx.send(()).unwrap();
     tokio::time::timeout(std::time::Duration::from_secs(5), async {
         while service.dispatcher_receiver.lock().unwrap().is_some()
+            || service.dispatcher_recovering.load(Ordering::Acquire)
             || service.requests.available_permits() != 16
         {
             tokio::task::yield_now().await;
@@ -662,6 +666,7 @@ async fn exercise_true_fresh_and_disconnected_resume() {
     .await
     .unwrap();
     *service.preflight_hook.lock().unwrap() = None;
+    assert_eq!(service.dispatch_faults.load(Ordering::Acquire), 0);
     assert!(
         !service.dispatcher.is_closed(),
         "Caller loss must not drop the retained receiver"

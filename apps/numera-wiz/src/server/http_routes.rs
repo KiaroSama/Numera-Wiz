@@ -216,13 +216,23 @@ async fn authenticate(State(auth): State<Auth>, mut request: Request, next: Next
         130
     };
     let expires = tokio::time::Instant::now() + Duration::from_secs(deadline);
-    let response = match tokio::time::timeout_at(expires, next.run(request)).await {
+    bounded_response(next.run(request), expires, work).await
+}
+
+async fn bounded_response(
+    handler: impl std::future::Future<Output = Response>,
+    expires: tokio::time::Instant,
+    work: Work,
+) -> Response {
+    let response = match tokio::time::timeout_at(expires, handler).await {
         Ok(response) => response,
-        Err(_) => failure(
-            StatusCode::REQUEST_TIMEOUT,
-            "REQUEST_TIMEOUT",
-            "Bounded request deadline exceeded",
-        ),
+        Err(_) => {
+            return failure(
+                StatusCode::REQUEST_TIMEOUT,
+                "REQUEST_TIMEOUT",
+                "Bounded request deadline exceeded",
+            );
+        }
     };
     let (parts, body) = response.into_parts();
     Response::from_parts(
@@ -235,6 +245,45 @@ async fn authenticate(State(auth): State<Auth>, mut request: Request, next: Next
         }),
     )
 }
+
+#[cfg(test)]
+pub(super) async fn handler_timeout_keeps_its_json_body() {
+    let active = Arc::new(AtomicUsize::new(0));
+    let slots = Arc::new(Semaphore::new(1));
+    let work = || {
+        active.fetch_add(1, Ordering::AcqRel);
+        Work {
+            active: active.clone(),
+            public: None,
+            _permit: slots.clone().try_acquire_owned().unwrap(),
+        }
+    };
+    let expires = tokio::time::Instant::now();
+    let timeout = tokio::time::timeout(
+        Duration::from_secs(2),
+        bounded_response(std::future::pending(), expires, work()),
+    )
+    .await
+    .unwrap();
+    assert_eq!(timeout.status(), StatusCode::REQUEST_TIMEOUT);
+    assert_eq!(timeout.headers()[header::CONTENT_TYPE], "application/json");
+    assert_eq!(active.load(Ordering::Acquire), 0);
+    let payload = axum::body::to_bytes(timeout.into_body(), 512)
+        .await
+        .unwrap();
+    assert_eq!(
+        serde_json::from_slice::<Value>(&payload).unwrap(),
+        json!({"error":{"code":"REQUEST_TIMEOUT","message":"Bounded request deadline exceeded"}})
+    );
+
+    let handler = std::future::ready("Handler response".into_response());
+    let late = bounded_response(handler, expires, work()).await;
+    assert_eq!(late.status(), StatusCode::OK);
+    assert_eq!(active.load(Ordering::Acquire), 1);
+    assert!(axum::body::to_bytes(late.into_body(), 512).await.is_err());
+    assert_eq!(active.load(Ordering::Acquire), 0);
+}
+
 async fn dispatch(
     State(owner): State<Arc<Owner>>,
     axum::Extension(context): axum::Extension<Context>,

@@ -167,17 +167,17 @@ impl OwnerStartupObservation {
 
 async fn collect_owner_startup_failure(
     stdout: Option<tokio::process::ChildStdout>,
-    attach_started: std::time::Instant,
+    attachment_deadline: std::time::Instant,
 ) -> OwnerStartupObservation {
-    read_owner_startup_failure(stdout, attach_started).await
+    read_owner_startup_failure(stdout, attachment_deadline).await
 }
 
 async fn read_owner_startup_failure<R: tokio::io::AsyncRead + Unpin>(
     stdout: Option<R>,
-    attach_started: std::time::Instant,
+    attachment_deadline: std::time::Instant,
 ) -> OwnerStartupObservation {
     let read_started = tokio::time::Instant::now();
-    let deadline = tokio::time::Instant::from_std(attach_started + Duration::from_secs(20))
+    let deadline = tokio::time::Instant::from_std(attachment_deadline)
         .min(read_started + Duration::from_millis(50));
     let Some(stdout) = stdout else {
         return OwnerStartupObservation::Missing;
@@ -278,12 +278,11 @@ struct CredentialState {
 }
 impl CredentialState {
     fn prepare_issuance(
-        &mut self,
+        &self,
         issuer: &CredentialIssuer,
         profile: &str,
         principal: Option<&str>,
     ) -> Result<()> {
-        // Reject identity changes before pruning entries from a verified old epoch.
         for candidate in &self.owned {
             if candidate.issuer.root_id != issuer.root_id || candidate.profile != profile {
                 return Err(nw_domain::DomainError::new(
@@ -300,9 +299,12 @@ impl CredentialState {
                 .into());
             }
         }
-        self.owned
-            .retain(|candidate| candidate.issuer.epoch == issuer.epoch);
-        if self.owned.len() >= 32 {
+        let owned = self
+            .owned
+            .iter()
+            .filter(|candidate| candidate.issuer.epoch == issuer.epoch)
+            .count();
+        if owned >= 32 {
             return Err(nw_domain::DomainError::new(
                 "RESOURCE_LIMIT",
                 "One-shot credential ownership budget reached",
@@ -312,8 +314,13 @@ impl CredentialState {
         Ok(())
     }
     fn record_issued(&mut self, candidate: ScopedCredential, lifetime: ClientLifetime) {
-        if lifetime == ClientLifetime::OneShot && !self.owned.contains(&candidate) {
-            self.owned.push(candidate.clone());
+        if lifetime == ClientLifetime::OneShot {
+            // A validated issuance proves which epoch owns the bound root.
+            self.owned
+                .retain(|owned| owned.issuer.epoch == candidate.issuer.epoch);
+            if !self.owned.contains(&candidate) {
+                self.owned.push(candidate.clone());
+            }
         }
         self.cached = Some(candidate);
     }
@@ -467,6 +474,10 @@ impl NativeClient {
     #[cfg(test)]
     pub(crate) async fn has_cached_credential(&self) -> bool {
         self.credential.state.lock().await.cached.is_some()
+    }
+    #[cfg(test)]
+    pub(crate) async fn issue_scoped_token_for_test(&self, record: &OwnerRecord) -> Result<()> {
+        self.scoped_token(record).await.map(|_| ())
     }
     async fn scoped_token(&self, record: &OwnerRecord) -> Result<String> {
         self.credential.ensure_open()?;
@@ -756,6 +767,9 @@ mod binding_tests {
         super::owner_binding_cases::reconnect_keeps_root_and_principal_anchors_after_cache_eviction(
         );
         #[cfg(feature = "desktop")]
-        super::native_picture::verify_live_stream_request_timeouts();
+        {
+            super::native_picture::verify_live_stream_request_timeouts();
+            super::native_picture::verify_silent_picture_completion();
+        }
     }
 }

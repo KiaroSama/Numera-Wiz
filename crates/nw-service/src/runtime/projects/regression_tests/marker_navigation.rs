@@ -223,9 +223,40 @@ async fn exercise_marker_snapshot_tickets(
     );
 
     let third_cursor = third["next_cursor"].as_str().unwrap();
-    retire(&third["snapshot_id"]);
+    let before_replacement = view(inspect(marker_page(revision, 3, Some(third_cursor))));
+    let mut missing = marker_page(revision, 4, None);
+    missing["sequence_id"] = json!(Uuid::new_v4().to_string());
+    missing["replace_snapshot"] = third["snapshot_id"].clone();
+    rejected(inspect(missing), "OBJECT_NOT_FOUND");
+    assert_eq!(
+        view(inspect(marker_page(revision, 3, Some(third_cursor)))),
+        before_replacement
+    );
+
+    let mut wrong_class = marker_page(revision, 4, None);
+    wrong_class["replace_snapshot"] = ordinary["snapshot_id"].clone();
+    rejected(inspect(wrong_class), "RESOURCE_LIMIT");
+
+    let mut replace_third = marker_page(revision, 3, None);
+    replace_third["replace_snapshot"] = third["snapshot_id"].clone();
+    let successor = view(inspect(replace_third));
+    assert_ne!(successor["snapshot_id"], third["snapshot_id"]);
     rejected(
         inspect(marker_page(revision, 3, Some(third_cursor))),
+        "SNAPSHOT_EXPIRED",
+    );
+    let successor_cursor = successor["next_cursor"].as_str().unwrap();
+    assert_eq!(
+        view(inspect(marker_page(revision, 3, Some(successor_cursor))))["snapshot_id"],
+        successor["snapshot_id"]
+    );
+    rejected(inspect(marker_page(revision, 4, None)), "RESOURCE_LIMIT");
+
+    let mut reuse_second = marker_page(revision, 2, None);
+    reuse_second["replace_snapshot"] = successor["snapshot_id"].clone();
+    assert_eq!(view(inspect(reuse_second)), second);
+    rejected(
+        inspect(marker_page(revision, 3, Some(successor_cursor))),
         "SNAPSHOT_EXPIRED",
     );
     let placed = fixture

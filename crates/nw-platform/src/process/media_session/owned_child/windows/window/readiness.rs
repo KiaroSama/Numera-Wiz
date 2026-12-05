@@ -4,7 +4,6 @@ use crate::{
     process::media_session::error,
 };
 use nw_domain::{Result, commands::decode_json};
-use serde_json::Value;
 use std::io::Read;
 
 const MAX_STARTUP_LOG_BYTES: u64 = 128 * 1024;
@@ -43,7 +42,10 @@ fn read_startup_log(root: &DirectoryStamp) -> Result<Option<Vec<u8>>> {
     Ok(Some(bytes))
 }
 
-fn completed_assets_lists(bytes: &[u8], desktop_pid: u32) -> impl Iterator<Item = Value> + '_ {
+fn completed_assets_lists(
+    bytes: &[u8],
+    desktop_pid: u32,
+) -> impl Iterator<Item = (u32, String, String)> + '_ {
     let mut records = bytes
         .split_inclusive(|byte| *byte == b'\n')
         .filter(|record| record.ends_with(b"\n"));
@@ -56,21 +58,20 @@ fn completed_assets_lists(bytes: &[u8], desktop_pid: u32) -> impl Iterator<Item 
     records
         .take_while(move |_| has_header)
         .filter_map(|record| decode_json(record).ok())
-        .filter(move |record| {
+        .filter_map(move |record| {
+            let pid = u32::try_from(record["process_id"].as_u64()?).ok()?;
+            let root_id = record["root_id"].as_str().filter(|id| !id.is_empty())?;
+            let epoch = record["owner_epoch"].as_str().filter(|id| !id.is_empty())?;
             let fields = &record["fields"];
-            record["target"] == "nw_service::runtime"
-                && record["root_id"].as_str().is_some_and(|id| !id.is_empty())
-                && record["owner_epoch"]
-                    .as_str()
-                    .is_some_and(|id| !id.is_empty())
-                && record["process_id"].as_u64().is_some_and(|pid| {
-                    u32::try_from(pid).is_ok_and(|pid| pid != 0 && pid != desktop_pid)
-                })
+            (record["target"] == "nw_service::runtime"
+                && pid != 0
+                && pid != desktop_pid
                 && fields["message"] == "command.completed"
                 && fields["command"] == "assets.list"
                 && fields["ok"] == true
                 && fields["code"] == "OK"
-                && fields["receipt_id"] == ""
+                && fields["receipt_id"] == "")
+                .then(|| (pid, root_id.to_owned(), epoch.to_owned()))
         })
 }
 
@@ -79,22 +80,19 @@ fn same_owner(bytes: &[u8], desktop_pid: u32, owner_pid: u32) -> bool {
     let Some(first) = records.next() else {
         return false;
     };
-    let owner_pid = Some(u64::from(owner_pid));
-    first["process_id"].as_u64() == owner_pid
-        && records.all(|record| {
-            record["process_id"].as_u64() == owner_pid
-                && record["root_id"] == first["root_id"]
-                && record["owner_epoch"] == first["owner_epoch"]
-        })
+    first.0 == owner_pid && records.all(|record| record == first)
 }
 
 #[cfg(test)]
 pub(super) fn owner_identity_cases() {
-    let record = |pid, epoch| {
-        serde_json::json!({
-            "target":"nw_service::runtime","root_id":"root","owner_epoch":epoch,"process_id":pid,
-            "fields":{"message":"command.completed","command":"assets.list","ok":true,"code":"OK","receipt_id":""}
-        })
+    let record = |pid: u64, epoch: &str| {
+        format!(
+            concat!(
+                r#"{{"target":"nw_service::runtime","root_id":"root","owner_epoch":"{}","process_id":{},"#,
+                r#""fields":{{"message":"command.completed","command":"assets.list","ok":true,"code":"OK","receipt_id":""}}}}"#
+            ),
+            epoch, pid
+        )
     };
     let header = r#"{"kind":"numera_log_header","schema_version":1}"#;
     let initial = record(12, "owner");
@@ -108,6 +106,19 @@ pub(super) fn owner_identity_cases() {
             completed_assets_lists(changed.as_bytes(), 11)
                 .next()
                 .is_some()
+        );
+    }
+    for invalid in [
+        record(0, "owner"),
+        record(11, "owner"),
+        record(u64::from(u32::MAX) + 1, "owner"),
+        record(12, ""),
+    ] {
+        let bytes = format!("{header}\n{invalid}\n");
+        assert!(
+            completed_assets_lists(bytes.as_bytes(), 11)
+                .next()
+                .is_none()
         );
     }
     let partial = format!("{header}\n{initial}");

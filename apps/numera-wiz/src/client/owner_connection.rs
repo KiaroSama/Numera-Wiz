@@ -4,8 +4,28 @@ use super::{
     collect_owner_startup_failure, registry_fingerprint,
 };
 use anyhow::{Context as _, Result};
-use std::{process::Stdio, time::Duration};
+use std::{
+    io::ErrorKind,
+    process::Stdio,
+    time::{Duration, Instant},
+};
 use tokio::sync::watch;
+
+pub(super) const OWNER_ATTACH_TIMEOUT: Duration = Duration::from_secs(20);
+const FRESH_OWNER_ATTACH_EXTENSION: Duration = Duration::from_secs(15);
+
+pub(super) fn owner_launch_deadline(
+    ordinary_deadline: Instant,
+    launched_at: Instant,
+    pristine: bool,
+    prior_owner_observed: bool,
+) -> Instant {
+    if pristine && !prior_owner_observed && launched_at < ordinary_deadline {
+        ordinary_deadline + FRESH_OWNER_ATTACH_EXTENSION
+    } else {
+        ordinary_deadline
+    }
+}
 
 impl NativeClient {
     /// Release this launcher's lease through the already attached owner.
@@ -36,7 +56,8 @@ impl NativeClient {
             return Ok(record);
         }
         self.credential.ensure_open()?;
-        let started = std::time::Instant::now();
+        let started = Instant::now();
+        let mut attachment_deadline = started + OWNER_ATTACH_TIMEOUT;
         let runtime_root = self.root.join("runtime");
         let runtime_root = tokio::task::spawn_blocking(move || {
             nw_platform::security::private_directory(&runtime_root)
@@ -46,10 +67,12 @@ impl NativeClient {
         let runtime = runtime_root.join("owner.json");
         let mut bootstrap_gate = None;
         let mut spawned = false;
+        let mut prior_owner_observed = false;
         let (send_failure, startup_failure) = watch::channel(None);
         loop {
             self.credential.ensure_open()?;
             if runtime.try_exists()? {
+                prior_owner_observed = true;
                 let path = runtime.clone();
                 let bytes = tokio::task::spawn_blocking(move || {
                     nw_platform::security::read_private(&path, 16384)
@@ -113,7 +136,12 @@ impl NativeClient {
                     || nw_platform::files::RootLock::acquire(&state_root).is_ok())
                 && (!lock_root.try_exists()?
                     || nw_platform::files::RootLock::acquire(&lock_root).is_ok());
+            prior_owner_observed |= !may_spawn;
             if may_spawn && !spawned {
+                let logs = self.root.join("logs");
+                let pristine = [&runtime, &logs, &state_root, &lock_root]
+                    .into_iter()
+                    .all(|path| matches!(path.symlink_metadata(), Err(error) if error.kind() == ErrorKind::NotFound));
                 self.credential.ensure_open()?;
                 #[cfg(windows)]
                 nw_platform::process::prevent_stdio_inheritance()?;
@@ -134,6 +162,12 @@ impl NativeClient {
                 command.creation_flags(0x00000008 | 0x00000200);
                 let mut child = nw_platform::process::with_process_launch(|| command.spawn())
                     .context("Cannot start the protected owner")?;
+                attachment_deadline = owner_launch_deadline(
+                    attachment_deadline,
+                    Instant::now(),
+                    pristine,
+                    prior_owner_observed,
+                );
                 #[cfg(all(feature = "desktop", windows, target_arch = "x86_64"))]
                 if let Some(pid) = child.id()
                     && let Ok(Some(probe)) =
@@ -151,7 +185,8 @@ impl NativeClient {
                             tracing::debug!(target: crate::client::LOG_TARGET, "Protected owner child exited normally")
                         }
                         Ok(status) => {
-                            let diagnostic = collect_owner_startup_failure(stdout, started).await;
+                            let diagnostic =
+                                collect_owner_startup_failure(stdout, attachment_deadline).await;
                             if let Some(record) = diagnostic.record() {
                                 let _ = send_failure.send(Some(record.code));
                             }
@@ -183,7 +218,7 @@ impl NativeClient {
             if let Some(error) = failure.and_then(OwnerStartupCode::attachment_error) {
                 return Err(error.into());
             }
-            if started.elapsed() > Duration::from_secs(20) {
+            if Instant::now() >= attachment_deadline {
                 return Err(nw_domain::DomainError::new(
                     "OWNER_START_TIMEOUT",
                     "Owner is busy, recovering, or cannot initialize the protected root",

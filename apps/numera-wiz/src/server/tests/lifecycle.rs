@@ -284,7 +284,7 @@ pub(super) async fn native_one_shot_lifecycle_uses_real_private_routes() {
             .code,
         "VALIDATION_ERROR"
     );
-    let unscoped = NativeClient::for_test_owner(record, None, true).unwrap();
+    let unscoped = NativeClient::for_test_owner(record.clone(), None, true).unwrap();
     let cancelled = CancellationToken::new();
     cancelled.cancel();
     let commands_before = probe.commands.load(Ordering::Acquire);
@@ -323,6 +323,35 @@ pub(super) async fn native_one_shot_lifecycle_uses_real_private_routes() {
     );
     assert_eq!(probe.bootstraps.load(Ordering::Acquire), bootstraps);
     assert_eq!(probe.releases.load(Ordering::Acquire), releases + 1);
+
+    probe.acknowledgement.store(0, Ordering::Release);
+    let current = new_client(true);
+    assert!(current.request(&query).await.unwrap().ok);
+    let stale = OwnerRecord {
+        epoch: "fixture-retired-epoch".into(),
+        bearer: "fixture-retired-owner".into(),
+        ..record
+    };
+    let denied = tokio::time::timeout(
+        Duration::from_secs(5),
+        current.issue_scoped_token_for_test(&stale),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        lifecycle_error(denied)
+            .downcast_ref::<nw_domain::DomainError>()
+            .unwrap()
+            .code,
+        "AUTHENTICATION_REQUIRED"
+    );
+    let releases = probe.releases.load(Ordering::Acquire);
+    let cleanup = current.finish().await;
+    assert_eq!(cleanup.code, "complete");
+    assert_eq!((cleanup.attempted, cleanup.released), (1, 1));
+    assert_eq!(cleanup.remaining, Some(0));
+    assert_eq!(probe.releases.load(Ordering::Acquire), releases + 1);
+
     probe.stop.cancel();
     owner.stop.cancel();
     listener_stop.cancel();

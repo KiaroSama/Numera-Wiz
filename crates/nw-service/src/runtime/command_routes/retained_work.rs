@@ -386,19 +386,24 @@ impl Service {
                 };
                 let authorization = ExecutionAuthorization {
                     principal: context.principal.clone(),
-                    profile: context.profile,
+                    profile: context.profile.clone(),
                     revision: policy.as_ref().map_or(0, |profile| profile.revision),
                 };
-                let response = self.store.commit_with_clock(
-                    &context.principal,
+                let response = self.store.accept_legacy_job_with_clock(
                     &request,
+                    &job,
+                    &authorization,
+                    &cancellation,
                     || self.clock.now(),
-                    json!({"job_id":id,"state":"queued"}),
-                    &[
-                        (named("job", &id)?, value(&job)?),
-                        (named("job-auth", &id)?, value(&authorization)?),
-                    ],
                 )?;
+                if response
+                    .result
+                    .as_ref()
+                    .and_then(|result| result["job_id"].as_str())
+                    != Some(id.as_str())
+                {
+                    return self.replay_view(&context, &request, response);
+                }
                 if let Err(error) = self.schedule(id) {
                     tracing::error!(target: crate::runtime::LOG_TARGET, code=%error.code,"Job acceptance is durable; restart the owner to resume the retained queued job");
                 }

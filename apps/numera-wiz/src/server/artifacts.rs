@@ -218,6 +218,9 @@ pub(super) async fn preview_segment(
             .service
             .browser_segment_bytes(&authority.context, &id)?;
         authority.check()?;
+        owner
+            .service
+            .revalidate_browser_segment_lease(&authority.context, &id, &segment)?;
         Ok::<_, DomainError>(segment)
     })
     .await;

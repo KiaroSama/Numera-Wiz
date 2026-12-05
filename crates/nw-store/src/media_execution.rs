@@ -338,18 +338,66 @@ impl Store {
         let read = self.db.begin_read().map_err(storage)?;
         let table = read.open_table(RECORDS).map_err(storage)?;
         let job = read_job(&table, id)?;
-        match &job {
+        Self::validate_execution_row(&table, id, &job)?;
+        Ok(job)
+    }
+
+    /// Check queue eligibility without visiting the payload of a live or terminal job.
+    pub fn execution_is_queued(&self, id: &str) -> Result<bool> {
+        let read = self.db.begin_read().map_err(storage)?;
+        let table = read.open_table(RECORDS).map_err(storage)?;
+        let job = read_job(&table, id)?;
+        if job.id() != id {
+            return Err(DomainError::new(
+                "INVALID_RECORD",
+                "Stored job key and identity differ",
+            ));
+        }
+        if !job.queued() {
+            return Ok(false);
+        }
+        Self::validate_execution_row(&table, id, &job)?;
+        Ok(true)
+    }
+
+    fn validate_execution_row(
+        table: &impl ReadableTable<&'static str, &'static [u8]>,
+        id: &str,
+        job: &StoredJob,
+    ) -> Result<()> {
+        match job {
             StoredJob::MediaV1(media) => {
-                media.validate_payload(&payload(&table, id)?)?;
-                validate_queue(&table, media)?;
+                media.validate_payload(&payload(table, id)?)?;
+                validate_queue(table, media)?;
             }
             StoredJob::MediaV2(_) => {
-                crate::media_execution_v2::read_execution(&table, id)?;
+                crate::media_execution_v2::read_execution(table, id)?;
             }
             StoredJob::Legacy(_) => {}
         }
-        Ok(job)
+        Ok(())
     }
+    /// Enumerate a short page of retained IDs before decoding individual job rows.
+    pub fn execution_ids_after(&self, after: Option<&str>) -> Result<Vec<String>> {
+        let read = self.db.begin_read().map_err(storage)?;
+        let table = read.open_table(RECORDS).map_err(storage)?;
+        let lower = format!("job/{}", after.unwrap_or_default());
+        let mut ids = Vec::with_capacity(32);
+        for row in table.range(lower.as_str()..).map_err(storage)? {
+            let (key, _) = row.map_err(storage)?;
+            let Some(id) = key.value().strip_prefix("job/") else {
+                break;
+            };
+            if after != Some(id) {
+                ids.push(id.to_owned());
+                if ids.len() == 32 {
+                    break;
+                }
+            }
+        }
+        Ok(ids)
+    }
+
     pub fn visit_executions(&self, mut visitor: impl FnMut(StoredJob) -> Result<()>) -> Result<()> {
         let read = self.db.begin_read().map_err(storage)?;
         let table = read.open_table(RECORDS).map_err(storage)?;

@@ -607,6 +607,27 @@ async fn quota_matrix() {
     let (context, cursor) = &cursors[0];
     view(f.list(context, json!({"limit":1,"cursor":cursor})).await);
     assert_eq!(f.count(), 32, "Continuation consumes no new slot");
+
+    // A same-sized project successor has room at the exact count and byte ceilings.
+    let accounting_id = cursor.as_str().unwrap().split(':').next().unwrap();
+    let padding = {
+        let mut cache = f.service.snapshots.lock().unwrap();
+        let padding = MAX_GLOBAL_BYTES - MAX_PAGE_BYTES - cache.bytes();
+        cache.entries.get_mut(accounting_id).unwrap().bytes += padding;
+        padding
+    };
+    let retiree = tickets[0].clone();
+    tickets[0] = f.ticket(context, &projects[0], Some(&retiree)).await;
+    assert_ne!(tickets[0], retiree);
+    {
+        let mut cache = f.service.snapshots.lock().unwrap();
+        assert_eq!(cache.count(), MAX_SNAPSHOTS);
+        assert_eq!(cache.principal_count(&context.principal), MAX_PER_PRINCIPAL);
+        assert_eq!(cache.bytes() + MAX_PAGE_BYTES, MAX_GLOBAL_BYTES);
+        assert!(!cache.projects.contains_key(&retiree));
+        cache.entries.get_mut(accounting_id).unwrap().bytes -= padding;
+    }
+
     let replacement = view(
         f.list(
             &contexts[0],

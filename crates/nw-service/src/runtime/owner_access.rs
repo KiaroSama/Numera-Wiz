@@ -58,7 +58,9 @@ impl Service {
         Ok(())
     }
     pub fn busy(&self) -> bool {
-        self.pending.load(Ordering::Acquire) != 0 || self.requests.available_permits() < 16
+        self.pending.load(Ordering::Acquire) != 0
+            || self.dispatcher_recovering.load(Ordering::Acquire)
+            || self.requests.available_permits() < 16
     }
     pub fn subscribe(&self) -> broadcast::Receiver<String> {
         self.events.subscribe()
