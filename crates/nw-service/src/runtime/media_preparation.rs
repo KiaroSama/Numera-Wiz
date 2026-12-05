@@ -1,5 +1,5 @@
 //! Review original media identities, outputs and execution limits.
-use super::*;
+use super::{media::browser_segment::lock_media_mutation, *};
 
 impl Service {
     pub(crate) fn prepare_cleanup(
@@ -377,7 +377,7 @@ impl Service {
             &input,
             cancel.clone(),
         ))?;
-        let _delivery = self.mutation.lock().map_err(|_| lock_error())?;
+        let _delivery = lock_media_mutation(&self.mutation, cancel, || Ok(()))?;
         if cancel.is_cancelled() {
             return Err(DomainError::new(
                 "CANCELLED",

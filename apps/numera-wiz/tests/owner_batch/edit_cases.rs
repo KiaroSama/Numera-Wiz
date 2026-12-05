@@ -344,11 +344,18 @@ pub(super) async fn packet_join(parent: &Path) -> Value {
     let first = packets(&components, &paths[0]).await;
     let following = packets(&components, &paths[1]).await;
     let mut runs = Vec::new();
+    let mut retained = Vec::new();
     for audio in ["copy_all", "drop"] {
         let output = directory.join(format!("joined-{audio}.mkv"));
         let request = json!({"inputs_in_order":[assets[0]["id"],assets[1]["id"]],"output":output,
             "audio":audio,"metadata":"first_input","strategy":"copy"});
         let plan = cli.query("media.join", request.clone()).await;
+        let segments = plan["media_join"].as_array().unwrap();
+        assert_eq!(segments.len(), 2);
+        for (position, segment) in segments.iter().enumerate() {
+            assert_eq!(segment["position"], position);
+            assert_eq!(segment["asset_id"], assets[position]["id"]);
+        }
         assert_eq!(
             plan["media_join"][1]["offset"],
             json!({"num":"1","den":"1"})
@@ -368,7 +375,9 @@ pub(super) async fn packet_join(parent: &Path) -> Value {
             json!({"plan_id":plan["id"],"plan_hash":plan["hash"]}),
         )
         .await;
-        succeeded(&cli, &job).await;
+        let completed = cli.completed(job["job_id"].as_str().unwrap()).await;
+        assert_eq!(completed["state"], "succeeded", "{completed}");
+        assert_eq!(completed["plan"], plan);
         let joined = packets(&components, &output).await;
         assert_eq!(joined.len(), if audio == "copy_all" { 2 } else { 1 });
         for (stream, packets) in joined {
@@ -384,8 +393,18 @@ pub(super) async fn packet_join(parent: &Path) -> Value {
         runs.push(
             json!({"job":job["job_id"],"audio_policy":audio,"verified_original_packets":true}),
         );
+        retained.push((plan, job["job_id"].clone()));
     }
-    json!({"outputs":runs,"sar_mismatch_refused":true})
+    std::fs::rename(&paths[1], directory.join("moved-secondary.mkv")).unwrap();
+    assert!(!paths[1].exists());
+    for (plan, job_id) in retained {
+        let review = cli.query("plans.inspect", json!({"id":plan["id"]})).await;
+        assert_eq!(review, plan);
+        let job = cli.query("jobs.inspect", json!({"id":job_id})).await;
+        assert_eq!(job["state"], "succeeded");
+        assert_eq!(job["plan"], plan);
+    }
+    json!({"outputs":runs,"sar_mismatch_refused":true,"frozen_reviews_after_source_move":true})
 }
 
 pub(super) async fn variable_picture_retime(parent: &Path) -> Value {

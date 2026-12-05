@@ -470,8 +470,9 @@ MCP `clips.set_locked` takes `clip_ids`, `locked` and `link_policy:"expand"`.
 ## Roll a cut between adjacent clips
 
 Select the clip before the cut and open **Roll cut to next clip**. Enter a
-signed offset on the track's exact clock. The two clips retain their IDs and
-combined timeline extent. The longer side uses more of its original source.
+signed offset on the track's exact clock. The next clip can be on another
+viewport page. The two clips retain their IDs and combined timeline extent.
+The longer side uses more of its original source.
 Every linked track must have a corresponding adjacent pair. Undo restores
 the whole cut.
 
@@ -483,11 +484,12 @@ MCP `clips.roll` uses `left_id`, `right_id`, `delta` and `link_policy:"expand"`.
 
 ## Slide a clip between its neighbors
 
-Select a clip with both adjacent neighbors visible on its timeline track. Open
-**Slide clip between neighbors** and enter a signed offset on the exact frame or
-sample grid. Negative moves earlier. Positive moves later. The selected clip
-keeps its duration and source window. Its neighbors absorb the change at the two
-cut points so the outer endpoints stay fixed.
+Select a clip with touching neighbors on both sides of the same timeline track.
+They can be on different viewport pages. Open **Slide clip between neighbors**
+and enter a signed offset on the exact frame or sample grid. Negative moves
+earlier. Positive moves later. The selected clip keeps its duration and source
+window. Its neighbors absorb the change at the two cut points so the outer
+endpoints stay fixed.
 
 With linked clips, each affected track needs a matching left, center and right
 clip in the respective linked groups. This edit supports clips at normal,

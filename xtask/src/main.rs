@@ -49,6 +49,7 @@ fn run() -> Result<()> {
         "verify-research" => verify_research(root),
         "schemas" => schemas(root),
         "release-gate" => release_gate(root),
+        "release-qualification-ledger" => release_evidence::write_qualification_ledger(root),
         "release-source-obligations" => release_evidence::write_source_obligations(root),
         "release-candidate-coverage" => release_evidence::write_candidate_coverage(root),
         "collect-hosted-fixture-receipts" => hosted_fixture_receipts::collect(root),
@@ -83,6 +84,7 @@ fn run() -> Result<()> {
             println!(
                 "xtask verify-research | schemas | release-gate | release-source-obligations | release-candidate-coverage | collect-hosted-fixture-receipts | build-fixture-profile | build-web | package-development | prepare-project-compatibility | record-ci-evidence | ci-linux-dependencies <desktop|browser|native> | capture-linux-toolchain [--self-check] | build-standard-linux-profile"
             );
+            println!("xtask release-qualification-ledger <evidence-directory>");
             #[cfg(all(windows, target_arch = "x86_64"))]
             println!("xtask build-standard-windows-profile");
             #[cfg(all(windows, target_arch = "aarch64"))]
@@ -276,6 +278,10 @@ fn schemas(root: &Path) -> Result<()> {
     Ok(())
 }
 fn release_gate(root: &Path) -> Result<()> {
+    release_evidence::validate(root, &tracked_completion(root)?)
+}
+
+fn tracked_completion(root: &Path) -> Result<Vec<serde_json::Value>> {
     let ledger: serde_json::Value =
         serde_json::from_slice(&fs::read(root.join("docs/development/completion.json"))?)?;
     let rows = ledger["records"].as_array().context("completion records")?;
@@ -288,7 +294,7 @@ fn release_gate(root: &Path) -> Result<()> {
             }
         }
     }
-    release_evidence::validate(root, rows)
+    Ok(rows.clone())
 }
 
 fn build_fixture_profile(root: &Path) -> Result<()> {

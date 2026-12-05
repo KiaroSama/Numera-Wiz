@@ -257,6 +257,10 @@ impl WizApp {
             Phase::Clip => ("projects.inspect", "entity_id", &group.view.clip),
             _ => return Ok(false),
         };
+        let mut params = json!({"projection":"entity",(field):selected,"limit":PAGE,"revision":group.key.revision});
+        if action.phase == Phase::Clip {
+            params["include_adjacent"] = json!(true);
+        }
         if stage.phase != action.phase
             || group.key.generation != action.generation
             || request
@@ -266,8 +270,7 @@ impl WizApp {
                 != Some(group.key.project.as_str())
             || request.command.id != command
             || selected.is_none()
-            || request.params
-                != json!({"projection":"entity",(field):selected,"limit":PAGE,"revision":group.key.revision})
+            || request.params != params
         {
             return Ok(false);
         }
@@ -293,6 +296,7 @@ impl WizApp {
         }
         group.view.clip = None;
         group.clip = None;
+        group.clip_neighbors = None;
         group.clip_name = None;
         group.clip_label = None;
         group.source = None;
@@ -553,6 +557,7 @@ impl WizApp {
                 {
                     group.view.clip = None;
                     group.clip = None;
+                    group.clip_neighbors = None;
                     group.clip_name = None;
                     group.clip_label = None;
                     group.source = None;

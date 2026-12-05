@@ -115,7 +115,7 @@ impl Service {
             self.quarantine_execution();
         }
         let (pixels, receipt) = decoded?;
-        let _delivery = self.mutation.lock().map_err(|_| lock_error())?;
+        let _delivery = lock_media_mutation(&self.mutation, &cancel, || Ok(()))?;
         if cancel.is_cancelled() {
             return Err(DomainError::new(
                 "CANCELLED",

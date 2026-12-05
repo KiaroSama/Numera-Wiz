@@ -120,6 +120,7 @@ pub trait Driver {
     fn screenshot_path(&self, name: &str) -> std::path::PathBuf;
     fn observed(&mut self, command: &str) -> impl Future<Output = Observation>;
     fn loaded(&mut self, reads: usize) -> impl Future<Output = ()>;
+    fn loaded_after_redo(&mut self, edit: &Observation, clip: &str) -> impl Future<Output = ()>;
     fn no_cleanup_submission(&mut self) -> impl Future<Output = ()>;
     fn request(&mut self, request: Request, external: bool) -> impl Future<Output = Response>;
     fn policy(&mut self, phase: Policy, project: Option<&str>) -> impl Future<Output = Value>;
@@ -633,7 +634,8 @@ pub async fn run<D: Driver>(driver: &mut D, name: &str) {
         right,
         "Undo restores the SAME right ID and exact entity/source ranges"
     );
-    let redo = activate(driver, 435, TIMELINE_TOOLBAR_Y, "history.redo", 8).await;
+    let redo = activate(driver, 435, TIMELINE_TOOLBAR_Y, "history.redo", 0).await;
+    driver.loaded_after_redo(&redo, &graph.right).await;
     graph.accept(&redo);
     evidence.push(redo.evidence("history.redo"));
     assert_eq!(

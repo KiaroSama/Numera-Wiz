@@ -141,6 +141,98 @@ impl BrowserProjects<'_> {
             "Chrome must paint the new frame"
         );
     }
+    async fn wait_for_project_load(
+        &self,
+        reads: usize,
+        removed: Option<(&shared::Observation, &str)>,
+    ) {
+        let started = Instant::now();
+        loop {
+            {
+                let observed = self.fixture.observed_reports.lock().await;
+                observed.assert_project_evidence_complete();
+                let count = observed.project_reads.checked_sub(self.watermark).unwrap();
+                if count >= reads as u64 {
+                    assert_eq!(
+                        count, reads as u64,
+                        "Unexpected extra UI projection request"
+                    );
+                    let mut projections = observed
+                        .iter()
+                        .filter(|response| response.is_project_read());
+                    if let Some((edit, clip)) = removed {
+                        let retained: Vec<_> = projections.clone().collect();
+                        let [before, absent, after] = retained.as_slice() else {
+                            panic!("Redo must retain two summaries and one missing clip");
+                        };
+                        let summary = &before.response["result"];
+                        assert!(before.succeeded() && after.succeeded());
+                        assert_eq!(summary["projection"], "summary");
+                        assert_eq!(summary["project_id"].as_str(), edit.project.as_deref());
+                        assert_eq!(
+                            summary["project_revision"].as_str(),
+                            edit.revision.as_deref()
+                        );
+                        assert!(
+                            summary["snapshot_id"]
+                                .as_str()
+                                .is_some_and(|id| !id.is_empty())
+                        );
+                        assert_eq!(summary, &after.response["result"]);
+                        assert_eq!(absent.command_id, "projects.inspect");
+                        assert_eq!(absent.project_id, edit.project);
+                        assert_eq!(absent.status, 200);
+                        assert_eq!(absent.response["request_id"], absent.request_id);
+                        assert_eq!(absent.response["ok"], false);
+                        assert_eq!(absent.response["error"]["code"], "OBJECT_NOT_FOUND");
+                        assert!(absent.response["receipt_id"].is_null());
+                        assert_eq!(
+                            absent.projection_request,
+                            Some(
+                                json!({"projection":"entity","entity_id":clip,"revision":edit.revision})
+                            )
+                        );
+                    } else {
+                        for response in projections.clone() {
+                            assert!(
+                                response.succeeded(),
+                                "Captured {} projection {:?} failed with HTTP {} and code {}",
+                                response.command_id,
+                                response.projection_request,
+                                response.status,
+                                response.response["error"]["code"]
+                            );
+                        }
+                    }
+                    assert!(
+                        projections.any(|response| {
+                            let result = &response.response["result"];
+                            result["entity"]["kind"] == "source_binding"
+                                || result["projection"] == "summary"
+                                || (matches!(
+                                    result["projection"].as_str(),
+                                    Some("bin_page" | "viewport")
+                                ) && result["items"].as_array().is_some_and(Vec::is_empty))
+                        }),
+                        "Captured load has no terminal canonical projection"
+                    );
+                    drop(observed);
+                    // The browser receives the reply before the canvas applies it.
+                    self.painted().await;
+                    let mut observed = self.fixture.observed_reports.lock().await;
+                    observed.assert_project_evidence_complete();
+                    assert_eq!(observed.project_reads, self.watermark + reads as u64);
+                    observed.clear();
+                    return;
+                }
+            }
+            if started.elapsed() >= Duration::from_secs(10) {
+                self.capture("load-timeout").await;
+                panic!("Chrome Projects load did not finish {reads} canonical reads");
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    }
 }
 impl shared::Driver for BrowserProjects<'_> {
     fn browser(&self) -> bool {
@@ -429,52 +521,10 @@ impl shared::Driver for BrowserProjects<'_> {
         }
     }
     async fn loaded(&mut self, reads: usize) {
-        let started = Instant::now();
-        loop {
-            {
-                let observed = self.fixture.observed_reports.lock().await;
-                observed.assert_project_evidence_complete();
-                let count = observed.project_reads.checked_sub(self.watermark).unwrap();
-                if count >= reads as u64 {
-                    assert_eq!(
-                        count, reads as u64,
-                        "Unexpected extra UI projection request"
-                    );
-                    let mut projections = observed
-                        .iter()
-                        .filter(|response| response.is_project_read());
-                    assert!(
-                        projections.clone().all(|response| response.succeeded()),
-                        "A captured project projection failed"
-                    );
-                    assert!(
-                        projections.any(|response| {
-                            let result = &response.response["result"];
-                            result["entity"]["kind"] == "source_binding"
-                                || result["projection"] == "summary"
-                                || (matches!(
-                                    result["projection"].as_str(),
-                                    Some("bin_page" | "viewport")
-                                ) && result["items"].as_array().is_some_and(Vec::is_empty))
-                        }),
-                        "Captured load has no terminal canonical projection"
-                    );
-                    drop(observed);
-                    // The browser receives the reply before the canvas applies it.
-                    self.painted().await;
-                    let mut observed = self.fixture.observed_reports.lock().await;
-                    observed.assert_project_evidence_complete();
-                    assert_eq!(observed.project_reads, self.watermark + reads as u64);
-                    observed.clear();
-                    return;
-                }
-            }
-            if started.elapsed() >= Duration::from_secs(10) {
-                self.capture("load-timeout").await;
-                panic!("Chrome Projects load did not finish {reads} canonical reads");
-            }
-            tokio::time::sleep(Duration::from_millis(100)).await;
-        }
+        self.wait_for_project_load(reads, None).await;
+    }
+    async fn loaded_after_redo(&mut self, edit: &shared::Observation, clip: &str) {
+        self.wait_for_project_load(8, Some((edit, clip))).await;
     }
     async fn no_cleanup_submission(&mut self) {
         assert!(

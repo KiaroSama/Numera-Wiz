@@ -127,7 +127,7 @@ pub fn plan_digest(plan: &Plan) -> Result<String> {
 mod tag_tests {
     use super::*;
     use crate::{
-        muxing::{verify_output_stream_tags, verify_tags},
+        muxing::{TagScope, verify_output_stream_tags, verify_tags},
         output_profile::OutputProfile,
     };
     use nw_domain::{
@@ -282,8 +282,12 @@ mod tag_tests {
         for profile in [OutputProfile::QuickTimeMpeg4, OutputProfile::IsoMp4Mpeg4] {
             for (key, value) in [("language", "und"), ("duration", "authored duration")] {
                 let expected = BTreeMap::from([(key.into(), value.into())]);
-                assert!(verify_tags(&expected, &empty, "Stream", false, profile).is_err());
-                assert!(verify_tags(&empty, &expected, "Stream", false, profile).is_err());
+                assert!(
+                    verify_tags(&expected, &empty, "Stream", TagScope::Stream, profile).is_err()
+                );
+                assert!(
+                    verify_tags(&empty, &expected, "Stream", TagScope::Stream, profile).is_err()
+                );
             }
         }
         let expected = mux::Stream {
@@ -326,30 +330,45 @@ mod tag_tests {
         let undefined = BTreeMap::from([("language".into(), "und".into())]);
         let english = BTreeMap::from([("language".into(), "eng".into())]);
         let empty = BTreeMap::new();
-        assert!(verify_tags(&undefined, &empty, "Stream", false, OutputProfile::Matroska).is_ok());
-        assert!(
+        let stream = |expected, actual| {
             verify_tags(
-                &undefined,
-                &empty,
-                "Container",
-                true,
-                OutputProfile::Matroska
-            )
-            .is_err()
-        );
-        assert!(verify_tags(&english, &empty, "Stream", false, OutputProfile::Matroska).is_err());
-        assert!(
-            verify_tags(
-                &undefined,
-                &english,
+                expected,
+                actual,
                 "Stream",
-                false,
-                OutputProfile::Matroska
+                TagScope::Stream,
+                OutputProfile::Matroska,
             )
-            .is_err()
-        );
-        assert!(verify_tags(&empty, &english, "Stream", false, OutputProfile::Matroska).is_err());
+        };
+        let container = |expected, actual| {
+            verify_tags(
+                expected,
+                actual,
+                "Container",
+                TagScope::Container,
+                OutputProfile::Matroska,
+            )
+        };
+        assert!(stream(&undefined, &empty).is_ok());
+        assert!(container(&undefined, &empty).is_err());
+        assert!(stream(&english, &empty).is_err());
+        assert!(stream(&undefined, &english).is_err());
+        assert!(stream(&empty, &english).is_err());
         let arbitrary = BTreeMap::from([("review_note".into(), "und".into())]);
-        assert!(verify_tags(&arbitrary, &empty, "Stream", false, OutputProfile::Matroska).is_err());
+        assert!(stream(&arbitrary, &empty).is_err());
+
+        let authored = BTreeMap::from([("duration".into(), "Authored duration".into())]);
+        let regenerated = BTreeMap::from([("duration".into(), "00:00:00.250000000".into())]);
+        assert!(container(&authored, &authored).is_ok());
+        for (expected, actual) in [
+            (&authored, &empty),
+            (&authored, &regenerated),
+            (&empty, &authored),
+        ] {
+            assert_eq!(
+                container(expected, actual).unwrap_err().code,
+                "VERIFICATION_FAILED"
+            );
+            assert!(stream(expected, actual).is_ok());
+        }
     }
 }

@@ -142,6 +142,11 @@ device, media components and command before any submission. If submission
 is admitted, it verifies the published artifact and compares decoded frames
 against the pinned mirror reference. The separate
 `owner-application-nvenc-observation.json` records that profile's status.
+The protected bundle prepares the input for `application_nvenc_h264_8bit`
+from the exact candidate fixture, CPU-decoded reference and fixed encode
+recipe. After the packaged job and the reference match, the observation
+includes the prepared product input digest. The report retains supplemental
+scope and `qualifies_release: false`.
 
 The reviewed profile caps the software decoder at 2,073,600 pixels and the
 filtergraph at eight buffered frames. It sets four for the requested NVENC
@@ -243,6 +248,11 @@ The harness uses the private GPU UUID to verify the device snapshot on the
 owner's PC. The importer checks the format of the reported snapshot digest.
 GitHub retains the observed status in
 `numera-owner-packaged-nvdec-receipt` with `release_qualified: false`.
+When a retained observation matches a product input from the protected
+bundle, it and its reviewed receipt include `product_case`. Its ID, scope,
+input digest and protected input file digest identify the fixed recipe and
+fixture. The import checks these values against the independently authenticated
+bundle. Earlier reports may omit this object and remain supplemental observations.
 
 ### Promotion evidence
 
@@ -274,6 +284,16 @@ four JSON documents at the archive root.
 Each document uses `schema_version: 1` and the exact `candidate_sha256`.
 Hosted evidence is limited to an 8 MiB archive and 8 MiB per document. The
 release workflow reads fixed members as data and verifies their identities.
+
+In the protected `main` candidate workflow, stage the independently
+authenticated `candidate-manifest.json`, `required-evidence.json` and
+`observed-evidence.json` in the runner-owned evidence directory. Run
+`cargo run --locked -p xtask -- release-qualification-ledger "$work"`
+with `$work` set to that directory. The command verifies the case join
+and writes the deterministic `qualification-ledger.json` once. The
+workflow remains responsible for authenticating each staged observation
+against its original artifact and run. Partial fixture receipts still
+belong in their separate candidate reports.
 
 The owner runs the candidate-built qualification bundle on Windows 11
 Enterprise with the RTX 4070 Ti 12 GB. For a public repository, review and

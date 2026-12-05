@@ -6,6 +6,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 mod editor_annotations;
 pub(super) mod mixed;
+pub(super) mod still;
 
 fn corrupt(message: &str) -> DomainError {
     DomainError::new("PROJECT_CORRUPT", message)

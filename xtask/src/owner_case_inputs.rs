@@ -11,6 +11,9 @@ use std::{collections::BTreeMap, fs, fs::File, io::Read, path::Path};
 
 #[path = "owner_case_inputs/packaged_nvdec.rs"]
 mod packaged_nvdec;
+pub(crate) use packaged_nvdec::binding as packaged_nvdec_binding;
+#[path = "owner_case_inputs/packaged_nvenc.rs"]
+pub(crate) mod packaged_nvenc;
 
 pub(crate) const FILE: &str = "owner-qualification-inputs.json";
 pub(crate) const MAX_INPUT_BYTES: usize = 16 * 1024;
@@ -29,10 +32,11 @@ pub(crate) const NVDEC_INPUTS: &str = "packaged_nvdec_inputs";
 pub(crate) const NVDEC_RECIPE_VERSION: &str = "packaged_nvdec_recipe_version";
 const CASE_POLICY: &[u8] = include_bytes!("../../ci/qualification/owner-gpu-cases.json");
 
-enum NvdecPreparation {
-    Absent,
-    ExpandedFour,
-    CompactFive,
+enum Preparation {
+    Legacy,
+    ExpandedNvdec,
+    CompactNvdec,
+    CompactWithNvenc,
 }
 
 pub(crate) fn cpu_settings() -> Value {
@@ -130,7 +134,7 @@ pub(crate) fn cpu_policy_identity() -> Result<Value> {
 }
 
 pub(crate) fn build(candidate: &Value, bundle: &Value, fixtures: &Value) -> Result<Value> {
-    build_preparation(candidate, bundle, fixtures, NvdecPreparation::CompactFive)
+    build_preparation(candidate, bundle, fixtures, Preparation::CompactWithNvenc)
 }
 
 pub(crate) fn encode(document: &Value) -> Result<Vec<u8>> {
@@ -148,7 +152,7 @@ pub(crate) fn build_legacy_preparation(
     bundle: &Value,
     fixtures: &Value,
 ) -> Result<Value> {
-    build_preparation(candidate, bundle, fixtures, NvdecPreparation::Absent)
+    build_preparation(candidate, bundle, fixtures, Preparation::Legacy)
 }
 
 pub(crate) fn build_expanded_preparation(
@@ -156,22 +160,30 @@ pub(crate) fn build_expanded_preparation(
     bundle: &Value,
     fixtures: &Value,
 ) -> Result<Value> {
-    build_preparation(candidate, bundle, fixtures, NvdecPreparation::ExpandedFour)
+    build_preparation(candidate, bundle, fixtures, Preparation::ExpandedNvdec)
+}
+
+pub(crate) fn build_compact_preparation(
+    candidate: &Value,
+    bundle: &Value,
+    fixtures: &Value,
+) -> Result<Value> {
+    build_preparation(candidate, bundle, fixtures, Preparation::CompactNvdec)
 }
 
 fn build_preparation(
     candidate: &Value,
     bundle: &Value,
     fixtures: &Value,
-    nvdec: NvdecPreparation,
+    preparation: Preparation,
 ) -> Result<Value> {
     let mut document = case_inputs(candidate, bundle, fixtures, true)?;
     let policy = decode_json(CASE_POLICY)?;
     let cases = &PACKAGED_NVDEC_CASES;
-    let (cases, compact) = match nvdec {
-        NvdecPreparation::Absent => (&cases[..0], false),
-        NvdecPreparation::ExpandedFour => (&cases[..4], false),
-        NvdecPreparation::CompactFive => (cases.as_slice(), true),
+    let (cases, compact) = match preparation {
+        Preparation::Legacy => (&cases[..0], false),
+        Preparation::ExpandedNvdec => (&cases[..4], false),
+        Preparation::CompactNvdec | Preparation::CompactWithNvenc => (cases.as_slice(), true),
     };
     if !cases.is_empty() {
         let inputs = packaged_nvdec::prepare(
@@ -189,6 +201,15 @@ fn build_preparation(
     }
     if compact {
         document[NVDEC_RECIPE_VERSION] = json!(2);
+    }
+    if matches!(preparation, Preparation::CompactWithNvenc) {
+        let cpu = &document["cpu_reference"]["input"];
+        let nvenc = packaged_nvenc::prepare(&policy, &cpu["identities"], &cpu["fixture"])?;
+        document["unresolved_product_input_ids"]
+            .as_array_mut()
+            .context("Missing unresolved owner case IDs")?
+            .retain(|case| case != packaged_nvenc::CASE);
+        document[packaged_nvenc::INPUT] = nvenc;
     }
     document["product_plan_preparation"] = product_plan_preparation(&document, &policy, cases)?;
     document[NATIVE_FRAME_INPUT] = native_frame_input(&document)?;
@@ -231,17 +252,24 @@ fn product_plan_preparation(
         entries.push((
             product_case(policy, case.product_case_id, "nvidia-nvdec")?,
             &document[NVDEC_INPUTS][case.product_case_id],
-            Some(case),
+            Some(packaged_nvdec::recipe(case)),
+        ));
+    }
+    if let Some(prepared) = document.get(packaged_nvenc::INPUT) {
+        entries.push((
+            product_case(policy, packaged_nvenc::CASE, "nvidia-nvenc")?,
+            prepared,
+            Some(packaged_nvenc::recipe()),
         ));
     }
     let mut recipes = BTreeMap::new();
     let mut prepared_cases = Vec::new();
-    for (policy, prepared, nvdec) in entries {
+    for (policy, prepared, recipe) in entries {
         let input = &prepared["input"];
         let case = policy["id"]
             .as_str()
             .context("Missing prepared product case")?;
-        let recipe = nvdec.map_or_else(|| input["recipe"].clone(), packaged_nvdec::recipe);
+        let recipe = recipe.unwrap_or_else(|| input["recipe"].clone());
         ensure!(
             recipes.insert(case, recipe).is_none(),
             "A prepared product case appears twice"
@@ -407,8 +435,10 @@ pub(crate) fn verify(
     let document = decode_json(input)?;
     let fixtures = decode_json(fixtures)?;
     let expected = if document.get("product_plan_preparation").is_some() {
-        let mut expected = if document.get(NVDEC_RECIPE_VERSION).is_some() {
+        let mut expected = if document.get(packaged_nvenc::INPUT).is_some() {
             build(candidate, bundle, &fixtures)?
+        } else if document.get(NVDEC_RECIPE_VERSION).is_some() {
+            build_compact_preparation(candidate, bundle, &fixtures)?
         } else if document.get(NVDEC_INPUTS).is_some() {
             build_expanded_preparation(candidate, bundle, &fixtures)?
         } else {

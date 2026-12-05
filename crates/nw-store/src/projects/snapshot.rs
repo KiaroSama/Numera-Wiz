@@ -384,6 +384,81 @@ impl ProjectReadSnapshot {
         }
         Ok((rows, false))
     }
+    pub fn adjacent_clips(
+        &self,
+        selected: &EntityId,
+        clip: &Clip,
+    ) -> Result<nw_domain::projects::views::ClipNeighbors> {
+        let invalid_index = || {
+            DomainError::new(
+                "PROJECT_CORRUPT",
+                "Selected clip differs from its track index",
+            )
+        };
+        let track: Track = self.entity(&clip.track_id)?.payload("track")?;
+        let tick = Rational::new(track.grid.denominator(), track.grid.numerator())?;
+        let end = clip.end()?;
+        let range = (
+            clip.sequence_start.checked_sub(tick)?.max(Rational::ZERO),
+            Some(end.checked_add(tick)?),
+        );
+        let (rows, more) = self.clip_rows_with_track(
+            &clip.sequence_id,
+            &clip.track_id,
+            &track,
+            range,
+            (None, 3),
+            // Include the predecessor and upper-bound rows read by the range scan.
+            Some(5 * 1024),
+        )?;
+        if more {
+            return Err(invalid_index());
+        }
+        let mut neighbors = nw_domain::projects::views::ClipNeighbors {
+            left: None,
+            right: None,
+        };
+        let mut found = false;
+        let prefix = format!(
+            "project-clip/{}/{}/{}/",
+            self.header.id, clip.sequence_id, clip.track_id
+        );
+        for (key, row) in rows {
+            let start = grid_tick(row.sequence_start, track.grid)?;
+            if row.track_id != clip.track_id
+                || row.duration <= Rational::ZERO
+                || key != format!("{prefix}{start:016x}/{}", row.id)
+            {
+                return Err(invalid_index());
+            }
+            if &row.id == selected {
+                if found
+                    || row.sequence_start != clip.sequence_start
+                    || row.duration != clip.duration
+                    || row.source_id != clip.source_id
+                {
+                    return Err(invalid_index());
+                }
+                found = true;
+                continue;
+            }
+            let slot = if row.sequence_start.checked_add(row.duration)? == clip.sequence_start {
+                &mut neighbors.left
+            } else if row.sequence_start == end {
+                &mut neighbors.right
+            } else {
+                return Err(invalid_index());
+            };
+            if slot.replace(row.id).is_some() {
+                return Err(invalid_index());
+            }
+        }
+        if !found {
+            return Err(invalid_index());
+        }
+        Ok(neighbors)
+    }
+
     pub fn clip_range(
         &self,
         sequence: &EntityId,

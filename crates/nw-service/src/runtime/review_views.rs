@@ -74,16 +74,18 @@ impl Service {
         if !source_visible {
             return Ok(review);
         }
+        // The owner reviews the retained sources even if their native paths have moved.
+        let retained_source_visible = |source: &Asset| {
+            policy.is_none()
+                || (self.object(context, &source.id, &source.creator).is_ok()
+                    && self
+                        .path(context, Path::new(&source.identity.path), false)
+                        .is_ok())
+        };
         let mut first_output_index =
             nw_domain::track_append::first_added_output_index(&plan.resolution, &plan.added_tracks);
         for (slot, input) in plan.added_tracks.iter().enumerate() {
-            if self
-                .object(context, &input.source.id, &input.source.creator)
-                .is_ok()
-                && self
-                    .path(context, Path::new(&input.source.identity.path), false)
-                    .is_ok()
-            {
+            if retained_source_visible(&input.source) {
                 review
                     .added_tracks
                     .push(nw_domain::views::AddedTrackReview {
@@ -99,11 +101,7 @@ impl Service {
         if let Some(join) = &plan.media_join {
             let mut offset = nw_domain::time::Rational::ZERO;
             for (position, (source, duration)) in join.all(&plan.source).enumerate() {
-                if self.object(context, &source.id, &source.creator).is_ok()
-                    && self
-                        .path(context, Path::new(&source.identity.path), false)
-                        .is_ok()
-                {
+                if retained_source_visible(source) {
                     review
                         .media_join
                         .push(nw_domain::media_join::SegmentReview {
@@ -120,13 +118,10 @@ impl Service {
             use nw_domain::subtitle_burn::{BurnReview, SubtitleSource};
             let (embedded_subtitle_stream, external_subtitle_asset) = match &burn.subtitle {
                 SubtitleSource::Embedded { stream_index } => (Some(*stream_index), None),
-                SubtitleSource::External { source } => {
-                    let available = self.object(context, &source.id, &source.creator).is_ok()
-                        && self
-                            .path(context, Path::new(&source.identity.path), false)
-                            .is_ok();
-                    (None, available.then(|| source.id.clone()))
-                }
+                SubtitleSource::External { source } => (
+                    None,
+                    retained_source_visible(source).then(|| source.id.clone()),
+                ),
             };
             review.subtitle_burn = Some(BurnReview {
                 video_stream: burn.video_stream,
@@ -138,23 +133,18 @@ impl Service {
                 font_sha256: burn.font.sha256.clone(),
             });
         }
-        let cover_visible = |cover: &nw_domain::cover_add::Cover| {
-            self.object(context, &cover.source.id, &cover.source.creator)
-                .is_ok()
-                && self
-                    .path(context, Path::new(&cover.source.identity.path), false)
-                    .is_ok()
-        };
         if let Some(cover) = &plan.cover_add
-            && cover_visible(cover)
+            && retained_source_visible(&cover.source)
         {
             let target = nw_domain::cover_add::target(&plan.source, &plan.output)?;
             review.cover_add = Some(cover.review_for(plan.resolution.streams.len() as u32, target));
         }
         if let Some(edit) = &plan.cover_edit {
             let target = nw_domain::cover_edit::target(&plan.source, &plan.output)?;
-            review.cover_edit =
-                Some(edit.review_for(edit.replacement().is_some_and(cover_visible), target));
+            let replacement_visible = edit
+                .replacement()
+                .is_some_and(|cover| retained_source_visible(&cover.source));
+            review.cover_edit = Some(edit.review_for(replacement_visible, target));
         }
         Ok(review)
     }

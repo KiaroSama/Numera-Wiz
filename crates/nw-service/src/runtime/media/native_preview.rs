@@ -76,15 +76,9 @@ impl NativePreviewTransfer {
             _ = cancel.cancelled() => return Err(DomainError::new("CANCELLED", "Native preview was closed")),
             packet = self.receiver.recv() => packet,
         };
-        // Check current revision and source authority off the transport thread.
-        let service = self.service.clone();
-        let context = self.context.clone();
-        let session = self.session.clone();
-        tokio::task::spawn_blocking(move || service.check_native_preview(&context, &session))
-            .await
-            .map_err(|_| {
-                DomainError::new("WORKER_FAILED", "Native preview authority check failed")
-            })??;
+        self.service
+            .check_native_preview_on_worker(&self.context, &self.session)
+            .await?;
         if packet.is_none() {
             let mut report = self.session.result.subscribe();
             loop {
@@ -124,7 +118,9 @@ impl Service {
     fn check_native_preview(&self, context: &Context, session: &Session) -> Result<()> {
         session.check()?;
         self.native_preview_owner(context)?;
-        let _gate = self.mutation.lock().map_err(|_| lock_error())?;
+        let cancel = session.control.cancellation();
+        let _gate = lock_media_mutation(&self.mutation, &cancel, || session.check())?;
+        session.check()?;
         let picture = &session.opened.picture;
         let project =
             self.read_project(context, picture.project_id.as_str(), ObjectAction::Read)?;
@@ -136,6 +132,21 @@ impl Service {
         }
         drop(project);
         session.inputs.revalidate(self, context)
+    }
+
+    async fn check_native_preview_on_worker(
+        self: &Arc<Self>,
+        context: &Context,
+        session: &Arc<Session>,
+    ) -> Result<()> {
+        let service = self.clone();
+        let context = context.clone();
+        let session = session.clone();
+        tokio::task::spawn_blocking(move || service.check_native_preview(&context, &session))
+            .await
+            .map_err(|_| {
+                DomainError::new("WORKER_FAILED", "Native preview authority check failed")
+            })?
     }
 
     pub async fn open_native_preview(
@@ -189,7 +200,8 @@ impl Service {
             demand: Notify::new(),
             result: watch::channel(None).0,
         });
-        self.check_native_preview(&context, &session)?;
+        self.check_native_preview_on_worker(&context, &session)
+            .await?;
         *self.native_preview.lock().map_err(|_| lock_error())? = Some(session.clone());
         let cancel = session.control.cancellation();
         self.pending.fetch_add(1, Ordering::AcqRel);

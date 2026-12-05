@@ -13,9 +13,10 @@ use crate::{
 pub use capture::capture;
 pub use capture::mixed::{
     CapturedOccurrence, CapturedTrack, InterchangeGrid, MixedCapture, OccurrenceSource,
-    StillCapture, capture_interchange_track, capture_mixed, capture_mixed_frame,
-    capture_mixed_picture_window, capture_still_with_cadence, visible_occurrence,
+    capture_interchange_track, capture_mixed, capture_mixed_frame, capture_mixed_picture_window,
+    visible_occurrence,
 };
+pub use capture::still::{StillCapture, capture_still_with_cadence};
 pub use mixed_captions::{CaptionMux, MuxedCaptions};
 pub use mixed_graph::{
     AudioSpan, MixedGraph, OriginalWindow, VideoLayers, VideoSpan, compile_mixed_graph,
@@ -74,6 +75,30 @@ pub trait RenderRead: projects::edit::ProjectRead {
     ) -> Result<Option<String>>;
     fn render_header_raw(&self) -> &str;
 }
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub enum StillBoundaryDirection {
+    Before,
+    After,
+}
+
+pub struct StillBoundary<'a> {
+    pub sequence: &'a EntityId,
+    pub track: &'a EntityId,
+    pub grid: Rational,
+    pub range: TimeRange,
+    pub direction: StillBoundaryDirection,
+}
+
+/// Visit held rows nearest the reference frame until the callback finds a boundary.
+pub trait StillBoundaryRead: RenderRead {
+    fn visit_still_boundary(
+        &self,
+        boundary: &StillBoundary<'_>,
+        remaining_raw_bytes: usize,
+        visit: &mut dyn FnMut(&projects::views::ClipSummary, &str) -> Result<bool>,
+    ) -> Result<()>;
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct RenderInput {

@@ -2,7 +2,7 @@
 use crate::admission;
 use nw_domain::{
     DomainError, Result,
-    mux::{CleanResolution, StreamKind},
+    mux::{CleanAction, CleanResolution, StreamKind},
     records::Asset,
 };
 use std::path::Path;
@@ -98,6 +98,18 @@ impl OutputProfile {
             return Ok(());
         }
         if self == Self::Matroska {
+            if outcome.action == CleanAction::Remux
+                && outcome.preservation.global_tags
+                && source
+                    .probe
+                    .global_tags
+                    .keys()
+                    .any(|key| key.eq_ignore_ascii_case("duration"))
+            {
+                return Err(incompatible(
+                    "Matroska remux cannot retain the authored global DURATION tag. Use an exact byte copy or explicitly strip global tags.",
+                ));
+            }
             return Ok(());
         }
         if self == Self::SubRip {

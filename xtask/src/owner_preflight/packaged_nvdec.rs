@@ -1,8 +1,11 @@
 //! Import one reviewed packaged first-frame decode observation on supplemental scope.
 
 use super::{MIB, Origin, decimal, digest, fields, is_hex, one, read_file, sha256, text};
-use crate::preflight_contract::{
-    PACKAGED_NVDEC_CASES, PACKAGED_NVDEC_CLOCK, PACKAGED_NVDEC_SCOPE, PackagedNvdecCase,
+use crate::{
+    owner_case_inputs::packaged_nvdec_binding,
+    preflight_contract::{
+        PACKAGED_NVDEC_CASES, PACKAGED_NVDEC_CLOCK, PACKAGED_NVDEC_SCOPE, PackagedNvdecCase,
+    },
 };
 use anyhow::{Context, Result, bail, ensure};
 use nw_domain::{
@@ -178,25 +181,28 @@ fn validate_report(
     owner: &Value,
     candidate: &Value,
     corpus: &Value,
+    inputs: &Value,
 ) -> Result<()> {
-    fields(
-        report,
-        &[
-            "schema_version",
-            "scope",
-            "case_id",
-            "identities",
-            "fixture_id",
-            "fixture_sha256",
-            "component_decode_case_id",
-            "component_decode_case_sha256",
-            "ffmpeg_sha256",
-            "ffprobe_sha256",
-            "recorded_epoch_seconds",
-            "observation",
-            "qualifies_release",
-        ],
-    )?;
+    let mut keys = vec![
+        "schema_version",
+        "scope",
+        "case_id",
+        "identities",
+        "fixture_id",
+        "fixture_sha256",
+        "component_decode_case_id",
+        "component_decode_case_sha256",
+        "ffmpeg_sha256",
+        "ffprobe_sha256",
+        "recorded_epoch_seconds",
+        "observation",
+        "qualifies_release",
+    ];
+    let product_case = report.get("product_case");
+    if product_case.is_some() {
+        keys.push("product_case");
+    }
+    fields(report, &keys)?;
     let version = text(candidate, "release_tag", 32)?
         .strip_prefix('v')
         .context("Missing verified release version")?;
@@ -249,6 +255,19 @@ fn validate_report(
                 }),
         "The packaged NVDEC report does not match the exact reviewed preflight family"
     );
+    if let Some(product_case) = product_case {
+        let expected = packaged_nvdec_binding(
+            inputs,
+            digest(preflight, "owner_case_inputs_sha256")?,
+            case,
+            fixture,
+        )?;
+        ensure!(
+            expected.as_ref() == Some(product_case)
+                && report["observation"]["reason"] != GENERIC_FAILURE,
+            "The packaged NVDEC product identity differs from the prepared input"
+        );
+    }
     validate_observation(case, &report["observation"], component)
 }
 
@@ -265,6 +284,7 @@ pub(super) fn optional_import(
     work: &Path,
     origin: &Origin,
     preflight: &Value,
+    inputs: &Value,
 ) -> Result<Option<Value>> {
     let requested = env::var("OWNER_NVDEC_OBSERVATION").unwrap_or_default();
     if requested.is_empty() {
@@ -288,9 +308,11 @@ pub(super) fn optional_import(
         MIB,
         digest(preflight, "candidate_sha256")?,
     )?;
-    validate_report(case, &report, preflight, &owner, &candidate, &corpus)?;
+    validate_report(
+        case, &report, preflight, &owner, &candidate, &corpus, inputs,
+    )?;
 
-    Ok(Some(json!({
+    let mut receipt = json!({
         "schema_version":1, "scope":"verified_packaged_nvdec_observation", "release_qualified":false,
         "case_id":case.case_id, "fixture_id":case.fixture_id, "fixture_sha256":report["fixture_sha256"],
         "component_decode_case_sha256":report["component_decode_case_sha256"],
@@ -303,5 +325,9 @@ pub(super) fn optional_import(
         "reviewed_report":{"commit":origin.receipt_commit,"name":case.report,"bytes":bytes.len(),"sha256":expected},
         "import_run_id":decimal("GITHUB_RUN_ID")?, "import_run_attempt":decimal("GITHUB_RUN_ATTEMPT")?,
         "observation":report["observation"],
-    })))
+    });
+    if let Some(product_case) = report.get("product_case") {
+        receipt["product_case"] = product_case.clone();
+    }
+    Ok(Some(receipt))
 }

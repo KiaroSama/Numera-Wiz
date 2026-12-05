@@ -152,7 +152,16 @@ pub(super) fn project_family_result_schemas_are_published_and_self_contained() {
                 "entity" => keys.push("entity"),
                 _ => keys.extend(["items", "next_cursor", "total_count", "count_accuracy"]),
             }
-            fields(root, branch, &keys);
+            if id == "projects.inspect" && projection == "entity" {
+                fields_with_optional(root, branch, &keys, &["adjacent_clips"]);
+                fields(
+                    root,
+                    &branch["properties"]["adjacent_clips"],
+                    &["left", "right"],
+                );
+            } else {
+                fields(root, branch, &keys);
+            }
             assert_eq!(
                 branch["properties"]["schema_version"],
                 serde_json::json!({"const":1})

@@ -69,6 +69,40 @@ fn read_rate(node: &Element) -> Result<Rational> {
     }
 }
 
+#[derive(Clone, Copy)]
+struct FileIdentity<'a> {
+    url: &'a str,
+    rate: Option<Rational>,
+}
+
+fn resolve_file<'a>(
+    file: &'a Element,
+    files: &mut BTreeMap<&'a str, FileIdentity<'a>>,
+) -> Result<FileIdentity<'a>> {
+    let id = file.attrs.get("id").map(String::as_str);
+    let url = child(file, "pathurl")?.map(text).transpose()?;
+    let rate = child(file, "rate")?.map(read_rate).transpose()?;
+    let previous = id.and_then(|id| files.get(id).copied());
+    if previous.is_some_and(|previous| {
+        url.is_some_and(|url| url != previous.url)
+            || rate
+                .zip(previous.rate)
+                .is_some_and(|(rate, old)| rate != old)
+    }) {
+        return Err(invalid("Conflicting xmeml file references"));
+    }
+    let identity = FileIdentity {
+        url: url
+            .or(previous.map(|previous| previous.url))
+            .ok_or_else(|| invalid("xmeml file reference has no previously declared pathurl"))?,
+        rate: rate.or(previous.and_then(|previous| previous.rate)),
+    };
+    if let Some(id) = id {
+        files.insert(id, identity);
+    }
+    Ok(identity)
+}
+
 fn at(ticks: i64, rate: Rational) -> Result<Rational> {
     Rational::new(ticks, rate.numerator())?.checked_mul(Rational::new(rate.denominator(), 1)?)
 }
@@ -306,6 +340,14 @@ pub fn import(input: OtioImportInput) -> Result<ImportedOtio> {
                 "xmeml requires enabled cuts without links, effects, markers or subframe edits",
             ));
         }
+        if let Some(offset) = child(item, "subframeoffset")? {
+            let offset = text(offset)?
+                .parse::<i64>()
+                .map_err(|_| invalid("xmeml subframeoffset must be an integer"))?;
+            if offset != 0 {
+                return Err(unsupported("xmeml cannot preserve a subframe offset"));
+            }
+        }
         if cuts.len() == MAX_CUTS {
             return Err(crate::projects::limit(
                 "xmeml exceeds the atomic edit limit",
@@ -313,28 +355,18 @@ pub fn import(input: OtioImportInput) -> Result<ImportedOtio> {
         }
         let record_start = start.checked_add(at(ticks(item, "start")?, rate)?)?;
         let record_end = start.checked_add(at(ticks(item, "end")?, rate)?)?;
-        let file = required(item, "file")?;
-        let id = file.attrs.get("id").map(String::as_str);
-        let url = if let Some(url) = child(file, "pathurl")? {
-            let url = text(url)?;
-            if let Some(id) = id
-                && files.insert(id, url).is_some_and(|old| old != url)
-            {
-                return Err(invalid("Conflicting xmeml file references"));
-            }
-            url
-        } else {
-            id.and_then(|id| files.get(id).copied())
-                .ok_or_else(|| invalid("xmeml file reference has no previously declared pathurl"))?
-        };
+        let FileIdentity {
+            url,
+            rate: file_rate,
+        } = resolve_file(required(item, "file")?, &mut files)?;
         let binding = bindings.get(url).ok_or_else(|| {
             invalid("Every xmeml pathurl requires an explicit registered media binding")
         })?;
         used.insert(url);
         let source_rate = child(item, "rate")?
-            .or(child(file, "rate")?)
             .map(read_rate)
             .transpose()?
+            .or(file_rate)
             .unwrap_or(rate);
         let source_range = SourceSpan {
             start: at(ticks(item, "in")?, source_rate)?,

@@ -289,7 +289,7 @@ impl Service {
                 }),
             )
         };
-        let _guard = self.mutation.lock().map_err(|_| lock_error())?;
+        let _guard = lock_media_mutation(&self.mutation, &cancel, || Ok(()))?;
         if cancel.is_cancelled() {
             return Err(DomainError::new(
                 "CANCELLED",

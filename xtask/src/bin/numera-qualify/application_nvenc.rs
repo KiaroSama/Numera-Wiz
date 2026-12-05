@@ -3,13 +3,15 @@ use crate::{
     compute::{string, text, with_owner},
     decode::{h264_pixels, h264_stream},
     nvenc::measure_mirror,
+    owner_case_inputs::packaged_nvenc,
     preflight_contract::FRAMES,
-    windows::{hash_bytes, hash_file, run_app},
+    windows::{hash_bytes, hash_file, run_app, write_report},
 };
 use anyhow::{Context, Result, ensure};
 use nw_domain::{
     artifacts::ArtifactManifest,
     avc_export::NvidiaBinding,
+    capabilities::Observation,
     records::JobState,
     views::{JobView, PlanReview},
 };
@@ -24,9 +26,22 @@ use tokio_util::sync::CancellationToken;
 #[path = "application_nvenc/precursor.rs"]
 mod precursor;
 
-pub(super) const CASE: &str = "application_nvenc_h264_8bit";
+pub(super) use packaged_nvenc::{CASE, PROFILE, reviewed_profile};
 pub(super) const SCOPE: &str = "packaged_application_nvenc_observation";
-pub(super) const PROFILE: &str = "h264_nvenc_cqp18";
+
+pub(super) fn record(output: &Path, mut report: Value, product_case: Option<Value>) -> Result<()> {
+    if let Some(product_case) = product_case {
+        report["product_case"] = product_case;
+    }
+    ensure!(
+        serde_json::to_vec_pretty(&report)?.len() < 32 * 1024,
+        "Packaged NVENC report exceeds its output budget"
+    );
+    write_report(
+        &output.join("owner-application-nvenc-observation.json"),
+        &report,
+    )
+}
 
 pub(super) struct Route<'a> {
     pub(super) app: &'a Path,
@@ -40,39 +55,6 @@ pub(super) struct Route<'a> {
     pub(super) device: NvidiaBinding,
 }
 
-pub(super) fn reviewed_profile(argv: &[String]) -> bool {
-    [
-        ["-init_hw_device", "cuda=qualified:0"],
-        ["-filter_hw_device", "qualified"],
-        ["-filter_buffered_frames", "8"],
-        ["-hwaccel", "none"],
-        ["-max_pixels", "2073600"],
-        ["-drop_changed:0", "1"],
-        ["-c:0", "h264"],
-        ["-i", "fd:"],
-        ["-c:v", "h264_nvenc"],
-        ["-pix_fmt", "cuda"],
-        ["-profile:v", "high"],
-        ["-preset", "p4"],
-        ["-tune", "hq"],
-        ["-rc", "constqp"],
-        ["-qp", "18"],
-        ["-bf", "0"],
-        ["-rc-lookahead", "0"],
-        ["-surfaces", "4"],
-        ["-delay", "3"],
-        [
-            "-filter:v",
-            "hflip,setsar=1/1:max=65535,format=nv12,hwupload",
-        ],
-        ["-f", "matroska"],
-    ]
-    .into_iter()
-    .all(|pair| argv.windows(2).any(|args| args == pair))
-        && argv.iter().any(|arg| arg == "-xerror")
-        && argv.iter().all(|arg| arg != "libx264")
-}
-
 pub(super) struct Reviewed {
     pub(super) scope: String,
     pub(super) plan: PlanReview,
@@ -81,7 +63,35 @@ pub(super) struct Reviewed {
 }
 
 impl Route<'_> {
-    pub(super) async fn exercise(&self) -> Result<Value> {
+    pub(super) async fn observe(
+        &self,
+        prerequisite: Observation,
+        inputs: &Value,
+        inputs_sha256: &str,
+        fixture: &Value,
+    ) -> Result<(Value, Option<Value>)> {
+        if prerequisite != Observation::Exercised {
+            let observed = if prerequisite == Observation::Unavailable {
+                json!({"status":"unavailable_on_this_device","reason":"The H.264 NVENC prerequisite is unavailable"})
+            } else {
+                json!({"status":"not_run","reason":"The H.264 NVENC prerequisite did not pass"})
+            };
+            return Ok((observed, None));
+        }
+        let binding = packaged_nvenc::binding(inputs, inputs_sha256, fixture)?;
+        let reference = binding
+            .as_ref()
+            .map(|_| string(fixture, "cpu_reference_sha256"))
+            .transpose()?;
+        let observed = self.exercise(reference).await.unwrap_or_else(|_| {
+            json!({"status":"supported_but_failed",
+                "reason":"Packaged application NVENC review, submission, or verification failed"})
+        });
+        let bound = binding.filter(|_| observed["status"] == "supported_and_passed");
+        Ok((observed, bound))
+    }
+
+    async fn exercise(&self, reference: Option<&str>) -> Result<Value> {
         let state = self.output.join("nvenc-application-state");
         let directory = self.output.join("nvenc-application");
         fs::create_dir(&directory)?;
@@ -89,7 +99,7 @@ impl Route<'_> {
             self.app,
             self.application_sha256,
             &state,
-            self.run(&state, &directory),
+            self.run(&state, &directory, reference),
         )
         .await
     }
@@ -126,12 +136,7 @@ impl Route<'_> {
             registered["identity"]["sha256"] == fixture_sha256,
             "Packaged application admitted a different fixture"
         );
-        let settings = json!({
-            "video_stream":0,"container":"matroska","preset":"balanced","audio":{"kind":"drop"},
-            "picture":{"flip_horizontal":true},
-            "compute":{"mode":"gpu_required","device":self.device.device.as_str(),
-                "stages":["encode"],"profile":PROFILE}
-        });
+        let settings = packaged_nvenc::settings(Some(self.device.device.as_str()));
         let output = directory.join("owner-nvenc.mkv");
         let request = directory.join("request.json");
         let body = json!({"asset_id":string(&registered, "id")?,"output":text(&output)?,"settings":settings});
@@ -169,7 +174,7 @@ impl Route<'_> {
         })
     }
 
-    async fn run(&self, state: &Path, directory: &Path) -> Result<Value> {
+    async fn run(&self, state: &Path, directory: &Path, reference: Option<&str>) -> Result<Value> {
         let started = Instant::now();
         let review = self
             .review(state, directory, self.fixture, self.fixture_sha256)
@@ -244,7 +249,9 @@ impl Route<'_> {
             )
             .await?,
         )?;
-        let mut observed = self.verify_finished(&review, &job, &manifest).await?;
+        let mut observed = self
+            .verify_finished(&review, &job, &manifest, reference)
+            .await?;
         observed["elapsed_ms"] = json!(started.elapsed().as_millis());
         Ok(observed)
     }
@@ -254,6 +261,7 @@ impl Route<'_> {
         review: &Reviewed,
         job: &JobView,
         manifest: &ArtifactManifest,
+        reference: Option<&str>,
     ) -> Result<Value> {
         let reviewed = &review.plan;
         let output = &review.output;
@@ -305,6 +313,10 @@ impl Route<'_> {
         let ffprobe = self.bin.join("ffprobe.exe");
         let stream = h264_stream(&ffprobe, output, FRAMES).await?;
         let source = h264_pixels(&ffmpeg, self.fixture).await?;
+        ensure!(
+            reference.is_none_or(|expected| hash_bytes(&source) == expected),
+            "Decoded NVENC source differs from the protected software reference"
+        );
         let pixels = h264_pixels(&ffmpeg, output).await?;
         let errors = measure_mirror(&source, &pixels)?;
         ensure!(

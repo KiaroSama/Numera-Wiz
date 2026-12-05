@@ -111,6 +111,7 @@ fn check_custody(case: &PackagedNvdecCase, document: &Value, component: &Value) 
         "decode_fixtures_sha256": OTHER,
         "device_sha256": PIXELS,
         "device_policy_sha256": OTHER,
+        "owner_case_inputs_sha256": SNAPSHOT,
         "recorded_epoch_seconds": 100,
     });
     let owner = json!({"cases": [component], "ffmpeg": {"sha256": OTHER},
@@ -120,7 +121,12 @@ fn check_custody(case: &PackagedNvdecCase, document: &Value, component: &Value) 
         {"name": "numera-wiz-1.0.0-windows-x64-verification.json", "sha256": SNAPSHOT},
     ]});
     let corpus = json!({"fixtures": [{"id": case.fixture_id, "encoded": {"sha256": OTHER}}]});
-    validate_report(case, document, &preflight, &owner, &candidate, &corpus)?;
+    let validate = |report: &Value, inputs: &Value| {
+        validate_report(
+            case, report, &preflight, &owner, &candidate, &corpus, inputs,
+        )
+    };
+    validate(document, &Value::Null)?;
     let other_fixture = if case.fixture_id == "h264_8bit" {
         "hevc_8bit"
     } else {
@@ -142,8 +148,53 @@ fn check_custody(case: &PackagedNvdecCase, document: &Value, component: &Value) 
             .pointer_mut(field)
             .context("Missing NVDEC custody field")? = value;
         ensure!(
-            validate_report(case, &invalid, &preflight, &owner, &candidate, &corpus).is_err(),
+            validate(&invalid, &Value::Null).is_err(),
             "The NVDEC parser accepted altered custody at {field}"
+        );
+    }
+
+    let fixture = &corpus["fixtures"][0];
+    let inputs = json!({
+        "packaged_nvdec_inputs":{(case.product_case_id):{
+            "input_sha256":PLANAR,"input":{"fixture":{
+                "id":case.fixture_id, "record_sha256":sha256(&serde_json::to_vec(fixture)?),
+                "encoded_sha256":OTHER,
+            }},
+        }},
+        "product_plan_preparation":{"prepared_cases":[{
+            "id":case.product_case_id,"scope":"packaged_application","input_sha256":PLANAR,
+        }]},
+    });
+    let mut bound = document.clone();
+    bound["product_case"] = json!({
+        "id":case.product_case_id,"scope":"packaged_application","input_sha256":PLANAR,
+        "owner_case_inputs_sha256":SNAPSHOT,
+    });
+    validate(&bound, &inputs)?;
+    validate(document, &inputs)?;
+    ensure!(
+        validate(&bound, &Value::Null).is_err(),
+        "An unprepared NVDEC observation asserted a product binding"
+    );
+    let mut failed = bound.clone();
+    failed["observation"] =
+        json!({"status":"supported_but_failed","reason":super::GENERIC_FAILURE});
+    ensure!(
+        validate(&failed, &inputs).is_err(),
+        "The NVDEC product binding requires a retained case observation"
+    );
+    for (field, value) in [
+        ("id", json!("unrelated_case")),
+        ("scope", json!("component_preflight")),
+        ("input_sha256", json!(OTHER)),
+        ("owner_case_inputs_sha256", json!(OTHER)),
+        ("qualifies_release", json!(true)),
+    ] {
+        let mut invalid = bound.clone();
+        invalid["product_case"][field] = value;
+        ensure!(
+            validate(&invalid, &inputs).is_err(),
+            "The NVDEC product binding accepted altered {field}"
         );
     }
     Ok(())

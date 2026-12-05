@@ -1,4 +1,6 @@
 //! Existing grouped timeline edit and history regressions.
+#[path = "linked_operations/clip_neighbors.rs"]
+mod clip_neighbors;
 #[path = "linked_operations/track_projection.rs"]
 mod track_projection;
 
@@ -378,6 +380,7 @@ pub(super) async fn linked_edits() {
     let mut before_cut = query.clone();
     before_cut.params["range"] = json!({"start":{"num":"0","den":"1"},"end":{"num":"1","den":"2"}});
     assert_eq!(through.list_through_edits(before_cut).await, json!([]));
+    clip_neighbors::verify(&through, &through.clips[0], right).await;
 
     let linked_clip = through
         .entity(first_ids[1])

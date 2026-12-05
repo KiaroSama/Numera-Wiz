@@ -150,7 +150,7 @@ fn one<'a>(rows: &'a Value, field: &str, name: &str) -> Result<&'a Value> {
     Ok(row)
 }
 
-fn exact_family(work: &Path, origin: &Origin) -> Result<Value> {
+fn exact_family(work: &Path, origin: &Origin) -> Result<(Value, Value)> {
     let bytes = read_file(&work.join("candidate/candidate-manifest.json"), MIB)?;
     let candidate_sha = sha256(&bytes);
     let candidate_root = work.join("bundle");
@@ -298,7 +298,7 @@ fn exact_family(work: &Path, origin: &Origin) -> Result<Value> {
         receipt["all_observed_cases_passed"] == observations["all_observed_cases_passed"],
         "Owner receipt outcome differs from the retained report"
     );
-    Ok(json!({
+    let observation = json!({
         "schema_version": 1, "scope": policy::SCOPE, "source_sha": origin.source,
         "candidate_sha256": candidate_sha,
         "application_sha256": target["application_sha256"],
@@ -319,7 +319,8 @@ fn exact_family(work: &Path, origin: &Origin) -> Result<Value> {
         "case_status": observations["case_status"], "native_cpu_compute": observations["native_cpu_compute"],
         "application_gpu_pending": policy::GPU_PENDING,
         "release_qualified": false,
-    }))
+    });
+    Ok((observation, case_inputs))
 }
 
 pub(crate) fn import() -> Result<()> {
@@ -333,12 +334,12 @@ pub(crate) fn import() -> Result<()> {
         "Expected one owner preflight staging directory"
     );
     let origin = Origin::read()?;
-    let observation = exact_family(&work, &origin)?;
+    let (observation, case_inputs) = exact_family(&work, &origin)?;
     let lifecycle = lifecycle::optional_import(&work, &origin, &observation)?;
     let required_rejection = required_rejection::optional_import(&work, &origin, &observation)?;
     let cpu_reference =
         cpu_reference::optional_import(&work, &origin, &observation, required_rejection.as_ref())?;
-    let nvdec = packaged_nvdec::optional_import(&work, &origin, &observation)?;
+    let nvdec = packaged_nvdec::optional_import(&work, &origin, &observation, &case_inputs)?;
     let output = work.join("result");
     fs::create_dir(&output)?;
     write_observation(

@@ -19,7 +19,7 @@ impl Service {
             self.engine()?
                 .extract_cover(&asset, source, input, cancel.clone()),
         )?;
-        let _delivery = self.mutation.lock().map_err(|_| lock_error())?;
+        let _delivery = lock_media_mutation(&self.mutation, &cancel, || Ok(()))?;
         self.revalidate_analysis_access(context, &[&asset], COMMAND, &cancel)?;
         let registered_path = Path::new(&asset.identity.path);
         if self.path(context, registered_path, false)? != registered_path

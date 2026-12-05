@@ -2,8 +2,14 @@
 use super::{ProjectReadSnapshot, RECORDS, bounded_table_raw, decode, domain, entity_key, storage};
 use nw_domain::{
     DomainError, Result,
-    media::{MAX_CLIPS, MAX_RAW_BYTES, MAX_TRACKS, RenderRead},
-    projects::{EntityId, Track, views::TrackSummary},
+    media::{
+        MAX_CLIPS, MAX_RAW_BYTES, MAX_TRACKS, RenderRead, StillBoundary, StillBoundaryDirection,
+        StillBoundaryRead,
+    },
+    projects::{
+        EntityId, Track,
+        views::{ClipSummary, TrackSummary},
+    },
     time::{Rational, TimeRange},
 };
 use redb::ReadableTable;
@@ -95,6 +101,76 @@ impl RenderRead for ProjectReadSnapshot {
             (range.start, Some(range.end)),
             limit,
         )
+    }
+}
+
+impl StillBoundaryRead for ProjectReadSnapshot {
+    fn visit_still_boundary(
+        &self,
+        boundary: &StillBoundary<'_>,
+        mut remaining_raw_bytes: usize,
+        visit: &mut dyn FnMut(&ClipSummary, &str) -> Result<bool>,
+    ) -> Result<()> {
+        boundary.range.validate()?;
+        if remaining_raw_bytes > MAX_RAW_BYTES {
+            return Err(domain::limit("Invalid still boundary raw admission"));
+        }
+        let from = domain::grid_tick(boundary.range.start, boundary.grid)?;
+        let to = domain::grid_tick(boundary.range.end, boundary.grid)?;
+        let prefix = format!(
+            "project-clip/{}/{}/{}/",
+            self.header.id, boundary.sequence, boundary.track
+        );
+        let lower = format!("{prefix}{from:016x}/");
+        let upper = format!("{prefix}{to:016x}/");
+        let reverse = boundary.direction == StillBoundaryDirection::Before;
+        let start = if reverse { &prefix } else { &lower };
+        let table = self.read.open_table(RECORDS).map_err(storage)?;
+        let mut rows = table
+            .range(start.as_str()..upper.as_str())
+            .map_err(storage)?;
+        for scanned in 0..=MAX_CLIPS {
+            let Some(row) = (if reverse {
+                rows.next_back()
+            } else {
+                rows.next()
+            }) else {
+                return Ok(());
+            };
+            let (key, data) = row.map_err(storage)?;
+            if scanned == MAX_CLIPS || data.value().len() > 1024 {
+                return Err(domain::limit("Still boundary index exceeds its row budget"));
+            }
+            let clip: ClipSummary = decode(data.value())?;
+            let tick = domain::grid_tick(clip.sequence_start, boundary.grid)?;
+            if clip.track_id != *boundary.track
+                || clip.duration <= Rational::ZERO
+                || key.value() != format!("{prefix}{tick:016x}/{}", clip.id)
+            {
+                return Err(DomainError::new(
+                    "PROJECT_CORRUPT",
+                    "Still boundary clip index identity or grid differs",
+                ));
+            }
+            // One predecessor may start outside the range and end within it.
+            let predecessor = tick < from;
+            if predecessor
+                && clip.sequence_start.checked_add(clip.duration)? <= boundary.range.start
+            {
+                return Ok(());
+            }
+            let raw = bounded_table_raw(
+                &table,
+                &entity_key(&self.header.id, &clip.id),
+                remaining_raw_bytes.min(192 * 1024),
+            )?
+            .ok_or_else(DomainError::object_not_found)?;
+            remaining_raw_bytes -= raw.len();
+            if visit(&clip, &raw)? || predecessor {
+                return Ok(());
+            }
+        }
+        Err(domain::limit("Still boundary index exceeds its row budget"))
     }
 }
 

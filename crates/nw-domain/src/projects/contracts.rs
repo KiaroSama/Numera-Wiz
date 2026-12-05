@@ -570,7 +570,7 @@ pub fn inspect(sequence_only: bool) -> Value {
     let mut defs = query_definitions();
     entity_definitions(&mut defs);
     defs.insert("History".into(), history());
-    let entity = extend(
+    let mut entity = extend(
         detail("entity"),
         [(
             "entity",
@@ -631,6 +631,14 @@ pub fn inspect(sequence_only: bool) -> Value {
             ),
         ]
     } else {
+        entity["properties"]["adjacent_clips"] = object([
+            ("left", nullable(reference("Id"))),
+            ("right", nullable(reference("Id"))),
+        ]);
+        entity["dependentSchemas"] = json!({"adjacent_clips":{"properties":{"entity":{
+            "properties":{"kind":{"const":"clip"}},
+            "not":{"required":["payload_json"]}
+        }}}});
         let summary = extend(
             detail("summary"),
             [

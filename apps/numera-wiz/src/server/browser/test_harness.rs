@@ -9,6 +9,7 @@ pub(super) struct ObservedReport {
     pub(super) project_id: Option<String>,
     pub(super) expected_revision: Option<String>,
     pub(super) contribution_input: Option<Value>,
+    pub(super) projection_request: Option<Value>,
 }
 impl ObservedReport {
     pub(super) fn is_project_read(&self) -> bool {
@@ -42,7 +43,7 @@ impl ObservedState {
         assert!(
             !self.iter().any(|response| matches!(
                 response.command_id.as_str(),
-                nw_domain::projects::clip_participation::COMMAND | "history.undo"
+                nw_domain::projects::clip_participation::COMMAND | "history.undo" | "history.redo"
             )),
             "A second completion followed the observed browser edit"
         );
@@ -117,6 +118,13 @@ async fn observe_reports(
                                     "link_policy": value["params"]["link_policy"],
                                 })
                             }),
+                        (projects_enabled && is_project_read(command)).then(|| {
+                            json!({
+                                "projection":value["params"]["projection"],
+                                "entity_id":value["params"]["entity_id"],
+                                "revision":value["params"]["revision"],
+                            })
+                        }),
                     )
                 })
             } else {
@@ -125,8 +133,14 @@ async fn observe_reports(
         });
     let request = Request::from_parts(parts, axum::body::Body::from(bytes));
     let response = next.run(request).await;
-    let Some((command_id, request_id, project_id, expected_revision, contribution_input)) =
-        report_id
+    let Some((
+        command_id,
+        request_id,
+        project_id,
+        expected_revision,
+        contribution_input,
+        projection_request,
+    )) = report_id
     else {
         return response;
     };
@@ -173,6 +187,7 @@ async fn observe_reports(
                 project_id,
                 expected_revision,
                 contribution_input,
+                projection_request,
             });
         }
     }

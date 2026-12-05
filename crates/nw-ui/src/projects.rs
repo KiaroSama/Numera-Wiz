@@ -5,6 +5,7 @@ mod asset_presets;
 mod asset_search;
 mod bin_rename;
 mod captions;
+mod clip_neighbors;
 mod clip_rename;
 mod clip_selection;
 mod clipboard;
@@ -51,7 +52,10 @@ use nw_domain::{
     projects::{
         Clip, Revision, Sequence, Track, TrackKind, asset_query,
         effects::{ClipEffect, validate_stack},
-        views::{ClipSummary, MarkerSummary, ProjectItemSummary, ProjectSummary, TrackSummary},
+        views::{
+            ClipNeighbors, ClipSummary, MarkerSummary, ProjectItemSummary, ProjectSummary,
+            TrackSummary,
+        },
     },
     time::{Rational, TimeRange},
 };
@@ -282,6 +286,7 @@ struct Group {
     track: Option<Track>,
     viewport: Page<ClipSummary>,
     clip: Option<Clip>,
+    clip_neighbors: Option<ClipNeighbors>,
     clip_name: Option<String>,
     clip_enabled: bool,
     clip_label: Option<nw_domain::projects::asset_labels::LabelId>,

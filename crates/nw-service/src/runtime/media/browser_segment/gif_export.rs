@@ -73,7 +73,9 @@ impl Service {
                 )
                 .await
         })?;
-        let _publication = self.mutation.lock().map_err(|_| lock_error())?;
+        let _publication = lock_media_mutation(&self.mutation, &cancel, || {
+            program_time_left(started, PROGRAM_DEADLINE).map(|_| ())
+        })?;
         if cancel.is_cancelled() {
             return Err(DomainError::new(
                 "CANCELLED",

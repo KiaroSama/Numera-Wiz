@@ -610,6 +610,114 @@ pub(super) async fn verify_metadata(cli: &Cli, media: &fixture::Media, scope: &s
         ))
         .await;
     assert_eq!(invalid["error"]["code"], "VALIDATION_ERROR");
+    verify_authored_global_duration(cli, media, scope).await;
+}
+
+async fn verify_authored_global_duration(cli: &Cli, media: &fixture::Media, scope: &str) {
+    let directory = media.directory.path();
+    let source = directory.join("authored-global-duration.mka");
+    let tag_value = "Authored duration for review";
+    let ffmpeg = [
+        "-v",
+        "error",
+        "-f",
+        "lavfi",
+        "-i",
+        "sine=frequency=440:sample_rate=48000:duration=0.25",
+        "-c:a",
+        "pcm_s16le",
+        "-metadata",
+        &format!("XURATION={tag_value}"),
+        "-write_crc32",
+        "0",
+        "-f",
+        "matroska",
+        source.to_str().unwrap(),
+    ]
+    .map(str::to_owned);
+    nw_platform::process::run(
+        &media.bin.join("ffmpeg"),
+        &ffmpeg,
+        Duration::from_secs(10),
+        4096,
+        CancellationToken::new(),
+    )
+    .await
+    .unwrap();
+    // The muxer filters DURATION, so author the same-width EBML name in this fixture.
+    let mut bytes = std::fs::read(&source).unwrap();
+    let key = b"\x45\xa3\x88XURATION";
+    let mut names = bytes
+        .windows(key.len())
+        .enumerate()
+        .filter(|(_, item)| *item == key);
+    let (position, _) = names.next().expect("The fixture has a global tag name");
+    assert!(names.next().is_none());
+    bytes[position + 3] = b'D';
+    std::fs::write(&source, &bytes).unwrap();
+    let actual = observe(media, &source).await;
+    assert_eq!(tag(&actual["format"], "duration"), Some(&json!(tag_value)));
+    assert_eq!(actual["format"]["duration"], "0.250000");
+
+    let registered = cli
+        .mutation(
+            scope,
+            "register-authored-global-duration",
+            "assets.register",
+            json!({"path":source}),
+        )
+        .await;
+    assert_eq!(registered["ok"], true, "{registered}");
+    let asset = &registered["result"]["id"];
+    let rejected_path = directory.join("preserving-global-duration.mka");
+    let rejected = cli.raw(&nw_domain::commands::Request::query("metadata.patch", json!({
+        "asset_id":asset,"output":rejected_path,"patch":{"target":{"scope":"global"},"set":{"title":"Metadata edit"}}
+    }))).await;
+    assert_eq!(
+        rejected["error"]["code"], "INCOMPATIBLE_PRESERVATION",
+        "{rejected}"
+    );
+    assert!(
+        rejected["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("global DURATION tag")
+    );
+    assert!(!rejected_path.exists());
+
+    let exact_path = directory.join("exact-global-duration.mka");
+    let mut intent = nw_domain::mux::CleanIntent::preserving_all();
+    let exact = cli
+        .query(
+            "streams.clean",
+            json!({"asset_id":asset,"output":exact_path,"intent":intent}),
+        )
+        .await;
+    assert_eq!(exact["resolution"]["action"], "copy_unchanged");
+    submit(cli, scope, "copy-authored-global-duration", &exact).await;
+    assert_eq!(std::fs::read(&exact_path).unwrap(), bytes);
+
+    intent.preservation.global_tags = false;
+    let stripped_path = directory.join("stripped-global-duration.mka");
+    let stripped = cli
+        .query(
+            "streams.clean",
+            json!({"asset_id":asset,"output":stripped_path,"intent":intent}),
+        )
+        .await;
+    assert_eq!(stripped["resolution"]["action"], "remux");
+    submit(cli, scope, "strip-authored-global-duration", &stripped).await;
+    let stripped = observe(media, &stripped_path).await;
+    assert!(tag(&stripped["format"], "duration").is_none());
+    assert_eq!(
+        tag(&stripped["streams"][0], "duration"),
+        tag(&actual["streams"][0], "duration")
+    );
+    assert_eq!(
+        packet_ledger(media, &source).await,
+        packet_ledger(media, &stripped_path).await
+    );
+    assert_eq!(std::fs::read(&source).unwrap(), bytes);
 }
 
 async fn submit(cli: &Cli, scope: &str, key: &str, plan: &Value) {

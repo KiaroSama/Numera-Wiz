@@ -87,7 +87,7 @@ impl BrowserProgramTransfer {
     }
 }
 
-pub(super) fn lock_media_mutation<'a>(
+pub(in crate::runtime) fn lock_media_mutation<'a>(
     mutation: &'a std::sync::Mutex<()>,
     cancel: &CancellationToken,
     within_deadline: impl Fn() -> Result<()>,

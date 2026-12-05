@@ -392,7 +392,13 @@ pub(super) fn verify_structure(plan: &Plan, actual: &MediaProbe) -> Result<()> {
     if let Some(import) = &plan.resolution.chapter_import {
         expected.extend(import.global_tags.clone());
     }
-    verify_tags(&expected, &actual.global_tags, "Container", true, profile)?;
+    verify_tags(
+        &expected,
+        &actual.global_tags,
+        "Container",
+        TagScope::Container,
+        profile,
+    )?;
     Ok(())
 }
 
@@ -417,27 +423,31 @@ pub(super) fn verify_output_stream_tags(
         &expected.tags,
         &actual_tags,
         &format!("Output stream {}", observed.index),
-        false,
+        TagScope::Stream,
         profile,
     )
+}
+
+pub(super) enum TagScope {
+    Container,
+    Stream,
 }
 
 pub(super) fn verify_tags(
     expected: &BTreeMap<String, String>,
     actual: &BTreeMap<String, String>,
     target: &str,
-    generated_writer: bool,
+    scope: TagScope,
     profile: OutputProfile,
 ) -> Result<()> {
-    let matroska = profile == OutputProfile::Matroska;
+    let matroska_stream = profile == OutputProfile::Matroska && matches!(scope, TagScope::Stream);
+    let generated_writer = matches!(scope, TagScope::Container);
+    // Matroska regenerates stream duration tags from the verified packet clock.
+    let regenerated_duration = |key: &str| matroska_stream && key == "duration";
     for (key, value) in expected {
-        // Matroska regenerates its duration tags from the independently verified packet clock.
-        let undefined_stream_language = matroska
-            && !generated_writer
-            && key == "language"
-            && value == "und"
-            && !actual.contains_key(key);
-        if !(matroska && key == "duration")
+        let undefined_stream_language =
+            matroska_stream && key == "language" && value == "und" && !actual.contains_key(key);
+        if !regenerated_duration(key)
             && !undefined_stream_language
             && actual.get(key) != Some(value)
         {
@@ -449,7 +459,7 @@ pub(super) fn verify_tags(
     }
     for key in actual.keys() {
         if !expected.contains_key(key)
-            && !(matroska && key == "duration")
+            && !regenerated_duration(key)
             && !(generated_writer && key == "encoder")
         {
             return Err(DomainError::new(

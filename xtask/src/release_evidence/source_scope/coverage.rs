@@ -27,15 +27,15 @@ fn positive_decimal(value: &str) -> bool {
         && value.bytes().all(|byte| byte.is_ascii_digit())
 }
 
-struct Candidate {
-    manifest_sha256: String,
+pub(in crate::release_evidence) struct Candidate {
+    pub(in crate::release_evidence) manifest_sha256: String,
     source_sha: String,
     ci_run: String,
     ci_attempt: u64,
 }
 
 impl Candidate {
-    fn read(path: &Path) -> Result<Self> {
+    pub(in crate::release_evidence) fn read(path: &Path) -> Result<Self> {
         ensure!(
             env::var("GITHUB_ACTIONS").as_deref() == Ok("true")
                 && env::var("GITHUB_REPOSITORY").as_deref() == Ok(REPOSITORY)

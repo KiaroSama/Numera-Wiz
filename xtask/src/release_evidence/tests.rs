@@ -66,9 +66,26 @@ pub(super) fn run() -> Result<()> {
 
 fn matching_required_cases_and_retained_artifacts_are_accepted() -> Result<()> {
     let (required, mut results, tracked, ledger) = fixture();
+    let original = super::ledger::derive(&required, &results, &tracked)?;
     cases_mut(&mut results)?.swap(0, 1);
     validate_documents(&required, &results, &tracked, &ledger)
-        .context("Exact out-of-order evidence must qualify")
+        .context("Exact out-of-order evidence must qualify")?;
+    let reversed = super::ledger::derive(&required, &results, &tracked)?;
+    ensure!(
+        original == reversed
+            && original["records"][0]["evidence"]
+                == json!([{
+                    "artifact_sha256": "c".repeat(64), "ci_run_url": RUN,
+                    "asserted_domain": "chapter-inline-document", "observed_outcome": "pass",
+                }]),
+        "The ledger must retain each paired proof once and be independent of case order"
+    );
+    cases_mut(&mut results)?.pop();
+    ensure!(
+        super::ledger::derive(&required, &results, &tracked).is_err(),
+        "A partial case set cannot produce a ledger"
+    );
+    Ok(())
 }
 
 fn cases_mut(document: &mut Value) -> Result<&mut Vec<Value>> {
@@ -107,6 +124,10 @@ fn stale_inputs_mismatched_candidate_and_unlinked_artifacts_are_rejected() -> Re
     ensure!(
         validate_documents(&required, &stale, &tracked, &ledger).is_err(),
         "A stale input digest cannot qualify"
+    );
+    ensure!(
+        super::ledger::derive(&required, &stale, &tracked).is_err(),
+        "A stale input cannot produce a ledger"
     );
 
     let mut different_candidate = results.clone();
@@ -173,6 +194,11 @@ fn permitted_unavailability_requires_an_exact_boundary_assertion() -> Result<()>
     tracked[0]["permitted_unavailability"] = json!([required["cases"][0]["unavailability"]]);
     validate_documents(&required, &results, &tracked, &ledger)
         .context("A passing documented boundary assertion must qualify")?;
+    let derived = super::ledger::derive(&required, &results, &tracked)?;
+    ensure!(
+        derived["records"][0]["status"] == "unavailable",
+        "A subject with only a permitted and observed refusal remains unavailable"
+    );
 
     let mut invalid = results.clone();
     invalid["cases"][0]["unavailability"]["boundary"] = json!("any rendering");
@@ -186,6 +212,10 @@ fn permitted_unavailability_requires_an_exact_boundary_assertion() -> Result<()>
     ensure!(
         validate_documents(&required, &unsupported, &tracked, &ledger).is_err(),
         "An unsupported status is not a passing boundary assertion"
+    );
+    ensure!(
+        super::ledger::derive(&required, &unsupported, &tracked).is_err(),
+        "An unsupported runtime status cannot produce a ledger"
     );
 
     required["cases"][0]["unavailability"]["category"] = json!("not_implemented");

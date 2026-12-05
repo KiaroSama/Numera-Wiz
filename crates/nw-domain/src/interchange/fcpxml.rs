@@ -227,11 +227,12 @@ fn find_project<'a>(container: &'a Element, project: &mut Option<&'a Element>) -
     Ok(())
 }
 
-fn media_flag(asset: &Element, name: &str) -> Result<bool> {
-    match attr(asset, name).unwrap_or("0") {
-        "1" => Ok(true),
-        "0" => Ok(false),
-        _ => Err(invalid("FCPXML media flags must be 0 or 1")),
+fn media_flag(asset: &Element, name: &str) -> Result<Option<bool>> {
+    match attr(asset, name) {
+        None => Ok(None),
+        Some("1") => Ok(Some(true)),
+        Some("0") => Ok(Some(false)),
+        Some(_) => Err(invalid("FCPXML media flags must be 0 or 1")),
     }
 }
 
@@ -239,8 +240,12 @@ fn clip_kind(asset: &Element, clip: &Element) -> Result<TrackKind> {
     let video = media_flag(asset, "hasVideo")?;
     let audio = media_flag(asset, "hasAudio")?;
     match (attr(clip, "srcEnable").unwrap_or("all"), video, audio) {
-        ("video", true, _) | ("all", true, false) => Ok(TrackKind::Video),
-        ("audio", _, true) | ("all", false, true) => Ok(TrackKind::Audio),
+        ("video", Some(true) | None, _) | ("all", Some(true), Some(false) | None) => {
+            Ok(TrackKind::Video)
+        }
+        ("audio", _, Some(true) | None) | ("all", Some(false) | None, Some(true)) => {
+            Ok(TrackKind::Audio)
+        }
         _ => Err(unsupported(
             "Select a single video or audio component in FCPXML",
         )),

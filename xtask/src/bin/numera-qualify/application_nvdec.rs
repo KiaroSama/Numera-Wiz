@@ -3,6 +3,7 @@ use crate::{
     application_lifecycle::owner::Owner,
     application_nvenc::Route,
     compute::{owner_outcome, string, text},
+    owner_case_inputs::packaged_nvdec_binding,
     preflight_contract::{
         PACKAGED_NVDEC_CASES, PACKAGED_NVDEC_CLOCK as CLOCK, PACKAGED_NVDEC_SCOPE as SCOPE,
         PackagedNvdecCase,
@@ -79,6 +80,8 @@ pub(super) async fn record(
     cases: &[Value],
     manifest: &Value,
     mut custody: Value,
+    inputs: &Value,
+    inputs_sha256: &str,
 ) -> Result<()> {
     for (field, suffix) in [
         ("package_sha256", "-windows-x64.zip"),
@@ -115,6 +118,7 @@ pub(super) async fn record(
         fixture_record,
         cases,
         custody.clone(),
+        packaged_nvdec_binding(inputs, inputs_sha256, H264.case, fixture_record)?,
     )
     .await?;
 
@@ -138,7 +142,16 @@ pub(super) async fn record(
     for expected in [&HEVC, &AV1, &HEVC_MAIN10, &AV1_MAIN10] {
         let record = only_case(fixtures, expected.case.fixture_id)?;
         let fixture = directory.join(format!("{}.mkv", expected.case.fixture_id));
-        record_case(route, expected, &fixture, record, cases, custody.clone()).await?;
+        record_case(
+            route,
+            expected,
+            &fixture,
+            record,
+            cases,
+            custody.clone(),
+            packaged_nvdec_binding(inputs, inputs_sha256, expected.case, record)?,
+        )
+        .await?;
     }
     Ok(())
 }
@@ -159,6 +172,7 @@ async fn record_case(
     fixture_record: &Value,
     cases: &[Value],
     custody: Value,
+    product_case: Option<Value>,
 ) -> Result<()> {
     Observation {
         expected,
@@ -173,17 +187,21 @@ async fn record_case(
         ffprobe_sha256: route.ffprobe_sha256,
         device: &route.device,
     }
-    .record(custody)
+    .record(custody, product_case)
     .await
 }
 
 impl Observation<'_> {
-    async fn record(&self, custody: Value) -> Result<()> {
-        let observed = self.exercise().await.unwrap_or_else(|_| {
-            json!({"status":"supported_but_failed",
-                "reason":"Packaged preview, refusal, clock or native owner settlement did not match"})
-        });
-        let record = json!({
+    async fn record(&self, custody: Value, product_case: Option<Value>) -> Result<()> {
+        let (observed, product_case) = match self.exercise().await {
+            Ok(observed) => (observed, product_case),
+            Err(_) => (
+                json!({"status":"supported_but_failed",
+                    "reason":"Packaged preview, refusal, clock or native owner settlement did not match"}),
+                None,
+            ),
+        };
+        let mut record = json!({
             "schema_version":1, "scope":SCOPE, "case_id":self.expected.case.case_id,
             "identities":custody,
             "fixture_id":self.fixture_record["id"],
@@ -194,6 +212,9 @@ impl Observation<'_> {
             "recorded_epoch_seconds":nw_platform::epoch_seconds(), "observation":observed,
             "qualifies_release":false,
         });
+        if let Some(product_case) = product_case {
+            record["product_case"] = product_case;
+        }
         ensure!(
             serde_json::to_vec_pretty(&record)?.len() < 16 * 1024,
             "Packaged decode report exceeds its output budget"

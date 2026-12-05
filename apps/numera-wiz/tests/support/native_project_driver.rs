@@ -296,6 +296,9 @@ impl project_workbench::Driver for NativeProjects<'_> {
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
     }
+    async fn loaded_after_redo(&mut self, _: &project_workbench::Observation, _: &str) {
+        self.loaded(8).await;
+    }
     async fn no_cleanup_submission(&mut self) {
         assert!(
             !self

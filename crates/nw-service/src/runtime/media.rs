@@ -13,6 +13,7 @@ mod cover_extract;
 mod mix_peak;
 pub(super) mod mixed;
 pub(super) use browser_segment::BrowserSegmentLease;
+use browser_segment::lock_media_mutation;
 pub(super) mod native_preview;
 mod required_nvdec;
 mod timeline_preview;
@@ -55,7 +56,7 @@ impl Service {
         command: &str,
         cancel: &CancellationToken,
     ) -> Result<()> {
-        let _delivery = self.mutation.lock().map_err(|_| lock_error())?;
+        let _delivery = lock_media_mutation(&self.mutation, cancel, || Ok(()))?;
         self.revalidate_analysis_access(context, assets, command, cancel)
     }
 
@@ -225,7 +226,7 @@ impl Service {
                 input.frame,
                 cancel.clone(),
             ))?;
-        let _delivery = self.mutation.lock().map_err(|_| lock_error())?;
+        let _delivery = lock_media_mutation(&self.mutation, &cancel, || Ok(()))?;
         if cancel.is_cancelled() {
             return Err(DomainError::new(
                 "CANCELLED",

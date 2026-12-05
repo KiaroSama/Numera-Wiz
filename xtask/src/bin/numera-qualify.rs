@@ -578,26 +578,17 @@ mod windows {
             ffprobe_sha256: &report.ffprobe.sha256,
             device: nvidia_binding,
         };
-        let application_nvenc =
-            if nvenc.h264_nvenc == Observation::Exercised {
-                route.exercise().await.unwrap_or_else(|_| json!({
-                "status":"supported_but_failed",
-                "reason":"Packaged application NVENC review, submission, or verification failed"
-            }))
-            } else {
-                let (status, reason) = if nvenc.h264_nvenc == Observation::Unavailable {
-                    (
-                        "unavailable_on_this_device",
-                        "The H.264 NVENC prerequisite is unavailable",
-                    )
-                } else {
-                    ("not_run", "The H.264 NVENC prerequisite did not pass")
-                };
-                json!({"status":status,"reason":reason})
-            };
-        write_report(
-            &output.join("owner-application-nvenc-observation.json"),
-            &json!({
+        let (application_nvenc, product_case) = route
+            .observe(
+                nvenc.h264_nvenc,
+                &inputs,
+                compute::string(&bundle, "owner_case_inputs_sha256")?,
+                &fixtures[0],
+            )
+            .await?;
+        application_nvenc::record(
+            &output,
+            json!({
                 "schema_version":1,"scope":application_nvenc::SCOPE,"case_id":application_nvenc::CASE,
                 "candidate_sha256":expected,"bundle_manifest_sha256":bundle_digest,
                 "application_sha256":candidate.manifest["owner_target"]["application_sha256"],
@@ -608,6 +599,7 @@ mod windows {
                 "recorded_epoch_seconds":nw_platform::epoch_seconds(),"observation":application_nvenc,
                 "qualifies_release":false
             }),
+            product_case,
         )?;
         let contender = contender_path
             .as_deref()
@@ -737,6 +729,8 @@ mod windows {
                 "owner_preflight_receipt_sha256":hash_file(&receipt_path)?.1,"owner_preflight_report_sha256":report_digest,
                 "harness_sha256":harness,"fixtures_sha256":fixtures_digest,"device_sha256":device_sha256,"device_policy_sha256":device_policy_sha256
             }),
+            &inputs,
+            compute::string(&bundle, "owner_case_inputs_sha256")?,
         ).await?;
         ensure!(
             passed,

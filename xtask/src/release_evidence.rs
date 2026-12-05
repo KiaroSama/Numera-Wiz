@@ -8,9 +8,11 @@ use std::{
     path::Path,
 };
 
+mod ledger;
 mod source_scope;
 mod tests;
 
+pub(crate) use ledger::write_qualification_ledger;
 pub(crate) use source_scope::coverage::{
     write_baseline as write_candidate_coverage, write_observed,
 };
@@ -69,13 +71,17 @@ pub(crate) fn validate(root: &Path, tracked: &[Value]) -> Result<()> {
 }
 
 fn read_document(path: &Path) -> Result<Value> {
+    read_document_with_limit(path, MAX_DOCUMENT_BYTES)
+}
+
+fn read_document_with_limit(path: &Path, limit: u64) -> Result<Value> {
     let file = File::open(path).with_context(|| format!("Open {}", path.display()))?;
     let mut bytes = Vec::new();
-    file.take(MAX_DOCUMENT_BYTES + 1)
+    file.take(limit + 1)
         .read_to_end(&mut bytes)
         .with_context(|| format!("Read {}", path.display()))?;
     ensure!(
-        bytes.len() as u64 <= MAX_DOCUMENT_BYTES,
+        bytes.len() as u64 <= limit,
         "Release evidence exceeds its size limit: {}",
         path.display()
     );

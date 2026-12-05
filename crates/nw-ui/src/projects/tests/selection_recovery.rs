@@ -52,7 +52,7 @@ pub(super) fn later_page_selection_keeps_exact_target() {
         &[SELECT_SEQUENCE],
         false,
     );
-    selected_tracks(&mut app, &port, &ctx, SELECT_TICKET, "1", 129);
+    selected_tracks(&mut app, &port, &ctx, SELECT_TICKET, "1", 130);
     port.complete(selected_page(
         SELECT_TICKET,
         "1",
@@ -64,11 +64,11 @@ pub(super) fn later_page_selection_keeps_exact_target() {
     selected_detail(&mut app, &port, &ctx, SELECT_TICKET, "1", 0);
     assert_eq!(app.projects.handles[0].bindings.len(), 8);
     app.project_next_page(Phase::NextViewport, &ctx);
-    let next = port.complete(selected_page(SELECT_TICKET, "1", 128, 1, None));
+    let next = port.complete(selected_page(SELECT_TICKET, "1", 128, 2, None));
     assert_eq!(next.params["cursor"], "second-nonempty-page");
     app.receive(&ctx);
     let group = app.projects.group.as_ref().unwrap();
-    assert_eq!(group.viewport.items.len(), 1);
+    assert_eq!(group.viewport.items.len(), 2);
     assert!(group.clip.is_none());
     // The same controller seam used by the clicked viewport row captures its ID.
     let selected = group.viewport.items[0].id.to_string();
@@ -89,7 +89,7 @@ pub(super) fn later_page_selection_keeps_exact_target() {
         false,
     );
     assert_eq!(reload.params["revision"], "1");
-    selected_tracks(&mut app, &port, &ctx, RELOAD_TICKET, "1", 129);
+    selected_tracks(&mut app, &port, &ctx, RELOAD_TICKET, "1", 130);
     let viewport = port.complete(selected_page(
         RELOAD_TICKET,
         "1",
@@ -104,7 +104,18 @@ pub(super) fn later_page_selection_keeps_exact_target() {
         SELECT_TICKET,
         "Do not publish partial replacement geometry"
     );
-    selected_detail(&mut app, &port, &ctx, RELOAD_TICKET, "1", 128);
+    let left = selected_clip_id(127);
+    let right = selected_clip_id(129);
+    let mut detail = selected_clip(RELOAD_TICKET, "1", 128);
+    detail["adjacent_clips"] = json!({"left":left,"right":right});
+    let request = port.complete(detail);
+    assert_eq!(request.params["entity_id"], selected);
+    assert_eq!(request.params["include_adjacent"], true);
+    app.receive(&ctx);
+    port.complete(projection(RELOAD_TICKET, "1", "entity", json!({
+        "entity":{"id":SELECT_SOURCE,"kind":"source_binding","source_kind":"solid_color","rgba":[0.2,0.4,0.8,1],"duration":{"num":"4","den":"1"}}
+    })));
+    app.receive(&ctx);
     let group = app.projects.group.as_ref().unwrap().clone();
     assert_eq!(group.view.clip.as_deref(), Some(selected.as_str()));
     assert_eq!(
@@ -123,6 +134,17 @@ pub(super) fn later_page_selection_keeps_exact_target() {
             .any(|clip| clip.id.as_str() == selected.as_str())
     );
     assert_eq!(group.viewport.items.len(), 128);
+    assert!(
+        !group
+            .viewport
+            .items
+            .iter()
+            .any(|clip| clip.id.as_str() == right.as_str())
+    );
+    assert_eq!(
+        group.adjacent_edit_targets(),
+        (Some(left.as_str()), Some(right.as_str()))
+    );
     assert_eq!(app.projects.handles[0].bindings.len(), 8);
     assert!(group.bytes <= GROUP_BYTES);
     app.mutate_project("clips.move", json!({"clip_ids":[group.view.clip],"delta":{"num":"2","den":"1"},"collision":"reject","link_policy":"expand"}), &ctx);

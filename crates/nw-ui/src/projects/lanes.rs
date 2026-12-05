@@ -298,7 +298,7 @@ impl Group {
             (
                 Phase::Clip,
                 "projects.inspect",
-                json!({"projection":"entity","entity_id":clip,"limit":PAGE}),
+                json!({"projection":"entity","entity_id":clip,"limit":PAGE,"include_adjacent":true}),
             )
         })
     }

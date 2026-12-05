@@ -230,15 +230,26 @@ pub(super) async fn delegated_metadata_read_hides_native_paths_and_does_not_gran
  {
     use nw_domain::{
         access::ObjectGrant,
+        media_join::{Audio, Join, Metadata, Segment},
         mux::{CleanAction, CleanResolution, Preservation, Stream, StreamKind, StreamOutcome},
         records::{FileIdentity, MediaProbe},
+        time::Rational,
     };
     let root = tempfile::tempdir().unwrap();
     let service = Service::open(root.path().join("data"), None).await.unwrap();
     let reader = service.profile_context("browser").unwrap();
     let owner = service.owner();
+    let primary_dir = root.path().join("private");
+    let secondary_dir = root.path().join("secondary");
+    for directory in [&primary_dir, &secondary_dir] {
+        std::fs::create_dir(directory).unwrap();
+        std::fs::write(directory.join("source.mkv"), b"Review fixture").unwrap();
+    }
+    let primary_dir = primary_dir.canonicalize().unwrap();
+    let secondary_dir = secondary_dir.canonicalize().unwrap();
+    let secondary_path = secondary_dir.join("source.mkv");
     let identity = FileIdentity {
-        path: files::path_text(&root.path().join("private/source.mkv")).unwrap(),
+        path: files::path_text(&primary_dir.join("source.mkv")).unwrap(),
         bytes: "100".into(),
         sha256: "00".repeat(32),
     };
@@ -271,6 +282,12 @@ pub(super) async fn delegated_metadata_read_hides_native_paths_and_does_not_gran
             verification_scope: "Synthetic metadata view, no media execution".into(),
         },
     };
+    let secondary_id = "secondary-asset";
+    let mut secondary = asset.clone();
+    secondary.id = secondary_id.into();
+    secondary.creator = reader.principal.clone();
+    secondary.identity.path = files::path_text(&secondary_path).unwrap();
+    let duration = Rational::new(1, 1).unwrap();
     let plan = Plan {
         cover_add: None,
         cover_edit: None,
@@ -280,7 +297,15 @@ pub(super) async fn delegated_metadata_read_hides_native_paths_and_does_not_gran
         packet_cut: None,
         subtitle_burn: None,
         audio_edit: None,
-        media_join: None,
+        media_join: Some(Join {
+            primary_duration: duration,
+            following: vec![Segment {
+                input: secondary,
+                duration,
+            }],
+            metadata: Metadata::FirstInput,
+            audio: Audio::CopyAll,
+        }),
         video_retime: None,
         avc_export: None,
         nvidia_binding: None,
@@ -294,7 +319,7 @@ pub(super) async fn delegated_metadata_read_hides_native_paths_and_does_not_gran
         creator: owner.principal.clone(),
         hash: "synthetic-not-executable".into(),
         source: asset,
-        output: files::path_text(&root.path().join("private/export.mkv")).unwrap(),
+        output: files::path_text(&primary_dir.join("export.mkv")).unwrap(),
         ffmpeg: component.clone(),
         ffprobe: component,
         resolution: CleanResolution {
@@ -420,15 +445,24 @@ pub(super) async fn delegated_metadata_read_hides_native_paths_and_does_not_gran
     assert!(!observed.to_string().contains(&identity.path));
 
     policy.owned_object_access = true;
-    for (read_source_root, own_source) in
-        [(false, false), (true, false), (false, true), (true, true)]
-    {
+    for (read_source_root, own_source, read_secondary_root) in [
+        (false, false, false),
+        (true, false, false),
+        (false, true, false),
+        (true, true, false),
+        (true, true, true),
+    ] {
         policy.revision += 1;
         policy.read_roots = if read_source_root {
-            vec![files::path_text(&root.path().join("private")).unwrap()]
+            vec![files::path_text(&primary_dir).unwrap()]
         } else {
             Vec::new()
         };
+        if read_secondary_root {
+            policy
+                .read_roots
+                .push(files::path_text(&secondary_dir).unwrap());
+        }
         service.store.put("profile/browser", &policy).unwrap();
         let mut stored_plan = plan.clone();
         if own_source {
@@ -470,6 +504,15 @@ pub(super) async fn delegated_metadata_read_hides_native_paths_and_does_not_gran
             assert_eq!(direct["source_sha256"], identity.sha256);
             assert_eq!(direct["source_path"], identity.path);
             assert_eq!(direct["resolution"], json!(plan.resolution));
+            let mut segments = vec![json!({
+                "position":0,"asset_id":plan.source.id,"duration":duration,"offset":Rational::ZERO
+            })];
+            if read_secondary_root {
+                segments.push(json!({
+                    "position":1,"asset_id":secondary_id,"duration":duration,"offset":duration
+                }));
+            }
+            assert_eq!(direct["media_join"], json!(segments));
         } else {
             assert_eq!(
                 direct["source"],
@@ -477,6 +520,7 @@ pub(super) async fn delegated_metadata_read_hides_native_paths_and_does_not_gran
             );
             assert_eq!(direct["source_sha256"], "");
             assert!(direct["source_path"].is_null());
+            assert!(direct.get("media_join").is_none());
             for field in ["streams", "outcomes", "reasons", "warnings"] {
                 assert_eq!(direct["resolution"][field], json!([]));
             }
@@ -491,6 +535,18 @@ pub(super) async fn delegated_metadata_read_hides_native_paths_and_does_not_gran
         }
         assert_eq!(nested["artifact"]["sha256"], "22".repeat(32));
     }
+    std::fs::rename(&secondary_path, secondary_dir.join("moved.mkv")).unwrap();
+    let after_move = service
+        .dispatch(
+            reader.clone(),
+            Request::query("plans.inspect", json!({"id":plan.id})),
+        )
+        .await;
+    assert!(after_move.ok, "{after_move:?}");
+    assert_eq!(
+        after_move.result.unwrap()["media_join"],
+        json!([{"position":0,"asset_id":plan.source.id,"duration":duration,"offset":Rational::ZERO}])
+    );
 
     let submit = service
         .dispatch(

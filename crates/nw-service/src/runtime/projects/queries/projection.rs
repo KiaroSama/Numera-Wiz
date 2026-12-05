@@ -18,6 +18,7 @@ pub(super) struct Query {
     pub(super) cursor: Option<String>,
     limit: usize,
     entity: Option<EntityId>,
+    include_adjacent: bool,
     bin: Option<EntityId>,
     bin_query: Option<String>,
     asset_filter: Option<asset_query::Filter>,
@@ -54,6 +55,7 @@ impl Query {
                 cursor: input.cursor,
                 limit: input.limit,
                 entity: None,
+                include_adjacent: false,
                 bin: input.bin_id,
                 bin_query: None,
                 asset_filter: input.filter,
@@ -74,13 +76,17 @@ impl Query {
                     if input.entity_id.is_none()
                         && input.bin_id.is_none()
                         && input.query.is_none()
-                        && input.cursor.is_none() => {}
+                        && input.cursor.is_none()
+                        && !input.include_adjacent => {}
                 "entity"
                     if input.entity_id.is_some()
                         && input.bin_id.is_none()
                         && input.query.is_none()
                         && input.cursor.is_none() => {}
-                "bin_page" if input.bin_id.is_some() && input.entity_id.is_none() => {}
+                "bin_page"
+                    if input.bin_id.is_some()
+                        && input.entity_id.is_none()
+                        && !input.include_adjacent => {}
                 _ => {
                     return Err(domain::invalid(
                         "Invalid project projection or projection-specific fields",
@@ -97,6 +103,7 @@ impl Query {
                 cursor: input.cursor,
                 limit: input.limit,
                 entity: input.entity_id,
+                include_adjacent: input.include_adjacent,
                 bin: input.bin_id,
                 bin_query: input.query,
                 asset_filter: None,
@@ -141,6 +148,7 @@ impl Query {
                 cursor: input.cursor,
                 limit: input.limit,
                 entity: None,
+                include_adjacent: false,
                 bin: None,
                 bin_query: None,
                 asset_filter: None,
@@ -165,6 +173,8 @@ impl Query {
             ));
         }
         let mut binding = json!({"command":request.command.id,"projection":query.projection,"limit":query.limit,"entity":query.entity,"bin":query.bin,"sequence":query.sequence,"tracks":query.tracks,"range":query.range,"sort":"label_or_track_order_exact_grid"});
+        // This option enriches a cursor-free entity in the same captured snapshot.
+        // It adds no distinct pagination or authorization binding.
         if let Some(name) = &query.bin_query {
             binding["query"] = json!(name);
         }
@@ -228,7 +238,16 @@ impl Query {
                 if self.sequence.is_some() && entity.kind != "sequence" {
                     return Err(DomainError::object_not_found());
                 }
-                result["entity"] = entity_projection(&entity)?;
+                let projection = entity_projection(&entity)?;
+                if self.include_adjacent
+                    && entity.kind == "clip"
+                    && entity.semantics().is_ok()
+                    && projection.get("payload_json").is_none()
+                {
+                    let clip = entity.payload::<Clip>("clip")?;
+                    result["adjacent_clips"] = value(&read.adjacent_clips(entity_id, &clip)?)?;
+                }
+                result["entity"] = projection;
             }
             _ => {
                 let page = match self.projection.as_str() {

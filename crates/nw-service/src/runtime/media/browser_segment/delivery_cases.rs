@@ -11,6 +11,14 @@ pub(in crate::runtime) async fn browser_delivery_cases(
     selection: ProgramSegmentInput,
 ) {
     let owner = service.owner();
+    let mut timeline = Request::query(
+        "timeline.preview_frame",
+        json!({"sequence_id":selection.sequence_id,"revision":selection.revision,"at":selection.range.start}),
+    );
+    timeline.project = Some(commands::ProjectRef {
+        id: project.into(),
+        expected_revision: None,
+    });
     let capture = service
         .browser_program_capture(&owner, project, &selection)
         .unwrap();
@@ -58,6 +66,19 @@ pub(in crate::runtime) async fn browser_delivery_cases(
     let pending = waiting.as_mut().poll(&mut task).is_pending();
     cancel.cancel();
     let settled = tokio::time::timeout(Duration::from_secs(2), waiting).await;
+
+    let timeline_cancel = CancellationToken::new();
+    let shared = service.clone();
+    let context = owner.clone();
+    let caller = timeline_cancel.clone();
+    let frame = tokio::task::spawn_blocking(move || {
+        let input = commands::parse(timeline.params.clone()).unwrap();
+        // Exercise the final frame gate without the dispatcher's earlier cancellation check.
+        shared.timeline_frame(&context, &timeline, input, caller)
+    });
+    timeline_cancel.cancel();
+    let cancelled_frame = tokio::time::timeout(Duration::from_secs(2), frame).await;
+
     let shared = service.clone();
     let expired = tokio::time::timeout(
         Duration::from_secs(2),
@@ -74,6 +95,10 @@ pub(in crate::runtime) async fn browser_delivery_cases(
     holder.join().unwrap();
     assert!(pending);
     assert_eq!(settled.unwrap().err().unwrap().code, "CANCELLED");
+    assert_eq!(
+        cancelled_frame.unwrap().unwrap().unwrap_err().code,
+        "CANCELLED"
+    );
     assert_eq!(
         expired.unwrap().unwrap().unwrap_err().code,
         "PROCESS_TIMEOUT"

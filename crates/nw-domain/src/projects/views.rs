@@ -60,6 +60,9 @@ pub struct InspectInput {
     pub replace_snapshot: Option<String>,
     #[serde(default)]
     pub entity_id: Option<EntityId>,
+    /// Include touching same-track clip IDs in a supported clip entity projection.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub include_adjacent: bool,
     #[serde(default)]
     pub bin_id: Option<EntityId>,
     /// Case-insensitive display-name substring for the selected bin's direct children.
@@ -135,6 +138,13 @@ pub struct MarkerSummary {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub comment: Option<String>,
 }
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ClipNeighbors {
+    pub left: Option<EntityId>,
+    pub right: Option<EntityId>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ClipSummary {
     pub id: EntityId,

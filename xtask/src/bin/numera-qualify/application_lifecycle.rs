@@ -298,7 +298,7 @@ async fn run(
             .await?,
     )?;
     let verification = route
-        .verify_finished(second.review, &exported, &manifest)
+        .verify_finished(second.review, &exported, &manifest, None)
         .await?;
     let proof = closure(&exported, false)?;
     let final_replay = second

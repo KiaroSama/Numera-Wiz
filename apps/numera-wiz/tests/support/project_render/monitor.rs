@@ -4,6 +4,9 @@ use super::{
     mixed::accepted_mixed_timeline, motion::verify_slipped_registered_picture, native_preview,
 };
 
+#[path = "monitor/long_still.rs"]
+mod long_still;
+
 pub async fn registered_timeline_frame(
     cli: &Cli,
     scope: &str,
@@ -320,6 +323,7 @@ pub async fn registered_timeline_frame(
     sdk.cancel().await.unwrap();
     verify_cadence_resampled_frame(cli, scope, media, asset_id, &source).await;
     verify_quantized_legacy_frame(cli, scope, media).await;
+    long_still::verify(cli, scope, media).await;
     verify_slipped_registered_picture(cli, scope, media, wave_asset).await;
     accepted_mixed_timeline(cli, project_id, sequence_id, finite).await;
     sequence_markers(cli, project_id, sequence_id).await;

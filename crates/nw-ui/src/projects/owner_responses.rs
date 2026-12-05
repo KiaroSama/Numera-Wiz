@@ -580,6 +580,7 @@ impl WizApp {
                 track: None,
                 viewport: Page::empty(),
                 clip: None,
+                clip_neighbors: None,
                 clip_name: None,
                 clip_enabled: false,
                 clip_label: None,
@@ -776,6 +777,7 @@ impl WizApp {
                     "projects.inspect",
                     json!({"projection":"entity","entity_id":clip.source_id,"limit":PAGE}),
                 ));
+                group.clip_neighbors = clip_neighbors::decode(&result, entity)?;
                 group.clip = Some(clip);
             }
             Phase::Source => {

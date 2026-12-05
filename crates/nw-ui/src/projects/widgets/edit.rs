@@ -180,36 +180,25 @@ impl WizApp {
         }
         ui.add_enabled_ui(edit_ready, |ui| {
             ui.collapsing("Slip linked clips", |ui| {
-                rational(ui, "Source offset (seconds)", &mut self.projects.forms.slip_delta);
+                rational(
+                    ui,
+                    "Source offset (seconds)",
+                    &mut self.projects.forms.slip_delta,
+                );
                 if ui.button("Apply slip").clicked() {
                     match self.projects.forms.slip_delta.value() {
-                        Ok(delta) => self.mutate_project("clips.slip", json!({
-                            "clip_ids":[group.view.clip],"delta":delta,"link_policy":"expand"
-                        }), ui.ctx()),
+                        Ok(delta) => self.mutate_project(
+                            "clips.slip",
+                            json!({
+                                "clip_ids":[group.view.clip],"delta":delta,"link_policy":"expand"
+                            }),
+                            ui.ctx(),
+                        ),
                         Err(error) => self.error = Some(error),
                     }
                 }
             });
-            if let (Some(left_id), Some(left)) = (&group.view.clip, &group.clip)
-                && !left.locked
-                && let Ok(boundary) = left.end()
-                && let Some(right) = group.viewport.items.iter().find(|clip| {
-                    clip.track_id == left.track_id && clip.sequence_start == boundary
-                })
-            {
-                ui.collapsing("Roll cut to next clip", |ui| {
-                    rational(ui, "Move the cut by (seconds)", &mut self.projects.forms.roll_delta);
-                    if ui.button("Apply roll").clicked() {
-                        match self.projects.forms.roll_delta.value() {
-                            Ok(delta) => self.mutate_project("clips.roll", json!({
-                                "left_id":left_id,"right_id":right.id,"delta":delta,"link_policy":"expand"
-                            }), ui.ctx()),
-                            Err(error) => self.error = Some(error),
-                        }
-                    }
-                });
-            }
-            self.project_slide_controls(ui, &group);
+            self.project_adjacent_edit_controls(ui, &group);
         });
         self.project_clip_effects(ui, &group);
         self.project_clip_transition(ui, &group);
@@ -299,24 +288,36 @@ impl WizApp {
         });
     }
 
-    fn project_slide_controls(&mut self, ui: &mut egui::Ui, group: &Group) {
+    fn project_adjacent_edit_controls(&mut self, ui: &mut egui::Ui, group: &Group) {
         let (Some(clip_id), Some(clip)) = (&group.view.clip, &group.clip) else {
             return;
         };
         if clip.locked {
             return;
         }
-        let Ok(end) = clip.end() else { return };
-        let left = group.viewport.items.iter().find(|neighbor| {
-            neighbor.track_id == clip.track_id
-                && neighbor.sequence_start.checked_add(neighbor.duration).ok()
-                    == Some(clip.sequence_start)
+        let (left, Some(right)) = group.adjacent_edit_targets() else {
+            return;
+        };
+        ui.collapsing("Roll cut to next clip", |ui| {
+            rational(
+                ui,
+                "Move the cut by (seconds)",
+                &mut self.projects.forms.roll_delta,
+            );
+            if ui.button("Apply roll").clicked() {
+                match self.projects.forms.roll_delta.value() {
+                    Ok(delta) => self.mutate_project(
+                        "clips.roll",
+                        json!({
+                            "left_id":clip_id,"right_id":right,"delta":delta,"link_policy":"expand"
+                        }),
+                        ui.ctx(),
+                    ),
+                    Err(error) => self.error = Some(error),
+                }
+            }
         });
-        let right =
-            group.viewport.items.iter().find(|neighbor| {
-                neighbor.track_id == clip.track_id && neighbor.sequence_start == end
-            });
-        let (Some(left), Some(right)) = (left, right) else {
+        let Some(left) = left else {
             return;
         };
         ui.collapsing("Slide clip between neighbors", |ui| {
@@ -330,7 +331,7 @@ impl WizApp {
                     Ok(delta) => self.mutate_project(
                         "clips.slide",
                         json!({
-                            "left_id":left.id,"clip_id":clip_id,"right_id":right.id,
+                            "left_id":left,"clip_id":clip_id,"right_id":right,
                             "delta":delta,"link_policy":"expand"
                         }),
                         ui.ctx(),

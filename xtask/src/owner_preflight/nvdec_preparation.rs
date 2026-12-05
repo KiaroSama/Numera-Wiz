@@ -3,6 +3,7 @@
 use super::{policy, sha256};
 use crate::owner_case_inputs::{
     self, CPU_CASE, GPU_REJECTION_CASE, GPU_REJECTION_INPUT, NVDEC_INPUTS, NVDEC_RECIPE_VERSION,
+    packaged_nvenc,
 };
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
@@ -46,7 +47,17 @@ pub(super) fn self_check() -> Result<()> {
         input_bytes.len() <= owner_case_inputs::MAX_INPUT_BYTES
             && owner_case_inputs::verify(&candidate, &bundle, &bytes, &input_bytes)? == plan
             && plan["release_qualified"] == false,
-        "Prepared NVDEC inputs must authenticate within the existing archive budget"
+        "Prepared GPU inputs must authenticate within the existing archive budget"
+    );
+    let compact = owner_case_inputs::build_compact_preparation(&candidate, &bundle, &corpus)?;
+    let compact_bytes = owner_case_inputs::encode(&compact)?;
+    bundle["owner_case_inputs_sha256"] = json!(sha256(&compact_bytes));
+    ensure!(
+        compact.get(packaged_nvenc::INPUT).is_none()
+            && owner_case_inputs::verify(&candidate, &bundle, &bytes, &compact_bytes)? == compact
+            && packaged_nvenc::binding(&compact, &sha256(&compact_bytes), &corpus["fixtures"][0])?
+                .is_none(),
+        "The five-case compact plan must authenticate without an NVENC binding"
     );
     let expanded = owner_case_inputs::build_expanded_preparation(&candidate, &bundle, &corpus)?;
     check_rows(&plan, &corpus, &expanded)?;
@@ -72,6 +83,16 @@ pub(super) fn self_check() -> Result<()> {
         "A previous pinned candidate must retain its exact preparation format"
     );
     let mut changed = plan;
+    let mut wrong_nvenc = changed.clone();
+    let nvenc = &mut wrong_nvenc[packaged_nvenc::INPUT];
+    nvenc["input"]["recipe_sha256"] = json!("a".repeat(64));
+    nvenc["input_sha256"] = json!(sha256(&serde_json::to_vec(&nvenc["input"])?));
+    let wrong_nvenc = owner_case_inputs::encode(&wrong_nvenc)?;
+    bundle["owner_case_inputs_sha256"] = json!(sha256(&wrong_nvenc));
+    ensure!(
+        owner_case_inputs::verify(&candidate, &bundle, &bytes, &wrong_nvenc).is_err(),
+        "The H.264 NVENC recipe must reject a substituted digest"
+    );
     let wrong_recipe =
         changed[NVDEC_INPUTS]["application_nvdec_av1_8bit"]["input"]["recipe_sha256"].clone();
     let replacement = &mut changed[NVDEC_INPUTS]["application_nvdec_av1_10bit"];
@@ -112,15 +133,16 @@ fn check_rows(plan: &Value, corpus: &Value, expanded: &Value) -> Result<()> {
     let inputs = plan[NVDEC_INPUTS]
         .as_object()
         .context("Expected NVDEC inputs")?;
+    let plan_digest = sha256(&owner_case_inputs::encode(plan)?);
     ensure!(
         plan[NVDEC_RECIPE_VERSION] == 2
             && inputs.len() == 5
-            && prepared.len() == 7
-            && pending.len() == 14
+            && prepared.len() == 8
+            && pending.len() == 13
             && pending
                 .iter()
                 .any(|id| id == "application_desktop_startup_cpu_baseline"),
-        "Only the five packaged decode routes have new inputs"
+        "The five packaged decode routes and one encode route have new inputs"
     );
     let mut recipes = BTreeMap::from([
         (CPU_CASE, plan["cpu_reference"]["input"]["recipe"].clone()),
@@ -170,11 +192,48 @@ fn check_rows(plan: &Value, corpus: &Value, expanded: &Value) -> Result<()> {
             recipes.insert(case.product_case_id, recipe).is_none(),
             "A prepared NVDEC recipe cannot replace another recipe"
         );
+        let binding =
+            owner_case_inputs::packaged_nvdec_binding(plan, &plan_digest, &case, fixture)?;
+        ensure!(
+            binding
+                == Some(json!({
+                    "id":case.product_case_id,"scope":"packaged_application",
+                    "input_sha256":row["input_sha256"],"owner_case_inputs_sha256":plan_digest,
+                })),
+            "The observed NVDEC case does not identify the prepared product input"
+        );
+        let mut changed = fixture.clone();
+        changed["cpu_reference_sha256"] = json!("b".repeat(64));
+        ensure!(
+            owner_case_inputs::packaged_nvdec_binding(plan, &plan_digest, &case, &changed).is_err(),
+            "Changed fixture data cannot retain a prepared product binding"
+        );
     }
+    let nvenc = &plan[packaged_nvenc::INPUT];
+    let mut wrong_reference = fixtures[0].clone();
+    wrong_reference["cpu_reference_sha256"] = json!("b".repeat(64));
+    ensure!(
+        nvenc["status"] == "owner_run_pending"
+            && nvenc["input"]["fixture"]["cpu_reference_sha256"]
+                == fixtures[0]["cpu_reference_sha256"]
+            && nvenc["input"]["identities_sha256"] == identities
+            && prepared.iter().any(|row| row["id"] == packaged_nvenc::CASE
+                && row["backend"] == "nvidia-nvenc"
+                && row["input_sha256"] == nvenc["input_sha256"])
+            && pending.iter().all(|id| id != packaged_nvenc::CASE)
+            && packaged_nvenc::binding(plan, &plan_digest, &fixtures[0])?
+                == Some(json!({
+                    "id":packaged_nvenc::CASE,"scope":"packaged_application",
+                    "input_sha256":nvenc["input_sha256"],"owner_case_inputs_sha256":plan_digest,
+                }))
+            && packaged_nvenc::binding(plan, &plan_digest, &wrong_reference).is_err(),
+        "The prepared H.264 encode must bind the exact fixture and CPU reference"
+    );
+    recipes.insert(packaged_nvenc::CASE, packaged_nvenc::recipe());
     ensure!(
         plan["product_plan_preparation"]["identities"]["settings_sha256"]
             == sha256(&serde_json::to_vec(&recipes)?),
-        "The preparation index must hash all seven recipes by product case ID"
+        "The preparation index must hash all eight recipes by product case ID"
     );
     Ok(())
 }

@@ -206,6 +206,14 @@ fn effect_ledger_policy(root: &Path, scope: &Scope) -> Result<()> {
     }]});
     let validate = super::super::validate_documents;
     validate(&required, &observed, &tracked, &ledger)?;
+    let derived = super::super::ledger::derive(&required, &observed, &tracked)?;
+    ensure!(
+        derived["records"][0]["status"] == "qualified"
+            && derived["records"][0]["evidence"]
+                .as_array()
+                .is_some_and(|entries| entries.len() == 2),
+        "A qualified capability must keep both its supported and permitted refusal evidence"
+    );
     let mut incomplete = observed.clone();
     incomplete["cases"]
         .as_array_mut()
@@ -214,6 +222,10 @@ fn effect_ledger_policy(root: &Path, scope: &Scope) -> Result<()> {
     ensure!(
         validate(&required, &incomplete, &tracked, &ledger).is_err(),
         "A declared effect requires actual observations"
+    );
+    ensure!(
+        super::super::ledger::derive(&required, &incomplete, &tracked).is_err(),
+        "An unobserved source case cannot produce a complete ledger"
     );
     let mut wrong_status = ledger.clone();
     wrong_status["records"][0]["status"] = json!("unavailable");
