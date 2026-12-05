@@ -1,0 +1,713 @@
+name: Numera Wiz owner qualification candidate
+
+on:
+  workflow_dispatch:
+    inputs:
+      candidate_run_id:
+        description: Successful unpublished initial release candidate run
+        type: string
+        required: true
+
+permissions:
+  actions: read
+  contents: read
+
+concurrency:
+  group: numera-owner-preflight-${{ inputs.candidate_run_id }}
+  cancel-in-progress: false
+
+jobs:
+  identify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      manifest_artifact: ${{ steps.source.outputs.manifest_artifact }}
+      owner_payload_artifact: ${{ steps.source.outputs.owner_payload_artifact }}
+    steps:
+      - name: Check out the exact candidate source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Require the owner qualification environment
+        uses: ./.github/actions/require-release-environment
+        env:
+          GH_TOKEN: ${{ github.token }}
+        with:
+          environment: owner-qualification
+
+      - name: Identify the exact release candidate manifest
+        id: source
+        uses: ./.github/actions/release-evidence
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CANDIDATE_RUN_ID: ${{ inputs.candidate_run_id }}
+        with:
+          operation: select-preflight
+
+  protected-package-intake:
+    needs: identify
+    environment: owner-qualification
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - name: Check out the exact candidate source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Identify the immutable manifest and package smoke artifacts
+        id: source
+        uses: ./.github/actions/release-evidence
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CANDIDATE_RUN_ID: ${{ inputs.candidate_run_id }}
+          CANDIDATE_MANIFEST_ARTIFACT: ${{ needs.identify.outputs.manifest_artifact }}
+        with:
+          operation: select-package-intake
+          directory: ${{ runner.temp }}/numera-protected-package-intake
+
+      - name: Retrieve the raw candidate manifest archive
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ steps.source.outputs.manifest_artifact }}
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.candidate_run_id }}
+          path: ${{ runner.temp }}/numera-protected-package-intake/manifest
+          skip-decompress: true
+          digest-mismatch: error
+
+      - name: Retrieve the raw package smoke archive
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ steps.source.outputs.package_smoke_artifact }}
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.candidate_run_id }}
+          path: ${{ runner.temp }}/numera-protected-package-intake/smoke
+          skip-decompress: true
+          digest-mismatch: error
+
+      - name: Verify the four exact package producer observations
+        uses: ./.github/actions/protected-package-intake
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CANDIDATE_RUN_ID: ${{ inputs.candidate_run_id }}
+        with:
+          directory: ${{ runner.temp }}/numera-protected-package-intake
+
+      - name: Retain the partial package intake
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: numera-protected-package-intake
+          path: ${{ runner.temp }}/numera-protected-package-intake/protected-package-intake.json
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Select the exact hosted capability cache producer
+        id: capability-cache
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CANDIDATE_RUN_ID: ${{ inputs.candidate_run_id }}
+        run: |
+          work="$RUNNER_TEMP/numera-protected-package-intake"
+          bash ci/qualification/select-hosted-fixture-artifacts.bash \
+            "$work/protected-package-intake.json" "$work/trusted-capability-cache.json" capability-cache
+
+      - name: Retrieve the raw capability cache evidence archive
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ steps.capability-cache.outputs.capability_cache_id }}
+          github-token: ${{ github.token }}
+          run-id: ${{ steps.capability-cache.outputs.rust_ci_run_id }}
+          path: ${{ runner.temp }}/numera-protected-package-intake/capability-cache
+          skip-decompress: true
+          digest-mismatch: error
+
+      - name: Verify the hosted cache isolation and CPU planning cases
+        uses: ./.github/actions/protected-capability-cases
+        env:
+          CANDIDATE_RUN_ID: ${{ inputs.candidate_run_id }}
+        with:
+          directory: ${{ runner.temp }}/numera-protected-package-intake
+
+      - name: Retain the verified hosted capability cases
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: numera-protected-capability-cases
+          path: ${{ runner.temp }}/numera-protected-package-intake/observed-capability-cases.json
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Retain the required hosted capability cases
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: numera-protected-required-capability-cases
+          path: ${{ runner.temp }}/numera-protected-package-intake/required-capability-cases.json
+          if-no-files-found: error
+          retention-days: 30
+
+  owner-preflight-bundle:
+    needs: identify
+    environment: owner-qualification
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - name: Check out the exact candidate source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Retrieve the immutable candidate manifest
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.identify.outputs.manifest_artifact }}
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.candidate_run_id }}
+          path: ${{ runner.temp }}/numera-owner-preflight
+          digest-mismatch: error
+
+      - name: Retrieve the exact Windows x64 candidate ZIP
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.identify.outputs.owner_payload_artifact }}
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.candidate_run_id }}
+          path: ${{ runner.temp }}/numera-owner-payload
+          digest-mismatch: error
+
+      - name: Build the Windows x64 preflight harness
+        id: owner-bundle
+        shell: pwsh
+        env:
+          NW_CANDIDATE_RUN_ID: ${{ inputs.candidate_run_id }}
+          NW_CANDIDATE_MANIFEST_ARTIFACT: ${{ needs.identify.outputs.manifest_artifact }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ((git rev-parse HEAD) -cne $env:GITHUB_SHA) {
+            throw 'The checkout does not match the candidate source.'
+          }
+          $bundle = Join-Path $env:RUNNER_TEMP 'numera-owner-preflight'
+          $candidatePath = Join-Path $bundle 'candidate-manifest.json'
+          $candidate = Get-Content $candidatePath -Raw -Encoding utf8 | ConvertFrom-Json
+          if ($candidate.schema_version -ne 1 -or $candidate.source_sha -cne $env:GITHUB_SHA -or
+              $candidate.owner_target.platform -cne 'windows-x64') {
+            throw 'The candidate manifest does not identify this Windows x64 owner payload.'
+          }
+
+          cargo rustc --locked -p xtask --bin numera-qualify -- -C strip=debuginfo
+          if ($LASTEXITCODE -ne 0) {
+            throw 'Could not build the preflight harness.'
+          }
+          $harness = Join-Path $bundle 'numera-qualify.exe'
+          Copy-Item 'target/debug/numera-qualify.exe' $harness
+          & $harness --version
+          if ($LASTEXITCODE -ne 0) {
+            throw 'The prebuilt harness could not start.'
+          }
+
+          $candidateDigest = (Get-FileHash $candidatePath -Algorithm SHA256).Hash.ToLowerInvariant()
+          $harnessDigest = (Get-FileHash $harness -Algorithm SHA256).Hash.ToLowerInvariant()
+          $windows = @($candidate.assets | Where-Object { $_.name -cmatch '^numera-wiz-[0-9]+\.[0-9]+\.[0-9]+-windows-x64\.zip$' })
+          if ($windows.Count -ne 1) {
+            throw 'The candidate does not identify one Windows x64 archive.'
+          }
+          $zip = Get-Item -LiteralPath (Join-Path (Join-Path $env:RUNNER_TEMP 'numera-owner-payload') $windows[0].name)
+          if ($zip.Length -ne $windows[0].bytes -or (Get-FileHash -LiteralPath $zip.FullName -Algorithm SHA256).Hash.ToLowerInvariant() -cne $windows[0].sha256) {
+            throw 'The Windows x64 ZIP differs from the verified candidate bytes.'
+          }
+          $application = Join-Path $env:RUNNER_TEMP 'numera-owner-application'
+          $fixtureRoot = Join-Path $bundle 'fixtures'
+          $applicationFixtures = Join-Path $env:RUNNER_TEMP 'numera-owner-application-fixtures'
+          $policyPath = Join-Path $bundle 'owner-preflight-policy.json'
+          & $harness --write-preflight-policy $policyPath
+          if ($LASTEXITCODE -ne 0) {
+            throw 'Could not record the source-owned hardware preflight policy.'
+          }
+          Expand-Archive -LiteralPath $zip.FullName -DestinationPath $application
+          & $harness --prepare-decode-fixtures $candidatePath $candidateDigest $application $fixtureRoot `
+            (Join-Path $env:RUNNER_TEMP 'numera-fixture-state') $applicationFixtures
+          if ($LASTEXITCODE -ne 0) {
+            throw 'The packaged CPU reference or fixture inspection failed.'
+          }
+          $package = Get-Item -LiteralPath (Join-Path $application 'portable-package.json')
+          $verification = @($candidate.assets | Where-Object { $_.name -ceq ($windows[0].name -replace '\.zip$','-verification.json') })
+          if ($verification.Count -ne 1 -or $package.Length -ne $verification[0].bytes -or
+              (Get-FileHash -LiteralPath $package.FullName -Algorithm SHA256).Hash.ToLowerInvariant() -cne $verification[0].sha256) {
+            throw 'The preflight package identity does not match the immutable candidate.'
+          }
+          Copy-Item -LiteralPath $package.FullName (Join-Path $bundle 'portable-package.json')
+          $policyDigest = (Get-FileHash -LiteralPath $policyPath -Algorithm SHA256).Hash.ToLowerInvariant()
+          $fixtureDigest = (Get-FileHash (Join-Path $fixtureRoot 'decode-fixtures.json') -Algorithm SHA256).Hash.ToLowerInvariant()
+          $caseInputs = Get-Item -LiteralPath (Join-Path $bundle 'owner-qualification-inputs.json')
+          if ($caseInputs.Length -le 0 -or $caseInputs.Length -gt 16KB) {
+            throw 'The prepared owner inputs are outside their archive budget.'
+          }
+          $caseInputsDigest = (Get-FileHash -LiteralPath $caseInputs.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+          $prepared = Get-Content -LiteralPath $caseInputs.FullName -Raw -Encoding utf8 | ConvertFrom-Json
+          $preparation = $prepared.product_plan_preparation
+          if ($prepared.candidate_sha256 -cne $candidateDigest -or $prepared.release_qualified -isnot [bool] -or
+              $prepared.release_qualified -or $preparation.schema_version -notin @(1, 2) -or
+              $preparation.scope -cne 'owner_gpu_product_qualification_preparation' -or
+              $preparation.prepared_cases -isnot [array] -or !$preparation.prepared_cases.Count -or
+              $prepared.unresolved_product_input_ids -isnot [array]) {
+            throw 'The owner bundle does not record its prepared product case inputs.'
+          }
+          if ($preparation.schema_version -eq 2 -and
+              ($preparation.case_scope -cne 'packaged_application' -or
+               $preparation.case_status -cne 'owner_run_pending' -or
+               $preparation.case_policy_sha256 -cnotmatch '^[0-9a-f]{64}$')) {
+            throw 'The compact owner input summary does not bind the required pending product scope.'
+          }
+          "Prepared product inputs for $($preparation.prepared_cases.Count) owner cases. Missing inputs: $($prepared.unresolved_product_input_ids.Count)." |
+            Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Encoding utf8
+          $applicationFixturesManifest = Join-Path $applicationFixtures 'owner-application-fixtures.json'
+          $manifestFile = Get-Item -LiteralPath $applicationFixturesManifest
+          $contenderFile = Get-Item -LiteralPath (Join-Path $applicationFixtures 'application-contender-h264-720p.mkv')
+          if ($manifestFile.Length -le 0 -or $manifestFile.Length -gt 16KB -or
+              $contenderFile.Length -le 0 -or $contenderFile.Length -gt 62MB) {
+            throw 'The hosted contender fixture is outside its archive budget.'
+          }
+          $applicationFixturesDigest = (Get-FileHash -LiteralPath $applicationFixturesManifest -Algorithm SHA256).Hash.ToLowerInvariant()
+          [ordered]@{
+            schema_version = 1
+            source_sha = $env:GITHUB_SHA
+            candidate_sha256 = $candidateDigest
+            candidate_run_id = $env:NW_CANDIDATE_RUN_ID
+            candidate_manifest_artifact_id = $env:NW_CANDIDATE_MANIFEST_ARTIFACT
+            bundle_run_id = $env:GITHUB_RUN_ID
+            bundle_run_attempt = [long]$env:GITHUB_RUN_ATTEMPT
+            harness_sha256 = $harnessDigest
+            decode_fixtures_sha256 = $fixtureDigest
+            application_fixtures_sha256 = $applicationFixturesDigest
+            device_policy_sha256 = $policyDigest
+            owner_case_inputs_sha256 = $caseInputsDigest
+            scope = 'owner_nvenc_nvdec_preflight'
+          } | ConvertTo-Json | Set-Content (Join-Path $bundle 'owner-preflight-manifest.json') -Encoding utf8
+          $bundleDigest = (Get-FileHash (Join-Path $bundle 'owner-preflight-manifest.json') -Algorithm SHA256).Hash.ToLowerInvariant()
+          "manifest_sha256=$bundleDigest" | Add-Content $env:GITHUB_OUTPUT -Encoding utf8
+          "Prepared owner NVENC/NVDEC preflight for candidate $candidateDigest. Owner bundle manifest SHA-256: $bundleDigest." |
+            Add-Content $env:GITHUB_STEP_SUMMARY -Encoding utf8
+
+      - name: Retain the separately bounded CPU-prepared contender fixture
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: numera-owner-application-fixtures
+          path: ${{ runner.temp }}/numera-owner-application-fixtures/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 30
+
+      - name: Retain the prebuilt preflight bundle
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: numera-owner-hardware-preflight
+          path: ${{ runner.temp }}/numera-owner-preflight/
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Measure the packaged CPU-only reference
+        shell: pwsh
+        env:
+          NW_OWNER_BUNDLE_SHA256: ${{ steps.owner-bundle.outputs.manifest_sha256 }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $bundle = Join-Path $env:RUNNER_TEMP 'numera-owner-preflight'
+          $application = Join-Path $env:RUNNER_TEMP 'numera-owner-application'
+          $output = Join-Path $env:RUNNER_TEMP 'numera-candidate-hosted-cpu-reference'
+          & (Join-Path $bundle 'numera-qualify.exe') --observe-hosted-cpu-reference `
+            (Join-Path $bundle 'owner-preflight-manifest.json') $env:NW_OWNER_BUNDLE_SHA256 $application $output
+          if ($LASTEXITCODE -ne 0) {
+            throw 'The packaged hosted CPU reference did not pass.'
+          }
+          $report = Get-Item -LiteralPath (Join-Path $output 'hosted-cpu-reference-observation.json')
+          if ($report.Length -le 0 -or $report.Length -gt 16KB) {
+            throw 'The hosted CPU reference report is outside its size bound.'
+          }
+          $reportDigest = (Get-FileHash -LiteralPath $report.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+          "Hosted Windows x64 packaged CPU reference report SHA-256: $reportDigest." |
+            Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Encoding utf8
+
+      - name: Retain the packaged hosted CPU-only reference
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: numera-candidate-hosted-cpu-reference
+          path: ${{ runner.temp }}/numera-candidate-hosted-cpu-reference/hosted-cpu-reference-observation.json
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Render the candidate-specific owner PowerShell command
+        id: render-owner-command
+        uses: ./.github/actions/owner-command
+        with:
+          source-commit: ${{ github.sha }}
+          candidate-run-id: ${{ inputs.candidate_run_id }}
+          bundle-run-id: ${{ github.run_id }}
+          bundle-manifest-sha256: ${{ steps.owner-bundle.outputs.manifest_sha256 }}
+
+      - name: Write the candidate-specific owner PowerShell command
+        shell: pwsh
+        env:
+          NW_OWNER_COMMAND_PATH: ${{ steps.render-owner-command.outputs.command_path }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $command = Get-Content -LiteralPath $env:NW_OWNER_COMMAND_PATH -Raw -Encoding utf8
+          @(
+            '### Owner GPU preflight command'
+            ''
+            'After the owner-preflight-bundle job succeeds and the run finishes, copy the full block into PowerShell 7 on the owner PC. A separate fixture job may have failed.'
+            'For a transient failure or an expired owner bundle with retained candidate inputs, dispatch the candidate workflow again on the same main commit with the same candidate run ID.'
+            'If the pinned CI fixture artifacts expired, use a complete successful main CI attempt with retained artifacts to assemble a fresh initial-release candidate with publish=false. Dispatch the candidate workflow with that new run ID.'
+            ''
+            '```powershell'
+            $command
+            '```'
+          ) | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Encoding utf8
+
+  source-obligations:
+    needs: identify
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Check out the exact candidate source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Derive required obligations from the original research files
+        shell: bash
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          cargo run --locked -p xtask -- release-source-obligations
+
+      - name: Retain required source coverage for qualification
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: numera-release-source-obligations
+          path: target/required-evidence-source-scope.json
+          if-no-files-found: error
+          retention-days: 30
+
+  hosted-fixture-receipts:
+    needs: identify
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Check out the exact candidate source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Retrieve the immutable candidate manifest
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.identify.outputs.manifest_artifact }}
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.candidate_run_id }}
+          path: ${{ runner.temp }}/numera-hosted-qualification/candidate
+          digest-mismatch: error
+
+      - name: Record unresolved source coverage from pinned requirements
+        id: coverage-baseline
+        shell: bash
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          work="$RUNNER_TEMP/numera-hosted-qualification"
+          cargo run --locked -p xtask -- release-candidate-coverage "$work"
+
+      - name: Select successful exact-build fixture artifacts
+        id: fixture-source
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          work="$RUNNER_TEMP/numera-hosted-qualification"
+          bash ci/qualification/select-hosted-fixture-artifacts.bash \
+            "$work/candidate/candidate-manifest.json" "$work/trusted-jobs.json"
+
+      - name: Retrieve the hosted engine receipt
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ steps.fixture-source.outputs.engine_id }}
+          github-token: ${{ github.token }}
+          run-id: ${{ steps.fixture-source.outputs.rust_ci_run_id }}
+          path: ${{ runner.temp }}/numera-hosted-qualification/engine
+          digest-mismatch: error
+
+      - name: Retrieve the hosted owner receipt
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ steps.fixture-source.outputs.owner_id }}
+          github-token: ${{ github.token }}
+          run-id: ${{ steps.fixture-source.outputs.rust_ci_run_id }}
+          path: ${{ runner.temp }}/numera-hosted-qualification/owner
+          digest-mismatch: error
+
+      - name: Validate observed fixture inputs and assertions
+        shell: bash
+        run: |
+          work="$RUNNER_TEMP/numera-hosted-qualification"
+          cargo run --locked -p xtask -- collect-hosted-fixture-receipts "$work"
+
+      - name: Summarize unresolved source coverage
+        if: ${{ always() && steps.coverage-baseline.outcome == 'success' }}
+        shell: bash
+        run: |
+          report="$RUNNER_TEMP/numera-hosted-qualification/result/unresolved-source-coverage.json"
+          jq -er '
+            "Pinned source obligations still unresolved: \(.counts.unresolved). Authenticated fixture observations linked: \(.counts.observations)."
+          ' "$report" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Retain the partial fixture receipts
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: numera-hosted-fixture-receipts
+          path: ${{ runner.temp }}/numera-hosted-qualification/result/hosted-fixture-observations.json
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Retain unresolved candidate source coverage
+        if: ${{ always() && steps.coverage-baseline.outcome == 'success' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: numera-candidate-source-coverage
+          path: ${{ runner.temp }}/numera-hosted-qualification/result/unresolved-source-coverage.json
+          if-no-files-found: error
+          retention-days: 30
+
+  client-track-lanes:
+    needs: identify
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - name: Check out the exact candidate source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Locate the exact candidate package smoke proof
+        id: package
+        uses: ./.github/actions/release-evidence
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CANDIDATE_RUN_ID: ${{ inputs.candidate_run_id }}
+        with:
+          operation: select-client-package
+      - name: Download the candidate manifest
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.identify.outputs.manifest_artifact }}
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.candidate_run_id }}
+          path: ${{ runner.temp }}/numera-track-lanes/candidate
+          digest-mismatch: error
+      - name: Download the exact portable package identities
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ steps.package.outputs.package_smoke_artifact }}
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.candidate_run_id }}
+          path: ${{ runner.temp }}/numera-track-lanes/packages
+          digest-mismatch: error
+      - name: Locate passed Chrome and packaged native editor receipts
+        id: source
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          dir="$RUNNER_TEMP/numera-track-lanes"
+          bash ci/qualification/select-hosted-fixture-artifacts.bash \
+            "$dir/candidate/candidate-manifest.json" "$dir/trusted-jobs.json" track-lanes
+      - name: Download the bounded Chrome receipt and screenshots
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ steps.source.outputs.browser_id }}
+          github-token: ${{ github.token }}
+          run-id: ${{ steps.source.outputs.rust_ci_run_id }}
+          path: ${{ runner.temp }}/numera-track-lanes/browser
+          digest-mismatch: error
+      - name: Download the bounded packaged native receipt and screenshots
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ steps.source.outputs.native_id }}
+          github-token: ${{ github.token }}
+          run-id: ${{ steps.source.outputs.rust_ci_run_id }}
+          path: ${{ runner.temp }}/numera-track-lanes/native
+          digest-mismatch: error
+      - name: Validate track lane commands and outputs
+        uses: ./.github/actions/track-lanes-evidence
+        with:
+          directory: ${{ runner.temp }}/numera-track-lanes
+      - name: Retain partial native and browser track lane observations
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: numera-client-track-lanes
+          path: ${{ runner.temp }}/numera-track-lanes/observed-track-lanes.json
+          if-no-files-found: error
+          retention-days: 30
+
+  hosted-artifact-transfer:
+    needs: identify
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - name: Check out the exact candidate source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Download the immutable candidate manifest
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.identify.outputs.manifest_artifact }}
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.candidate_run_id }}
+          path: ${{ runner.temp }}/numera-artifact-transfer/candidate
+          digest-mismatch: error
+      - name: Select the exact passed large artifact transfer job
+        id: transfer-source
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          dir="$RUNNER_TEMP/numera-artifact-transfer"
+          bash ci/qualification/select-hosted-fixture-artifacts.bash \
+            "$dir/candidate/candidate-manifest.json" "$dir/trusted-jobs.json" artifact-http
+      - name: Download the bounded transfer receipt archive
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ steps.transfer-source.outputs.artifact_http_id }}
+          github-token: ${{ github.token }}
+          run-id: ${{ steps.transfer-source.outputs.rust_ci_run_id }}
+          path: ${{ runner.temp }}/numera-artifact-transfer/receipt
+          skip-decompress: true
+          digest-mismatch: error
+      - name: Validate the exact retained transfer observations
+        uses: ./.github/actions/artifact-http-evidence
+        with:
+          directory: ${{ runner.temp }}/numera-artifact-transfer
+      - name: Retain partial CLI and application HTTP transfer observations
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: numera-hosted-artifact-transfer
+          path: ${{ runner.temp }}/numera-artifact-transfer/observed-artifact-transfer.json
+          if-no-files-found: error
+          retention-days: 30
+      - name: Retain partial artifact transfer case inputs
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: numera-hosted-artifact-transfer-cases
+          path: ${{ runner.temp }}/numera-artifact-transfer/case-fragments/
+          if-no-files-found: error
+          retention-days: 30
+
+  hosted-browser-match-frame:
+    needs: identify
+    environment: owner-qualification
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - name: Check out the exact candidate source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Download the immutable candidate manifest
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.identify.outputs.manifest_artifact }}
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.candidate_run_id }}
+          path: ${{ runner.temp }}/numera-browser-match-frame/candidate
+          digest-mismatch: error
+      - name: Select the exact successful Chrome and WebAssembly jobs
+        id: source
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          dir="$RUNNER_TEMP/numera-browser-match-frame"
+          bash ci/qualification/select-hosted-fixture-artifacts.bash \
+            "$dir/candidate/candidate-manifest.json" "$dir/trusted-jobs.json" match-frame
+      - name: Download the bounded Chrome receipt and screenshots
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ steps.source.outputs.browser_id }}
+          github-token: ${{ github.token }}
+          run-id: ${{ steps.source.outputs.rust_ci_run_id }}
+          path: ${{ runner.temp }}/numera-browser-match-frame/browser
+          digest-mismatch: error
+      - name: Download the exact same-run WebAssembly
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ steps.source.outputs.wasm_id }}
+          github-token: ${{ github.token }}
+          run-id: ${{ steps.source.outputs.rust_ci_run_id }}
+          path: ${{ runner.temp }}/numera-browser-match-frame/web
+          digest-mismatch: error
+      - name: Verify the zero-PTS Chrome observation
+        uses: ./.github/actions/browser-match-frame-evidence
+        env:
+          CANDIDATE_RUN_ID: ${{ inputs.candidate_run_id }}
+        with:
+          directory: ${{ runner.temp }}/numera-browser-match-frame
+      - name: Retain the partial Chrome observation and screenshots
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: numera-browser-forward-match-frame-observation
+          path: ${{ runner.temp }}/numera-browser-match-frame/observation/
+          if-no-files-found: error
+          retention-days: 30
+
+  hosted-command-discovery:
+    needs: identify
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - name: Check out the exact candidate source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Retrieve the immutable candidate manifest
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.identify.outputs.manifest_artifact }}
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.candidate_run_id }}
+          path: ${{ runner.temp }}/numera-command-discovery/candidate
+          digest-mismatch: error
+      - name: Select the exact passed discovery comparison and producers
+        id: discovery
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          dir="$RUNNER_TEMP/numera-command-discovery"
+          bash ci/qualification/select-hosted-fixture-artifacts.bash \
+            "$dir/candidate/candidate-manifest.json" "$dir/trusted-jobs.json" command-discovery
+      - name: Retrieve the raw bounded discovery comparison archive
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ steps.discovery.outputs.discovery_id }}
+          github-token: ${{ github.token }}
+          run-id: ${{ steps.discovery.outputs.rust_ci_run_id }}
+          path: ${{ runner.temp }}/numera-command-discovery/receipt
+          skip-decompress: true
+          digest-mismatch: error
+      - name: Validate the five static discovery observations
+        uses: ./.github/actions/command-discovery-evidence
+        with:
+          directory: ${{ runner.temp }}/numera-command-discovery
+      - name: Retain the partial command discovery observation
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: numera-hosted-command-discovery
+          path: ${{ runner.temp }}/numera-command-discovery/observed-command-discovery.json
+          if-no-files-found: error
+          retention-days: 30

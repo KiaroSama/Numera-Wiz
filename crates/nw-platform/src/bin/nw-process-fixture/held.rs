@@ -1,0 +1,110 @@
+//! Windows-only held-file and independent-child lifetime fixture.
+use std::{
+    fs::{self, File},
+    io::{ErrorKind, Read, Seek, SeekFrom, Write},
+    os::windows::io::FromRawHandle,
+    path::Path,
+    process::{Command, ExitCode, Stdio},
+    ptr, thread,
+    time::{Duration, Instant},
+};
+use windows_sys::Win32::{
+    Foundation::{DUPLICATE_SAME_ACCESS, DuplicateHandle, INVALID_HANDLE_VALUE},
+    System::{
+        Console::{GetStdHandle, STD_INPUT_HANDLE},
+        Threading::GetCurrentProcess,
+    },
+};
+
+#[expect(
+    unsafe_code,
+    reason = "Borrow STD_INPUT_HANDLE only for an exact local duplicate owned by the fixture"
+)]
+fn inherited_input() -> std::io::Result<File> {
+    // SAFETY: these calls borrow the current process pseudo handle and the
+    // explicitly inherited std input. DuplicateHandle creates a distinct owner.
+    let owned = unsafe {
+        let stdin = GetStdHandle(STD_INPUT_HANDLE);
+        if stdin.is_null() || stdin == INVALID_HANDLE_VALUE {
+            return Err(std::io::Error::last_os_error());
+        }
+        let current = GetCurrentProcess();
+        let mut owned = ptr::null_mut();
+        if DuplicateHandle(
+            current,
+            stdin,
+            current,
+            &mut owned,
+            0,
+            0,
+            DUPLICATE_SAME_ACCESS,
+        ) == 0
+        {
+            return Err(std::io::Error::last_os_error());
+        }
+        File::from_raw_handle(owned)
+    };
+    Ok(owned)
+}
+
+fn observe_input() -> std::io::Result<()> {
+    let mut input = inherited_input()?;
+    let mut bytes = [0; 4];
+    input.read_exact(&mut bytes)?;
+    assert_eq!(&bytes, b"seek");
+    input.seek(SeekFrom::End(-4))?;
+    input.read_exact(&mut bytes)?;
+    assert_eq!(&bytes, b"tail");
+    let denied = input.write_all(b"not permitted").unwrap_err();
+    assert_eq!(denied.kind(), ErrorKind::PermissionDenied);
+    Ok(())
+}
+
+fn exercise(ready: &Path, release: &Path, extended: bool) -> std::io::Result<()> {
+    observe_input()?;
+    let visible = std::env::var("CUDA_VISIBLE_DEVICES").unwrap_or_else(|_| "none".into());
+    println!("HELD_STDIN {visible}");
+    if extended {
+        std::io::stdout().write_all(&vec![b'p'; 300 * 1024])?;
+    }
+    std::io::stdout().flush()?;
+    // The descendant deliberately retains none of this session's pipe handles.
+    let child = Command::new(std::env::current_exe()?)
+        .arg("sleep")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()?;
+    let pending = ready.with_extension("pending");
+    fs::write(&pending, child.id().to_string())?;
+    fs::rename(pending, ready)?;
+    drop(child);
+
+    let stop = Instant::now() + Duration::from_secs(10);
+    while !release.try_exists()? {
+        if Instant::now() >= stop {
+            return Err(std::io::Error::new(
+                ErrorKind::TimedOut,
+                "Fixture release not observed",
+            ));
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    Ok(())
+}
+
+pub(super) fn run(args: &[String]) -> ExitCode {
+    let [_, _, ready, release, tail @ ..] = args else {
+        return ExitCode::FAILURE;
+    };
+    if !tail.is_empty() && (tail.len() != 96 || tail.iter().any(|arg| arg != "reviewed-field")) {
+        return ExitCode::FAILURE;
+    }
+    match exercise(Path::new(ready), Path::new(release), !tail.is_empty()) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("Held input fixture failed: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}

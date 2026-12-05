@@ -1,0 +1,27 @@
+{"fn": "normalize_language_code", "args": [""]}
+{"fn": "normalize_language_code", "args": ["   "]}
+{"fn": "normalize_language_code", "args": [" UNK "]}
+{"fn": "normalize_language_code", "args": ["*UKNOWN"]}
+{"fn": "normalize_language_code", "args": ["UND"]}
+{"fn": "normalize_language_code", "args": ["undefined"]}
+{"fn": "normalize_language_code", "args": ["None"]}
+{"fn": "normalize_language_code", "args": ["NULL"]}
+{"fn": "normalize_language_code", "args": ["N/A"]}
+{"fn": "normalize_language_code", "args": [" فارسی "]}
+{"fn": "normalize_language_code", "args": ["\u001cENG\u001f"]}
+{"fn": "normalize_language_code", "args": ["ΟΣ"]}
+{"fn": "normalize_language_code", "args": [" JPN "]}
+{"fn": "normalize_language_code", "args": ["pt-BR"]}
+{"fn": "normalize_language_code", "args": ["EŃ"]}
+{"fn": "is_unknown_language", "args": ["\u001fundefined\u001c"]}
+{"fn": "prompt_label", "args": ["  Locale : :"]}
+{"fn": "prompt_label", "args": [" کادر :::"]}
+{"fn": "parse_csv_text", "args": [", EN , فارسی, {},\u001c, JA,"]}
+{"fn": "format_index_list", "args": [[0, 3, -1, 120]]}
+{"fn": "language_label", "args": [" فارسی "]}
+{"fn": "language_label", "args": ["*UKNOWN"]}
+{"fn": "language_label", "args": ["persian"]}
+{"fn": "compact_labels", "args": [["ja", "japanese", "En", "per", "zh"], 3]}
+{"fn": "compact_labels", "args": [["ja", "japanese", "En", "per", "zh"], -1]}
+{"fn": "compact_labels", "args": [["ja", "en"], -99]}
+{"fn": "compact_labels", "args": [["ja", "en"], 0]}

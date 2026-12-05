@@ -1,0 +1,123 @@
+name: FFmWiz folder container gate
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/ffmwiz-folder-gate.yml'
+      - 'ci/donor-migration/ffmwiz-folder/**'
+      - 'crates/nw-domain/src/avc_export.rs'
+  pull_request:
+    paths:
+      - '.github/workflows/ffmwiz-folder-gate.yml'
+      - 'ci/donor-migration/ffmwiz-folder/**'
+      - 'crates/nw-domain/src/avc_export.rs'
+permissions:
+  contents: read
+jobs:
+  folder-container:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      NW_SOURCE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+      DONOR_SHA: 661a0d240ee29ca7cda496b635ae8c50e43d916b
+      PYTHONUTF8: '1'
+      PYTHONDONTWRITEBYTECODE: '1'
+      RUSTUP_TOOLCHAIN: '1.100.1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.NW_SOURCE_SHA }}
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.15.2'
+      - name: Fetch and verify the donor and migration tool
+        shell: bash
+        run: |
+          test "$(git rev-parse HEAD)" = "$NW_SOURCE_SHA"
+          original="$RUNNER_TEMP/ffmwiz-original"
+          work="$RUNNER_TEMP/ffmwiz-folder-container"
+          tool="$RUNNER_TEMP/ffmwiz-rust-anything"
+          evidence="$RUNNER_TEMP/ffmwiz-folder-evidence"
+          inputs="$GITHUB_WORKSPACE/ci/donor-migration/ffmwiz-folder"
+          mkdir -p "$work" "$original" "$tool" "$evidence"
+          (cd "$inputs" && sha256sum --strict --check SHA256SUMS)
+          cp "$inputs/SHA256SUMS" "$evidence/input-sha256sums.txt"
+          git -C "$original" init --quiet
+          git -C "$original" fetch --quiet --depth=1 https://github.com/KiaroSama/FFmWiz.git "$DONOR_SHA"
+          test "$(git -C "$original" rev-parse FETCH_HEAD)" = "$DONOR_SHA"
+          pinned="$original/ext11.py"
+          git -C "$original" show "$DONOR_SHA:ffmwiz/support/ext11.py" > "$pinned"
+          printf '%s  %s\n' b1d5a88ac59c1db7c6db49b2d15839e444e0ffa40c387a284d09550a430fe288 \
+            "$pinned" | sha256sum --strict --check
+          cp "$inputs/original-adapter.py.in" "$work/folder_container_adapter.py"
+          python3 - "$pinned" "$work/folder_container_adapter.py" <<'PY'
+          import ast
+          import sys
+          from pathlib import Path
+
+          def body(path, function):
+              code = ast.parse(Path(path).read_text(encoding="utf-8"))
+              return next(node.body for node in code.body if isinstance(node, ast.FunctionDef) and node.name == function)
+
+          branches = lambda nodes: [node for node in nodes if isinstance(node, ast.If)]
+          original = next(branch for branch in branches(body(sys.argv[1], "prepare_folder_job_answers"))
+                          if ast.unparse(branch.test) == "settings_answers.get('output_format_keep_input')")
+          adapter = branches(body(sys.argv[2], "folder_output_extension"))
+          assert len(adapter) == 1 and ast.dump(adapter[0]) == ast.dump(original)
+          PY
+          archive="$RUNNER_TEMP/ffmwiz-rust-anything-v5.1.0.tar.gz"
+          curl --silent --show-error --fail --location --output "$archive" \
+            https://github.com/erkamyaman/rust-anything/releases/download/v5.1.0/rust-anything-v5.1.0-x86_64-unknown-linux-gnu.tar.gz
+          printf '%s  %s\n' 4da065607c7f4b9e7783f5440261a0f2ddf1dd2c6efb607acb48dd000991f911 \
+            "$archive" | sha256sum --strict --check
+          tar -xzf "$archive" -C "$tool"
+          binary="$(find "$tool" -type f -name rust-anything -print)"
+          test -x "$binary"
+          test "$("$binary" --version)" = 'rust-anything 5.1.0'
+          dirname "$binary" >> "$GITHUB_PATH"
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component rustfmt,clippy
+          test "$(python3 -c 'import platform; print(platform.python_version())')" = '3.15.2'
+          jq -n --arg numera "$NW_SOURCE_SHA" --arg donor "$DONOR_SHA" \
+            --arg tool "$("$binary" --version)" --arg python "$(python3 --version)" \
+            '{numera_source:$numera,ffmwiz_source:$donor,rust_anything:$tool,python:$python}' \
+            > "$evidence/provenance.json"
+      - name: Compare and gate the Rust folder container policy
+        shell: bash
+        run: |
+          work="$RUNNER_TEMP/ffmwiz-folder-container"
+          evidence="$RUNNER_TEMP/ffmwiz-folder-evidence"
+          inputs="$GITHUB_WORKSPACE/ci/donor-migration/ffmwiz-folder"
+          unit="$work/rust/ffmwiz-folder-container-rs"
+          rust-anything analyze "$work" --lang python --whole-app --json > "$evidence/analysis.json"
+          rust-anything bridge "$work" folder_container_adapter.py --name ffmwiz-folder-container-rs --out "$unit" --end-state scaffold
+          jq -e '[.exports[].name] == ["folder_output_extension"]' "$unit/rust-anything.json" > /dev/null
+          generated_dep='pyo3 = { version = "0.30", features = ["extension-module", "abi3-py39"] }'
+          grep -Fx -- "$generated_dep" "$unit/Cargo.toml"
+          sed -i 's/version = "0\.30"/version = "=0.30.1"/' "$unit/Cargo.toml"
+          cp "$unit/Cargo.toml" "$unit/rust-anything.json" "$evidence/"
+          cp "$inputs/port.rs.in" "$unit/src/port.rs"
+          rust-anything record "$unit" --count 200 --inputs "$inputs/cases-input.jsonl"
+          jq -e '.cases > 0 and .dropped == 0 and .inapplicable == 0' "$unit/recorded-from.json" > /dev/null
+          jq -se 'length > 200 and all(.[]; (.ok | type) == "string" and (has("error") | not))' \
+            "$unit/cases.jsonl" > /dev/null
+          cp "$unit/cases.jsonl" "$unit/recorded-from.json" "$evidence/"
+          rust-anything build "$unit" 2>&1 | tee "$evidence/build.log"
+          cp "$unit/Cargo.lock" "$evidence/Cargo.lock"
+          rust-anything diff "$unit" --json > "$evidence/diff.json"
+          rust-anything bench "$unit" --json > "$evidence/bench.json"
+          rust-anything fuzz "$unit" --cases 300 --seed 2174512238 --json > "$evidence/fuzz.json"
+          jq -e '.cases > 0 and .passed == .cases and .failed == 0 and (.dropped // 0) == 0 and (.missing | length) == 0' \
+            "$evidence/fuzz.json" > /dev/null
+          rust-anything shadow "$unit"
+          rust-anything gate "$unit" --json > "$evidence/gate.json"
+          jq -e '.passed and (.failed | length) == 0 and .behavior.matched == .behavior.total and .behavior.total > 0' \
+            "$evidence/gate.json" > /dev/null
+          cp "$work/rust/audit.jsonl" "$evidence/"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: ffmwiz-folder-container-${{ env.NW_SOURCE_SHA }}
+          path: ${{ runner.temp }}/ffmwiz-folder-evidence/
+          if-no-files-found: error

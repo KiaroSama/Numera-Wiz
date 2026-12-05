@@ -1,0 +1,263 @@
+name: Validate hosted artifact transfer evidence
+description: Bind measured CLI and application HTTP transfer observations to the exact candidate
+inputs:
+  directory:
+    description: Runner-owned staging directory for immutable candidate and transfer receipts
+    required: true
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        TRANSFER_EVIDENCE_DIRECTORY: ${{ inputs.directory }}
+      run: |
+        set -euo pipefail
+        umask 077
+        python3 - <<'PY'
+        import hashlib
+        import io
+        import json
+        import os
+        import re
+        import stat
+        import zipfile
+        from pathlib import Path
+
+        def require(condition, message):
+            if not condition:
+                raise SystemExit(message)
+
+        def bounded(path, limit):
+            require(path.is_file() and not path.is_symlink(), 'Expected a regular transfer evidence file')
+            with path.open('rb') as stream:
+                data = stream.read(limit + 1)
+            require(0 < len(data) <= limit, 'Transfer evidence exceeds its byte limit')
+            return data
+
+        def sha(data):
+            return hashlib.sha256(data).hexdigest()
+
+        def matches(pattern, value):
+            return isinstance(value, str) and re.fullmatch(pattern, value) is not None
+
+        def digest(value):
+            require(matches(r'[a-f0-9]{64}', value) and value != '0' * 64, 'Invalid transfer evidence digest')
+            return value
+
+        def positive(value):
+            require(matches(r'[1-9][0-9]{0,18}', value), 'Invalid transfer evidence decimal')
+            return int(value)
+
+        def identity(row):
+            return {'bytes': positive(row['bytes']), 'sha256': digest(row['sha256'])}
+
+        def document(data):
+            def unique(pairs):
+                result = {}
+                for key, value in pairs:
+                    require(key not in result, 'Duplicate key in transfer evidence')
+                    result[key] = value
+                return result
+
+            def invalid_number(_):
+                raise SystemExit('Nonfinite number in transfer evidence')
+
+            result = json.loads(data.decode('utf-8'), object_pairs_hook=unique, parse_constant=invalid_number)
+            require(type(result) is dict, 'Expected a transfer evidence object')
+            return result
+
+        def read_receipts(directory, expected_digest):
+            require(directory.is_dir() and not directory.is_symlink(), 'Expected real transfer archive staging')
+            paths = list(directory.iterdir())
+            require(len(paths) == 1, 'Expected exactly one raw transfer receipt archive')
+            data = bounded(paths[0], 2 * 1024 * 1024)
+            require(sha(data) == digest(expected_digest), 'Transfer archive digest differs from GitHub')
+            receipts = []
+            with zipfile.ZipFile(io.BytesIO(data)) as archive:
+                members = archive.infolist()
+                require(0 < len(members) <= 64, 'Transfer archive member count exceeds its bound')
+                for name in ('large-http-transfer.json', 'large-client-copy.json'):
+                    entries = [entry for entry in members if entry.filename == name]
+                    require(len(entries) == 1, 'Expected exactly one named transfer receipt member')
+                    entry = entries[0]
+                    mode = stat.S_IFMT(entry.external_attr >> 16)
+                    require(entry.orig_filename == name and not entry.is_dir()
+                            and mode in (0, stat.S_IFREG) and not (entry.external_attr & 0x10)
+                            and not (entry.flag_bits & 1) and 0 < entry.file_size <= 16384,
+                            'Transfer receipt has an unexpected path, type or size')
+                    with archive.open(entry) as stream:
+                        payload = stream.read(16385)
+                    require(len(payload) == entry.file_size, 'Transfer receipt size differs from its header')
+                    receipts.append(payload)
+            return receipts
+
+        def required_cases(subject, source, candidate, mandate_sha, ceiling):
+            definitions = (
+                ('cli', 'artifacts.save', 'one-job-read', 'cancel-before-publication'),
+                ('application-http-bytes', 'GET /api/v1/artifacts/{id}/bytes',
+                 'authenticated-job-artifact-read', 'revoke-job-and-credential-and-clean-index'),
+            )
+            fixture_files = ('apps/numera-wiz/tests/artifact_http.rs', 'test-support/media.rs')
+            fixture_sha = {path: sha(bounded(Path(path), 262144)) for path in fixture_files}
+            cases = []
+            for surface, variant, grant, termination in definitions:
+                key = {'subject_id': subject, 'variant': variant, 'platform': 'linux-x64',
+                       'browser': 'none', 'backend': 'ci-built-headless', 'surface': surface,
+                       'suite': 'hosted-artifact-transfer-v1', 'fixture': 'ffmpeg-matroska-verified-byte-copy'}
+                inputs = {'source_sha': source, 'candidate_sha256': candidate, 'mandate_sha256': mandate_sha,
+                          'fixture_sources_sha256': fixture_sha, 'case': key.copy(),
+                          'exclusive_minimum_artifact_bytes': 256 * 1024 * 1024,
+                          'exclusive_process_high_water_kib': ceiling,
+                          'grant': grant, 'termination_assertion': termination}
+                key['input_sha256'] = sha(json.dumps(inputs, sort_keys=True, separators=(',', ':')).encode('utf-8'))
+                cases.append({'key': key, 'input_identity': inputs, 'required_outcome': 'pass'})
+            return cases
+
+        def write_report(path, result):
+            data = (json.dumps(result, indent=2, sort_keys=True) + '\n').encode('utf-8')
+            require(len(data) <= 131072, 'Transfer case report exceeds its byte limit')
+            with path.open('xb') as stream:
+                stream.write(data)
+
+        work = Path(os.environ['TRANSFER_EVIDENCE_DIRECTORY'])
+        source = os.environ['GITHUB_SHA']
+        repository = os.environ['GITHUB_REPOSITORY']
+        require(os.environ['GITHUB_ACTIONS'] == 'true' and repository == 'KiaroSama/Numera-Wiz'
+                and os.environ['GITHUB_REF'] == 'refs/heads/main'
+                and os.environ['GITHUB_EVENT_NAME'] == 'workflow_dispatch'
+                and os.environ['GITHUB_WORKFLOW_REF'] == f'{repository}/.github/workflows/candidate.yml@refs/heads/main'
+                and matches(r'[a-f0-9]{40}', source) and source != '0' * 40,
+                'Expected the trusted main qualification workflow')
+        manifest_bytes = bounded(work / 'candidate/candidate-manifest.json', 131072)
+        candidate = sha(manifest_bytes)
+        manifest = document(manifest_bytes)
+        run = manifest['rust_ci_run_id']
+        attempt = manifest['rust_ci_attempt']
+        require(type(manifest['schema_version']) is int and manifest['schema_version'] == 1 and manifest['source_sha'] == source
+                and matches(r'[1-9][0-9]{0,19}', run)
+                and type(attempt) is int and attempt > 0, 'Invalid immutable candidate identity')
+        metadata = document(bounded(work / 'trusted-jobs.json', 8192))
+        require(type(metadata['schema_version']) is int and metadata['schema_version'] == 1
+                and metadata['source_sha'] == source and metadata['run_id'] == run
+                and type(metadata['attempt']) is int and metadata['attempt'] == attempt
+                and type(metadata['jobs']) is list and len(metadata['jobs']) == 1,
+                'Transfer evidence differs from the selected CI attempt')
+        job = metadata['jobs'][0]
+        require(job['producer'] == 'artifact-http'
+                and matches(r'[1-9][0-9]{0,19}', job['job_id'])
+                and matches(r'[1-9][0-9]{0,19}', job['artifact_id']), 'Invalid hosted transfer producer identity')
+
+        mandate = Path('docs/research-pack/Numera-Wiz-Implementation-Mandate-EN.md')
+        mandate_sha = sha(bounded(mandate, 1048576))
+        require(mandate_sha == '126c8aa8aa7f874802a09600040a1986cff650ad70b70f58f30a441d87fbef06',
+                'The pinned artifact transfer contract changed')
+        completion = document(bounded(Path('docs/development/completion.json'), 1048576))
+        subject = 'artifacts.bounded_http_development'
+        require(sum(row['subject_id'] == subject and row['subject_kind'] == 'internal'
+                    for row in completion['records']) == 1, 'The tracked hosted artifact evidence scope changed')
+
+        ceiling = 128 * 1024
+        required = required_cases(subject, source, candidate, mandate_sha, ceiling)
+        final_bytes, copy_bytes = read_receipts(work / 'receipt', job['artifact_sha256'])
+        final = document(final_bytes)
+        copy = document(copy_bytes)
+        require(type(final['schema_version']) is int and type(copy['schema_version']) is int
+                and final['schema_version'] == copy['schema_version'] == 1
+                and final['source'] == copy['source'] == source and final['status'] == 'passed'
+                and copy['status'] == 'full_client_copy_passed', 'Missing complete exact-source transfer observations')
+        artifact_id = final['artifact_id']
+        require(matches(r'job-[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}', artifact_id)
+                and copy['artifact_id'] == artifact_id and 'job-' + final['job_id'] == artifact_id,
+                'CLI and HTTP receipts did not address the same accepted output')
+        artifact_digest = digest(final['sha256'])
+        total = positive(final['artifact_bytes'])
+        require(total > 256 * 1024 * 1024 and copy['bytes'] == final['artifact_bytes'] == final['client_copy_bytes']
+                and copy['sha256'] == artifact_digest == final['client_copy_sha256'],
+                'The actual large output bytes or digest differ across transports')
+        owner_peak = final['owner_high_kib']
+        client_peak = final['client_copy_peak_kib']
+        require(type(owner_peak) is int and type(client_peak) is int
+                and type(final['owner_before_high_kib']) is int
+                and 0 < final['owner_before_high_kib'] <= owner_peak < ceiling
+                and 0 < client_peak == copy['client_peak_kib'] < ceiling
+                and final['selected_owner_rss_ceiling_kib'] == copy['selected_client_ceiling_kib'] == ceiling,
+                'The measured process high-water marks exceed the selected transfer bounds')
+        job_revoked = positive(final['job_revoked_delivered_bytes'])
+        credential_revoked = positive(final['credential_revoked_delivered_bytes'])
+        require(job_revoked < total and credential_revoked < total and final['cancelled_index_cleanup'] is True
+                and final['client_copy_cancelled_before_publication'] is True
+                and final['client_copy_profile'] == 'job-read-only; no general filesystem roots'
+                and copy['profile'] == 'job read only; no general filesystem roots'
+                and final['client_copy_elapsed_ms'] == copy['elapsed_ms'],
+                'Missing scoped cancellation, revocation or publication cleanup evidence')
+        require(final['components']['ffmpeg']['file_name'] == 'ffmpeg'
+                and final['components']['ffprobe']['file_name'] == 'ffprobe', 'Unexpected media fixture components')
+        runner_version = final.get('runner_version')
+        require(matches(r'ubuntu24/[A-Za-z0-9.-]{1,80}', runner_version),
+                'Missing the actual hosted transfer runner image version')
+
+        origin = f'https://github.com/{repository}/actions/runs/{run}'
+        result = {
+            'schema_version': 1,
+            'coverage': 'partial_hosted_artifact_transfer',
+            'release_qualified': False,
+            'candidate_sha256': candidate,
+            'source_sha': source,
+            'subject_id': subject,
+            'source_contract': {'path': str(mandate), 'sha256': mandate_sha,
+                                'section': '5 / MCP media observation and artifact transfer'},
+            'scope': {'platform': 'linux-x64', 'runner_label': 'ubuntu-24.04',
+                      'application': 'ci-built-headless', 'fixture': 'ffmpeg-matroska-verified-byte-copy'},
+            'provenance': {'run_id': run, 'attempt': attempt, 'job_id': job['job_id'],
+                           'job_url': f'{origin}/job/{job["job_id"]}',
+                           'artifact_id': job['artifact_id'], 'artifact_sha256': digest(job['artifact_sha256']),
+                           'artifact_url': f'{origin}/artifacts/{job["artifact_id"]}',
+                           'final_report_sha256': sha(final_bytes), 'client_checkpoint_sha256': sha(copy_bytes)},
+            'inputs': {'application': identity(final['executable']), 'registry_sha256': digest(final['registry']),
+                       'ffmpeg': identity(final['components']['ffmpeg']), 'ffprobe': identity(final['components']['ffprobe']),
+                       'plan_sha256': digest(final['plan_hash']), 'published_artifact_id': artifact_id,
+                       'artifact': {'bytes': total, 'sha256': artifact_digest}},
+            'observations': [
+                {'surface': 'cli', 'operation': 'artifacts save', 'outcome': 'pass',
+                 'process_high_water_kib': client_peak, 'selected_ceiling_kib': ceiling,
+                 'elapsed_ms': positive(copy['elapsed_ms']),
+                 'cancel_setup_ms': positive(final['client_copy_cancel_setup_ms']),
+                 'cancelled_before_publication': True, 'grant': 'one-job-read'},
+                {'surface': 'application-http-bytes', 'operation': 'authenticated full artifact read', 'outcome': 'pass',
+                 'process_high_water_kib': owner_peak, 'selected_ceiling_kib': ceiling,
+                 'delivered_before_job_revocation': job_revoked,
+                 'delivered_before_credential_revocation': credential_revoked, 'cancelled_index_cleanup': True},
+            ],
+            'unqualified': ['stdio MCP', 'HTTP MCP', 'native GUI', 'browser GUI', 'portable packages',
+                            'other platforms', 'complete D6-J04 and aggregate release qualification'],
+        }
+        assertions = (
+            ['Scoped CLI saved the exact sealed artifact byte count and SHA-256',
+             'Cancellation stopped before publication and client peak stayed below the selected bound'],
+            ['Authenticated application HTTP served the exact sealed artifact byte count and SHA-256',
+             'Job and credential revocation both interrupted transfer before completion',
+             'Disconnect cleaned the temporary index and owner peak stayed below the selected bound'],
+        )
+        observed = []
+        for case, measured, checks in zip(required, result['observations'], assertions, strict=True):
+            require(case['key']['surface'] == measured['surface'] and measured['outcome'] == case['required_outcome'],
+                    'Observed transfer differs from the required case')
+            observed.append({
+                'key': case['key'], 'input_identity': case['input_identity'], 'status': 'pass',
+                'outcome': measured['outcome'], 'runner_version': runner_version,
+                'artifact_sha256': result['provenance']['artifact_sha256'], 'ci_run_url': result['provenance']['job_url'],
+                'evidence_location': result['provenance']['artifact_url'], 'assertions': checks,
+                'observed': {'receipt_sha256': {'transfer': sha(final_bytes), 'client_copy': sha(copy_bytes)},
+                             'inputs': result['inputs'], 'measurements': measured},
+            })
+
+        partial = {'schema_version': 1, 'candidate_sha256': candidate, 'source_sha': source,
+                   'release_qualified': False}
+        case_directory = work / 'case-fragments'
+        case_directory.mkdir(mode=0o700)
+        write_report(case_directory / 'required-artifact-transfer-cases.json',
+                     {**partial, 'scope': 'partial_hosted_artifact_transfer_requirements', 'cases': required})
+        write_report(case_directory / 'observed-artifact-transfer-cases.json',
+                     {**partial, 'scope': 'partial_hosted_artifact_transfer_observations', 'cases': observed})
+        write_report(work / 'observed-artifact-transfer.json', result)
+        PY

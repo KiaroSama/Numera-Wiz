@@ -1,0 +1,1555 @@
+name: Rust CI
+on:
+  push:
+    branches: [main]
+  # Each review-branch update is checked through its pull request event.
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  # Deduplicate retries of the same source without cancelling another commit's builds.
+  group: ci-${{ github.event.pull_request.head.sha || github.sha }}
+  cancel-in-progress: true
+env:
+  # PR events expose the synthetic merge SHA as GITHUB_SHA; all products use this head.
+  NW_SOURCE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+jobs:
+  dependency-lock:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.NW_SOURCE_SHA }}
+          persist-credentials: false
+      - name: Install selected resolver
+        run: rustup toolchain install 1.100.1 --profile minimal
+      - name: Resolve workspace edges without upgrading unrelated packages
+        run: cargo update --workspace
+      - name: Save the exact resolved closure
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: resolved-dependencies
+          path: Cargo.lock
+      - name: Enforce the committed lockfile
+        run: git diff --exit-code -- Cargo.lock
+      - name: Resolve the isolated security candidate without upgrading unrelated packages
+        run: cargo update --manifest-path xtask/security-scan/Cargo.toml --workspace
+      - name: Save the exact isolated security dependency closure
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: security-scan-resolved-dependencies
+          path: xtask/security-scan/Cargo.lock
+          if-no-files-found: error
+      - name: Enforce the tracked isolated security lockfile and exact resolution
+        run: |
+          git ls-files --error-unmatch -- xtask/security-scan/Cargo.lock
+          git diff --exit-code -- xtask/security-scan/Cargo.lock
+      - name: Resolve the isolated schema validator without upgrading unrelated packages
+        run: cargo update --manifest-path xtask/schema-validator/Cargo.toml --workspace
+      - name: Save the exact isolated schema validator dependency closure
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: schema-validator-resolved-dependencies
+          path: xtask/schema-validator/Cargo.lock
+          if-no-files-found: error
+      - name: Enforce the tracked isolated schema validator lockfile and exact resolution
+        run: |
+          git ls-files --error-unmatch -- xtask/schema-validator/Cargo.lock
+          git diff --exit-code -- xtask/schema-validator/Cargo.lock
+  formatting:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.NW_SOURCE_SHA }}
+          persist-credentials: false
+      - name: Install formatter
+        run: rustup toolchain install 1.100.1 --profile minimal --component rustfmt
+      - name: Enforce source formatting
+        run: cargo fmt --all -- --check
+      - name: Enforce isolated security candidate formatting
+        if: ${{ !cancelled() }}
+        run: cargo fmt --manifest-path xtask/security-scan/Cargo.toml --all -- --check
+      - name: Enforce isolated schema validator formatting
+        if: ${{ !cancelled() }}
+        run: |
+          cargo fmt --manifest-path xtask/schema-validator/Cargo.toml --all -- --check
+          rustfmt --edition 2024 --check test-support/schema_validation.rs
+      - name: Prepare exact formatter changes
+        if: always()
+        shell: bash
+        run: |
+          cargo fmt --all
+          cargo fmt --manifest-path xtask/security-scan/Cargo.toml --all
+          cargo fmt --manifest-path xtask/schema-validator/Cargo.toml --all
+          rustfmt --edition 2024 test-support/schema_validation.rs
+          git diff --binary -- crates apps xtask test-support > formatting.patch
+      - name: Save formatter evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: source-formatting
+          path: formatting.patch
+      - name: Render the owner command with validation pins
+        id: owner-command
+        if: ${{ !cancelled() }}
+        uses: ./.github/actions/owner-command
+        with:
+          source-commit: ${{ env.NW_SOURCE_SHA }}
+          candidate-run-id: '11111111111111111111'
+          bundle-run-id: '22222222222222222222'
+          bundle-manifest-sha256: 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb'
+      - name: Check the rendered owner command
+        if: ${{ !cancelled() && steps.owner-command.outcome == 'success' }}
+        shell: pwsh
+        env:
+          NW_OWNER_COMMAND_PATH: ${{ steps.owner-command.outputs.command_path }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $lines = Get-Content -LiteralPath $env:NW_OWNER_COMMAND_PATH -Encoding utf8
+          $tail = "} -SourceCommit '$env:NW_SOURCE_SHA' -CandidateRunId '11111111111111111111' -BundleRunId '22222222222222222222' -BundleManifestSha256 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb'"
+          if ($lines[0] -cne '& {' -or $lines[-1] -cne $tail) {
+            throw 'The rendered owner command does not match its validation pins.'
+          }
+  web:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.NW_SOURCE_SHA }}
+          persist-credentials: false
+      - name: Restore WASM compilation cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target/debug
+            target/wasm32-unknown-unknown
+          key: web-1.100.1-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('crates/**/*.rs', 'xtask/**/*.rs') }}
+          restore-keys: web-1.100.1-${{ hashFiles('Cargo.lock') }}-
+      - name: Install native automation and WASM toolchains
+        run: rustup toolchain install 1.100.1 --profile minimal --target wasm32-unknown-unknown
+      - name: Build same-source shared browser application
+        run: cargo run --locked -p xtask -- build-web
+      - name: Save immutable web namespace and provenance
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: embedded-web
+          path: target/web-ui/
+          if-no-files-found: error
+  browser:
+    needs: [web, media]
+    outputs:
+      discovery_artifact_id: ${{ steps.discovery-receipt.outputs.artifact-id }}
+      discovery_attempt: ${{ steps.discovery-receipt.outcome == 'success' && github.run_attempt || '' }}
+    if: ${{ !cancelled() && needs.media.outputs.fixture_ready == 'true' && needs.web.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      NW_EMBED_WEB_DIR: ${{ github.workspace }}/target/web-ui
+      NW_CHROMEDRIVER: /usr/local/share/chromedriver-linux64/chromedriver
+      NW_BROWSER_SAVE: '1'
+      NW_BROWSER_PREVIEW_COMPONENTS: ${{ github.workspace }}/target/browser-preview-components/bin
+      XDG_CURRENT_DESKTOP: GNOME
+      XDG_SESSION_TYPE: x11
+      NW_FIXTURE_COMPONENTS: ${{ github.workspace }}/target/fixture-components/bin
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.NW_SOURCE_SHA }}
+          persist-credentials: false
+      - name: Download the same-run WebAssembly namespace
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: embedded-web
+          path: target/web-ui
+          digest-mismatch: error
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ffmpeg-development-fixture-profile-linux
+          path: target
+      - name: Restore executable component permissions
+        run: chmod +x target/fixture-components/bin/ffmpeg target/fixture-components/bin/ffprobe
+      - name: Install selected Rust toolchain
+        run: rustup toolchain install 1.100.1 --profile minimal
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: linux-x64-ffmpeg-component
+          path: target/qualified-linux-component
+      - name: Authenticate the same-source browser playback component
+        run: cargo run --locked -p xtask -- prepare-browser-preview-components
+      - name: Install actual browser display and OS picker input tools
+        run: cargo run --locked -p xtask -- ci-linux-dependencies browser
+      - name: Record actual browser and driver candidates
+        run: |
+          google-chrome --version
+          "$NW_CHROMEDRIVER" --version
+      - name: Exercise embedded namespace, pairing and session boundaries
+        run: cargo test --locked -p numera-wiz --features embedded-web --bin numera-wiz server::browser::tests
+      - name: Boot real shared UI in the runner's Chrome
+        env:
+          NW_HOSTED_FIXTURE_RECEIPT: ${{ runner.temp }}/numera-hosted-owner-fixtures/receipt.json
+        run: |
+          test "$(git rev-parse HEAD)" = "$NW_SOURCE_SHA"
+          xvfb-run -a -s '-screen 0 1600x1100x24 -nolisten tcp' dbus-run-session -- cargo test --locked -p numera-wiz --features embedded-web --bin numera-wiz server::browser::tests::packaged_browser -- --ignored --nocapture
+      - name: Retain direct owner fixture assertions
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: numera-hosted-owner-fixtures
+          path: ${{ runner.temp }}/numera-hosted-owner-fixtures/receipt.json
+          if-no-files-found: error
+      - name: Retain Chrome track lane results
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: numera-track-lanes-browser
+          path: |
+            target/browser-evidence/browser-project-track-lanes.json
+            target/browser-evidence/browser-project-multitrack-before-drag.png
+            target/browser-evidence/browser-project-multitrack-source-placed.png
+            target/browser-evidence/browser-project-multitrack-clip-relocated.png
+            target/browser-evidence/browser-project-multitrack-relocation-restored.png
+          if-no-files-found: error
+          retention-days: 30
+      - name: Retain Chrome Forward Match Frame proof
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: numera-browser-forward-match-frame-${{ github.run_attempt }}
+          path: |
+            target/browser-evidence/boot.json
+            target/browser-evidence/browser-project-forward-match-frame.json
+            target/browser-evidence/browser-project-match-frame-before-click.png
+            target/browser-evidence/browser-project-match-frame-source-monitor.png
+          if-no-files-found: error
+          retention-days: 30
+      - name: Retain the paired Chrome Commands workspace receipt
+        id: discovery-receipt
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: numera-discovery-browser-${{ github.run_attempt }}
+          path: target/browser-evidence/commands-discovery.json
+          if-no-files-found: error
+          retention-days: 30
+      - name: Retain actual browser evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: browser-boot-evidence-linux-chrome
+          path: target/browser-evidence/
+          if-no-files-found: error
+  native-ui:
+    needs: [checks, media, web]
+    outputs:
+      discovery_artifact_id: ${{ steps.discovery-receipt.outputs.artifact-id }}
+      discovery_attempt: ${{ steps.discovery-receipt.outcome == 'success' && github.run_attempt || '' }}
+    if: ${{ !cancelled() && needs.media.outputs.fixture_ready == 'true' && needs.web.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    permissions:
+      contents: read
+      actions: read
+    env:
+      NW_DESKTOP_EXE: ${{ github.workspace }}/target/native-app/numera-wiz
+      NW_FIXTURE_COMPONENTS: ${{ github.workspace }}/target/fixture-components/bin
+      LIBGL_ALWAYS_SOFTWARE: '1'
+      XDG_CURRENT_DESKTOP: GNOME
+      XDG_SESSION_TYPE: x11
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.NW_SOURCE_SHA }}
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: numera-wiz-development-ubuntu-24.04
+          path: target/native-app
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ffmpeg-development-fixture-profile-linux
+          path: target
+      - name: Prepare identified executable artifacts
+        run: chmod +x target/native-app/numera-wiz target/fixture-components/bin/ffmpeg target/fixture-components/bin/ffprobe
+      - name: Restore the compiler cache for the matching harness
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target/debug
+          key: native-harness-1.100.1-${{ hashFiles('Cargo.lock') }}-${{ env.NW_SOURCE_SHA }}
+          restore-keys: checks-1.100.1-Linux-X64-${{ hashFiles('Cargo.lock') }}-
+      - name: Install the selected Rust harness toolchain
+        run: rustup toolchain install 1.100.1 --profile minimal
+      - name: Install native input and display tools
+        id: native-tools
+        run: cargo run --locked -p xtask -- ci-linux-dependencies native
+      - name: Exercise the real native workspace and file controls
+        run: xvfb-run -a -s '-screen 0 1600x1000x24 -nolisten tcp' dbus-run-session -- cargo test --locked -p numera-wiz --test native_ui -- --ignored --nocapture
+      - name: Retain native window and execution evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: native-ui-evidence-linux
+          path: target/native-evidence/
+          if-no-files-found: error
+      - name: Download the exact Linux x64 portable package
+        id: native-portable
+        if: ${{ !cancelled() && steps.native-tools.outcome == 'success' && needs.media.outputs.portable_ready == 'true' }}
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.media.outputs.portable_artifact_id }}
+          github-token: ${{ github.token }}
+          run-id: ${{ github.run_id }}
+          path: ${{ runner.temp }}/numera-portable-native
+          digest-mismatch: error
+      - name: Exercise the native journey on the packaged executable
+        id: native-portable-journey
+        if: ${{ !cancelled() && steps.native-portable.outcome == 'success' }}
+        env:
+          NW_NATIVE_EVIDENCE_DIR: ${{ github.workspace }}/target/native-portable-evidence
+          NW_PACKAGED_QUICKSTART_UPLOAD_ID: ${{ needs.media.outputs.portable_artifact_id }}
+          NW_PACKAGED_QUICKSTART_UPLOAD_SHA256: ${{ needs.media.outputs.portable_artifact_digest }}
+          NW_PACKAGED_QUICKSTART_PRODUCER_ATTEMPT: ${{ needs.media.outputs.portable_producer_attempt }}
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$NW_SOURCE_SHA"
+          export NW_PACKAGED_QUICKSTART_UPLOAD_SHA256="${NW_PACKAGED_QUICKSTART_UPLOAD_SHA256#sha256:}"
+          [[ "$NW_PACKAGED_QUICKSTART_UPLOAD_ID" =~ ^[1-9][0-9]{0,19}$ ]]
+          [[ "$NW_PACKAGED_QUICKSTART_UPLOAD_SHA256" =~ ^[0-9a-f]{64}$ ]]
+          [[ "$NW_PACKAGED_QUICKSTART_PRODUCER_ATTEMPT" =~ ^[1-9][0-9]{0,9}$ ]]
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$NW_PACKAGED_QUICKSTART_UPLOAD_ID" |
+            jq -e --arg id "$NW_PACKAGED_QUICKSTART_UPLOAD_ID" \
+              --arg digest "sha256:$NW_PACKAGED_QUICKSTART_UPLOAD_SHA256" \
+              --arg run "$GITHUB_RUN_ID" --arg source "$NW_SOURCE_SHA" '
+                (.id | tostring) == $id and .name == "numera-wiz-portable-linux-x64"
+                and .expired == false and .digest == $digest
+                and (.workflow_run.id | tostring) == $run and .workflow_run.head_sha == $source
+              ' >/dev/null
+          unset GH_TOKEN
+          package="$RUNNER_TEMP/numera-portable-native"
+          trial=$(mktemp -d "${RUNNER_TEMP}/numera-native-ui.XXXXXX")
+          trap 'rm -f -- "$trial/receipt-paths" "$trial/bin/numera-wiz" "$trial/clip.mkv" "$trial/package.json"; rmdir -- "$trial/bin" "$trial" 2>/dev/null || true' EXIT
+          find "$package" -type f -name linux-portable-package.json -print0 > "$trial/receipt-paths"
+          mapfile -d '' -t receipts < "$trial/receipt-paths"
+          test "${#receipts[@]}" -eq 1
+          receipt=${receipts[0]}
+          archive="$(dirname -- "$receipt")/numera-wiz-linux-x64.tar.gz"
+          test -f "$archive" && test ! -L "$archive"
+          jq -e --arg source "$NW_SOURCE_SHA" '
+            .source == $source and .target == "x86_64-unknown-linux-gnu"
+            and all(.application_archive, .executable;
+              (.bytes | type == "number" and . > 0 and . == floor)
+              and (.sha256 | type == "string" and test("^[a-f0-9]{64}$")))
+          ' "$receipt" >/dev/null
+          test "$(stat -c '%s' -- "$archive")" = "$(jq -er '.application_archive.bytes' "$receipt")"
+          printf '%s  %s\n' "$(jq -er '.application_archive.sha256' "$receipt")" "$archive" |
+            sha256sum --check --status
+          install -d -m 0700 -- "$trial/bin"
+          export NW_DESKTOP_EXE="$trial/bin/numera-wiz"
+          export NW_DESKTOP_PORTABLE_SHA256
+          NW_DESKTOP_PORTABLE_SHA256=$(jq -er '.executable.sha256' "$receipt")
+          tar --extract --gzip --to-stdout --file "$archive" -- ./numera-wiz > "$NW_DESKTOP_EXE"
+          test "$(stat -c '%s' -- "$NW_DESKTOP_EXE")" = "$(jq -er '.executable.bytes' "$receipt")"
+          printf '%s  %s\n' "$NW_DESKTOP_PORTABLE_SHA256" "$NW_DESKTOP_EXE" | sha256sum --check --status
+          chmod 0500 -- "$NW_DESKTOP_EXE"
+          export NW_PACKAGED_QUICKSTART_FIXTURE="$trial/clip.mkv"
+          export NW_PACKAGED_QUICKSTART_RECEIPT="$trial/package.json"
+          tar --extract --gzip --to-stdout --file "$archive" -- ./examples/quickstart/clip.mkv > "$NW_PACKAGED_QUICKSTART_FIXTURE"
+          cmp -s -- "$NW_PACKAGED_QUICKSTART_FIXTURE" examples/quickstart/clip.mkv
+          chmod 0400 -- "$NW_PACKAGED_QUICKSTART_FIXTURE"
+          install -m 0600 -- "$receipt" "$NW_PACKAGED_QUICKSTART_RECEIPT"
+          xvfb-run -a -s '-screen 0 1600x1000x24 -nolisten tcp' dbus-run-session -- cargo test --locked -p numera-wiz --test native_ui -- --ignored --nocapture
+      - name: Retain packaged native track lane results
+        if: ${{ !cancelled() && steps.native-portable-journey.outcome == 'success' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: numera-track-lanes-native
+          path: |
+            target/native-portable-evidence/native-project-track-lanes.json
+            target/native-portable-evidence/native-project-multitrack-before-drag.png
+            target/native-portable-evidence/native-project-multitrack-source-placed.png
+            target/native-portable-evidence/native-project-multitrack-clip-relocated.png
+            target/native-portable-evidence/native-project-multitrack-relocation-restored.png
+          if-no-files-found: error
+          retention-days: 30
+      - name: Retain the packaged Linux Commands workspace receipt
+        id: discovery-receipt
+        if: ${{ !cancelled() && steps.native-portable-journey.outcome == 'success' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: numera-discovery-native-${{ github.run_attempt }}
+          path: target/native-portable-evidence/commands-discovery.json
+          if-no-files-found: error
+          retention-days: 30
+      - name: Retain packaged native window and execution evidence
+        if: ${{ !cancelled() && (steps.native-portable-journey.outcome == 'success' || steps.native-portable-journey.outcome == 'failure') }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: native-portable-ui-evidence-linux-x64
+          path: target/native-portable-evidence/
+          if-no-files-found: warn
+  checks:
+    needs: web
+    outputs:
+      discovery_artifact_id: ${{ steps.discovery-receipt.outputs.artifact-id }}
+      discovery_attempt: ${{ steps.discovery-receipt.outcome == 'success' && github.run_attempt || '' }}
+    if: ${{ !cancelled() }}
+    permissions:
+      contents: read
+      actions: read
+    env:
+      NW_SCHEMA_VALIDATOR_REQUIRED: '1'
+      NW_SCHEMA_VALIDATOR_EXE: ${{ github.workspace }}/target/schema-validator/debug/${{ matrix.os == 'windows-2025' && 'nw-schema-validator.exe' || 'nw-schema-validator' }}
+      NW_SCHEMA_VALIDATOR_EVIDENCE_DIR: ${{ github.workspace }}/target/interface-evidence/schema-validator
+      NW_SCHEMA_VALIDATOR_SOURCE: ${{ github.event.pull_request.head.sha || github.sha }}
+      NW_SCHEMA_VALIDATOR_TARGET: ${{ matrix.os == 'windows-2025' && 'x86_64-pc-windows-msvc' || 'x86_64-unknown-linux-gnu' }}
+      NW_COMPAT_REQUIRED: '1'
+      NW_COMPAT_PREVIOUS_EXE: ${{ github.workspace }}/target/project-compatibility/previous/${{ matrix.os == 'windows-2025' && 'numera-wiz.exe' || 'numera-wiz' }}
+      NW_COMPAT_MEDIA_V1_EXE: ${{ github.workspace }}/target/project-compatibility/media-v1/${{ matrix.os == 'windows-2025' && 'numera-wiz.exe' || 'numera-wiz' }}
+      NW_COMPAT_CURRENT_EXE: ${{ github.workspace }}/target/project-compatibility/current/${{ matrix.os == 'windows-2025' && 'numera-wiz.exe' || 'numera-wiz' }}
+      NW_COMPAT_BASELINE_MANIFEST: ${{ github.workspace }}/ci/project-compatibility-baseline.json
+      NW_COMPAT_EVIDENCE_DIR: ${{ github.workspace }}/target/project-compatibility/evidence
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: ${{ matrix.os == 'windows-2025' && 70 || 45 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.NW_SOURCE_SHA }}
+          persist-credentials: false
+      - name: Restore verified-toolchain compilation cache
+        id: rust-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target/debug
+            target/schema-validator
+            target/release
+            target/wasm32-unknown-unknown
+          key: checks-1.100.1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock', 'xtask/schema-validator/Cargo.toml', 'xtask/schema-validator/Cargo.lock') }}-${{ hashFiles('crates/**/*.rs', 'apps/**/*.rs', 'xtask/**/*.rs', 'test-support/**/*.rs') }}
+          restore-keys: |
+            checks-1.100.1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock', 'xtask/schema-validator/Cargo.toml', 'xtask/schema-validator/Cargo.lock') }}-
+            checks-1.100.1-${{ runner.os }}-${{ runner.arch }}-
+      - name: Install the selected toolchain
+        run: rustup toolchain install 1.100.1 --profile minimal --component rustfmt,clippy
+      - name: Install Linux GUI build dependencies
+        if: runner.os == 'Linux'
+        run: cargo run --locked -p xtask -- ci-linux-dependencies desktop
+      - name: Load matching immutable UI namespace
+        id: web-assets
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: embedded-web
+          path: target/web-ui
+      - name: Build the native desktop application
+        id: native-build
+        if: ${{ !cancelled() }}
+        shell: bash
+        env:
+          NW_EMBED_WEB_DIR: ${{ github.workspace }}/target/web-ui
+          NW_NATIVE_FEATURES: ${{ steps.web-assets.outcome == 'success' && 'desktop,embedded-web' || 'desktop' }}
+        run: |
+          set -o pipefail
+          mkdir -p target
+          cargo rustc --locked -p numera-wiz --bin numera-wiz --features "$NW_NATIVE_FEATURES" -- -C strip=debuginfo 2>&1 | tee target/native-build.log
+      - name: Retain a failed native build log immediately
+        if: ${{ !cancelled() && steps.native-build.outcome == 'failure' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: native-build-${{ matrix.os }}
+          path: target/native-build.log
+          if-no-files-found: error
+      - name: Save exact native executables for the existing UI harness
+        if: ${{ !cancelled() && steps.native-build.outcome == 'success' && steps.web-assets.outcome == 'success' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: numera-wiz-development-${{ matrix.os }}
+          path: |
+            target/debug/numera-wiz
+            target/debug/numera-wiz.exe
+          if-no-files-found: error
+      - name: Generate current contracts
+        if: ${{ !cancelled() && steps.native-build.outcome == 'success' }}
+        run: cargo run --locked -p xtask -- schemas
+      - name: Assemble native development packages and SHA-256 manifests
+        if: ${{ !cancelled() && steps.native-build.outcome == 'success' && steps.web-assets.outcome == 'success' }}
+        id: native-package
+        run: cargo run --locked -p xtask -- package-development
+      - name: Save unsigned native packages with manuals, notices and source identity
+        if: ${{ !cancelled() && steps.native-package.outcome == 'success' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: numera-wiz-development-package-${{ matrix.os }}
+          path: target/development-packages/
+          if-no-files-found: error
+          compression-level: 0
+      - name: Fetch the immutable prior native executable
+        if: ${{ !cancelled() && steps.native-package.outcome == 'success' }}
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: numera-wiz-development-${{ matrix.os }}
+          run-id: 43026539369
+          repository: KiaroSama/Numera-Wiz
+          github-token: ${{ github.token }}
+          path: target/project-compatibility/previous/
+      - name: Fetch the immutable MediaV1 native executable
+        if: ${{ !cancelled() && steps.native-package.outcome == 'success' }}
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: numera-wiz-development-${{ matrix.os }}
+          run-id: 44376947779
+          repository: KiaroSama/Numera-Wiz
+          github-token: ${{ github.token }}
+          path: target/project-compatibility/media-v1/
+      - name: Verify prior identity and retain the current package executable
+        if: ${{ !cancelled() }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: cargo run --locked -p xtask -- prepare-project-compatibility
+      - name: Check platform boundaries before the application regressions
+        id: platform-unix
+        if: ${{ !cancelled() && runner.os != 'Windows' }}
+        shell: bash
+        run: |
+          set -o pipefail
+          cargo test --locked -p nw-platform --all-targets 2>&1 | tee target/platform-regressions.log
+      - name: Check Windows platform boundaries before the application regressions
+        id: platform-windows
+        if: ${{ !cancelled() && runner.os == 'Windows' }}
+        shell: pwsh
+        run: |
+          $env:NW_WDDM_CUSTODY_FIXTURE = Join-Path $PWD.Path 'target/debug/nw-process-fixture.exe'
+          cargo test --locked -p nw-platform --all-targets 2>&1 | Tee-Object -FilePath target/platform-regressions.log -Encoding utf8
+          exit $LASTEXITCODE
+      - name: Retain a failed platform regression log immediately
+        if: ${{ !cancelled() && (steps.platform-unix.outcome == 'failure' || steps.platform-windows.outcome == 'failure') }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: platform-regressions-${{ matrix.os }}
+          path: target/platform-regressions.log
+          if-no-files-found: error
+      - name: Build the locked independent schema validator and retain provenance
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          export NW_SCHEMA_VALIDATOR_LOCK_SHA256="$(openssl dgst -sha256 -r xtask/schema-validator/Cargo.lock | cut -d ' ' -f 1)"
+          test "${#NW_SCHEMA_VALIDATOR_LOCK_SHA256}" -eq 64
+          printf 'NW_SCHEMA_VALIDATOR_LOCK_SHA256=%s\n' "$NW_SCHEMA_VALIDATOR_LOCK_SHA256" >> "$GITHUB_ENV"
+          cargo build --locked --manifest-path xtask/schema-validator/Cargo.toml --target-dir target/schema-validator
+          mkdir -p "$NW_SCHEMA_VALIDATOR_EVIDENCE_DIR"
+          cargo tree --locked --manifest-path xtask/schema-validator/Cargo.toml --format '{p} {l}' --prefix none > "$NW_SCHEMA_VALIDATOR_EVIDENCE_DIR/dependency-licenses.txt"
+      - name: Check shared service regressions before the application journeys
+        id: service-regressions
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          set -o pipefail
+          cargo test --locked -p nw-service --all-targets --no-fail-fast 2>&1 | tee target/service-regressions.log
+      - name: Retain a failed service regression log immediately
+        if: ${{ !cancelled() && steps.service-regressions.outcome == 'failure' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: service-regressions-${{ matrix.os }}
+          path: target/service-regressions.log
+          if-no-files-found: error
+      - name: Compile and run ordinary regressions
+        id: workspace-regressions
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          set -o pipefail
+          cargo test --locked --workspace --exclude nw-platform --exclude nw-service --all-targets --no-fail-fast 2>&1 | tee target/workspace-regressions.log
+      - name: Retain the Linux x64 CLI and MCP command discovery receipt
+        id: discovery-receipt
+        if: ${{ !cancelled() && runner.os == 'Linux' && runner.arch == 'X64' && steps.workspace-regressions.outcome == 'success' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: numera-discovery-machine-${{ github.run_attempt }}
+          path: target/interface-evidence/mcp-discovery-receipt.json
+          if-no-files-found: error
+          retention-days: 30
+      - name: Lint implementation
+        id: workspace-lint
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          set -o pipefail
+          cargo clippy --locked --workspace --all-targets -- -D warnings 2>&1 | tee target/workspace-lint.log
+      - name: Retain failed workspace diagnostics before packaging
+        if: ${{ !cancelled() && (steps.workspace-regressions.outcome == 'failure' || steps.workspace-lint.outcome == 'failure') }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: workspace-regressions-${{ matrix.os }}
+          path: |
+            target/workspace-regressions.log
+            target/workspace-lint.log
+          if-no-files-found: error
+      - name: Lint independent schema validator
+        if: ${{ !cancelled() }}
+        run: cargo clippy --locked --manifest-path xtask/schema-validator/Cargo.toml --target-dir target/schema-validator --all-targets -- -D warnings
+      - name: Self-check the Linux metadata capture parsers and bounds
+        id: linux-toolchain-self-check
+        if: ${{ !cancelled() && runner.os == 'Linux' }}
+        run: cargo run --locked -p xtask -- capture-linux-toolchain --self-check
+      - name: Capture authenticated frozen Linux toolchain metadata without installation
+        id: linux-toolchain-capture
+        if: ${{ !cancelled() && runner.os == 'Linux' && steps.linux-toolchain-self-check.outcome == 'success' }}
+        continue-on-error: true
+        run: cargo run --locked -p xtask -- capture-linux-toolchain
+      - name: Identify the reviewed capture after a snapshot transport interruption
+        id: linux-frozen-reference
+        if: ${{ !cancelled() && steps.linux-toolchain-capture.outcome == 'failure' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          lock=components/linux-toolchain-package-lock.json
+          capture_dir=target/toolchain-capture
+          report="$capture_dir/report/report.json"
+          snapshot=$(jq -er '.snapshot' "$lock")
+          capture_kind=$(jq -er --arg sha "$NW_SOURCE_SHA" --arg snapshot "$snapshot" '
+            select(.source_head == $sha and .snapshot == $snapshot and .complete_snapshot_lock == false
+              and .cleanup.status == "exact_private_container_removed_and_absence_observed")
+            | .metadata_capture
+            | select((.unresolved_reasons | length) == 1)
+            | if (.releases | length) == 0 and (.indices | length) == 0
+                and (.unresolved_reasons[0] | startswith("strict APT update failed"))
+                and .apt_update_status == "signal: 9 (SIGKILL)"
+                and .apt_update_supervision_failure == "native output failure or deadline exceeded; no truncation accepted"
+              then "strict-update"
+              elif .releases == [] and .indices == []
+                and (.unresolved_reasons[0] | startswith("strict APT update failed"))
+                and .apt_update_status == "exit status: 100"
+                and has("apt_update_supervision_failure") and .apt_update_supervision_failure == null
+              then "strict-update-http"
+              elif .apt_update_status == "exit status: 0" and .apt_update_supervision_failure == null
+              then "package-index"
+              else error("Capture lacks evidence of an admitted snapshot transport interruption")
+              end
+          ' "$report")
+          # Use only complete captured streams whose byte identities match the raw manifest.
+          manifest="$capture_dir/report/raw-manifest.json"
+          manifest_sha=$(jq -er '.raw_manifest.sha256 | select(test("^[0-9a-f]{64}$"))' "$report")
+          printf '%s  %s\n' "$manifest_sha" "$manifest" | sha256sum --check --strict >/dev/null
+          apt_evidence() {
+            local row path digest
+            row=$(jq -er --arg name "commands/$1.$2" '
+              [.files[] | select(.logical_path == $name and .capture_status == "complete"
+                and .expected_bytes == .bytes and .expected_sha256 == .sha256 and .bytes <= 262144)] |
+              select(length == 1) | .[0] |
+              if .bytes == 0 and (.chunks | length) == 0
+                and .sha256 == "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855" then
+                ["/dev/null", .sha256]
+              else
+                select((.chunks | length) == 1 and .chunks[0].sha256 == .sha256 and .chunks[0].bytes == .bytes) |
+                [(.chunks[0].path | select(test("^raw/chunk-[0-9]{4}$"))), (.sha256 | select(test("^[0-9a-f]{64}$")))] |
+                select(length == 2)
+              end | @tsv
+            ' "$manifest") || return 1
+            IFS=$'\t' read -r path digest <<< "$row" || return 1
+            if [[ "$path" != /dev/null ]]; then path="$capture_dir/$path"; fi
+            printf '%s  %s\n' "$digest" "$path" | sha256sum --check --strict >/dev/null || return 1
+            printf '%s\n' "$path"
+          }
+          update_out=$(apt_evidence strict-update stdout)
+          update_err=$(apt_evidence strict-update stderr)
+          update_status=$(apt_evidence strict-update status)
+          diagnostic_prefix='^(E|W):'
+          if [[ "$capture_kind" == strict-update-http ]]; then
+            # Inspect every APT error in the joined transcript below.
+            diagnostic_prefix='^W:'
+          fi
+          if LC_ALL=C grep -Eiq "$diagnostic_prefix"'|BADSIG|ERRSIG|NO_PUBKEY|REVKEYSIG|EXPKEYSIG|EXPSIG|KEYEXPIRED|NODATA: yes|hash sum mismatch|unexpected size|certificate.*(failed|invalid|expired|not trusted)|could not handshake|(TLS|SSL).*(error|failed)|not signed|authentication required|unauthori[sz]ed|^[[:space:]]+(401|403)[[:space:]]|gpgv exited with status [1-9]' "$update_out" "$update_err"; then
+            printf '%s\n' 'APT diagnostics contain an integrity, signing or authorization failure.' >&2
+            exit 1
+          else
+            [[ $? -eq 1 ]]
+          fi
+          if [[ "$capture_kind" == strict-update ]]; then
+            [[ $(<"$update_status") == 'signal: 9 (SIGKILL)' ]]
+            verified_releases=0
+            if ! awk -v snapshot="$snapshot" '
+              $1 ~ /^(Get|Ign|Err):[0-9]+$/ && $2 != snapshot { unexpected = 1 }
+              /^Err:[0-9]+ / { matches_snapshot = ($2 == snapshot); next }
+              matches_snapshot && /^[[:space:]]+(408|429|500|502|503|504)[[:space:]]/ { found = 1 }
+              { matches_snapshot = 0 }
+              END { exit !(found && !unexpected) }
+            ' "$update_out"; then
+              # A hung transfer can be stopped before APT emits an HTTP error.
+              awk -v snapshot="$snapshot" '
+                $1 ~ /^Get:[0-9]+$/ && $2 == snapshot && $4 == "InRelease" && $3 ~ /^noble(-updates|-security|-backports)?$/ { releases[$3] = 1; next }
+                $1 ~ /^Get:[0-9]+$/ && $2 == snapshot && $4 == "amd64" && $5 == "Packages" { packages++; next }
+                $1 ~ /^Ign:[1-9][0-9]*$/ && $2 == snapshot && $3 ~ /^noble(-updates|-security|-backports)?\/(main|restricted|universe|multiverse)$/ &&
+                  $4 == "amd64" && $5 == "Packages" && NF == 5 { next }
+                NF { unexpected = 1 }
+                END { exit !(length(releases) == 4 && packages > 0 && !unexpected) }
+              ' "$update_out"
+              verified_releases=4
+            fi
+          elif [[ "$capture_kind" == strict-update-http && $(<"$update_status") == 'exit status: 100' ]] &&
+            bash ci/qualification/verify-snapshot-inrelease-outage.bash "$snapshot" "$update_out" "$update_err"; then
+            # The immutable reviewed capture supplies the signature proof after all four requests failed.
+            verified_releases=0
+          elif [[ "$capture_kind" == strict-update-http ]]; then
+            [[ $(<"$update_status") == 'exit status: 100' ]]
+            LC_ALL=C awk -v snapshot="$snapshot" '
+              function downloaded(first) {
+                return NF == first + 1 && $first ~ /^\[[0-9]+([.][0-9]+)?$/ && $(first + 1) ~ /^(B|kB|MB)\]$/
+              }
+              FILENAME == ARGV[1] && pending != "" {
+                if ($0 !~ /^  503  Service Unavailable( \[IP: [0-9A-Fa-f:.]+ [0-9]+\])?$/ || pending in failed) bad = 1
+                failed[pending] = $0
+                pending = ""
+                next
+              }
+              FILENAME == ARGV[1] {
+                if ($1 ~ /^(Get|Ign|Err):[1-9][0-9]*$/ && $2 == snapshot) {
+                  if ($1 ~ /^Get:/ && $3 ~ /^noble(-updates|-security|-backports)?$/ && $4 == "InRelease" && downloaded(5)) {
+                    if (++release[$3] != 1) bad = 1
+                    next
+                  }
+                  if ($3 ~ /^noble(-updates|-security|-backports)?\/(main|restricted|universe|multiverse)$/ && $4 == "amd64" && $5 == "Packages") {
+                    path = snapshot "/dists/" $3 "/binary-amd64/Packages"
+                    if ($1 ~ /^Get:/ && downloaded(6)) { downloaded_index[path] = 1; next }
+                    if ($1 ~ /^Ign:/ && NF == 5) next
+                    if ($1 ~ /^Err:/ && NF == 5) { pending = path; next }
+                  }
+                }
+                if ($0 ~ /^Fetched [0-9]+([.][0-9]+)? (B|kB|MB) in [0-9]+(min [0-9]+)?s \([0-9]+([.][0-9]+)? (B|kB|MB)\/s\)$/) {
+                  if (++fetched != 1) bad = 1
+                  next
+                }
+                if ($0 == "Reading package lists..." && fetched == 1) {
+                  if (++read_lists != 1) bad = 1
+                  next
+                }
+                if (NF) bad = 1
+                next
+              }
+              $0 == "E: Some index files failed to download. They have been ignored, or old ones used instead." {
+                if (++footer != 1 || !errors) bad = 1
+                next
+              }
+              /^[[:space:]]*E:/ {
+                path = $5
+                if (footer || !(path in failed) || path in downloaded_index || ++reported[path] != 1 || $0 != ("E: Failed to fetch " path failed[path])) bad = 1
+                errors++
+              }
+              END {
+                exit !(!bad && pending == "" && length(release) == 4 && length(downloaded_index) > 0 &&
+                  length(failed) > 0 && errors == length(failed) && footer == 1 && read_lists == 1)
+              }
+            ' "$update_out" "$update_err"
+            verified_releases=4
+          else
+            [[ $(<"$update_status") == 'exit status: 0' ]]
+            interrupted=$(jq -er --arg snapshot "$snapshot" --slurpfile lock "$lock" \
+              --slurpfile policy components/linux-toolchain-capture.json '
+              .metadata_capture as $capture
+              | $policy[0] as $selection
+              | select($selection.snapshot == $snapshot)
+              | $selection.suites as $pockets | $selection.components as $components
+              | select(all($capture.releases[]; .signature_verified == true
+                and (.requested_url == ($snapshot + "/dists/" + .pocket + "/InRelease"))
+                and (.signer_fingerprints | length > 0 and all(.[]; . as $fingerprint
+                  | $lock[0].source.archive_signers | index($fingerprint) != null))))
+              | select(all($capture.indices[]; .signature_verified == true and .metadata_hash_match == true))
+              | ($capture.unresolved_reasons[0] | capture(
+                "^native command failed \\(exit status: 100\\): E: Failed to fetch (?<url>[^ ]+)  (?<status>502  Bad Gateway|503  Service Unavailable)(?= \\[IP:|\\n|$)"
+              )) as $failure
+              | [ $capture.index_targets[] | select(
+                .Release as $release | .Component as $component
+                | ($release | test("^noble(-updates|-security|-backports)?$"))
+                  and ($component | test("^(main|restricted|universe|multiverse)$"))
+                  and .Architecture == "amd64" and .Identifier == "Packages" and .Trusted == "yes"
+                  and .URI == ($snapshot + "/dists/" + $release + "/" + $component + "/binary-amd64/Packages")
+                  and ($failure.url == (.URI + ".xz"))) ]
+              | select(length == 1) | .[0] as $target
+              | ($pockets | index($target.Release)) as $pocket
+              | ($components | index($target.Component)) as $component
+              | select($pocket != null and $component != null)
+              | ($pocket * ($components | length) + $component) as $completed
+              | [ $pockets[] as $suite | $components[] | $suite + "/" + . + "/amd64" ] as $indices
+              | select(($capture.releases | map(.pocket)) == $pockets[:($pocket + 1)]
+                and ($capture.indices | map(.id)) == $indices[:$completed])
+              | ["download-" + $target.Release + "-" + $target.Component, $failure.url, $failure.status] | @tsv
+            ' "$report")
+            IFS=$'\t' read -r command uri response <<< "$interrupted"
+            failed_out=$(apt_evidence "$command" stdout)
+            failed_err=$(apt_evidence "$command" stderr)
+            failed_status=$(apt_evidence "$command" status)
+            [[ $(<"$failed_status") == 'exit status: 100' ]]
+            LC_ALL=C awk -v uri="$uri" -v response="$response" '
+              function matches(line, prefix) {
+                return index(line, prefix) == 1 && substr(line, length(prefix) + 1) ~ /^( \[IP: [0-9A-Fa-f:.]+ [0-9]+\])?$/
+              }
+              FILENAME == ARGV[1] {
+                if (FNR == 1 && $0 == "Err:1 " uri) next
+                if (FNR == 2 && matches($0, "  " response)) next
+                bad = 1
+                next
+              }
+              FNR == 1 && matches($0, "E: Failed to fetch " uri "  " response) { next }
+              FNR == 2 && $0 == "E: Download Failed" { next }
+              { bad = 1 }
+              END { exit !(NR == 4 && FNR == 2 && !bad) }
+            ' "$failed_out" "$failed_err"
+            verified_releases=4
+          fi
+          signers=$(jq -er '.source.archive_signers | select(length > 0 and all(.[]; test("^[0-9A-F]{40}$"))) | join(" ")' "$lock")
+          awk -v signers="$signers" -v required="$verified_releases" '
+            BEGIN { n = split(signers, keys, " "); for (i = 1; i <= n; i++) allowed[keys[i]] = 1 }
+            $1 == "Read:" && $2 == "[GNUPG:]" && $3 == "VALIDSIG" { signatures++; if (!($4 in allowed)) bad = 1 }
+            $1 == "gpgv" && $2 == "exited" && $3 == "with" && $4 == "status" { checks++; if ($5 != "0") bad = 1 }
+            END { exit !(!bad && (required == 0 || (signatures == required && checks == required))) }
+          ' "$update_err"
+          run=$(jq -er '.source.run_id | numbers' "$lock")
+          archive=$(jq -er '.source.raw_artifact_id | numbers' "$lock")
+          capture=$(jq -er '.source.report_artifact_id | numbers' "$lock")
+          commit=$(jq -er '.source.commit | strings' "$lock")
+          digest=$(jq -er '.source.raw_archive_sha256 | strings' "$lock")
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$archive" |
+            jq -e --arg sha "$commit" --arg digest "sha256:$digest" --arg run "$run" '
+              .name == "linux-toolchain-capture-raw" and .expired == false and .digest == $digest
+              and .workflow_run.head_sha == $sha and (.workflow_run.id | tostring) == $run
+            ' >/dev/null
+          printf 'run_id=%s\nartifact_id=%s\n' "$run" "$capture" >> "$GITHUB_OUTPUT"
+      - name: Download the exact reviewed capture report for the frozen Ubuntu snapshot
+        if: ${{ !cancelled() && steps.linux-frozen-reference.outcome == 'success' }}
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ steps.linux-frozen-reference.outputs.artifact_id }}
+          run-id: ${{ steps.linux-frozen-reference.outputs.run_id }}
+          github-token: ${{ github.token }}
+          digest-mismatch: error
+          path: target/toolchain-capture/report/reviewed-snapshot
+      - name: Verify the reviewed snapshot reference and retain its provenance
+        if: ${{ !cancelled() && steps.linux-frozen-reference.outcome == 'success' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          lock=components/linux-toolchain-package-lock.json
+          dir=target/toolchain-capture/report/reviewed-snapshot
+          report="$dir/report.json"
+          raw="$dir/raw-manifest.json"
+          expected=$(jq -er '.source.report_sha256 | strings' "$lock")
+          printf '%s  %s\n' "$expected" "$report" | sha256sum --check --strict
+          raw_digest=$(jq -er '.raw_manifest.sha256 | strings' "$report")
+          printf '%s  %s\n' "$raw_digest" "$raw" | sha256sum --check --strict
+          jq -e --slurpfile locks "$lock" '
+            $locks[0] as $lock |
+            .source_head == $lock.source.commit and .snapshot == $lock.snapshot and .base == $lock.base
+            and .complete_snapshot_lock == true and (.unresolved_reasons | length) == 0
+            and .metadata_capture.complete_snapshot_lock == true
+            and .metadata_capture.trust.signer_fingerprints == $lock.source.archive_signers
+            and (.metadata_capture.releases | length) == 4
+            and all(.metadata_capture.releases[]; .signature_verified == true)
+            and (.metadata_capture.indices | length) == 16
+          ' "$report" >/dev/null
+          jq -n --arg current "$NW_SOURCE_SHA" --slurpfile locks "$lock" '
+            {scope:"same frozen Ubuntu snapshot; live transport interrupted",
+             current_source:$current, snapshot:$locks[0].snapshot, original_capture:$locks[0].source}
+          ' > "$dir/reference-provenance.json"
+          printf '%s\n' 'Reused reviewed frozen metadata after a snapshot transport failure. The current failed live capture and pinned prior evidence are both retained.' >> "$GITHUB_STEP_SUMMARY"
+      - name: Save the bounded Linux metadata report and digest manifests
+        if: ${{ !cancelled() && runner.os == 'Linux' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: linux-toolchain-capture-report
+          path: target/toolchain-capture/report/
+          if-no-files-found: error
+      - name: Save the separate Linux raw metadata evidence
+        if: ${{ !cancelled() && runner.os == 'Linux' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: linux-toolchain-capture-raw
+          path: target/toolchain-capture/raw/
+          if-no-files-found: error
+          compression-level: 0
+      - name: Check shared browser UI dependency closure
+        if: runner.os == 'Linux'
+        run: cargo check --locked -p nw-ui --target wasm32-unknown-unknown
+      - name: Verify preserved research hashes
+        if: ${{ !cancelled() }}
+        run: cargo run --locked -p xtask -- verify-research
+      - name: Prepare formatting evidence
+        if: always()
+        shell: bash
+        run: |
+          git diff --quiet -- crates apps xtask test-support
+          cargo fmt --all
+          cargo fmt --manifest-path xtask/security-scan/Cargo.toml --all
+          cargo fmt --manifest-path xtask/schema-validator/Cargo.toml --all
+          rustfmt --edition 2024 test-support/schema_validation.rs
+          git diff --binary -- crates apps xtask test-support > formatting.patch
+          if test -s formatting.patch; then
+            git apply --reverse formatting.patch
+          fi
+      - name: Save dependency and generated evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: development-evidence-${{ matrix.os }}
+          path: |
+            Cargo.lock
+            xtask/schema-validator/Cargo.toml
+            xtask/schema-validator/Cargo.lock
+            formatting.patch
+            docs/generated/
+            target/interface-evidence/
+            target/project-compatibility/evidence/
+            target/source-language-report.json
+          if-no-files-found: error
+
+      - name: Build the Windows CPU component, embed it and verify first launch
+        id: windows-portable
+        if: ${{ !cancelled() && runner.os == 'Windows' && steps.native-build.outcome == 'success' && steps.web-assets.outcome == 'success' }}
+        env:
+          NW_EMBED_WEB_DIR: ${{ github.workspace }}/target/web-ui
+        run: cargo run --locked -p xtask -- build-standard-windows-profile
+      - name: Retain bounded Windows component failure evidence
+        if: ${{ !cancelled() && steps.windows-portable.outcome == 'failure' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-component-failure-x64
+          path: target/windows-component/build-*/failure.json
+          if-no-files-found: warn
+      - name: Retain the portable Windows executable with corresponding sources
+        if: ${{ !cancelled() && steps.windows-portable.outcome == 'success' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: numera-wiz-portable-windows-x64
+          path: target/windows-component/build-*/delivery/
+          if-no-files-found: error
+          # The staging directory contains the packaged Claude, Codex and Cursor manifests.
+          include-hidden-files: true
+          compression-level: 1
+      - name: Save reusable compiler outputs even after a test failure
+        if: always() && !cancelled() && steps.rust-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target/debug
+            target/schema-validator
+            target/release
+            target/wasm32-unknown-unknown
+          key: ${{ steps.rust-cache.outputs.cache-primary-key }}
+
+  arm64:
+    name: arm64 (${{ matrix.os }})
+    needs: web
+    runs-on: ${{ matrix.os }}
+    # Cold native Windows codec builds can carry longer dependency builds.
+    timeout-minutes: ${{ matrix.os == 'windows-11-arm' && 130 || 100 }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+          - os: windows-11-arm
+            target: aarch64-pc-windows-msvc
+    env:
+      NW_EMBED_WEB_DIR: ${{ github.workspace }}/target/web-ui
+      NW_SCHEMA_VALIDATOR_REQUIRED: '1'
+      NW_SCHEMA_VALIDATOR_EXE: ${{ github.workspace }}/target/schema-validator/debug/${{ matrix.os == 'windows-11-arm' && 'nw-schema-validator.exe' || 'nw-schema-validator' }}
+      NW_SCHEMA_VALIDATOR_EVIDENCE_DIR: ${{ github.workspace }}/target/interface-evidence/schema-validator
+      NW_SCHEMA_VALIDATOR_SOURCE: ${{ github.event.pull_request.head.sha || github.sha }}
+      NW_SCHEMA_VALIDATOR_TARGET: ${{ matrix.target }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.NW_SOURCE_SHA }}
+          persist-credentials: false
+      - name: Verify the native ARM64 runner
+        shell: bash
+        run: |
+          if [[ "$RUNNER_ARCH" != ARM64 ]]; then
+            printf '%s\n' '::error::The release build requires a native ARM64 runner.'
+            exit 1
+          fi
+      - name: Install the selected native compiler
+        run: |
+          rustup set default-host ${{ matrix.target }}
+          rustup toolchain install 1.100.1 --profile minimal --component rustfmt,clippy
+      - name: Restore verified-toolchain compilation cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target/debug
+            target/release
+            target/schema-validator
+          key: arm64-1.100.1-${{ matrix.target }}-${{ hashFiles('Cargo.lock', 'xtask/schema-validator/Cargo.lock') }}-${{ hashFiles('crates/**/*.rs', 'apps/**/*.rs', 'xtask/**/*.rs', 'test-support/**/*.rs') }}
+          restore-keys: arm64-1.100.1-${{ matrix.target }}-${{ hashFiles('Cargo.lock', 'xtask/schema-validator/Cargo.lock') }}-
+      - name: Install the Linux ARM64 desktop and media development dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libxkbcommon-dev libwayland-dev libegl1-mesa-dev libgl1-mesa-dev libasound2-dev \
+            build-essential gcc-13 g++-13 pkgconf patchelf fonts-dejavu-core \
+            zlib1g-dev libx264-dev libx265-dev libdav1d-dev libsvtav1-dev libsvtav1enc-dev \
+            libvpx-dev libmp3lame-dev libopus-dev libass-dev libfreetype-dev libharfbuzz-dev \
+            libfribidi-dev libfontconfig-dev libzimg-dev librubberband-dev libvidstab-dev libcairo2-dev
+      - name: Load the same-source browser assets
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: embedded-web
+          path: target/web-ui
+      - name: Build the native ARM64 desktop application
+        id: arm64-build
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          set -o pipefail
+          mkdir -p target
+          rustc -vV | tee target/arm64-compiler.log
+          grep -Fx 'host: ${{ matrix.target }}' target/arm64-compiler.log
+          cargo rustc --locked -p numera-wiz --bin numera-wiz --features desktop,embedded-web -- -C strip=debuginfo 2>&1 | tee target/arm64-build.log
+      - name: Test the ARM64 platform boundaries
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          set -o pipefail
+          cargo test --locked -p nw-platform --all-targets 2>&1 | tee target/arm64-platform.log
+      - name: Build the independent validator for the native ARM64 target
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          export NW_SCHEMA_VALIDATOR_LOCK_SHA256="$(openssl dgst -sha256 -r xtask/schema-validator/Cargo.lock | cut -d ' ' -f 1)"
+          test "${#NW_SCHEMA_VALIDATOR_LOCK_SHA256}" -eq 64
+          printf 'NW_SCHEMA_VALIDATOR_LOCK_SHA256=%s\n' "$NW_SCHEMA_VALIDATOR_LOCK_SHA256" >> "$GITHUB_ENV"
+          cargo build --locked --manifest-path xtask/schema-validator/Cargo.toml --target-dir target/schema-validator
+      - name: Test the ARM64 workspace
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          set -o pipefail
+          cargo test --locked --workspace --exclude nw-platform --all-targets --no-fail-fast 2>&1 | tee target/arm64-workspace.log
+      - name: Lint implementation on ARM64
+        if: ${{ !cancelled() }}
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      - name: Build and verify the offline Linux ARM64 media component
+        id: linux-arm64-media
+        if: ${{ !cancelled() && runner.os == 'Linux' && steps.arm64-build.outcome == 'success' }}
+        run: cargo run --locked -p xtask -- build-standard-linux-arm64-profile
+      - name: Stage the verified Linux ARM64 profile for portable assembly
+        id: linux-arm64-profile
+        if: ${{ !cancelled() && runner.os == 'Linux' && steps.linux-arm64-media.outcome == 'success' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p target/qualified-linux-component
+          profiles=(target/toolchain-bootstrap/profile-*)
+          test "${#profiles[@]}" -eq 1
+          test -f "${profiles[0]}/verified-build.json"
+          cp -r -- "${profiles[0]}" target/qualified-linux-component/
+      - name: Build the offline Linux ARM64 package and run its first export
+        id: linux-arm64-portable
+        if: ${{ !cancelled() && runner.os == 'Linux' && steps.linux-arm64-profile.outcome == 'success' }}
+        run: cargo run --locked -p xtask -- package-standard-linux-application
+      - name: Retain the Linux ARM64 package with corresponding sources
+        if: ${{ !cancelled() && steps.linux-arm64-portable.outcome == 'success' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: numera-wiz-portable-linux-arm64
+          path: target/linux-portable/build-*/delivery/
+          if-no-files-found: error
+          compression-level: 0
+      - name: Build the offline Windows ARM64 package and run its first export
+        id: windows-arm64-portable
+        if: ${{ !cancelled() && runner.os == 'Windows' && steps.arm64-build.outcome == 'success' }}
+        run: cargo run --locked -p xtask -- build-standard-windows-arm64-profile
+      - name: Retain fault module and offset if a native Windows helper crashed
+        if: ${{ !cancelled() && steps.windows-arm64-portable.outcome == 'failure' }}
+        uses: ./.github/actions/arm64-native-fault
+      - name: Retain the Windows ARM64 package with corresponding sources
+        if: ${{ !cancelled() && steps.windows-arm64-portable.outcome == 'success' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: numera-wiz-portable-windows-arm64
+          path: target/windows-component/build-*/delivery/
+          if-no-files-found: error
+          include-hidden-files: true
+          compression-level: 1
+      - name: Retain ARM64 build and test evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: native-proof-${{ matrix.target }}
+          path: |
+            target/arm64-*.log
+            target/arm64-faults.json
+            target/toolchain-bootstrap/*-failure.json
+            target/linux-portable/build-*/failure.json
+            target/windows-component/build-*/failure.json
+            target/windows-component/build-*/arm64-*-startup.json
+            target/interface-evidence/
+          if-no-files-found: warn
+
+  media:
+    needs: [web]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      fixture_ready: ${{ steps.fixture-build.outcome == 'success' && steps.fixture-retain.outcome == 'success' }}
+      portable_ready: ${{ steps.portable-linux-retain.outcome == 'success' }}
+      portable_artifact_id: ${{ steps.portable-linux-retain.outputs.artifact-id }}
+      portable_artifact_digest: ${{ steps.portable-linux-retain.outputs.artifact-digest }}
+      portable_producer_attempt: ${{ github.run_attempt }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.NW_SOURCE_SHA }}
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: FFmpeg/FFmpeg
+          ref: 946fcce07b6dcd0331c8cc609192aeff5e1924f8
+          path: target/fixture-ffmpeg-src
+          persist-credentials: false
+      - name: Restore verified-toolchain compilation cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target/debug
+            target/release
+            target/wasm32-unknown-unknown
+          key: media-1.100.1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('crates/**/*.rs', 'apps/**/*.rs', 'xtask/**/*.rs', 'test-support/**/*.rs') }}
+          restore-keys: |
+            media-1.100.1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock') }}-
+      - name: Install toolchain
+        run: rustup toolchain install 1.100.1 --profile minimal
+      - name: Build the identified CPU fixture component profile
+        id: fixture-build
+        run: cargo run --locked -p xtask -- build-fixture-profile
+      - name: Execute actual media preservation regressions
+        env:
+          NW_FIXTURE_COMPONENTS: ${{ github.workspace }}/target/fixture-components/bin
+          NW_HOSTED_FIXTURE_RECEIPT: ${{ runner.temp }}/numera-hosted-engine-fixtures/receipt.json
+        run: |
+          test "$(git rev-parse HEAD)" = "$NW_SOURCE_SHA"
+          cargo test --locked -p nw-engine --test media -- --ignored --nocapture
+      - name: Retain hosted media engine assertions
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: numera-hosted-engine-fixtures
+          path: ${{ runner.temp }}/numera-hosted-engine-fixtures/receipt.json
+          if-no-files-found: error
+      - name: Transfer an artifact larger than the isolated reader memory budget
+        run: cargo test --locked -p nw-platform --test artifact_memory -- --ignored --nocapture
+      - name: Exercise real producer inventory publication barriers
+        env:
+          NW_FIXTURE_COMPONENTS: ${{ github.workspace }}/target/fixture-components/bin
+        run: cargo test --locked -p nw-service --lib runtime::read_model::tests::page_byte_ceiling_wins_over_row_count_without_truncating_items -- --exact --nocapture
+      - name: Save fixture components and actual configuration
+        id: fixture-retain
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ffmpeg-development-fixture-profile-linux
+          path: |
+            target/fixture-components/
+            target/fixture-ffmpeg-src/ffbuild/config.log
+            target/fixture-ffmpeg-src/config.h
+          if-no-files-found: warn
+
+      - name: Prepare the bounded isolated security candidate
+        id: security_candidate_prepare
+        if: ${{ !cancelled() }}
+        working-directory: xtask/security-scan
+        env:
+          CARGO_HOME: ${{ runner.temp }}/security-candidate-cargo-${{ github.run_id }}-${{ github.run_attempt }}
+          CARGO_TARGET_DIR: ${{ runner.temp }}/security-candidate-target-${{ github.run_id }}-${{ github.run_attempt }}
+        run: |
+          /usr/bin/install --mode=0600 --no-target-directory -- /proc/uptime "${RUNNER_TEMP}/nw-security-bootstrap-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}.stamp"
+          rustup component add clippy --toolchain 1.100.1
+          cargo +1.100.1 build --locked --manifest-path Cargo.toml --bins
+          cargo +1.100.1 clippy --locked --manifest-path Cargo.toml --all-targets -- -D warnings
+          "${CARGO_TARGET_DIR}/debug/nw-security-scan" budget-from-marker
+
+      - name: Qualify the bounded security candidate on synthetic repositories
+        if: ${{ !cancelled() && steps.security_candidate_prepare.outcome == 'success' }}
+        working-directory: xtask/security-scan
+        env:
+          CARGO_HOME: ${{ runner.temp }}/security-candidate-cargo-${{ github.run_id }}-${{ github.run_attempt }}
+          CARGO_TARGET_DIR: ${{ runner.temp }}/security-candidate-target-${{ github.run_id }}-${{ github.run_attempt }}
+        run: |
+          "${CARGO_TARGET_DIR}/debug/nw-security-qualify"
+      - name: Identify the reviewed Linux corresponding-source seed
+        id: linux-source-seed
+        if: ${{ !cancelled() && github.repository == 'KiaroSama/Numera-Wiz' && steps.security_candidate_prepare.outcome == 'success' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if ! sha256sum --check --status <<'LOCKS'
+          5db1b3bba84f1b3c23ec9a5e4540b831add55ca69e61ae8f772afa2fe7a5e83a  components/linux-standard-source-lock.json
+          50d9c65e7fc9de8c629e2d2932475abe9a8ba5049eea2c72310b60f570daf697  components/linux-toolchain-package-lock.json
+          LOCKS
+          then
+            exit 0
+          fi
+          diagnostic=$(mktemp)
+          trap 'rm -f "$diagnostic"' EXIT
+          if ! artifact=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/15467594603" 2>"$diagnostic"); then
+            if LC_ALL=C grep -Eq '^gh: .+\(HTTP (404|410)\)$' "$diagnostic"; then
+              printf '%s\n' 'Reviewed source artifact no longer exists. Use the exact publisher archives.'
+              exit 0
+            fi
+            printf '%s\n' 'Unable to validate the reviewed source artifact identity.' >&2
+            exit 1
+          fi
+          jq -e '
+            .id == 15467594603 and .name == "linux-x64-ffmpeg-component"
+            and .size_in_bytes == 280899784
+            and .workflow_run.id == 46606255110
+            and .workflow_run.head_sha == "2d5e273235c69bde4ad465709dfce10ec7c555e3"
+            and .digest == "sha256:3d00809859b72cbb61f30870f655d6b2cc4a4b188245e92dadd8a9a05867e672"
+            and (.expired | type == "boolean")
+          ' <<< "$artifact" >/dev/null
+          if jq -e '.expired == false' <<< "$artifact" >/dev/null; then
+            printf '%s\n' 'available=true' >> "$GITHUB_OUTPUT"
+          fi
+      - name: Download the pinned source seed for the unchanged Ubuntu locks
+        id: linux-source-seed-download
+        if: ${{ !cancelled() && steps.linux-source-seed.outputs.available == 'true' }}
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: 15467594603
+          run-id: 46606255110
+          github-token: ${{ github.token }}
+          digest-mismatch: error
+          path: ${{ runner.temp }}/numera-linux-corresponding-source
+      - name: Build and qualify the offline Linux CPU component
+        id: standard-linux
+        if: ${{ !cancelled() && steps.security_candidate_prepare.outcome == 'success' && steps.linux-source-seed.outcome != 'failure' && (steps.linux-source-seed.outputs.available != 'true' || steps.linux-source-seed-download.outcome == 'success') }}
+        env:
+          NW_LINUX_SOURCE_ARCHIVE_SEED: ${{ steps.linux-source-seed-download.outcome == 'success' && format('{0}/numera-linux-corresponding-source/profile-15322/corresponding-source.tar', runner.temp) || '' }}
+        run: cargo run --locked -p xtask -- build-standard-linux-profile
+      - name: Retain the bounded CPU component failure evidence
+        if: ${{ !cancelled() && steps.standard-linux.outcome == 'failure' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: linux-cpu-component-failure
+          path: target/toolchain-bootstrap/*-failure.json
+          if-no-files-found: warn
+      - name: Retain CPU component build and relocation evidence
+        if: ${{ !cancelled() && steps.standard-linux.outcome == 'success' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: linux-cpu-component-build-evidence
+          path: |
+            target/toolchain-bootstrap/profile-*/verified-build.json
+            target/toolchain-bootstrap/profile-*/configure.txt
+            target/toolchain-bootstrap/profile-*/ffmpeg-*.txt
+            target/toolchain-bootstrap/profile-*/qualification/*.framehash.txt
+          if-no-files-found: error
+      - name: Retain the Linux component with corresponding source
+        id: retain-standard-linux
+        if: ${{ !cancelled() && steps.standard-linux.outcome == 'success' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: linux-x64-ffmpeg-component
+          path: |
+            target/toolchain-bootstrap/profile-*/verified-build.json
+            target/toolchain-bootstrap/profile-*/linux-x64-ffmpeg-component.tar.gz
+            target/toolchain-bootstrap/profile-*/corresponding-source.tar
+          if-no-files-found: error
+          compression-level: 0
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        id: portable-linux-web
+        if: ${{ !cancelled() && steps.retain-standard-linux.outcome == 'success' && needs.web.result == 'success' }}
+        with:
+          name: embedded-web
+          path: target/web-ui
+      - name: Stage the verified Linux x64 profile for portable assembly
+        id: portable-linux-component
+        if: ${{ !cancelled() && steps.portable-linux-web.outcome == 'success' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          profiles=(target/toolchain-bootstrap/profile-*)
+          test "${#profiles[@]}" -eq 1
+          destination="target/qualified-linux-component/${profiles[0]##*/}"
+          install -d -- "$destination"
+          install -m 0644 -- "${profiles[0]}/verified-build.json" \
+            "${profiles[0]}/linux-x64-ffmpeg-component.tar.gz" \
+            "${profiles[0]}/corresponding-source.tar" "$destination/"
+      - name: Install Linux desktop build dependencies for the standalone app
+        id: portable-linux-dependencies
+        if: ${{ !cancelled() && steps.portable-linux-component.outcome == 'success' }}
+        run: cargo run --locked -p xtask -- ci-linux-dependencies desktop
+      - name: Build and exercise the Linux app with embedded CPU media
+        id: portable-linux-app
+        if: ${{ !cancelled() && steps.portable-linux-dependencies.outcome == 'success' }}
+        env:
+          NW_EMBED_WEB_DIR: ${{ github.workspace }}/target/web-ui
+        run: cargo run --locked -p xtask -- package-standard-linux-application
+      - name: Retain bounded Linux application packaging evidence
+        if: ${{ !cancelled() && steps.portable-linux-app.outcome == 'failure' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: linux-portable-failure-x64
+          path: target/linux-portable/build-*/failure.json
+          if-no-files-found: warn
+      - name: Retain the Linux app with corresponding sources
+        id: portable-linux-retain
+        if: ${{ !cancelled() && steps.portable-linux-app.outcome == 'success' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: numera-wiz-portable-linux-x64
+          path: target/linux-portable/build-*/delivery/
+          if-no-files-found: error
+          compression-level: 0
+
+  owner-batch:
+    needs: [media]
+    if: ${{ !cancelled() && needs.media.outputs.fixture_ready == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      NW_CAPTION_COMPONENTS: ${{ github.workspace }}/target/browser-preview-components/bin
+      NW_FIXTURE_COMPONENTS: ${{ github.workspace }}/target/fixture-components/bin
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.NW_SOURCE_SHA }}
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ffmpeg-development-fixture-profile-linux
+          path: target
+      - name: Restore admitted fixture execution permissions
+        run: chmod +x target/fixture-components/bin/ffmpeg target/fixture-components/bin/ffprobe
+      - name: Restore matching Rust compilation cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target/debug
+          key: media-1.100.1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('crates/**/*.rs', 'apps/**/*.rs', 'xtask/**/*.rs', 'test-support/**/*.rs') }}
+          restore-keys: |
+            media-1.100.1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock') }}-
+      - name: Install matching hosted toolchain
+        run: rustup toolchain install 1.100.1 --profile minimal
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: linux-x64-ffmpeg-component
+          path: target/qualified-linux-component
+      - name: Authenticate the same-source subtitle rendering component and font
+        run: cargo run --locked -p xtask -- prepare-browser-preview-components
+      - name: Exercise actual two-source batches and lost accepted response restart
+        run: cargo test --locked -p numera-wiz --test owner_batch -- --ignored --nocapture
+      - name: Retain actual owner diagnostics
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: owner-batch-evidence-linux
+          path: target/owner-evidence/
+          if-no-files-found: error
+
+  owner-transports:
+    needs: [media]
+    if: ${{ !cancelled() && needs.media.outputs.fixture_ready == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      NW_CAPTION_COMPONENTS: ${{ github.workspace }}/target/browser-preview-components/bin
+      NW_FIXTURE_COMPONENTS: ${{ github.workspace }}/target/fixture-components/bin
+      NW_SCHEMA_VALIDATOR_REQUIRED: '1'
+      NW_SCHEMA_VALIDATOR_EXE: ${{ github.workspace }}/target/schema-validator/debug/nw-schema-validator
+      NW_SCHEMA_VALIDATOR_EVIDENCE_DIR: ${{ github.workspace }}/target/owner-evidence/schema-validator
+      NW_SCHEMA_VALIDATOR_SOURCE: ${{ github.event.pull_request.head.sha || github.sha }}
+      NW_SCHEMA_VALIDATOR_TARGET: x86_64-unknown-linux-gnu
+      NW_HOSTED_FIXTURE_RECEIPT: ${{ github.workspace }}/target/owner-evidence/capability-cache-receipt.json
+      NW_TRACK_LANE_MACHINE_EVIDENCE: ${{ github.workspace }}/target/track-lane-machine.json
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.NW_SOURCE_SHA }}
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ffmpeg-development-fixture-profile-linux
+          path: target
+      - name: Restore admitted fixture execution permissions
+        run: chmod +x target/fixture-components/bin/ffmpeg target/fixture-components/bin/ffprobe
+      - name: Restore matching Rust compilation cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target/debug
+            target/schema-validator
+          key: media-1.100.1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('crates/**/*.rs', 'apps/**/*.rs', 'xtask/**/*.rs', 'test-support/**/*.rs') }}-schema-${{ hashFiles('xtask/schema-validator/Cargo.toml', 'xtask/schema-validator/Cargo.lock') }}
+          restore-keys: |
+            media-1.100.1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock') }}-
+      - name: Install matching hosted toolchain
+        run: rustup toolchain install 1.100.1 --profile minimal
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: linux-x64-ffmpeg-component
+          path: target/qualified-linux-component
+      - name: Authenticate the same-source AVC component for guarded transport fixtures
+        run: cargo run --locked -p xtask -- prepare-browser-preview-components
+      - name: Build the locked independent schema validator and retain provenance
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          export NW_SCHEMA_VALIDATOR_LOCK_SHA256="$(openssl dgst -sha256 -r xtask/schema-validator/Cargo.lock | cut -d ' ' -f 1)"
+          test "${#NW_SCHEMA_VALIDATOR_LOCK_SHA256}" -eq 64
+          printf 'NW_SCHEMA_VALIDATOR_LOCK_SHA256=%s\n' "$NW_SCHEMA_VALIDATOR_LOCK_SHA256" >> "$GITHUB_ENV"
+          cargo build --locked --manifest-path xtask/schema-validator/Cargo.toml --target-dir target/schema-validator
+          mkdir -p "$NW_SCHEMA_VALIDATOR_EVIDENCE_DIR"
+          cargo tree --locked --manifest-path xtask/schema-validator/Cargo.toml --format '{p} {l}' --prefix none > "$NW_SCHEMA_VALIDATOR_EVIDENCE_DIR/dependency-licenses.txt"
+      - name: Exercise actual typed CLI and official SDK transport media parity
+        shell: bash
+        env:
+          NW_CLEANUP_PARITY_EVIDENCE: ${{ github.workspace }}/target/retain-all-cleanup/retain-all-cleanup.v1.json
+        run: |
+          cargo test --locked -p numera-wiz --test owner_media -- --ignored --nocapture
+          test -s "$NW_CLEANUP_PARITY_EVIDENCE"
+          destination=target/owner-evidence/retain-all-cleanup.v1.json
+          mkdir -p target/owner-evidence
+          ln -T -- "$NW_CLEANUP_PARITY_EVIDENCE" "$destination"
+          rm -- "$NW_CLEANUP_PARITY_EVIDENCE"
+      - name: Retain verified machine track lane receipts
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: numera-track-lanes-machine
+          path: ${{ env.NW_TRACK_LANE_MACHINE_EVIDENCE }}
+          if-no-files-found: error
+      - name: Retain actual owner diagnostics
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: owner-media-evidence-linux
+          path: |
+            target/owner-evidence/
+            xtask/schema-validator/Cargo.toml
+            xtask/schema-validator/Cargo.lock
+          if-no-files-found: error
+
+  artifact-http:
+    # Reuse the existing final suite for the run inventory; keep 13 expanded jobs.
+    needs: [dependency-lock, formatting, web, browser, native-ui, checks, arm64, media, owner-batch, owner-transports]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    env:
+      NW_FIXTURE_COMPONENTS: ${{ github.workspace }}/target/fixture-components/bin
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.NW_SOURCE_SHA }}
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ffmpeg-development-fixture-profile-linux
+          path: target
+      - name: Restore admitted fixture execution permissions
+        run: chmod +x target/fixture-components/bin/ffmpeg target/fixture-components/bin/ffprobe
+      - name: Restore matching Rust compilation cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target/debug
+          key: media-1.100.1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('crates/**/*.rs', 'apps/**/*.rs', 'xtask/**/*.rs', 'test-support/**/*.rs') }}
+          restore-keys: |
+            media-1.100.1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock') }}-
+      - name: Install matching hosted toolchain
+        run: rustup toolchain install 1.100.1 --profile minimal
+      - name: Exercise actual larger-than-memory HTTP publication, cancellation and revocation
+        run: cargo test --locked -p numera-wiz --test artifact_http -- --ignored --nocapture
+      - name: Select command discovery receipts from their exact producer attempts
+        id: discovery-producers
+        if: ${{ !cancelled() && needs.browser.result == 'success' && needs.native-ui.result == 'success' && needs.checks.result == 'success' }}
+        shell: bash
+        env:
+          MACHINE_ID: ${{ needs.checks.outputs.discovery_artifact_id }}
+          BROWSER_ID: ${{ needs.browser.outputs.discovery_artifact_id }}
+          NATIVE_ID: ${{ needs.native-ui.outputs.discovery_artifact_id }}
+          MACHINE_ATTEMPT: ${{ needs.checks.outputs.discovery_attempt }}
+          BROWSER_ATTEMPT: ${{ needs.browser.outputs.discovery_attempt }}
+          NATIVE_ATTEMPT: ${{ needs.native-ui.outputs.discovery_attempt }}
+        run: |
+          set -euo pipefail
+          for id in "$MACHINE_ID" "$BROWSER_ID" "$NATIVE_ID"; do
+            [[ "$id" =~ ^[1-9][0-9]{0,19}$ ]]
+          done
+          [[ "$MACHINE_ID" != "$BROWSER_ID" && "$MACHINE_ID" != "$NATIVE_ID" && "$BROWSER_ID" != "$NATIVE_ID" ]]
+          [[ "$GITHUB_RUN_ATTEMPT" =~ ^[1-9][0-9]{0,9}$ ]]
+          for attempt in "$MACHINE_ATTEMPT" "$BROWSER_ATTEMPT" "$NATIVE_ATTEMPT"; do
+            if [[ ! "$attempt" =~ ^[1-9][0-9]{0,9}$ ]] || (( attempt > GITHUB_RUN_ATTEMPT )); then
+              printf '%s\n' '::error::A command discovery producer attempt is invalid.' >&2
+              exit 1
+            fi
+          done
+          printf 'ids=%s,%s,%s\nmachine_attempt=%s\nbrowser_attempt=%s\nnative_attempt=%s\n' \
+            "$MACHINE_ID" "$BROWSER_ID" "$NATIVE_ID" "$MACHINE_ATTEMPT" "$BROWSER_ATTEMPT" "$NATIVE_ATTEMPT" >> "$GITHUB_OUTPUT"
+      - name: Download exact command discovery receipts
+        id: discovery-download
+        if: ${{ !cancelled() && steps.discovery-producers.outcome == 'success' }}
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ steps.discovery-producers.outputs.ids }}
+          path: target/discovery-evidence
+          digest-mismatch: error
+      - name: Compare live command discovery across five surfaces
+        if: ${{ !cancelled() && steps.discovery-download.outcome == 'success' }}
+        env:
+          NW_DISCOVERY_MACHINE_ATTEMPT: ${{ steps.discovery-producers.outputs.machine_attempt }}
+          NW_DISCOVERY_BROWSER_ATTEMPT: ${{ steps.discovery-producers.outputs.browser_attempt }}
+          NW_DISCOVERY_NATIVE_ATTEMPT: ${{ steps.discovery-producers.outputs.native_attempt }}
+        run: bash ci/qualification/verify-command-discovery.bash target/discovery-evidence target/ci-evidence
+      - name: Retain actual owner diagnostics
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: artifact-http-evidence-linux-${{ github.run_attempt }}
+          path: target/owner-evidence/
+          if-no-files-found: error
+      - name: Record this exact head and current-attempt required job results
+        if: always()
+        env:
+          NW_REQUIRED_RESULTS_JSON: ${{ toJSON(needs) }}
+          NW_JOB_STATUS: ${{ job.status }}
+        run: cargo run --locked -p xtask -- record-ci-evidence
+      - name: Retain the exact-head workflow inventory
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: exact-head-workflow-evidence-${{ github.run_attempt }}
+          path: target/ci-evidence/
+          if-no-files-found: error
+

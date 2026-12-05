@@ -1,0 +1,207 @@
+name: Validate native and browser track lane evidence
+description: Bind verified editor observations to the exact candidate and pinned source commands
+inputs:
+  directory:
+    description: Runner-owned staging directory for the immutable receipts
+    required: true
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        TRACK_LANES_DIRECTORY: ${{ inputs.directory }}
+      run: |
+        set -euo pipefail
+        umask 077
+        python3 - <<'PY'
+        import csv
+        import hashlib
+        import json
+        import os
+        import re
+        import struct
+        import zlib
+        from fractions import Fraction
+        from pathlib import Path
+
+        def require(condition, message):
+            if not condition:
+                raise SystemExit(message)
+
+        def bytes_from(path, limit):
+            require(path.is_file() and not path.is_symlink(), 'Expected a regular evidence file')
+            with path.open('rb') as stream:
+                data = stream.read(limit + 1)
+            require(0 < len(data) <= limit, 'Evidence file exceeds its byte limit')
+            return data
+
+        def sha(data):
+            return hashlib.sha256(data).hexdigest()
+
+        def digest(value):
+            return isinstance(value, str) and re.fullmatch(r'[a-f0-9]{64}', value) and value != '0' * 64
+
+        def id_text(value):
+            return isinstance(value, str) and re.fullmatch(r'[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,127}', value)
+
+        def decimal(value):
+            require(isinstance(value, str) and re.fullmatch(r'(0|[1-9][0-9]{0,18})', value), 'Invalid decimal evidence field')
+            return int(value)
+
+        def time(value):
+            return Fraction(decimal(value['num']), decimal(value['den']))
+
+        def identity(value):
+            require(type(value['bytes']) is int and value['bytes'] > 0 and digest(value['sha256']), 'Invalid file identity')
+            return {'bytes': value['bytes'], 'sha256': value['sha256']}
+
+        work = Path(os.environ['TRACK_LANES_DIRECTORY'])
+        source = os.environ['GITHUB_SHA']
+        repo = os.environ['GITHUB_REPOSITORY']
+        require(repo == 'KiaroSama/Numera-Wiz' and os.environ['GITHUB_REF'] == 'refs/heads/main', 'Expected the trusted main qualification workflow')
+        candidate_bytes = bytes_from(work / 'candidate/candidate-manifest.json', 1048576)
+        manifest = json.loads(candidate_bytes)
+        candidate_sha = sha(candidate_bytes)
+        run = manifest['rust_ci_run_id']
+        attempt = manifest['rust_ci_attempt']
+        require(manifest['schema_version'] == 1 and manifest['source_sha'] == source
+                and re.fullmatch(r'[1-9][0-9]{0,19}', run)
+                and type(attempt) is int and attempt > 0, 'Invalid exact candidate identity')
+        jobs = json.loads(bytes_from(work / 'trusted-jobs.json', 8192))
+        require(jobs['schema_version'] == 1 and jobs['source_sha'] == source
+                and jobs['run_id'] == run and jobs['attempt'] == attempt
+                and [job['producer'] for job in jobs['jobs']] == ['browser-gui', 'native-gui']
+                and jobs['jobs'][0]['artifact_id'] != jobs['jobs'][1]['artifact_id'], 'Client evidence differs from the exact CI attempt')
+        origin = f'https://github.com/{repo}/actions/runs/{run}'
+
+        package_bytes = bytes_from(work / 'packages/candidate-package-smoke.json', 131072)
+        package = json.loads(package_bytes)
+        require(package['schema_version'] == 1 and package['source_sha'] == source
+                and package['candidate_sha256'] == candidate_sha and package['rust_ci_run_id'] == run
+                and package['rust_ci_attempt'] == attempt and package['release_qualified'] is False,
+                'Native package proof differs from the exact candidate')
+        linux = [row for row in package['observations'] if row['platform'] == 'linux-x64']
+        require(len(linux) == 1 and linux[0]['target'] == 'x86_64-unknown-linux-gnu', 'Missing exact native package identity')
+        linux = linux[0]
+        for evidence in ('candidate_package', 'verification_receipt'):
+            asset = linux[evidence]
+            require(sum(entry == asset for entry in manifest['assets']) == 1, 'Native package proof differs from the candidate assets')
+        application = identity(linux['executable'])
+
+        donor_path = Path('docs/research-pack/research_v7/donor-commands-coverage-v7.csv')
+        donor = bytes_from(donor_path, 8 * 1024 * 1024)
+        donor_sha = sha(donor)
+        require(donor_sha == '8a232aec464c54a78e9a1aca4a68122b701e8ed798d3a6dc81dc67846483e44e', 'Source command inventory changed')
+        routes = [('timeline.move', 'clips.move'), ('timeline.place', 'clips.place')]
+        source_rows = list(csv.DictReader(donor.decode('utf-8').splitlines()))
+        for source_id, command in routes:
+            matching = [row for row in source_rows if row['source_donor'] == 'filmcraft' and row['source_id'] == source_id]
+            require(len(matching) == 1 and matching[0]['target_operation_id'] == command
+                    and matching[0]['domain_id'] == 'CD19' and matching[0]['surface_contract'].startswith('P:'),
+                    'Track lane control has a different source route')
+
+        edits = [('moved', 'clips.move'), ('undo', 'history.undo'), ('placed', 'clips.place'),
+                 ('relocated', 'clips.move'), ('undo_relocation', 'history.undo')]
+        stages = ['before-drag', 'source-placed', 'clip-relocated', 'relocation-restored']
+
+        def verify_edits(receipt):
+            commands = []
+            requests, receipts = set(), set()
+            revision = None
+            for field, command in edits:
+                row = dict(receipt[field])
+                expected = row.pop('observation_sha256')
+                current = decimal(row['revision'])
+                require(row['command'] == command and row['code'] == 'OK' and row['project'] == receipt['project']
+                        and current > 0 and id_text(row['request_id']) and id_text(row['receipt'])
+                        and row['request_id'] not in requests and row['receipt'] not in receipts
+                        and (revision is None or current == revision + 1)
+                        and (row['expected_revision'] is None or decimal(row['expected_revision']) == current - 1)
+                        and digest(expected), 'Track lane command or durable receipt differs')
+                encoded = json.dumps(row, sort_keys=True, separators=(',', ':'), ensure_ascii=False).encode('utf-8')
+                require(sha(encoded) == expected, 'Retained command observation SHA-256 differs')
+                commands.append({'command': command, 'observation_sha256': expected, 'accepted_revision': str(current)})
+                requests.add(row['request_id'])
+                receipts.add(row['receipt'])
+                revision = current
+            return commands
+
+        def verify_views(receipt):
+            view = receipt['geometry']
+            before = view['before']
+            placed = view['after_place']
+            require(len(view) == 6 and all(type(row['rows']) is int and 0 < row['rows'] <= 128 and digest(row['sha256'])
+                                           for row in view.values()), 'Invalid retained viewport identities')
+            require(before == view['after_move_undo'] and placed == view['after_relocation_undo']
+                    and view['after_move']['rows'] == before['rows'] and view['after_move']['sha256'] != before['sha256']
+                    and placed['rows'] == before['rows'] + 1 and view['after_relocation']['rows'] == placed['rows']
+                    and view['after_relocation']['sha256'] != placed['sha256'], 'Viewport changes or exact restoration differ')
+            new_clip, moved = receipt['placed_clip'], receipt['relocated_clip']
+            dragged_tick = time(receipt['moved_start']) * 25
+            relocated_tick = time(moved['sequence_start']) * 25
+            require(new_clip['id'] != receipt['dragged_clip'] and moved['id'] == receipt['dragged_clip']
+                    and new_clip['track_id'] == receipt['target_track'] == moved['track_id']
+                    and time(new_clip['duration']) == 1 and time(new_clip['source_range']['start']) == 0
+                    and time(new_clip['source_range']['end']) == 1
+                    and dragged_tick.denominator == relocated_tick.denominator == 1
+                    and 12 <= dragged_tick <= 16 and 47 <= relocated_tick <= 52
+                    and digest(new_clip['payload_sha256']) and digest(moved['payload_sha256']),
+                    'Retained clip placement or relocation geometry differs')
+            return view
+
+        def screenshot(path, stage):
+            data = bytes_from(path, 2 * 1024 * 1024)
+            require(len(data) >= 45 and data[:16] == b'\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR'
+                    and struct.unpack_from('>I', data, 29)[0] == zlib.crc32(data[12:29])
+                    and data[-12:] == b'\x00\x00\x00\x00IEND\xaeB\x60\x82', 'Expected a complete retained PNG')
+            width, height = struct.unpack_from('>II', data, 16)
+            require(800 <= width <= 2000 and 500 <= height <= 2000, 'Unexpected rendered window geometry')
+            return {'stage': stage, 'bytes': len(data), 'sha256': sha(data), 'width': width, 'height': height}
+
+        results = []
+        for job in jobs['jobs']:
+            surface = job['producer']
+            prefix = surface.removesuffix('-gui')
+            folder = work / prefix
+            receipt_name = f'{prefix}-project-track-lanes.json'
+            screenshots = [f'{prefix}-project-multitrack-{stage}.png' for stage in stages]
+            require({path.name for path in folder.iterdir()} == {receipt_name, *screenshots},
+                    'Unexpected client evidence file inventory')
+            body = bytes_from(folder / receipt_name, 65536)
+            receipt = json.loads(body)
+            meta = receipt['identity']
+            require(receipt['schema_version'] == 2 and meta['source'] == source and digest(meta['registry'])
+                    and meta['viewport'] == [1440, 861]
+                    and all(id_text(receipt[key]) for key in ('project', 'sequence', 'target_track', 'dragged_clip')),
+                    'Track lane receipt has a different source or viewport')
+            require(all(re.fullmatch(r'[1-9][0-9]{0,19}', job[key]) for key in ('artifact_id', 'job_id'))
+                    and digest(job['artifact_sha256']), 'Missing verified CI job and archive identity')
+            if surface == 'native-gui':
+                exe = meta['executable']
+                require(decimal(exe['bytes']) == application['bytes'] and exe['sha256'] == application['sha256'],
+                        'Native editor executable differs from the exact portable candidate')
+                client = {'execution': 'packaged_x11', 'executable': application, 'package_proof_sha256': sha(package_bytes)}
+            else:
+                require(len(meta['wasm']) == 1, 'Expected one tested browser WASM asset')
+                client = {'execution': 'same_source_chrome_fixture', 'wasm': identity(meta['wasm'][0])}
+            images = [screenshot(folder / name, stage) for name, stage in zip(screenshots, stages, strict=True)]
+            require(len({row['sha256'] for row in images}) >= 3, 'Retained screenshots do not show distinct stages')
+            results.append({
+                'surface': surface, 'platform': 'linux-x64', 'client': client, 'registry_sha256': meta['registry'],
+                'receipt_sha256': sha(body), 'artifact_sha256': job['artifact_sha256'],
+                'job_url': f"{origin}/job/{job['job_id']}", 'artifact_url': f"{origin}/artifacts/{job['artifact_id']}",
+                'commands': verify_edits(receipt), 'viewport_observations': verify_views(receipt), 'screenshots': images,
+            })
+        require(results[0]['registry_sha256'] == results[1]['registry_sha256'], 'Browser and native command registries differ')
+        report = {
+            'schema_version': 1, 'source_sha': source, 'candidate_sha256': candidate_sha, 'rust_ci_run_id': run,
+            'rust_ci_attempt': attempt, 'scope': 'partial_track_lanes', 'release_qualified': False,
+            'source_inventory_sha256': donor_sha,
+            'source_obligations': [
+                {'id': f'C:filmcraft:{source_id}', 'operation': command, 'status': 'remaining_surfaces_unresolved'}
+                for source_id, command in routes
+            ],
+            'observations': results,
+        }
+        (work / 'observed-track-lanes.json').write_text(json.dumps(report, sort_keys=True, indent=2) + '\n', encoding='utf-8')
+        PY

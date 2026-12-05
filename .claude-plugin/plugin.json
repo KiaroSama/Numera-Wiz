@@ -1,0 +1,12 @@
+{
+  "name": "numera-wiz",
+  "version": "0.1.0",
+  "description": "Inspect media, edit timelines, grade clips and adjust solid alpha with Curves, review audio peaks, prepare reports and subtitles, and save verified Numera Wiz output.",
+  "icon": "./assets/branding/numera-wiz.png",
+  "author": {
+    "name": "Numera Wiz contributors"
+  },
+  "homepage": "https://github.com/KiaroSama/Numera-Wiz",
+  "repository": "https://github.com/KiaroSama/Numera-Wiz",
+  "license": "GPL-3.0-or-later"
+}

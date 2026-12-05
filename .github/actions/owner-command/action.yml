@@ -1,0 +1,60 @@
+name: Render the Numera Wiz owner command
+description: Bind the checked-in PowerShell guide to one exact owner candidate
+inputs:
+  source-commit:
+    description: Exact candidate source commit
+    required: true
+  candidate-run-id:
+    description: Initial release candidate run ID
+    required: true
+  bundle-run-id:
+    description: Protected owner bundle run ID
+    required: true
+  bundle-manifest-sha256:
+    description: Protected owner bundle manifest SHA-256
+    required: true
+outputs:
+  command_path:
+    description: UTF-8 PowerShell command file in the runner temp directory
+    value: ${{ steps.render.outputs.command_path }}
+runs:
+  using: composite
+  steps:
+    - id: render
+      shell: pwsh
+      env:
+        NW_OWNER_SOURCE_COMMIT: ${{ inputs.source-commit }}
+        NW_CANDIDATE_RUN_ID: ${{ inputs.candidate-run-id }}
+        NW_OWNER_BUNDLE_RUN_ID: ${{ inputs.bundle-run-id }}
+        NW_OWNER_BUNDLE_SHA256: ${{ inputs.bundle-manifest-sha256 }}
+      run: |
+        $ErrorActionPreference = 'Stop'
+        if ($env:NW_OWNER_SOURCE_COMMIT -cnotmatch '\A[a-f0-9]{40}\z' -or
+            $env:NW_CANDIDATE_RUN_ID -cnotmatch '\A[1-9][0-9]{0,19}\z' -or
+            $env:NW_OWNER_BUNDLE_RUN_ID -cnotmatch '\A[1-9][0-9]{0,19}\z' -or
+            $env:NW_OWNER_BUNDLE_SHA256 -cnotmatch '\A[a-f0-9]{64}\z') {
+          throw 'Invalid candidate identity for the owner command.'
+        }
+        $guide = Get-Item -LiteralPath 'docs/development/owner-hardware-invocation.md'
+        if ($guide -isnot [IO.FileInfo] -or $guide.Length -gt 64KB) {
+          throw 'The owner command guide exceeds its size limit or is unavailable.'
+        }
+        $utf8 = [Text.UTF8Encoding]::new($false, $true)
+        $guideContent = $utf8.GetString([IO.File]::ReadAllBytes($guide.FullName))
+        $openings = [regex]::Matches($guideContent, '(?im)^[ \t]*`{3,}powershell[ \t]*\r?$')
+        $block = [regex]::Match($guideContent, '(?ms)^```powershell\r?\n(?<body>.*?)\r?\n```\r?$')
+        if ($openings.Count -ne 1 -or !$block.Success) { throw 'The guide must contain one owner command.' }
+        $commandLines = $block.Groups['body'].Value -split '\r?\n'
+        $template = "} -SourceCommit '<exact commit>' -CandidateRunId '<initial release run ID>' -BundleRunId '<owner candidate run ID>' -BundleManifestSha256 '<owner bundle manifest hash>'"
+        if ($commandLines[-1] -cne $template) { throw 'The guide no longer has the expected invocation.' }
+        $commandLines[-1] = "} -SourceCommit '$env:NW_OWNER_SOURCE_COMMIT' -CandidateRunId '$env:NW_CANDIDATE_RUN_ID' -BundleRunId '$env:NW_OWNER_BUNDLE_RUN_ID' -BundleManifestSha256 '$env:NW_OWNER_BUNDLE_SHA256'"
+        $command = $commandLines -join "`n"
+        if ($utf8.GetByteCount($command) -gt 34KB) { throw 'The generated owner command exceeds its size limit.' }
+        $tokens = $null
+        $parseErrors = $null
+        [System.Management.Automation.Language.Parser]::ParseInput($command, [ref]$tokens, [ref]$parseErrors) | Out-Null
+        if ($parseErrors.Count -ne 0) { throw 'The generated owner command failed PowerShell parsing.' }
+
+        $destination = Join-Path $env:RUNNER_TEMP 'numera-owner-command.txt'
+        [IO.File]::WriteAllText($destination, $command, $utf8)
+        "command_path=$destination" | Add-Content -LiteralPath $env:GITHUB_OUTPUT -Encoding utf8

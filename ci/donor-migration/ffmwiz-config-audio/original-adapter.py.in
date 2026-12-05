@@ -1,0 +1,78 @@
+"""Provide bounded cached detector evidence to the pinned config audio selector."""
+
+from types import SimpleNamespace
+from typing import Any
+
+appio = SimpleNamespace(note=lambda message: None)
+
+
+def detect_duplicate_audio(answers: dict[str, Any]) -> dict[str, Any]:
+    return answers["audio_duplicate_report"]
+
+
+def duplicate_tracks_to_drop(report: dict[str, Any]) -> set[int]:
+    parent: dict[int, int] = {}
+
+    def find(value: int) -> int:
+        parent.setdefault(value, value)
+        if parent[value] != value:
+            parent[value] = find(parent[value])
+        return parent[value]
+
+    def union(left: int, right: int) -> None:
+        left_root = find(left)
+        right_root = find(right)
+        if left_root != right_root:
+            parent[max(left_root, right_root)] = min(left_root, right_root)
+
+    for left, right in report.get("confirmed_pairs", []):
+        union(left, right)
+
+    groups: dict[int, set[int]] = {}
+    for value in list(parent):
+        groups.setdefault(find(value), set()).add(value)
+
+    drop: set[int] = set()
+    for members in groups.values():
+        keep = min(members)
+        drop.update(member for member in members if member != keep)
+    return drop
+
+def auto_select_audio_tracks(answers: dict[str, Any], mode: str) -> list[int]:
+    count = len(answers.get("audio_streams", []))
+    selected = set(range(count))
+    report = detect_duplicate_audio(answers)
+    lowered = mode.lower()
+
+    if "d" in lowered:
+        selected -= duplicate_tracks_to_drop(report)
+    if "e" in lowered:
+        selected -= set(report.get("empty_tracks", set()))
+        selected -= set(report.get("near_empty_tracks", set()))
+
+    if not selected and count:
+        fallback = [idx for idx in range(count) if idx not in set(report.get("empty_tracks", set()))]
+        selected.add(fallback[0] if fallback else 0)
+        appio.note("Audio auto-selection would remove every track, so the safest remaining track was kept.")
+
+    return sorted(selected)
+
+def select_config_audio(
+    track_count: int,
+    mode: str,
+    confirmed_pairs: list[int],
+    empty: list[int],
+    near_empty: list[int],
+) -> list[int]:
+    if not 0 <= track_count <= 16 or len(confirmed_pairs) > 240 or len(confirmed_pairs) % 2:
+        return []
+    if any(not 0 <= position < track_count for position in (*confirmed_pairs, *empty, *near_empty)):
+        return []
+    report = {
+        "confirmed_pairs": list(zip(confirmed_pairs[::2], confirmed_pairs[1::2], strict=True)),
+        "empty_tracks": set(empty),
+        "near_empty_tracks": set(near_empty),
+    }
+    return auto_select_audio_tracks(
+        {"audio_streams": [None] * track_count, "audio_duplicate_report": report}, mode
+    )

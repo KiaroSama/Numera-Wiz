@@ -1,0 +1,49 @@
+//! The shared accounting behavior of both pinned MuxCls processing loops.
+
+#![forbid(unsafe_code)]
+
+pub fn folder_accounting(
+    probe_failures: i64,
+    candidates: Vec<i64>,
+    embedded: bool,
+) -> Result<Vec<i64>, String> {
+    // Both donor editions retain the same outcomes for these processing paths.
+    let _ = embedded;
+    if !(0..=8).contains(&probe_failures) || candidates.len() > 8 {
+        return Ok(Vec::new());
+    }
+    let mut copied = 0;
+    let mut no_audio = 0;
+    let mut failed = probe_failures;
+    for candidate in candidates {
+        match candidate {
+            0 => copied += 1,
+            1 => no_audio += 1,
+            2 => failed += 1,
+            _ => return Ok(Vec::new()),
+        }
+    }
+    let total = copied + no_audio + failed;
+    Ok(vec![total, copied, copied, no_audio, failed, 0, copied])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn copies_and_failures_both_remain_in_the_run_total() {
+        assert_eq!(
+            folder_accounting(1, vec![0, 0, 1, 2], false),
+            Ok(vec![5, 2, 2, 1, 2, 0, 2])
+        );
+        assert_eq!(
+            folder_accounting(1, vec![0, 0, 1, 2], true),
+            Ok(vec![5, 2, 2, 1, 2, 0, 2])
+        );
+        assert_eq!(
+            folder_accounting(2, Vec::new(), false),
+            Ok(vec![2, 0, 0, 0, 2, 0, 0])
+        );
+    }
+}

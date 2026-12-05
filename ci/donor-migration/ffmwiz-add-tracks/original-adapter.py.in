@@ -1,0 +1,85 @@
+"""Observe what FFmWiz permits for original-container stream copy."""
+
+from pathlib import Path
+from typing import Any
+
+
+MP4_LIKE_EXTS = {"mp4", "m4a", "m4v", "mov", "ismv"}
+
+
+def add_files_supported_audio_codecs_for_container(ext: str) -> set[str] | None:
+    normalized = ext.lower().lstrip(".")
+    if normalized in {"mkv", "mk3d", "mka"}:
+        return None
+    if normalized == "webm":
+        return {"opus", "vorbis"}
+    if normalized in MP4_LIKE_EXTS:
+        return {"aac", "mp3", "mp4a", "ac3", "eac3", "alac", "flac", "opus"}
+    if normalized == "avi":
+        return {"aac", "ac3", "eac3", "mp2", "mp3", "pcm_s16le", "pcm_s24le", "pcm_u8"}
+    if normalized in {"ts", "m2ts", "mts"}:
+        return {"aac", "ac3", "eac3", "mp2", "mp3", "dts", "truehd"}
+    if normalized == "mov":
+        return {"aac", "mp3", "mp4a", "ac3", "eac3", "alac", "flac", "opus", "pcm_s16le", "pcm_s24le"}
+    return None
+
+
+def add_files_supported_subtitle_codecs_for_container(ext: str) -> set[str] | None:
+    normalized = ext.lower().lstrip(".")
+    if normalized in {"mkv", "mk3d", "mka"}:
+        return None
+    if normalized in MP4_LIKE_EXTS:
+        return {"mov_text", "tx3g"}
+    if normalized == "webm":
+        return {"webvtt"}
+    if normalized in {"ts", "m2ts", "mts"}:
+        return {"dvb_subtitle", "dvbsub", "hdmv_pgs_subtitle", "pgs"}
+    return set()
+
+
+def add_files_stream_copy_compatibility_errors(input_path: Path, extra_items: list[dict[str, Any]]) -> list[str]:
+    ext = (input_path.suffix or ".mkv").lower().lstrip(".")
+    audio_allowed = add_files_supported_audio_codecs_for_container(ext)
+    subtitle_allowed = add_files_supported_subtitle_codecs_for_container(ext)
+    errors: list[str] = []
+    for item in extra_items:
+        item_path = Path(item["path"]).name
+        for stream in item.get("audio_streams") or []:
+            codec = str(stream.get("codec_name") or "unknown").lower()
+            if audio_allowed is not None and codec not in audio_allowed:
+                errors.append(
+                    f"{item_path}: audio codec {codec} cannot be safely stream-copied into .{ext}."
+                )
+        for stream in item.get("subtitle_streams") or []:
+            codec = str(stream.get("codec_name") or "unknown").lower()
+            if subtitle_allowed is not None and codec not in subtitle_allowed:
+                errors.append(
+                    f"{item_path}: subtitle codec {codec} cannot be safely stream-copied into .{ext}."
+                )
+    return errors
+
+
+def preflight_track_additions(
+    extension: str, first_audio: list[str], first_subtitle: list[str],
+    second_audio: list[str], second_subtitle: list[str],
+) -> list[str]:
+    """Report exact compatibility errors for two named external files."""
+    if len(extension) > 12 or (extension and not (extension.isascii() and extension.isalnum())):
+        return ["Invalid compatibility input"]
+    streams = (*first_audio, *first_subtitle, *second_audio, *second_subtitle)
+    if len(streams) > 32 or any(
+        len(codec) > 64 or not codec.isascii()
+        or any(not (character.isalnum() or character in "_-") for character in codec)
+        for codec in streams
+    ):
+        return ["Invalid compatibility input"]
+    target = Path(f"target.{extension}" if extension else "target")
+    items = [
+        {"path": "first.m4a",
+         "audio_streams": [{"codec_name": codec} for codec in first_audio],
+         "subtitle_streams": [{"codec_name": codec} for codec in first_subtitle]},
+        {"path": "second.mkv",
+         "audio_streams": [{"codec_name": codec} for codec in second_audio],
+         "subtitle_streams": [{"codec_name": codec} for codec in second_subtitle]},
+    ]
+    return add_files_stream_copy_compatibility_errors(target, items)

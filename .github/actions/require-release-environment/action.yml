@@ -1,0 +1,64 @@
+name: Require a configured release environment
+description: Verify owner review and main-only deployment before scheduling a protected job
+inputs:
+  environment:
+    description: GitHub deployment environment required by the next job
+    required: true
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        RELEASE_ENVIRONMENT: ${{ inputs.environment }}
+      run: |
+        set -euo pipefail
+
+        fail() {
+          printf '%s\n' "$1" >&2
+          exit 1
+        }
+
+        owner=KiaroSama
+        owner_id=106400900
+        repository="$owner/Numera-Wiz"
+        [[ ${GITHUB_REPOSITORY:-} == "$repository" && ${GITHUB_EVENT_NAME:-} == workflow_dispatch &&
+          ${GITHUB_REF:-} == refs/heads/main && ${GITHUB_ACTOR:-} == "$owner" &&
+          ${GITHUB_TRIGGERING_ACTOR:-} == "$owner" && ${GITHUB_ACTOR_ID:-} == "$owner_id" &&
+          ${GITHUB_REPOSITORY_OWNER_ID:-} == "$owner_id" && ${GITHUB_SHA:-} =~ ^[0-9a-f]{40}$ ]] ||
+          fail 'Dispatch this workflow from main as the Numera Wiz repository owner.'
+        [[ $(git rev-parse HEAD) == "$GITHUB_SHA" ]] || fail 'The checkout differs from the dispatched main commit.'
+        [[ -n ${GH_TOKEN:-} ]] || fail 'The workflow read token is missing.'
+        case "$RELEASE_ENVIRONMENT" in
+          owner-qualification|initial-release) ;;
+          *) fail 'Unknown Numera Wiz release environment.' ;;
+        esac
+
+        read_api() {
+          gh api --hostname github.com --method GET -H 'Accept: application/vnd.github+json' \
+            -H 'X-GitHub-Api-Version: 2026-03-10' "$@"
+        }
+
+        path="repos/$repository/environments/$RELEASE_ENVIRONMENT"
+        environment=$(read_api "$path") || fail "Could not read the $RELEASE_ENVIRONMENT deployment environment."
+        jq -es --arg environment "$RELEASE_ENVIRONMENT" --arg owner "$owner" --argjson id "$owner_id" '
+          length == 1 and (.[0] |
+            .name == $environment and .deployment_branch_policy.custom_branch_policies == true
+            and .deployment_branch_policy.protected_branches == false
+            and (.protection_rules | type == "array")
+            and ([.protection_rules[] | select(.type == "required_reviewers")] |
+              length == 1 and .[0].prevent_self_review == false and
+              (.[0].reviewers | type == "array" and length == 1 and
+                (.[0] | .type == "User" and .reviewer.type == "User"
+                  and .reviewer.login == $owner and .reviewer.id == $id))))
+        ' <<< "$environment" >/dev/null ||
+          fail "Configure the required owner reviewer and custom main branch policy for $RELEASE_ENVIRONMENT."
+
+        policies=$(read_api "$path/deployment-branch-policies" -f per_page=2) ||
+          fail "Could not read deployment branch policies for $RELEASE_ENVIRONMENT."
+        jq -es '
+          length == 1 and (.[0] | .total_count == 1 and
+            (.branch_policies | type == "array" and length == 1 and
+              (.[0] | .name == "main" and .type == "branch")))
+        ' <<< "$policies" >/dev/null || fail "Configure exactly one main Branch rule for $RELEASE_ENVIRONMENT."
+
+        printf 'Verified owner review and the main Branch rule for %s.\n' "$RELEASE_ENVIRONMENT"
