@@ -17,7 +17,7 @@ impl NvidiaReservation {
             .await
     }
 
-    fn discard_unsubmitted(self) -> Result<()> {
+    pub(crate) fn discard_unsubmitted(self) -> Result<()> {
         self.remove_verified_marker().map(|_| ())
     }
 }

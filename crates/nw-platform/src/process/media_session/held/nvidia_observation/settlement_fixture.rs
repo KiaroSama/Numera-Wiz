@@ -10,8 +10,14 @@ use windows_sys::Win32::{
 struct ProcessPermit {
     permit: Option<OwnedSemaphorePermit>,
     uncertain: bool,
-    require_child: bool,
+    expected_closure: ExpectedClosure,
     released: Arc<AtomicU64>,
+}
+
+enum ExpectedClosure {
+    Unsubmitted,
+    JoinedEmpty,
+    JoinedChild,
 }
 
 impl SessionCharge for ProcessPermit {
@@ -20,11 +26,16 @@ impl SessionCharge for ProcessPermit {
     }
 
     fn release(mut self: Box<Self>, closed: &ClosedSession) {
-        if self.require_child {
-            assert!(closed.native_child_settled());
-        } else {
-            assert!(!closed.child_spawned() && closed.namespace_cleaned());
-            assert!(closed.coordinator_joined());
+        match self.expected_closure {
+            ExpectedClosure::Unsubmitted => {
+                assert_eq!(closed.id().get(), 0);
+                assert!(!closed.child_spawned() && !closed.coordinator_joined());
+            }
+            ExpectedClosure::JoinedEmpty => {
+                assert!(!closed.child_spawned() && closed.namespace_cleaned());
+                assert!(closed.coordinator_joined());
+            }
+            ExpectedClosure::JoinedChild => assert!(closed.native_child_settled()),
         }
         self.uncertain = false;
         self.released.store(closed.id().get(), Ordering::Release);
@@ -118,7 +129,7 @@ impl MediaProcessSession {
             let permit = ProcessPermit {
                 permit: Some(pool.clone().try_acquire_owned().unwrap()),
                 uncertain: false,
-                require_child: true,
+                expected_closure: ExpectedClosure::JoinedChild,
                 released: Arc::default(),
             };
             let mut closed = runtime.block_on(fixture_child(&binary, executable_sha256, cancel));
@@ -152,6 +163,9 @@ impl MediaProcessSession {
                 "GPU_RESERVATION_UNCERTAIN"
             );
         }
+        let unsubmitted =
+            crate::security::private_directory(&root.join("unsubmitted-query")).unwrap();
+        dropped_preparation_case(&runtime, &unsubmitted, &acquire);
         drop(runtime);
         for (name, query) in [("retained-media", false), ("retained-query", true)] {
             let directory = crate::security::private_directory(&root.join(name)).unwrap();
@@ -165,6 +179,43 @@ impl MediaProcessSession {
             );
         }
     }
+}
+
+fn dropped_preparation_case(
+    runtime: &tokio::runtime::Runtime,
+    directory: &Path,
+    acquire: &impl Fn(&Path) -> Result<NvidiaReservation>,
+) {
+    let reservation = acquire(directory).unwrap();
+    let marker = directory.join("nvidia-device-v1.active");
+    let original = std::fs::read(&marker).unwrap();
+    let pool = Arc::new(Semaphore::new(1));
+    let charge = Box::new(ProcessPermit {
+        permit: Some(pool.clone().try_acquire_owned().unwrap()),
+        uncertain: false,
+        expected_closure: ExpectedClosure::Unsubmitted,
+        released: Arc::new(AtomicU64::new(u64::MAX)),
+    });
+    let mut caller = Box::pin(prepare_reserved_custody(
+        (reservation, charge),
+        std::future::pending::<()>(),
+    ));
+    runtime.block_on(async {
+        tokio::select! {
+            biased;
+            _ = &mut caller => panic!("The unsubmitted fixture cannot finish preparation"),
+            () = std::future::ready(()) => {}
+        }
+    });
+    assert_eq!(std::fs::read(&marker).unwrap(), original);
+    assert_eq!(pool.available_permits(), 0);
+    drop(caller);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while (marker.exists() || pool.available_permits() != 1) && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(!marker.exists());
+    assert_eq!(pool.available_permits(), 1);
 }
 
 struct OpenOnDrop(Arc<NativeFixtureGate>);
@@ -192,7 +243,11 @@ fn retained_case(
     let charge = Box::new(ProcessPermit {
         permit: Some(pool.clone().try_acquire_owned().unwrap()),
         uncertain: false,
-        require_child: query,
+        expected_closure: if query {
+            ExpectedClosure::JoinedChild
+        } else {
+            ExpectedClosure::JoinedEmpty
+        },
         released: released.clone(),
     });
     let mut preparation = native_preparation(
@@ -219,7 +274,14 @@ fn retained_case(
         .enable_all()
         .build()
         .unwrap();
-    let failure = runtime.block_on(async {
+    let proof = Arc::new(launch_admission::NvidiaLateSettlement::default());
+    let admission = launch_admission::OwnerLaunchAdmission::with_cold_recovery(
+        Arc::new(tokio::sync::Mutex::new(())),
+        Arc::new(AtomicBool::new(false)),
+        Arc::new(AtomicBool::new(true)),
+    )
+    .with_nvidia_late_settlement(proof.clone());
+    let failure = runtime.block_on(admission.scope(async {
         if query {
             MediaProcessSession::run_reserved_observation(
                 preparation,
@@ -245,8 +307,9 @@ fn retained_case(
             .map(drop)
             .expect_err("Unresolved actual media preparation cannot succeed")
         }
-    });
+    }));
     assert_eq!(failure.code, "SESSION_SETTLEMENT_UNCERTAIN");
+    assert!(proof.has_retained());
     let session = gate.0.id.load(Ordering::Acquire);
     assert_ne!(
         session, 0,
@@ -268,6 +331,15 @@ fn retained_case(
     assert_eq!(released.load(Ordering::Acquire), session);
     assert_eq!(pool.available_permits(), 1);
     assert!(!marker.exists());
+    let reader = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    assert!(
+        reader
+            .block_on(async { tokio::time::timeout(Duration::from_secs(1), proof.wait()).await })
+            .unwrap()
+    );
     loop {
         match acquire(directory) {
             Ok(recovered) => {

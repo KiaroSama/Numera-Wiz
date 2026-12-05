@@ -1,6 +1,6 @@
 //! Prepare the exact inputs to the packaged first-frame recipes.
 
-use super::{NVDEC_INPUTS, identity, product_case, selected, sha256};
+use super::{NVDEC_INPUTS, identity, prepared_product_row, product_case, selected, sha256};
 use crate::preflight_contract::{FRAMES, HEIGHT, PACKAGED_NVDEC_CLOCK, PackagedNvdecCase, WIDTH};
 use anyhow::{Context, Result, ensure};
 use nw_domain::preview::{self, nvdec};
@@ -16,14 +16,10 @@ pub(crate) fn binding(
     let Some(prepared) = inputs[NVDEC_INPUTS].get(case.product_case_id) else {
         return Ok(None);
     };
-    let rows = inputs["product_plan_preparation"]["prepared_cases"]
-        .as_array()
-        .context("Missing prepared product case inventory")?;
-    let row = selected(rows, case.product_case_id)?;
+    let (row, scope) = prepared_product_row(inputs, case.product_case_id)?;
     let bound_fixture = &prepared["input"]["fixture"];
     ensure!(
         row["input_sha256"] == prepared["input_sha256"]
-            && row["scope"] == "packaged_application"
             && fixture["id"] == case.fixture_id
             && bound_fixture["id"] == case.fixture_id
             && bound_fixture["record_sha256"] == sha256(&serde_json::to_vec(fixture)?)
@@ -32,7 +28,7 @@ pub(crate) fn binding(
     );
     Ok(Some(json!({
         "id": case.product_case_id,
-        "scope": row["scope"],
+        "scope": scope,
         "input_sha256": row["input_sha256"],
         "owner_case_inputs_sha256": inputs_sha256,
     })))

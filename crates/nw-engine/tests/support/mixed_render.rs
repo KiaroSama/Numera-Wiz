@@ -50,6 +50,8 @@ mod monochrome;
 mod picture_composition;
 #[path = "mixed_render/posterize.rs"]
 mod posterize;
+#[path = "mixed_render/registered_interval.rs"]
+mod registered_interval;
 #[path = "mixed_render/straight_alpha.rs"]
 mod straight_alpha;
 #[path = "mixed_render/tint.rs"]
@@ -495,6 +497,7 @@ pub(crate) async fn exercise(engine: &Engine, media: &fixture::Media, token: &Ca
     );
     assert_eq!(proof.pcm_sha256, pcm_sha256);
     drop(fractional);
+    registered_interval::exercise(engine, &directory, &plan, &request, token).await;
 
     let picture_fixture = PictureFixture {
         request: &request,

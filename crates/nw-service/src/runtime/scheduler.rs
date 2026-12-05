@@ -18,6 +18,7 @@ const RECOVERY_ACTIVE: u64 = 1;
 pub(super) enum MediaDispatch {
     Completed,
     Deferred,
+    RetryRead(DomainError),
 }
 
 pub(super) struct RetainedDispatcher {
@@ -51,6 +52,10 @@ pub(super) const FAIL_HANDOFF: u64 = 1;
 const FAIL_PAGE: u64 = 2;
 #[cfg(test)]
 const FAIL_INSPECTION: u64 = 4;
+#[cfg(test)]
+pub(super) const FAIL_MEDIA_V1_START_READ: u64 = 128;
+#[cfg(test)]
+pub(super) const FAIL_MIXED_START_READ: u64 = 256;
 
 fn media_failure_state(state: MediaJobState, error: &DomainError) -> MediaJobState {
     if process_lifetime_uncertain(error) {
@@ -108,10 +113,25 @@ impl Service {
         self.apply_execution_quarantine();
     }
 
+    pub(super) async fn hold_late_nvidia_quarantine(&self) -> bool {
+        let _gate = self.execution_admission.lock().await;
+        !self.execution_quarantined.swap(true, Ordering::AcqRel)
+    }
+
+    pub(super) async fn release_late_nvidia_quarantine(&self) -> bool {
+        let _gate = self.execution_admission.lock().await;
+        if self.heavy.is_closed() {
+            return false;
+        }
+        self.execution_quarantined.store(false, Ordering::Release);
+        true
+    }
+
     fn apply_execution_quarantine(&self) {
-        if !self.execution_quarantined.swap(true, Ordering::AcqRel) {
-            // Keep one job-wide reservation after the ordinary Pending guard is
-            // dropped. Startup reconstructs it from the exact retained error.
+        if !self.heavy.is_closed() {
+            self.execution_quarantined.store(true, Ordering::Release);
+            // Charge permanent uncertainty even if a native attempt already
+            // holds the owner fence and its ordinary dispatch permit.
             self.pending.fetch_add(1, Ordering::AcqRel);
             if let Ok(permit) = self.heavy.clone().try_acquire_owned() {
                 permit.forget();
@@ -415,6 +435,17 @@ impl Service {
                                 }
                                 break;
                             }
+                            Ok(MediaDispatch::RetryRead(error)) => {
+                                if let Ok(mut tokens) = service.cancellations.lock() {
+                                    tokens.remove(&id);
+                                }
+                                tracing::warn!(code=%error.code, job_id=%id, "Media read unavailable before preparation");
+                                drop(permit);
+                                drop(pending);
+                                tokio::time::sleep(RETRY_DELAY).await;
+                                service.request_dispatch_recovery();
+                                continue;
+                            }
                             Ok(MediaDispatch::Completed) => Ok(()),
                             Err(error) => Err(error),
                         };
@@ -688,16 +719,40 @@ pub(super) async fn exercise_uncertain_cancellation() {
         .await
         .unwrap();
     exercise_confirmed_publication_deferred_write(&service);
+    super::media::exercise_mixed_pcm_budget();
     settlement::exercise_joined_retry_custody(&service).await;
     let scope = service
         .store
         .issue_scope(&service.owner().principal, service.clock.now().unwrap())
         .unwrap();
     super::nvidia::exercise_admission_boundaries(&service, &scope).await;
+    service.dispatch_faults.store(
+        FAIL_MEDIA_V1_START_READ | FAIL_MIXED_START_READ,
+        Ordering::Release,
+    );
+    let v1 = service
+        .run_media_job("missing-v1", CancellationToken::new())
+        .await;
+    assert!(matches!(v1, Ok(MediaDispatch::RetryRead(error)) if error.code == "STORAGE_ERROR"));
+    let mixed = service
+        .run_mixed_job("missing-mixed", CancellationToken::new())
+        .await;
+    assert!(matches!(mixed, Ok(MediaDispatch::RetryRead(error)) if error.code == "STORAGE_ERROR"));
+    assert_eq!(service.dispatch_faults.load(Ordering::Acquire), 0);
+
     let permit = service.heavy.clone().acquire_owned().await.unwrap();
+    assert!(service.hold_late_nvidia_quarantine().await);
+    assert!(service.require_fresh_execution().is_err());
+    assert!(!service.heavy.is_closed());
+    assert!(service.heavy.try_acquire().is_err());
+    assert!(service.release_late_nvidia_quarantine().await);
+    assert!(service.require_fresh_execution().is_ok());
+    assert!(service.hold_late_nvidia_quarantine().await);
     service.pending.fetch_add(1, Ordering::AcqRel);
     let running = Pending(service.pending.clone());
     service.quarantine_execution_async().await;
+    assert!(!service.release_late_nvidia_quarantine().await);
+    assert!(service.require_fresh_execution().is_err());
     permit.forget();
     drop(running);
     service.quarantine_execution_async().await;

@@ -205,7 +205,7 @@ async fn decoded_picture_clock(
     args.push(index.to_string());
     let mut frame_entries = "frame=stream_index,pts".to_owned();
     if nvenc_layout.is_some() {
-        args.extend(["-max_pixels", MAX_NVENC_DECODE_PIXELS].map(str::to_owned));
+        args.extend(["-max_pixels".into(), MAX_NVENC_DECODE_PIXELS.to_string()]);
         frame_entries.push_str(",width,height,sample_aspect_ratio,pix_fmt,interlaced_frame,color_range,color_space,color_primaries,color_transfer");
     }
     frame_entries.push_str(":frame_tags=:frame_side_data_list=:frame_side_data=:frame_side_data_components=:frame_side_data_component=:frame_side_data_pieces=:frame_side_data_piece=");

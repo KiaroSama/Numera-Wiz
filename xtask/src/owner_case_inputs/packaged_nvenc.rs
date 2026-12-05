@@ -1,8 +1,8 @@
 //! Inputs to the fixed packaged H.264 NVENC owner observation.
 
-use super::{packaged_nvdec, product_case, selected, sha256};
+use super::{packaged_nvdec, prepared_product_row, product_case, sha256};
 use crate::preflight_contract::{FRAMES, HEIGHT, MAX_FRAME_MSE, MAX_SAMPLE_ERROR, WIDTH};
-use anyhow::{Context, Result, ensure};
+use anyhow::{Result, ensure};
 use nw_domain::preview::nvdec::Profile;
 use serde_json::{Value, json};
 
@@ -99,14 +99,10 @@ pub(crate) fn binding(
     let Some(prepared) = inputs.get(INPUT) else {
         return Ok(None);
     };
-    let rows = inputs["product_plan_preparation"]["prepared_cases"]
-        .as_array()
-        .context("Missing prepared product case inventory")?;
-    let row = selected(rows, CASE)?;
+    let (row, scope) = prepared_product_row(inputs, CASE)?;
     let bound_fixture = &prepared["input"]["fixture"];
     ensure!(
         row["input_sha256"] == prepared["input_sha256"]
-            && row["scope"] == "packaged_application"
             && fixture["id"] == FIXTURE_ID
             && bound_fixture["id"] == FIXTURE_ID
             && bound_fixture["record_sha256"] == sha256(&serde_json::to_vec(fixture)?)
@@ -115,7 +111,7 @@ pub(crate) fn binding(
         "Prepared NVENC input does not bind this packaged fixture and reference"
     );
     Ok(Some(json!({
-        "id":CASE, "scope":row["scope"], "input_sha256":row["input_sha256"],
+        "id":CASE, "scope":scope, "input_sha256":row["input_sha256"],
         "owner_case_inputs_sha256":inputs_sha256,
     })))
 }

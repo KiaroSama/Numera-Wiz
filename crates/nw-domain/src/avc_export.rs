@@ -308,6 +308,26 @@ pub struct PictureLook {
     pub detail: Option<Detail>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PictureAdjustment {
+    Brightness,
+    Contrast,
+    Saturation,
+    Gamma,
+}
+
+impl PictureAdjustment {
+    pub fn bounds(self) -> std::ops::RangeInclusive<Rational> {
+        let ((low_num, low_den), high) = match self {
+            Self::Brightness => ((-1, 1), 1),
+            Self::Contrast | Self::Saturation => ((0, 1), 3),
+            Self::Gamma => ((1, 10), 10),
+        };
+        Rational::new(low_num, low_den).expect("Fixed color adjustment lower bound")
+            ..=Rational::new(high, 1).expect("Fixed color adjustment upper bound")
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Strength {
@@ -483,33 +503,13 @@ impl Encode {
                 ));
             }
             if let Some(look) = picture.look {
-                for (field, value, lower, upper) in [
-                    (
-                        "brightness",
-                        look.brightness,
-                        Rational::new(-1, 1)?,
-                        Rational::new(1, 1)?,
-                    ),
-                    (
-                        "contrast",
-                        look.contrast,
-                        Rational::ZERO,
-                        Rational::new(3, 1)?,
-                    ),
-                    (
-                        "saturation",
-                        look.saturation,
-                        Rational::ZERO,
-                        Rational::new(3, 1)?,
-                    ),
-                    (
-                        "gamma",
-                        look.gamma,
-                        Rational::new(1, 10)?,
-                        Rational::new(10, 1)?,
-                    ),
+                for (field, adjustment, value) in [
+                    ("brightness", PictureAdjustment::Brightness, look.brightness),
+                    ("contrast", PictureAdjustment::Contrast, look.contrast),
+                    ("saturation", PictureAdjustment::Saturation, look.saturation),
+                    ("gamma", PictureAdjustment::Gamma, look.gamma),
                 ] {
-                    if value.is_some_and(|value| !(lower..=upper).contains(&value)) {
+                    if value.is_some_and(|value| !adjustment.bounds().contains(&value)) {
                         return Err(DomainError::new(
                             "VALIDATION_ERROR",
                             "Color adjustment is outside its admitted range",

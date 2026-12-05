@@ -1,5 +1,5 @@
 //! Match MediaV1 restoration deltas against the original accepted job.
-use super::{job_key, media_job, payload};
+use super::{job_key, media_job, payload, valid_publication_proof_path};
 use crate::{check_record_decode_size, decode, storage};
 use nw_domain::{
     DomainError, Result,
@@ -10,6 +10,7 @@ use nw_domain::{
     },
 };
 use redb::ReadableTable;
+use std::path::Path;
 
 fn refused(message: &str) -> DomainError {
     DomainError::new("RESTORATION_REFUSED", message)
@@ -79,6 +80,13 @@ fn check_publication(job: &MediaJobV1, key: &str, publication: &Publication) -> 
         || publication.job_id != job.id
         || publication.output != job.output.output
         || publication.identity.path != publication.output
+        || job.owned_staging.as_ref().is_none_or(|staging| {
+            staging.job_id != job.id
+                || !valid_publication_proof_path(
+                    Path::new(&publication.proof),
+                    Path::new(&staging.directory),
+                )
+        })
         || job.artifact.identity.as_ref() != Some(&publication.identity)
         || job.artifact.verification.as_deref() != Some(publication.verified.as_str())
         || publication.verified.is_empty()
@@ -96,6 +104,10 @@ fn check_fence(
     table: &impl ReadableTable<&'static str, &'static [u8]>,
     job: &MediaJobV1,
 ) -> Result<()> {
+    let key = publication_key(&job.id);
+    if let Some(row) = table.get(key.as_str()).map_err(storage)? {
+        return check_publication(job, &key, &decode(row.value())?);
+    }
     if matches!(
         job.state,
         MediaJobState::Publishing | MediaJobState::Succeeded
@@ -103,12 +115,7 @@ fn check_fence(
         job.artifact.state,
         MediaArtifactState::Publishing | MediaArtifactState::Published
     ) {
-        let key = publication_key(&job.id);
-        let row = table
-            .get(key.as_str())
-            .map_err(storage)?
-            .ok_or_else(|| refused("MediaV1 job lost its retained publication"))?;
-        check_publication(job, &key, &decode(row.value())?)?;
+        return Err(refused("MediaV1 job lost its retained publication"));
     }
     Ok(())
 }

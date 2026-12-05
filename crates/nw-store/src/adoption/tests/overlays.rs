@@ -197,6 +197,7 @@ pub(super) fn exercise_restoration_overlay() {
     crate::restorations::repair_owned_suffix(&f.lease).unwrap();
     let reopened = Store::open_selected(&f.lease).unwrap();
     assert_eq!(raw_rows(&reopened, &cancel_key), marker);
+    assert!(raw_rows(&reopened, &slot).is_empty());
     assert_eq!(
         reopened
             .replay(&f.principal, &stop, 111)
@@ -481,6 +482,6 @@ impl DelegatedBatches {
                 .unwrap();
             rejects(&table, &batch);
         }
-        write.abort().unwrap();
+        drop(write);
     }
 }

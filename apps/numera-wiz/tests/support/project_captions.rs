@@ -78,7 +78,11 @@ pub async fn verify(cli: &Cli, media: &fixture::Media, scope: &str) {
     assert_eq!(updated["result"]["revision"], "2");
     let (replayed, exit) = cli.human(&write).await;
     assert_eq!(exit, 0, "{replayed}");
-    assert_eq!(updated["receipt_id"], replayed["receipt_id"]);
+    let receipt = updated["receipt_id"]
+        .as_str()
+        .filter(|id| !id.is_empty())
+        .expect("Caption update must return a receipt ID");
+    assert_eq!(replayed["receipt_id"].as_str(), Some(receipt));
 
     let exported = media.directory.path().join("caption-export.srt");
     let read = [
@@ -481,10 +485,13 @@ async fn verify_editor_annotation_render(cli: &Cli, project: &str, sequence: &st
     render[8] = "16";
     let (labeled, exit) = cli.human(&render).await;
     assert_eq!(exit, 0, "{labeled}");
-    assert_eq!(
-        labeled["result"]["payload"]["graph"],
-        baseline["result"]["payload"]["graph"]
-    );
+    let baseline_graph = baseline["result"]["payload"]["graph"]
+        .as_object()
+        .expect("Baseline review must return a mixed graph");
+    let labeled_graph = labeled["result"]["payload"]["graph"]
+        .as_object()
+        .expect("Labeled review must return a mixed graph");
+    assert_eq!(labeled_graph, baseline_graph);
 }
 
 async fn verify_matroska_captions(

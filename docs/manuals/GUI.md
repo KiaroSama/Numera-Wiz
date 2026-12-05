@@ -552,7 +552,11 @@ destination, then review and run the job.
 Enable **Transform the picture** for crop, rotation, horizontal or vertical
 flip and resize. For resize, choose preserve display aspect, square-pixel
 stretch or square-pixel fit with padding. **Adjust color and detail**
-opens grayscale, color, denoise, and sharpen or blur controls.
+opens grayscale, color, denoise, and sharpen or blur controls. Drag the
+color values for quick changes, or click a value to enter an exact number
+or fraction such as `1/16`. Press Enter to apply it, or clear the entry to
+reset that adjustment. If an entry is invalid, correct the highlighted
+value before reviewing the export.
 
 For a registered folder, open **Encode folder video** in the folder review.
 Set an existing destination outside the intake folder, choose the codec,

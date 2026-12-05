@@ -17,6 +17,8 @@ mod mix_peak;
 pub(super) mod mixed;
 pub(super) use browser_segment::BrowserSegmentLease;
 pub(super) use browser_segment::lock_media_mutation;
+#[cfg(test)]
+pub(super) use mixed::exercise_mixed_pcm_budget;
 pub(super) mod native_preview;
 mod required_nvdec;
 pub(super) mod review_deadline;

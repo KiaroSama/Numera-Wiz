@@ -4,10 +4,13 @@ mod compiler_graph;
 mod frame_export;
 mod gif_export;
 mod held_preview;
+mod interval_clock;
 mod mix_peak;
 mod stage_clock;
 mod verification;
-use super::video_cadence::VideoCadence;
+use super::video_cadence::{
+    SampleWindow as PictureWindow, VideoCadence, WindowCadence, WindowTiming, activation_expression,
+};
 use super::{
     BrowserSegment, Listing,
     browser_preview::{append_browser_audio, append_browser_output},
@@ -209,7 +212,28 @@ fn retain_preview_inputs(sidecar: tempfile::NamedTempFile, staged: Vec<StagedMix
     }
 }
 
-type PictureClocks = BTreeMap<(usize, usize), VideoCadence>;
+#[derive(Default)]
+struct PictureClocks {
+    whole: BTreeMap<(usize, usize), VideoCadence>,
+    windows: BTreeMap<usize, WindowCadence>,
+}
+
+impl PictureClocks {
+    fn check_variable_sidecar(&self, script: &str) -> Result<()> {
+        if script.len() > nw_domain::media::MAX_PLAN_BYTES
+            && self
+                .windows
+                .values()
+                .any(|clock| matches!(&clock.timing, WindowTiming::Variable { .. }))
+        {
+            return Err(DomainError::new(
+                "RESOURCE_LIMIT",
+                "Mixed filtergraph exceeds the reviewed media budget",
+            ));
+        }
+        Ok(())
+    }
+}
 
 impl Engine {
     async fn measure_picture_clocks(
@@ -223,14 +247,27 @@ impl Engine {
     ) -> Result<PictureClocks> {
         let requests = compiler_graph::picture_clock_requests(picture, sources, assets)?;
         let mut optional_budget = Duration::from_secs(3);
-        let mut clocks = BTreeMap::new();
+        let mut clocks = PictureClocks::default();
         for (input, (asset, stage)) in assets.iter().zip(staged).enumerate() {
             for (ordinal, stream) in sources
                 .iter()
                 .filter(|stream| stream.asset_id == asset.id)
                 .enumerate()
             {
-                let Some(&required) = requests.get(&(input, ordinal)) else {
+                let key = (input, ordinal);
+                let Some(&required) = requests.whole.get(&key) else {
+                    if let Some(windows) = requests.windows.get(&key) {
+                        let window_cadences = self
+                            .picture_window_cadences(
+                                (asset, stream),
+                                (stage, ordinal),
+                                windows,
+                                &remaining,
+                                cancel,
+                            )
+                            .await?;
+                        clocks.windows.extend(window_cadences);
+                    }
                     continue;
                 };
                 let budget = remaining()?;
@@ -305,7 +342,7 @@ impl Engine {
                     Err(error) => return Err(error),
                 };
                 cadence.verify_carrier(measured, stage.clock.offset_seconds().unwrap_or(0))?;
-                clocks.insert((input, ordinal), cadence);
+                clocks.whole.insert(key, cadence);
             }
         }
         Ok(clocks)

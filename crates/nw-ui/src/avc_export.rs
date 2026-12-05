@@ -4,13 +4,14 @@ use eframe::egui;
 use nw_domain::{
     avc_export::{
         Audio, Bitrate, ComputePolicy, Container, Crop, Detail, Encode, EncodeInput, GpuStage,
-        NvencProfile, NvidiaDeviceId, PictureLook, PictureTransform, Preset, RateMode, Resize,
-        ResizeAspect, Rotation, Strength, VideoCodec,
+        NvencProfile, NvidiaDeviceId, PictureAdjustment, PictureLook, PictureTransform, Preset,
+        RateMode, Resize, ResizeAspect, Rotation, Strength, VideoCodec,
     },
     mux::StreamKind,
     records::Asset,
-    time::Rational,
 };
+
+mod adjustment;
 
 pub(super) struct AvcUi {
     picture: Option<u32>,
@@ -23,6 +24,7 @@ pub(super) struct AvcUi {
     rate_mode: Option<RateMode>,
     preset: Preset,
     picture_transform: Option<PictureTransform>,
+    color_errors: [Option<String>; 4],
     compute: ComputeChoice,
     nvidia_profile: NvidiaProfileChoice,
     av1_qindex: String,
@@ -58,6 +60,7 @@ impl Default for AvcUi {
             rate_mode: None,
             preset: Preset::Balanced,
             picture_transform: None,
+            color_errors: Default::default(),
             compute: ComputeChoice::Auto,
             nvidia_profile: NvidiaProfileChoice::Fixed(NvencProfile::H264NvencCqp18),
             av1_qindex: String::new(),
@@ -349,7 +352,10 @@ impl WizApp {
                         ui,
                         picture,
                         (original("width", 4096), original("height", 2160)),
+                        &mut self.avc_export.color_errors,
                     );
+                } else {
+                    self.avc_export.color_errors = Default::default();
                 }
                 ui.small("Use a new .mp4 or .mkv destination.");
                 review = ui
@@ -364,65 +370,86 @@ impl WizApp {
             self.changed();
         }
         if review {
-            let quality = self.avc_export.rate_mode.is_none();
-            let quantized = self.avc_export.codec == VideoCodec::Mpeg4;
-            let mut settings = Encode {
-                video_stream: self.avc_export.picture.expect("Registered picture stream"),
-                container: container.expect("Reviewed destination extension"),
-                codec: self.avc_export.codec,
-                crf: (quality && !quantized).then_some(self.avc_export.crf),
-                quantizer: (quality && quantized).then_some(self.avc_export.quantizer),
-                bitrate: self.avc_export.rate_mode.map(|mode| Bitrate {
-                    average_kbps: self.avc_export.average_kbps,
-                    mode,
-                }),
-                preset: self.avc_export.preset,
-                audio: self
-                    .avc_export
-                    .audio
-                    .map_or(Audio::Drop {}, |stream_index| Audio::Aac {
-                        stream_index,
-                        bitrate_kbps: self.avc_export.bitrate,
-                    }),
-                picture: self.avc_export.picture_transform,
-                compute: match self.avc_export.compute {
-                    ComputeChoice::Auto => None,
-                    ComputeChoice::CpuOnly => Some(ComputePolicy::CpuOnly {}),
-                    ComputeChoice::RequireNvidia => None,
-                },
-            };
-            if let Some((device, profile)) = selected_nvidia {
-                settings = Encode {
-                    codec: profile.codec(),
-                    crf: None,
-                    quantizer: None,
-                    bitrate: None,
-                    preset: Preset::Balanced,
-                    audio: Audio::Drop {},
-                    picture: self.avc_export.nvidia_mirror.then_some(PictureTransform {
-                        flip_horizontal: true,
-                        ..PictureTransform::default()
-                    }),
-                    compute: Some(ComputePolicy::GpuRequired {
-                        device,
-                        stages: [GpuStage::Encode],
-                        profile,
-                    }),
-                    ..settings
-                };
-            }
-            let request = EncodeInput {
-                asset_id: source.id.clone(),
-                output: self.output.clone(),
-                settings,
-            };
-            self.query(
-                "media.encode",
-                serde_json::json!(request),
-                Action::Plan(self.generation),
+            self.review_video_encode(
+                source,
+                container.expect("Reviewed destination extension"),
+                selected_nvidia,
                 ui.ctx(),
             );
         }
+    }
+
+    fn review_video_encode(
+        &mut self,
+        source: &Asset,
+        container: Container,
+        selected_nvidia: Option<(NvidiaDeviceId, NvencProfile)>,
+        ctx: &egui::Context,
+    ) {
+        if selected_nvidia.is_none()
+            && let Some(error) = self.avc_export.color_errors.iter().flatten().next()
+        {
+            self.error = Some(error.clone());
+            return;
+        }
+        let quality = self.avc_export.rate_mode.is_none();
+        let quantized = self.avc_export.codec == VideoCodec::Mpeg4;
+        let mut settings = Encode {
+            video_stream: self.avc_export.picture.expect("Registered picture stream"),
+            container,
+            codec: self.avc_export.codec,
+            crf: (quality && !quantized).then_some(self.avc_export.crf),
+            quantizer: (quality && quantized).then_some(self.avc_export.quantizer),
+            bitrate: self.avc_export.rate_mode.map(|mode| Bitrate {
+                average_kbps: self.avc_export.average_kbps,
+                mode,
+            }),
+            preset: self.avc_export.preset,
+            audio: self
+                .avc_export
+                .audio
+                .map_or(Audio::Drop {}, |stream_index| Audio::Aac {
+                    stream_index,
+                    bitrate_kbps: self.avc_export.bitrate,
+                }),
+            picture: self.avc_export.picture_transform,
+            compute: match self.avc_export.compute {
+                ComputeChoice::Auto => None,
+                ComputeChoice::CpuOnly => Some(ComputePolicy::CpuOnly {}),
+                ComputeChoice::RequireNvidia => None,
+            },
+        };
+        if let Some((device, profile)) = selected_nvidia {
+            settings = Encode {
+                codec: profile.codec(),
+                crf: None,
+                quantizer: None,
+                bitrate: None,
+                preset: Preset::Balanced,
+                audio: Audio::Drop {},
+                picture: self.avc_export.nvidia_mirror.then_some(PictureTransform {
+                    flip_horizontal: true,
+                    ..PictureTransform::default()
+                }),
+                compute: Some(ComputePolicy::GpuRequired {
+                    device,
+                    stages: [GpuStage::Encode],
+                    profile,
+                }),
+                ..settings
+            };
+        }
+        let request = EncodeInput {
+            asset_id: source.id.clone(),
+            output: self.output.clone(),
+            settings,
+        };
+        self.query(
+            "media.encode",
+            serde_json::json!(request),
+            Action::Plan(self.generation),
+            ctx,
+        );
     }
 }
 
@@ -430,6 +457,7 @@ fn picture_controls(
     ui: &mut egui::Ui,
     picture: &mut PictureTransform,
     original: (u32, u32),
+    color_errors: &mut [Option<String>; 4],
 ) -> bool {
     let mut changed = false;
     let mut crop = picture.crop.is_some();
@@ -515,21 +543,46 @@ fn picture_controls(
         changed = true;
     }
     if let Some(look) = &mut picture.look {
-        changed |= look_controls(ui, look);
+        changed |= look_controls(ui, look, color_errors);
+    } else {
+        *color_errors = Default::default();
     }
     changed
 }
 
-fn look_controls(ui: &mut egui::Ui, look: &mut PictureLook) -> bool {
+fn look_controls(
+    ui: &mut egui::Ui,
+    look: &mut PictureLook,
+    errors: &mut [Option<String>; 4],
+) -> bool {
+    use PictureAdjustment::{Brightness, Contrast, Gamma, Saturation};
     let mut changed = false;
     ui.horizontal_wrapped(|ui| {
         changed |= ui.checkbox(&mut look.grayscale, "Grayscale").changed();
-        changed |= adjustment(ui, "Brightness", &mut look.brightness, 0.0, -1.0..=1.0);
-        changed |= adjustment(ui, "Contrast", &mut look.contrast, 1.0, 0.0..=3.0);
+        changed |= adjustment::control(
+            ui,
+            Brightness,
+            &mut look.brightness,
+            &mut errors[Brightness as usize],
+        );
+        changed |= adjustment::control(
+            ui,
+            Contrast,
+            &mut look.contrast,
+            &mut errors[Contrast as usize],
+        );
         ui.add_enabled_ui(!look.grayscale, |ui| {
-            changed |= adjustment(ui, "Saturation", &mut look.saturation, 1.0, 0.0..=3.0);
+            changed |= adjustment::control(
+                ui,
+                Saturation,
+                &mut look.saturation,
+                &mut errors[Saturation as usize],
+            );
         });
-        changed |= adjustment(ui, "Gamma", &mut look.gamma, 1.0, 0.1..=10.0);
+        if look.grayscale {
+            errors[Saturation as usize] = None;
+        }
+        changed |= adjustment::control(ui, Gamma, &mut look.gamma, &mut errors[Gamma as usize]);
     });
     ui.horizontal_wrapped(|ui| {
         egui::ComboBox::from_id_salt("avc-denoise")
@@ -582,31 +635,6 @@ fn look_controls(ui: &mut egui::Ui, look: &mut PictureLook) -> bool {
     changed
 }
 
-fn adjustment(
-    ui: &mut egui::Ui,
-    label: &str,
-    value: &mut Option<Rational>,
-    neutral: f64,
-    bounds: std::ops::RangeInclusive<f64>,
-) -> bool {
-    ui.label(label);
-    let mut scale = value.map_or(neutral, |value| {
-        value.numerator() as f64 / value.denominator() as f64
-    });
-    let changed = ui
-        .add(egui::DragValue::new(&mut scale).range(bounds).speed(0.01))
-        .changed();
-    if changed {
-        let numerator = (scale * 1000.0).round() as i64;
-        *value = if numerator == (neutral * 1000.0) as i64 {
-            None
-        } else {
-            Some(Rational::new(numerator, 1000).expect("Fixed UI precision denominator"))
-        };
-    }
-    changed
-}
-
 fn resize_dimension(ui: &mut egui::Ui, label: &str, value: &mut u32, maximum: u32) -> bool {
     let label = ui.label(label);
     let control = egui::DragValue::from_get_set(|number| {
@@ -635,4 +663,80 @@ fn dimension(
     ui.label(label);
     ui.add(egui::DragValue::new(value).range(range).speed(2.0))
         .changed()
+}
+
+#[cfg(test)]
+pub(super) fn exercise_exact_color_review(
+    app: &mut WizApp,
+    port: &crate::root_test_cases::Port,
+    ctx: &egui::Context,
+    source: &Asset,
+) {
+    use PictureAdjustment::{Brightness, Contrast, Gamma, Saturation};
+    use nw_domain::time::Rational;
+    use serde_json::json;
+
+    let parse = adjustment::parse;
+    assert_eq!(
+        parse("0.0625", Brightness).unwrap(),
+        parse("1/16", Brightness).unwrap()
+    );
+    assert_eq!(
+        parse("6.25e-2", Brightness).unwrap(),
+        parse("1/16", Brightness).unwrap()
+    );
+    assert_eq!(
+        parse(" −1/16 ", Brightness).unwrap(),
+        Some(Rational::new(-1, 16).unwrap())
+    );
+    for (text, field) in [
+        ("1/0", Brightness),
+        ("4/1", Contrast),
+        ("-1/3", Saturation),
+        ("1/100", Gamma),
+    ] {
+        assert!(parse(text, field).is_err());
+    }
+    assert_eq!(parse("", Gamma).unwrap(), None);
+    assert_eq!(parse("0", Brightness).unwrap(), Some(Rational::ZERO));
+    let threshold = "9223372036854775807/9223372036854775806";
+    assert!(parse(threshold, Brightness).is_err());
+
+    app.select_asset(source, ctx);
+    let original_output = std::mem::replace(&mut app.output, "/controller-unit/exact.mkv".into());
+    let original_controls = std::mem::take(&mut app.avc_export);
+    app.avc_export.picture = Some(2);
+    app.avc_export.picture_transform = Some(PictureTransform {
+        look: Some(PictureLook {
+            brightness: parse("1/16", Brightness).unwrap(),
+            contrast: parse("9/8", Contrast).unwrap(),
+            saturation: parse("1/3", Saturation).unwrap(),
+            gamma: parse("11/7", Gamma).unwrap(),
+            ..PictureLook::default()
+        }),
+        ..PictureTransform::default()
+    });
+    app.avc_export.color_errors[Brightness as usize] = parse("1/0", Brightness).err();
+    app.review_video_encode(source, Container::Matroska, None, ctx);
+    assert!(app.request_idle());
+    assert!(
+        app.error
+            .as_deref()
+            .is_some_and(|error| error.contains("Brightness"))
+    );
+    app.avc_export.color_errors[Brightness as usize] = None;
+    app.review_video_encode(source, Container::Matroska, None, ctx);
+    let request = port.complete(json!({}));
+    assert_eq!(request.command.id, "media.encode");
+    let look = &request.params["settings"]["picture"]["look"];
+    assert_eq!(look["brightness"], json!({"num": "1", "den": "16"}));
+    assert_eq!(look["contrast"], json!({"num": "9", "den": "8"}));
+    assert_eq!(look["saturation"], json!({"num": "1", "den": "3"}));
+    assert_eq!(look["gamma"], json!({"num": "11", "den": "7"}));
+    let input: EncodeInput = serde_json::from_value(request.params).unwrap();
+    input.settings.validate().unwrap();
+    app.receive(ctx);
+    app.error = None;
+    app.output = original_output;
+    app.avc_export = original_controls;
 }

@@ -326,6 +326,8 @@ impl Service {
                 return Ok(ControlFlow::Break(MediaDispatch::Deferred));
             }
             let prepared = (|| {
+                #[cfg(test)]
+                service.dispatch_fault(super::scheduler::FAIL_MEDIA_V1_START_READ)?;
                 let StoredJob::MediaV1(job) = service.store.inspect_execution(&job_id)? else {
                     return Err(DomainError::new("INVALID_RECORD", "Expected media job"));
                 };
@@ -345,8 +347,13 @@ impl Service {
             let Ok(_admission) = service.fresh_execution_admission() else {
                 return Ok(ControlFlow::Break(MediaDispatch::Deferred));
             };
-            let Some(plan) = prepared? else {
-                return Ok(ControlFlow::Break(MediaDispatch::Completed));
+            let plan = match prepared {
+                Ok(Some(plan)) => plan,
+                Ok(None) => return Ok(ControlFlow::Break(MediaDispatch::Completed)),
+                Err(error) if error.code == "STORAGE_ERROR" => {
+                    return Ok(ControlFlow::Break(MediaDispatch::RetryRead(error)));
+                }
+                Err(error) => return Err(error),
             };
             let job = service.store.update_media_job(&job_id, |job| {
                 if job.state != MediaJobState::Queued {

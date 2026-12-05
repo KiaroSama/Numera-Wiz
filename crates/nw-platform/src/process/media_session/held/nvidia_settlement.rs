@@ -1,7 +1,7 @@
 //! Keep the original NVIDIA reservation with its admitted native phase.
 
 use super::*;
-use crate::claims::NvidiaReservation;
+use crate::{claims::NvidiaReservation, process::launch_admission::NvidiaLateProof};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 pub(super) struct Custody {
@@ -82,21 +82,33 @@ impl Drop for Pending {
             return;
         };
         let id = phase.client.shared.id;
+        let proof = phase
+            .client
+            .shared
+            .launch_admission
+            .as_ref()
+            .and_then(launch_admission::OwnerLaunchAdmission::retain_nvidia_phase);
         phase.client.shared.cancel.cancel();
-        registry::uncertain(id);
-        if let Some(charge) = phase.custody.query_charge.as_mut()
-            && catch_unwind(AssertUnwindSafe(|| charge.mark_uncertain())).is_err()
-        {
+        let registry_charge_failed = registry::uncertain(id);
+        let charge_retained = phase.custody.query_charge.as_mut().is_none_or(|charge| {
+            catch_unwind(AssertUnwindSafe(|| charge.mark_uncertain())).is_ok()
+        });
+        if !charge_retained {
             tracing::error!(
                 session = id.get(),
                 "Retained NVIDIA query charge could not be marked"
             );
         }
+        let proof = if charge_retained && !registry_charge_failed {
+            proof
+        } else {
+            None
+        };
         // The user-wide reservation bounds this independent settlement
         // worker. A spawn failure leaves the marker and quarantine intact.
         if let Err(cause) = std::thread::Builder::new()
             .name("nw-nvidia-settlement".into())
-            .spawn(move || phase.settle_late())
+            .spawn(move || phase.settle_late(proof))
         {
             tracing::error!(session = id.get(), %cause, "Could not start retained NVIDIA settlement");
         }
@@ -104,17 +116,17 @@ impl Drop for Pending {
 }
 
 impl OwnedPhase {
-    fn settle_late(mut self) {
+    fn settle_late(mut self, proof: Option<NvidiaLateProof>) {
         let id = self.client.shared.id;
-        let closed = loop {
+        let (closed, registry_charge_released) = loop {
             // No new application admission or caller runtime is required.
             let _ = registry::reconcile();
             match self.client.take_finished() {
-                Some(Ok(done)) => break done.closed,
+                Some(Ok(done)) => break (done.closed, true),
                 Some(Err(SessionFailure {
                     settlement: Settlement::Closed(closed),
-                    ..
-                })) => break closed,
+                    cause,
+                })) => break (closed, cause.code != "SESSION_CHARGE_CALLBACK_FAILED"),
                 Some(Err(_)) => {
                     tracing::error!(
                         session = id.get(),
@@ -136,9 +148,10 @@ impl OwnedPhase {
             reservation,
             query_charge,
         } = self.custody;
-        if let Some(charge) = query_charge
-            && catch_unwind(AssertUnwindSafe(|| charge.release(&closed))).is_err()
-        {
+        let charge_released = query_charge.is_none_or(|charge| {
+            catch_unwind(AssertUnwindSafe(|| charge.release(&closed))).is_ok()
+        });
+        if !charge_released {
             tracing::error!(
                 session = id.get(),
                 "Retained NVIDIA query charge could not be released"
@@ -150,7 +163,15 @@ impl OwnedPhase {
             reservation.release(&closed).map(drop)
         };
         match removed {
-            Ok(()) => tracing::info!(session = id.get(), "Settled retained NVIDIA resources"),
+            Ok(()) => {
+                tracing::info!(session = id.get(), "Settled retained NVIDIA resources");
+                if registry_charge_released
+                    && charge_released
+                    && let Some(proof) = proof
+                {
+                    proof.prove();
+                }
+            }
             Err(cause) => tracing::error!(
                 session = id.get(),
                 code = %cause.code,

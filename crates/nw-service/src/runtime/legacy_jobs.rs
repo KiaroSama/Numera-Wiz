@@ -207,6 +207,8 @@ impl Service {
         pending: Pending,
     ) -> bool {
         let service = self.clone();
+        let late = required_nvidia
+            .then(|| Arc::new(nw_platform::process::NvidiaLateSettlement::default()));
         let outcome = match self.start_legacy_with_read_retry(&id, &token).await {
             Ok(Some(job)) => {
                 let observer_service = service.clone();
@@ -222,16 +224,23 @@ impl Service {
                 });
                 match service.engine() {
                     Ok(engine) => {
-                        if required_nvidia {
+                        if let Some(late) = late.as_ref() {
                             #[cfg(all(windows, target_arch = "x86_64"))]
                             {
-                                engine
-                                    .execute_nvidia_observed(&job.plan, token, &id, observer)
+                                service
+                                    .owner_launch_admission()
+                                    .with_nvidia_late_settlement(late.clone())
+                                    .scope(
+                                        engine.execute_nvidia_observed(
+                                            &job.plan, token, &id, observer,
+                                        ),
+                                    )
                                     .await
                                     .map(|_| ())
                             }
                             #[cfg(not(all(windows, target_arch = "x86_64")))]
                             {
+                                let _ = late;
                                 Err(nw_domain::avc_export::unavailable_gpu_route())
                             }
                         } else {
@@ -248,24 +257,49 @@ impl Service {
             Err(error) => Err(error),
         };
         service
-            .finish_legacy_outcome(id, required_nvidia, outcome, pending)
+            .finish_legacy_outcome(id, required_nvidia, outcome, pending, late.as_deref())
             .await
     }
     async fn finish_legacy_outcome(
         self: &Arc<Self>,
         id: String,
         required_nvidia: bool,
-        outcome: Result<()>,
+        mut outcome: Result<()>,
         pending: Pending,
+        late: Option<&nw_platform::process::NvidiaLateSettlement>,
     ) -> bool {
+        let mut recovered = false;
+        if let Some(late) = late
+            && outcome
+                .as_ref()
+                .is_err_and(|error| error.code == "SESSION_SETTLEMENT_UNCERTAIN")
+            && late.has_retained()
+            && self.hold_late_nvidia_quarantine().await
+            && late.wait().await
+        {
+            // The dispatcher retains its only permit until this exact job settles.
+            recovered = true;
+            outcome = Err(DomainError::new(
+                "PROCESS_FAILED",
+                "NVIDIA execution failed before late process settlement was confirmed",
+            ));
+        }
         let uncertain = outcome
             .as_ref()
             .is_err_and(scheduler::process_lifetime_uncertain);
         if uncertain {
             self.quarantine_execution_async().await;
         }
-        self.finish_joined_legacy(id, required_nvidia, outcome, uncertain, pending)
+        let settled = self
+            .finish_joined_legacy(id, required_nvidia, outcome, uncertain, pending)
             .await;
+        if recovered {
+            if !settled || !self.release_late_nvidia_quarantine().await {
+                self.quarantine_execution_async().await;
+                return true;
+            }
+            self.request_dispatch_recovery();
+        }
         uncertain
     }
     pub(super) fn cancel_revoked(&self) -> Result<()> {
@@ -372,6 +406,7 @@ pub(super) async fn exercise_process_quarantine() {
                 false,
                 Err(failure.clone()),
                 Pending(service.pending.clone()),
+                None,
             )
             .await;
         assert_eq!(joined, uncertain);

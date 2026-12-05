@@ -280,6 +280,7 @@ async fn authenticate(State(auth): State<Auth>, mut request: Request, next: Next
     let work = Arc::new(work);
     if credential_post {
         request.extensions_mut().insert(work.clone());
+        request.extensions_mut().insert(expires);
     }
     bounded_response(
         next.run(request),
@@ -494,15 +495,23 @@ async fn health(State(owner): State<Arc<Owner>>) -> Json<Value> {
         json!({"product":"Numera Wiz","epoch":owner.record.epoch,"root_id":owner.record.root_id,"build":owner.record.build,"registry":owner.record.registry,"ui_source":crate::web_assets::UI_SOURCE}),
     )
 }
-async fn credential(
+pub(super) async fn credential(
     State(owner): State<Arc<Owner>>,
     axum::Extension(work): axum::Extension<Arc<Work>>,
+    axum::Extension(expires): axum::Extension<tokio::time::Instant>,
     Json(input): Json<nw_domain::access::CredentialInput>,
 ) -> Response {
     match scoped_auth::credential_worker(work, move || {
         // A timed-out handler can leave its blocking worker running. Keep the
         // listener guard here so retirement cannot race an admitted issuance.
         let public = input.port.map(|_| owner.public.blocking_lock());
+        if tokio::time::Instant::now() >= expires {
+            return failure(
+                StatusCode::REQUEST_TIMEOUT,
+                "REQUEST_TIMEOUT",
+                "Bounded request deadline exceeded",
+            );
+        }
         if let Some(port) = input.port
             && !public
                 .as_ref()

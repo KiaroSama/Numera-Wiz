@@ -13,6 +13,7 @@ use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 
 const GENERATION_RECORD_LIMIT: u64 = 49_000;
+const MEDIA_V1_CANCEL_ROWS: u64 = 2;
 const PUBLICATION_RECORD_LIMIT: usize = 4096;
 
 fn valid_key(key: &str) -> Result<()> {
@@ -32,7 +33,17 @@ pub(crate) fn record_quota(
     if table.get(key).map_err(storage)?.is_some() {
         return Ok(());
     }
-    if table.len().map_err(storage)? >= GENERATION_RECORD_LIMIT {
+    let records = table.len().map_err(storage)?;
+    let maximum_reserved = MEDIA_V1_CANCEL_ROWS * nw_domain::media_execution::MAX_QUEUE as u64;
+    let pending_media =
+        if key.starts_with("receipt/") || records >= GENERATION_RECORD_LIMIT - maximum_reserved {
+            crate::media_execution::pending_cancel_receipts(table)?
+        } else {
+            0
+        };
+    if records.saturating_add(MEDIA_V1_CANCEL_ROWS * pending_media as u64)
+        >= GENERATION_RECORD_LIMIT
+    {
         return Err(DomainError::new(
             "RESOURCE_LIMIT",
             "Generation record headroom exhausted",
@@ -83,7 +94,7 @@ pub(crate) fn record_quota(
     ] {
         if key.starts_with(prefix) {
             let mut count = if prefix == "receipt/" {
-                legacy_cancel::pending_count(table)?
+                legacy_cancel::pending_count(table)? + pending_media
             } else {
                 0
             };

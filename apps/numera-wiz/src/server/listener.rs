@@ -84,6 +84,7 @@ fn idle_elapsed(last_used: &SyncMutex<Instant>, now: Instant, busy: bool) -> boo
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::AtomicBool;
     use tokio::io::AsyncWriteExt;
 
     const EXISTING_TOKEN_FILE: &[u8] = b"existing private file";
@@ -130,6 +131,135 @@ mod tests {
             conflict.notify_one();
         }
         response
+    }
+
+    async fn refuse_fixture_pairing(
+        State(refuse): State<Arc<AtomicBool>>,
+        request: Request,
+        next: Next,
+    ) -> Response {
+        if request.uri().path() == "/internal/pair" && refuse.swap(false, Ordering::AcqRel) {
+            return failure(
+                StatusCode::CONFLICT,
+                "BROWSER_PAIRING_UNAVAILABLE",
+                "Fixture refused browser pairing",
+            );
+        }
+        next.run(request).await
+    }
+
+    async fn launcher_pairing_failure(
+        owner: &Owner,
+        refuse: &AtomicBool,
+        public_port: u16,
+        data: &std::path::Path,
+    ) {
+        let client = || {
+            crate::client::NativeClient::for_test_owner(owner.record.clone(), None, false).unwrap()
+        };
+        let bound = Duration::from_secs(10);
+        refuse.store(true, Ordering::Release);
+        let error = tokio::time::timeout(
+            bound,
+            serve_browser_until(
+                client(),
+                public_port,
+                None,
+                "browser".into(),
+                true,
+                std::future::pending::<()>(),
+            ),
+        )
+        .await
+        .unwrap()
+        .unwrap_err()
+        .downcast::<nw_domain::DomainError>()
+        .unwrap();
+        assert_eq!(error.code, "BROWSER_PAIRING_UNAVAILABLE");
+        assert!(owner.leases.lock().await.is_empty());
+        assert!(!refuse.load(Ordering::Acquire));
+
+        let target = data.join("paired setup token");
+        let origin = format!("http://127.0.0.1:{public_port}");
+        refuse.store(true, Ordering::Release);
+        tokio::time::timeout(
+            bound,
+            serve_browser_until(
+                client(),
+                public_port,
+                Some(target.clone()),
+                "browser".into(),
+                true,
+                async {
+                    assert!(owner.leases.lock().await.values().any(|lease| lease.public));
+                    assert!(!refuse.load(Ordering::Acquire));
+                    let bytes = nw_platform::security::read_private(&target, 128).unwrap();
+                    let bearer = std::str::from_utf8(&bytes).unwrap();
+                    assert!(
+                        owner
+                            .service
+                            .authenticate_at(bearer, Some(&origin), false)
+                            .is_ok()
+                    );
+                },
+            ),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert!(target.is_file());
+        assert!(owner.leases.lock().await.is_empty());
+    }
+
+    async fn verify_expired_credential(owner: &Arc<Owner>, port: u16) {
+        let rows = || {
+            owner
+                .service
+                .store
+                .rows::<Value>("credential/", 10000)
+                .unwrap()
+        };
+        let before = rows();
+        let public = owner.public.lock().await;
+        let permit = owner.slots.clone().try_acquire_owned().unwrap();
+        let bound = Duration::from_secs(5);
+        let work = http_routes::admit_work(
+            owner,
+            &owner.stop,
+            permit,
+            true,
+            tokio::time::Instant::now() + bound,
+        )
+        .await
+        .ok()
+        .unwrap();
+        let issued = http_routes::credential(
+            State(owner.clone()),
+            axum::Extension(Arc::new(work)),
+            axum::Extension(tokio::time::Instant::now()),
+            Json(nw_domain::access::CredentialInput {
+                profile: "browser".into(),
+                port: Some(port),
+                expected_principal: None,
+            }),
+        );
+        tokio::pin!(issued);
+        std::future::poll_fn(|cx| {
+            assert!(std::future::Future::poll(issued.as_mut(), cx).is_pending());
+            std::task::Poll::Ready(())
+        })
+        .await;
+        drop(public);
+        let response = tokio::time::timeout(bound, issued).await.unwrap();
+        assert_eq!(response.status(), StatusCode::REQUEST_TIMEOUT);
+        let payload = axum::body::to_bytes(response.into_body(), 512)
+            .await
+            .unwrap();
+        assert_eq!(
+            serde_json::from_slice::<Value>(&payload).unwrap()["error"]["code"],
+            "REQUEST_TIMEOUT"
+        );
+        assert_eq!(rows(), before);
     }
 
     async fn launcher_token_failures(
@@ -319,6 +449,7 @@ mod tests {
         .unwrap();
         let issuance_fault = Arc::new(SyncMutex::new(None));
         let lease_conflict = Arc::new(tokio::sync::Notify::new());
+        let refuse_pairing = Arc::new(AtomicBool::new(false));
         let private_routes = router(owner.clone(), private_port, owner.stop.clone(), None)
             .layer(middleware::from_fn_with_state(
                 issuance_fault.clone(),
@@ -327,6 +458,10 @@ mod tests {
             .layer(middleware::from_fn_with_state(
                 lease_conflict.clone(),
                 observe_lease_conflict,
+            ))
+            .layer(middleware::from_fn_with_state(
+                refuse_pairing.clone(),
+                refuse_fixture_pairing,
             ));
         let task = tokio::spawn(async move {
             axum::serve(private, private_routes).await.unwrap();
@@ -448,6 +583,8 @@ mod tests {
         let old = issued["bearer"].as_str().unwrap();
         assert!(service.authenticate_at(old, Some(&origin), true).is_ok());
         launcher_token_failures(&owner, &issuance_fault, public_port, &data, old).await;
+        launcher_pairing_failure(&owner, &refuse_pairing, public_port, &data).await;
+        verify_expired_credential(&owner, public_port).await;
 
         let expired = Instant::now() - Duration::from_secs(16);
         *clock.lock().unwrap() = expired;

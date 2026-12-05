@@ -235,7 +235,7 @@ impl Service {
         outcome: Result<()>,
         uncertain: bool,
         pending: Pending,
-    ) {
+    ) -> bool {
         self.finish_joined(
             id,
             JoinedKind::Legacy { required_nvidia },
@@ -243,7 +243,7 @@ impl Service {
             uncertain,
             pending,
         )
-        .await;
+        .await
     }
 
     async fn finish_joined(
@@ -253,7 +253,7 @@ impl Service {
         outcome: Result<()>,
         uncertain: bool,
         pending: Pending,
-    ) {
+    ) -> bool {
         let entry = Arc::new(JoinedMediaSettlement {
             id,
             kind,
@@ -269,12 +269,13 @@ impl Service {
                 .await
                 .map_err(|error| DomainError::new("WORKER_FAILED", error.to_string()))
                 .flatten();
+            let settled = result.is_ok();
             let retry = result.as_ref().is_err_and(retryable);
             if let Err(error) = result {
                 tracing::error!(code=%error.code, job_id=%entry.id, "Joined execution settlement failed");
             }
             if self.release_joined_worker(&entry, retry) {
-                break;
+                return settled;
             }
             tokio::time::sleep(delay).await;
             delay = delay.saturating_mul(2).min(MAX_RETRY_DELAY);

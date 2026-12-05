@@ -1,9 +1,11 @@
 //! A worker may query only the exact live FFmpeg process already owned here.
 #[cfg(test)]
 mod cases;
+#[cfg(feature = "wddm-preflight")]
+use super::OutputReader;
 use super::{Handle, OwnedChild, Result, error, failure, last_code};
 #[cfg(feature = "wddm-preflight")]
-use super::{OutputReader, held};
+use crate::process::media_session::held;
 #[cfg(feature = "wddm-preflight")]
 use crate::process::wddm_probe::{BUDGET_ARGUMENT, ProbeIdentity, WORKER_MODE};
 #[cfg(test)]
@@ -28,6 +30,7 @@ impl OwnedChild {
         program: &Path,
         pin: &held::ExecutablePin,
         device: NvidiaDeviceId,
+        check_cancelled: &dyn Fn() -> Result<()>,
     ) -> Result<(ProbeIdentity, OutputReader, OutputReader)> {
         pin.revalidate()?;
         let creation = source.duplicate_query_input(&mut self.query_input)?;
@@ -41,7 +44,8 @@ impl OwnedChild {
             identity.nonce.clone(),
             BUDGET_ARGUMENT.into(),
         ];
-        let (stdout, stderr) = self.launch_with_input(program, &args, None, Some(pin))?;
+        let (stdout, stderr) =
+            self.launch_with_input(program, &args, None, Some(pin), check_cancelled)?;
         Ok((identity, stdout, stderr))
     }
 

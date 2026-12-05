@@ -15,6 +15,8 @@ use std::{collections::BTreeMap, fs, fs::File, io::Read, path::Path};
 #[path = "owner_case_inputs/packaged_nvdec.rs"]
 mod packaged_nvdec;
 pub(crate) use packaged_nvdec::binding as packaged_nvdec_binding;
+#[path = "owner_case_inputs/av1_review.rs"]
+pub(crate) mod av1_review;
 #[path = "owner_case_inputs/hevc_main10_review.rs"]
 pub(crate) mod hevc_main10_review;
 #[path = "owner_case_inputs/hevc_main8_review.rs"]
@@ -24,6 +26,8 @@ pub(crate) mod packaged_nvenc;
 
 pub(crate) const FILE: &str = "owner-qualification-inputs.json";
 pub(crate) const MAX_INPUT_BYTES: usize = 16 * 1024;
+pub(crate) const PRODUCT_SUMMARY_EPOCH: &str = "product_plan_preparation_version";
+pub(crate) const COMPACT_PRODUCT_SUMMARY: u64 = 2;
 const MAX_FIXTURE_MANIFEST_BYTES: usize = 128 * 1024;
 pub(crate) const DESKTOP_CPU_CASE: &str = "application_desktop_startup_cpu_baseline";
 pub(crate) const DESKTOP_CPU_INPUT: &str = "desktop_startup_cpu_baseline";
@@ -123,6 +127,43 @@ fn selected<'a>(rows: &'a [Value], id: &str) -> Result<&'a Value> {
         .with_context(|| format!("Missing owner case input {id}"))?;
     ensure!(matching.next().is_none(), "Repeated owner case input {id}");
     Ok(entry)
+}
+
+fn product_summary_version(fixtures: &Value) -> Result<u64> {
+    match fixtures.get(PRODUCT_SUMMARY_EPOCH) {
+        None => Ok(1),
+        Some(version) if version.as_u64() == Some(COMPACT_PRODUCT_SUMMARY) => {
+            Ok(COMPACT_PRODUCT_SUMMARY)
+        }
+        Some(_) => anyhow::bail!("Unknown prepared owner product summary version"),
+    }
+}
+
+fn prepared_product_row<'a>(inputs: &'a Value, case: &str) -> Result<(&'a Value, &'a Value)> {
+    let preparation = &inputs["product_plan_preparation"];
+    let rows = preparation["prepared_cases"]
+        .as_array()
+        .context("Missing prepared product case inventory")?;
+    let row = selected(rows, case)?;
+    let scope = match preparation
+        .get("schema_version")
+        .map_or(Some(1), Value::as_u64)
+    {
+        Some(1) => &row["scope"],
+        Some(COMPACT_PRODUCT_SUMMARY) => {
+            ensure!(
+                preparation["case_status"] == "owner_run_pending",
+                "The compact owner product inventory must be pending"
+            );
+            &preparation["case_scope"]
+        }
+        Some(_) => anyhow::bail!("Unknown prepared owner product summary version"),
+    };
+    ensure!(
+        scope == "packaged_application",
+        "The prepared owner product scope differs"
+    );
+    Ok((row, scope))
 }
 
 fn product_case<'a>(policy: &'a Value, case_id: &str, backend: &str) -> Result<&'a Value> {
@@ -250,6 +291,11 @@ fn build_preparation(
     fixtures: &Value,
     preparation: Preparation,
 ) -> Result<Value> {
+    let summary_version = product_summary_version(fixtures)?;
+    ensure!(
+        summary_version == 1 || matches!(preparation, Preparation::DesktopCpuV1),
+        "The compact owner product summary needs the current input document"
+    );
     let mut document = case_inputs(candidate, bundle, fixtures, true)?;
     let policy = decode_json(CASE_POLICY)?;
     let cases = &PACKAGED_NVDEC_CASES;
@@ -289,7 +335,7 @@ fn build_preparation(
             .retain(|case| case != packaged_nvenc::CASE);
         document[packaged_nvenc::INPUT] = nvenc;
     }
-    let mut hevc_products = Vec::new();
+    let mut encode_products = Vec::new();
     if matches!(preparation, Preparation::DesktopCpuV1) {
         let prepared = desktop_cpu_input(&document, &policy)?;
         document[DESKTOP_CPU_INPUT] = prepared;
@@ -300,7 +346,7 @@ fn build_preparation(
         let cpu = &document["cpu_reference"]["input"];
         let hevc_proof = fixtures.get(hevc_main8_review::CORPUS_FIELD);
         if let Some(epoch) = fixtures.get(hevc_main8_review::PRODUCT_EPOCH) {
-            hevc_products.push(hevc_main8_review::prepare_product(
+            encode_products.push(hevc_main8_review::prepare_product(
                 &policy,
                 &cpu["identities"],
                 &cpu["fixture"],
@@ -323,7 +369,7 @@ fn build_preparation(
                 "The HEVC Main10 product input requires the versioned Main8 input"
             );
             let identities = &document["cpu_reference"]["input"]["identities"];
-            hevc_products.push(hevc_main10_review::prepare_product(
+            encode_products.push(hevc_main10_review::prepare_product(
                 &policy,
                 identities,
                 fixtures,
@@ -340,8 +386,36 @@ fn build_preparation(
             document[hevc_main10_review::INPUT] = supplemental;
         }
     }
+    if summary_version == COMPACT_PRODUCT_SUMMARY {
+        ensure!(
+            encode_products.len() == 2,
+            "The compact owner product summary needs both protected HEVC product inputs"
+        );
+    }
+    for control in av1_review::CONTROLS {
+        if !control.present(fixtures) {
+            continue;
+        }
+        ensure!(
+            summary_version == COMPACT_PRODUCT_SUMMARY && av1_review::MAIN8.present(fixtures),
+            "The AV1 product inputs require the compact summary and the Main8 control"
+        );
+        encode_products.push(av1_review::prepare_product(
+            control,
+            &policy,
+            &document["cpu_reference"]["input"]["identities"],
+            fixtures,
+            fixtures
+                .get(control.corpus_field)
+                .context("Missing the protected AV1 CPU mirror")?,
+        )?);
+        document["unresolved_product_input_ids"]
+            .as_array_mut()
+            .context("Missing unresolved owner case IDs")?
+            .retain(|case| case != control.case_id);
+    }
     document["product_plan_preparation"] =
-        product_plan_preparation(&document, &policy, cases, &hevc_products)?;
+        product_plan_preparation(&document, &policy, cases, &encode_products, summary_version)?;
     document[NATIVE_FRAME_INPUT] = native_frame_input(&document)?;
     Ok(document)
 }
@@ -415,7 +489,8 @@ fn product_plan_preparation(
     document: &Value,
     policy: &Value,
     nvdec_cases: &[PackagedNvdecCase],
-    hevc_products: &[PreparedEncode],
+    encode_products: &[PreparedEncode],
+    summary_version: u64,
 ) -> Result<Value> {
     let mut entries = ["cpu_reference", GPU_REJECTION_INPUT]
         .map(|section| {
@@ -440,7 +515,7 @@ fn product_plan_preparation(
     if let Some(prepared) = document.get(DESKTOP_CPU_INPUT) {
         entries.push((&prepared["input"]["policy"], prepared, None));
     }
-    for prepared in hevc_products {
+    for prepared in encode_products {
         entries.push((
             product_case(policy, prepared.case, "nvidia-nvenc")?,
             &prepared.binding,
@@ -459,19 +534,24 @@ fn product_plan_preparation(
             recipes.insert(case, recipe).is_none(),
             "A prepared product case appears twice"
         );
-        let mut row = json!({
-            "id":case,"required":policy["required"],"suite":policy["suite"],
-            "platform":policy["platform"],"surface":policy["surface"],"backend":policy["backend"],
-            "scope":policy["scope"],"input_sha256":prepared["input_sha256"],
-        });
-        if matches!(case, hevc_main8_review::CASE | hevc_main10_review::CASE) {
-            row["status"] = prepared["status"].clone();
-        }
+        let row = if summary_version == COMPACT_PRODUCT_SUMMARY {
+            json!({"id":case,"input_sha256":prepared["input_sha256"]})
+        } else {
+            let mut row = json!({
+                "id":case,"required":policy["required"],"suite":policy["suite"],
+                "platform":policy["platform"],"surface":policy["surface"],"backend":policy["backend"],
+                "scope":policy["scope"],"input_sha256":prepared["input_sha256"],
+            });
+            if matches!(case, hevc_main8_review::CASE | hevc_main10_review::CASE) {
+                row["status"] = prepared["status"].clone();
+            }
+            row
+        };
         prepared_cases.push(row);
     }
     let identities = &document["cpu_reference"]["input"]["identities"];
     let mut preparation = json!({
-        "schema_version":1,"scope":"owner_gpu_product_qualification_preparation",
+        "schema_version":summary_version,"scope":"owner_gpu_product_qualification_preparation",
         "case_policy_sha256":identities["product_case_policy_sha256"],
         "identities":{
             "application_sha256":identities["application_sha256"],
@@ -483,9 +563,10 @@ fn product_plan_preparation(
         },
         "prepared_cases":prepared_cases,
     });
-    // Current archives use the copy already bound by the CPU reference.
-    // Older archives retain their duplicate policy digest for exact replay.
-    if hevc_products
+    if summary_version == COMPACT_PRODUCT_SUMMARY {
+        preparation["case_scope"] = json!("packaged_application");
+        preparation["case_status"] = json!("owner_run_pending");
+    } else if encode_products
         .iter()
         .any(|prepared| prepared.case == hevc_main10_review::CASE)
     {
@@ -649,10 +730,14 @@ pub(crate) fn verify(
         (fixtures.get(hevc_main8_review::CORPUS_FIELD).is_none()
             && fixtures.get(hevc_main8_review::PRODUCT_EPOCH).is_none()
             && fixtures.get(hevc_main10_review::CORPUS_FIELD).is_none()
-            && fixtures.get(hevc_main10_review::PRODUCT_EPOCH).is_none())
+            && fixtures.get(hevc_main10_review::PRODUCT_EPOCH).is_none()
+            && !av1_review::CONTROLS
+                .iter()
+                .any(|control| control.present(&fixtures))
+            && fixtures.get(PRODUCT_SUMMARY_EPOCH).is_none())
             || (document.get("product_plan_preparation").is_some()
                 && document.get(DESKTOP_CPU_INPUT).is_some()),
-        "A current HEVC CPU control requires the current prepared case document"
+        "A current owner control requires the current prepared case document"
     );
     let expected = if document.get("product_plan_preparation").is_some() {
         let current = document.get(DESKTOP_CPU_INPUT).is_some();

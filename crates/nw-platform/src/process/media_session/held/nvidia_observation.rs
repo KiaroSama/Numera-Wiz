@@ -11,7 +11,10 @@ use crate::{
     },
 };
 use nw_domain::{avc_export::NvidiaBinding, execution::DeadlinePolicy};
-use std::ffi::OsStr;
+use std::{
+    ffi::OsStr,
+    panic::{AssertUnwindSafe, catch_unwind},
+};
 
 const OUTPUT_LIMIT: usize = 4096;
 const MAX_EXECUTABLE_BYTES: u64 = 16 * 1024 * 1024;
@@ -26,6 +29,59 @@ impl SessionCharge for QueryCharge {
 }
 
 type ReservationCharge = (crate::claims::NvidiaReservation, Box<dyn SessionCharge>);
+
+struct Unsubmitted(Option<ReservationCharge>);
+
+impl Unsubmitted {
+    fn into_parts(mut self) -> Result<ReservationCharge> {
+        self.0.take().ok_or_else(|| {
+            error(
+                "SESSION_STATE_FAILED",
+                "The unsubmitted NVIDIA reservation is missing",
+            )
+        })
+    }
+}
+
+impl Drop for Unsubmitted {
+    fn drop(&mut self) {
+        let Some((reservation, mut charge)) = self.0.take() else {
+            return;
+        };
+        if catch_unwind(AssertUnwindSafe(|| charge.mark_uncertain())).is_err() {
+            tracing::error!("The unsubmitted NVIDIA charge could not be marked");
+        }
+        if let Err(cause) = std::thread::Builder::new()
+            .name("nw-nvidia-unsubmitted".into())
+            .spawn(move || match reservation.discard_unsubmitted() {
+                Ok(()) => {
+                    if catch_unwind(AssertUnwindSafe(|| {
+                        charge.release(&ClosedSession::empty(SessionId(0)));
+                    }))
+                    .is_err()
+                    {
+                        tracing::error!("The unsubmitted NVIDIA charge could not be released");
+                    }
+                }
+                Err(cause) => tracing::error!(
+                    code = %cause.code,
+                    "Could not remove the unsubmitted NVIDIA marker"
+                ),
+            })
+        {
+            tracing::error!(%cause, "Could not start unsubmitted NVIDIA settlement");
+        }
+    }
+}
+
+async fn prepare_reserved_custody<T>(
+    parts: ReservationCharge,
+    prepare: impl std::future::Future<Output = T>,
+) -> Result<(ReservationCharge, T)> {
+    let custody = Unsubmitted(Some(parts));
+    let prepared = prepare.await;
+    Ok((custody.into_parts()?, prepared))
+}
 
 async fn prepare_query(
     args: [String; 3],
@@ -111,6 +167,7 @@ async fn checked_invocation(
 ) -> Result<SeekableInvocationSpec> {
     let token = cancel.child_token();
     let worker_token = token.clone();
+    let _cancel_worker = token.drop_guard();
     let work = tokio::task::spawn_blocking(move || {
         let os_program = system_nvidia_smi().map_err(|_| unavailable())?;
         let system = os_program.parent().ok_or_else(unavailable)?;
@@ -142,7 +199,6 @@ async fn checked_invocation(
     });
     let outcome =
         tokio::time::timeout(SessionPolicy::byte_fixture().preparation_deadline(), work).await;
-    token.cancel();
     if cancel.is_cancelled() {
         return Err(error("CANCELLED", "Device observation cancelled"));
     }
@@ -183,7 +239,9 @@ impl MediaProcessSession {
         cancel: CancellationToken,
     ) -> Result<ReservationCharge> {
         let args = device_arguments(expected.device.as_str());
-        let (preparation, policy) = match prepare_query(args, &cancel).await {
+        let ((reservation, charge), prepared) =
+            prepare_reserved_custody((reservation, charge), prepare_query(args, &cancel)).await?;
+        let (preparation, policy) = match prepared {
             Ok(prepared) => prepared,
             Err(failure) => {
                 return abandon_before_run(

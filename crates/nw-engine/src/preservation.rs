@@ -45,6 +45,17 @@ struct StreamDigest {
     last_pts: Option<Rational>,
     last_end: Option<Rational>,
     irregular_clock: bool,
+    missing_presentation: bool,
+}
+
+impl StreamDigest {
+    fn same_complete_presentation(&self, other: &Self) -> bool {
+        !self.missing_presentation
+            && !other.missing_presentation
+            && self.first.is_some()
+            && self.packets == other.packets
+            && self.presentation.clone().finalize() == other.presentation.clone().finalize()
+    }
 }
 
 /// Frame one bounded ffprobe JSON object at a time, including nested side data.
@@ -175,6 +186,7 @@ impl Ledger {
             .bytes
             .checked_add(size)
             .ok_or_else(|| invalid("Packet byte count overflow"))?;
+        stream.missing_presentation |= pts.is_none();
         if let Some(pts) = pts {
             stream.presentation.update(pts.numerator().to_be_bytes());
             stream.presentation.update(pts.denominator().to_be_bytes());
@@ -595,11 +607,9 @@ pub(super) async fn verify(
                 .as_ref()
                 .is_some_and(|burn| burn.video_stream == stream.index)
         {
-            let same_clock = left.zip(right).is_some_and(|(left, right)| {
-                left.first.is_some()
-                    && left.packets == right.packets
-                    && left.presentation.clone().finalize() == right.presentation.clone().finalize()
-            });
+            let same_clock = left
+                .zip(right)
+                .is_some_and(|(left, right)| left.same_complete_presentation(right));
             if !same_clock {
                 return Err(invalid(
                     "Rendered caption video does not preserve the original frame presentation sequence",
@@ -702,82 +712,17 @@ pub(super) async fn verify(
 }
 
 #[cfg(test)]
+mod packet_regressions;
+
+#[cfg(test)]
 mod tests {
     use super::*;
-    fn ledger() -> Ledger {
-        Ledger {
-            records: ProbeRecords::new(b"{\"packets\":["),
-            clocks: [(0, Rational::new(1, 1000).unwrap())].into(),
-            streams: BTreeMap::new(),
-            window: None,
-            shift: Rational::ZERO,
-        }
-    }
+
     #[test]
     fn packet_json_is_incremental_bounded_and_complete() {
-        let text = format!(
-            r#"{{"packets":[{{"stream_index":0,"pts":-1,"dts":-2,"duration":10,"size":"12","flags":"K__","data_hash":"SHA256:{}","side_data_list":[{{"side_data_type":"a}}b\\\"c"}}]}}]}}"#,
-            "a".repeat(64)
-        );
-        for width in [1, 2, 7, 8192] {
-            let mut parser = ledger();
-            for chunk in text.as_bytes().chunks(width) {
-                parser.feed(chunk).unwrap();
-            }
-            parser.finish().unwrap();
-            assert_eq!(parser.streams[&0].packets, 1);
-        }
-        let mut parser = ledger();
-        parser.feed(b"{\"packets\":[{").unwrap();
-        assert!(parser.finish().is_err());
-        assert_eq!(
-            parser.feed(&vec![b' '; 65536]).unwrap_err().code,
-            "RESOURCE_LIMIT"
-        );
-        let mut parser = ledger();
-        assert!(parser.feed(b"{\"packets\":[{},]}").is_err());
-        let mut parser = ProbeRecords::new(b"{\"frames\":[");
-        let recording = br#"{"frames":[{"stream_index":0,"pts":503,"side_data_list":[{"timecodes":[{"value":"01:02:03:04"}]}]}]}"#;
-        let mut frames = Vec::new();
-        for chunk in recording.chunks(3) {
-            parser
-                .feed(chunk, |frame| {
-                    frames.push(frame);
-                    Ok(())
-                })
-                .unwrap();
-        }
-        parser.finish().unwrap();
-        assert_eq!(frames[0]["pts"], 503);
-
-        let reviewed = json!({
-            "width":1920, "height":1080, "sample_aspect_ratio":"1:1",
-            "pix_fmt":"yuv420p", "interlaced_frame":0, "color_range":"tv",
-            "color_space":"bt709", "color_primaries":"bt709", "color_transfer":"bt709"
-        });
-        let layout = crate::avc_export::NvencFrameLayout::from_reviewed(&reviewed).unwrap();
-        assert!(layout.matches(&reviewed));
-        crate::avc_export::exercise_h264_nvenc_readback();
-        for (field, changed) in [
-            ("width", json!(1280)),
-            ("height", json!(720)),
-            ("sample_aspect_ratio", json!("2:1")),
-            ("pix_fmt", json!("yuv420p10le")),
-            ("interlaced_frame", json!(1)),
-            ("color_range", json!("pc")),
-            ("color_space", json!("bt2020nc")),
-            ("color_primaries", json!("bt2020")),
-            ("color_transfer", json!("smpte2084")),
-            ("color_transfer", Value::Null),
-        ] {
-            let mut altered = reviewed.clone();
-            altered[field] = changed;
-            assert!(
-                !layout.matches(&altered),
-                "Changed NVENC frame field {field}"
-            );
-        }
+        packet_regressions::records_are_bounded_and_complete();
     }
+
     #[test]
     fn packet_clock_comparison_uses_exact_rationals() {
         assert_eq!(

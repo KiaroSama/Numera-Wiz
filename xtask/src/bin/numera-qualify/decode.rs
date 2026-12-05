@@ -1,7 +1,10 @@
 //! Fixed NVDEC/CPU decode comparison and native application admission checks.
 pub(super) use crate::preflight_contract::{HEIGHT, WIDTH};
 use crate::{
-    owner_case_inputs::{hevc_main8_review, hevc_main10_review},
+    owner_case_inputs::{
+        COMPACT_PRODUCT_SUMMARY, PRODUCT_SUMMARY_EPOCH, av1_review, hevc_main8_review,
+        hevc_main10_review,
+    },
     preflight_contract::{DECODE_CASES, FRAMES},
     windows::{hash_bytes, hash_file, read_document, run, run_app},
 };
@@ -16,6 +19,8 @@ use std::{
 };
 use tokio_util::sync::CancellationToken;
 
+#[path = "decode/av1_cpu_control.rs"]
+mod av1_cpu_control;
 #[path = "decode/hevc_cpu_control.rs"]
 mod hevc_cpu_control;
 
@@ -262,6 +267,7 @@ pub(super) async fn prepare(
     let mut fixtures = Vec::with_capacity(CASES.len());
     let mut hevc_main8_proof = None;
     let mut hevc_main10_proof = None;
+    let mut av1_proofs = av1_review::CONTROLS.map(|_| None);
     for case in &CASES {
         let input = case.path(output);
         let mut args = vec![
@@ -348,6 +354,16 @@ pub(super) async fn prepare(
                 .await?,
             );
         }
+        for (control, proof) in av1_review::CONTROLS.into_iter().zip(&mut av1_proofs) {
+            if case.id == control.fixture {
+                *proof = Some(
+                    av1_cpu_control::prepare(
+                        control, ffmpeg, ffprobe, case, &input, &fixture, &reference,
+                    )
+                    .await?,
+                );
+            }
+        }
         fixtures.push(fixture);
     }
     let mut manifest =
@@ -358,6 +374,11 @@ pub(super) async fn prepare(
         hevc_main10_proof.context("Missing candidate HEVC Main10 CPU control")?;
     manifest[hevc_main8_review::PRODUCT_EPOCH] = json!(hevc_main8_review::PRODUCT_VERSION);
     manifest[hevc_main10_review::PRODUCT_EPOCH] = json!(hevc_main10_review::PRODUCT_VERSION);
+    manifest[PRODUCT_SUMMARY_EPOCH] = json!(COMPACT_PRODUCT_SUMMARY);
+    for (control, proof) in av1_review::CONTROLS.into_iter().zip(av1_proofs) {
+        manifest[control.corpus_field] = proof.context("Missing the candidate AV1 CPU mirror")?;
+        manifest[control.product_epoch] = json!(av1_review::PRODUCT_VERSION);
+    }
     fs::write(
         output.join("decode-fixtures.json"),
         serde_json::to_vec_pretty(&manifest)?,

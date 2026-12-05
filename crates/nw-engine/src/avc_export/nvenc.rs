@@ -10,7 +10,8 @@ use nw_domain::{
 };
 use serde_json::Value;
 
-pub(crate) const MAX_NVENC_DECODE_PIXELS: &str = "2073600";
+pub(crate) const MAX_NVENC_DECODE_PIXELS: u64 = 2_073_600;
+const MAX_DECODER_WIDTH_ALIGNMENT: u64 = 64;
 
 pub(super) fn review_reason(profile: NvencProfile) -> String {
     let (codec, surface) = match profile {
@@ -79,6 +80,17 @@ pub(crate) fn exercise_h264_nvenc_readback() {
     }
     assert!(verify_output_profile(profile, &serde_json::json!({})).is_err());
     assert!(verify_output_profile(None, &serde_json::json!({})).is_ok());
+
+    let facts = |width, height| serde_json::json!({"width": width, "height": height});
+    assert!(admit_decode_raster(&facts(1920, 1080)).is_ok());
+    assert!(admit_decode_raster(&facts(1918, 1080)).is_ok());
+    assert!(admit_decode_raster(&facts(2048, 864)).is_ok());
+    for (width, height) in [(2560, 1440), (1080, 1920)] {
+        assert_eq!(
+            admit_decode_raster(&facts(width, height)).unwrap_err().code,
+            "GPU_PROFILE_UNSUPPORTED"
+        );
+    }
 }
 
 fn av1_picture_matches(profile: NvdecProfile, planar: &str, facts: &Value) -> bool {
@@ -125,6 +137,20 @@ impl NvencFrameLayout {
     }
 }
 
+fn admit_decode_raster(original: &Value) -> Result<()> {
+    let raster = raster(original)?;
+    // The bundled decoder checks the native frame buffer before resize or crop.
+    let aligned_width = raster.width.next_multiple_of(MAX_DECODER_WIDTH_ALIGNMENT);
+    if aligned_width * raster.height > MAX_NVENC_DECODE_PIXELS {
+        return Err(DomainError::new(
+            "GPU_PROFILE_UNSUPPORTED",
+            "The original picture exceeds the reviewed NVIDIA route's CPU decoder pixel limit",
+        )
+        .field("settings.compute.profile"));
+    }
+    Ok(())
+}
+
 pub(super) fn invocation(
     plan: &Plan,
     output_profile: OutputProfile,
@@ -140,6 +166,7 @@ pub(super) fn invocation(
         NvencProfile::Av1Main10NvencCqp { .. } => ("av1_nvenc", None, "format=p010le"),
     };
     let original = stream(&plan.source.probe, settings.video_stream)?;
+    admit_decode_raster(original)?;
     let (raster, mut filters) = picture_filter(original, settings)?;
     let hevc_main10 = profile == NvencProfile::HevcMain10NvencCqp18;
     let av1 = match profile {
@@ -199,7 +226,7 @@ pub(super) fn invocation(
         "-hwaccel",
         "none",
         "-max_pixels",
-        MAX_NVENC_DECODE_PIXELS,
+        &MAX_NVENC_DECODE_PIXELS.to_string(),
         "-noautorotate",
         "-threads",
         "2",

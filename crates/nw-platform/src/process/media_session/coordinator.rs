@@ -277,6 +277,14 @@ pub(super) async fn drive_invocation(
         })
         .await?;
     invocation.executable.revalidate()?;
+    let check_cancelled = || {
+        if shared.cancel.is_cancelled() {
+            Err(shared.cause())
+        } else {
+            Ok(())
+        }
+    };
+    check_cancelled()?;
     state.executable = Some(invocation.executable);
     // Install the complete native owner before launch can create a process,
     // pending output operation or partially assigned suspended child.
@@ -287,8 +295,13 @@ pub(super) async fn drive_invocation(
         .ok_or_else(|| error("SESSION_STATE_FAILED", "Child owner missing"))?;
     #[cfg(windows)]
     let launched = match &state.held {
-        Some(held) => child.launch_seekable(&invocation.program, &invocation.args, held),
-        None => child.launch(&invocation.program, &invocation.args),
+        Some(held) => child.launch_seekable(
+            &invocation.program,
+            &invocation.args,
+            held,
+            &check_cancelled,
+        ),
+        None => child.launch(&invocation.program, &invocation.args, &check_cancelled),
     };
     #[cfg(not(windows))]
     let launched = child.launch(&invocation.program, &invocation.args);
@@ -339,7 +352,9 @@ pub(super) async fn drive_invocation(
         #[cfg(all(windows, target_arch = "x86_64", feature = "wddm-preflight"))]
         if let Some(observer) = state.wddm.as_mut() {
             let source = state.child.as_ref().filter(|_| state.exit.is_none());
-            observer.tick(source, shared.cancel.is_cancelled()).await;
+            observer
+                .tick(source, shared.cancel.is_cancelled(), &check_cancelled)
+                .await;
         }
         // Termination requested by this session can already have signaled the
         // child. Keep the recorded cause when interpreting that exit status.
@@ -534,7 +549,7 @@ async fn settle(shared: &Shared, state: &mut CoordinatorState) {
         }
         #[cfg(all(windows, target_arch = "x86_64", feature = "wddm-preflight"))]
         if let Some(observer) = state.wddm.as_mut() {
-            observer.tick(None, true).await;
+            observer.tick(None, true, &|| Ok(())).await;
         }
         observe_tasks(shared, state).await;
         if let Some(relays) = state.relays.as_mut()

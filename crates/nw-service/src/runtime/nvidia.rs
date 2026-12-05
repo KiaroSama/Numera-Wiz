@@ -150,9 +150,10 @@ impl Service {
         device: &NvidiaDeviceId,
         cancel: &CancellationToken,
     ) -> Result<nw_platform::process::NvidiaDeviceObservation> {
-        let observed = tokio::runtime::Handle::current().block_on(
-            nw_platform::process::observe_nvidia_device(device.as_str(), cancel.clone()),
-        );
+        let observed =
+            tokio::runtime::Handle::current().block_on(self.with_dispatch_launch_admission(
+                nw_platform::process::observe_nvidia_device(device.as_str(), cancel.clone()),
+            ));
         if observed
             .as_ref()
             .is_err_and(scheduler::process_lifetime_uncertain)

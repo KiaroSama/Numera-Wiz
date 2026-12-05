@@ -539,6 +539,28 @@ fn svt_parameters(original: &serde_json::Value, strict_size: bool) -> String {
     format!("lp=1:fps-num={num}:fps-denom={den}{rate_control}")
 }
 
+fn admit_cpu_hevc_raster(raster: Raster) -> Result<()> {
+    if raster.width.min(raster.height) < 16 {
+        return Err(unavailable(
+            "The standard HEVC encoder needs an output picture of at least 16×16",
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+pub(super) fn exercise_cpu_hevc_raster() {
+    let picture = |width, height| Raster {
+        width,
+        height,
+        sar: Rational::new(1, 1).unwrap(),
+    };
+    assert!(admit_cpu_hevc_raster(picture(16, 16)).is_ok());
+    assert!(admit_cpu_hevc_raster(picture(62, 64)).is_ok());
+    assert!(admit_cpu_hevc_raster(picture(14, 64)).is_err());
+    assert!(admit_cpu_hevc_raster(picture(64, 14)).is_err());
+}
+
 fn append_output_clock(args: &mut Vec<String>, clock: Rational) {
     args.extend(
         [
@@ -641,6 +663,7 @@ pub(super) fn invocation(plan: &Plan, output_profile: OutputProfile) -> Result<V
     }
     append_output_clock(&mut export, clock);
     if settings.codec == VideoCodec::Hevc {
+        admit_cpu_hevc_raster(raster)?;
         export.extend([
             "-x265-params".into(),
             "bframes=0:pools=none:frame-threads=2:log-level=error".into(),

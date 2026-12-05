@@ -25,6 +25,7 @@ use std::{
 use tokio_util::sync::CancellationToken;
 
 const MAX_RECORD_BYTES: u64 = 4096;
+const MARKER_REMOVAL_ATTEMPTS: usize = 4;
 
 pub struct NvidiaReservationIdentity {
     pub root_id: String,
@@ -387,12 +388,24 @@ impl NvidiaReservation {
     }
 
     fn remove_verified_marker(self) -> Result<Scope> {
-        self.recheck_marker()?;
-        let object = self.stamp.object_identity().map_err(uncertain)?;
+        self.remove_marker_with(crate::generation_restoration::remove_windows)
+    }
+
+    fn remove_marker_with(
+        self,
+        mut remove: impl FnMut(&Path, &nw_domain::records::NativeObjectIdentity, &str) -> Result<()>,
+    ) -> Result<Scope> {
         let digest = hex::encode(Sha256::digest(&self.record));
-        self.directory.revalidate().map_err(uncertain)?;
-        crate::generation_restoration::remove_windows(&self.marker, &object, &digest)
-            .map_err(uncertain)?;
+        for attempt in 1..=MARKER_REMOVAL_ATTEMPTS {
+            self.recheck_marker()?;
+            let object = self.stamp.object_identity().map_err(uncertain)?;
+            self.directory.revalidate().map_err(uncertain)?;
+            match remove(&self.marker, &object, &digest) {
+                Ok(()) => break,
+                Err(cause) if attempt == MARKER_REMOVAL_ATTEMPTS => return Err(uncertain(cause)),
+                Err(_) => std::thread::sleep(std::time::Duration::from_millis(25)),
+            }
+        }
         // Windows can defer deletion until this retained marker handle closes.
         drop(self.stamp);
         self.directory.revalidate().map_err(uncertain)?;
@@ -612,11 +625,47 @@ pub(crate) fn reservation_cases(device: &str) {
         |path| NvidiaReservation::acquire_in_directory(identity(root_b), &token, path),
         &token,
     );
+    exercise_marker_retry(&temp, identity(root_b), &token);
     exercise_native_closure(&temp, identity(root_b), &token);
     exercise_active_cancellation(&temp, identity(root_b), &token);
     exercise_settled_failure(&temp, || identity(root_b), identity(root_a), &token);
     exercise_decode_lifecycle(&temp, decode(h264), &token);
     preparation::exercise_abandoned_acquisition(&temp, probe, &token);
+}
+
+#[cfg(test)]
+fn exercise_marker_retry(
+    temporary: &tempfile::TempDir,
+    request: NvidiaReservationRequest,
+    cancel: &CancellationToken,
+) {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ;
+
+    let path = security::private_directory(&temporary.path().join("marker-retry")).unwrap();
+    let reservation = NvidiaReservation::acquire_in_directory(request, cancel, &path).unwrap();
+    let marker = reservation.marker.clone();
+    let mut blocking = Some(
+        fs::OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ)
+            .open(&marker)
+            .unwrap(),
+    );
+    let mut attempts = 0;
+    reservation
+        .remove_marker_with(|path, identity, digest| {
+            attempts += 1;
+            let result = crate::generation_restoration::remove_windows(path, identity, digest);
+            if let Some(reader) = blocking.take() {
+                assert!(result.is_err());
+                drop(reader);
+            }
+            result
+        })
+        .unwrap();
+    assert_eq!(attempts, 2);
+    assert!(!marker.exists());
 }
 
 #[cfg(test)]

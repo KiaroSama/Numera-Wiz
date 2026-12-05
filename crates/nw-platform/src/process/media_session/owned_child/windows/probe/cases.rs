@@ -84,6 +84,20 @@ pub(in crate::process::media_session) fn custody_cases() {
         .build()
         .unwrap()
         .block_on(async {
+            let mut cancelled = ManuallyDrop::new(OwnedChild::new());
+            let cause = cancelled
+                .launch(&program, &["sleep".into()], &|| {
+                    Err(error(
+                        "CANCELLED",
+                        "The native fixture was cancelled before launch",
+                    ))
+                })
+                .map(drop)
+                .unwrap_err();
+            assert_eq!(cause.code, "CANCELLED");
+            assert!(!cancelled.spawned());
+            assert!(settle(&mut cancelled, true).await.unwrap().is_none());
+            drop(ManuallyDrop::into_inner(cancelled));
             let mut source = ManuallyDrop::new(OwnedChild::new());
             let mut worker = ManuallyDrop::new(OwnedChild::new());
             let result = exercise(&program, &mut source, &mut worker).await;
@@ -104,7 +118,7 @@ pub(in crate::process::media_session) fn custody_cases() {
 }
 
 async fn exercise(program: &Path, source: &mut OwnedChild, worker: &mut OwnedChild) -> Result<()> {
-    drop(source.launch(program, &["sleep".into()])?);
+    drop(source.launch(program, &["sleep".into()], &|| Ok(()))?);
     let creation = source.duplicate_query_input(&mut worker.query_input)?;
     let mut event = Handle::default();
     let result = async {
@@ -115,7 +129,7 @@ async fn exercise(program: &Path, source: &mut OwnedChild, worker: &mut OwnedChi
             (worker.query_input.raw()? as usize).to_string(),
             (worker.sentinel.raw()? as usize).to_string(),
         ];
-        let (stdout, stderr) = worker.launch_with_input(program, &args, None, None)?;
+        let (stdout, stderr) = worker.launch_with_input(program, &args, None, None, &|| Ok(()))?;
         drop(stderr);
         let mut bytes = Vec::new();
         let mut stdout = stdout.take(16);

@@ -122,15 +122,22 @@ pub(super) fn mixed_filtergraph(
     )
 }
 
+#[derive(Default)]
+pub(super) struct PictureClockRequests {
+    pub(super) whole: BTreeMap<(usize, usize), bool>,
+    pub(super) windows: BTreeMap<(usize, usize), Vec<(usize, PictureWindow)>>,
+}
+
 pub(super) fn picture_clock_requests(
     picture: (&MixedCapture, &[nw_domain::media::VideoSpan]),
     sources: &[BoundSource],
     assets: &[&Asset],
-) -> Result<BTreeMap<(usize, usize), bool>> {
+) -> Result<PictureClockRequests> {
     let (capture, video) = picture;
     let inputs = Inputs::new(capture, sources, assets)?;
-    let mut requests = BTreeMap::new();
-    for window in video.iter().filter_map(|span| span.window.as_ref()) {
+    let mut requests = PictureClockRequests::default();
+    for (span_index, span) in video.iter().enumerate() {
+        let Some(window) = &span.window else { continue };
         let clip = inputs.clip(window.occurrence_id.as_str())?;
         let OccurrenceSource::Registered { source_clock, .. } = &clip.source else {
             continue;
@@ -155,41 +162,72 @@ pub(super) fn picture_clock_requests(
         let start_off_grid = needs_measurement(window.range.start)?;
         let end_off_grid = needs_measurement(window.range.end)?;
         let required = start_off_grid || end_off_grid;
-        if required
-            || (source_clock.is_some()
-                && short_cadence_candidate(asset, stream, clip.rate, capture.settings.frame_rate))
-        {
+        let key = (input, ordinal);
+        let seek_conversion =
+            reported_rate_conversion(asset, stream, clip.rate, capture.settings.frame_rate);
+        if required || (source_clock.is_some() && seek_conversion && small_original(asset)) {
             requests
-                .entry((input, ordinal))
+                .whole
+                .entry(key)
                 .and_modify(|existing| *existing |= required)
                 .or_insert(required);
+        } else if seek_conversion && large_original(asset) {
+            let window = requested_samples(
+                stream,
+                window.range.start,
+                clip.rate,
+                capture.settings.frame_rate,
+                &span.frame_count,
+            )?;
+            // The bounded observation targets short, previously unmeasured
+            // rate conversions. Long or other timing profiles keep their
+            // existing admission path until separately qualified.
+            if window.last.checked_sub(window.first)? <= Rational::new(12, 1)? {
+                requests
+                    .windows
+                    .entry(key)
+                    .or_default()
+                    .push((span_index, window));
+            }
         }
+    }
+    for key in requests.whole.keys() {
+        requests.windows.remove(key);
     }
     Ok(requests)
 }
 
-fn short_cadence_candidate(
+fn reported_rate_conversion(
     asset: &Asset,
     stream: &BoundSource,
     speed: Rational,
     sequence_rate: Rational,
 ) -> bool {
-    // A reported rate can save an unnecessary probe. Only decoded frames can
-    // authorize the new sampling route.
-    let Some((num, den)) = asset
+    // Reported rate selects the observation, never a frame or a result.
+    let rate = asset
         .probe
         .stream_details
         .get(&stream.stream_index)
         .and_then(|details| details["r_frame_rate"].as_str())
         .and_then(|rate| rate.split_once('/'))
-    else {
-        return false;
-    };
-    let reported = num
-        .parse()
-        .ok()
-        .zip(den.parse().ok())
-        .and_then(|(num, den)| Rational::new(num, den).ok());
+        .and_then(|(num, den)| Rational::new(num.parse().ok()?, den.parse().ok()?).ok());
+    rate.is_some_and(|rate| {
+        rate > Rational::ZERO
+            && rate
+                .checked_mul(speed)
+                .is_ok_and(|rate| rate != sequence_rate)
+    })
+}
+
+fn large_original(asset: &Asset) -> bool {
+    asset
+        .identity
+        .bytes
+        .parse::<u64>()
+        .is_ok_and(|bytes| bytes > 8 * 1024 * 1024)
+}
+
+fn small_original(asset: &Asset) -> bool {
     asset
         .identity
         .bytes
@@ -199,12 +237,29 @@ fn short_cadence_candidate(
             .probe
             .container_duration
             .is_some_and(|duration| Rational::new(12, 1).is_ok_and(|limit| duration <= limit))
-        && reported.is_some_and(|rate| {
-            rate > Rational::ZERO
-                && rate
-                    .checked_mul(speed)
-                    .is_ok_and(|rate| rate != sequence_rate)
-        })
+}
+
+fn requested_samples(
+    stream: &BoundSource,
+    start: Rational,
+    speed: Rational,
+    rate: Rational,
+    count: &str,
+) -> Result<PictureWindow> {
+    let step = speed.checked_mul(Rational::new(rate.denominator(), rate.numerator())?)?;
+    let first = stream.asset_origin.checked_add(start)?;
+    let frames = nw_domain::media_execution::exact(count)?;
+    let last_frame = frames
+        .checked_sub(1)
+        .ok_or_else(|| invalid("Mixed picture span contains no output frame"))?;
+    let last = sample(first, step, last_frame)?;
+    let frames = i64::try_from(frames).map_err(|_| invalid("Picture sample count overflow"))?;
+    Ok(PictureWindow {
+        first,
+        last,
+        step,
+        frames,
+    })
 }
 
 pub(super) fn compose_picture_chains(
@@ -289,26 +344,41 @@ pub(super) fn compose_picture_chains(
                             "settb={clock_num}/{clock_den},trim=start_pts={start}:end_pts={end},setpts=(PTS-STARTPTS)*{speed_den}/{speed_num},fps={fps}:round=near"
                         ))
                     };
-                    let selection = if let Some(cadence) = clocks.get(&(input, index)) {
-                        let step = clip
-                            .rate
-                            .checked_mul(Rational::new(rate.denominator(), rate.numerator())?)?;
-                        let point = stream.asset_origin.checked_add(window.range.start)?;
-                        let last_frame = nw_domain::media_execution::exact(count)?
-                            .checked_sub(1)
-                            .ok_or_else(|| {
-                            invalid("Mixed picture span contains no output frame")
-                        })?;
-                        let (first, first_pts) = cadence.covering(point)?;
-                        let last_point = sample(point, step, last_frame)?;
-                        let (last, _) = cadence.covering(last_point)?;
-                        if first_pts == point && cadence.period == step {
+                    let samples =
+                        || requested_samples(stream, window.range.start, clip.rate, rate, count);
+                    let selection = if let Some(cadence) = clocks.windows.get(&ordinal) {
+                        let samples = samples()?;
+                        let phase = match &cadence.timing {
+                            WindowTiming::Constant { first, period } => sequence_phase(
+                                *first,
+                                samples.first,
+                                *period,
+                                samples.step,
+                                cadence.frames,
+                            )?,
+                            WindowTiming::Variable { activations } => {
+                                activation_expression(activations)?
+                            }
+                        };
+                        format!(
+                            "settb={}/{},trim=start_pts={},trim=end_frame={},settb={clock},setpts='{phase}',fps={fps}:start_time=0:round=up",
+                            cadence.staged_base.numerator(),
+                            cadence.staged_base.denominator(),
+                            cadence.staged_tick,
+                            cadence.frames,
+                        )
+                    } else if let Some(cadence) = clocks.whole.get(&(input, index)) {
+                        let samples = samples()?;
+                        let step = samples.step;
+                        let (first, first_pts) = cadence.covering(samples.first)?;
+                        let (last, _) = cadence.covering(samples.last)?;
+                        if first_pts == samples.first && cadence.period == step {
                             exact()?
                         } else {
                             let end = (last + 2).min(cadence.frames);
                             let phase = sequence_phase(
                                 first_pts,
-                                point,
+                                samples.first,
                                 cadence.period,
                                 step,
                                 end - first,

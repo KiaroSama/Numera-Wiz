@@ -151,6 +151,7 @@ impl Observer {
         &mut self,
         source: Option<&OwnedChild>,
         cancelled: bool,
+        check_cancelled: &(dyn Fn() -> Result<()> + Sync),
     ) {
         if self.settled() {
             return;
@@ -176,6 +177,7 @@ impl Observer {
                 &self.program,
                 &self.pin,
                 self.target.gpu.clone(),
+                check_cancelled,
             ) {
                 Ok((identity, stdout, stderr)) => {
                     self.read = Some(tokio::spawn(read_reply(identity, stdout, stderr)));

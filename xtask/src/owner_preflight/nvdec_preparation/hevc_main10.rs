@@ -1,7 +1,8 @@
 //! Exercise protected Main10 input replay in the existing preflight self-check.
 
 use crate::owner_case_inputs::{
-    self, hevc_main8_review as main8, hevc_main10_review as main10, sha256,
+    self, COMPACT_PRODUCT_SUMMARY, PRODUCT_SUMMARY_EPOCH, av1_main8_review as av1,
+    hevc_main8_review as main8, hevc_main10_review as main10, packaged_nvenc, sha256,
 };
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
@@ -198,5 +199,122 @@ fn check_product(candidate: &Value, bundle: &Value, mut corpus: Value) -> Result
             "The Main10 input must refuse an invalid version or missing protected proof"
         );
     }
+    check_compact_summary(candidate, bundle, corpus, &current_bytes)
+}
+
+fn check_compact_summary(
+    candidate: &Value,
+    mut bundle: Value,
+    mut corpus: Value,
+    full: &[u8],
+) -> Result<()> {
+    corpus[PRODUCT_SUMMARY_EPOCH] = json!(COMPACT_PRODUCT_SUMMARY);
+    let fixtures = serde_json::to_vec_pretty(&corpus)?;
+    bundle["decode_fixtures_sha256"] = json!(sha256(&fixtures));
+    let compact = owner_case_inputs::build(candidate, &bundle, &corpus)?;
+    let compact_bytes = owner_case_inputs::encode(&compact)?;
+    bundle["owner_case_inputs_sha256"] = json!(sha256(&compact_bytes));
+    let summary = &compact["product_plan_preparation"];
+    ensure!(
+        summary["schema_version"] == COMPACT_PRODUCT_SUMMARY
+            && summary["case_scope"] == "packaged_application"
+            && summary["case_status"] == "owner_run_pending"
+            && summary["case_policy_sha256"]
+                == compact["cpu_reference"]["input"]["identities"]["product_case_policy_sha256"]
+            && summary["prepared_cases"].as_array().is_some_and(|rows| {
+                rows.len() == 11
+                    && rows
+                        .iter()
+                        .all(|row| row.as_object().is_some_and(|fields| fields.len() == 2))
+            })
+            && compact_bytes.len() < full.len()
+            && owner_case_inputs::verify(candidate, &bundle, &fixtures, &compact_bytes)? == compact,
+        "V2 must preserve the original prepared inventory with compact pending rows"
+    );
+    let h264 = &corpus["fixtures"][0];
+    let binding = packaged_nvenc::binding(&compact, &sha256(&compact_bytes), h264)?
+        .context("Missing compact H.264 product binding")?;
+    let nvdec = owner_case_inputs::packaged_nvdec_binding(
+        &compact,
+        &sha256(&compact_bytes),
+        &crate::preflight_contract::PACKAGED_NVDEC_CASES[0],
+        h264,
+    )?
+    .context("Missing compact H.264 NVDEC product binding")?;
+    ensure!(
+        binding["scope"] == "packaged_application" && nvdec["scope"] == binding["scope"],
+        "Current packaged observations must bind the inherited product scope"
+    );
+    bundle["owner_case_inputs_sha256"] = json!(sha256(full));
+    ensure!(
+        owner_case_inputs::verify(candidate, &bundle, &fixtures, full).is_err(),
+        "A compact corpus must refuse the historical full row format"
+    );
+
+    let mirror = "b".repeat(64);
+    corpus[av1::CORPUS_FIELD] = av1::cpu_control(&corpus["fixtures"][3], &mirror, &mirror)?;
+    corpus[av1::PRODUCT_EPOCH] = json!(av1::PRODUCT_VERSION);
+    let fixtures = serde_json::to_vec_pretty(&corpus)?;
+    bundle["decode_fixtures_sha256"] = json!(sha256(&fixtures));
+    let with_av1 = owner_case_inputs::build(candidate, &bundle, &corpus)?;
+    let archive = owner_case_inputs::encode(&with_av1)?;
+    bundle["owner_case_inputs_sha256"] = json!(sha256(&archive));
+    let av1_rows = with_av1["product_plan_preparation"]["prepared_cases"]
+        .as_array()
+        .context("Missing compact AV1 prepared inventory")?;
+    ensure!(
+        av1_rows.len() == 12
+            && av1_rows[11]["id"] == av1::CASE
+            && av1_rows[11]["input_sha256"].is_string()
+            && with_av1["unresolved_product_input_ids"]
+                .as_array()
+                .is_some_and(|ids| ids.len() == 9 && ids.iter().all(|id| id != av1::CASE))
+            && with_av1["release_qualified"] == false
+            && archive.len() < full.len()
+            && owner_case_inputs::verify(candidate, &bundle, &fixtures, &archive)? == with_av1,
+        "The reviewed AV1 Main8 input must join V2 only while owner execution is pending"
+    );
+    for (field, altered) in [
+        ("case_scope", json!("hardware_component")),
+        ("case_status", json!("supported_and_passed")),
+    ] {
+        let mut forged = with_av1.clone();
+        forged["product_plan_preparation"][field] = altered;
+        let changed = owner_case_inputs::encode(&forged)?;
+        bundle["owner_case_inputs_sha256"] = json!(sha256(&changed));
+        ensure!(
+            owner_case_inputs::verify(candidate, &bundle, &fixtures, &changed).is_err(),
+            "The compact preparation must reject substituted scope or success status"
+        );
+    }
+    let mut altered_mirror = corpus[av1::CORPUS_FIELD].clone();
+    altered_mirror["mirror"]["software_filter_sha256"] = json!("7".repeat(64));
+    bundle["owner_case_inputs_sha256"] = json!(sha256(&archive));
+    for (key, altered) in [
+        (PRODUCT_SUMMARY_EPOCH, json!(1)),
+        (av1::PRODUCT_EPOCH, json!(2)),
+        (av1::CORPUS_FIELD, Value::Null),
+        (av1::CORPUS_FIELD, altered_mirror),
+    ] {
+        let mut forged = corpus.clone();
+        forged[key] = altered;
+        let forged_bytes = serde_json::to_vec_pretty(&forged)?;
+        bundle["decode_fixtures_sha256"] = json!(sha256(&forged_bytes));
+        ensure!(
+            owner_case_inputs::verify(candidate, &bundle, &forged_bytes, &archive).is_err(),
+            "The compact reader must refuse forged version or missing CPU proof"
+        );
+    }
+    let oversized = {
+        let mut bytes = archive;
+        bytes.resize(owner_case_inputs::MAX_INPUT_BYTES + 1, b' ');
+        bytes
+    };
+    bundle["decode_fixtures_sha256"] = json!(sha256(&fixtures));
+    bundle["owner_case_inputs_sha256"] = json!(sha256(&oversized));
+    ensure!(
+        owner_case_inputs::verify(candidate, &bundle, &fixtures, &oversized).is_err(),
+        "The compact reader must retain the existing raw archive byte limit"
+    );
     Ok(())
 }

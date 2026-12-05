@@ -17,7 +17,16 @@ use nw_domain::{
     plans::SourcePurpose,
     projects::captions::SequenceField,
 };
-use std::collections::{BTreeMap, btree_map::Entry};
+use std::{
+    collections::{BTreeMap, btree_map::Entry},
+    ops::ControlFlow,
+};
+
+#[path = "mixed_stage_budget.rs"]
+mod stage_budget;
+#[cfg(test)]
+pub(in crate::runtime) use stage_budget::exercise_mixed_pcm_budget;
+use stage_budget::mixed_input_bytes;
 
 pub(in crate::runtime) struct MixedInputs {
     pub originals: BTreeMap<String, HeldSource>,
@@ -27,7 +36,6 @@ pub(in crate::runtime) struct MixedInputs {
 struct MixedRun {
     accepted: nw_store::MixedExecution,
     originals: Vec<(Asset, files::SourceStamp, u64)>,
-    workspace: files::DirectoryStamp,
     max_output_bytes: u64,
 }
 
@@ -393,12 +401,16 @@ impl Service {
         Ok(response)
     }
 
-    fn prepare_mixed_run(&self, id: &str) -> Result<Option<MixedRun>> {
-        let _guard = self.mutation.lock().map_err(|_| lock_error())?;
-        if self.execution_quarantined.load(Ordering::Acquire) {
-            return Ok(None);
-        }
+    fn read_mixed_run(&self, id: &str, build: &str) -> Result<(MixedRun, files::DirectoryStamp)> {
+        #[cfg(test)]
+        self.dispatch_fault(crate::runtime::scheduler::FAIL_MIXED_START_READ)?;
         let accepted = self.store.allow_mixed_execution(id)?;
+        if build != accepted.plan.payload.application_build {
+            return Err(DomainError::new(
+                "COMPONENT_CHANGED",
+                "Application build changed after mixed acceptance",
+            ));
+        }
         let context = Context {
             principal: accepted.authority.principal.clone(),
             profile: accepted.authority.profile.clone(),
@@ -446,10 +458,7 @@ impl Service {
                 .require_object(&original.native_parent)?;
             let stamp = files::SourceStamp::capture_resolved(&path)?;
             stamp.require_object(&original.native_object)?;
-            let limit = execution::exact(&asset.identity.bytes)?
-                .saturating_mul(24)
-                .saturating_add(32 * 1024 * 1024)
-                .min(execution::MAX_OUTPUT_BYTES);
+            let limit = mixed_input_bytes(&asset, &accepted.plan.payload.sources)?;
             disk = disk.checked_add(limit).ok_or_else(|| {
                 DomainError::new(
                     "RESOURCE_LIMIT",
@@ -459,24 +468,70 @@ impl Service {
             originals.insert(asset.id.clone(), (asset, stamp, limit));
         }
         self.store.require_media_space(parent, disk)?;
+        Ok((
+            MixedRun {
+                accepted,
+                originals: originals.into_values().collect(),
+                max_output_bytes,
+            },
+            destination,
+        ))
+    }
+
+    fn prepare_mixed_run(
+        &self,
+        id: &str,
+        cancel: &CancellationToken,
+    ) -> Result<ControlFlow<MediaDispatch, (MixedRun, files::DirectoryStamp)>> {
+        if self.require_fresh_execution().is_err() {
+            return Ok(ControlFlow::Break(MediaDispatch::Deferred));
+        }
+        let build = match std::env::current_exe()
+            .map_err(files::io_error)
+            .and_then(|path| files::identity(&path, cancel))
         {
-            let _admission = self.execution_admission.blocking_lock();
-            if self.execution_quarantined.load(Ordering::Acquire) {
-                return Ok(None);
+            Ok(build) => build,
+            Err(error) if error.code == "FILESYSTEM_ERROR" => {
+                return Ok(ControlFlow::Break(MediaDispatch::RetryRead(error)));
             }
+            Err(error) => return Err(error),
+        };
+        let _guard = self.mutation.lock().map_err(|_| lock_error())?;
+        let prepared = self.read_mixed_run(id, &build.sha256);
+        let (run, destination) = {
+            let Ok(_admission) = self.fresh_execution_admission() else {
+                return Ok(ControlFlow::Break(MediaDispatch::Deferred));
+            };
+            let ready = match prepared {
+                Ok(ready) => ready,
+                Err(error) if error.code == "STORAGE_ERROR" => {
+                    return Ok(ControlFlow::Break(MediaDispatch::RetryRead(error)));
+                }
+                Err(error) => return Err(error),
+            };
             self.store
                 .advance_mixed_job(id, MediaJobState::Preparing, None)?;
-        }
-        let scratch = parent.join(format!(".numera-job-{}", Uuid::new_v4()));
+            ready
+        };
+        let scratch = destination
+            .path()
+            .join(format!(".numera-job-{}", Uuid::new_v4()));
         self.store.journal_mixed_workspace(id, &scratch)?;
         let path = nw_platform::security::private_directory(&scratch)?;
         destination.revalidate()?;
-        Ok(Some(MixedRun {
-            accepted,
-            originals: originals.into_values().collect(),
-            workspace: files::DirectoryStamp::capture_resolved(&path)?,
-            max_output_bytes,
-        }))
+        let workspace = files::DirectoryStamp::capture_resolved(&path)?;
+        Ok(ControlFlow::Continue((run, workspace)))
+    }
+
+    async fn advance_mixed_run(self: &Arc<Self>, id: &str, state: MediaJobState) -> Result<()> {
+        let service = self.clone();
+        let job_id = id.to_owned();
+        tokio::task::spawn_blocking(move || {
+            service.store.advance_mixed_job(&job_id, state, None)?;
+            Ok(())
+        })
+        .await
+        .map_err(|error| DomainError::new("WORKER_FAILED", error.to_string()))?
     }
 
     pub(in crate::runtime) async fn run_mixed_job(
@@ -487,32 +542,23 @@ impl Service {
         let started = std::time::Instant::now();
         let service = self.clone();
         let job_id = id.to_owned();
-        let Some(MixedRun {
-            accepted,
-            originals,
-            workspace,
-            max_output_bytes,
-        }) = tokio::task::spawn_blocking(move || service.prepare_mixed_run(&job_id))
-            .await
-            .map_err(|error| DomainError::new("PROCESS_WAIT_FAILED", error.to_string()))??
-        else {
-            return Ok(MediaDispatch::Deferred);
-        };
-        let build_cancel = cancel.clone();
-        let build = tokio::task::spawn_blocking(move || {
-            files::identity(
-                &std::env::current_exe().map_err(files::io_error)?,
-                &build_cancel,
-            )
+        let preparation_cancel = cancel.clone();
+        let preparation = tokio::task::spawn_blocking(move || {
+            service.prepare_mixed_run(&job_id, &preparation_cancel)
         })
         .await
-        .map_err(|error| DomainError::new("FILESYSTEM_ERROR", error.to_string()))??;
-        if build.sha256 != accepted.plan.payload.application_build {
-            return Err(DomainError::new(
-                "COMPONENT_CHANGED",
-                "Application build changed after mixed acceptance",
-            ));
-        }
+        .map_err(|error| DomainError::new("WORKER_FAILED", error.to_string()))??;
+        let (
+            MixedRun {
+                accepted,
+                originals,
+                max_output_bytes,
+            },
+            workspace,
+        ) = match preparation {
+            ControlFlow::Continue(run) => run,
+            ControlFlow::Break(outcome) => return Ok(outcome),
+        };
         let engine = self.engine()?;
         let render_limit = Duration::from_secs(u64::from(execution::MEDIA_RENDER_TIMEOUT_SECONDS));
         let limits = |max_bytes| {
@@ -532,8 +578,7 @@ impl Service {
                 cancel: cancel.clone(),
             })
         };
-        self.store
-            .advance_mixed_job(id, MediaJobState::Running, None)?;
+        self.advance_mixed_run(id, MediaJobState::Running).await?;
         let mut staged = Vec::new();
         let mut assets = Vec::new();
         for (asset, stamp, limit) in originals {
@@ -574,8 +619,7 @@ impl Service {
                 return Err(error);
             }
         };
-        self.store
-            .advance_mixed_job(id, MediaJobState::Verifying, None)?;
+        self.advance_mixed_run(id, MediaJobState::Verifying).await?;
         let service = self.clone();
         let job_id = id.to_owned();
         let observer: nw_engine::Observer = Arc::new(move |event| {

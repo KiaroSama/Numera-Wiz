@@ -2,7 +2,7 @@
 use super::*;
 use crate::{RECORDS, Store, encode};
 use nw_domain::{
-    commands::Request,
+    commands::{Request, Response},
     media::{
         self, AudioCodec, AudioIntent, AudioLayout, Capture, ComponentIdentity, Container,
         Destination, MediaSettings, MediaTools, OutputIntent, RawFact, VideoCodec,
@@ -12,10 +12,14 @@ use nw_domain::{
         MediaArtifact, MediaJobKind, MediaOutputClaim, MediaResourceReservation, MediaStage,
     },
     projects::{EntityId, ProjectId, Revision},
-    records::FileIdentity,
+    records::{FileIdentity, StagingIntent},
     time::{Rational, TimeRange},
 };
+use redb::ReadableTableMetadata;
 use serde_json::json;
+
+const HEADER: &[u8] = b"media-header";
+const ENTITY: &[u8] = b"media-sequence";
 
 fn accepted_gap_fixture(
     store: &Store,
@@ -52,12 +56,12 @@ fn accepted_gap_fixture(
             sample_rate: 48000,
             audio_layout: AudioLayout::Mono,
         },
-        header_sha256: "cd".repeat(32),
-        header_bytes: 1,
+        header_sha256: nw_domain::projects::hash(HEADER),
+        header_bytes: HEADER.len(),
         facts: vec![RawFact {
             id: sequence,
-            sha256: "dc".repeat(32),
-            bytes: 1,
+            sha256: nw_domain::projects::hash(ENTITY),
+            bytes: ENTITY.len(),
         }],
         clips: Vec::new(),
         output: OutputIntent {
@@ -250,10 +254,20 @@ pub(crate) fn exercise_media_v1_continuity() {
     interrupted.state = MediaJobState::Interrupted;
     interrupted.artifact.state = MediaArtifactState::Publishing;
     interrupted.revision = "5".into();
+    let staging = data.path().join(format!(".numera-job-{id}"));
+    interrupted.owned_staging = Some(StagingIntent {
+        job_id: id.into(),
+        directory: staging.to_str().unwrap().into(),
+        payload: staging.join("payload.mkv").to_str().unwrap().into(),
+    });
     let publication = Publication {
         read_purpose_version: 1,
         job_id: job.id.clone(),
-        proof: "retained-proof".into(),
+        proof: staging
+            .join(format!(".numera-proof-{id}"))
+            .to_str()
+            .unwrap()
+            .into(),
         output: job.output.output.clone(),
         identity: FileIdentity {
             path: job.output.output.clone(),
@@ -284,6 +298,42 @@ pub(crate) fn exercise_media_v1_continuity() {
     validate_job(&recovered, id).unwrap();
     validate_publication(&recovered, &publication_key(id), &publication).unwrap();
     assert!(validate_publication(&recovered, &format!("publication/{id}"), &publication).is_err());
+    let mut bad_proof = publication.clone();
+    bad_proof.proof = staging.join("retained-proof").to_str().unwrap().into();
+    assert!(validate_publication(&recovered, &publication_key(id), &bad_proof).is_err());
+    bad_proof.proof = data
+        .path()
+        .join(format!(".numera-proof-{id}"))
+        .to_str()
+        .unwrap()
+        .into();
+    assert!(validate_publication(&recovered, &publication_key(id), &bad_proof).is_err());
+
+    let mut publishing = interrupted;
+    publishing.state = MediaJobState::Publishing;
+    seed_accepted_snapshot(&store, &publishing, &accepted);
+    let fenced_read = store.db.begin_read().unwrap();
+    let fenced = fenced_read.open_table(RECORDS).unwrap();
+    validate_job(&fenced, id).unwrap();
+    let mut regressed = publishing.clone();
+    regressed.state = MediaJobState::Verifying;
+    regressed.artifact.state = MediaArtifactState::Verified;
+    regressed.revision = "6".into();
+    seed_accepted_snapshot(&store, &regressed, &accepted);
+    let regressed_read = store.db.begin_read().unwrap();
+    let regressed_table = regressed_read.open_table(RECORDS).unwrap();
+    assert_eq!(
+        validate_job_transition(
+            &fenced,
+            &regressed_table,
+            id,
+            &encode(&publishing).unwrap(),
+            &encode(&regressed).unwrap(),
+        )
+        .unwrap_err()
+        .code,
+        "RESTORATION_REFUSED"
+    );
 
     // Direct cancellation shares the same terminal queue invariant from a queued row.
     let (queued, accepted) = accepted_gap_fixture(&store, &path);
@@ -300,4 +350,166 @@ pub(crate) fn exercise_media_v1_continuity() {
     let ended_read = store.db.begin_read().unwrap();
     let ended = ended_read.open_table(RECORDS).unwrap();
     validate_queue_removal(&queued_before, &ended, &queued.id).unwrap();
+    exercise_cancel_capacity();
+}
+
+fn exercise_cancel_capacity() {
+    let data = tempfile::tempdir().unwrap();
+    let store = Store::open(data.path()).unwrap();
+    let (job, accepted) = accepted_gap_fixture(&store, &data.path().join("quota.mkv"));
+    let plan = accepted.plan().unwrap();
+    let authorization = ExecutionAuthorization {
+        principal: job.creator.clone(),
+        profile: None,
+        revision: 0,
+    };
+    let scope = store.issue_scope(&job.creator, 100).unwrap();
+    let command = |id: &str, input: serde_json::Value, key: &str| {
+        let mut request = Request::query(id, input);
+        request.replay_scope = Some(scope.clone());
+        request.idempotency_key = Some(key.into());
+        request
+    };
+    let submit = command(
+        "jobs.submit",
+        json!({"media_plan_json": &accepted.media_plan_json}),
+        "quota-submit",
+    );
+    let cancel = command("jobs.cancel", json!({"id":job.id}), "quota-cancel");
+    let ordinary = command(
+        "assets.register",
+        json!({"path":"quota-control"}),
+        "quota-ordinary",
+    );
+    let write = store.db.begin_control_write().unwrap();
+    let history_key = format!("receipt/{:064x}", 9_999);
+    {
+        let mut table = write.open_table(RECORDS).unwrap();
+        let caps = encode(&nw_domain::maintenance::promotion::MEDIA_V1_CAPABILITIES).unwrap();
+        table.insert("meta/schema", b"3".as_slice()).unwrap();
+        table
+            .insert("meta/required-capabilities", caps.as_slice())
+            .unwrap();
+        let project = plan.payload.capture.project_id;
+        let sequence = plan.payload.capture.sequence_id;
+        table
+            .insert(format!("project/{project}").as_str(), HEADER)
+            .unwrap();
+        table
+            .insert(
+                format!("project-entity/{project}/{sequence}").as_str(),
+                ENTITY,
+            )
+            .unwrap();
+        let mut response = Response::success("historical", json!({"job_id":"historical"}));
+        response.receipt_id = Some(uuid::Uuid::new_v4().to_string());
+        let receipt = encode(&crate::Receipt {
+            digest: "ab".repeat(32),
+            response,
+            expires_at: 1000,
+        })
+        .unwrap();
+        for index in 1..=9_999 {
+            table
+                .insert(format!("receipt/{index:064x}").as_str(), receipt.as_slice())
+                .unwrap();
+        }
+    }
+    write.commit().unwrap();
+
+    let rejected = store
+        .accept_media_with_clock(
+            &job.creator,
+            &submit,
+            &job,
+            &accepted,
+            &authorization,
+            || Ok(101),
+        )
+        .unwrap_err();
+    assert_eq!(rejected.code, "RESOURCE_LIMIT");
+    assert_eq!(
+        store.inspect_execution(&job.id).unwrap_err().code,
+        "OBJECT_NOT_FOUND"
+    );
+    assert!(store.replay(&job.creator, &submit, 101).unwrap().is_none());
+    let write = store.db.begin_control_write().unwrap();
+    {
+        let mut table = write.open_table(RECORDS).unwrap();
+        assert!(table.remove(history_key.as_str()).unwrap().is_some());
+    }
+    write.commit().unwrap();
+
+    let submitted = store
+        .accept_media_with_clock(
+            &job.creator,
+            &submit,
+            &job,
+            &accepted,
+            &authorization,
+            || Ok(102),
+        )
+        .unwrap();
+    assert_eq!(submitted.result.unwrap()["state"], "queued");
+    let rejected = store
+        .commit(
+            &job.creator,
+            &ordinary,
+            103,
+            json!({"asset_id":"quota-control"}),
+            &[],
+        )
+        .unwrap_err();
+    assert_eq!(rejected.code, "RESOURCE_LIMIT");
+    assert!(rejected.message.contains("Retained receipt/"));
+    assert!(
+        store
+            .replay(&job.creator, &ordinary, 103)
+            .unwrap()
+            .is_none()
+    );
+    let write = store.db.begin_control_write().unwrap();
+    {
+        let mut table = write.open_table(RECORDS).unwrap();
+        for index in table.len().unwrap()..48_998 {
+            table
+                .insert(
+                    format!("unit-quota/media-v1-{index}").as_str(),
+                    b"null".as_slice(),
+                )
+                .unwrap();
+        }
+    }
+    write.commit().unwrap();
+    let rejected = store.put("unit-quota/last-ordinary", &true).unwrap_err();
+    assert_eq!(rejected.code, "RESOURCE_LIMIT");
+    store
+        .update_media_job(&job.id, |current| {
+            current.state = MediaJobState::Preparing;
+            Ok(())
+        })
+        .unwrap();
+    let cancelled = store
+        .cancel_media_with_clock(&job.creator, &cancel, &job.id, || Ok(104))
+        .unwrap();
+    assert_eq!(cancelled.result.as_ref().unwrap()["state"], "cancelling");
+    assert_eq!(
+        store
+            .replay(&job.creator, &cancel, 104)
+            .unwrap()
+            .unwrap()
+            .receipt_id,
+        cancelled.receipt_id
+    );
+    let read = store.db.begin_read().unwrap();
+    let table = read.open_table(RECORDS).unwrap();
+    assert_eq!(table.len().unwrap(), 49_000);
+    assert_eq!(
+        table
+            .get(format!("cancel/{}", job.id).as_str())
+            .unwrap()
+            .unwrap()
+            .value(),
+        b"true"
+    );
 }

@@ -17,7 +17,7 @@ use std::{
 };
 use tokio::{
     process::Command,
-    sync::{Mutex, MutexGuard},
+    sync::{Mutex, MutexGuard, watch},
 };
 use tokio_util::sync::CancellationToken;
 
@@ -26,6 +26,7 @@ pub struct OwnerLaunchAdmission {
     gate: Arc<Mutex<()>>,
     quarantined: Arc<AtomicBool>,
     recovered: Option<Arc<AtomicBool>>,
+    nvidia_late_settlement: Option<Arc<NvidiaLateSettlement>>,
 }
 
 impl OwnerLaunchAdmission {
@@ -39,11 +40,82 @@ impl OwnerLaunchAdmission {
             gate,
             quarantined,
             recovered: Some(recovered),
+            nvidia_late_settlement: None,
         }
+    }
+
+    /// Bind the late native proof to one dispatch attempt.
+    pub fn with_nvidia_late_settlement(mut self, settlement: Arc<NvidiaLateSettlement>) -> Self {
+        drop(self.nvidia_late_settlement.replace(settlement));
+        self
+    }
+
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    pub(super) fn retain_nvidia_phase(&self) -> Option<NvidiaLateProof> {
+        let settlement = self.nvidia_late_settlement.as_ref()?;
+        if settlement.retained.swap(true, Ordering::AcqRel) {
+            settlement.outcome.send_replace(Some(false));
+            return None;
+        }
+        Some(NvidiaLateProof {
+            settlement: settlement.clone(),
+            proved: false,
+        })
     }
 
     pub async fn scope<T>(self, future: impl Future<Output = T>) -> T {
         OWNER.scope(self, future).await
+    }
+}
+
+/// An opaque one-attempt witness of late native NVIDIA resource cleanup.
+#[derive(Default)]
+pub struct NvidiaLateSettlement {
+    retained: AtomicBool,
+    outcome: watch::Sender<Option<bool>>,
+}
+
+impl NvidiaLateSettlement {
+    pub fn has_retained(&self) -> bool {
+        self.retained.load(Ordering::Acquire)
+    }
+
+    /// The owner bounds this wait and matches the same attempt before resuming.
+    pub async fn wait(&self) -> bool {
+        if !self.has_retained() {
+            return false;
+        }
+        let mut outcome = self.outcome.subscribe();
+        outcome
+            .wait_for(Option::is_some)
+            .await
+            .is_ok_and(|proof| *proof == Some(true))
+    }
+}
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+pub(super) struct NvidiaLateProof {
+    settlement: Arc<NvidiaLateSettlement>,
+    proved: bool,
+}
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+impl NvidiaLateProof {
+    pub(super) fn prove(mut self) {
+        self.proved = true;
+    }
+}
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+impl Drop for NvidiaLateProof {
+    fn drop(&mut self) {
+        self.settlement.outcome.send_if_modified(|outcome| {
+            if outcome.is_some() {
+                return false;
+            }
+            *outcome = Some(self.proved);
+            true
+        });
     }
 }
 
@@ -65,6 +137,7 @@ pub async fn with_owner_launch_admission<T>(
         gate,
         quarantined,
         recovered: None,
+        nvidia_late_settlement: None,
     }
     .scope(future)
     .await

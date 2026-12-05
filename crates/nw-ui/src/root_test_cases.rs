@@ -160,6 +160,7 @@ pub(super) fn exercise() {
         .is_err()
     );
     crate::observations::exercise_stream_rows(&mut app, &port, &ctx, &a);
+    crate::avc_export::exercise_exact_color_review(&mut app, &port, &ctx, &a);
     exercise_ale(&mut app, &port, &ctx, &a, &b);
     exercise_inventory_saves(&mut app, &port, &ctx, &a, &b);
     crate::track_append::exercise_avc_append_form(&mut app, &ctx, a.as_ref().clone());

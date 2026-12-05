@@ -33,6 +33,15 @@ initial-release producer job. The report links each of the four observations
 to its original CI attempt, named package and upload steps, and artifact
 digest. It records the observed scope and keeps `D6-J01` unresolved.
 
+The same protected job retains `numera-protected-capability-cases` for
+`A:F14-C` and `A:F14-D`. The hosted Linux x64 CLI clears the exact component
+namespace and preserves the two unrelated files. The same journey records
+two software FFV1 stages and zero GPU preparations during a forced component
+refresh and CPU-only MPEG4 review. The report checks the
+raw archive from the exact successful main CI attempt and records separate
+inputs and receipt digests for each case. `D6-J01`, Windows and owner GPU
+qualification still require their own evidence.
+
 The candidate run retains `numera-client-track-lanes` after the exact Chrome
 and packaged Linux X11 jobs pass. It checks five acknowledged edit and undo
 observations, the captured timeline geometry before and after both undos,
@@ -69,15 +78,21 @@ pixel fidelity bounds. The owner harness and protected importer both verify
 the prepared inputs before relying on the resulting receipt. The runtime
 command plan has a separate digest.
 
-The current bundle records 11 prepared inputs under `product_plan_preparation`.
+The current bundle records 13 prepared inputs under `product_plan_preparation`.
 They cover desktop startup with a CPU baseline, a standalone CPU reference,
-required-GPU refusal, five first-frame NVDEC routes, and fixed H.264, HEVC Main8
-and HEVC Main10 NVENC inputs. The NVDEC inputs bind the source fixture, reviewed graph and strict
-decode settings for H.264 8-bit, HEVC Main 8-bit, HEVC Main 10 and AV1 Main at
-8 and 10 bits. Each prepared case starts in `owner_run_pending`. The manifest
-hashes the reviewed recipes by case ID and lists the 10 remaining inputs under
-`unresolved_product_input_ids`. The current archive stores the case policy
-digest with the CPU reference identities. Earlier archives retain both copies.
+required-GPU refusal, five first-frame NVDEC routes, and fixed H.264, HEVC Main8,
+HEVC Main10, and AV1 Main at 8 and 10 bits for NVENC. The NVDEC inputs bind
+the source fixture,
+reviewed graph and strict decode settings for H.264 8-bit, HEVC Main 8-bit,
+HEVC Main 10 and AV1 Main at 8 and 10 bits. The V2 summary stores the shared
+scope and `owner_run_pending` status once while retaining each case ID and
+input digest. The 16 KiB archive limit covers both formats. The manifest lists
+the eight remaining inputs under `unresolved_product_input_ids`.
+
+Both AV1 Main recipes use a test qindex of 128. The packaged CPU fixtures
+verify each depth's independently decoded horizontal mirror on all six
+presentation ticks. Packaged AV1 NVENC execution and codec-specific lossy
+acceptance still require verification.
 
 The protected Windows x64 candidate job also runs this CPU-only reference on
 the verified package and prepared H.264 fixture. It retains

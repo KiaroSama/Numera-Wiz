@@ -12,6 +12,14 @@ test "$GITHUB_REF" = refs/heads/main
 [[ "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ ]]
 test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
 
+if [[ "$scope" == capability-cache ]]; then
+    candidate=$(jq -er --arg producer "$CANDIDATE_RUN_ID" '
+        select(.scope == "protected_partial_package_intake" and .release_qualified == false
+            and .producer.run_id == $producer and .producer.manifest.member_sha256 == .candidate_sha256)
+        | .candidate_sha256 | strings | select(test("^[0-9a-f]{64}$") and . != ("0" * 64))
+    ' "$manifest")
+fi
+
 run=$(jq -er --arg source "$GITHUB_SHA" '
     select(.schema_version == 1 and .source_sha == $source)
     | .rust_ci_run_id | strings | select(test("^[1-9][0-9]{0,19}$"))
@@ -106,6 +114,23 @@ case "$scope" in
         second=$(select_fixture embedded-web embedded-web "$wasm_job" "$wasm_upload" 8388608)
         first_output=browser_id
         second_output=wasm_id
+        ;;
+    capability-cache)
+        tested='Exercise actual typed CLI and official SDK transport media parity'
+        upload='Retain actual owner diagnostics'
+        job=$(select_job owner-transports "$tested" "$upload")
+        read -r _ test_end <<< "$(upload_interval "$job" "$tested")"
+        read -r upload_start _ <<< "$(upload_interval "$job" "$upload")"
+        [[ -n "$test_end" && -n "$upload_start" && ( "$test_end" < "$upload_start" || "$test_end" == "$upload_start" ) ]]
+        receipt=$(select_fixture owner-capability-cache owner-media-evidence-linux "$job" "$upload" 2097152)
+        artifact=$(jq -er '.artifact_id | select(test("^[1-9][0-9]{0,19}$"))' <<< "$receipt")
+        jq -n --arg source "$GITHUB_SHA" --arg candidate "$candidate" --arg run "$run" --argjson attempt "$attempt" \
+            --arg tested "$tested" --arg upload "$upload" --argjson receipt "$receipt" '
+            {schema_version:1, source_sha:$source, candidate_sha256:$candidate, run_id:$run, attempt:$attempt,
+             producer:($receipt + {assertion_step:$tested, upload_step:$upload})}
+        ' > "$metadata"
+        printf 'rust_ci_run_id=%s\ncapability_cache_id=%s\n' "$run" "$artifact" >> "$GITHUB_OUTPUT"
+        exit 0
         ;;
     artifact-http)
         upload='Retain actual owner diagnostics'

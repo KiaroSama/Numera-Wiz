@@ -151,6 +151,51 @@ pub(crate) fn reserve_queue_room(
     Ok(())
 }
 
+/// Count first cancellations still owed to accepted MediaV1 jobs.
+pub(crate) fn pending_cancel_receipts(
+    table: &impl ReadableTable<&'static str, &'static [u8]>,
+) -> Result<usize> {
+    let mut pending = 0;
+    for (index, row) in table.range("job-queue/"..).map_err(storage)?.enumerate() {
+        let (key, value) = row.map_err(storage)?;
+        let Some(id) = key.value().strip_prefix("job-queue/") else {
+            break;
+        };
+        if index >= domain::MAX_QUEUE {
+            return Err(DomainError::new(
+                "INVALID_RECORD",
+                "The media queue exceeds its bounds",
+            ));
+        }
+        let queue: QueueFact = decode(value.value())?;
+        if queue.schema_version != 1 {
+            continue;
+        }
+        let StoredJob::MediaV1(job) = read_job(table, id)? else {
+            return Err(DomainError::new(
+                "INVALID_RECORD",
+                "The MediaV1 queue does not match its job",
+            ));
+        };
+        if queue.job_id != job.id || queue.ticket != job.queue_ticket {
+            return Err(DomainError::new(
+                "INVALID_RECORD",
+                "The MediaV1 queue does not match its job",
+            ));
+        }
+        if matches!(
+            job.state,
+            MediaJobState::Queued
+                | MediaJobState::Preparing
+                | MediaJobState::Running
+                | MediaJobState::Verifying
+        ) {
+            pending += 1;
+        }
+    }
+    Ok(pending)
+}
+
 fn media_job(
     table: &impl ReadableTable<&'static str, &'static [u8]>,
     id: &str,
@@ -687,10 +732,10 @@ pub(crate) fn publication_fence(
     job.stages[2].state = MediaJobState::Publishing;
     increment(&mut job)?;
     let key = format!("publication/{}/{}", job.id, domain::MEDIA_OUTPUT_ARTIFACT);
+    write_job(table, &job)?;
     record_quota(table, &key)?;
     table
         .insert(key.as_str(), encode(publication)?.as_slice())
         .map_err(storage)?;
-    write_job(table, &job)?;
     Ok(true)
 }

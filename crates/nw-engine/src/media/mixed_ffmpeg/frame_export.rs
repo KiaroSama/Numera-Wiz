@@ -71,6 +71,7 @@ impl Engine {
             output_frame + 1,
         ));
         let script = chains.join(";\n");
+        clocks.check_variable_sidecar(&script)?;
         workspace.revalidate()?;
         let (sidecar, mut args) = composition_invocation(workspace, &staged, &script)?;
         let output = [

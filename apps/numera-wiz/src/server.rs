@@ -309,6 +309,25 @@ pub async fn serve_browser(
     profile: String,
     open_browser: bool,
 ) -> Result<()> {
+    serve_browser_until(
+        client,
+        port,
+        token_file,
+        profile,
+        open_browser,
+        tokio::signal::ctrl_c(),
+    )
+    .await
+}
+
+async fn serve_browser_until(
+    client: crate::client::NativeClient,
+    port: u16,
+    token_file: Option<PathBuf>,
+    profile: String,
+    open_browser: bool,
+    shutdown: impl std::future::Future,
+) -> Result<()> {
     if token_file.is_none() && !open_browser {
         anyhow::bail!(
             "Choose --open-browser for paired UI or --token-file for a scoped HTTP client"
@@ -326,7 +345,7 @@ pub async fn serve_browser(
             .as_str()
             .and_then(|id| uuid::Uuid::parse_str(id).ok())
             .context("Public listener identity missing")?;
-        if let Some(token_file) = token_file {
+        if let Some(token_file) = &token_file {
             if token_file.try_exists()? {
                 return Err(nw_domain::DomainError::new(
                     "OUTPUT_COLLISION",
@@ -335,13 +354,24 @@ pub async fn serve_browser(
                 .into());
             }
             let token = client.issue_public_credential_once(&profile, port).await?;
-            crate::access::credential_file::publish(&client, &token_file, &token).await?;
+            crate::access::credential_file::publish(&client, token_file, &token).await?;
         }
         if open_browser {
-            let paired = client
-                .internal("internal/pair", json!({"profile":profile}))
-                .await?;
-            browser::launch(paired["url"].as_str().context("Pairing URL missing")?).await?;
+            let paired = async {
+                let paired = client
+                    .internal("internal/pair", json!({"profile":profile}))
+                    .await?;
+                browser::launch(paired["url"].as_str().context("Pairing URL missing")?).await
+            }
+            .await;
+            if let Err(error) = paired {
+                if token_file.is_none() {
+                    return Err(error);
+                }
+                tracing::warn!(
+                    "Browser setup failed. The token file is ready and the scoped HTTP listener remains active."
+                );
+            }
         }
         tracing::info!(endpoint=%endpoint["endpoint"],"Scoped HTTP API/MCP ready; credential omitted");
         maintain_public_launcher_lease(
@@ -349,7 +379,7 @@ pub async fn serve_browser(
             &lease,
             listener_id,
             tokio::time::Instant::now() + PUBLIC_LAUNCHER_HEARTBEAT,
-            tokio::signal::ctrl_c(),
+            shutdown,
         )
         .await
     }

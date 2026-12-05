@@ -204,6 +204,7 @@ impl Engine {
         let mut chains = compose_picture_chains(capture, &video, &inputs, &clocks)?;
         chains.push(adapter(capture, request, timed));
         let script = chains.join(";\n");
+        clocks.check_variable_sidecar(&script)?;
         workspace.revalidate()?;
         let files = GifStages::new(workspace)?;
         let (sidecar, mut args) = composition_invocation(workspace, &staged, &script)?;

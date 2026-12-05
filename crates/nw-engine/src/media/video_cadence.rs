@@ -1,6 +1,8 @@
 //! Bounded observations of the exact held picture clock.
+mod interval;
 use super::identities;
 use crate::{Engine, admission, blocking};
+pub(super) use interval::{SampleWindow, WindowCadence, WindowTiming, activation_expression};
 use nw_domain::{DomainError, Result, mux::StreamKind, records::Asset, time::Rational};
 use nw_platform::{files::SourceStamp, process};
 use std::{

@@ -68,13 +68,13 @@ async fn check_clock(
     Ok(())
 }
 
-fn reflected_planar(reference: &[u8], case: &Case) -> Result<Vec<u8>> {
+pub(super) fn reflected_planar(reference: &[u8], case: &Case) -> Result<Vec<u8>> {
     let bytes_per_sample = case.depth.div_ceil(8);
     let luma_bytes = WIDTH * HEIGHT * bytes_per_sample;
     let frame_bytes = luma_bytes * 3 / 2;
     ensure!(
         reference.len() == case.byte_count(),
-        "The HEVC CPU control requires all decoded source samples"
+        "The CPU mirror requires all decoded source samples"
     );
     let mut reflected = Vec::with_capacity(reference.len());
     let row_bytes = WIDTH * bytes_per_sample;
