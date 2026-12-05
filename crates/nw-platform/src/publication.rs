@@ -7,6 +7,12 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 
+mod reviewed;
+pub use reviewed::{
+    REVIEWED_PREDECESSOR_NAME, confirm_reviewed_replacement_durability, inspect_replacement_target,
+    restore_reviewed_predecessor, revalidate_replacement_object, revalidate_replacement_target,
+};
+
 /// Retains a journal-owned staging name on every exit, including after a fence.
 /// Retention/GC decides when its payload and publication proof may be removed.
 pub struct RetainedStaging {
@@ -272,6 +278,8 @@ mod tests {
         );
         assert!(directory.is_dir());
         crate::generation_restoration::exercise_restoration_primitives();
+        #[cfg(any(target_os = "linux", windows))]
+        reviewed::tests::exercise_reviewed_replacement();
     }
     #[test]
     fn proof_names_cannot_escape_the_owned_directory() {

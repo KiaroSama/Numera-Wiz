@@ -324,14 +324,8 @@ pub async fn serve_browser(
                 )
                 .into());
             }
-            let issued = client
-                .internal(
-                    "internal/credential",
-                    json!({"profile":profile,"port":port}),
-                )
-                .await?;
-            let token = issued["bearer"].as_str().context("Scoped bearer missing")?;
-            crate::access::credential_file::publish(&client, &token_file, token).await?;
+            let token = client.issue_public_credential_once(&profile, port).await?;
+            crate::access::credential_file::publish(&client, &token_file, &token).await?;
         }
         if open_browser {
             let paired = client

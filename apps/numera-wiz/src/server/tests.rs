@@ -97,6 +97,7 @@ pub(super) async fn actual_http_checks_host_origin_bearer_and_profile() {
             .status(),
         StatusCode::UNAUTHORIZED
     );
+    scoped_authentication_failure_retains_the_bearer(&owner, &client, &endpoint, &token).await;
     let editor = owner
         .service
         .credential_for_origin("browser", Some(endpoint.clone()))
@@ -459,4 +460,47 @@ async fn lost_credential_reply_is_never_reissued(
     assert_eq!(command_attempts.load(Ordering::Acquire), attempts + 1);
     assert_eq!(credentials(), before + 1);
     assert!(!output.exists());
+}
+
+async fn scoped_authentication_failure_retains_the_bearer(
+    owner: &Owner,
+    client: &reqwest::Client,
+    endpoint: &str,
+    token: &str,
+) {
+    use sha2::{Digest, Sha256};
+
+    let key = format!(
+        "credential/{}",
+        hex::encode(Sha256::digest(token.as_bytes()))
+    );
+    let store = &owner.service.store;
+    let original: Value = store.get(&key).unwrap().unwrap();
+    let call = || client.get(format!("{endpoint}/health")).bearer_auth(token);
+
+    store
+        .put(&key, &json!({"fixture":"invalid typed credential"}))
+        .unwrap();
+    let fault = call().send().await.unwrap();
+    assert_eq!(fault.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(
+        fault.json::<Value>().await.unwrap(),
+        json!({"error": {
+            "code":"AUTHENTICATION_UNAVAILABLE",
+            "message":"Owner could not verify the scoped credential"
+        }}),
+    );
+
+    let mut revoked = original.clone();
+    revoked["revoked"] = json!(true);
+    store.put(&key, &revoked).unwrap();
+    let denied = call().send().await.unwrap();
+    assert_eq!(denied.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        denied.json::<Value>().await.unwrap()["error"]["code"],
+        "AUTHENTICATION_REQUIRED"
+    );
+
+    store.put(&key, &original).unwrap();
+    assert_eq!(call().send().await.unwrap().status(), StatusCode::OK);
 }

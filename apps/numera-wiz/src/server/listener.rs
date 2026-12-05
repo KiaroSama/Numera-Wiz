@@ -84,27 +84,40 @@ mod tests {
 
     const EXISTING_TOKEN_FILE: &[u8] = b"existing private file";
 
-    async fn insert_token_file_after_issuance(
-        State(destination): State<Arc<SyncMutex<Option<PathBuf>>>>,
+    enum LauncherReplyFault {
+        HideAcknowledgement,
+        OccupyTokenFile(PathBuf),
+    }
+
+    async fn fault_after_issuance(
+        State(fault): State<Arc<SyncMutex<Option<LauncherReplyFault>>>>,
         request: Request,
         next: Next,
     ) -> Response {
         let issues_token = request.uri().path() == "/internal/credential";
         let response = next.run(request).await;
-        let path = if issues_token && response.status().is_success() {
-            destination.lock().unwrap().take()
-        } else {
-            None
-        };
-        if let Some(path) = path {
-            nw_platform::security::write_private(&path, EXISTING_TOKEN_FILE, false).unwrap();
+        if issues_token && response.status().is_success() {
+            match fault.lock().unwrap().take() {
+                Some(LauncherReplyFault::HideAcknowledgement) => {
+                    return failure(
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        "TRANSPORT_ERROR",
+                        "Fixture withheld the accepted reply",
+                    );
+                }
+                Some(LauncherReplyFault::OccupyTokenFile(path)) => {
+                    nw_platform::security::write_private(&path, EXISTING_TOKEN_FILE, false)
+                        .unwrap();
+                }
+                None => {}
+            }
         }
         response
     }
 
-    async fn launcher_token_collision(
+    async fn launcher_token_failures(
         owner: &Owner,
-        destination: &SyncMutex<Option<PathBuf>>,
+        fault: &SyncMutex<Option<LauncherReplyFault>>,
         public_port: u16,
         root: &std::path::Path,
         original_bearer: &str,
@@ -118,7 +131,6 @@ mod tests {
                 .rows::<Value>("credential/", 10000)
                 .unwrap()
         };
-        let original = read_credentials();
         let launch = async || {
             let client =
                 crate::client::NativeClient::for_test_owner(owner.record.clone(), None, false)
@@ -134,8 +146,29 @@ mod tests {
             .unwrap()
         };
 
+        let before = read_credentials();
+        *fault.lock().unwrap() = Some(LauncherReplyFault::HideAcknowledgement);
+        let error = launch().await;
+        assert_eq!(error.code, "TRANSPORT_ERROR");
+        assert_eq!(
+            error.message,
+            "Credential issuance could not be confirmed after one owner request"
+        );
+        assert!(!path.exists());
+        assert!(fault.lock().unwrap().is_none());
+        let original = read_credentials();
+        assert_eq!(original.len(), before.len() + 1);
+        assert!(
+            owner
+                .leases
+                .lock()
+                .await
+                .values()
+                .all(|lease| !lease.public)
+        );
+
         // The fixture inserts the file only after the actual owner issues the bearer.
-        *destination.lock().unwrap() = Some(path.clone());
+        *fault.lock().unwrap() = Some(LauncherReplyFault::OccupyTokenFile(path.clone()));
         let error = launch().await;
         assert_eq!(error.code, "CREDENTIAL_DELIVERY_FAILED");
         assert_eq!(
@@ -146,7 +179,7 @@ mod tests {
             nw_platform::security::read_private(&path, 128).unwrap(),
             EXISTING_TOKEN_FILE
         );
-        assert!(destination.lock().unwrap().is_none());
+        assert!(fault.lock().unwrap().is_none());
         let after = read_credentials();
         assert_eq!(after.len(), original.len() + 1);
         let (_, added) = after
@@ -200,7 +233,8 @@ mod tests {
     #[tokio::test]
     async fn private_editor_lease_does_not_keep_a_public_listener_or_its_old_tokens_live() {
         let root = tempfile::tempdir().unwrap();
-        let service = Service::open(root.path().to_owned(), None).await.unwrap();
+        let data = std::fs::canonicalize(root.path()).unwrap();
+        let service = Service::open(data.clone(), None).await.unwrap();
         let private = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
             .await
             .unwrap();
@@ -212,7 +246,7 @@ mod tests {
         let origin = format!("http://127.0.0.1:{public_port}");
         let owner = Arc::new(Owner {
             record: OwnerRecord {
-                canonical_root: "test".into(),
+                canonical_root: nw_platform::files::path_text(&data).unwrap(),
                 root_id: service.store.root_id().into(),
                 epoch: service.epoch.clone(),
                 build: "test".into(),
@@ -230,9 +264,16 @@ mod tests {
             slots: Arc::new(Semaphore::new(32)),
             pairing: Mutex::new(HashMap::new()),
         });
-        let collision = Arc::new(SyncMutex::new(None));
+        let runtime = nw_platform::security::private_directory(&data.join("runtime")).unwrap();
+        nw_platform::security::write_private(
+            &runtime.join("owner.json"),
+            &serde_json::to_vec(&owner.record).unwrap(),
+            false,
+        )
+        .unwrap();
+        let issuance_fault = Arc::new(SyncMutex::new(None));
         let private_routes = router(owner.clone(), private_port, owner.stop.clone(), None).layer(
-            middleware::from_fn_with_state(collision.clone(), insert_token_file_after_issuance),
+            middleware::from_fn_with_state(issuance_fault.clone(), fault_after_issuance),
         );
         let task = tokio::spawn(async move {
             axum::serve(private, private_routes).await.unwrap();
@@ -291,7 +332,7 @@ mod tests {
         let issued = issued.json::<Value>().await.unwrap();
         let old = issued["bearer"].as_str().unwrap();
         assert!(service.authenticate_at(old, Some(&origin), true).is_ok());
-        launcher_token_collision(&owner, &collision, public_port, root.path(), old).await;
+        launcher_token_failures(&owner, &issuance_fault, public_port, &data, old).await;
 
         let expired = Instant::now() - Duration::from_secs(16);
         *clock.lock().unwrap() = expired;

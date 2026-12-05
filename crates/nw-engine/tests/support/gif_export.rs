@@ -1,6 +1,6 @@
 use crate::fixture::Media;
 use nw_domain::{
-    gif_export::{Input, Loop, PalettePolicy, Settings},
+    gif_export::{Input, Loop, MAX_ADDITIONAL_REPEATS, PalettePolicy, Playback, Settings},
     media::{
         AudioLayout, CapturedOccurrence, CapturedTrack, MediaSettings, MixedCapture,
         OccurrenceSource, RawFact,
@@ -30,15 +30,15 @@ fn seconds(start: i64, end: i64) -> TimeRange {
     }
 }
 
-fn capture() -> MixedCapture {
-    let source_colors = [[218, 16, 32], [13, 233, 31], [23, 36, 215]];
+fn capture(source_colors: &[[u8; 3]]) -> MixedCapture {
+    let extent = i64::try_from(source_colors.len()).unwrap();
     let mut track = CapturedTrack {
         id: id(),
         kind: TrackKind::Video,
         order: 0,
         gain_centidb: 0,
-        clips: (0..3)
-            .zip(source_colors)
+        clips: (0..extent)
+            .zip(source_colors.iter().copied())
             .map(|(start, rgb)| CapturedOccurrence {
                 id: id(),
                 occurrence_id: id(),
@@ -73,7 +73,7 @@ fn capture() -> MixedCapture {
         project_id: ProjectId::parse(uuid::Uuid::new_v4().to_string()).unwrap(),
         project_revision: Revision(4),
         sequence_id,
-        range: seconds(0, 3),
+        range: seconds(0, extent),
         settings: MediaSettings {
             width: 64,
             height: 48,
@@ -154,12 +154,172 @@ async fn independent_palette(engine: &Engine, cancel: &CancellationToken) -> Str
     projects::hash(&bytes)
 }
 
+async fn decode(engine: &Engine, file: &str, bytes: usize, cancel: &CancellationToken) -> Vec<u8> {
+    component(
+        &engine.ffmpeg.path,
+        &[
+            "-hide_banner",
+            "-v",
+            "error",
+            "-ignore_loop",
+            "1",
+            "-i",
+            file,
+            "-fps_mode",
+            "passthrough",
+            "-c:v",
+            "rawvideo",
+            "-threads",
+            "1",
+            "-pix_fmt",
+            "rgba",
+            "-f",
+            "rawvideo",
+            "pipe:1",
+        ],
+        bytes,
+        cancel,
+    )
+    .await
+}
+
+async fn clock(
+    engine: &Engine,
+    file: &str,
+    ignore_loop: &str,
+    observation_cap: usize,
+    cancel: &CancellationToken,
+) -> Vec<(u64, u64)> {
+    let observations = format!("%+#{observation_cap}");
+    let facts = component(
+        &engine.ffprobe.path,
+        &[
+            "-v",
+            "error",
+            "-ignore_loop",
+            ignore_loop,
+            "-read_intervals",
+            &observations,
+            "-i",
+            file,
+            "-show_entries",
+            "stream=codec_name,width,height,time_base:frame=pts,duration",
+            "-of",
+            "json",
+        ],
+        16 * 1024,
+        cancel,
+    )
+    .await;
+    let probe: Value = serde_json::from_slice(&facts).unwrap();
+    assert_eq!(
+        probe["streams"][0],
+        json!({"codec_name":"gif","width":48,"height":36,"time_base":"1/100"})
+    );
+    probe["frames"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|frame| {
+            (
+                frame["pts"].as_u64().unwrap(),
+                frame["duration"].as_u64().unwrap(),
+            )
+        })
+        .collect()
+}
+
+async fn exercise_playback(
+    engine: &Engine,
+    workspace: &DirectoryStamp,
+    cancel: &CancellationToken,
+) -> Vec<Value> {
+    let capture = capture(&[
+        [218, 16, 32],
+        [71, 77, 91],
+        [13, 233, 31],
+        [23, 36, 215],
+        [236, 190, 29],
+    ]);
+    let mut request = Input {
+        sequence_id: capture.sequence_id.clone(),
+        revision: capture.project_revision,
+        keep_ranges: [seconds(0, 2), seconds(3, 5)],
+        settings: Settings {
+            width: 48,
+            fps: 1,
+            palette_policy: PalettePolicy::FullFrame,
+            loop_mode: Loop::Once,
+            playback: Playback::default(),
+        },
+    };
+    let retained_rgba = [
+        [207, 5, 21, 255],
+        [71, 77, 91, 255],
+        [23, 36, 215, 255],
+        [236, 190, 29, 255],
+    ];
+    let mut cases = Vec::new();
+    for (boomerang, mode, order) in [
+        (false, Loop::Once, &[0, 1, 2, 3, 0, 1, 2, 3][..]),
+        (
+            true,
+            Loop::Forever,
+            &[0, 1, 2, 3, 2, 1, 0, 1, 2, 3, 2, 1][..],
+        ),
+    ] {
+        request.settings.playback = Playback {
+            boomerang,
+            repeat_count: 1,
+        };
+        request.settings.loop_mode = mode;
+        let gif = engine
+            .export_mixed_gif(
+                &capture,
+                &request,
+                &[],
+                &[],
+                vec![],
+                MixedProcessLimits {
+                    workspace,
+                    max_bytes: 96 * 1024,
+                    deadline: LIMIT,
+                    cancel: cancel.clone(),
+                },
+            )
+            .await
+            .unwrap();
+        let artifact = workspace.path().join("repeated.gif");
+        std::fs::write(&artifact, &gif.bytes).unwrap();
+        let file = artifact.to_str().unwrap();
+        let expected = order
+            .iter()
+            .flat_map(|&index| retained_rgba[index].repeat(48 * 36))
+            .collect::<Vec<_>>();
+        assert_eq!(decode(engine, file, expected.len(), cancel).await, expected);
+        assert_eq!(
+            clock(engine, file, "1", order.len() + 1, cancel).await,
+            (0..order.len() as u64)
+                .map(|index| (index * 100, 100))
+                .collect::<Vec<_>>()
+        );
+        cases.push(json!({
+            "playback": request.settings.playback,
+            "loop": mode,
+            "stored_frames": order.len(),
+            "decoded_rgba_sha256": projects::hash(&expected),
+            "encoded_sha256": projects::hash(&gif.bytes),
+        }));
+    }
+    cases
+}
+
 pub(crate) async fn exercise(engine: &Engine, media: &Media, cancel: &CancellationToken) -> Value {
     let path =
         nw_platform::security::private_directory(&media.directory.path().join("two-range-gif"))
             .unwrap();
     let workspace = DirectoryStamp::capture_resolved(&path).unwrap();
-    let capture = capture();
+    let capture = capture(&[[218, 16, 32], [13, 233, 31], [23, 36, 215]]);
     let mut request = Input {
         sequence_id: capture.sequence_id.clone(),
         revision: capture.project_revision,
@@ -169,8 +329,17 @@ pub(crate) async fn exercise(engine: &Engine, media: &Media, cancel: &Cancellati
             fps: 10,
             palette_policy: PalettePolicy::FullFrame,
             loop_mode: Loop::Once,
+            playback: Playback::default(),
         },
     };
+    let mut old_wire = serde_json::to_value(&request).unwrap();
+    assert!(old_wire["settings"].get("playback").is_none());
+    assert_eq!(
+        serde_json::from_value::<Input>(old_wire.clone()).unwrap(),
+        request
+    );
+    old_wire["settings"]["playback"] = json!({});
+    assert_eq!(serde_json::from_value::<Input>(old_wire).unwrap(), request);
     let expected_palette = independent_palette(engine, cancel).await;
     let frame_pixels = 48 * 36;
     let expected = [
@@ -201,74 +370,13 @@ pub(crate) async fn exercise(engine: &Engine, media: &Media, cancel: &Cancellati
         let artifact = path.join("edited.gif");
         std::fs::write(&artifact, &gif.bytes).unwrap();
         let file = artifact.to_str().unwrap();
-        let decoded = component(
-            &engine.ffmpeg.path,
-            &[
-                "-hide_banner",
-                "-v",
-                "error",
-                "-ignore_loop",
-                "1",
-                "-i",
-                file,
-                "-fps_mode",
-                "passthrough",
-                "-c:v",
-                "rawvideo",
-                "-threads",
-                "1",
-                "-pix_fmt",
-                "rgba",
-                "-f",
-                "rawvideo",
-                "pipe:1",
-            ],
-            expected.len(),
-            cancel,
-        )
-        .await;
+        let decoded = decode(engine, file, expected.len(), cancel).await;
         assert!(
             decoded == expected,
             "The GIF retained frames do not match both independently computed RGB intervals"
         );
-        let facts = component(
-            &engine.ffprobe.path,
-            &[
-                "-v",
-                "error",
-                "-ignore_loop",
-                "0",
-                "-read_intervals",
-                "%+#21",
-                "-i",
-                file,
-                "-show_entries",
-                "stream=codec_name,width,height,time_base:frame=pts,duration",
-                "-of",
-                "json",
-            ],
-            16 * 1024,
-            cancel,
-        )
-        .await;
-        let probe: Value = serde_json::from_slice(&facts).unwrap();
         assert_eq!(
-            probe["streams"][0],
-            json!({"codec_name":"gif","width":48,"height":36,"time_base":"1/100"})
-        );
-        let times = probe["frames"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|frame| {
-                (
-                    frame["pts"].as_u64().unwrap(),
-                    frame["duration"].as_u64().unwrap(),
-                )
-            })
-            .collect::<Vec<_>>();
-        assert_eq!(
-            times,
+            clock(engine, file, "0", 21, cancel).await,
             (0..expected_frames)
                 .map(|index| (index * 10, 10))
                 .collect::<Vec<_>>()
@@ -281,8 +389,19 @@ pub(crate) async fn exercise(engine: &Engine, media: &Media, cancel: &Cancellati
     let mut overlapping = request.clone();
     overlapping.keep_ranges[1].start = Rational::new(1, 2).unwrap();
     assert!(overlapping.window().is_err());
+    request.settings.playback.repeat_count = MAX_ADDITIONAL_REPEATS + 1;
+    assert!(request.window().is_err());
+    request.settings.playback = Playback {
+        boomerang: true,
+        repeat_count: 2,
+    };
+    assert!(request.resolve(&capture.settings).is_err());
+    request.settings.playback.repeat_count = 0;
+    request.settings.fps = 1;
+    assert!(request.resolve(&capture.settings).is_err());
     json!({
         "retained_frames":20,"frame_delay_centiseconds":10,
         "decoded_rgba_sha256":projects::hash(&expected),"palette_sha256":expected_palette,"cases": cases,
+        "playback": exercise_playback(engine, &workspace, cancel).await,
     })
 }

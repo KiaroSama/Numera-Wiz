@@ -35,8 +35,8 @@ fn gif_time_left(started: Instant, deadline: Duration) -> Result<Duration> {
 fn adapter(capture: &MixedCapture, request: &Input, timed: TimedPicture) -> String {
     let [(first_start, first_end), (second_start, second_end)] = timed.keep_ticks;
     let rate = capture.settings.frame_rate;
-    format!(
-        "[outv]select='between(n,{first_start},{})+between(n,{second_start},{})',settb={}/{},setpts=N,fps={}:round=near,scale={}:{},setsar=1,format=bgra,settb=1/100,setpts=N*{},split=2[edit][hist];\n[hist]{PALETTE_FILTER}[palette]",
+    let mut graph = format!(
+        "[outv]select='between(n,{first_start},{})+between(n,{second_start},{})',settb={}/{},setpts=N,fps={}:round=near,scale={}:{},setsar=1,format=bgra",
         first_end - 1,
         second_end - 1,
         rate.denominator(),
@@ -44,8 +44,26 @@ fn adapter(capture: &MixedCapture, request: &Input, timed: TimedPicture) -> Stri
         request.settings.fps,
         timed.width,
         timed.height,
+    );
+    let playback = request.settings.playback;
+    if playback.boomerang {
+        // Reverse only the already scaled interior, leaving one copy of each turn frame.
+        graph.push_str(&format!(
+            ",split=2[forward][reverse_in];\n[reverse_in]trim=start_frame=1:end_frame={},reverse,setpts=PTS-STARTPTS[backward];\n[forward][backward]concat=n=2:v=1:a=0",
+            timed.selected_frames - 1,
+        ));
+    }
+    if playback.repeat_count > 0 {
+        graph.push_str(&format!(
+            ",loop=loop={}:size={}:start=0",
+            playback.repeat_count, timed.cycle_frames,
+        ));
+    }
+    graph.push_str(&format!(
+        ",settb=1/100,setpts=N*{},split=2[edit][hist];\n[hist]{PALETTE_FILTER}[palette]",
         timed.delay_centiseconds,
-    )
+    ));
+    graph
 }
 
 impl Engine {
@@ -86,6 +104,8 @@ impl Engine {
             || ["select", "split", "palettegen", "paletteuse"]
                 .iter()
                 .any(|name| !available.contains(*name))
+            || (request.settings.playback.boomerang && !available.contains("reverse"))
+            || (request.settings.playback.repeat_count > 0 && !available.contains("loop"))
         {
             return Err(DomainError::new(
                 "COMPONENT_UNAVAILABLE",

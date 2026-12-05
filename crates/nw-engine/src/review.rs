@@ -8,11 +8,17 @@ use super::{
 use nw_domain::{
     DomainError, Result,
     mux::{self, CleanAction, CleanIntent, Stream},
+    plans::{CollisionPolicy, ReviewedReplacement},
     records::{Asset, Plan},
 };
 use nw_platform::files;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use uuid::Uuid;
+
+struct ReviewTarget {
+    path: PathBuf,
+    replacement: Option<ReviewedReplacement>,
+}
 
 impl Engine {
     pub fn clean_plan(
@@ -52,6 +58,31 @@ impl Engine {
     ) -> Result<Plan> {
         self.review_stream_copy(asset, output, file_times, creator, now, |streams| {
             mux::resolve(streams, intent)
+        })
+    }
+
+    pub fn clean_plan_replacing_at(
+        &self,
+        asset: Asset,
+        target: ReviewedReplacement,
+        intent: &CleanIntent,
+        file_times: nw_domain::file_times::FileTimeRequest,
+        creator: &str,
+        now: u64,
+    ) -> Result<Plan> {
+        let path = files::output_candidate(Path::new(&target.identity.path))?;
+        if path != Path::new(&target.identity.path) {
+            return Err(DomainError::new(
+                "TARGET_CHANGED",
+                "Reviewed output path moved",
+            ));
+        }
+        let output = ReviewTarget {
+            path,
+            replacement: Some(target),
+        };
+        self.review_canonical_output(asset, output, file_times, creator, now, |streams| {
+            mux::resolve(streams, intent).map(|resolution| (resolution, None))
         })
     }
 
@@ -105,24 +136,42 @@ impl Engine {
     pub fn companion_copy_plan_at(
         &self,
         asset: Asset,
-        output: &Path,
+        target: (&Path, Option<ReviewedReplacement>),
         file_times: nw_domain::file_times::FileTimeRequest,
         creator: &str,
         now: u64,
         source: nw_domain::ingest::FolderCompanionSource,
     ) -> Result<Plan> {
-        let mut plan = self.review_stream_copy(asset, output, file_times, creator, now, |_| {
-            Ok(mux::CleanResolution {
-                action: CleanAction::CopyUnchanged,
-                streams: Vec::new(),
-                outcomes: Vec::new(),
-                reasons: vec!["Copy the retained companion's exact bytes".into()],
-                warnings: Vec::new(),
-                preservation: mux::Preservation::default(),
-                metadata_patch: None,
-                chapter_import: None,
-            })
-        })?;
+        let (output, replacement) = target;
+        let path = if replacement.is_some() {
+            let path = files::output_candidate(output)?;
+            if path != output {
+                return Err(DomainError::new(
+                    "TARGET_CHANGED",
+                    "Reviewed output path moved",
+                ));
+            }
+            path
+        } else {
+            files::output_path(output)?
+        };
+        let target = ReviewTarget { path, replacement };
+        let mut plan =
+            self.review_canonical_output(asset, target, file_times, creator, now, |_| {
+                Ok((
+                    mux::CleanResolution {
+                        action: CleanAction::CopyUnchanged,
+                        streams: Vec::new(),
+                        outcomes: Vec::new(),
+                        reasons: vec!["Copy the retained companion's exact bytes".into()],
+                        warnings: Vec::new(),
+                        preservation: mux::Preservation::default(),
+                        metadata_patch: None,
+                        chapter_import: None,
+                    },
+                    None,
+                ))
+            })?;
         plan.required_rights
             .as_mut()
             .expect("Native copy review has captured rights")
@@ -136,8 +185,24 @@ impl Engine {
 
     pub(super) fn review_resolved_output(
         &self,
-        mut asset: Asset,
+        asset: Asset,
         output: &Path,
+        file_times: nw_domain::file_times::FileTimeRequest,
+        creator: &str,
+        now: u64,
+        resolve: impl FnOnce(&[Stream]) -> Result<(mux::CleanResolution, Option<OutputProfile>)>,
+    ) -> Result<Plan> {
+        let target = ReviewTarget {
+            path: files::output_path(output)?,
+            replacement: None,
+        };
+        self.review_canonical_output(asset, target, file_times, creator, now, resolve)
+    }
+
+    fn review_canonical_output(
+        &self,
+        mut asset: Asset,
+        target: ReviewTarget,
         file_times: nw_domain::file_times::FileTimeRequest,
         creator: &str,
         now: u64,
@@ -146,8 +211,15 @@ impl Engine {
         let object = registered_object(&asset)?.clone();
         let source_stamp = files::SourceStamp::capture_resolved(Path::new(&asset.identity.path))?;
         source_stamp.require_object(&object)?;
-        let output = files::output_path(output)?;
-        if output == Path::new(&asset.identity.path) {
+        let ReviewTarget {
+            path: output,
+            replacement,
+        } = target;
+        if output == Path::new(&asset.identity.path)
+            || replacement
+                .as_ref()
+                .is_some_and(|target| target.object == object)
+        {
             return Err(DomainError::new(
                 "SOURCE_OUTPUT_ALIAS",
                 "Output must be distinct from the source",
@@ -198,6 +270,16 @@ impl Engine {
             )?
             .object_identity()?,
         );
+        if let Some(target) = replacement {
+            if required_rights.output_create.parent_object.as_ref() != Some(&target.parent) {
+                return Err(DomainError::new(
+                    "TARGET_CHANGED",
+                    "Reviewed output parent changed",
+                ));
+            }
+            required_rights.output_create.collision_policy = CollisionPolicy::ReplaceReviewed;
+            required_rights.output_create.reviewed_replacement = Some(target);
+        }
         let file_times = if resolution.action == CleanAction::Skip {
             None
         } else {

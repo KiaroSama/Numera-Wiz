@@ -657,17 +657,40 @@ pub(super) async fn cpu_avc_export(parent: &Path) -> Value {
     )
     .await;
     assert_eq!(snapshot["complete"], true);
+    let entries = snapshot["entries"].as_array().unwrap();
+    let expected = [
+        ("first.mkv", "mkv", "matroska"),
+        ("second/first.MP4", "mp4", "mp4"),
+    ]
+    .map(|(relative, extension, container)| {
+        let entry = entries
+            .iter()
+            .find(|entry| entry["relative_path"] == relative)
+            .unwrap_or_else(|| panic!("Missing registered fixture {relative}"));
+        (
+            relative,
+            entry["asset_id"].as_str().unwrap(),
+            entry["identity"]["sha256"].as_str().unwrap(),
+            extension,
+            container,
+        )
+    });
+    assert_ne!(expected[0].1, expected[1].1);
     let input = json!({"snapshot_id":snapshot["id"],"snapshot_hash":snapshot["hash"],
         "output_root":output_root,"container":"mp4","crf":18,"preset":"balanced",
         "audio":{"kind":"aac","ordinal":1,"bitrate_kbps":128},"failure_policy":"reject_all"});
     let fixed = cli.query("media.encode_folder_plan", input.clone()).await;
-    assert!(
-        fixed["plan"]["items"]
-            .as_array()
-            .unwrap()
+    let fixed_items = fixed["plan"]["items"].as_array().unwrap();
+    assert_eq!(fixed_items.len(), expected.len());
+    for (relative, asset_id, source_sha256, _, _) in expected {
+        let item = fixed_items
             .iter()
-            .all(|item| { item["output_path"].as_str().unwrap().ends_with(".mp4") })
-    );
+            .find(|item| item["asset_id"] == asset_id)
+            .unwrap_or_else(|| panic!("Missing fixed MP4 plan for {relative}"));
+        assert_eq!(item["source_sha256"], source_sha256, "{relative}");
+        let output = Path::new(item["output_path"].as_str().unwrap());
+        assert_eq!(output.extension().unwrap(), "mp4", "{relative}");
+    }
     let mut input = input;
     input["container"] = json!("source");
     let review = cli.query("media.encode_folder_plan", input.clone()).await;
@@ -686,27 +709,22 @@ pub(super) async fn cpu_avc_export(parent: &Path) -> Value {
     assert_eq!(review["excluded"].as_array().unwrap().len(), 1);
     assert_eq!(review["excluded"][0]["outcome"], "companion_inventoried");
     let candidates = review["plan"]["items"].as_array().unwrap();
-    assert_eq!(candidates.len(), 2);
-    let outputs: Vec<_> = candidates
-        .iter()
-        .map(|item| {
+    assert_eq!(candidates.len(), expected.len());
+    let outputs = expected.map(
+        |(relative, asset_id, source_sha256, extension, container)| {
+            let item = candidates
+                .iter()
+                .find(|item| item["asset_id"] == asset_id)
+                .unwrap_or_else(|| panic!("Missing source-container plan for {relative}"));
+            assert_eq!(item["source_sha256"], source_sha256, "{relative}");
             let output = Path::new(item["output_path"].as_str().unwrap());
             assert!(output.starts_with(&output_root) && !output.exists());
             assert!(item["plan"].is_object(), "{item}");
-            output
-        })
-        .collect();
-    assert_ne!(outputs[0], outputs[1]);
-    assert!(
-        outputs
-            .iter()
-            .any(|output| output.extension().unwrap() == "mkv")
+            assert_eq!(output.extension().unwrap(), extension, "{relative}");
+            (output, container)
+        },
     );
-    assert!(
-        outputs
-            .iter()
-            .any(|output| output.extension().unwrap() == "mp4")
-    );
+    assert_ne!(outputs[0].0, outputs[1].0);
     let batch = accepted(
         &cli,
         &scope,
@@ -721,14 +739,9 @@ pub(super) async fn cpu_avc_export(parent: &Path) -> Value {
     let (finished, code) = cli.human(&["batches", "wait", id]).await;
     assert_eq!(code, 0, "{finished}");
     assert_eq!(finished["result"]["succeeded"], 2, "{finished}");
-    for output in outputs {
+    for (output, expected) in outputs {
         let report = fixture::probe(&components, output).await;
         let format = report["format"]["format_name"].as_str().unwrap();
-        let expected = if output.extension().unwrap() == "mkv" {
-            "matroska"
-        } else {
-            "mp4"
-        };
         assert!(format.split(',').any(|name| name == expected), "{report}");
         assert_eq!(report["streams"][0]["codec_name"], "h264");
         assert_eq!(report["streams"][0]["sample_aspect_ratio"], "4:3");

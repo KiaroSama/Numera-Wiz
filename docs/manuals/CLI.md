@@ -100,6 +100,7 @@ idempotency key. The result lists fresh destination IDs in source order.
 | `streams resolve --streams-file STREAMS.json --intent-file INTENT.json` | Resolve a bounded explicit original-stream inventory. |
 | `streams report --asset ID --intent-file INTENT.json` | Inspect selection counts; repeat --asset for up to 64 assets. |
 | `streams clean --asset ID --out PATH --intent-file INTENT.json` | Prepare a cleanup plan for separate review and submission. |
+| `streams clean --asset ID --out PATH --intent-file INTENT.json --replace-reviewed` | Review explicit replacement of the existing destination. Submit the returned plan and hash to execute it. |
 | `streams extract --asset ID --stream INDEX --out PATH` | Review packet-copy extraction of one original stream. Use `.mkv`, `.mka` for audio, or `.srt` for an admitted Matroska SubRip track. |
 | `streams extract-batch --file EXTRACTION.json` | Review up to 64 distinct Matroska outputs from registered files, including assets registered from a folder. |
 | `streams extract-folder --file FOLDER-EXTRACTION.json` | Resolve one track type and ordinal per source in a retained folder snapshot, with derived Matroska destinations in a separate directory. |
@@ -789,6 +790,17 @@ Cleanup requests accept `execution_limits` with two typed values:
 ```
 
 Pass this document with `streams clean ... --limits-file LIMITS.json`.
+
+Cleanup preserves existing destinations by default. Explicit replacement
+reviews the current target's physical identity, length and full SHA-256.
+Use `--replace-reviewed` for a single file or
+`"overwrite": "replace_reviewed"` in a cleanup, batch or folder review
+document. Replacement needs read and write access to the output and local
+ext4 on Linux or local NTFS on Windows. A later conflicting file is preserved.
+A completed replacement retains its predecessor in the private job directory.
+If a publication conflict interrupts recovery, move only the conflicting file
+out of the output path and restart the owner. The original reviewed file can
+then be restored if the destination is empty.
 The shared GUI exposes the same values under Execution limits. A finite value
 is an integer from 1 through 604800 seconds; fractional, negative, zero,
 nonfinite and unknown-field encodings are rejected. Explicit
@@ -1392,14 +1404,23 @@ Inputs with sequence parameter sets inside picture packets are refused.
 ### Export a two-range GIF
 
 ```text
-numera-wiz timeline export-gif --project PROJECT --sequence SEQUENCE --revision REVISION --first-start 0 --first-end 1 --second-start 2 --second-end 3 --width 160 --fps 10 --loop-forever --out /exports/timeline.gif
+numera-wiz timeline export-gif --project PROJECT --sequence SEQUENCE --revision REVISION --first-start 0 --first-end 1 --second-start 2 --second-end 3 --width 160 --fps 10 --boomerang --repeat-count 1 --out /exports/timeline.gif
 ```
 
 The canonical command is `timeline.gif`. Pass the same two half-open times in
-`keep_ranges` and set `settings.palette_policy` to `full_frame`. The output
-uses the captured sequence's picture graph and applies the same retained frames
-to palette analysis and encoding. The receipt includes byte count, raster,
-cadence, picture graph and palette digests. With no destination, the bounded
+`keep_ranges` and set `settings.palette_policy` to `full_frame`. The CLI,
+native and browser panels, stdio and HTTP use the same settings.
+`--boomerang --repeat-count 1` sets `settings.playback` to
+`{"boomerang":true,"repeat_count":1}`. The default omits playback and stores
+one forward cycle. A boomerang needs at least three selected frames. A
+selection of A B C D produces A B C D C B per cycle.
+
+`--repeat-count N` adds N complete cycles, matching the imported `loop=N`
+arithmetic of N+1 total cycles. The maximum is eight additional cycles and
+100 stored frames overall. `--loop-forever` independently lets the viewer
+replay the stored GIF. The captured picture graph feeds both palette analysis
+and encoding. The receipt reports the stored frame count, cadence, byte count,
+raster, picture graph and palette digests. With no destination, the bounded
 structured response includes the GIF as Base64.
 
 ### Estimate original video range

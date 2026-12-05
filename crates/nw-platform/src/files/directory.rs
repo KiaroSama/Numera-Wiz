@@ -62,7 +62,8 @@ pub(super) fn windows_output_name(name: &str) -> Result<()> {
     Ok(())
 }
 
-pub fn output_path(path: &Path) -> Result<PathBuf> {
+/// Normalize the parent and validate the final output name without testing its presence.
+pub fn output_candidate(path: &Path) -> Result<PathBuf> {
     if !path.is_absolute() {
         return Err(DomainError::new(
             "PATH_DENIED",
@@ -77,7 +78,11 @@ pub fn output_path(path: &Path) -> Result<PathBuf> {
         .parent()
         .ok_or_else(|| DomainError::new("PATH_DENIED", "Output parent is required"))?;
     let parent = fs::canonicalize(parent).map_err(io_error)?;
-    let dest = parent.join(name);
+    Ok(parent.join(name))
+}
+
+pub fn output_path(path: &Path) -> Result<PathBuf> {
+    let dest = output_candidate(path)?;
     match fs::symlink_metadata(&dest) {
         Ok(_) => {
             return Err(DomainError::new(
@@ -129,7 +134,7 @@ impl DirectoryStamp {
     pub fn path(&self) -> &Path {
         &self.path
     }
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     pub(crate) fn held_file(&self) -> &File {
         &self.file
     }

@@ -153,6 +153,7 @@ pub struct WizApp {
     output: String,
     output_needed: bool,
     intent: CleanIntent,
+    cleanup_collision: nw_domain::plans::CollisionPolicy,
     file_times: nw_domain::file_times::FileTimeRequest,
     execution_limits: nw_domain::execution::CleanupLimits,
     patches: Vec<cleanup::PatchForm>,
@@ -274,6 +275,7 @@ impl WizApp {
             scenes: scenes::Scenes::default(),
             output: String::new(),
             output_needed: false,
+            cleanup_collision: Default::default(),
             file_times: nw_domain::file_times::FileTimeRequest::default(),
             execution_limits: nw_domain::execution::CleanupLimits::default(),
             intent: CleanIntent {

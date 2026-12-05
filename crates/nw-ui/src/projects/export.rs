@@ -110,6 +110,28 @@ impl WizApp {
         Ok(())
     }
 
+    pub(super) fn queue_timeline_export(&mut self, ctx: &egui::Context) {
+        if !self.project_ready() || self.projects.source_form {
+            return;
+        }
+        let Some(plan) = &self.projects.export_review else {
+            return;
+        };
+        let raw = match plan {
+            ReviewedMediaPlan::V1(plan) => serde_json::to_string(plan),
+            ReviewedMediaPlan::V2(plan) => serde_json::to_string(plan),
+        };
+        match raw {
+            Ok(raw) => self.mutate(
+                "jobs.submit",
+                json!({"media_plan_json":raw}),
+                self.project_action(Phase::ExportSubmit),
+                ctx,
+            ),
+            Err(error) => self.error = Some(error.to_string()),
+        }
+    }
+
     pub(super) fn timeline_export_controls(&mut self, ui: &mut egui::Ui, group: &Group) {
         ui.collapsing("Export timeline range", |ui| {
             let idle = self.project_ready() && !self.projects.source_form;
@@ -145,19 +167,7 @@ impl WizApp {
                     .add_enabled(idle, egui::Button::new("Queue reviewed export"))
                     .clicked()
                 {
-                    let raw = match plan {
-                        ReviewedMediaPlan::V1(plan) => serde_json::to_string(plan),
-                        ReviewedMediaPlan::V2(plan) => serde_json::to_string(plan),
-                    };
-                    match raw {
-                        Ok(raw) => self.mutate(
-                            "jobs.submit",
-                            json!({"media_plan_json":raw}),
-                            self.project_action(Phase::ExportSubmit),
-                            ui.ctx(),
-                        ),
-                        Err(error) => self.error = Some(error.to_string()),
-                    }
+                    self.queue_timeline_export(ui.ctx());
                 }
             }
             let reviewed_mode = self.projects.export_mode;

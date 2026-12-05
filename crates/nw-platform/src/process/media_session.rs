@@ -219,7 +219,8 @@ impl ClosedSession {
         self.facts.outputs_joined
     }
     #[cfg(all(windows, target_arch = "x86_64"))]
-    pub(crate) fn failed_before_output_dispatch(&self) -> bool {
+    /// A settled native failure with no dispatched output reader.
+    pub fn failed_before_output_dispatch(&self) -> bool {
         self.facts.failed_before_output_dispatch
             && self.child_spawned()
             && self.child_reaped()

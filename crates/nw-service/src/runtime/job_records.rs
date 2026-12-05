@@ -1,6 +1,40 @@
 //! Persist native job observations, reconciliation and restart recovery.
 use super::*;
 
+fn reviewed_staging_path<'a>(job: &'a Job, publication: &Publication) -> Result<&'a Path> {
+    let unconfirmed = || {
+        DomainError::new(
+            "PUBLICATION_UNCONFIRMED",
+            "Replacement journal differs from the reviewed job",
+        )
+    };
+    let intent = job.owned_staging.as_ref().ok_or_else(unconfirmed)?;
+    let staging = Path::new(&intent.directory);
+    let output = Path::new(&job.plan.output);
+    let proof = Path::new(&publication.proof);
+    let private_name = |path: &Path, prefix: &str| {
+        path.file_name()
+            .and_then(|name| name.to_str())
+            .and_then(|name| name.strip_prefix(prefix))
+            .is_some_and(|id| Uuid::parse_str(id).is_ok())
+    };
+    if publication.published
+        || publication.read_purpose_version != 1
+        || publication.job_id != job.id
+        || intent.job_id != job.id
+        || publication.output != job.plan.output
+        || publication.identity.path != job.plan.output
+        || publication.verified.is_empty()
+        || staging.parent() != output.parent()
+        || !private_name(staging, ".numera-job-")
+        || proof.parent() != Some(staging)
+        || !private_name(proof, ".numera-proof-")
+    {
+        return Err(unconfirmed());
+    }
+    Ok(staging)
+}
+
 impl Service {
     pub(super) fn validate_job_paths(&self, job: &Job) -> Result<()> {
         let authorization: ExecutionAuthorization = self
@@ -22,8 +56,7 @@ impl Service {
             &job.plan.execution_limits.clone().unwrap_or_default(),
         )?;
         self.plan_source_path(&context, &job.plan)?;
-        self.path(&context, Path::new(&job.plan.output), true)?;
-        files::revalidate_output(&job.plan.output)?;
+        self.plan_output_path(&context, &job.plan)?;
         nw_engine::output_parent_stamp(&job.plan)?.revalidate()?;
         Ok(())
     }
@@ -169,6 +202,14 @@ impl Service {
                 let job = self.store.inspect_job(id)?;
                 self.validate_job_paths(&job)?;
                 self.require_settled_nvidia_encode(&job)?;
+                if job
+                    .plan
+                    .required_rights
+                    .as_ref()
+                    .is_some_and(|rights| rights.output_create.reviewed_replacement.is_some())
+                {
+                    reviewed_staging_path(&job, &publication)?;
+                }
                 self.store.publication_fence(&publication)?;
             }
             ExecutionEvent::Published(artifact, verification) => {
@@ -231,8 +272,12 @@ impl Service {
             })?;
             return Ok(());
         }
+        let replacement = job.plan.reviewed_output_replacement();
         let parent = match nw_engine::output_parent_stamp(&job.plan) {
             Ok(parent) => parent,
+            Err(error) if replacement.is_some() => {
+                return self.defer_replacement_recovery(job, &error);
+            }
             Err(error) => {
                 self.store.update_job(&job.id, |job| {
                     job.state = JobState::Interrupted;
@@ -242,13 +287,30 @@ impl Service {
                 return Ok(());
             }
         };
-        parent.revalidate()?;
-        let destination = nw_platform::claims::Destination::reviewed(
-            Path::new(&job.plan.output),
-            &parent.object_identity()?,
-        )?;
-        let claims = nw_platform::claims::DestinationClaims::try_acquire(vec![destination])?;
+        let claims = (|| {
+            parent.revalidate()?;
+            let destination = nw_platform::claims::Destination::reviewed(
+                Path::new(&job.plan.output),
+                &parent.object_identity()?,
+            )?;
+            nw_platform::claims::DestinationClaims::try_acquire(vec![destination])
+        })();
+        let claims = match claims {
+            Ok(claims) => claims,
+            Err(error) if replacement.is_some() => {
+                return self.defer_replacement_recovery(job, &error);
+            }
+            Err(error) => return Err(error),
+        };
         let publication: Option<Publication> = self.store.get(&named("publication", &job.id)?)?;
+        if let Some(target) = replacement {
+            let Some(publication) = &publication else {
+                let error =
+                    DomainError::new("PUBLICATION_UNCONFIRMED", "Replacement fence is missing");
+                return self.defer_replacement_recovery(job, &error);
+            };
+            return self.reconcile_reviewed_output(job, target, publication, &parent, &claims);
+        }
         if let Some(publication) = publication
             && Path::new(&publication.output)
                 .try_exists()
@@ -273,9 +335,104 @@ impl Service {
                 return Ok(());
             }
         }
-        self.store.update_job(&job.id, |job| { job.state = JobState::Interrupted; job.error = Some(DomainError::new("PUBLICATION_UNCONFIRMED", "Owned hard-link identity and verified bytes did not prove publication; unrelated outputs were preserved")); Ok(()) })?;
+        self.store.update_job(&job.id, |job| {
+            job.state = JobState::Interrupted;
+            job.error = Some(DomainError::new(
+                "PUBLICATION_UNCONFIRMED",
+                "Owned hard-link identity and verified bytes did not prove publication; unrelated outputs were preserved",
+            ));
+            Ok(())
+        })?;
         Ok(())
     }
+
+    fn reconcile_reviewed_output(
+        &self,
+        job: &Job,
+        target: &nw_domain::plans::ReviewedReplacement,
+        publication: &Publication,
+        parent: &files::DirectoryStamp,
+        claims: &nw_platform::claims::DestinationClaims,
+    ) -> Result<()> {
+        let attempt = (|| {
+            nw_domain::plans::validate_requirements(&job.plan)?;
+            let directory = reviewed_staging_path(job, publication)?;
+            let staging = files::DirectoryStamp::capture_resolved(directory)?;
+            let cancel = CancellationToken::new();
+            match nw_platform::artifacts::VerifiedArtifact::verify(
+                &publication.identity,
+                Path::new(&publication.proof),
+                cancel.clone(),
+            ) {
+                Ok(verified) => {
+                    nw_platform::publication::confirm_reviewed_replacement_durability(
+                        parent, &staging,
+                    )?;
+                    claims.revalidate()?;
+                    verified.check()?;
+                    Ok(Some(verified))
+                }
+                Err(error) if error.code == "ARTIFACT_CHANGED" => {
+                    claims.revalidate()?;
+                    nw_platform::publication::restore_reviewed_predecessor(
+                        parent,
+                        Path::new(&job.plan.output),
+                        &staging,
+                        &target.identity,
+                        &target.object,
+                        &cancel,
+                    )?;
+                    Ok(None)
+                }
+                Err(error) => Err(error),
+            }
+        })();
+        match attempt {
+            Ok(Some(verified)) => {
+                if let Err(error) = verified.check() {
+                    return self.defer_replacement_recovery(job, &error);
+                }
+                self.store.published(
+                    &job.id,
+                    publication.identity.clone(),
+                    publication.verified.clone(),
+                )?;
+                drop(verified);
+            }
+            Ok(None) => {
+                self.store.update_job(&job.id, |job| {
+                    job.state = JobState::Interrupted;
+                    job.error = Some(DomainError::new(
+                        "PUBLICATION_UNCONFIRMED",
+                        "Replacement is unconfirmed; the reviewed output is in place",
+                    ));
+                    Ok(())
+                })?;
+            }
+            Err(error) => self.defer_replacement_recovery(job, &error)?,
+        }
+        Ok(())
+    }
+
+    fn defer_replacement_recovery(&self, job: &Job, error: &DomainError) -> Result<()> {
+        tracing::warn!(job_id=%job.id, code=%error.code, "Replacement custody needs recovery");
+        if job
+            .error
+            .as_ref()
+            .is_some_and(|error| error.code == "REPLACEMENT_RECOVERY_REQUIRED")
+        {
+            return Ok(());
+        }
+        self.store.update_job(&job.id, |job| {
+            job.error = Some(DomainError::new(
+                "REPLACEMENT_RECOVERY_REQUIRED",
+                "Replacement custody is retained; resolve the output conflict before restarting the owner",
+            ));
+            Ok(())
+        })?;
+        Ok(())
+    }
+
     pub(super) fn recover(&self) -> Result<bool> {
         let mut queued = false;
         self.store.visit_executions(|execution| {

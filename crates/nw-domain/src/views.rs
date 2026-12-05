@@ -98,6 +98,8 @@ pub struct PlanReview {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub file_times: Option<crate::file_times::FileTimePlan>,
     pub schema_version: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_collision_policy: Option<crate::plans::CollisionPolicy>,
     pub required_rights: Option<crate::plans::RequiredRights>,
     pub rights_redacted: bool,
     pub id: String,
@@ -177,6 +179,10 @@ impl PlanReview {
                 },
             )
         };
+        let replacing = plan.required_rights.as_ref().is_some_and(|rights| {
+            rights.output_create.collision_policy == crate::plans::CollisionPolicy::ReplaceReviewed
+        });
+        let rights_visible = source_visible && output_visible && (owner || !replacing);
         Self {
             cover_add: None,
             cover_edit: None,
@@ -237,10 +243,12 @@ impl PlanReview {
             execution_limits: plan.execution_limits.clone(),
             file_times: plan.file_times.as_ref().filter(|_| source_visible).cloned(),
             schema_version: plan.schema_version,
-            required_rights: (source_visible && output_visible)
+            output_collision_policy: (replacing && output_visible)
+                .then_some(crate::plans::CollisionPolicy::ReplaceReviewed),
+            required_rights: rights_visible
                 .then(|| plan.required_rights.clone())
                 .flatten(),
-            rights_redacted: plan.required_rights.is_some() && !(source_visible && output_visible),
+            rights_redacted: plan.required_rights.is_some() && !rights_visible,
             id: plan.id.clone(),
             hash: plan.hash.clone(),
             source,

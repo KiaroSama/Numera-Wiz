@@ -32,10 +32,11 @@ impl Service {
         let owner = policy.is_none();
         let mut items = Vec::with_capacity(plan.items.len());
         for item in &plan.items {
-            let output_path = if let Some(reference) = &item.plan {
+            let (output_path, output_collision_policy) = if let Some(reference) = &item.plan {
                 match self.read_plan(context, &reference.id, ObjectAction::Read) {
                     Ok(child) if child.hash == reference.hash => {
-                        self.plan_review(context, &child)?.output_path
+                        let review = self.plan_review(context, &child)?;
+                        (review.output_path, review.output_collision_policy)
                     }
                     Ok(_) => {
                         return Err(DomainError::new(
@@ -43,13 +44,14 @@ impl Service {
                             "A child plan differs from its reviewed batch",
                         ));
                     }
-                    Err(error) if error.code == "OBJECT_NOT_FOUND" => None,
+                    Err(error) if error.code == "OBJECT_NOT_FOUND" => (None, None),
                     Err(error) => return Err(error),
                 }
             } else {
-                owner.then(|| item.requested_output.clone())
+                (owner.then(|| item.requested_output.clone()), None)
             };
             items.push(PlannedItemView {
+                output_collision_policy,
                 companion: item.companion.clone(),
                 index: item.index,
                 asset_id: item.asset_id.clone(),
@@ -338,7 +340,8 @@ impl Service {
                 &child.execution_limits.clone().unwrap_or_default(),
             )?;
             self.plan_source_path(context, &child)?;
-            self.path(context, Path::new(&child.output), true)?;
+            self.plan_output_path(context, &child)?;
+            nw_engine::revalidate_plan_output(&child, cancel)?;
             let output_parent = nw_engine::output_parent_stamp(&child)?;
             let source =
                 files::SourceStamp::capture_resolved(Path::new(&child.source.identity.path))?;
@@ -410,7 +413,7 @@ impl Service {
                 &child.execution_limits.clone().unwrap_or_default(),
             )?;
             self.plan_source_path(context, &child)?;
-            self.path(context, Path::new(&child.output), true)?;
+            self.plan_output_path(context, &child)?;
             member
                 .source
                 .require_object(child.source.source_object.as_ref().ok_or_else(|| {

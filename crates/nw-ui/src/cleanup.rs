@@ -304,6 +304,22 @@ fn patch(mode: usize, text: &str) -> TagPatch {
     }
 }
 impl WizApp {
+    pub(super) fn cleanup_collision_control(&mut self, ui: &mut egui::Ui) -> bool {
+        use nw_domain::plans::CollisionPolicy;
+        let mut replace = self.cleanup_collision == CollisionPolicy::ReplaceReviewed;
+        let changed = ui
+            .checkbox(&mut replace, "Replace only the reviewed existing output")
+            .changed();
+        if changed {
+            self.cleanup_collision = if replace {
+                CollisionPolicy::ReplaceReviewed
+            } else {
+                CollisionPolicy::NoReplace
+            };
+        }
+        changed
+    }
+
     pub(super) fn review_cleanup(&mut self, ctx: &egui::Context) {
         if !self.cleanup_actions_allowed(ctx)
             || !self.workspace_switch_allowed()
@@ -315,12 +331,17 @@ impl WizApp {
             return;
         };
         match self.normalized_intent() {
-            Ok(intent) => self.query(
-                "streams.clean",
-                json!({"asset_id":asset.id,"output":self.output,"intent":intent,"file_times":self.file_times,"execution_limits":self.execution_limits}),
-                Action::Plan(self.generation),
-                ctx,
-            ),
+            Ok(intent) => {
+                let mut input = json!({
+                    "asset_id":asset.id,"output":self.output,"intent":intent,
+                    "file_times":self.file_times,"execution_limits":self.execution_limits,
+                });
+                if !self.cleanup_collision.is_no_replace() {
+                    input["overwrite"] = json!(self.cleanup_collision);
+                }
+                self.query("streams.clean", input, Action::Plan(self.generation), ctx);
+            }
+
             Err(error) => self.error = Some(error),
         }
     }
@@ -447,7 +468,8 @@ impl WizApp {
             });
             ui.separator();
             ui.horizontal(|ui| {ui.label("Output");changed |= ui.add(egui::TextEdit::singleline(&mut self.output).desired_width(f32::INFINITY).char_limit(16384)).changed();});
-            ui.small("An existing destination is preserved. Changed layouts require an admitted preservation profile for the selected output container.");
+            changed |= self.cleanup_collision_control(ui);
+            ui.small("Changed layouts require an admitted preservation profile for the selected output container.");
             if changed {self.changed();}
             if ui.add_enabled(!self.waiting && self.pending.is_none() && !self.output.trim().is_empty(),egui::Button::new("Review cleanup plan")).clicked() {
                 self.review_cleanup(ui.ctx());

@@ -1,5 +1,44 @@
 //! Apply owner responses to the matching pending workspace action.
 use super::*;
+use nw_domain::records::JobState;
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AcceptedJob {
+    job_id: String,
+    state: JobState,
+}
+
+pub(super) fn accepted_job(result: Value, receipt: Option<&str>) -> Result<String, String> {
+    let receipt = receipt.ok_or("Accepted job receipt is missing")?;
+    nw_domain::projects::validate_id(receipt).map_err(|_| "Accepted job receipt is invalid")?;
+    let job: AcceptedJob =
+        serde_json::from_value(result).map_err(|error| format!("Invalid accepted job: {error}"))?;
+    if job.job_id.is_empty()
+        || job.job_id.len() > 128
+        || !job
+            .job_id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"-_".contains(&byte))
+    {
+        return Err("Accepted job identity is invalid".into());
+    }
+    if job.state != JobState::Queued {
+        return Err("Accepted job must report its queued state".into());
+    }
+    Ok(job.job_id)
+}
+
+fn reviewed_job_submission(action: Action) -> bool {
+    matches!(
+        action,
+        Action::Submit
+            | Action::Project(projects::ProjectAction {
+                phase: projects::Phase::ExportSubmit,
+                ..
+            })
+    )
+}
 
 fn valid_scope(result: &Value) -> Option<String> {
     let token = result["replay_scope"].as_str()?;
@@ -171,6 +210,9 @@ impl WizApp {
         let receipt = response.receipt_id.clone();
         let result = response.result.unwrap_or(Value::Null);
         let parsed: Result<(), String> = (|| {
+            if reviewed_job_submission(received.action) && response.error.is_some() {
+                return Err("Accepted job response also reports an error".into());
+            }
             match received.action {
                 Action::Project(action) => {
                     let request = &completed
@@ -318,10 +360,7 @@ impl WizApp {
                     }
                 }
                 Action::Submit => {
-                    let job = result["job_id"]
-                        .as_str()
-                        .filter(|id| !id.trim().is_empty())
-                        .ok_or("Accepted job identity is missing")?;
+                    let job = accepted_job(result, receipt.as_deref())?;
                     self.status = format!("Job accepted: {job}");
                     self.plan = None;
                     self.last_jobs = Instant::now() - Duration::from_secs(2);
@@ -532,17 +571,22 @@ impl WizApp {
                 self.pending = completed;
                 self.projects.terminal_failure = false;
                 self.status="Mutation acknowledgement is incomplete. Retry the exact captured intent before navigating.".into();
-            } else if matches!(
-                received.action,
-                Action::CommandOutput | Action::AssetPresets | Action::Submit | Action::BatchSubmit
-            ) && completed
-                .as_ref()
-                .is_some_and(|pending| pending.request.idempotency_key.is_some())
+            } else if (reviewed_job_submission(received.action)
+                || matches!(
+                    received.action,
+                    Action::CommandOutput | Action::AssetPresets | Action::BatchSubmit
+                ))
+                && completed
+                    .as_ref()
+                    .is_some_and(|pending| pending.request.idempotency_key.is_some())
             {
                 self.pending = completed;
                 if received.action == Action::BatchSubmit {
                     self.status =
                         "Batch acceptance is unconfirmed. Retry the captured request.".into();
+                } else if reviewed_job_submission(received.action) {
+                    self.status =
+                        "Job acceptance is unconfirmed. Retry the captured request.".into();
                 }
             }
             return;

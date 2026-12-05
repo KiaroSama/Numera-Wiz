@@ -92,6 +92,28 @@ impl MockJsonClient {
         request
     }
 }
+const ACCEPTED_JOB: &str = "70000000-0000-4000-8000-000000000057";
+const JOB_RECEIPT: &str = "70000000-0000-4000-8000-000000000058";
+
+fn job_acknowledgement(
+    port: &MockJsonClient,
+    result: Value,
+    receipt: Option<&str>,
+    contradictory_error: bool,
+) -> Request {
+    let (request, reply) = port.pop();
+    let mut response = Response::success(&request.request_id, result);
+    response.receipt_id = receipt.map(str::to_owned);
+    if contradictory_error {
+        response.error = Some(nw_domain::DomainError::new(
+            "OWNER_BUSY",
+            "Contradictory acknowledgement",
+        ));
+    }
+    reply(Ok(response));
+    request
+}
+
 fn inventory(projection: &str, items: Value) -> Value {
     let total = items.as_array().unwrap().len();
     json!({"schema_version":1,"project_revision":null,"snapshot_id":"catalog","snapshot_expires_at":"30",
@@ -192,6 +214,7 @@ pub(crate) fn controller_cases() {
     standalone_disposition_review();
     focused_button_actions();
     malformed_submit_retries_the_exact_plan();
+    malformed_export_retries_the_exact_plan();
     focused_folder_scan();
     folder_batch_review_and_submit();
     bounded_handle_tracking();
@@ -481,4 +504,116 @@ fn open_unrelated_group_track(
             .as_ref()
             .is_some_and(|track| track.order == 1 && track.locked)
     );
+}
+
+fn malformed_export_retries_the_exact_plan() {
+    use nw_domain::{
+        media::{
+            self, AudioLayout, Capture, ComponentIdentity, MediaSettings, MediaTools, RawFact,
+            RenderInput,
+        },
+        projects::ProjectId,
+    };
+
+    let (mut app, port, ctx) = group_selection_ready(2);
+    app.projects.export_mode = TimelineExportMode::Finite;
+    Arc::make_mut(app.projects.group.as_mut().unwrap())
+        .view
+        .range = TimeRange {
+        start: Rational::ZERO,
+        end: Rational::new(1, 1).unwrap(),
+    };
+    app.review_timeline_export(&ctx);
+    let (review, reply) = port.pop();
+    assert_eq!(review.command.id, "timeline.render");
+    let input: RenderInput = serde_json::from_value(review.params.clone()).unwrap();
+    let digest = "ab".repeat(32);
+    let component = ComponentIdentity {
+        sha256: digest.clone(),
+        bytes: "1".into(),
+    };
+    let plan = media::compile(
+        Capture {
+            project_id: ProjectId::parse(PROJECT).unwrap(),
+            project_revision: input.revision,
+            sequence_id: input.sequence_id.clone(),
+            range: input.range,
+            settings: MediaSettings {
+                width: 64,
+                height: 48,
+                frame_rate: Rational::new(20, 1).unwrap(),
+                sample_rate: 48000,
+                audio_layout: AudioLayout::Mono,
+            },
+            header_sha256: digest.clone(),
+            header_bytes: 1,
+            facts: vec![RawFact {
+                id: input.sequence_id,
+                sha256: digest.clone(),
+                bytes: 1,
+            }],
+            clips: vec![],
+            output: input.output,
+        },
+        MediaTools {
+            ffmpeg: component.clone(),
+            ffprobe: component,
+            filters: media::FILTERS.iter().map(|value| (*value).into()).collect(),
+            encoders: media::ENCODERS
+                .iter()
+                .map(|value| (*value).into())
+                .collect(),
+            muxers: media::MUXERS.iter().map(|value| (*value).into()).collect(),
+        },
+        PROJECT,
+        "fixture-principal",
+        &digest,
+        TICKET,
+        0,
+    )
+    .unwrap();
+    let raw = serde_json::to_string(&plan).unwrap();
+    reply(Ok(Response::success(&review.request_id, json!(plan))));
+    app.receive(&ctx);
+    assert!(app.projects.export_review.is_some());
+    app.queue_timeline_export(&ctx);
+    let accepted = json!({"job_id":ACCEPTED_JOB,"state":"queued"});
+    let mut intent = None;
+    for (result, receipt) in [
+        (json!({"state":"queued"}), Some(JOB_RECEIPT)),
+        (
+            json!({"job_id":"legacy-key","state":"queued"}),
+            Some(JOB_RECEIPT),
+        ),
+        (accepted.clone(), None),
+    ] {
+        let request = job_acknowledgement(&port, result, receipt, false);
+        assert_eq!(request.command.id, "jobs.submit");
+        assert_eq!(request.params, json!({"media_plan_json":raw}));
+        let captured = serde_json::to_vec(&request).unwrap();
+        assert_eq!(
+            intent.get_or_insert_with(|| captured.clone()).as_slice(),
+            captured.as_slice()
+        );
+        app.receive(&ctx);
+        assert!(app.projects.export_review.is_some() && !app.projects.stale);
+        assert!(!app.waiting && app.status.contains("Job acceptance is unconfirmed"));
+        assert_eq!(
+            serde_json::to_vec(&app.pending.as_ref().unwrap().request).unwrap(),
+            captured
+        );
+        app.queue_timeline_export(&ctx);
+        assert!(
+            port.empty(),
+            "Only the exact captured export can be retried"
+        );
+        app.retry_pending(&ctx);
+    }
+    let request = job_acknowledgement(&port, accepted, Some(JOB_RECEIPT), false);
+    assert_eq!(serde_json::to_vec(&request).unwrap(), intent.unwrap());
+    app.receive(&ctx);
+    assert!(app.projects.export_review.is_none() && app.error.is_none());
+    assert_eq!(app.status, format!("Export queued: {ACCEPTED_JOB}"));
+    app.queue_timeline_export(&ctx);
+    assert!(app.request_idle() && port.empty());
 }

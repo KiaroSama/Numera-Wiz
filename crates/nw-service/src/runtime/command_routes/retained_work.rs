@@ -19,6 +19,22 @@ impl Service {
         let result = match request.command.id.as_str() {
             "streams.clean.batch_plan" => {
                 let input: nw_domain::batches::CleanBatchInput = commands::parse(params)?;
+                let _permit = if input.overwrite.is_no_replace() {
+                    None
+                } else {
+                    let permit =
+                        self.batch_preflights
+                            .clone()
+                            .try_acquire_owned()
+                            .map_err(|_| {
+                                DomainError::new(
+                                    "RESOURCE_LIMIT",
+                                    "Cleanup batch review capacity is full",
+                                )
+                            })?;
+                    drop(guard);
+                    Some(permit)
+                };
                 let plan = self.prepare_batch(&context, input, now, &cancellation)?;
                 value(&self.batch_review(&context, &plan)?)?
             }
@@ -28,12 +44,13 @@ impl Service {
                 now,
                 &cancellation,
             )?)?,
-            "streams.clean.folder_batch_plan" => value(&self.prepare_folder_batch(
-                &context,
-                commands::parse(params)?,
-                now,
-                &cancellation,
-            )?)?,
+            "streams.clean.folder_batch_plan" => {
+                let input: nw_domain::batches::CleanFolderBatchInput = commands::parse(params)?;
+                if !input.overwrite.is_no_replace() {
+                    drop(guard);
+                }
+                value(&self.prepare_folder_batch(&context, input, now, &cancellation)?)?
+            }
             "streams.extract.batch_plan" => {
                 let input: nw_domain::batches::ExtractBatchInput = commands::parse(params)?;
                 let plan = self.prepare_extract_batch(&context, input, now, &cancellation)?;
@@ -244,8 +261,7 @@ impl Service {
                     ));
                 }
                 self.plan_source_path(&context, &plan)?;
-                self.path(&context, Path::new(&plan.output), true)?;
-                files::revalidate_output(&plan.output)?;
+                self.plan_output_path(&context, &plan)?;
                 let output_parent = nw_engine::output_parent_stamp(&plan)?;
                 drop(guard);
                 #[cfg(test)]
@@ -253,6 +269,7 @@ impl Service {
                 let prepared = (|| -> Result<_> {
                     let engine = self.engine()?;
                     engine.validate_plan(&plan)?;
+                    nw_engine::revalidate_plan_output(&plan, &cancellation)?;
                     self.revalidate_nvidia_binding(&plan, &cancellation)?;
                     let source =
                         files::SourceStamp::capture_resolved(Path::new(&plan.source.identity.path))
@@ -347,8 +364,7 @@ impl Service {
                     ));
                 }
                 self.plan_source_path(&context, &plan)?;
-                self.path(&context, Path::new(&plan.output), true)?;
-                files::revalidate_output(&plan.output)?;
+                self.plan_output_path(&context, &plan)?;
                 let policy = self.policy(&context)?;
                 let (source, ffmpeg, ffprobe, output_parent, additions) = prepared?;
                 output_parent.revalidate()?;

@@ -83,7 +83,18 @@ impl Engine {
         })
         .await?;
         output_parent.revalidate()?;
-        files::revalidate_output(&plan.output)?;
+        if nw_domain::plans::validate_requirements(plan)?
+            .output_create
+            .reviewed_replacement
+            .is_some()
+        {
+            let reviewed_plan = plan.clone();
+            let target_cancellation = cancel.clone();
+            blocking(move || crate::revalidate_plan_output(&reviewed_plan, &target_cancellation))
+                .await?;
+        } else {
+            files::revalidate_output(&plan.output)?;
+        }
         match plan.resolution.action {
             CleanAction::Skip => Ok((
                 None,

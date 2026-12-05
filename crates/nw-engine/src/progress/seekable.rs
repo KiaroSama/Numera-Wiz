@@ -58,7 +58,10 @@ impl SessionCharge for Charge {
     }
 
     fn release(mut self: Box<Self>, closed: &ClosedSession) {
-        if !closed.child_spawned() || proved_closure(closed) {
+        if !closed.child_spawned()
+            || proved_closure(closed)
+            || closed.failed_before_output_dispatch()
+        {
             self.0.release(closed);
         } else {
             self.mark_uncertain();

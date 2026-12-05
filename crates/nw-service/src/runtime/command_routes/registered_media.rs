@@ -726,8 +726,35 @@ impl Service {
                     &cancellation,
                 );
             }
-            "streams.clean"
-            | "streams.add"
+            "streams.clean" => {
+                let input: CleanInput = commands::parse(params)?;
+                if input.overwrite.is_no_replace() {
+                    let plan = self.prepare_cleanup(&context, input, now, &cancellation)?;
+                    return self.retain_copy_review(&context, &request.request_id, plan);
+                }
+                let _permit = self
+                    .batch_preflights
+                    .clone()
+                    .try_acquire_owned()
+                    .map_err(|_| {
+                        DomainError::new("RESOURCE_LIMIT", "Cleanup review capacity is full")
+                    })?;
+                drop(guard);
+                let plan = self.prepare_cleanup(&context, input, now, &cancellation)?;
+                let _delivery = self.mutation.lock().map_err(|_| lock_error())?;
+                if cancellation.is_cancelled() {
+                    return Err(DomainError::new(
+                        "CANCELLED",
+                        "Cleanup review was cancelled",
+                    ));
+                }
+                self.batch_child_command(&context, "streams.clean")?;
+                self.object(&context, &plan.source.id, &plan.source.creator)?;
+                self.plan_source_path(&context, &plan)?;
+                self.plan_output_path(&context, &plan)?;
+                return self.retain_copy_review(&context, &request.request_id, plan);
+            }
+            "streams.add"
             | "streams.replace"
             | "streams.extract"
             | "subtitles.burn"
@@ -746,16 +773,7 @@ impl Service {
                     now,
                     &cancellation,
                 )?;
-                let response = Response::success(
-                    &request.request_id,
-                    value(&self.plan_review(&context, &plan)?)?,
-                )
-                .bounded();
-                if !response.ok {
-                    return Ok(response);
-                }
-                self.store.put(&named("plan", &plan.id)?, &plan)?;
-                return Ok(response);
+                return self.retain_copy_review(&context, &request.request_id, plan);
             }
             _ => {
                 return self.retained_work(DispatchInput {

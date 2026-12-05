@@ -7,23 +7,96 @@ impl Service {
         context: &Context,
         input: CleanInput,
         now: u64,
+        cancel: &CancellationToken,
     ) -> Result<Plan> {
-        self.prepare_native_copy(
+        let asset: Asset = self
+            .store
+            .get(&named("asset", &input.asset_id)?)?
+            .ok_or_else(DomainError::object_not_found)?;
+        self.prepare_cleanup_copy(
             context,
-            &input.asset_id,
-            &input.output,
+            asset,
+            (&input.output, input.overwrite),
             input.execution_limits,
-            |engine, asset, output| {
-                engine.clean_plan_with_file_times_at(
+            cancel,
+            |engine, asset, output, replacement| match replacement {
+                Some(target) => engine.clean_plan_replacing_at(
+                    asset,
+                    target,
+                    &input.intent,
+                    input.file_times,
+                    &context.principal,
+                    now,
+                ),
+                None => engine.clean_plan_with_file_times_at(
                     asset,
                     output,
                     &input.intent,
                     input.file_times,
                     &context.principal,
                     now,
-                )
+                ),
             },
         )
+    }
+
+    pub(super) fn prepare_cleanup_copy(
+        &self,
+        context: &Context,
+        asset: Asset,
+        destination: (&str, nw_domain::plans::CollisionPolicy),
+        limits: nw_domain::execution::CleanupLimits,
+        cancel: &CancellationToken,
+        compile: impl FnOnce(
+            &Engine,
+            Asset,
+            &Path,
+            Option<nw_domain::plans::ReviewedReplacement>,
+        ) -> Result<Plan>,
+    ) -> Result<Plan> {
+        let (output, policy) = destination;
+        self.admit_execution_limits(context, &limits)?;
+        if policy.is_no_replace() {
+            return self.prepare_captured_copy(
+                context,
+                asset,
+                output,
+                limits,
+                |engine, asset, output| compile(engine, asset, output, None),
+            );
+        }
+        self.object(context, &asset.id, &asset.creator)?;
+        self.path(context, Path::new(&asset.identity.path), false)?;
+        let output = self.authorize_replacement_output(context, Path::new(output))?;
+        let parent = files::DirectoryStamp::capture_resolved(
+            output.parent().expect("Canonical output has a parent"),
+        )?;
+        let replacement =
+            nw_platform::publication::inspect_replacement_target(&parent, &output, cancel)?
+                .map(|(identity, object)| -> Result<_> {
+                    Ok(nw_domain::plans::ReviewedReplacement {
+                        identity,
+                        object,
+                        parent: parent.object_identity()?,
+                    })
+                })
+                .transpose()?;
+        let plan = compile(self.engine()?, asset, &output, replacement)?;
+        self.finalize_copy_review(context, plan, limits)
+    }
+
+    pub(super) fn retain_copy_review(
+        &self,
+        context: &Context,
+        request_id: &str,
+        plan: Plan,
+    ) -> Result<Response> {
+        let response =
+            Response::success(request_id, value(&self.plan_review(context, &plan)?)?).bounded();
+        if response.ok {
+            self.store.put(&named("plan", &plan.id)?, &plan)?;
+        }
+        Ok(response)
     }
 
     pub(super) fn registered_cover_image(&self, context: &Context, id: &str) -> Result<Asset> {
@@ -315,7 +388,7 @@ impl Service {
             }
             _ => commands::parse::<CleanInput>(params)?,
         };
-        self.prepare_cleanup(context, input, now)
+        self.prepare_cleanup(context, input, now, cancel)
     }
 
     fn resolve_additions(
@@ -458,7 +531,16 @@ impl Service {
         self.object(context, &asset.id, &asset.creator)?;
         self.path(context, Path::new(&asset.identity.path), false)?;
         let output = self.path(context, Path::new(output), true)?;
-        let mut plan = compile(self.engine()?, asset, &output)?;
+        let plan = compile(self.engine()?, asset, &output)?;
+        self.finalize_copy_review(context, plan, limits)
+    }
+
+    fn finalize_copy_review(
+        &self,
+        context: &Context,
+        mut plan: Plan,
+        limits: nw_domain::execution::CleanupLimits,
+    ) -> Result<Plan> {
         plan.execution_limits = Some(limits);
         let rights = plan
             .required_rights

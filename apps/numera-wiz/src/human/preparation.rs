@@ -456,9 +456,13 @@ pub fn prepare(command: Command) -> Result<Request> {
             out,
             intent_file,
             file_times,
+            replace_reviewed,
             limits_file,
         }) => {
             let mut params = json!({"asset_id":asset,"output":native_path(&out)?,"intent":intent(&intent_file)?});
+            if replace_reviewed {
+                params["overwrite"] = json!(nw_domain::plans::CollisionPolicy::ReplaceReviewed);
+            }
             if let Some(path) = limits_file {
                 let limits: nw_domain::execution::CleanupLimits =
                     commands::parse(document(&path)?)?;

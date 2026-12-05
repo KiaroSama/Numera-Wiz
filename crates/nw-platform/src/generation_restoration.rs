@@ -248,7 +248,7 @@ fn verify(
     Ok(())
 }
 #[cfg(target_os = "linux")]
-fn qualify_filesystem(file: &File) -> Result<&'static str> {
+pub(crate) fn qualify_filesystem(file: &File) -> Result<&'static str> {
     use std::os::fd::AsRawFd;
     if rustix::fs::fstatfs(file).map_err(files::io_error)?.f_type as u64 != 0xef53 {
         return Err(unavailable(
@@ -309,7 +309,7 @@ fn qualify_filesystem(file: &File) -> Result<&'static str> {
     unsafe_code,
     reason = "Bounded borrowed-handle volume queries retain the File and initialized output buffers"
 )]
-fn qualify_filesystem(file: &File) -> Result<&'static str> {
+pub(crate) fn qualify_filesystem(file: &File) -> Result<&'static str> {
     use std::os::windows::io::AsRawHandle;
     use windows_sys::Win32::Storage::FileSystem::{
         GetFinalPathNameByHandleW, GetVolumeInformationByHandleW, VOLUME_NAME_GUID,

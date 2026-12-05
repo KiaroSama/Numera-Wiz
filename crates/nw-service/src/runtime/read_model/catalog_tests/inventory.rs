@@ -595,6 +595,19 @@ async fn quota_matrix() {
     assert!(f.service.snapshots.lock().unwrap().bytes() + MAX_PAGE_BYTES < MAX_GLOBAL_BYTES);
     let empty = f.profile("quota-empty", &[]).await;
     view(f.list(&empty, json!({"limit":1})).await);
+    for artifact_reader in [&contexts[0], &empty] {
+        let page = view(
+            f.service
+                .dispatch(
+                    artifact_reader.clone(),
+                    Request::query("artifacts.list", json!({"limit":64})),
+                )
+                .await,
+        );
+        assert_eq!(page["total_count"], 0);
+        assert!(page["next_cursor"].is_null());
+        assert_eq!(f.count(), MAX_SNAPSHOTS);
+    }
     view(f.list(&owner, json!({"limit":64})).await);
     failed(f.list(&owner, json!({"limit":1})).await, "RESOURCE_LIMIT");
     // Unknown and foreign handles have the same ordinary admission outcome.
@@ -698,6 +711,15 @@ async fn quota_matrix() {
     };
     failed(f.list(&owner, json!({"limit":64})).await, "RESOURCE_LIMIT");
     failed(f.list(&empty, json!({"limit":1})).await, "RESOURCE_LIMIT");
+    failed(
+        f.service
+            .dispatch(
+                empty.clone(),
+                Request::query("artifacts.list", json!({"limit":64})),
+            )
+            .await,
+        "RESOURCE_LIMIT",
+    );
     f.service
         .snapshots
         .lock()
@@ -706,5 +728,15 @@ async fn quota_matrix() {
         .get_mut(id)
         .unwrap()
         .bytes = original_bytes;
-    assert_eq!(f.count(), 32);
+    f.update(&empty, |input| {
+        input["allowed_command_ids"] = json!(["projects.list"])
+    })
+    .await;
+    failed(
+        f.service
+            .dispatch(empty, Request::query("artifacts.list", json!({"limit":64})))
+            .await,
+        "PERMISSION_DENIED",
+    );
+    assert_eq!(f.count(), MAX_SNAPSHOTS);
 }

@@ -1246,11 +1246,15 @@ position, which can fall between physical source frames.
 
 In **Timeline frame**, open **Export two timeline ranges as GIF**. Enter the
 start and exclusive end of each range as exact times. The ranges must be
-ordered and separated. Choose a width and frame rate, set the loop behavior,
-then choose **Prepare timeline GIF** and **Save GIF**.
+ordered and separated. Choose a width and frame rate. **Boomerang** appends the
+selected interior frames in reverse order and needs at least three selected
+frames. A selection of A B C D plays as A B C D C B for each cycle. Choose
+**Additional repeats** from zero to eight to store that many more complete
+cycles. **Loop forever** lets the viewer replay the resulting GIF. Choose
+**Prepare timeline GIF** and **Save GIF**.
 
 The GIF uses the committed timeline picture, including its enabled clip effects.
-The palette analyzes every retained frame. The excluded interval never enters
+The palette analyzes all output frames. The excluded interval never enters
 either palette analysis or GIF encoding. The receipt binds the captured revision,
 settings, picture and palette digests, and the final verified GIF.
 
@@ -1258,7 +1262,7 @@ This inline profile admits a bounding interval up to eight seconds and a total
 retained duration up to four seconds. Each range must span a whole number of
 frames at the chosen GIF rate. Width and height must fit within 320 pixels on
 each axis, with a minimum requested width of 16. The output must fit within
-96 KiB. Supported rates are 1, 2, 4, 5, 10, 20 and 25 fps.
+100 stored frames and 96 KiB. Supported rates are 1, 2, 4, 5, 10, 20 and 25 fps.
 
 ## Signal scopes
 

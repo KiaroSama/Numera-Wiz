@@ -14,7 +14,9 @@ pub use copy::{
     copy_into_staging_observed, prepare_verified_copy, verified_copy, verified_copy_expected,
 };
 pub(crate) use directory::validate_output_name;
-pub use directory::{DirectoryStamp, RootLock, output_path, private_root, revalidate_output};
+pub use directory::{
+    DirectoryStamp, RootLock, output_candidate, output_path, private_root, revalidate_output,
+};
 pub(crate) use native::native_object;
 #[cfg(all(windows, target_arch = "x86_64"))]
 pub use pinned_media::PinnedMediaSource;

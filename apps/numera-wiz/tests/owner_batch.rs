@@ -192,6 +192,8 @@ mod intake_case;
 mod media_cases;
 #[path = "owner_batch/media_mutation_case.rs"]
 mod media_mutation_case;
+#[path = "owner_batch/output_replacement.rs"]
+mod output_replacement;
 #[path = "owner_batch/subrip_case.rs"]
 mod subrip_case;
 
@@ -206,6 +208,7 @@ async fn real_batches_preserve_members_retries_partial_results_and_confirmed_can
     let media_evidence = media_cases::run(&media, &evidence).await;
     let intake = intake_case::run(&media).await;
     let explicit = explicit_case::run(&media, &intake).await;
+    let reviewed_output_replacement = output_replacement::run(&media, &intake).await;
     let http_case = http_case::run(&media, &evidence, &intake, &explicit).await;
     let edits = media_mutation_case::run(&media, &intake, &explicit, &http_case).await;
     let intake_case::PreparedIntake {
@@ -308,6 +311,7 @@ async fn real_batches_preserve_members_retries_partial_results_and_confirmed_can
         "packet_join":join_facts,
         "picture_retime":retime_facts,
         "cpu_avc_export":avc_facts,
+        "reviewed_output_replacement":reviewed_output_replacement,
         "track_replacement":{"job":replace_job["job_id"],"metadata_only_job":strip_job["job_id"],"relative_track_replacement_verified":true},
         "normalization":{"job":normalized_job["job_id"],"output":independently_measured,
             "unchanged_picture_and_unselected_audio_packets":true,"original_pcm_sample_counts":true},

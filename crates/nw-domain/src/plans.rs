@@ -8,6 +8,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
+mod collision;
+pub use collision::{CollisionPolicy, OutputCreate, ReviewedReplacement};
+
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct RequiredRights {
@@ -34,19 +37,6 @@ pub enum SourcePurpose {
         source: crate::ingest::FolderCompanionSource,
     },
 }
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
-pub struct OutputCreate {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub parent_object: Option<crate::records::NativeObjectIdentity>,
-    pub path: String,
-    pub collision_policy: CollisionPolicy,
-}
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub enum CollisionPolicy {
-    NoReplace,
-}
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CreationAudit {
@@ -66,6 +56,7 @@ impl RequiredRights {
                 parent_object: None,
                 path: output,
                 collision_policy: CollisionPolicy::NoReplace,
+                reviewed_replacement: None,
             },
         }
     }
@@ -311,6 +302,7 @@ pub fn validate_requirements(plan: &Plan) -> Result<&RequiredRights> {
             "Captured execution requirements do not match the frozen plan",
         ));
     }
+    collision::validate_replacement(plan, rights)?;
     if let SourcePurpose::CreatorBoundManaged { principal } = &rights.source_read.purpose
         && (principal.is_empty() || principal != &plan.creator)
     {

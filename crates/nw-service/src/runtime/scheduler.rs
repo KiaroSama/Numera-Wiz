@@ -554,6 +554,7 @@ async fn exercise_live_queue_recovery() {
     let live = job("live-publisher", JobState::Publishing);
     let running = job("live-runner", JobState::Running);
     let queued = job("retained-queued", JobState::Queued);
+    service.exercise_legacy_start_reads(&queued, &profile).await;
     let mut events = service.events.subscribe();
     {
         let _guard = service.mutation.lock().unwrap();

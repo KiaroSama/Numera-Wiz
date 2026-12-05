@@ -393,38 +393,98 @@ pub(super) fn focused_button_actions() {
     }
 }
 
+fn cleanup_run_shortcut(app: &mut WizApp, ctx: &egui::Context) {
+    let events = [true, false]
+        .into_iter()
+        .map(|pressed| egui::Event::Key {
+            key: egui::Key::Enter,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers: egui::Modifiers::COMMAND,
+        })
+        .collect();
+    widget_frame(ctx, events, |ui| app.consume_cleanup_shortcuts(ui.ctx()));
+}
+
 pub(super) fn malformed_submit_retries_the_exact_plan() {
     let (mut app, port, ctx) = reviewed_cleanup();
     let reviewed = app.plan.clone().unwrap();
-    app.run_reviewed(&ctx);
+    app.batch.open = true;
+    cleanup_run_shortcut(&mut app, &ctx);
+    let accepted = json!({"job_id":ACCEPTED_JOB,"state":"queued"});
     let mut intent = None;
-    for result in [json!({}), json!({"job_id":42}), json!({"job_id":" "})] {
-        let request = port.accept(result);
+    for (result, receipt, error) in [
+        (json!({}), Some(JOB_RECEIPT), false),
+        (
+            json!({"job_id":42,"state":"queued"}),
+            Some(JOB_RECEIPT),
+            false,
+        ),
+        (
+            json!({"job_id":" ","state":"queued"}),
+            Some(JOB_RECEIPT),
+            false,
+        ),
+        (
+            json!({"job_id":ACCEPTED_JOB,"state":"running"}),
+            Some(JOB_RECEIPT),
+            false,
+        ),
+        (accepted.clone(), None, false),
+        (accepted.clone(), Some(" "), false),
+        (accepted.clone(), Some(JOB_RECEIPT), true),
+    ] {
+        let request = job_acknowledgement(&port, result, receipt, error);
         assert_eq!(request.command.id, "jobs.submit");
+        assert_eq!(
+            request.params,
+            json!({"plan_id":"reviewed","plan_hash":"00"})
+        );
         let captured = serde_json::to_vec(&request).unwrap();
         assert_eq!(
             intent.get_or_insert_with(|| captured.clone()).as_slice(),
             captured.as_slice()
         );
         app.receive(&ctx);
-        assert_eq!(
-            app.error.as_deref(),
-            Some("Invalid owner response: Accepted job identity is missing")
+        assert!(
+            app.error
+                .as_deref()
+                .unwrap()
+                .starts_with("Invalid owner response")
         );
+        assert!(app.status.contains("Job acceptance is unconfirmed"));
         assert!(Arc::ptr_eq(app.plan.as_ref().unwrap(), &reviewed));
         assert!(!app.waiting && port.empty());
         let pending = app.pending.as_ref().unwrap();
         assert!(pending.request.idempotency_key.is_some());
         assert_eq!(serde_json::to_vec(&pending.request).unwrap(), captured);
+        cleanup_run_shortcut(&mut app, &ctx);
+        assert!(
+            port.empty(),
+            "A shortcut cannot replace the unresolved request"
+        );
         app.retry_pending(&ctx);
     }
-    let job = "70000000-0000-4000-8000-000000000057";
-    let request = port.accept(json!({"job_id":job,"state":"queued"}));
+    let request = job_acknowledgement(&port, accepted, Some(JOB_RECEIPT), false);
     assert_eq!(serde_json::to_vec(&request).unwrap(), intent.unwrap());
     app.receive(&ctx);
     assert!(app.plan.is_none() && app.error.is_none());
-    assert_eq!(app.status, format!("Job accepted: {job}"));
-    assert_eq!(port.pop().0.command.id, "jobs.list");
+    assert_eq!(app.status, format!("Job accepted: {ACCEPTED_JOB}"));
+    assert_eq!(
+        port.complete(inventory("jobs.summary.v1", json!([])))
+            .command
+            .id,
+        "jobs.list"
+    );
+    app.receive(&ctx);
+    cleanup_run_shortcut(&mut app, &ctx);
+    assert!(
+        app.batch.open && port.empty(),
+        "The remaining batch must use its own control"
+    );
+    app.run_reviewed_batch(&ctx);
+    assert_eq!(port.pop().0.command.id, "batches.submit");
     assert!(port.empty());
 }
 

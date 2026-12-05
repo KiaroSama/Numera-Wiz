@@ -14,6 +14,9 @@ use nw_engine::{
 use std::{collections::BTreeSet, future::Future};
 use tokio::sync::{Notify, mpsc, watch};
 
+#[cfg(test)]
+mod setup_tests;
+
 const MAX_ORIGINALS: usize = 4;
 const MAX_STAGE_BYTES: u64 = 128 * 1024 * 1024;
 const DEMAND_LIMIT: Duration = Duration::from_secs(5);
@@ -230,10 +233,12 @@ impl Service {
         let service = self.clone();
         let source_cancel = listener.child_token();
         let _cancel_preparation = source_cancel.clone().drop_guard();
-        let (capture, inputs, workspace, NativeSetup { profile, opened }) =
+        let (capture, inputs, workspace, NativeSetup { profile, opened }, slot) =
             tokio::task::spawn_blocking(move || {
                 let (capture, inputs, workspace) =
                     service.capture_native_program(&context, &input, &source_cancel)?;
+                #[cfg(test)]
+                service.preflight_started();
                 let setup = native_setup(&capture, generation, width, height, audio)?;
                 service.check_native_preview_authority(
                     &context,
@@ -242,7 +247,8 @@ impl Service {
                     &source_cancel,
                     Instant::now() + LIVE_STREAM_TIMEOUT,
                 )?;
-                Ok::<_, DomainError>((capture, inputs, workspace, setup))
+                // A dropped caller cannot release capacity while setup still owns resources.
+                Ok::<_, DomainError>((capture, inputs, workspace, setup, slot))
             })
             .await
             .map_err(|_| {
@@ -636,6 +642,7 @@ async fn exercise_quarantined_native_preview_launch() {
         "range":range,"width":64,"height":48,"audio":false
     }))
     .unwrap();
+    setup_tests::exercise_dropped_open(&service, &owner, &input).await;
     let mut review = Request::query(
         "timeline.render",
         json!({
@@ -644,7 +651,13 @@ async fn exercise_quarantined_native_preview_launch() {
                 "audio":"silence","destination":{"kind":"download"}}
         }),
     );
-    review.project = Some(revision(&placed));
+    review.project = Some(ProjectRef {
+        id: project.into(),
+        expected_revision: None,
+    });
+    review
+        .validate()
+        .expect("Timeline review must use project read context");
     let review_id = review.request_id.clone();
     let (entered, ready) = tokio::sync::oneshot::channel();
     let (resume, waiting) = std::sync::mpsc::channel();
@@ -656,11 +669,14 @@ async fn exercise_quarantined_native_preview_launch() {
     }));
     let review_worker = service.clone();
     let reviewer = owner.clone();
-    let review = tokio::spawn(async move { review_worker.dispatch(reviewer, review).await });
-    tokio::time::timeout(Duration::from_secs(5), ready)
-        .await
-        .expect("Timeline review reached compiler observation")
-        .unwrap();
+    let mut review = tokio::spawn(async move { review_worker.dispatch(reviewer, review).await });
+    tokio::select! {
+        observed = tokio::time::timeout(Duration::from_secs(5), ready) => {
+            observed.expect("Timeline review reached compiler observation").unwrap();
+        }
+        completed = &mut review => panic!("Timeline review completed before compiler observation: {completed:?}"),
+    }
+    *service.preflight_hook.lock().unwrap() = None;
 
     let budget = service.engine().unwrap().media_process_capacity();
     let opened = service

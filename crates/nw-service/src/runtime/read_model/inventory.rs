@@ -217,7 +217,8 @@ impl Service {
                 "Active snapshot lease quota reached; reuse a cursor or wait for expiry",
             )
         };
-        if !projects && at_capacity(&cache) {
+        let count_on_retention = matches!(kind, InventoryKind::Projects | InventoryKind::Artifacts);
+        if !count_on_retention && at_capacity(&cache) {
             return Err(quota_error());
         }
         let mut snapshot = Snapshot {
@@ -453,9 +454,8 @@ impl Service {
         }
         // Empty and single-page inventories need no retained lease or database snapshot.
         if page["next_cursor"].is_string() {
-            // Projects alone defer count admission until a continuation really needs retention.
             // The same cache mutex covers admission and insertion; byte checks still ran above.
-            if projects && at_capacity(&cache) {
+            if count_on_retention && at_capacity(&cache) {
                 return Err(quota_error());
             }
             cache.entries.insert(id, snapshot);

@@ -329,6 +329,11 @@ pub struct ResolveInput {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CleanInput {
+    #[serde(
+        default,
+        skip_serializing_if = "crate::plans::CollisionPolicy::is_no_replace"
+    )]
+    pub overwrite: crate::plans::CollisionPolicy,
     #[serde(default)]
     pub execution_limits: crate::execution::CleanupLimits,
     #[serde(default)]

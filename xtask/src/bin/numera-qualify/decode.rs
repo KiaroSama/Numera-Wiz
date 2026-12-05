@@ -1,6 +1,7 @@
 //! Fixed NVDEC/CPU decode comparison and native application admission checks.
 pub(super) use crate::preflight_contract::{HEIGHT, WIDTH};
 use crate::{
+    owner_case_inputs::hevc_main8_review,
     preflight_contract::{DECODE_CASES, FRAMES},
     windows::{hash_bytes, hash_file, read_document, run, run_app},
 };
@@ -14,6 +15,9 @@ use std::{
     time::{Duration, Instant},
 };
 use tokio_util::sync::CancellationToken;
+
+#[path = "decode/hevc_main8_cpu.rs"]
+mod hevc_main8_cpu;
 
 const FILE_LIMIT: u64 = 1024 * 1024;
 const VIDEO_SOURCE: &str = "testsrc2=size=256x256:rate=24:duration=1";
@@ -256,6 +260,7 @@ pub(super) async fn prepare(
     candidate: &str,
 ) -> Result<()> {
     let mut fixtures = Vec::with_capacity(CASES.len());
+    let mut hevc_cpu_proof = None;
     for case in &CASES {
         let input = case.path(output);
         let mut args = vec![
@@ -321,13 +326,22 @@ pub(super) async fn prepare(
         run(ffmpeg, &args, 60, 8192).await?;
         let stream = probe(ffprobe, &input, case, FRAMES).await?;
         let reference = decode(ffmpeg, case, &input, PathKind::Cpu).await?;
-        fixtures.push(json!({
+        let fixture = json!({
             "id": case.id, "encoded": identity(&input)?, "stream": stream,
             "cpu_reference_sha256": hash_bytes(&reference), "decoded_bytes": reference.len()
-        }));
+        });
+        if case.id == CASES[0].id {
+            hevc_cpu_proof = Some(
+                hevc_main8_cpu::prepare(ffmpeg, ffprobe, &input, &fixture, &reference, output)
+                    .await?,
+            );
+        }
+        fixtures.push(fixture);
     }
-    let manifest =
+    let mut manifest =
         json!({"schema_version": 1, "candidate_sha256": candidate, "fixtures": fixtures});
+    manifest[hevc_main8_review::CORPUS_FIELD] =
+        hevc_cpu_proof.context("Missing candidate HEVC Main 8-bit CPU control")?;
     fs::write(
         output.join("decode-fixtures.json"),
         serde_json::to_vec_pretty(&manifest)?,

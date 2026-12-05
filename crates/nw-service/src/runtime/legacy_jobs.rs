@@ -4,6 +4,10 @@ use nw_domain::media_execution::StoredJob;
 
 #[cfg(test)]
 pub(super) const FAIL_LEGACY_START_READ: u64 = 16;
+#[cfg(test)]
+const FAIL_LEGACY_PERMISSION_READ: u64 = 32;
+#[cfg(test)]
+const FAIL_LEGACY_PATH_READ: u64 = 64;
 
 enum LegacyStartFailure {
     ReadUnavailable(DomainError),
@@ -48,6 +52,15 @@ impl Service {
         }
         Ok(())
     }
+    fn validate_legacy_start_authority(&self, id: &str, job: &Job) -> Result<()> {
+        #[cfg(test)]
+        self.dispatch_fault(FAIL_LEGACY_PERMISSION_READ)?;
+        self.store.execution_allowed(id)?;
+        #[cfg(test)]
+        self.dispatch_fault(FAIL_LEGACY_PATH_READ)?;
+        self.validate_job_paths(job)
+    }
+
     fn start_legacy_job(&self, id: &str) -> std::result::Result<Option<Job>, LegacyStartFailure> {
         let _guard = self.mutation.lock().map_err(|_| lock_error())?;
         #[cfg(test)]
@@ -63,8 +76,9 @@ impl Service {
         if job.state.terminal() {
             return Ok(None);
         }
-        self.store.execution_allowed(id)?;
-        self.validate_job_paths(&job)?;
+        self.validate_legacy_start_authority(id, &job)
+            .map_err(LegacyStartFailure::from_read)?;
+        // The transition may have committed if its write reports an error.
         Ok(Some(self.store.transition_job(
             id,
             JobState::Queued,
@@ -108,6 +122,81 @@ impl Service {
                 }
             }
         }
+    }
+
+    #[cfg(test)]
+    pub(super) async fn exercise_legacy_start_reads(
+        self: &Arc<Self>,
+        fixture: &Job,
+        context: &Context,
+    ) {
+        let mut queued = fixture.clone();
+        queued.id = "legacy-authority-read-fixture".into();
+        let job_key = named("job", &queued.id).unwrap();
+        let authorization_key = named("job-auth", &queued.id).unwrap();
+        let authorization = ExecutionAuthorization {
+            principal: context.principal.clone(),
+            profile: context.profile.clone(),
+            revision: self.policy(context).unwrap().unwrap().revision,
+        };
+        self.store.put(&authorization_key, &authorization).unwrap();
+        let cancel = CancellationToken::new();
+        for fault in [FAIL_LEGACY_PERMISSION_READ, FAIL_LEGACY_PATH_READ] {
+            self.store.put(&job_key, &queued).unwrap();
+            self.dispatch_faults.store(fault, Ordering::Release);
+            let started = self
+                .start_legacy_with_read_retry(&queued.id, &cancel)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(started.state, JobState::Running);
+            assert_eq!(self.dispatch_faults.load(Ordering::Acquire), 0);
+        }
+
+        self.store.put(&job_key, &queued).unwrap();
+        self.dispatch_faults.store(
+            FAIL_LEGACY_PERMISSION_READ | FAIL_LEGACY_PATH_READ,
+            Ordering::Release,
+        );
+        let exhausted = self
+            .start_legacy_with_read_retry(&queued.id, &cancel)
+            .await
+            .unwrap_err();
+        assert_eq!(exhausted.code, "STORAGE_ERROR");
+        assert_eq!(self.dispatch_faults.load(Ordering::Acquire), 0);
+        assert_eq!(
+            self.store.inspect_job(&queued.id).unwrap().state,
+            JobState::Queued
+        );
+
+        let existing = b"Existing output must stay untouched";
+        std::fs::write(&queued.plan.output, existing).unwrap();
+        let collision = self
+            .start_legacy_with_read_retry(&queued.id, &cancel)
+            .await
+            .unwrap_err();
+        assert_eq!(collision.code, "OUTPUT_COLLISION");
+        assert_eq!(
+            std::fs::read(&queued.plan.output).unwrap().as_slice(),
+            existing
+        );
+        std::fs::remove_file(&queued.plan.output).unwrap();
+        assert_eq!(
+            self.store.inspect_job(&queued.id).unwrap().state,
+            JobState::Queued
+        );
+
+        self.store.remove(&authorization_key).unwrap();
+        let denied = self
+            .start_legacy_with_read_retry(&queued.id, &cancel)
+            .await
+            .unwrap_err();
+        assert_eq!(denied.code, "PERMISSION_DENIED");
+        assert_eq!(
+            self.store.inspect_job(&queued.id).unwrap().state,
+            JobState::Queued
+        );
+        self.store.remove(&job_key).unwrap();
     }
 
     pub(super) async fn run_legacy_scheduled(

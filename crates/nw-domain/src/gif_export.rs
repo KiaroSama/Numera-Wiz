@@ -11,6 +11,7 @@ pub const COMMAND: &str = "timeline.gif";
 pub const MAX_INLINE_BYTES: usize = 96 * 1024;
 pub const MAX_INTERMEDIATE_BYTES: u64 = 64 * 1024 * 1024;
 pub const MIME_TYPE: &str = "image/gif";
+pub const MAX_ADDITIONAL_REPEATS: u8 = 8;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -25,6 +26,22 @@ pub enum PalettePolicy {
     FullFrame,
 }
 
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct Playback {
+    /// Append the selected interior frames in reverse order.
+    pub boomerang: bool,
+    /// Number of additional complete cycles stored in the GIF.
+    #[schemars(range(max = 8))]
+    pub repeat_count: u8,
+}
+
+impl Playback {
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Settings {
@@ -34,6 +51,8 @@ pub struct Settings {
     pub fps: u16,
     pub palette_policy: PalettePolicy,
     pub loop_mode: Loop,
+    #[serde(default, skip_serializing_if = "Playback::is_default")]
+    pub playback: Playback,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
@@ -50,6 +69,8 @@ pub struct TimedPicture {
     pub keep_ticks: [(u64, u64); 2],
     pub width: u16,
     pub height: u16,
+    pub selected_frames: u64,
+    pub cycle_frames: u64,
     pub frames: u64,
     pub delay_centiseconds: u16,
 }
@@ -91,6 +112,9 @@ impl Input {
                 "Use a GIF width of 16–320 pixels and a frame rate of 1, 2, 4, 5, 10, 20 or 25",
             ));
         }
+        if self.settings.playback.repeat_count > MAX_ADDITIONAL_REPEATS {
+            return Err(invalid("GIF playback admits up to eight additional cycles"));
+        }
         Ok(window)
     }
 
@@ -98,7 +122,7 @@ impl Input {
         let window = self.window()?;
         let timeline_fps = sequence.frame_rate;
         let output_fps = Rational::new(i64::from(self.settings.fps), 1)?;
-        let mut frames = 0;
+        let mut selected_frames = 0;
         let mut keep_ticks = [(0, 0); 2];
         for (ticks, range) in keep_ticks.iter_mut().zip(self.keep_ranges) {
             let frame_count = projects::grid_tick(range.end.checked_sub(range.start)?, output_fps)
@@ -110,7 +134,7 @@ impl Input {
                     "A GIF keep range must contribute at least one output frame",
                 ));
             }
-            frames += frame_count;
+            selected_frames += frame_count;
             *ticks = (
                 projects::grid_tick(range.start.checked_sub(window.start)?, timeline_fps)?,
                 projects::grid_tick(range.end.checked_sub(window.start)?, timeline_fps)?,
@@ -123,6 +147,16 @@ impl Input {
         }
         let height =
             (u64::from(width) * u64::from(sequence.height) + denominator / 2) / denominator;
+        let playback = self.settings.playback;
+        let cycle_frames = if playback.boomerang {
+            if selected_frames < 3 {
+                return Err(invalid("A boomerang needs at least three selected frames"));
+            }
+            2 * selected_frames - 2
+        } else {
+            selected_frames
+        };
+        let frames = cycle_frames * (u64::from(playback.repeat_count) + 1);
         if !(1..=320).contains(&height) || !(2..=100).contains(&frames) {
             return Err(invalid(
                 "GIF output exceeds the bounded raster or frame count",
@@ -132,6 +166,8 @@ impl Input {
             keep_ticks,
             width,
             height: height as u16,
+            selected_frames,
+            cycle_frames,
             frames,
             delay_centiseconds: 100 / self.settings.fps,
         })

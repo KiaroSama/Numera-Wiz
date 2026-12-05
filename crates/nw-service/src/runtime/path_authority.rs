@@ -26,6 +26,40 @@ impl Service {
     pub(super) fn path(&self, context: &Context, path: &Path, write: bool) -> Result<PathBuf> {
         self.path_with_purpose(context, path, write, None)
     }
+    pub(super) fn authorize_replacement_output(
+        &self,
+        context: &Context,
+        path: &Path,
+    ) -> Result<PathBuf> {
+        if staging_path(path) {
+            return Err(staging_denied());
+        }
+        let canonical = files::output_candidate(path)?;
+        self.check_media_namespace(&canonical, true)?;
+        self.root_authority(context, &canonical, true)?;
+        self.root_authority(context, &canonical, false)?;
+        Ok(canonical)
+    }
+
+    pub(super) fn plan_output_path(&self, context: &Context, plan: &Plan) -> Result<PathBuf> {
+        let rights = nw_domain::plans::validate_requirements(plan)?;
+        let path = Path::new(&plan.output);
+        let Some(target) = &rights.output_create.reviewed_replacement else {
+            self.path(context, path, true)?;
+            return files::revalidate_output(&plan.output);
+        };
+        let canonical = self.authorize_replacement_output(context, path)?;
+        if canonical != path {
+            return Err(DomainError::new(
+                "TARGET_CHANGED",
+                "Reviewed output path moved",
+            ));
+        }
+        let parent = nw_engine::output_parent_stamp(plan)?;
+        nw_platform::publication::revalidate_replacement_object(&parent, path, &target.object)?;
+        Ok(canonical)
+    }
+
     pub(super) fn plan_source_path(&self, context: &Context, plan: &Plan) -> Result<PathBuf> {
         let rights = nw_domain::plans::validate_requirements(plan)?;
         if rights.data_root != self.store.root_id() {

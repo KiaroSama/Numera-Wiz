@@ -3,7 +3,7 @@
 use super::{policy, sha256};
 use crate::owner_case_inputs::{
     self, CPU_CASE, DESKTOP_CPU_CASE, DESKTOP_CPU_INPUT, GPU_REJECTION_CASE, GPU_REJECTION_INPUT,
-    NATIVE_FRAME_INPUT, NVDEC_INPUTS, NVDEC_RECIPE_VERSION, packaged_nvenc,
+    NATIVE_FRAME_INPUT, NVDEC_INPUTS, NVDEC_RECIPE_VERSION, hevc_main8_review, packaged_nvenc,
 };
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
@@ -70,6 +70,7 @@ pub(super) fn self_check() -> Result<()> {
     );
     let recipes = check_rows(&previous, &corpus, &expanded)?;
     check_desktop_case(&candidate, &bundle, &bytes, &plan, &previous, recipes)?;
+    check_hevc_main8_control(&candidate, &bundle, &corpus)?;
     let expanded_bytes = owner_case_inputs::encode(&expanded)?;
     bundle["owner_case_inputs_sha256"] = json!(sha256(&expanded_bytes));
     ensure!(
@@ -126,6 +127,85 @@ pub(super) fn self_check() -> Result<()> {
         owner_case_inputs::build(&candidate, &bundle, &corpus).is_err(),
         "Current candidate preparation requires all five admitted fixture rows"
     );
+    Ok(())
+}
+
+fn check_hevc_main8_control(candidate: &Value, bundle: &Value, corpus: &Value) -> Result<()> {
+    let mut current = corpus.clone();
+    let fixture = &corpus["fixtures"][0];
+    let mirrored = "b".repeat(64);
+    let observation = hevc_main8_review::cpu_control(
+        fixture,
+        &json!({"bytes":497,"sha256":"4".repeat(64)}),
+        &mirrored,
+        &mirrored,
+    )?;
+    current[hevc_main8_review::CORPUS_FIELD] = observation;
+    let current_bytes = serde_json::to_vec_pretty(&current)?;
+    let mut current_bundle = bundle.clone();
+    current_bundle["decode_fixtures_sha256"] = json!(sha256(&current_bytes));
+    let plan = owner_case_inputs::build(candidate, &current_bundle, &current)?;
+    let plan_bytes = owner_case_inputs::encode(&plan)?;
+    current_bundle["owner_case_inputs_sha256"] = json!(sha256(&plan_bytes));
+    let legacy = owner_case_inputs::build(candidate, &current_bundle, corpus)?;
+    let mut without_supplement = plan.clone();
+    ensure!(
+        without_supplement
+            .as_object_mut()
+            .context("Expected protected input object")?
+            .remove(hevc_main8_review::INPUT)
+            .is_some()
+            && without_supplement == legacy
+            && plan["product_plan_preparation"]["prepared_cases"]
+                .as_array()
+                .is_some_and(|rows| rows.len() == 9)
+            && plan["unresolved_product_input_ids"].as_array().is_some_and(
+                |rows| rows.len() == 12 && rows.iter().any(|id| id == hevc_main8_review::CASE)
+            )
+            && plan["release_qualified"] == false
+            && owner_case_inputs::verify(candidate, &current_bundle, &current_bytes, &plan_bytes)?
+                == plan,
+        "The CPU control must authenticate within the fixed archive and leave product inputs unchanged"
+    );
+    let mut forged_digest = plan.clone();
+    forged_digest[hevc_main8_review::INPUT]["input_sha256"] = json!("c".repeat(64));
+    for substituted in [
+        without_supplement,
+        forged_digest,
+        owner_case_inputs::build_legacy_preparation(candidate, &current_bundle, &current)?,
+    ] {
+        let altered = owner_case_inputs::encode(&substituted)?;
+        current_bundle["owner_case_inputs_sha256"] = json!(sha256(&altered));
+        ensure!(
+            owner_case_inputs::verify(candidate, &current_bundle, &current_bytes, &altered)
+                .is_err(),
+            "Missing or substituted HEVC CPU input must not authenticate with a replaced digest"
+        );
+    }
+    for (pointer, replacement) in [
+        ("/clock/presentation_ticks/2", json!(84)),
+        ("/source/encoded_sha256", json!("5".repeat(64))),
+        ("/output/cpu_decoded_sha256", json!("6".repeat(64))),
+    ] {
+        let mut forged = current.clone();
+        *forged[hevc_main8_review::CORPUS_FIELD]
+            .pointer_mut(pointer)
+            .context("Missing CPU proof field")? = replacement;
+        let forged_bytes = serde_json::to_vec_pretty(&forged)?;
+        current_bundle["decode_fixtures_sha256"] = json!(sha256(&forged_bytes));
+        current_bundle["owner_case_inputs_sha256"] = json!(sha256(&plan_bytes));
+        ensure!(
+            owner_case_inputs::build(candidate, &current_bundle, &forged).is_err()
+                && owner_case_inputs::verify(
+                    candidate,
+                    &current_bundle,
+                    &forged_bytes,
+                    &plan_bytes
+                )
+                .is_err(),
+            "The altered CPU trace must not authenticate after recomputing outer checksums"
+        );
+    }
     Ok(())
 }
 

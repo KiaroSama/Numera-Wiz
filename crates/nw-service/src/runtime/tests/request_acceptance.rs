@@ -194,6 +194,58 @@ pub(super) async fn a_receipt_accepted_during_preflight_wins_over_its_later_sour
     assert_eq!(service.store.list::<Job>("job/", 4096).unwrap().len(), 1);
     quarantine_refuses_fresh_legacy_preflight().await;
     quarantine_refuses_fresh_batch_preflight().await;
+    quarantine_refuses_registered_source_launch_on_blocking_worker().await;
+}
+
+async fn quarantine_refuses_registered_source_launch_on_blocking_worker() {
+    use nw_domain::audio_analysis::VolumeInput;
+
+    let (root, service, _, request, _) = preflight_fixture().await;
+    let source = root.path().join("source.wav");
+    let wav = b"RIFF\x26\0\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0\x80\xbb\0\0\0\x77\x01\0\x02\0\x10\0data\x02\0\0\0\0\0";
+    std::fs::write(&source, wav).unwrap();
+    let mut asset = service
+        .store
+        .get_plan(request.params["plan_id"].as_str().unwrap())
+        .unwrap()
+        .unwrap()
+        .source;
+    asset.display_name = "source.wav".into();
+    asset.identity = files::identity(&source, &CancellationToken::new()).unwrap();
+    asset.source_object = Some(files::source_object(&source).unwrap());
+    let mut audio = asset.probe.streams.pop().unwrap();
+    audio.index = 0;
+    asset.probe.streams = vec![audio];
+    asset.probe.format = "wav".into();
+    service
+        .store
+        .put(&named("asset", &asset.id).unwrap(), &asset)
+        .unwrap();
+
+    let launch = || {
+        let worker = service.clone();
+        let asset_id = asset.id.clone();
+        tokio::task::spawn_blocking(move || {
+            // Enter the production worker directly so request preflight cannot mask a missing launch gate.
+            worker.source_volume(
+                &worker.owner(),
+                VolumeInput {
+                    asset_id,
+                    stream_index: 0,
+                },
+                CancellationToken::new(),
+            )
+        })
+    };
+    // The fixture component is an ordinary nonexecutable file. This failure identifies the OS launch.
+    let admitted = launch().await.unwrap().unwrap_err();
+    assert_eq!(admitted.code, "PROCESS_LAUNCH_FAILED", "{admitted:?}");
+
+    service.quarantine_execution_async().await;
+    let blocked = launch().await.unwrap().unwrap_err();
+    let expected = scheduler::execution_quarantined_error();
+    assert_eq!(blocked.code, expected.code);
+    assert_eq!(blocked.message, expected.message);
 }
 
 async fn quarantine_refuses_fresh_legacy_preflight() {

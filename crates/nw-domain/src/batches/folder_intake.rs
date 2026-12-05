@@ -12,6 +12,11 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CleanFolderBatchInput {
+    #[serde(
+        default,
+        skip_serializing_if = "crate::plans::CollisionPolicy::is_no_replace"
+    )]
+    pub overwrite: crate::plans::CollisionPolicy,
     pub snapshot_id: String,
     pub snapshot_hash: String,
     pub output_root: String,

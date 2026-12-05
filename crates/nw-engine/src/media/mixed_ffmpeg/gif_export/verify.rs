@@ -78,7 +78,7 @@ pub(super) async fn verify_gif(
     args.extend(admission::options("gif"));
     args.extend([
         "-ignore_loop".into(),
-        "0".into(),
+        "1".into(),
         "-read_intervals".into(),
         format!("%+#{}", timed.frames + 1),
         "-i".into(),
@@ -107,12 +107,11 @@ pub(super) async fn verify_gif(
         frames,
     } = serde_json::from_slice(&result.stdout)
         .map_err(|_| invalid("GIF stream declaration or decoded frame timing is unavailable"))?;
-    let expected_frames = timed.frames + if loop_mode == Loop::Forever { 1 } else { 0 };
     if stream.codec_name != "gif"
         || stream.width != timed.width
         || stream.height != timed.height
         || stream.time_base != "1/100"
-        || frames.len() as u64 != expected_frames
+        || frames.len() as u64 != timed.frames
         || !frames.iter().enumerate().all(|(index, frame)| {
             frame.pts == (index as u64) * u64::from(timed.delay_centiseconds)
                 && frame.duration == timed.delay_centiseconds

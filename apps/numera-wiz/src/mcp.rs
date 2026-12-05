@@ -67,8 +67,9 @@ impl Bridge {
                     .ok_or_else(|| {
                         ErrorData::invalid_request("Authenticated request context is missing", None)
                     })?;
+                // Dispatch cleanup cancels its child. The MCP token tracks transport cancellation.
                 Ok(service
-                    .dispatch_cancel(principal, canonical, context.ct.clone())
+                    .dispatch_cancel(principal, canonical, context.ct.child_token())
                     .await)
             }
         }

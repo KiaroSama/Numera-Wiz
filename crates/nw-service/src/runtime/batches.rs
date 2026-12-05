@@ -103,6 +103,7 @@ impl Service {
         self.batch_child_command(context, "streams.clean")?;
         self.admit_execution_limits(context, &input.execution_limits)?;
         let mut unresolved = BTreeSet::new();
+        let mut source_objects = Vec::new();
         for (kind, selector) in [
             (0, &input.intent.audio_selection.selector),
             (1, &input.intent.subtitle_selection.selector),
@@ -118,7 +119,10 @@ impl Service {
             if cancel.is_cancelled() {
                 return Err(DomainError::new("CANCELLED", "Batch preview cancelled"));
             }
-            if companions.is_some_and(|files| files.contains_key(&item.asset_id)) {
+            if let Some(companion) = companions.and_then(|files| files.get(&item.asset_id)) {
+                if let Some(object) = &companion.asset.source_object {
+                    source_objects.push(object.clone());
+                }
                 continue;
             }
             let asset: Asset = self
@@ -126,6 +130,9 @@ impl Service {
                 .get(&named("asset", &item.asset_id)?)?
                 .ok_or_else(DomainError::object_not_found)?;
             self.object(context, &asset.id, &asset.creator)?;
+            if let Some(object) = &asset.source_object {
+                source_objects.push(object.clone());
+            }
             for stream in &asset.probe.streams {
                 let kind = match stream.kind {
                     nw_domain::mux::StreamKind::Audio => Some(0),
@@ -137,6 +144,7 @@ impl Service {
                 }
             }
         }
+        let mut replacement_targets = Vec::new();
         let mut items = self.review_batch_items(
             context,
             input.items.iter().map(|item| (item, None)),
@@ -146,15 +154,16 @@ impl Service {
                 let plan = if let Some(companion) =
                     companions.and_then(|files| files.get(&item.asset_id))
                 {
-                    self.prepare_captured_copy(
+                    self.prepare_cleanup_copy(
                         context,
                         companion.asset.clone(),
-                        &item.output,
+                        (&item.output, input.overwrite),
                         input.execution_limits.clone(),
-                        |engine, asset, output| {
+                        cancel,
+                        |engine, asset, output, replacement| {
                             engine.companion_copy_plan_at(
                                 asset,
-                                output,
+                                (output, replacement),
                                 input.file_times,
                                 &context.principal,
                                 now,
@@ -163,10 +172,26 @@ impl Service {
                         },
                     )?
                 } else {
-                    self.prepare_cleanup(context, input.clean_input(item), now)?
+                    self.prepare_cleanup(context, input.clean_input(item), now, cancel)?
                 };
                 if let Some(folder) = &folder {
                     validate_folder_destination(folder.output, item, &plan)?;
+                }
+                let rights = nw_domain::plans::validate_requirements(&plan)?;
+                if let Some(target) = &rights.output_create.reviewed_replacement {
+                    if source_objects.contains(&target.object) {
+                        return Err(DomainError::new(
+                            "SOURCE_OUTPUT_ALIAS",
+                            "A replacement target is an input to this batch",
+                        ));
+                    }
+                    if replacement_targets.contains(&target.object) {
+                        return Err(DomainError::new(
+                            "OUTPUT_COLLISION",
+                            "Two candidates replace the same native output object",
+                        ));
+                    }
+                    replacement_targets.push(target.object.clone());
                 }
                 Ok(plan)
             },
@@ -178,7 +203,30 @@ impl Service {
             self.root_authority(context, folder.output.path(), true)?;
             items.folder_intake = folder.intake_failures;
         }
+        let retention = if input.overwrite.is_no_replace() {
+            None
+        } else {
+            Some(self.mutation.lock().map_err(|_| lock_error())?)
+        };
+        if cancel.is_cancelled() {
+            return Err(DomainError::new("CANCELLED", "Batch review cancelled"));
+        }
         self.confirm_batch_policy(context, revision, command)?;
+        if retention.is_some() {
+            for child in &items.children {
+                self.plan_source_path(context, child)?;
+                self.plan_output_path(context, child)?;
+                if child.required_rights.as_ref().is_some_and(|rights| {
+                    matches!(
+                        &rights.source_read.purpose,
+                        nw_domain::plans::SourcePurpose::RetainedFolderCompanion { .. }
+                    )
+                }) {
+                    continue;
+                }
+                self.object(context, &child.source.id, &child.source.creator)?;
+            }
+        }
         self.retain_batch_plan(
             context,
             now,

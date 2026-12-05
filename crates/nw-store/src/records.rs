@@ -774,6 +774,12 @@ impl Store {
                 ));
             }
             current.state = JobState::Succeeded;
+            if current.plan.reviewed_output_replacement().is_some()
+                && current.error.as_ref().map(|error| error.code.as_str())
+                    == Some("REPLACEMENT_RECOVERY_REQUIRED")
+            {
+                current.error = None;
+            }
             current.artifact = Some(artifact);
             current.verification = Some(verification);
             publication.published = true;

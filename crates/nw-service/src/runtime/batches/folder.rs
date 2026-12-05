@@ -13,6 +13,7 @@ struct FolderTargets {
 struct FolderTargetPolicy<'a> {
     extension: Option<&'a str>,
     layout: FolderOutputLayout,
+    overwrite: nw_domain::plans::CollisionPolicy,
     copy_companions: bool,
 }
 
@@ -263,6 +264,7 @@ impl Service {
             &input.output_root,
             FolderTargetPolicy {
                 layout: input.output_layout,
+                overwrite: input.overwrite,
                 copy_companions: input.copy_companions,
                 ..Default::default()
             },
@@ -271,6 +273,7 @@ impl Service {
         let plan = self.prepare_cleanup_batch(
             context,
             CleanBatchInput {
+                overwrite: input.overwrite,
                 items,
                 intent: input.intent,
                 file_times: input.file_times,
@@ -437,7 +440,11 @@ impl Service {
                     }
                     self.root_authority(context, parent.path(), true)?;
                     self.check_media_namespace(parent.path(), true)?;
-                    available_folder_name(path, &original, &mut selected)?
+                    if policy.overwrite.is_no_replace() {
+                        available_folder_name(path, &original, &mut selected)?
+                    } else {
+                        path
+                    }
                 }
             };
             if let Some(extension) = policy.extension {

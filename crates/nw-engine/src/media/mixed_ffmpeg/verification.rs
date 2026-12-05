@@ -456,6 +456,7 @@ impl Engine {
                 path: files::path_text(output)?,
                 parent: directory,
                 parent_object: parent.clone(),
+                replacement: None,
             },
             job_id,
             verification,

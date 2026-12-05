@@ -50,10 +50,10 @@ use nw_domain::{
     records::{FileIdentity, Plan},
 };
 use nw_platform::files::{self, io_error};
-pub use publication::output_parent_stamp;
 use publication::{
     OutputDestination, PublicationStaging, VerifiedOutput, prepare_owned_staging, publish_output,
 };
+pub use publication::{output_parent_stamp, revalidate_plan_output};
 use std::{future::Future, path::PathBuf, pin::Pin, sync::Arc};
 use tokio_util::sync::CancellationToken;
 pub use wave_cues::inspect_original as inspect_wave_cues;

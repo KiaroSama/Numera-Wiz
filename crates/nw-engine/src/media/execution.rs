@@ -367,6 +367,7 @@ impl Engine {
                 path: output_text,
                 parent,
                 parent_object: expected_parent.clone(),
+                replacement: None,
             },
             job_id,
             verification.clone(),

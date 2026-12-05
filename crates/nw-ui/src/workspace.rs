@@ -86,6 +86,29 @@ impl WizApp {
 }
 
 impl WizApp {
+    pub(super) fn consume_cleanup_shortcuts(&mut self, ctx: &egui::Context) {
+        if self.projects.active
+            || self.command_workspace.open
+            || ctx.text_edit_focused()
+            || self.folder.open
+        {
+            return;
+        }
+        let review = egui::KeyboardShortcut::new(
+            egui::Modifiers {
+                shift: true,
+                ..egui::Modifiers::COMMAND
+            },
+            egui::Key::Enter,
+        );
+        let run = egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::Enter);
+        if ctx.input_mut(|input| input.consume_shortcut(&review)) {
+            self.review_cleanup(ctx);
+        } else if ctx.input_mut(|input| input.consume_shortcut(&run)) {
+            self.run_reviewed(ctx);
+        }
+    }
+
     fn consume_file_drop(&mut self, ctx: &egui::Context) {
         let dropped = ctx.input_mut(|input| std::mem::take(&mut input.raw.dropped_files));
         if dropped.is_empty() || !self.intake_allowed(ctx) {
@@ -209,36 +232,7 @@ impl eframe::App for WizApp {
         }
         self.consume_file_drop(ui.ctx());
         // Consume keyboard input in the input-bearing UI pass, never in timer-only logic ticks.
-        let cleanup_shortcuts = !self.projects.active
-            && !self.command_workspace.open
-            && !ui.ctx().text_edit_focused()
-            && !self.folder.open;
-        if cleanup_shortcuts
-            && ui.ctx().input_mut(|input| {
-                input.consume_shortcut(&egui::KeyboardShortcut::new(
-                    egui::Modifiers {
-                        shift: true,
-                        ..egui::Modifiers::COMMAND
-                    },
-                    egui::Key::Enter,
-                ))
-            })
-        {
-            self.review_cleanup(ui.ctx());
-        } else if cleanup_shortcuts
-            && ui.ctx().input_mut(|input| {
-                input.consume_shortcut(&egui::KeyboardShortcut::new(
-                    egui::Modifiers::COMMAND,
-                    egui::Key::Enter,
-                ))
-            })
-        {
-            if self.batch.open {
-                self.run_reviewed_batch(ui.ctx());
-            } else {
-                self.run_reviewed(ui.ctx());
-            }
-        }
+        self.consume_cleanup_shortcuts(ui.ctx());
         if self.folder.open
             && ui
                 .ctx()

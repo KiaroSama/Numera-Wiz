@@ -167,7 +167,7 @@ list the active commands and query their schemas before submitting a job.
 ```sh
 numera-wiz commands list
 numera-wiz commands schema media.encode
-numera-wiz media capabilities
+numera-wiz media capabilities inspect
 ```
 
 On Windows PowerShell 7, use the extracted executable directly:

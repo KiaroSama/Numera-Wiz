@@ -5,7 +5,10 @@ use nw_domain::{
     capabilities::{CapabilityScope, ClearInput, InspectInput, RefreshInput},
     media::{self as domain, RenderInput},
 };
-use std::time::{Duration, Instant};
+use std::{
+    future::Future,
+    time::{Duration, Instant},
+};
 
 pub(super) mod browser_segment;
 mod contact_sheet;
@@ -30,6 +33,10 @@ struct StillFile {
 }
 
 impl Service {
+    fn block_on_source_media<T>(&self, future: impl Future<Output = Result<T>>) -> Result<T> {
+        tokio::runtime::Handle::current().block_on(self.with_dispatch_launch_admission(future))
+    }
+
     fn analysis_source(
         &self,
         context: &Context,
@@ -97,7 +104,7 @@ impl Service {
         cancel: CancellationToken,
     ) -> Result<nw_domain::audio_analysis::VolumeMeasurement> {
         let (asset, source) = self.analysis_source(context, &input.asset_id)?;
-        let result = tokio::runtime::Handle::current().block_on(self.engine()?.measure_volume(
+        let result = self.block_on_source_media(self.engine()?.measure_volume(
             &asset,
             source,
             input.stream_index,
@@ -114,10 +121,12 @@ impl Service {
         cancel: CancellationToken,
     ) -> Result<nw_domain::audio_analysis::LoudnessMeasurement> {
         let (asset, source) = self.analysis_source(context, &input.asset_id)?;
-        let result = tokio::runtime::Handle::current().block_on(
-            self.engine()?
-                .measure_loudness(&asset, source, input.stream_index, cancel.clone()),
-        )?;
+        let result = self.block_on_source_media(self.engine()?.measure_loudness(
+            &asset,
+            source,
+            input.stream_index,
+            cancel.clone(),
+        ))?;
         self.complete_analysis(context, &[&asset], "media.analyze.loudness", &cancel)?;
         Ok(result)
     }
@@ -129,13 +138,12 @@ impl Service {
         cancel: CancellationToken,
     ) -> Result<nw_domain::audio_analysis::AudioTrackReport> {
         let (asset, source) = self.analysis_source(context, &input.asset_id)?;
-        let result =
-            tokio::runtime::Handle::current().block_on(self.engine()?.compare_audio_tracks(
-                &asset,
-                source,
-                &input.stream_indices,
-                cancel.clone(),
-            ))?;
+        let result = self.block_on_source_media(self.engine()?.compare_audio_tracks(
+            &asset,
+            source,
+            &input.stream_indices,
+            cancel.clone(),
+        ))?;
         self.complete_analysis(context, &[&asset], "media.analyze.audio_tracks", &cancel)?;
         Ok(result)
     }
@@ -152,14 +160,13 @@ impl Service {
         let (candidate, candidate_stamp) =
             self.analysis_source(context, &input.candidate.asset_id)?;
         let assets = [&reference, &candidate];
-        let result =
-            tokio::runtime::Handle::current().block_on(self.engine()?.compare_video_windows(
-                &input,
-                assets,
-                [reference_stamp, candidate_stamp],
-                self.root.join("runtime").join("reference-quality"),
-                cancel.clone(),
-            ))?;
+        let result = self.block_on_source_media(self.engine()?.compare_video_windows(
+            &input,
+            assets,
+            [reference_stamp, candidate_stamp],
+            self.root.join("runtime").join("reference-quality"),
+            cancel.clone(),
+        ))?;
         self.complete_analysis(context, &assets, "media.analyze.reference", &cancel)?;
         Ok(result)
     }
@@ -171,7 +178,7 @@ impl Service {
         cancel: CancellationToken,
     ) -> Result<nw_domain::stream_observations::Report> {
         let (asset, source) = self.analysis_source(context, &input.asset_id)?;
-        let report = tokio::runtime::Handle::current().block_on(self.engine()?.observe_stream(
+        let report = self.block_on_source_media(self.engine()?.observe_stream(
             &asset,
             source,
             input,
@@ -188,10 +195,12 @@ impl Service {
         cancel: CancellationToken,
     ) -> Result<nw_domain::scene_analysis::Report> {
         let (asset, source) = self.analysis_source(context, &input.asset_id)?;
-        let report = tokio::runtime::Handle::current().block_on(
-            self.engine()?
-                .discover_source_scenes(&asset, source, input, cancel.clone()),
-        )?;
+        let report = self.block_on_source_media(self.engine()?.discover_source_scenes(
+            &asset,
+            source,
+            input,
+            cancel.clone(),
+        ))?;
         self.complete_analysis(
             context,
             &[&asset],
@@ -218,14 +227,13 @@ impl Service {
         self.object(context, &asset.id, &asset.creator)?;
         let path = self.path(context, Path::new(&asset.identity.path), false)?;
         let source = files::SourceStamp::capture_resolved(&path)?;
-        let pixels =
-            tokio::runtime::Handle::current().block_on(self.engine()?.preview_registered_frame(
-                &asset,
-                source,
-                input.stream_index,
-                input.frame,
-                cancel.clone(),
-            ))?;
+        let pixels = self.block_on_source_media(self.engine()?.preview_registered_frame(
+            &asset,
+            source,
+            input.stream_index,
+            input.frame,
+            cancel.clone(),
+        ))?;
         let _delivery = lock_media_mutation(&self.mutation, &cancel, || Ok(()))?;
         if cancel.is_cancelled() {
             return Err(DomainError::new(
@@ -303,14 +311,13 @@ impl Service {
             {
                 let (asset, source) = self.analysis_source(context, asset_id)?;
                 let engine = self.engine()?;
-                let observed =
-                    tokio::runtime::Handle::current().block_on(engine.observe_registered_png(
-                        &asset,
-                        source,
-                        *stream_index,
-                        *frame_index,
-                        cancel.clone(),
-                    ))?;
+                let observed = self.block_on_source_media(engine.observe_registered_png(
+                    &asset,
+                    source,
+                    *stream_index,
+                    *frame_index,
+                    cancel.clone(),
+                ))?;
                 self.complete_analysis(context, &[&asset], preview::OBSERVE_COMMAND, &cancel)?;
                 StillFile {
                     bytes: observed.bytes,
@@ -394,7 +401,7 @@ impl Service {
         use nw_domain::preview::{self, AudioObservationMetadata, InlineAudioObservation};
         let (asset, source) = self.analysis_source(context, &input.target.asset_id)?;
         let engine = self.engine()?;
-        let wave = tokio::runtime::Handle::current().block_on(engine.observe_pcm_wave(
+        let wave = self.block_on_source_media(engine.observe_pcm_wave(
             &asset,
             source,
             &input,

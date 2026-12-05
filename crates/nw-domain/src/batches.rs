@@ -78,6 +78,11 @@ fn valid_batch_items<'a>(items: impl ExactSizeIterator<Item = &'a ItemInput>) ->
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CleanBatchInput {
+    #[serde(
+        default,
+        skip_serializing_if = "crate::plans::CollisionPolicy::is_no_replace"
+    )]
+    pub overwrite: crate::plans::CollisionPolicy,
     pub items: Vec<ItemInput>,
     pub intent: CleanIntent,
     pub file_times: FileTimeRequest,
@@ -94,6 +99,7 @@ impl CleanBatchInput {
     }
     pub fn clean_input(&self, item: &ItemInput) -> CleanInput {
         CleanInput {
+            overwrite: self.overwrite,
             asset_id: item.asset_id.clone(),
             output: item.output.clone(),
             intent: self.intent.clone(),
@@ -474,6 +480,8 @@ impl BatchPlan {
 }
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct PlannedItemView {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_collision_policy: Option<crate::plans::CollisionPolicy>,
     pub index: u32,
     pub asset_id: String,
     pub source_sha256: String,

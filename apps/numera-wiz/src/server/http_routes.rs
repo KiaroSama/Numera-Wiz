@@ -6,6 +6,10 @@ use rmcp::transport::streamable_http_server::{
 };
 use serde::Serialize;
 
+mod scoped_auth;
+
+const HTTP_PREFLIGHT_TIMEOUT: Duration = Duration::from_secs(10);
+
 #[derive(Clone)]
 struct Auth {
     owner: Arc<Owner>,
@@ -84,13 +88,13 @@ async fn authenticate(State(auth): State<Auth>, mut request: Request, next: Next
         .unwrap_or("")
         .to_owned();
     let download_token = supplied.clone();
-    let context = if private
+    let (context, permit) = if private
         && bool::from(
             supplied
                 .as_bytes()
                 .ct_eq(auth.owner.record.bearer.as_bytes()),
         ) {
-        auth.owner.service.owner()
+        (auth.owner.service.owner(), permit)
     } else {
         let service = auth.owner.service.clone();
         let origin = if private {
@@ -99,26 +103,15 @@ async fn authenticate(State(auth): State<Auth>, mut request: Request, next: Next
             Some(auth.origin.clone())
         };
         let active = !request.uri().path().ends_with("/lease") && request.uri().path() != "/health";
-        match tokio::task::spawn_blocking(move || {
-            service.authenticate_at(&supplied, origin.as_deref(), active)
-        })
+        match scoped_auth::authenticate(
+            permit,
+            move || service.authenticate_at(&supplied, origin.as_deref(), active),
+            tokio::time::sleep(HTTP_PREFLIGHT_TIMEOUT),
+        )
         .await
         {
-            Ok(Ok(context)) => context,
-            Ok(Err(error)) if error.code == "OWNER_BUSY" => {
-                return failure(
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    "OWNER_BUSY",
-                    "Owner maintenance has paused request admission",
-                );
-            }
-            _ => {
-                return failure(
-                    StatusCode::UNAUTHORIZED,
-                    "AUTHENTICATION_REQUIRED",
-                    "A current scoped bearer is required",
-                );
-            }
+            Ok(admitted) => admitted,
+            Err(response) => return response,
         }
     };
     {
@@ -161,7 +154,7 @@ async fn authenticate(State(auth): State<Auth>, mut request: Request, next: Next
     if request.method() == axum::http::Method::POST {
         let (parts, body) = request.into_parts();
         let bytes = match tokio::time::timeout(
-            Duration::from_secs(10),
+            HTTP_PREFLIGHT_TIMEOUT,
             axum::body::to_bytes(body, commands::MAX_COMMAND_BYTES),
         )
         .await
@@ -302,6 +295,7 @@ async fn bounded_response(
 
 #[cfg(test)]
 pub(super) async fn handler_timeout_keeps_its_json_body() {
+    scoped_auth::verify_permit_survives_unfinished_authentication().await;
     let active = Arc::new(AtomicUsize::new(0));
     let slots = Arc::new(Semaphore::new(1));
     let work = || {

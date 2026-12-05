@@ -422,6 +422,13 @@ pub enum Timeline {
         width: u16,
         #[arg(long, default_value_t = 10)]
         fps: u16,
+        /// Append the selected interior frames in reverse order.
+        #[arg(long)]
+        boomerang: bool,
+        /// Store zero to eight additional complete cycles.
+        #[arg(long, default_value_t = 0)]
+        repeat_count: u8,
+        /// Let the GIF viewer replay the stored frames indefinitely.
         #[arg(long)]
         loop_forever: bool,
         #[arg(long)]

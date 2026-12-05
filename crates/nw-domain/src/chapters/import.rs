@@ -34,6 +34,7 @@ impl ImportInput {
             self.include_global_metadata,
         )?);
         Ok(crate::commands::CleanInput {
+            overwrite: Default::default(),
             execution_limits: Default::default(),
             file_times: Default::default(),
             asset_id: self.asset_id,

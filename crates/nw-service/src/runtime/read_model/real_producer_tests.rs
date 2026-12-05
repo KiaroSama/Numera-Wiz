@@ -152,6 +152,68 @@ fn page_control(page: &Value, kind: InventoryKind, expected: &BTreeSet<String>, 
         assert_eq!(&ids(page, kind), expected);
     }
 }
+async fn artifact_count_admission(
+    service: &Arc<Service>,
+    producer: &Context,
+    expected: &BTreeSet<String>,
+) {
+    // The two registered originals supply genuine retained cross-projection tickets.
+    let mut tickets = Vec::new();
+    for _ in 0..MAX_PER_PRINCIPAL {
+        let page = query(service, producer, "assets.list", json!({"limit":1})).await;
+        assert!(page["next_cursor"].is_string());
+        tickets.push((page["snapshot_id"].clone(), page["next_cursor"].clone()));
+    }
+    let single = query(service, producer, "artifacts.list", json!({"limit":64})).await;
+    page_control(&single, InventoryKind::Artifacts, expected, 64);
+    if expected.len() > 1 {
+        let paged = service
+            .dispatch(
+                producer.clone(),
+                request("artifacts.list", json!({"limit":1})),
+            )
+            .await;
+        assert!(!paged.ok && paged.result.is_none() && paged.receipt_id.is_none());
+        assert_eq!(paged.error.unwrap().code, "RESOURCE_LIMIT");
+    }
+    assert_eq!(
+        service
+            .snapshots
+            .lock()
+            .unwrap()
+            .principal_count(&producer.principal),
+        MAX_PER_PRINCIPAL
+    );
+    for (id, cursor) in tickets {
+        let page = query(
+            service,
+            producer,
+            "assets.list",
+            json!({"limit":1,"cursor":cursor}),
+        )
+        .await;
+        assert_eq!(page["snapshot_id"], id);
+        assert_eq!(page["total_count"], 2);
+        assert!(page["next_cursor"].is_null());
+        let replacement = query(
+            service,
+            producer,
+            "assets.list",
+            json!({"limit":64,"replace_snapshot":id}),
+        )
+        .await;
+        assert!(replacement["next_cursor"].is_null());
+    }
+    assert_eq!(
+        service
+            .snapshots
+            .lock()
+            .unwrap()
+            .principal_count(&producer.principal),
+        0
+    );
+}
+
 fn private_paths_absent(page: &Value, roots: &[&Path]) {
     let encoded = page.to_string();
     for root in roots {
@@ -351,6 +413,12 @@ async fn exercise(bin: PathBuf) {
     assert!(jobs.insert(standalone.clone()));
     job_outputs.insert(standalone.clone(), standalone_output);
     completed_job(&service, &producer, &standalone).await;
+    artifact_count_admission(
+        &service,
+        &producer,
+        &BTreeSet::from([format!("job-{standalone}")]),
+    )
+    .await;
     for batch_index in 0..2 {
         let paths: Vec<_> = (0..2)
             .map(|index| outputs.join(format!("batch-{batch_index}-{index}.mkv")))
@@ -462,6 +530,7 @@ async fn exercise(bin: PathBuf) {
         assert!(artifacts.insert(artifact));
     }
     drained(&service).await;
+    artifact_count_admission(&service, &producer, &artifacts).await;
     let expected = [assets, jobs, artifacts, batches];
     for (kind, ids) in KINDS.into_iter().zip(&expected) {
         let page = query(&service, &producer, kind.command(), json!({"limit":64})).await;

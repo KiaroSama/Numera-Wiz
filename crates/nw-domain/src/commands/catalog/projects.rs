@@ -132,7 +132,7 @@ pub(super) fn rows() -> Vec<Descriptor> {
         ),
         row!(
             crate::gif_export::COMMAND,
-            "Export edited picture from two timeline keep ranges as a bounded GIF",
+            "Export two edited timeline ranges as a bounded GIF with optional boomerang and repeat",
             Query,
             crate::gif_export::Input
         ),

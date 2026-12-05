@@ -221,6 +221,7 @@ impl WizApp {
         }
         let input = self.normalized_intent().and_then(|intent| {
             let input = CleanBatchInput {
+                overwrite: self.cleanup_collision,
                 items: self
                     .batch
                     .candidates
@@ -264,6 +265,7 @@ impl WizApp {
         }
         let input = self.normalized_intent().and_then(|intent| {
             let input = CleanFolderBatchInput {
+                overwrite: self.cleanup_collision,
                 snapshot_id: snapshot.id.clone(),
                 snapshot_hash: snapshot.hash.clone(),
                 output_root: output_root.into(),
@@ -374,6 +376,9 @@ impl WizApp {
                 .changed();
         });
         if include_unresolved {
+            if self.cleanup_collision_control(ui) {
+                self.changed();
+            }
             ui.horizontal(|ui| {
                 ui.label("Indices absent from every eligible stream");
                 changed |= ui

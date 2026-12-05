@@ -2,6 +2,7 @@
 use super::{ExecutionEvent, Observer, blocking};
 use nw_domain::{
     DomainError, Result,
+    plans::ReviewedReplacement,
     records::{FileIdentity, Plan},
 };
 use nw_platform::files::{self, io_error};
@@ -31,6 +32,22 @@ pub fn output_parent_stamp(plan: &Plan) -> Result<files::DirectoryStamp> {
     let stamp = files::DirectoryStamp::capture_resolved(parent)?;
     stamp.require_object(reviewed_parent(plan)?)?;
     Ok(stamp)
+}
+
+pub fn revalidate_plan_output(plan: &Plan, cancel: &CancellationToken) -> Result<()> {
+    let rights = nw_domain::plans::validate_requirements(plan)?;
+    if let Some(target) = &rights.output_create.reviewed_replacement {
+        let parent = output_parent_stamp(plan)?;
+        nw_platform::publication::revalidate_replacement_target(
+            &parent,
+            Path::new(&plan.output),
+            &target.identity,
+            &target.object,
+            cancel,
+        )
+    } else {
+        files::revalidate_output(&plan.output).map(|_| ())
+    }
 }
 
 pub(super) async fn apply_file_times(
@@ -83,7 +100,12 @@ pub(super) async fn prepare_staging(
     observer: &Observer,
 ) -> Result<tempfile::NamedTempFile> {
     let parent_stamp = output_parent_stamp(plan)?;
-    prepare_owned_staging(&plan.output, parent_stamp, job_id, observer).await
+    let rights = nw_domain::plans::validate_requirements(plan)?;
+    if rights.output_create.reviewed_replacement.is_some() {
+        prepare_staging_in_parent(Path::new(&plan.output), parent_stamp, job_id, observer).await
+    } else {
+        prepare_owned_staging(&plan.output, parent_stamp, job_id, observer).await
+    }
 }
 
 pub(super) struct ChapterSidecar {
@@ -167,8 +189,18 @@ pub(super) async fn prepare_owned_staging(
     observer: &Observer,
 ) -> Result<tempfile::NamedTempFile> {
     let output = files::revalidate_output(output_path)?;
+    prepare_staging_in_parent(&output, parent_stamp, job_id, observer).await
+}
+
+async fn prepare_staging_in_parent(
+    output: &Path,
+    parent_stamp: files::DirectoryStamp,
+    job_id: &str,
+    observer: &Observer,
+) -> Result<tempfile::NamedTempFile> {
     let parent = output
         .parent()
+        .filter(|parent| *parent == parent_stamp.path())
         .ok_or_else(|| DomainError::new("PATH_DENIED", "Output parent required"))?;
     let directory = parent.join(format!(".numera-job-{}", Uuid::new_v4()));
     let payload = directory.join("payload.mkv");
@@ -232,6 +264,7 @@ pub(super) struct OutputDestination {
     pub(super) path: String,
     pub(super) parent: files::DirectoryStamp,
     pub(super) parent_object: nw_domain::records::NativeObjectIdentity,
+    pub(super) replacement: Option<ReviewedReplacement>,
 }
 pub(super) async fn publish(
     verified: VerifiedStaging,
@@ -258,6 +291,10 @@ pub(super) async fn publish(
             path: plan.output.clone(),
             parent: parent_stamp,
             parent_object,
+            replacement: nw_domain::plans::validate_requirements(plan)?
+                .output_create
+                .reviewed_replacement
+                .clone(),
         },
         job_id,
         verification,
@@ -283,12 +320,29 @@ pub(super) async fn publish_output(
         path: output_path,
         parent: parent_stamp,
         parent_object,
+        replacement,
     } = destination;
     let destination =
         nw_platform::claims::Destination::reviewed(Path::new(&output_path), &parent_object)?;
     let claims =
         nw_platform::claims::DestinationClaims::acquire(vec![destination], cancel.clone()).await?;
-    let output = files::revalidate_output(&output_path)?;
+    let (parent_stamp, output, replacement) = if let Some(target) = replacement {
+        let output = PathBuf::from(&output_path);
+        let token = cancel.clone();
+        blocking(move || {
+            nw_platform::publication::revalidate_replacement_target(
+                &parent_stamp,
+                &output,
+                &target.identity,
+                &target.object,
+                &token,
+            )?;
+            Ok((parent_stamp, output, Some(target)))
+        })
+        .await?
+    } else {
+        (parent_stamp, files::revalidate_output(&output_path)?, None)
+    };
     if cancel.is_cancelled() {
         return Err(DomainError::new(
             "CANCELLED",
@@ -326,7 +380,22 @@ pub(super) async fn publish_output(
     observer(ExecutionEvent::Fence(journal)).await?;
     // The committed fence is the cancellation boundary. The retained hard link proves the published object for later job-scoped byte reads.
     parent_stamp.revalidate()?;
-    staging.publish_no_replace(&parent_stamp, &output)?;
+    let parent_stamp = if let Some(target) = replacement {
+        blocking(move || {
+            staging.publish_reviewed_replacement(
+                &parent_stamp,
+                &output,
+                &target.identity,
+                &target.object,
+                &CancellationToken::new(),
+            )?;
+            Ok(parent_stamp)
+        })
+        .await?
+    } else {
+        staging.publish_no_replace(&parent_stamp, &output)?;
+        parent_stamp
+    };
     claims.revalidate()?;
     parent_stamp.revalidate()?;
     observer(ExecutionEvent::Published(artifact.clone(), verification)).await?;

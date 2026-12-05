@@ -443,10 +443,8 @@ impl WizApp {
                 return self.accept_project_source_mark(mark, result, request);
             }
             Phase::ExportSubmit => {
-                let id = result["job_id"]
-                    .as_str()
-                    .ok_or("Accepted export job identity is missing")?;
-                nw_domain::projects::validate_id(id).map_err(|error| error.message)?;
+                let id = crate::responses::accepted_job(result, receipt)?;
+                nw_domain::projects::validate_id(&id).map_err(|error| error.message)?;
                 self.projects.export_review = None;
                 self.status = format!("Export queued: {id}");
                 self.last_jobs = Instant::now() - Duration::from_secs(2);

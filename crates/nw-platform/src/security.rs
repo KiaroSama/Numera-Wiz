@@ -71,6 +71,23 @@ pub fn private_directory(path: &Path) -> Result<PathBuf> {
     protect_windows(&canonical)?;
     Ok(canonical)
 }
+pub(crate) fn verify_held_private_directory(stamp: &crate::files::DirectoryStamp) -> Result<()> {
+    stamp.revalidate()?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        let metadata = stamp.held_file().metadata().map_err(io_error)?;
+        if metadata.uid() != rustix::process::geteuid().as_raw()
+            || metadata.permissions().mode() & 0o077 != 0
+        {
+            return Err(denied("Held staging directory is not private to the owner"));
+        }
+    }
+    #[cfg(windows)]
+    protect_windows(stamp.path())?;
+    stamp.revalidate()
+}
+
 #[cfg(all(test, windows))]
 fn system_tool(name: &str) -> Result<PathBuf> {
     let root =

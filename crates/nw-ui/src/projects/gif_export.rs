@@ -3,7 +3,7 @@ use eframe::egui;
 use forms::ExactForm;
 use nw_domain::{
     download::{InlineDocument, inline_document},
-    gif_export::{COMMAND, Export, Input, Loop, PalettePolicy, Settings},
+    gif_export::{COMMAND, Export, Input, Loop, MAX_ADDITIONAL_REPEATS, PalettePolicy, Settings},
     time::TimeRange,
 };
 use std::sync::Mutex;
@@ -27,6 +27,7 @@ impl Default for GifExport {
                 fps: 10,
                 palette_policy: PalettePolicy::FullFrame,
                 loop_mode: Loop::Once,
+                playback: Default::default(),
             },
             document: None,
             pending: None,
@@ -97,6 +98,14 @@ impl GifExport {
                 });
             ui.selectable_value(&mut self.settings.loop_mode, Loop::Once, "Play once");
             ui.selectable_value(&mut self.settings.loop_mode, Loop::Forever, "Loop forever");
+        });
+        ui.horizontal(|ui| {
+            ui.checkbox(&mut self.settings.playback.boomerang, "Boomerang");
+            ui.label("Additional repeats");
+            ui.add(
+                egui::DragValue::new(&mut self.settings.playback.repeat_count)
+                    .range(0..=MAX_ADDITIONAL_REPEATS),
+            );
         });
     }
 }

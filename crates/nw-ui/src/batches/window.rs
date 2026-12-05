@@ -235,6 +235,9 @@ impl WizApp {
                                     self.query("plans.inspect",json!({"id":reference.id}),Action::Inspect,ui.ctx());
                                 }
                             });
+                            if item.output_collision_policy == Some(nw_domain::plans::CollisionPolicy::ReplaceReviewed) {
+                                ui.label("Replace the reviewed existing output");
+                            }
                             if (folder_mode || split_mode) && let Some(output) = &item.output_path {
                                 ui.monospace(output);
                             }

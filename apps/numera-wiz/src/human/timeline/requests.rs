@@ -104,10 +104,14 @@ impl Timeline {
                 second_end,
                 width,
                 fps,
+                boomerang,
+                repeat_count,
                 loop_forever,
                 ..
             } => {
-                use nw_domain::gif_export::{COMMAND, Input, Loop, PalettePolicy, Settings};
+                use nw_domain::gif_export::{
+                    COMMAND, Input, Loop, PalettePolicy, Playback, Settings,
+                };
                 use nw_domain::time::TimeRange;
                 let time = crate::human::projects::rational;
                 let input = Input {
@@ -131,6 +135,10 @@ impl Timeline {
                             Loop::Forever
                         } else {
                             Loop::Once
+                        },
+                        playback: Playback {
+                            boomerang,
+                            repeat_count,
                         },
                     },
                 };

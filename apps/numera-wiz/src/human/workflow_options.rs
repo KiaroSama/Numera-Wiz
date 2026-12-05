@@ -198,6 +198,9 @@ pub enum Streams {
         intent_file: PathBuf,
         #[arg(long, value_parser = ["new", "preserve_best_effort", "require_reviewed"])]
         file_times: Option<String>,
+        /// Allow replacement of this exact output after reviewing the plan.
+        #[arg(long)]
+        replace_reviewed: bool,
         /// Explicit shared probe/operation policy document.
         #[arg(long)]
         limits_file: Option<PathBuf>,

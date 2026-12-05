@@ -380,8 +380,13 @@ pub(super) fn exercise_decode_lifecycle(
         panic!("The native decode lifecycle fixture requires its held decode claim");
     };
     let path = security::private_directory(&temporary.path().join("decode-lifecycle")).unwrap();
-    // Both transitions reacquire the same slot and leave the final reservation closed.
-    for mode in [Exit::Complete, Exit::Cancel, Exit::Complete] {
+    // Final completion reacquires the same slot after cancellation and failed setup.
+    for mode in [
+        Exit::Complete,
+        Exit::Cancel,
+        Exit::BeforeReaders,
+        Exit::Complete,
+    ] {
         let graph_sha256 = nvdec::graph_sha256(&mode.arguments().map(str::to_owned)).unwrap();
         let request = NvidiaReservationRequest::DecodePreview(NvidiaDecodeReservationIdentity {
             root_id: identity.root_id.clone(),
@@ -409,7 +414,14 @@ pub(super) fn exercise_decode_lifecycle(
                 assert_eq!(proof.output.err().unwrap().code, "CANCELLED");
                 assert!(proof.decode_closure.is_none());
             }
-            Exit::Fail => unreachable!("Decode lifecycle uses completion and cancellation only"),
+            Exit::BeforeReaders => {
+                assert_eq!(
+                    proof.output.expect_err("Decode setup must fail").code,
+                    "FIXTURE_PRE_READER_FAILURE"
+                );
+                assert!(proof.decode_closure.is_none());
+            }
+            Exit::Fail => unreachable!("Decode lifecycle excludes the controlled nonzero exit"),
         }
     }
 }

@@ -277,6 +277,11 @@ impl WizApp {
                         },
                     );
                 }
+                if plan.output_collision_policy
+                    == Some(nw_domain::plans::CollisionPolicy::ReplaceReviewed)
+                {
+                    ui.label("This plan replaces the reviewed existing output.");
+                }
                 for warning in &plan.resolution.warnings {
                     ui.colored_label(egui::Color32::from_rgb(237, 177, 99), warning);
                 }

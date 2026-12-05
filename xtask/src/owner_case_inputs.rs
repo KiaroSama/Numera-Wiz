@@ -12,6 +12,8 @@ use std::{collections::BTreeMap, fs, fs::File, io::Read, path::Path};
 #[path = "owner_case_inputs/packaged_nvdec.rs"]
 mod packaged_nvdec;
 pub(crate) use packaged_nvdec::binding as packaged_nvdec_binding;
+#[path = "owner_case_inputs/hevc_main8_review.rs"]
+pub(crate) mod hevc_main8_review;
 #[path = "owner_case_inputs/packaged_nvenc.rs"]
 pub(crate) mod packaged_nvenc;
 
@@ -244,6 +246,12 @@ fn build_preparation(
             .as_array_mut()
             .context("Missing unresolved owner case IDs")?
             .retain(|case| case != DESKTOP_CPU_CASE);
+        if let Some(proof) = fixtures.get(hevc_main8_review::CORPUS_FIELD) {
+            let cpu = &document["cpu_reference"]["input"];
+            let supplemental =
+                hevc_main8_review::prepare(&policy, &cpu["identities"], &cpu["fixture"], proof)?;
+            document[hevc_main8_review::INPUT] = supplemental;
+        }
     }
     document["product_plan_preparation"] = product_plan_preparation(&document, &policy, cases)?;
     document[NATIVE_FRAME_INPUT] = native_frame_input(&document)?;
@@ -525,6 +533,12 @@ pub(crate) fn verify(
     );
     let document = decode_json(input)?;
     let fixtures = decode_json(fixtures)?;
+    ensure!(
+        fixtures.get(hevc_main8_review::CORPUS_FIELD).is_none()
+            || (document.get("product_plan_preparation").is_some()
+                && document.get(DESKTOP_CPU_INPUT).is_some()),
+        "A current HEVC CPU control requires the current prepared case document"
+    );
     let expected = if document.get("product_plan_preparation").is_some() {
         let current = document.get(DESKTOP_CPU_INPUT).is_some();
         let mut expected = if current {

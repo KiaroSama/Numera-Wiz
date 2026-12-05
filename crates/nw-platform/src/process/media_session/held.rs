@@ -423,7 +423,12 @@ async fn abandon_before_run(
     };
     settle_nvidia_reservation(policy, move || {
         // A device query closure carries no application media evidence.
-        if let Err(cause) = reservation.release(&closed) {
+        let settled = if closed.failed_before_output_dispatch() {
+            reservation.discard_failed_start(&closed)
+        } else {
+            reservation.release(&closed).map(drop)
+        };
+        if let Err(cause) = settled {
             charge.mark_uncertain();
             return Err(cause);
         }
