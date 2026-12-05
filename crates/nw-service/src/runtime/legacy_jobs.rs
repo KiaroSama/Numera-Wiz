@@ -28,6 +28,7 @@ impl Service {
         id: String,
         token: CancellationToken,
         required_nvidia: bool,
+        pending: Pending,
     ) -> bool {
         let service = self.clone();
         let start = service.clone();
@@ -92,55 +93,11 @@ impl Service {
                 .as_ref()
                 .is_err_and(scheduler::process_lifetime_uncertain);
         if uncertain {
-            service.quarantine_execution();
+            service.quarantine_execution_async().await;
         }
-        let finish = service.clone();
-        let finish_id = id.clone();
-        let _ = tokio::task::spawn_blocking(move || {
-            let _guard = finish.mutation.lock().map_err(|_| lock_error())?;
-            let job = finish.store.inspect_job(&finish_id)?;
-            if !job.state.terminal() {
-                if job.state == JobState::Publishing {
-                    if !uncertain {
-                        finish.reconcile(&job)?;
-                    }
-                } else {
-                    finish.store.update_job(&finish_id, |job| {
-                        match outcome {
-                            Ok(()) if required_nvidia => {
-                                job.state = JobState::Failed;
-                                job.error = Some(DomainError::new(
-                                    "VERIFICATION_REQUIRED",
-                                    "NVIDIA execution produced no verified artifact",
-                                ));
-                            }
-                            Ok(()) => {
-                                job.state = JobState::Skipped;
-                                job.verification =
-                                    Some("Explicit no-match policy produced no artifact".into());
-                            }
-                            Err(error) => {
-                                job.state = if error.code == "CANCELLED" {
-                                    JobState::Cancelled
-                                } else {
-                                    JobState::Failed
-                                };
-                                job.error = Some(error);
-                            }
-                        }
-                        Ok(())
-                    })?;
-                }
-            }
-            finish
-                .cancellations
-                .lock()
-                .map_err(|_| lock_error())?
-                .remove(&finish_id);
-            let _ = finish.events.send(finish_id);
-            Ok::<_, DomainError>(())
-        })
-        .await;
+        service
+            .finish_joined_legacy(id, required_nvidia, outcome, uncertain, pending)
+            .await;
         uncertain
     }
     pub(super) fn cancel_revoked(&self) -> Result<()> {

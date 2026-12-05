@@ -1,11 +1,13 @@
 //! Record private, candidate-bound Windows startup observations.
-use crate::{case_inputs, owner_case_inputs, proof_files::hash_file, windows::write_report};
+use crate::{
+    case_inputs, desktop_cpu_observation::WINDOW_REPORT, owner_case_inputs, proof_files::hash_file,
+    windows::write_report,
+};
 use anyhow::Result;
 use nw_platform::process::{NativeWindowObservation, observe_native_window};
 use serde_json::{Value, json};
 use std::path::Path;
 
-const WINDOW_FILE: &str = "owner-application-native-window-observation.json";
 const FRAME_FILE: &str = "owner-application-native-renderer-readback.json";
 const FRAME_SCOPE: &str = "packaged_windows_x64_native_renderer_readback";
 
@@ -98,7 +100,7 @@ pub(super) fn record(
     family: &Value,
     bundle: &Value,
     inputs: &Value,
-) -> Result<()> {
+) -> Result<Value> {
     let mut window =
         case_inputs::bind(family.clone(), bundle, inputs, "supplemental_native_window");
     window["schema_version"] = json!(1);
@@ -106,10 +108,10 @@ pub(super) fn record(
     window["case_id"] = json!("application_windows_x64_native_window_startup_owned_closure");
     window["qualifies_release"] = json!(false);
     window["observation"] = observed.window;
-    let window_path = output.join(WINDOW_FILE);
+    let window_path = output.join(WINDOW_REPORT);
     write_report(&window_path, &window)?;
     if inputs.get(owner_case_inputs::NATIVE_FRAME_INPUT).is_none() {
-        return Ok(());
+        return Ok(window);
     }
 
     let mut renderer = case_inputs::bind(
@@ -125,5 +127,6 @@ pub(super) fn record(
     renderer["window_case_input_sha256"] = window["case_input_sha256"].clone();
     renderer["window_observation_sha256"] = json!(hash_file(&window_path)?.1);
     renderer["observation"] = observed.renderer;
-    write_report(&output.join(FRAME_FILE), &renderer)
+    write_report(&output.join(FRAME_FILE), &renderer)?;
+    Ok(window)
 }

@@ -157,7 +157,7 @@ pub(super) fn reconnect_keeps_root_and_principal_anchors_after_cache_eviction() 
     // MOCK in-process I/O coverage of the production reader; this does not
     // prove actual child reaping or platform standard-handle inheritance.
     tokio::runtime::Builder::new_current_thread()
-        .enable_time()
+        .enable_all()
         .build()
         .unwrap()
         .block_on(async {
@@ -257,6 +257,7 @@ pub(super) fn reconnect_keeps_root_and_principal_anchors_after_cache_eviction() 
                 let cold = owner_launch_deadline(ordinary, started, true, false);
                 let late = mock_owner_startup_io(canonical, true, cold).await;
                 assert_eq!(late.record(), Some(&expected));
+                super::owner_connection::verify_fresh_attachment_deadline().await;
                 assert!(matches!(
                     collect_owner_startup_failure(None, ordinary_deadline()).await,
                     OwnerStartupObservation::Missing
@@ -281,6 +282,10 @@ pub(super) fn reconnect_keeps_root_and_principal_anchors_after_cache_eviction() 
             })
             .await
             .expect("MOCK bounded startup reader exceeded its outer watchdog");
+
+            tokio::time::timeout(Duration::from_secs(10), delayed_scoped_rejections())
+                .await
+                .expect("Loopback credential rejection fixture exceeded its watchdog");
         });
 }
 
@@ -311,7 +316,15 @@ fn credential_lifecycle_bookkeeping() {
             .prepare_issuance(&issuer, "agent", Some("principal-original"))
             .is_err()
     );
-    state.evict_cached();
+    let current = candidate(31);
+    let other_issuer = CredentialIssuer {
+        epoch: "different-epoch".into(),
+        ..issuer.clone()
+    };
+    state.evict_rejected(&other_issuer, &current.token);
+    state.evict_rejected(&issuer, &candidate(0).token);
+    assert!(state.cached.as_ref() == Some(&current));
+    state.evict_rejected(&issuer, &current.token);
     assert!(state.cached.is_none());
     assert_eq!(state.owned.len(), 32);
     let mut next = issuer.clone();
@@ -384,4 +397,150 @@ async fn mock_owner_startup_io(
     // Keep a live writer explicitly owned until after the collector returns.
     drop(held_writer);
     observation
+}
+
+async fn delayed_scoped_rejections() {
+    use axum::{
+        Json, Router,
+        http::{HeaderMap, StatusCode, header::AUTHORIZATION},
+        routing::{get, post},
+    };
+    use serde_json::{Value, json};
+    use std::sync::atomic::AtomicUsize;
+    use tokio::{net::TcpListener, sync::Notify};
+
+    for final_attempt in [false, true] {
+        let directory = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(directory.path()).unwrap();
+        let runtime = nw_platform::security::private_directory(&root.join("runtime")).unwrap();
+        let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
+            .await
+            .unwrap();
+        let record = OwnerRecord {
+            canonical_root: nw_platform::files::path_text(&root).unwrap(),
+            root_id: "fixture-root".into(),
+            epoch: "fixture-epoch".into(),
+            build: "fixture-build".into(),
+            registry: registry_fingerprint(),
+            port: listener.local_addr().unwrap().port(),
+            bearer: "fixture-bootstrap".into(),
+        };
+        nw_platform::security::write_private(
+            &runtime.join("owner.json"),
+            &serde_json::to_vec(&record).unwrap(),
+            false,
+        )
+        .unwrap();
+        let identity = json!({
+            "root_id": &record.root_id,
+            "epoch": &record.epoch,
+            "build": &record.build,
+            "registry": &record.registry,
+        });
+        let issued = Arc::new(AtomicUsize::new(0));
+        let issue = {
+            let issued = issued.clone();
+            move |headers: HeaderMap, Json(request): Json<Value>| {
+                let issued = issued.clone();
+                async move {
+                    assert_eq!(headers[AUTHORIZATION], "Bearer fixture-bootstrap");
+                    assert_eq!(request["profile"], "agent");
+                    let number = issued.fetch_add(1, Ordering::AcqRel) + 1;
+                    if number > 1 {
+                        assert_eq!(request["expected_principal"], "fixture-agent");
+                    }
+                    Json(json!({
+                        "bearer": format!("fixture-scoped-{number}"),
+                        "profile": "agent",
+                        "principal": "fixture-agent",
+                    }))
+                }
+            }
+        };
+        let delayed = Arc::new(Notify::new());
+        let release = Arc::new(Notify::new());
+        let held_token = if final_attempt {
+            "Bearer fixture-scoped-2"
+        } else {
+            "Bearer fixture-scoped-1"
+        };
+        let commands = {
+            let delayed = delayed.clone();
+            let release = release.clone();
+            move |headers: HeaderMap, Json(request): Json<Value>| {
+                let delayed = delayed.clone();
+                let release = release.clone();
+                async move {
+                    let token = headers[AUTHORIZATION].to_str().unwrap();
+                    let case = request["case"].as_str().unwrap();
+                    if case == "delayed" && token == held_token {
+                        delayed.notify_one();
+                        release.notified().await;
+                    }
+                    if ((case == "delayed" || case == "refresh") && token == held_token)
+                        || (case == "delayed"
+                            && final_attempt
+                            && token == "Bearer fixture-scoped-1")
+                    {
+                        return (
+                            StatusCode::UNAUTHORIZED,
+                            Json(json!({"error": {"code": "AUTHENTICATION_REQUIRED"}})),
+                        );
+                    }
+                    (StatusCode::OK, Json(json!({"used": token})))
+                }
+            }
+        };
+        let router = Router::new()
+            .route(
+                "/health",
+                get(move || {
+                    let identity = identity.clone();
+                    async move { Json(identity) }
+                }),
+            )
+            .route("/internal/credential", post(issue))
+            .route("/api/v1/commands", post(commands));
+        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let client = NativeClient::for_test_owner(record, Some("agent".into()), false).unwrap();
+        let route = "api/v1/commands";
+        client
+            .scoped_post(route, &json!({"case": "prime"}))
+            .await
+            .unwrap();
+        let slow = {
+            let client = client.clone();
+            tokio::spawn(
+                async move { client.scoped_post(route, &json!({"case": "delayed"})).await },
+            )
+        };
+        delayed.notified().await;
+        let expected_count = if final_attempt { 3 } else { 2 };
+        let expected = format!("Bearer fixture-scoped-{expected_count}");
+        let refreshed = client
+            .scoped_post(route, &json!({"case": "refresh"}))
+            .await
+            .unwrap();
+        assert_eq!(refreshed["used"], expected);
+        assert_eq!(issued.load(Ordering::Acquire), expected_count);
+        release.notify_one();
+        let result = slow.await.unwrap();
+        if final_attempt {
+            let error = result.unwrap_err();
+            assert_eq!(
+                error.downcast_ref::<DomainError>().unwrap().code,
+                "AUTHENTICATION_REQUIRED"
+            );
+        } else {
+            assert_eq!(result.unwrap()["used"], expected);
+        }
+        let next = client
+            .scoped_post(route, &json!({"case": "next"}))
+            .await
+            .unwrap();
+        assert_eq!(next["used"], expected);
+        assert_eq!(issued.load(Ordering::Acquire), expected_count);
+        server.abort();
+        assert!(server.await.unwrap_err().is_cancelled());
+    }
 }

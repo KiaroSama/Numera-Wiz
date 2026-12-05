@@ -12,6 +12,8 @@ use std::{
 };
 
 mod cpu_reference;
+mod desktop_cpu_import;
+mod desktop_cpu_observation_cases;
 mod lifecycle;
 mod nvdec_preparation;
 mod observations;
@@ -340,6 +342,12 @@ pub(crate) fn import() -> Result<()> {
     let cpu_reference =
         cpu_reference::optional_import(&work, &origin, &observation, required_rejection.as_ref())?;
     let nvdec = packaged_nvdec::optional_import(&work, &origin, &observation, &case_inputs)?;
+    let desktop_cpu = desktop_cpu_import::optional_import(
+        &work,
+        &origin,
+        &observation,
+        required_rejection.as_ref(),
+    )?;
     let output = work.join("result");
     fs::create_dir(&output)?;
     write_observation(
@@ -357,6 +365,9 @@ pub(crate) fn import() -> Result<()> {
             &output.join("owner-packaged-cpu-reference-receipt.json"),
             &receipt,
         )?;
+    }
+    if let Some(receipt) = desktop_cpu {
+        write_observation(&output.join(desktop_cpu_import::RECEIPT), &receipt)?;
     }
     if let Some(receipt) = nvdec {
         write_observation(&output.join("owner-packaged-nvdec-receipt.json"), &receipt)?;
@@ -380,6 +391,7 @@ fn write_observation(path: &Path, observation: &Value) -> Result<()> {
 pub(crate) fn self_check() -> Result<()> {
     observations::self_check()?;
     cpu_reference::self_check()?;
+    desktop_cpu_observation_cases::self_check()?;
     packaged_nvdec::self_check()?;
     required_rejection::self_check()?;
     nvdec_preparation::self_check()?;

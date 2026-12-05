@@ -215,7 +215,11 @@ pub fn refine(command: &str, mut schema: Value) -> Value {
         crate::projects::import_place::COMMAND => {
             schema["$defs"]["RegisterInput"]["oneOf"] = json!([
                 {"required":["path"],"properties":{
-                    "path":{"type":"string","minLength":1,"maxLength":4096},
+                    "path":{
+                        "type":"string","minLength":1,"maxLength":4096,
+                        "not":{"pattern":r"[\u0000-\u001f\u007f-\u009f]"},
+                        "description":"Native path without control characters. The runtime limit is 4096 UTF-8 bytes."
+                    },
                     "upload_id":{"type":"null"}
                 }},
                 {"required":["upload_id"],"properties":{

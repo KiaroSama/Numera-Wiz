@@ -319,6 +319,82 @@ runs:
           rm -- "$blob"
         }
 
+        reviewed_desktop_directory() {
+          local candidate=$1 tree name
+          tree=$(gh api "repos/$GITHUB_REPOSITORY/git/commits/$OWNER_REPORT_COMMIT" |
+            jq -er --arg commit "$OWNER_REPORT_COMMIT" '
+              select(.sha == $commit) | .tree.sha | strings | select(test("^[0-9a-f]{40}$"))
+            ')
+          for name in .github owner-preflight-evidence "$candidate"; do
+            tree=$(gh api "repos/$GITHUB_REPOSITORY/git/trees/$tree" |
+              jq -er --arg tree "$tree" --arg name "$name" '
+                select(.sha == $tree and .truncated == false)
+                | [.tree[] | select(.path == $name)] | select(length == 1) | .[0]
+                | select(.type == "tree" and .mode == "040000")
+                | .sha | strings | select(test("^[0-9a-f]{40}$"))
+              ')
+          done
+          gh api "repos/$GITHUB_REPOSITORY/git/trees/$tree" |
+            jq -ec --arg tree "$tree" '
+              select(.sha == $tree and .truncated == false)
+              | .tree | arrays | select(length <= 128)
+            '
+        }
+
+        read_reviewed_desktop_blob() {
+          local inventory=$1 name=$2 output=$3 expected=$4
+          local entry sha size response="$output.api"
+          entry=$(jq -ec --arg name "$name" '
+            [.[] | select(.path == $name)] | select(length == 1) | .[0]
+            | select(.type == "blob" and .mode == "100644" and
+              (.sha | strings | test("^[0-9a-f]{40}$")) and
+              (.size | numbers | select(floor == . and . > 0 and . <= 16384)))
+          ' <<< "$inventory")
+          sha=$(jq -er '.sha' <<< "$entry")
+          size=$(jq -er '.size' <<< "$entry")
+          gh api "repos/$GITHUB_REPOSITORY/git/blobs/$sha" > "$response"
+          jq -er --arg sha "$sha" --argjson size "$size" '
+            select(.sha == $sha and .size == $size and .encoding == "base64")
+            | .content | strings | select(length <= 23000)
+          ' "$response" | base64 --decode > "$output"
+          test "$(stat -c '%s' -- "$output")" = "$size" &&
+            test "$(file_sha256 "$output")" = "$expected" ||
+            fail 'A reviewed desktop observation differs from its pinned Git blob.'
+          rm -- "$response"
+        }
+
+        fetch_desktop_cpu_observation() {
+          local candidate=$1 receipt=$2 expected=$3 reviewed_cpu=$4 inventory
+          local manifest=owner-application-desktop-cpu-baseline-observation.json
+          local window=owner-application-native-window-observation.json
+          local cpu=owner-application-cpu-reference-observation.json
+          [[ "$expected" =~ ^[0-9a-f]{64}$ ]] ||
+            fail 'A pinned desktop and CPU observation manifest SHA-256 is required.'
+          inventory=$(reviewed_desktop_directory "$candidate")
+          read_reviewed_desktop_blob "$inventory" "$manifest" "$receipt/$manifest" "$expected"
+          local member name info digest bytes
+          for member in native_window cpu_reference; do
+            case "$member" in
+              native_window) name=$window ;;
+              cpu_reference) name=$cpu ;;
+            esac
+            info=$(jq -er --arg member "$member" --arg name "$name" '
+              select(.schema_version == 1 and .qualifies_release == false)
+              | .members[$member]
+              | select(.name == $name and (.sha256 | strings | test("^[0-9a-f]{64}$")) and
+                (.bytes | numbers | select(floor == . and . > 0 and . <= 16384)))
+              | "\(.sha256) \(.bytes)"
+            ' "$receipt/$manifest")
+            read -r digest bytes <<< "$info"
+            if [[ "$member" == cpu_reference && -n "$reviewed_cpu" && "$digest" != "$reviewed_cpu" ]]; then
+              fail 'Both inputs must identify the same reviewed CPU reference observation.'
+            fi
+            read_reviewed_desktop_blob "$inventory" "$name" "$receipt/$name" "$digest"
+            test "$(stat -c '%s' -- "$receipt/$name")" = "$bytes" ||
+              fail 'A reviewed desktop observation member differs from the manifest byte count.'
+          done
+        }
+
         fetch_preflight_receipt() {
           local work=$1 candidate receipt path report_sha cpu_sha
           local cpu_report=owner-application-cpu-reference-observation.json
@@ -340,7 +416,10 @@ runs:
             | .report.sha256 | strings | select(test("^[0-9a-f]{64}$"))
           ' "$receipt")
           read_blob "$path/owner-preflight.json" "$work/receipt/owner-preflight.json" 262144 "$report_sha"
-          if [[ -n "$cpu_sha" ]]; then
+          if [[ -n "${OWNER_DESKTOP_CPU_OBSERVATION_SHA256:-}" ]]; then
+            fetch_desktop_cpu_observation "$candidate" "$work/receipt" \
+              "$OWNER_DESKTOP_CPU_OBSERVATION_SHA256" "$cpu_sha"
+          elif [[ -n "$cpu_sha" ]]; then
             read_blob "$path/$cpu_report" "$work/receipt/$cpu_report" 16384 "$cpu_sha"
           fi
           if [[ -n "$rejection" ]]; then

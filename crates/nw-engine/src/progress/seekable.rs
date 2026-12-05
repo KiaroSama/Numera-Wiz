@@ -129,22 +129,13 @@ pub(crate) async fn run_reserved(
     ticket: Ticket,
     cancel: CancellationToken,
 ) -> Result<ReservedNvidiaRun> {
-    let claim_cancel = cancel.child_token();
-    let worker_cancel = claim_cancel.clone();
-    let worker = tokio::task::spawn_blocking(move || {
-        NvidiaReservation::acquire(reservation, &worker_cancel)
-    });
-    let claim = match tokio::time::timeout(RESERVATION_PREPARATION, worker).await {
-        Ok(Ok(Ok(claim))) => claim,
-        Ok(Ok(Err(error))) => return ticket.finish(Err(error)),
-        Ok(Err(_)) | Err(_) => {
-            claim_cancel.cancel();
-            return ticket.finish(Err(DomainError::new(
-                "GPU_RESERVATION_UNCERTAIN",
-                "The NVIDIA reservation preparation did not settle",
-            )));
-        }
-    };
+    let claim =
+        match NvidiaReservation::acquire_bounded(reservation, &cancel, RESERVATION_PREPARATION)
+            .await
+        {
+            Ok(claim) => claim,
+            Err(error) => return ticket.finish(Err(error)),
+        };
     MediaProcessSession::run_reserved_nvidia(
         input,
         invocation,

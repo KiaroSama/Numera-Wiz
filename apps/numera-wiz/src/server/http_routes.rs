@@ -28,6 +28,8 @@ struct PublicInput {
 }
 #[derive(Clone)]
 struct ReleaseBearer(String);
+#[derive(Clone)]
+struct PrivateCommandCompleted;
 
 async fn authenticate(State(auth): State<Auth>, mut request: Request, next: Next) -> Response {
     let private_release = auth.private
@@ -223,13 +225,15 @@ async fn authenticate(State(auth): State<Auth>, mut request: Request, next: Next
         130
     };
     let expires = tokio::time::Instant::now() + Duration::from_secs(deadline);
-    bounded_response(next.run(request), expires, work).await
+    let private_idle = auth.private.then_some(&auth.owner.idle_since);
+    bounded_response(next.run(request), expires, work, private_idle).await
 }
 
 async fn bounded_response(
     handler: impl std::future::Future<Output = Response>,
     expires: tokio::time::Instant,
     work: Work,
+    private_idle: Option<&SyncMutex<Instant>>,
 ) -> Response {
     let response = match tokio::time::timeout_at(expires, handler).await {
         Ok(response) if tokio::time::Instant::now() < expires => response,
@@ -241,7 +245,18 @@ async fn bounded_response(
             );
         }
     };
-    let (parts, body) = response.into_parts();
+    let (mut parts, body) = response.into_parts();
+    if parts
+        .extensions
+        .remove::<PrivateCommandCompleted>()
+        .is_some()
+        && let Some(private_idle) = private_idle
+    {
+        let mut idle = private_idle
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *idle = Instant::now();
+    }
     Response::from_parts(
         parts,
         axum::body::Body::new(ActiveBody {
@@ -268,7 +283,7 @@ pub(super) async fn handler_timeout_keeps_its_json_body() {
     let expires = tokio::time::Instant::now();
     let timeout = tokio::time::timeout(
         Duration::from_secs(2),
-        bounded_response(std::future::pending(), expires, work()),
+        bounded_response(std::future::pending(), expires, work(), None),
     )
     .await
     .unwrap();
@@ -283,10 +298,15 @@ pub(super) async fn handler_timeout_keeps_its_json_body() {
         json!({"error":{"code":"REQUEST_TIMEOUT","message":"Bounded request deadline exceeded"}})
     );
 
-    let handler = std::future::ready("Handler response".into_response());
-    let late = bounded_response(handler, expires, work()).await;
+    let expired_anchor = Instant::now() - Duration::from_secs(16);
+    let idle = SyncMutex::new(expired_anchor);
+    let mut reply = "Handler response".into_response();
+    reply.extensions_mut().insert(PrivateCommandCompleted);
+    let handler = std::future::ready(reply);
+    let late = bounded_response(handler, expires, work(), Some(&idle)).await;
     assert_eq!(late.status(), StatusCode::REQUEST_TIMEOUT);
     assert_eq!(active.load(Ordering::Acquire), 0);
+    assert_eq!(*idle.lock().unwrap(), expired_anchor);
     let payload = axum::body::to_bytes(late.into_body(), 512).await.unwrap();
     assert_eq!(
         serde_json::from_slice::<Value>(&payload).unwrap(),
@@ -310,12 +330,27 @@ pub(super) async fn handler_timeout_keeps_its_json_body() {
 async fn dispatch(
     State(owner): State<Arc<Owner>>,
     axum::Extension(context): axum::Extension<Context>,
+    axum::Extension(purpose): axum::Extension<PublicRoute>,
     Json(request): Json<commands::Request>,
 ) -> Response {
+    let substantive = !purpose.0
+        && !matches!(
+            request.command.id.as_str(),
+            "batches.inspect"
+                | "batches.list"
+                | "commands.list"
+                | "commands.schema"
+                | "jobs.inspect"
+                | "jobs.list"
+        );
     let response = owner.service.dispatch(context, request).await;
     match serde_json::to_vec(&response) {
         Ok(bytes) if bytes.len() <= 256 * 1024 => {
-            ([(header::CONTENT_TYPE, "application/json")], bytes).into_response()
+            let mut reply = ([(header::CONTENT_TYPE, "application/json")], bytes).into_response();
+            if substantive && response.ok {
+                reply.extensions_mut().insert(PrivateCommandCompleted);
+            }
+            reply
         }
         _ => failure(
             StatusCode::PAYLOAD_TOO_LARGE,
@@ -337,16 +372,17 @@ async fn lease(
             "Profile does not admit editor-client leases",
         );
     }
-    if uuid::Uuid::parse_str(&input.id).is_err() {
+    let Ok(id) = uuid::Uuid::parse_str(&input.id) else {
         return failure(
             StatusCode::BAD_REQUEST,
             "VALIDATION_ERROR",
             "Client lease ID must be a UUID",
         );
-    }
+    };
+    let id = id.to_string();
     let mut leases = owner.leases.lock().await;
     leases.retain(|_, lease| lease.expires > Instant::now());
-    if let Some(lease) = leases.get(&input.id)
+    if let Some(lease) = leases.get(&id)
         && lease.principal != context.principal
     {
         return failure(
@@ -356,9 +392,9 @@ async fn lease(
         );
     }
     if input.release {
-        leases.remove(&input.id);
+        leases.remove(&id);
     } else {
-        if leases.len() >= 64 && !leases.contains_key(&input.id) {
+        if leases.len() >= 64 && !leases.contains_key(&id) {
             return failure(
                 StatusCode::SERVICE_UNAVAILABLE,
                 "RESOURCE_LIMIT",
@@ -366,7 +402,7 @@ async fn lease(
             );
         }
         leases.insert(
-            input.id,
+            id,
             Lease {
                 principal: context.principal,
                 profile: context.profile,

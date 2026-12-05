@@ -2,6 +2,7 @@
 use super::super::*;
 use super::{mutate, preflight_fixture};
 
+mod cancellation;
 mod plan_inspect;
 
 pub(super) async fn selection_report_requires_current_asset_and_path_rights_and_rejects_mixed_disclosure()
@@ -610,6 +611,7 @@ pub(super) async fn delegated_metadata_read_hides_native_paths_and_does_not_gran
             .unwrap()["total_count"],
         0
     );
+    cancellation::verify_legacy_cancel_receipt(&service, &owner, &job).await;
 }
 
 pub(super) async fn file_grants_and_object_rights_are_checked_independently() {

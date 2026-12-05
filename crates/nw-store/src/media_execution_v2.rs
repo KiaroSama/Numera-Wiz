@@ -507,7 +507,7 @@ impl Store {
             }
             captured_facts(table, &plan)?;
             current_authority(table, &plan, originals, authority)?;
-            reserve_queue_room(table, domain::exact(&job.reservation.retained_buffer_bytes)?)?;
+            reserve_queue_room(table, 1, domain::exact(&job.reservation.retained_buffer_bytes)?)?;
             let mut accepted = job.clone();
             accepted.accepted_at = now.to_string();
             accepted.queue_ticket = format!("{now:020}/{}", job.id);

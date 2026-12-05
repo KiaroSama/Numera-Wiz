@@ -41,7 +41,7 @@ pub(crate) fn record_quota(
         .transpose()
         .map_err(storage)?
         .is_some_and(|(name, _)| name.value().starts_with(&prefix));
-    if !exists {
+    if !exists && table.get(namespace).map_err(storage)?.is_none() {
         let mut namespaces = std::collections::BTreeSet::new();
         for row in table.iter().map_err(storage)? {
             let (name, _) = row.map_err(storage)?;
@@ -490,6 +490,7 @@ impl Store {
                     "New job must match the accepting principal and frozen queued plan",
                 ));
             }
+            crate::media_execution::reserve_queue_room(table, 1, 0)?;
             for (record_key, bytes) in [
                 (format!("job/{}", job.id), encode(job)?),
                 (format!("job-auth/{}", job.id), encode(authorization)?),
@@ -765,10 +766,11 @@ impl Store {
             if publication.output != artifact.path
                 || publication.identity.bytes != artifact.bytes
                 || publication.identity.sha256 != artifact.sha256
+                || publication.verified != verification
             {
                 return Err(DomainError::new(
                     "VERIFICATION_FAILED",
-                    "Published identity differs from verified staging",
+                    "Published identity or verification differs from verified staging",
                 ));
             }
             current.state = JobState::Succeeded;

@@ -59,7 +59,7 @@ impl Service {
     }
     pub fn busy(&self) -> bool {
         self.pending.load(Ordering::Acquire) != 0
-            || self.dispatcher_recovering.load(Ordering::Acquire)
+            || self.dispatch_recovery_active()
             || self.requests.available_permits() < 16
     }
     pub fn subscribe(&self) -> broadcast::Receiver<String> {

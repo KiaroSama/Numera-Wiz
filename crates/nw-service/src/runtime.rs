@@ -107,13 +107,14 @@ pub struct Service {
     native_preview: Mutex<Option<Arc<media::native_preview::Session>>>,
     pending: Arc<AtomicUsize>,
     dispatcher: tokio::sync::mpsc::Sender<String>,
-    dispatcher_receiver: Mutex<Option<tokio::sync::mpsc::Receiver<String>>>,
+    dispatcher_receiver: Mutex<Option<scheduler::RetainedDispatcher>>,
     dispatcher_ready: std::sync::atomic::AtomicBool,
-    dispatcher_recovering: std::sync::atomic::AtomicBool,
+    dispatch_recovery_generation: AtomicU64,
     dispatch_recovery_wake: Arc<Notify>,
     #[cfg(test)]
     dispatch_faults: AtomicU64,
     execution_quarantined: std::sync::atomic::AtomicBool,
+    execution_admission: tokio::sync::Mutex<()>,
     cancellations: Mutex<HashMap<String, CancellationToken>>,
     media_settlements: Mutex<VecDeque<Arc<scheduler::JoinedMediaSettlement>>>,
     events: broadcast::Sender<String>,
@@ -190,10 +191,11 @@ impl Service {
             if resumes_maintenance
                 && result.as_ref().is_ok_and(|response| response.ok)
                 && service.dispatcher_ready.load(Ordering::Acquire)
-                && service
-                    .dispatcher_receiver
-                    .lock()
-                    .is_ok_and(|receiver| receiver.is_some())
+                && service.dispatcher_receiver.lock().is_ok_and(|receiver| {
+                    receiver
+                        .as_ref()
+                        .is_some_and(|retained| !retained.records_recovered)
+                })
             {
                 service.request_dispatch_recovery();
             }
@@ -338,10 +340,7 @@ impl Service {
             ]
             .contains(&request.command.id.as_str())
         {
-            return Err(DomainError::new(
-                "RESOURCE_LIMIT",
-                "Execution capacity remains quarantined until owned-process reconciliation confirms termination",
-            ));
+            return Err(scheduler::execution_quarantined_error());
         }
         let runtime = tokio::runtime::Handle::current();
         let params = request.params.clone();

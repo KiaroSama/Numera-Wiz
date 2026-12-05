@@ -1,6 +1,7 @@
 //! User-wide reservation for one controlled NVIDIA invocation at a time.
 #[cfg(test)]
 mod cancellation_fixture;
+mod preparation;
 use super::{contended, namespace, open_lock};
 use crate::{
     files::{DirectoryStamp, SourceStamp},
@@ -353,15 +354,7 @@ impl NvidiaReservation {
                 "The native NVIDIA session has an incomplete closure receipt",
             ));
         }
-        self.directory.revalidate().map_err(uncertain)?;
-        self.stamp.revalidate().map_err(uncertain)?;
-        if security::read_private(&self.marker, MAX_RECORD_BYTES).map_err(uncertain)? != self.record
-        {
-            return Err(uncertain(
-                "NVIDIA reservation record changed before closure",
-            ));
-        }
-        self.stamp.revalidate().map_err(uncertain)?;
+        self.recheck_marker()?;
         fs::remove_file(&self.marker).map_err(uncertain)?;
         Ok(match self.scope {
             Scope::Encode {
@@ -382,6 +375,18 @@ impl NvidiaReservation {
             }),
             Scope::CapabilityProbe { .. } => None,
         })
+    }
+
+    fn recheck_marker(&self) -> Result<()> {
+        self.directory.revalidate().map_err(uncertain)?;
+        self.stamp.revalidate().map_err(uncertain)?;
+        if security::read_private(&self.marker, MAX_RECORD_BYTES).map_err(uncertain)? != self.record
+        {
+            return Err(uncertain(
+                "NVIDIA reservation record changed before removal",
+            ));
+        }
+        self.stamp.revalidate().map_err(uncertain)
     }
 }
 
@@ -560,6 +565,7 @@ pub(crate) fn reservation_cases(device: &str) {
     exercise_active_cancellation(&temp, identity(root_b), &token);
     exercise_settled_failure(&temp, identity(root_b), identity(root_a), &token);
     exercise_decode_lifecycle(&temp, decode(h264), &token);
+    preparation::exercise_abandoned_acquisition(&temp, probe, &token);
 }
 
 #[cfg(test)]

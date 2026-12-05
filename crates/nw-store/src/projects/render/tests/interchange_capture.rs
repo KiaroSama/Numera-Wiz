@@ -124,15 +124,30 @@ fn final_cut_imports(sequence: &EntityId, track: &EntityId) {
             content_sha256: "0".repeat(64),
         }],
     };
-    let fcpxml_story = |asset_attrs: &str, duration: &str, sequence_attrs: &str, story: &str| {
+    let fcpxml_document = |version: &str,
+                           asset_attrs: &str,
+                           media: &str,
+                           duration: &str,
+                           sequence_attrs: &str,
+                           story: &str| {
         fcpxml::import(input(format!(
-            r#"<fcpxml version="1.10"><resources>
-            <asset id="media"{asset_attrs}>
-                <media-rep kind="original-media" src="{target_url}"/>
-            </asset></resources><project><sequence duration="{duration}"{sequence_attrs}>
-                <spine>{story}</spine>
-            </sequence></project></fcpxml>"#,
+            r#"<fcpxml version="{version}"><resources>
+                <asset id="media"{asset_attrs}>{media}</asset>
+                </resources><project><sequence duration="{duration}"{sequence_attrs}>
+                    <spine>{story}</spine>
+                </sequence></project></fcpxml>"#,
         )))
+    };
+    let explicit = format!(r#"<media-rep kind="original-media" src="{target_url}"/>"#);
+    let fcpxml_story = |asset_attrs: &str, duration: &str, sequence_attrs: &str, story: &str| {
+        fcpxml_document(
+            "1.10",
+            asset_attrs,
+            &explicit,
+            duration,
+            sequence_attrs,
+            story,
+        )
     };
     let fcpxml_cut = |flags: &str, component: &str| {
         fcpxml_story(
@@ -147,6 +162,16 @@ fn final_cut_imports(sequence: &EntityId, track: &EntityId) {
         ("", r#" srcEnable="audio""#, TrackKind::Audio),
         (r#" hasVideo="1""#, "", TrackKind::Video),
         (r#" hasAudio="1""#, r#" srcEnable="all""#, TrackKind::Audio),
+        (
+            r#" hasAudio="1" hasVideo="1" audioSources="1" audioChannels="2" videoSources="3""#,
+            r#" srcEnable="audio""#,
+            TrackKind::Audio,
+        ),
+        (
+            r#" hasVideo="1" hasAudio="1" videoSources="1" audioSources="2""#,
+            r#" srcEnable="video""#,
+            TrackKind::Video,
+        ),
     ] {
         let cut = fcpxml_cut(flags, component).unwrap();
         assert_eq!(cut.kind, kind);
@@ -175,11 +200,54 @@ fn final_cut_imports(sequence: &EntityId, track: &EntityId) {
             r#" srcEnable="video""#,
             "FCPXML_INVALID",
         ),
+        (
+            r#" hasAudio="1" audioSources="2" audioChannels="2""#,
+            r#" srcEnable="audio""#,
+            "FCPXML_UNREPRESENTABLE",
+        ),
+        (
+            r#" hasVideo="1" videoSources="2""#,
+            r#" srcEnable="video""#,
+            "FCPXML_UNREPRESENTABLE",
+        ),
+        (
+            r#" hasVideo="1" videoSources="0""#,
+            r#" srcEnable="video""#,
+            "FCPXML_UNREPRESENTABLE",
+        ),
+        (
+            r#" hasAudio="1" audioSources="two""#,
+            r#" srcEnable="audio""#,
+            "FCPXML_INVALID",
+        ),
     ] {
         assert_eq!(fcpxml_cut(flags, component).err().unwrap().code, code);
     }
     let asset = r#" start="3s" duration="2s" hasVideo="1""#;
     let implied = r#"<asset-clip ref="media"/>"#;
+    let default_original = format!(r#"<media-rep src="{target_url}"/>"#);
+    let proxy = r#"<media-rep kind="proxy-media" src="file://localhost/proxy.mov"/>"#;
+    for media in [
+        default_original.clone(),
+        format!("{proxy}{default_original}"),
+    ] {
+        assert!(fcpxml_document("1.10", asset, &media, "2s", "", implied).is_ok());
+    }
+    for (version, media) in [
+        ("1.10", format!("{explicit}{default_original}")),
+        ("1.10", proxy.to_owned()),
+        ("1.11", default_original),
+    ] {
+        assert_eq!(
+            fcpxml_document(version, asset, &media, "2s", "", implied)
+                .err()
+                .unwrap()
+                .code,
+            "FCPXML_INVALID",
+        );
+    }
+    let legacy_asset = format!(r#"{asset} src="{target_url}""#);
+    assert!(fcpxml_document("1.8", &legacy_asset, "", "2s", "", implied).is_ok());
     let cut = fcpxml_story(asset, "2s", "", implied).unwrap();
     assert_eq!(cut.cuts.len(), 1);
     assert_eq!(cut.cuts[0].0.sequence_start, Rational::ZERO);
@@ -239,12 +307,17 @@ fn final_cut_imports(sequence: &EntityId, track: &EntityId) {
         );
     }
 
-    let versioned_xmeml_cut =
-        |version: &str, file: &str, metadata: &str, clip_rate: &str, source_in, source_out| {
-            fcp7::import(input(format!(
-                r#"<xmeml version="{version}"><sequence><duration>48</duration>
+    let versioned_xmeml_cut = |version: &str,
+                               file: &str,
+                               metadata: &str,
+                               clip_rate: &str,
+                               source_in,
+                               source_out| {
+        fcp7::import(input(format!(
+            r#"<xmeml version="{version}"><sequence><duration>48</duration>
             <rate><timebase>24</timebase></rate><media><video><track>
                 <clipitem><start>0</start><end>24</end><in>0</in><out>48</out>
+                    <sourcetrack><mediatype>video</mediatype><trackindex>2</trackindex></sourcetrack>
                     <file id="source"><pathurl>{target_url}</pathurl>
                         <rate><timebase>48</timebase></rate>
                     </file>
@@ -253,8 +326,8 @@ fn final_cut_imports(sequence: &EntityId, track: &EntityId) {
                     <in>{source_in}</in><out>{source_out}</out>{clip_rate}{metadata}{file}
                 </clipitem>
             </track></video></media></sequence></xmeml>"#,
-            )))
-        };
+        )))
+    };
     let xmeml_cut = |file: &str, metadata: &str, clip_rate: &str, source_in, source_out| {
         versioned_xmeml_cut("5", file, metadata, clip_rate, source_in, source_out)
     };
@@ -265,6 +338,17 @@ fn final_cut_imports(sequence: &EntityId, track: &EntityId) {
         assert_eq!(second.sequence_start, Rational::new(1, 1).unwrap());
         assert_eq!(second.source_range.start, Rational::new(1, 1).unwrap());
         assert_eq!(second.source_range.end, Rational::new(2, 1).unwrap());
+        assert_eq!(
+            second.source_clock,
+            Some(nw_domain::projects::PlaceSourceClock::AssetRelative)
+        );
+        assert!(matches!(
+            &second.source,
+            PlaceSource::Registered {
+                stream_index: 0,
+                ..
+            }
+        ));
     };
     for metadata in [
         "",
@@ -329,6 +413,7 @@ fn final_cut_imports(sequence: &EntityId, track: &EntityId) {
         for metadata in [
             "<compositemode>normal</compositemode>",
             "<mixedratesoffset>0</mixedratesoffset>",
+            "<sourcetrack><mediatype>video</mediatype><trackindex>2</trackindex></sourcetrack>",
         ] {
             assert_second_cut(
                 versioned_xmeml_cut(version, reference, metadata, "", 48, 96).unwrap(),
@@ -348,6 +433,18 @@ fn final_cut_imports(sequence: &EntityId, track: &EntityId) {
                 "FCP7_UNREPRESENTABLE",
             ),
             ("<mixedratesoffset>0.5</mixedratesoffset>", "FCP7_INVALID"),
+            (
+                "<sourcetrack><mediatype>video</mediatype><trackindex>3</trackindex></sourcetrack>",
+                "FCP7_UNREPRESENTABLE",
+            ),
+            (
+                "<sourcetrack><mediatype>audio</mediatype><trackindex>2</trackindex></sourcetrack>",
+                "FCP7_UNREPRESENTABLE",
+            ),
+            (
+                "<sourcetrack><mediatype>video</mediatype><trackindex>two</trackindex></sourcetrack>",
+                "FCP7_INVALID",
+            ),
         ] {
             assert_eq!(
                 versioned_xmeml_cut(version, reference, metadata, "", 48, 96)
@@ -358,6 +455,19 @@ fn final_cut_imports(sequence: &EntityId, track: &EntityId) {
             );
         }
     }
+    let cut = xmeml_cut(reference, "", "", 48, 96).unwrap();
+    let shifted = cut.cuts[1].0.source_range;
+    let clock = nw_domain::projects::source_clock::RegisteredClock {
+        version: 1,
+        axis: nw_domain::projects::source_clock::Axis::AssetRelative,
+        time_base: Rational::new(1, 48).unwrap(),
+        asset_origin: Rational::new(5, 1).unwrap(),
+        stream_start: Rational::new(5, 1).unwrap(),
+        stream_end: Some(Rational::new(8, 1).unwrap()),
+    };
+    let actual = clock.relative_window(shifted).unwrap();
+    assert_eq!((actual.start, actual.end), (shifted.start, shifted.end));
+
     for file in [
         r#"<file id="source"><rate><timebase>24</timebase></rate></file>"#,
         r#"<file id="source"><pathurl>file://localhost/conflict.mov</pathurl></file>"#,
@@ -518,6 +628,17 @@ pub(super) fn cases() {
         let emitted_rate = duration["rate"].as_f64().unwrap();
         let expected_rate = 30_000.0 / 1_001.0;
         assert!((emitted_rate - expected_rate).abs() <= expected_rate * f64::EPSILON);
+        if range == frames(0, 70) {
+            assert_eq!(items.len(), 2);
+            assert_eq!(items[1]["OTIO_SCHEMA"], "Gap.1");
+            let gap = &items[1]["source_range"];
+            assert_eq!(gap["start_time"]["value"].as_i64(), Some(0));
+            assert_eq!(gap["duration"]["value"].as_i64(), Some(69));
+            let gap_rate = gap["duration"]["rate"].as_f64().unwrap();
+            assert!((gap_rate - expected_rate).abs() <= expected_rate * f64::EPSILON);
+        } else {
+            assert_eq!(items.len(), 1);
+        }
         assert_eq!(
             items
                 .iter()

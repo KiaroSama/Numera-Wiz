@@ -119,13 +119,14 @@ pub(super) async fn cases() {
     }
     assert_eq!(revision_now(), revision);
     assert_eq!(fixture.history_hash(), before);
-    exercise_marker_snapshot_tickets(&fixture, &sequence, revision).await;
+    exercise_marker_snapshot_tickets(&fixture, &sequence, revision, [&ids[0], &ids[1]]).await;
 }
 
 async fn exercise_marker_snapshot_tickets(
     fixture: &Fixture,
     sequence: &EntityId,
     revision: Revision,
+    tied_markers: [&EntityId; 2],
 ) {
     let dispatch = |request: Request| {
         let request_id = request.request_id.clone();
@@ -208,6 +209,12 @@ async fn exercise_marker_snapshot_tickets(
     let cursor = first["next_cursor"].as_str().unwrap();
     let retained = view(inspect(marker_page(revision, 1, Some(cursor))));
     assert_eq!(retained["snapshot_id"], first["snapshot_id"]);
+    for (page, expected) in [(&first, tied_markers[0]), (&retained, tied_markers[1])] {
+        let items = page["items"].as_array().unwrap();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0]["id"], json!(expected));
+        assert_eq!(items[0]["at"], json!(Rational::new(1, 4).unwrap()));
+    }
     rejected(
         inspect(marker_page(revision, 2, Some(cursor))),
         "SNAPSHOT_EXPIRED",

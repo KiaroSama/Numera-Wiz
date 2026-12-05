@@ -245,6 +245,7 @@ pub(super) async fn fixture_with_components(variable: &str) -> Fixture {
         public_active: Arc::new(AtomicUsize::new(0)),
         stop: CancellationToken::new(),
         active: Arc::new(AtomicUsize::new(0)),
+        idle_since: SyncMutex::new(Instant::now()),
         slots: Arc::new(Semaphore::new(32)),
         pairing: Mutex::new(HashMap::new()),
     });

@@ -3,11 +3,19 @@ use super::*;
 use nw_domain::media_execution::{MediaJobState, StoredJob};
 use std::time::Duration;
 
+#[cfg(test)]
+mod recovery_cases;
 mod settlement;
 pub(super) use settlement::JoinedMediaSettlement;
 
 const RETRY_DELAY: Duration = Duration::from_millis(50);
 const MAX_RETRY_DELAY: Duration = Duration::from_secs(1);
+const RECOVERY_ACTIVE: u64 = 1;
+
+pub(super) struct RetainedDispatcher {
+    pub(super) receiver: tokio::sync::mpsc::Receiver<String>,
+    pub(super) records_recovered: bool,
+}
 
 #[derive(Default)]
 struct QueueRecovery {
@@ -61,8 +69,33 @@ fn media_failure_state(state: MediaJobState, error: &DomainError) -> MediaJobSta
     }
 }
 
+pub(super) fn execution_quarantined_error() -> DomainError {
+    DomainError::new(
+        "RESOURCE_LIMIT",
+        "Execution capacity remains quarantined until owned-process reconciliation confirms termination",
+    )
+}
+
 impl Service {
+    pub(super) fn legacy_execution_admission(&self) -> Result<tokio::sync::MutexGuard<'_, ()>> {
+        let gate = self.execution_admission.blocking_lock();
+        if self.execution_quarantined.load(Ordering::Acquire) {
+            return Err(execution_quarantined_error());
+        }
+        Ok(gate)
+    }
+
     pub(super) fn quarantine_execution(&self) {
+        let _gate = self.execution_admission.blocking_lock();
+        self.apply_execution_quarantine();
+    }
+
+    pub(super) async fn quarantine_execution_async(&self) {
+        let _gate = self.execution_admission.lock().await;
+        self.apply_execution_quarantine();
+    }
+
+    fn apply_execution_quarantine(&self) {
         if !self.execution_quarantined.swap(true, Ordering::AcqRel) {
             // Keep one job-wide reservation after the ordinary Pending guard is
             // dropped. Startup reconstructs it from the exact retained error.
@@ -74,9 +107,27 @@ impl Service {
         }
     }
 
+    pub(super) fn dispatch_recovery_active(&self) -> bool {
+        self.dispatch_recovery_generation.load(Ordering::Acquire) & RECOVERY_ACTIVE != 0
+    }
+
     pub(super) fn request_dispatch_recovery(&self) {
-        self.dispatcher_recovering.store(true, Ordering::Release);
+        // The low bit stays active across subsequent requests and scan generations.
+        let _ = self.dispatch_recovery_generation.try_update(
+            Ordering::AcqRel,
+            Ordering::Acquire,
+            |current| Some(current.wrapping_add(2) | RECOVERY_ACTIVE),
+        );
         self.dispatch_recovery_wake.notify_one();
+    }
+
+    fn finish_dispatch_recovery(&self, generation: u64) {
+        let _ = self.dispatch_recovery_generation.compare_exchange(
+            generation,
+            generation & !RECOVERY_ACTIVE,
+            Ordering::AcqRel,
+            Ordering::Acquire,
+        );
     }
 
     pub(super) fn start_dispatch_recovery(service: &Arc<Self>, mut uploads_recovered: bool) {
@@ -101,6 +152,14 @@ impl Service {
                     }
                     continue;
                 }
+                let Some(service) = weak.upgrade() else {
+                    return;
+                };
+                let generation = service.dispatch_recovery_generation.load(Ordering::Acquire);
+                drop(service);
+                if generation & RECOVERY_ACTIVE == 0 {
+                    continue;
+                }
                 let mut scan = QueueRecovery {
                     uploads_recovered,
                     ..QueueRecovery::default()
@@ -110,7 +169,6 @@ impl Service {
                     let Some(service) = weak.upgrade() else {
                         return;
                     };
-                    service.dispatcher_recovering.store(true, Ordering::Release);
                     let retry_due = tokio::time::Instant::now() >= retry_at;
                     if retry_due {
                         retry_at = tokio::time::Instant::now() + MAX_RETRY_DELAY;
@@ -153,9 +211,7 @@ impl Service {
                     }
                 }
                 if let Some(service) = weak.upgrade() {
-                    service
-                        .dispatcher_recovering
-                        .store(false, Ordering::Release);
+                    service.finish_dispatch_recovery(generation);
                 }
             }
         });
@@ -167,7 +223,6 @@ impl Service {
         uploads_recovered: &mut bool,
     ) -> Result<bool> {
         if !self.dispatcher_ready.load(Ordering::Acquire)
-            || self.execution_quarantined.load(Ordering::Acquire)
             || self.dispatcher.is_closed()
             || self.store.pending_migration()?.is_some()
             || self.store.pending_media_maintenance()?
@@ -175,13 +230,18 @@ impl Service {
             return Ok(false);
         }
         let _admission = self.ordinary_admission()?;
-        let receiver = self
-            .dispatcher_receiver
-            .lock()
-            .map_err(|_| lock_error())?
-            .take();
-        let Some(receiver) = receiver else {
-            return Ok(true);
+        let retained = {
+            let mut receiver = self.dispatcher_receiver.lock().map_err(|_| lock_error())?;
+            if receiver
+                .as_ref()
+                .is_some_and(|retained| retained.records_recovered)
+            {
+                return Ok(false);
+            }
+            receiver.take()
+        };
+        let Some(mut retained) = retained else {
+            return Ok(!self.execution_quarantined.load(Ordering::Acquire));
         };
         // No await separates taking the receiver from restoring it or handing it
         // to the fixed dispatcher. Caller cancellation cannot drop this ownership.
@@ -198,15 +258,18 @@ impl Service {
         let queued = match recovered {
             Ok(queued) => queued,
             Err(error) => {
-                *self.dispatcher_receiver.lock().map_err(|_| lock_error())? = Some(receiver);
+                *self.dispatcher_receiver.lock().map_err(|_| lock_error())? = Some(retained);
                 return Err(error);
             }
         };
+        // Cold recovery itself can quarantine, so acquire the launch gate only after it returns.
+        let _gate = self.execution_admission.blocking_lock();
         if self.execution_quarantined.load(Ordering::Acquire) {
-            *self.dispatcher_receiver.lock().map_err(|_| lock_error())? = Some(receiver);
+            retained.records_recovered = true;
+            *self.dispatcher_receiver.lock().map_err(|_| lock_error())? = Some(retained);
             return Ok(false);
         }
-        Self::start_dispatcher(self, receiver);
+        Self::start_dispatcher(self, retained.receiver);
         Ok(queued)
     }
 
@@ -322,7 +385,7 @@ impl Service {
                     StoredJob::Legacy(job) => {
                         let required_nvidia = nvidia::required_device(&job.plan).is_some();
                         if service
-                            .run_legacy_scheduled(id, token, required_nvidia)
+                            .run_legacy_scheduled(id, token, required_nvidia, pending)
                             .await
                         {
                             permit.forget();
@@ -337,7 +400,7 @@ impl Service {
                         };
                         let uncertain = outcome.as_ref().is_err_and(process_lifetime_uncertain);
                         if uncertain {
-                            service.quarantine_execution();
+                            service.quarantine_execution_async().await;
                             permit.forget();
                         }
                         service
@@ -505,9 +568,10 @@ async fn exercise_live_queue_recovery() {
         let _guard = service.mutation.lock().unwrap();
         // This fixture lacks execution authorization, so retry reaches dispatch but
         // stops at the existing authority check before launching a process.
-        service
-            .dispatch_faults
-            .store(FAIL_PAGE | FAIL_INSPECTION, Ordering::Release);
+        service.dispatch_faults.store(
+            FAIL_PAGE | FAIL_INSPECTION | settlement::FAIL_LEGACY_SETTLEMENT,
+            Ordering::Release,
+        );
         // Cross a page boundary and keep the publisher under its original owner.
         for index in 0..32 {
             let id = format!("closed-{index:02}");
@@ -519,13 +583,23 @@ async fn exercise_live_queue_recovery() {
         service.store.put("job/live-publisher", &live).unwrap();
         service.store.put("job/live-runner", &running).unwrap();
         service.store.put("job/retained-queued", &queued).unwrap();
+        service.request_dispatch_recovery();
+        let older = service.dispatch_recovery_generation.load(Ordering::Acquire);
+        service.request_dispatch_recovery();
+        service.finish_dispatch_recovery(older);
+        assert!(service.dispatch_recovery_active());
     }
-    service.request_dispatch_recovery();
     let settled = tokio::time::timeout(Duration::from_secs(5), events.recv())
         .await
         .unwrap()
         .unwrap();
     assert_eq!(settled, queued.id);
+    // The joined result survives the injected final-write failure.
+    let retried = tokio::time::timeout(Duration::from_secs(5), events.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(retried, queued.id);
     let committed = service.store.inspect_job(&queued.id).unwrap();
     assert_eq!(committed.state, JobState::Failed);
     assert_eq!(committed.error.unwrap().code, "PERMISSION_DENIED");
@@ -550,6 +624,7 @@ async fn exercise_live_queue_recovery() {
         events.try_recv(),
         Err(broadcast::error::TryRecvError::Empty)
     ));
+    recovery_cases::exercise_quarantined_cold_retry(&live, &queued).await;
 }
 
 #[cfg(test)]
@@ -595,10 +670,10 @@ pub(super) async fn exercise_uncertain_cancellation() {
     let permit = service.heavy.clone().acquire_owned().await.unwrap();
     service.pending.fetch_add(1, Ordering::AcqRel);
     let running = Pending(service.pending.clone());
-    service.quarantine_execution();
+    service.quarantine_execution_async().await;
     permit.forget();
     drop(running);
-    service.quarantine_execution();
+    service.quarantine_execution_async().await;
     assert_eq!(service.pending.load(Ordering::Acquire), 1);
     assert_eq!(service.heavy.available_permits(), 0);
     assert!(service.heavy.clone().try_acquire_owned().is_err());

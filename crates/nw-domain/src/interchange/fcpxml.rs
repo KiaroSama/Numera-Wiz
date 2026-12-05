@@ -239,24 +239,41 @@ fn media_flag(asset: &Element, name: &str) -> Result<Option<bool>> {
 fn clip_kind(asset: &Element, clip: &Element) -> Result<TrackKind> {
     let video = media_flag(asset, "hasVideo")?;
     let audio = media_flag(asset, "hasAudio")?;
-    match (attr(clip, "srcEnable").unwrap_or("all"), video, audio) {
+    let kind = match (attr(clip, "srcEnable").unwrap_or("all"), video, audio) {
         ("video", Some(true) | None, _) | ("all", Some(true), Some(false) | None) => {
-            Ok(TrackKind::Video)
+            TrackKind::Video
         }
         ("audio", _, Some(true) | None) | ("all", Some(false) | None, Some(true)) => {
-            Ok(TrackKind::Audio)
+            TrackKind::Audio
         }
-        _ => Err(unsupported(
-            "Select a single video or audio component in FCPXML",
-        )),
+        _ => {
+            return Err(unsupported(
+                "Select a single video or audio component in FCPXML",
+            ));
+        }
+    };
+    let count = match kind {
+        TrackKind::Video => "videoSources",
+        TrackKind::Audio => "audioSources",
+    };
+    if let Some(count) = attr(asset, count) {
+        let count = count
+            .parse::<u32>()
+            .map_err(|_| invalid("FCPXML source counts must be nonnegative integers"))?;
+        if count != 1 {
+            return Err(unsupported(
+                "FCPXML cut requires one source of the selected media kind",
+            ));
+        }
     }
+    Ok(kind)
 }
 
-fn original_url(asset: &Element) -> Result<&str> {
-    let mut locations = asset
-        .elements
-        .iter()
-        .filter(|node| node.name == "media-rep" && attr(node, "kind") == Some("original-media"));
+fn original_url(asset: &Element, default_original: bool) -> Result<&str> {
+    let mut locations = asset.elements.iter().filter(|node| {
+        node.name == "media-rep"
+            && attr(node, "kind").map_or(default_original, |kind| kind == "original-media")
+    });
     match (locations.next(), locations.next(), attr(asset, "src")) {
         (Some(location), None, None) => required_attr(location, "src"),
         (None, None, Some(source)) => Ok(source),
@@ -414,7 +431,7 @@ pub fn import(input: OtioImportInput) -> Result<ImportedOtio> {
         {
             return Err(invalid("FCPXML cut lies outside the declared asset range"));
         }
-        let url = original_url(asset)?;
+        let url = original_url(asset, version == "1.10")?;
         let binding = bindings.get(url).ok_or_else(|| {
             invalid("Every FCPXML original-media URL requires a registered binding")
         })?;

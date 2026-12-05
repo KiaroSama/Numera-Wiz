@@ -389,13 +389,16 @@ impl Service {
                     profile: context.profile.clone(),
                     revision: policy.as_ref().map_or(0, |profile| profile.revision),
                 };
-                let response = self.store.accept_legacy_job_with_clock(
-                    &request,
-                    &job,
-                    &authorization,
-                    &cancellation,
-                    || self.clock.now(),
-                )?;
+                let response = {
+                    let _admission = self.legacy_execution_admission()?;
+                    self.store.accept_legacy_job_with_clock(
+                        &request,
+                        &job,
+                        &authorization,
+                        &cancellation,
+                        || self.clock.now(),
+                    )?
+                };
                 if response
                     .result
                     .as_ref()
@@ -491,10 +494,25 @@ impl Service {
                         "The durable publication fence has committed",
                     ));
                 }
+                let cancel_requested = !job.state.terminal();
                 if job.state == JobState::Queued {
                     job.state = JobState::Cancelled;
                 }
-                let response = self.store.commit_with_clock(&context.principal, &request, || self.clock.now(), json!({"job_id":job.id,"state":job.state,"cancel_requested":!job.state.terminal()}), &[(named("cancel", &job.id)?, json!(true)), (named("job", &job.id)?, value(&job)?)])?;
+                let result = json!({
+                    "job_id": job.id,
+                    "state": job.state,
+                    "cancel_requested": cancel_requested,
+                });
+                let response = self.store.commit_with_clock(
+                    &context.principal,
+                    &request,
+                    || self.clock.now(),
+                    result,
+                    &[
+                        (named("cancel", &job.id)?, json!(true)),
+                        (named("job", &job.id)?, value(&job)?),
+                    ],
+                )?;
                 if let Some(token) = self
                     .cancellations
                     .lock()

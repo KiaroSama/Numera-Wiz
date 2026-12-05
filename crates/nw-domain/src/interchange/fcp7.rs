@@ -103,6 +103,31 @@ fn resolve_file<'a>(
     Ok(identity)
 }
 
+fn declared_source_track(item: &Element, kind: TrackKind) -> Result<Option<u64>> {
+    let Some(source) = child(item, "sourcetrack")? else {
+        return Ok(None);
+    };
+    if let Some(media_type) = child(source, "mediatype")?.map(text).transpose()? {
+        let declared = match media_type {
+            "video" => TrackKind::Video,
+            "audio" => TrackKind::Audio,
+            _ => return Err(invalid("xmeml source media type must be video or audio")),
+        };
+        if declared != kind {
+            return Err(unsupported(
+                "xmeml source track must match the selected media kind",
+            ));
+        }
+    }
+    child(source, "trackindex")?
+        .map(|index| {
+            text(index)?
+                .parse()
+                .map_err(|_| invalid("xmeml source track index must be a nonnegative integer"))
+        })
+        .transpose()
+}
+
 fn at(ticks: i64, rate: Rational) -> Result<Rational> {
     Rational::new(ticks, rate.numerator())?.checked_mul(Rational::new(rate.denominator(), 1)?)
 }
@@ -318,6 +343,7 @@ pub fn import(input: OtioImportInput) -> Result<ImportedOtio> {
         }
     }
     let mut files = BTreeMap::new();
+    let mut source_tracks = BTreeMap::new();
     let mut used = BTreeSet::new();
     let mut cuts = Vec::new();
     let mut cursor = start;
@@ -391,6 +417,17 @@ pub fn import(input: OtioImportInput) -> Result<ImportedOtio> {
         let binding = bindings.get(url).ok_or_else(|| {
             invalid("Every xmeml pathurl requires an explicit registered media binding")
         })?;
+        // The declared ordinal detects conflicting authoring for a path.
+        // The registered binding supplies the independently reviewed stream.
+        if let Some(index) = declared_source_track(item, *kind)?
+            && source_tracks
+                .insert(url, index)
+                .is_some_and(|previous| previous != index)
+        {
+            return Err(unsupported(
+                "One xmeml path cannot select multiple source tracks",
+            ));
+        }
         used.insert(url);
         let source_rate = child(item, "rate")?
             .map(read_rate)
@@ -420,8 +457,7 @@ pub fn import(input: OtioImportInput) -> Result<ImportedOtio> {
                 },
                 source_range,
                 sequence_start: record_start,
-                source_clock: (url == numera_locator(&binding.asset_id, binding.stream_index))
-                    .then_some(PlaceSourceClock::AssetRelative),
+                source_clock: Some(PlaceSourceClock::AssetRelative),
                 collision: "reject".into(),
             },
             Some(binding.content_sha256.clone()),

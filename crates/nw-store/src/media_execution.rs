@@ -99,10 +99,11 @@ fn decode_execution(bytes: &[u8]) -> Result<StoredJob> {
 
 pub(crate) fn reserve_queue_room(
     table: &impl ReadableTable<&'static str, &'static [u8]>,
-    requested: u64,
+    requested_jobs: usize,
+    requested_bytes: u64,
 ) -> Result<()> {
-    let mut pending = 0;
-    let mut retained_bytes = requested;
+    let mut pending = 0usize;
+    let mut retained_bytes = requested_bytes;
     for row in table.range("job/"..).map_err(storage)? {
         let (key, row) = row.map_err(storage)?;
         if !key.value().starts_with("job/") {
@@ -125,7 +126,9 @@ pub(crate) fn reserve_queue_room(
             )
         })?;
     }
-    if pending >= domain::MAX_QUEUE || retained_bytes > domain::MEDIA_RESERVATION_POOL_BYTES {
+    if pending.saturating_add(requested_jobs) > domain::MAX_QUEUE
+        || retained_bytes > domain::MEDIA_RESERVATION_POOL_BYTES
+    {
         return Err(DomainError::new(
             "RESOURCE_LIMIT",
             "Durable queue or execution reservation budget is full",
@@ -451,18 +454,18 @@ impl Store {
         authorization: &ExecutionAuthorization,
         clock: impl FnOnce() -> Result<u64>,
     ) -> Result<Response> {
-        let plan = job.validate_payload(accepted)?;
-        if job.state != MediaJobState::Queued
-            || job.creator != principal
-            || authorization.principal != principal
-            || plan.payload.root_id != self.root_id()
-        {
-            return Err(DomainError::new(
-                "INVALID_ACCEPTANCE",
-                "Media acceptance identity differs",
-            ));
-        }
         self.commit_composed_with_clock(principal, request, clock, |table, now| {
+            let plan = job.validate_payload(accepted)?;
+            if job.state != MediaJobState::Queued
+                || job.creator != principal
+                || authorization.principal != principal
+                || plan.payload.root_id != self.root_id()
+            {
+                return Err(DomainError::new(
+                    "INVALID_ACCEPTANCE",
+                    "Media acceptance identity differs",
+                ));
+            }
             require_floor(table)?;
             if !domain::review_current(&plan.created_at, &plan.expires_at, now)? {
                 return Err(DomainError::new("PLAN_EXPIRED", "Media review expired before acceptance"));
@@ -480,7 +483,7 @@ impl Store {
                     return Err(DomainError::new("STALE_REVISION", "Captured entity changed before atomic media acceptance"));
                 }
             }
-            reserve_queue_room(table, domain::exact(&job.resources.estimated_memory_bytes)?)?;
+            reserve_queue_room(table, 1, domain::exact(&job.resources.estimated_memory_bytes)?)?;
             let mut accepted_job = job.clone();
             accepted_job.accepted_at = now.to_string();
             accepted_job.queue_ticket = format!("{now:020}/{}", job.id);

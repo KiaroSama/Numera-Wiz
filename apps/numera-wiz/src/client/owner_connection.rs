@@ -5,6 +5,7 @@ use super::{
 };
 use anyhow::{Context as _, Result};
 use std::{
+    future::Future,
     io::{self, ErrorKind},
     process::Stdio,
     time::{Duration, Instant},
@@ -42,6 +43,26 @@ pub(super) fn launch_owner_before<T>(
     })
 }
 
+fn attachment_timeout() -> nw_domain::DomainError {
+    nw_domain::DomainError::new(
+        "OWNER_START_TIMEOUT",
+        "Owner is busy, recovering, or cannot initialize the protected root",
+    )
+}
+
+async fn before_attachment_deadline<T>(
+    deadline: Instant,
+    operation: impl Future<Output = T>,
+) -> Option<T> {
+    if Instant::now() >= deadline {
+        return None;
+    }
+    let result = tokio::time::timeout_at(tokio::time::Instant::from_std(deadline), operation)
+        .await
+        .ok()?;
+    (Instant::now() < deadline).then_some(result)
+}
+
 impl NativeClient {
     /// Release this launcher's lease through the already attached owner.
     pub(crate) async fn release_public_launcher_lease(&self, id: &str) {
@@ -74,10 +95,15 @@ impl NativeClient {
         let started = Instant::now();
         let mut attachment_deadline = started + OWNER_ATTACH_TIMEOUT;
         let runtime_root = self.root.join("runtime");
-        let runtime_root = tokio::task::spawn_blocking(move || {
-            nw_platform::security::private_directory(&runtime_root)
+        let runtime_root = before_attachment_deadline(attachment_deadline, async move {
+            tokio::task::spawn_blocking(move || {
+                nw_platform::security::private_directory(&runtime_root)
+            })
+            .await
         })
-        .await??;
+        .await
+        .ok_or_else(attachment_timeout)?;
+        let runtime_root = runtime_root??;
         self.credential.ensure_open()?;
         let runtime = runtime_root.join("owner.json");
         let mut bootstrap_gate = None;
@@ -86,13 +112,23 @@ impl NativeClient {
         let (send_failure, startup_failure) = watch::channel(None);
         loop {
             self.credential.ensure_open()?;
+            if Instant::now() >= attachment_deadline {
+                break;
+            }
             if runtime.try_exists()? {
                 prior_owner_observed = true;
                 let path = runtime.clone();
-                let bytes = tokio::task::spawn_blocking(move || {
-                    nw_platform::security::read_private(&path, 16384)
+                let Some(bytes) = before_attachment_deadline(attachment_deadline, async move {
+                    tokio::task::spawn_blocking(move || {
+                        nw_platform::security::read_private(&path, 16384)
+                    })
+                    .await
                 })
-                .await??;
+                .await
+                else {
+                    break;
+                };
+                let bytes = bytes??;
                 let record: OwnerRecord = serde_json::from_slice(&bytes)?;
                 if record.canonical_root != nw_platform::files::path_text(&self.root)? {
                     return Err(nw_domain::DomainError::new(
@@ -102,17 +138,27 @@ impl NativeClient {
                     .into());
                 }
                 let endpoint = format!("http://127.0.0.1:{}", record.port);
-                let health = self
+                let health_request = self
                     .http
                     .get(format!("{endpoint}/health"))
                     .bearer_auth(&record.bearer)
-                    .timeout(Duration::from_millis(750))
-                    .send()
-                    .await;
+                    .timeout(Duration::from_millis(750));
+                let Some(health) = before_attachment_deadline(attachment_deadline, async {
+                    health_request.send().await
+                })
+                .await
+                else {
+                    break;
+                };
                 if let Ok(health) = health
                     && health.status().is_success()
                 {
-                    let identity = bounded_json(health).await?;
+                    let Some(identity) =
+                        before_attachment_deadline(attachment_deadline, bounded_json(health)).await
+                    else {
+                        break;
+                    };
+                    let identity = identity?;
                     if identity["epoch"] != record.epoch
                         || identity["root_id"] != record.root_id
                         || identity["build"] != record.build
@@ -127,9 +173,12 @@ impl NativeClient {
                     if record.build != self.build || record.registry != registry_fingerprint() {
                         return Err(nw_domain::DomainError::new("OWNER_VERSION_CONFLICT", "Another build owns this root; let its jobs/clients drain before updating").into());
                     }
-                    self.binding.lock().await.bind_root(&record.root_id)?;
-                    self.credential.ensure_open()?;
-                    *self.cached.lock().await = Some(record.clone());
+                    if !self
+                        .cache_fresh_attachment(&record, attachment_deadline)
+                        .await?
+                    {
+                        break;
+                    }
                     tracing::info!(target: crate::client::LOG_TARGET,
                         elapsed_ms = started.elapsed().as_millis(),
                         "Protected owner attachment completed"
@@ -239,12 +288,97 @@ impl NativeClient {
             if Instant::now() >= attachment_deadline {
                 break;
             }
-            tokio::time::sleep(Duration::from_millis(100)).await;
+            let next_poll = (Instant::now() + Duration::from_millis(100)).min(attachment_deadline);
+            tokio::time::sleep_until(tokio::time::Instant::from_std(next_poll)).await;
         }
-        Err(nw_domain::DomainError::new(
-            "OWNER_START_TIMEOUT",
-            "Owner is busy, recovering, or cannot initialize the protected root",
-        )
-        .into())
+        let failure = *startup_failure.borrow();
+        Err(failure
+            .and_then(OwnerStartupCode::attachment_error)
+            .unwrap_or_else(attachment_timeout)
+            .into())
     }
+
+    async fn cache_fresh_attachment(
+        &self,
+        record: &OwnerRecord,
+        deadline: Instant,
+    ) -> Result<bool> {
+        // Acquire both locks before changing either attachment field.
+        let Some(mut binding) = before_attachment_deadline(deadline, self.binding.lock()).await
+        else {
+            return Ok(false);
+        };
+        let Some(mut cached) = before_attachment_deadline(deadline, self.cached.lock()).await
+        else {
+            return Ok(false);
+        };
+        self.credential.ensure_open()?;
+        if Instant::now() >= deadline {
+            return Ok(false);
+        }
+        binding.bind_root(&record.root_id)?;
+        *cached = Some(record.clone());
+        Ok(true)
+    }
+}
+
+#[cfg(test)]
+pub(super) async fn verify_fresh_attachment_deadline() {
+    use super::ClientLifetime;
+    use std::path::PathBuf;
+
+    let expired = Instant::now();
+    let mut polled = false;
+    assert!(
+        before_attachment_deadline(expired, async { polled = true })
+            .await
+            .is_none()
+    );
+    assert!(!polled);
+
+    let deadline = Instant::now() + Duration::from_millis(25);
+    let late = tokio::time::sleep_until(tokio::time::Instant::from_std(deadline));
+    assert!(before_attachment_deadline(deadline, late).await.is_none());
+
+    let client = NativeClient::from_identity(
+        PathBuf::from("unused-owner-deadline-fixture"),
+        None,
+        None,
+        "fixture-build".into(),
+        ClientLifetime::LongLived,
+    )
+    .unwrap();
+    let record = OwnerRecord {
+        canonical_root: "unused-owner-deadline-fixture".into(),
+        root_id: "timely-owner-root".into(),
+        epoch: "timely-owner-epoch".into(),
+        build: "fixture-build".into(),
+        registry: registry_fingerprint(),
+        port: 1,
+        bearer: "fixture-bearer".into(),
+    };
+    let held_cache = client.cached.lock().await;
+    let deadline = Instant::now() + Duration::from_millis(25);
+    assert!(
+        !client
+            .cache_fresh_attachment(&record, deadline)
+            .await
+            .unwrap()
+    );
+    assert!(held_cache.is_none());
+    drop(held_cache);
+    assert!(client.binding.lock().await.root_id.is_none());
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    assert!(
+        client
+            .cache_fresh_attachment(&record, deadline)
+            .await
+            .unwrap()
+    );
+    assert_eq!(client.attach().await.unwrap().epoch, record.epoch);
+    assert_eq!(
+        client.binding.lock().await.root_id.as_deref(),
+        Some(record.root_id.as_str())
+    );
 }

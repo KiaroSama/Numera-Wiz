@@ -2,6 +2,7 @@
 use super::*;
 
 mod legacy_publication;
+mod queue_admission;
 pub(super) use legacy_publication::additive_policy_revisions_preserve_accepted_work_but_revocation_blocks_the_atomic_fence;
 use nw_domain::{
     commands::CommandRef,
@@ -328,8 +329,11 @@ pub(super) fn full_bounded_batch_and_receipt_commit_together_and_replay_ignores_
             .code,
         "RESOURCE_LIMIT"
     );
+    queue_admission::batch_reserves_exact_child_count();
 }
 pub(super) fn late_child_failure_rolls_back_every_job_group_and_receipt_before_a_safe_retry() {
+    use nw_domain::access::ExecutionAuthorization;
+
     let root = tempfile::tempdir().unwrap();
     let store = Store::open(root.path()).unwrap();
     let (plan, batch, children, request, auth) = batch_fixture(&store, 2, 1);
@@ -347,6 +351,12 @@ pub(super) fn late_child_failure_rolls_back_every_job_group_and_receipt_before_a
             .is_none()
     );
     assert!(store.list::<Job>("job/", 8).unwrap().is_empty());
+    assert!(
+        store
+            .list::<ExecutionAuthorization>("job-auth/", 8)
+            .unwrap()
+            .is_empty()
+    );
     assert!(store.replay("alice", &request, 101).unwrap().is_none());
     store
         .put(&format!("plan/{}", children[1].id), &children[1])
@@ -356,6 +366,13 @@ pub(super) fn late_child_failure_rolls_back_every_job_group_and_receipt_before_a
         .unwrap();
     assert!(accepted.ok);
     assert_eq!(store.list::<Job>("job/", 8).unwrap().len(), 2);
+    assert_eq!(
+        store
+            .list::<ExecutionAuthorization>("job-auth/", 8)
+            .unwrap()
+            .len(),
+        2
+    );
     projects::exercise_atomic_projects();
 }
 pub(super) fn batch_cancellation_journals_requests_without_claiming_a_running_writer_stopped() {
@@ -451,6 +468,8 @@ pub(super) fn receipt_and_queued_job_survive_restart_and_replay_precedes_target_
         "IDEMPOTENCY_CONFLICT"
     );
     legacy_acceptance_uses_transaction_time_and_keeps_exact_receipts();
+    queue_admission::legacy_reserves_one_slot_and_replays_while_full();
+    queue_admission::media_v1_replays_before_proposal_validation();
 }
 
 fn legacy_acceptance_uses_transaction_time_and_keeps_exact_receipts() {
@@ -713,4 +732,25 @@ pub(super) fn profile_quota_rejects_only_new_records_and_keeps_existing_policy_w
     store.put("profile/unit-0", &false).unwrap();
     assert_eq!(store.get::<bool>("profile/unit-0").unwrap(), Some(false));
     assert!(store.get::<bool>("profile/one-too-many").unwrap().is_none());
+    let write = store.db.begin_write().unwrap();
+    {
+        let mut table = write.open_table(RECORDS).unwrap();
+        for index in 0..128 {
+            let name = format!("bare-namespace-{index}");
+            table.insert(name.as_str(), b"true".as_slice()).unwrap();
+        }
+    }
+    write.commit().unwrap();
+    store.put("bare-namespace-0/child", &false).unwrap();
+    assert_eq!(
+        store.get::<bool>("bare-namespace-0/child").unwrap(),
+        Some(false)
+    );
+    assert_eq!(
+        store
+            .put("unknown-namespace/child", &true)
+            .unwrap_err()
+            .code,
+        "RESOURCE_LIMIT"
+    );
 }

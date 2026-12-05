@@ -28,7 +28,6 @@ impl Owner {
         Ok(())
     }
     pub(super) async fn monitor(self: Arc<Self>) {
-        let mut idle = Instant::now();
         loop {
             tokio::time::sleep(Duration::from_secs(1)).await;
             let mut leases = self.leases.lock().await;
@@ -50,15 +49,26 @@ impl Owner {
                 self.stop.cancel();
                 break;
             }
-            if self.service.busy() || self.active.load(Ordering::Acquire) != 0 || !leases.is_empty()
-            {
-                idle = Instant::now();
-            }
-            if idle.elapsed() >= Duration::from_secs(15) {
+            // A completed command publishes its idle timestamp before leaving the active count.
+            let busy = self.service.busy()
+                || self.active.load(Ordering::Acquire) != 0
+                || !leases.is_empty();
+            if self.idle_grace_elapsed(Instant::now(), busy) {
                 self.stop.cancel();
                 break;
             }
         }
+    }
+
+    pub(super) fn idle_grace_elapsed(&self, now: Instant, busy: bool) -> bool {
+        let mut idle = self
+            .idle_since
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if busy {
+            *idle = (*idle).max(now);
+        }
+        now.saturating_duration_since(*idle) >= Duration::from_secs(15)
     }
 }
 
@@ -104,6 +114,7 @@ mod tests {
             public_active: Arc::new(AtomicUsize::new(0)),
             stop: CancellationToken::new(),
             active: Arc::new(AtomicUsize::new(0)),
+            idle_since: SyncMutex::new(Instant::now()),
             slots: Arc::new(Semaphore::new(32)),
             pairing: Mutex::new(HashMap::new()),
         };

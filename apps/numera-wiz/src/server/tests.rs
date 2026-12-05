@@ -36,6 +36,7 @@ pub(super) async fn actual_http_checks_host_origin_bearer_and_profile() {
         public_active: Arc::new(AtomicUsize::new(0)),
         stop: CancellationToken::new(),
         active: Arc::new(AtomicUsize::new(0)),
+        idle_since: SyncMutex::new(Instant::now()),
         slots: Arc::new(Semaphore::new(32)),
         pairing: Mutex::new(HashMap::new()),
     });
@@ -91,6 +92,28 @@ pub(super) async fn actual_http_checks_host_origin_bearer_and_profile() {
             .status(),
         StatusCode::UNAUTHORIZED
     );
+    let editor = owner
+        .service
+        .credential_for_origin("browser", Some(endpoint.clone()))
+        .unwrap();
+    let canonical = "12345678-1234-4234-8234-123456789abc";
+    for (id, release, remaining) in [
+        (canonical, false, 1),
+        ("12345678123442348234123456789ABC", false, 1),
+        ("12345678-1234-4234-8234-123456789ABC", true, 0),
+    ] {
+        let response = client
+            .post(format!("{endpoint}/api/v1/lease"))
+            .bearer_auth(&editor)
+            .json(&json!({"id":id,"release":release}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let leases = owner.leases.lock().await;
+        assert_eq!(leases.len(), remaining);
+        assert_eq!(leases.contains_key(canonical), remaining != 0);
+    }
     let fixture: commands::Request =
         serde_json::from_str(include_str!("../../tests/fixtures/clean-resolve.json")).unwrap();
     let denied: commands::Response = client

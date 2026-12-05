@@ -1,4 +1,6 @@
 //! Native picture scheduling against the monotonic display clock.
+#[cfg(test)]
+mod open_cases;
 mod retained;
 use super::{
     native_audio::{AudioClock, AudioFeed, AudioPlayout},
@@ -16,6 +18,8 @@ use nw_ui::{NativePictureFrame, NativePictureMailbox};
 use serde::de::DeserializeOwned;
 use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
+
+const STOP_OPEN_DRAIN: Duration = Duration::from_secs(1);
 
 enum PlaybackClock<'a> {
     Monotonic(tokio::time::Instant),
@@ -88,43 +92,105 @@ impl NativeClient {
             self.profile.is_none(),
             "Native program playback uses the local owner"
         );
-        let record = self.attach().await?;
-        let bearer = self.scoped_token(&record).await?;
-        let base = format!("http://127.0.0.1:{}/internal/native-previews", record.port);
-        let opening = async {
-            Ok::<Opened, anyhow::Error>(
-                self.http
-                    .post(&base)
-                    .bearer_auth(&bearer)
-                    .json(&input)
-                    .send()
-                    .await?
-                    .error_for_status()?
-                    .json()
-                    .await?,
-            )
+        let Some((port, bearer)) = self.attach_native_picture(cancelled(mailbox)).await? else {
+            return Ok(());
         };
-        let opened = tokio::select! {
-            _ = cancelled(mailbox) => return Ok(()),
-            result = opening => result?,
+        let base = format!("http://127.0.0.1:{port}/internal/native-previews");
+        let Some((session, opened)) = self
+            .open_native_picture(&base, &bearer, &input, cancelled(mailbox))
+            .await?
+        else {
+            return Ok(());
         };
-        let session = format!("{base}/{}", opened.picture.session_id);
         let pictured = self.present_native_picture(&session, &bearer, &input, opened, mailbox, ctx);
         let result = tokio::select! {
+            biased;
             _ = cancelled(mailbox) => Ok(()),
             result = pictured => result,
         };
+        self.close_native_picture(&session, &bearer).await;
+        result
+    }
+
+    async fn attach_native_picture(
+        &self,
+        stop: impl std::future::Future<Output = ()>,
+    ) -> Result<Option<(u16, String)>> {
+        let mut stop = std::pin::pin!(stop);
+        let gate = tokio::select! {
+            biased;
+            _ = &mut stop => return Ok(None),
+            gate = self.native_picture_attachment.clone().lock_owned() => gate,
+        };
+        let client = self.clone();
+        // The attach attempt owns both its gate and any started owner until readiness.
+        let mut attaching = tokio::spawn(async move {
+            let _gate = gate;
+            client.attach().await
+        });
+        let record = tokio::select! {
+            biased;
+            _ = &mut stop => return Ok(None),
+            record = &mut attaching => record??,
+        };
+        let bearer = tokio::select! {
+            biased;
+            _ = &mut stop => return Ok(None),
+            bearer = self.scoped_token(&record) => bearer?,
+        };
+        Ok(Some((record.port, bearer)))
+    }
+
+    async fn open_native_picture(
+        &self,
+        base: &str,
+        bearer: &str,
+        input: &OpenRequest,
+        stop: impl std::future::Future<Output = ()>,
+    ) -> Result<Option<(String, Opened)>> {
+        let mut stop = std::pin::pin!(stop);
+        tokio::select! {
+            biased;
+            _ = &mut stop => return Ok(None),
+            () = std::future::ready(()) => {}
+        }
+        let mut opening = std::pin::pin!(async {
+            let response = self
+                .http
+                .post(base)
+                .bearer_auth(bearer)
+                .json(input)
+                .send()
+                .await?;
+            let opened: Opened =
+                serde_json::from_value(bounded_json(response.error_for_status()?).await?)?;
+            validate_native_open(input, &opened)?;
+            let session = format!("{base}/{}", opened.picture.session_id);
+            Ok::<_, anyhow::Error>((session, opened))
+        });
+        tokio::select! {
+            biased;
+            result = &mut opening => result.map(Some),
+            _ = &mut stop => {
+                if let Ok(Ok((session, _))) = tokio::time::timeout(STOP_OPEN_DRAIN, &mut opening).await {
+                    self.close_native_picture(&session, bearer).await;
+                }
+                Ok(None)
+            }
+        }
+    }
+
+    async fn close_native_picture(&self, session: &str, bearer: &str) {
         let closed = self
             .http
-            .delete(&session)
-            .bearer_auth(&bearer)
+            .delete(session)
+            .bearer_auth(bearer)
             .timeout(Duration::from_secs(2))
             .send()
             .await;
         if let Err(error) = closed.and_then(reqwest::Response::error_for_status) {
             tracing::debug!(status=?error.status(), "Native preview close was not acknowledged");
         }
-        result
     }
 
     async fn present_native_picture(
@@ -137,29 +203,8 @@ impl NativeClient {
         ctx: &eframe::egui::Context,
     ) -> Result<()> {
         let expected = opened.picture;
-        expected.validate()?;
-        let Format::Rgba8 { width, height, .. } = expected.format else {
-            anyhow::bail!("Native owner did not select a picture format");
-        };
-        ensure!(
-            expected.project_id == input.project_id
-                && expected.sequence_id == input.sequence_id
-                && expected.revision == input.revision
-                && expected.range == input.range
-                && (width, height) == (input.width, input.height)
-                && opened.sound.is_some() == input.audio,
-            "Native owner returned a different preview capture"
-        );
+        let (width, height) = (input.width, input.height);
         let mut audio = if let Some(sound) = &opened.sound {
-            sound.validate()?;
-            let expected_sound = Descriptor {
-                format: Format::StereoF32Le {},
-                ..expected.clone()
-            };
-            ensure!(
-                *sound == expected_sound,
-                "Native audio belongs to a different preview"
-            );
             let duration = sound.range.end.checked_sub(sound.range.start)?;
             let samples = nw_domain::projects::grid_tick(duration, Rational::new(48_000, 1)?)?;
             Some(AudioPlayout::open(samples).await?)
@@ -354,20 +399,14 @@ impl NativeClient {
             if !reached_end {
                 position.send_replace(at);
             }
-            let request = self
-                .http
-                .put(&path)
-                .bearer_auth(bearer)
-                .json(&ClockUpdate {
-                    generation: descriptor.generation,
-                    at,
-                })
-                .timeout(Duration::from_secs(2))
-                .send();
+            let update = ClockUpdate {
+                generation: descriptor.generation,
+                at,
+            };
             tokio::select! {
                 biased;
                 _ = done.cancelled() => return Ok(()),
-                response = request => { response?.error_for_status()?; }
+                result = self.acknowledge_native_clock(&path, bearer, &update) => result?,
             }
             last = Some(at);
             if reached_end {
@@ -377,6 +416,74 @@ impl NativeClient {
             }
         }
     }
+
+    async fn acknowledge_native_clock(
+        &self,
+        path: &str,
+        bearer: &str,
+        update: &ClockUpdate,
+    ) -> Result<()> {
+        let budget = Duration::from_secs(2);
+        let deadline = tokio::time::Instant::now() + budget;
+        let send = || {
+            self.http
+                .put(path)
+                .bearer_auth(bearer)
+                .json(update)
+                .timeout(budget)
+                .send()
+        };
+        tokio::time::timeout_at(deadline, async {
+            let first = send().await?;
+            let response = match first.error_for_status_ref() {
+                Ok(_) => first,
+                Err(error) => {
+                    if !clock_admission_rejected(first).await {
+                        return Err(error.into());
+                    }
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                    if tokio::time::Instant::now() >= deadline {
+                        return Err(error.into());
+                    }
+                    send().await?
+                }
+            };
+            ensure!(
+                response.error_for_status()?.status() == reqwest::StatusCode::NO_CONTENT,
+                "Native preview clock acknowledgement did not return 204 No Content"
+            );
+            ensure!(
+                tokio::time::Instant::now() < deadline,
+                "Native preview clock acknowledgement exceeded its deadline"
+            );
+            Ok(())
+        })
+        .await?
+    }
+}
+
+async fn clock_admission_rejected(response: reqwest::Response) -> bool {
+    let url = response.url();
+    let session = url
+        .path()
+        .strip_prefix("/internal/native-previews/")
+        .and_then(|path| path.strip_suffix("/clock"));
+    if response.status() != reqwest::StatusCode::SERVICE_UNAVAILABLE
+        || url.scheme() != "http"
+        || url.host_str() != Some("127.0.0.1")
+        || url.query().is_some()
+        || !session.is_some_and(|id| nw_domain::projects::EntityId::parse(id).is_ok())
+        || response
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .is_none_or(|value| value != "application/json")
+    {
+        return false;
+    }
+    // This middleware refusal arrives before the owner handles the clock update.
+    matches!(bounded_json(response).await, Err(error)
+        if error.downcast_ref::<nw_domain::DomainError>().is_some_and(|error|
+            error.code == "RESOURCE_LIMIT" && error.message == "HTTP admission capacity reached"))
 }
 
 async fn deliver_native_sound(
@@ -431,6 +538,35 @@ async fn finish_native_picture(
     );
     if let Some(position) = silent_position {
         wait_for_time(position, end, done).await?;
+    }
+    Ok(())
+}
+
+fn validate_native_open(input: &OpenRequest, opened: &Opened) -> Result<()> {
+    let expected = &opened.picture;
+    expected.validate()?;
+    let Format::Rgba8 { width, height, .. } = expected.format else {
+        anyhow::bail!("Native owner did not select a picture format");
+    };
+    ensure!(
+        expected.project_id == input.project_id
+            && expected.sequence_id == input.sequence_id
+            && expected.revision == input.revision
+            && expected.range == input.range
+            && (width, height) == (input.width, input.height)
+            && opened.sound.is_some() == input.audio,
+        "Native owner returned a different preview capture"
+    );
+    if let Some(sound) = &opened.sound {
+        sound.validate()?;
+        let expected_sound = Descriptor {
+            format: Format::StereoF32Le {},
+            ..expected.clone()
+        };
+        ensure!(
+            *sound == expected_sound,
+            "Native audio belongs to a different preview"
+        );
     }
     Ok(())
 }
@@ -512,6 +648,7 @@ pub(super) fn verify_silent_picture_completion() {
         .unwrap()
         .block_on(async {
             verify_final_clock_acknowledgement(&descriptor).await;
+            open_cases::verify_native_stop(&descriptor).await;
             let mut context = Context::from_waker(Waker::noop());
             for stop in [false, true] {
                 let done = CancellationToken::new();
@@ -632,7 +769,12 @@ async fn verify_final_clock_acknowledgement(descriptor: &Descriptor) {
         server.abort();
         assert!(server.await.unwrap_err().is_cancelled());
     }
+    clock_cases::verify_admission_retry(descriptor).await;
 }
+
+#[cfg(test)]
+#[path = "native_picture/clock_cases.rs"]
+mod clock_cases;
 
 fn delay(time: Rational) -> Result<Duration> {
     let nanos = i128::from(time.numerator()) * 1_000_000_000 / i128::from(time.denominator());

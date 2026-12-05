@@ -56,7 +56,7 @@ pub(super) async fn actual_service_admission_receipts_owner_lock_and_selected_ge
     let owner = restarted.owner();
     assert_eq!(owner.principal, principal);
     assert_eq!(restarted.root_lease.selection().unwrap().generation, 3);
-    assert!(!restarted.dispatcher_recovering.load(Ordering::Acquire));
+    assert!(!restarted.dispatch_recovery_active());
     let activation = restarted
         .root_lease
         .selection()
@@ -620,7 +620,7 @@ async fn exercise_true_fresh_and_disconnected_resume() {
     );
     assert!(!service.store.fresh_initialization_origin().unwrap());
     assert!(service.dispatcher_receiver.lock().unwrap().is_some());
-    assert!(!service.dispatcher_recovering.load(Ordering::Acquire));
+    assert!(!service.dispatch_recovery_active());
     let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
     let entered = Mutex::new(Some(entered_tx));
     let (release_tx, release_rx) = std::sync::mpsc::channel();
@@ -661,7 +661,7 @@ async fn exercise_true_fresh_and_disconnected_resume() {
     release_tx.send(()).unwrap();
     tokio::time::timeout(std::time::Duration::from_secs(5), async {
         while service.dispatcher_receiver.lock().unwrap().is_some()
-            || service.dispatcher_recovering.load(Ordering::Acquire)
+            || service.dispatch_recovery_active()
             || service.requests.available_permits() != 16
         {
             tokio::task::yield_now().await;

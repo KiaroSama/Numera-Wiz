@@ -101,6 +101,7 @@ pub(super) async fn native_one_shot_lifecycle_uses_real_private_routes() {
         public_active: Arc::new(AtomicUsize::new(0)),
         stop: CancellationToken::new(),
         active: Arc::new(AtomicUsize::new(0)),
+        idle_since: SyncMutex::new(Instant::now()),
         slots: Arc::new(Semaphore::new(32)),
         pairing: Mutex::new(HashMap::new()),
     });
@@ -352,11 +353,78 @@ pub(super) async fn native_one_shot_lifecycle_uses_real_private_routes() {
     assert_eq!(cleanup.remaining, Some(0));
     assert_eq!(probe.releases.load(Ordering::Acquire), releases + 1);
 
+    private_command_idle_grace(&owner, &body_client).await;
     probe.stop.cancel();
     owner.stop.cancel();
     listener_stop.cancel();
     task.abort();
     let _ = task.await;
+}
+
+async fn private_command_idle_grace(owner: &Owner, client: &reqwest::Client) {
+    let origin = format!("http://127.0.0.1:{}", owner.record.port);
+    let expired = Instant::now() - Duration::from_secs(16);
+    *owner.idle_since.lock().unwrap() = expired;
+    let request = |path: &str| {
+        client
+            .post(format!("{origin}{path}"))
+            .bearer_auth(&owner.record.bearer)
+    };
+    assert_eq!(
+        client
+            .get(format!("{origin}/health"))
+            .bearer_auth(&owner.record.bearer)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::OK
+    );
+    assert_eq!(
+        request("/api/v1/session").send().await.unwrap().status(),
+        StatusCode::OK
+    );
+    let commands = || request("/api/v1/commands");
+    assert_eq!(
+        commands()
+            .header(header::CONTENT_TYPE, "application/json")
+            .body("{")
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::BAD_REQUEST
+    );
+    for (id, ok) in [
+        ("commands.list", true),
+        ("jobs.list", true),
+        ("unknown.lifecycle.command", false),
+    ] {
+        let response = commands()
+            .json(&commands::Request::query(id, json!({})))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.json::<commands::Response>().await.unwrap().ok, ok);
+        assert_eq!(*owner.idle_since.lock().unwrap(), expired);
+    }
+    assert!(owner.idle_grace_elapsed(Instant::now(), false));
+
+    let response = commands()
+        .json(&commands::Request::query("projects.list", json!({})))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert!(response.json::<commands::Response>().await.unwrap().ok);
+    let completed = *owner.idle_since.lock().unwrap();
+    assert!(completed > expired);
+    assert!(!owner.idle_grace_elapsed(completed + Duration::from_millis(14_999), false));
+    assert!(owner.idle_grace_elapsed(completed + Duration::from_secs(15), false));
+    let sampled_busy = completed + Duration::from_secs(16);
+    assert!(!owner.idle_grace_elapsed(sampled_busy, true));
+    assert_eq!(*owner.idle_since.lock().unwrap(), sampled_busy);
 }
 
 pub(super) async fn private_credential_self_release_preserves_admission_and_survivors() {
@@ -390,6 +458,7 @@ pub(super) async fn private_credential_self_release_preserves_admission_and_surv
         public_active: Arc::new(AtomicUsize::new(0)),
         stop: CancellationToken::new(),
         active: Arc::new(AtomicUsize::new(0)),
+        idle_since: SyncMutex::new(Instant::now()),
         slots: Arc::new(Semaphore::new(32)),
         pairing: Mutex::new(HashMap::new()),
     });

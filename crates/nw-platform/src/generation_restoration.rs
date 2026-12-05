@@ -365,7 +365,11 @@ fn qualify_filesystem(_file: &File) -> Result<&'static str> {
     unsafe_code,
     reason = "FileDispositionInfo applies only to the verified held DELETE handle and exact repr(C) buffer"
 )]
-fn remove_windows(path: &Path, expected: &NativeObjectIdentity, sha256: &str) -> Result<()> {
+pub(crate) fn remove_windows(
+    path: &Path,
+    expected: &NativeObjectIdentity,
+    sha256: &str,
+) -> Result<()> {
     use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
     use windows_sys::Win32::Storage::FileSystem::{
         DELETE, FILE_DISPOSITION_INFO, FILE_FLAG_OPEN_REPARSE_POINT, FILE_GENERIC_READ,

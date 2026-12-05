@@ -2,6 +2,7 @@
 use super::{Queue, register, text, with_owner_closed};
 use crate::{
     decode::{HEIGHT, WIDTH, h264_pixels},
+    desktop_cpu_observation::CPU_REPORT,
     overlap::closure_receipt,
     owner_case_inputs::{CPU_CASE as CASE, CPU_TICKS, cpu_policy_identity, cpu_settings},
     preflight_contract::{FRAMES, MAX_FRAME_MSE, MAX_SAMPLE_ERROR},
@@ -302,15 +303,13 @@ pub(crate) async fn exercise(
     Ok(observation)
 }
 
-pub(crate) fn record(output: &Path, observed: Value, mut report: Value) -> Result<()> {
+pub(crate) fn record(output: &Path, observed: Value, mut report: Value) -> Result<Value> {
     report["schema_version"] = json!(1);
     report["scope"] = json!("packaged_windows_x64_cpu_reference_observation");
     report["case_id"] = json!(CASE);
     report["recorded_epoch_seconds"] = json!(nw_platform::epoch_seconds());
     report["qualifies_release"] = json!(false);
     report["observation"] = observed;
-    write_report(
-        &output.join("owner-application-cpu-reference-observation.json"),
-        &report,
-    )
+    write_report(&output.join(CPU_REPORT), &report)?;
+    Ok(report)
 }

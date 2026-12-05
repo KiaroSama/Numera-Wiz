@@ -212,6 +212,8 @@ pub struct NativeClient {
     pub profile: Option<String>,
     http: reqwest::Client,
     cached: Arc<Mutex<Option<OwnerRecord>>>,
+    #[cfg(feature = "desktop")]
+    native_picture_attachment: Arc<Mutex<()>>,
     credential: Arc<CredentialSession>,
     binding: Arc<Mutex<SessionBinding>>,
     build: String,
@@ -324,8 +326,14 @@ impl CredentialState {
         }
         self.cached = Some(candidate);
     }
-    fn evict_cached(&mut self) {
-        self.cached = None;
+    fn evict_rejected(&mut self, issuer: &CredentialIssuer, bearer: &str) {
+        if self
+            .cached
+            .as_ref()
+            .is_some_and(|cached| &cached.issuer == issuer && cached.token == bearer)
+        {
+            self.cached = None;
+        }
     }
     fn take_owned_current_first(&mut self) -> Vec<ScopedCredential> {
         let mut candidates = std::mem::take(&mut self.owned);
@@ -443,6 +451,8 @@ impl NativeClient {
                 .timeout(Duration::from_secs(130))
                 .build()?,
             cached: Arc::new(Mutex::new(None)),
+            #[cfg(feature = "desktop")]
+            native_picture_attachment: Arc::new(Mutex::new(())),
             credential: Arc::new(CredentialSession::new(lifetime)),
             binding: Arc::new(Mutex::new(SessionBinding::default())),
             build,
@@ -534,9 +544,8 @@ impl NativeClient {
         self.credential.ensure_open()?;
         Ok(token)
     }
-    async fn evict_cached(&self) {
+    async fn evict_attachment(&self) {
         *self.cached.lock().await = None;
-        self.credential.state.lock().await.evict_cached();
     }
     pub async fn request(&self, request: &Request) -> Result<Response> {
         Ok(serde_json::from_value(
@@ -562,22 +571,17 @@ impl NativeClient {
             let record = self.attach().await?;
             let token = match self.scoped_token(&record).await {
                 Ok(token) => token,
-                Err(error)
-                    if attempt == 0
-                        && (error.downcast_ref::<reqwest::Error>().is_some()
-                            || error
-                                .downcast_ref::<nw_domain::DomainError>()
-                                .is_some_and(|error| error.code == "AUTHENTICATION_REQUIRED")) =>
-                {
-                    self.evict_cached().await;
-                    continue;
-                }
                 Err(error) => {
-                    if error
+                    let unauthorized = error
                         .downcast_ref::<nw_domain::DomainError>()
-                        .is_some_and(|error| error.code == "AUTHENTICATION_REQUIRED")
-                    {
-                        self.evict_cached().await;
+                        .is_some_and(|error| error.code == "AUTHENTICATION_REQUIRED");
+                    let retry = attempt == 0
+                        && (unauthorized || error.downcast_ref::<reqwest::Error>().is_some());
+                    if retry || unauthorized {
+                        self.evict_attachment().await;
+                    }
+                    if retry {
+                        continue;
                     }
                     return Err(error);
                 }
@@ -585,7 +589,7 @@ impl NativeClient {
             let result = self
                 .http
                 .post(format!("http://127.0.0.1:{}/{route}", record.port))
-                .bearer_auth(token)
+                .bearer_auth(&token)
                 .json(body)
                 .send()
                 .await;
@@ -597,14 +601,20 @@ impl NativeClient {
                     if response.status() == reqwest::StatusCode::SERVICE_UNAVAILABLE
                         && attempt == 0 =>
                 {
-                    *self.cached.lock().await = None;
+                    self.evict_attachment().await;
                     continue;
                 }
-                Ok(response)
-                    if response.status() == reqwest::StatusCode::UNAUTHORIZED && attempt == 0 => {}
                 Ok(response) => {
                     if response.status() == reqwest::StatusCode::UNAUTHORIZED {
-                        self.evict_cached().await;
+                        self.evict_attachment().await;
+                        self.credential
+                            .state
+                            .lock()
+                            .await
+                            .evict_rejected(&CredentialIssuer::from_owner(&record), &token);
+                        if attempt == 0 {
+                            continue;
+                        }
                     }
                     bounded_json(response).await?;
                     return Err(nw_domain::DomainError::new(
@@ -614,9 +624,8 @@ impl NativeClient {
                     .into());
                 }
                 Err(error) if attempt != 0 => return Err(error.into()),
-                Err(_) => {}
+                Err(_) => self.evict_attachment().await,
             }
-            self.evict_cached().await;
         }
         Err(nw_domain::DomainError::new(
             "TRANSPORT_ERROR",

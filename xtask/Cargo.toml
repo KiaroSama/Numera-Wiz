@@ -17,6 +17,7 @@ hex.workspace = true
 anyhow.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
+uuid.workspace = true
 
 [[bin]]
 name = "numera-qualify"

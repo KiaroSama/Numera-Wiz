@@ -174,6 +174,17 @@ pub(super) async fn a_receipt_accepted_during_preflight_wins_over_its_later_sour
     .unwrap();
     let accepted = service.dispatch(context, request).await;
     assert!(accepted.ok, "{accepted:?}");
+    let id = accepted.result.as_ref().unwrap()["job_id"]
+        .as_str()
+        .unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while !service.store.inspect_job(id).unwrap().state.terminal() {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    service.quarantine_execution_async().await;
     std::fs::remove_file(root.path().join("source.mkv")).unwrap();
     resume.send(()).unwrap();
     let repeated = first.await.unwrap();
@@ -181,17 +192,57 @@ pub(super) async fn a_receipt_accepted_during_preflight_wins_over_its_later_sour
     assert_eq!(accepted.receipt_id, repeated.receipt_id);
     assert_eq!(accepted.result, repeated.result);
     assert_eq!(service.store.list::<Job>("job/", 4096).unwrap().len(), 1);
-    let id = accepted.result.unwrap()["job_id"]
-        .as_str()
+    quarantine_refuses_fresh_legacy_preflight().await;
+}
+
+async fn quarantine_refuses_fresh_legacy_preflight() {
+    let (_root, service, context, request, output) = preflight_fixture().await;
+    let (started, ready) = tokio::sync::oneshot::channel();
+    let (resume, waiting) = std::sync::mpsc::channel();
+    let preflight = Mutex::new(Some((started, waiting)));
+    *service.preflight_hook.lock().unwrap() = Some(Arc::new(move || {
+        let (started, waiting) = preflight.lock().unwrap().take().unwrap();
+        started.send(()).unwrap();
+        waiting
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .unwrap();
+    }));
+    let worker = service.clone();
+    let submission = request.clone();
+    let effective = context.clone();
+    let task = tokio::spawn(async move { worker.dispatch(effective, submission).await });
+    tokio::time::timeout(std::time::Duration::from_secs(5), ready)
+        .await
         .unwrap()
-        .to_owned();
-    tokio::time::timeout(std::time::Duration::from_secs(5), async {
-        while !service.store.inspect_job(&id).unwrap().state.terminal() {
-            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .unwrap();
+        .unwrap();
+    let admission = service.execution_admission.lock().await;
+    let mut quarantine = std::pin::pin!(service.quarantine_execution_async());
+    {
+        let mut poll = std::task::Context::from_waker(std::task::Waker::noop());
+        assert!(std::future::Future::poll(quarantine.as_mut(), &mut poll).is_pending());
+    }
+    assert!(!service.execution_quarantined.load(Ordering::Acquire));
+    drop(admission);
+    quarantine.await;
+    resume.send(()).unwrap();
+    let refused = task.await.unwrap();
+    assert_eq!(refused.error.unwrap().code, "RESOURCE_LIMIT");
+    assert!(service.store.list::<Job>("job/", 8).unwrap().is_empty());
+    assert!(
+        service
+            .store
+            .list::<ExecutionAuthorization>("job-auth/", 8)
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        service
+            .store
+            .replay_with_clock(&context.principal, &request, || service.clock.now())
+            .unwrap()
+            .is_none()
+    );
+    assert!(!output.exists());
 }
 
 pub(super) async fn an_oversized_plan_response_does_not_fill_retained_plan_history() {

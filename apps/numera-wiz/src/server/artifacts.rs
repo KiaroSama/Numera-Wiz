@@ -17,13 +17,17 @@ pub(super) struct DownloadAuthority {
     pub listener_stop: CancellationToken,
 }
 impl DownloadAuthority {
-    pub(super) fn check(&self) -> nw_domain::Result<()> {
+    fn ensure_running(&self) -> nw_domain::Result<()> {
         if self.owner.stop.is_cancelled() || self.listener_stop.is_cancelled() {
             return Err(DomainError::new(
                 "OWNER_STOPPING",
                 "Artifact listener is draining",
             ));
         }
+        Ok(())
+    }
+    pub(super) fn check(&self) -> nw_domain::Result<()> {
+        self.ensure_running()?;
         if let Some(token) = &self.token {
             let current =
                 self.owner
@@ -72,7 +76,7 @@ impl http_body::Body for ArtifactBody {
             state.finished = true;
             return Poll::Ready(None);
         }
-        if let Err(error) = state.authority.check() {
+        if let Err(error) = state.authority.ensure_running() {
             state.finished = true;
             return Poll::Ready(Some(Err(body_error(error))));
         }
@@ -86,8 +90,15 @@ impl http_body::Body for ArtifactBody {
             };
             let offset = state.position;
             let length = (state.end - offset).min(ARTIFACT_CHUNK_BYTES as u64) as usize;
+            let authority = state.authority.clone();
             state.pending = Some(tokio::task::spawn_blocking(move || {
-                let result = transfer.read_range(offset, length);
+                let result = (|| {
+                    authority.check()?;
+                    let block = transfer.read_range(offset, length)?;
+                    authority.check()?;
+                    transfer.ensure_current()?;
+                    Ok(block)
+                })();
                 (transfer, result)
             }));
         }
@@ -101,11 +112,7 @@ impl http_body::Body for ArtifactBody {
         state.pending = None;
         match result {
             Ok((transfer, Ok(bytes))) => {
-                if let Err(error) = state
-                    .authority
-                    .check()
-                    .and_then(|()| transfer.ensure_current())
-                {
+                if let Err(error) = state.authority.ensure_running() {
                     state.finished = true;
                     return Poll::Ready(Some(Err(body_error(error))));
                 }
@@ -182,6 +189,17 @@ fn range(header: Option<&str>, total: u64) -> nw_domain::Result<(u64, u64)> {
     }
     Ok((start, end))
 }
+fn unsatisfiable_range(total: u64) -> Response {
+    (
+        StatusCode::RANGE_NOT_SATISFIABLE,
+        [
+            (header::CONTENT_RANGE, format!("bytes */{total}")),
+            (header::CACHE_CONTROL, "no-store".into()),
+        ],
+    )
+        .into_response()
+}
+
 pub(super) fn rejected(error: DomainError) -> Response {
     let status = match error.code.as_str() {
         "OBJECT_NOT_FOUND" | "ARTIFACT_UNAVAILABLE" => StatusCode::NOT_FOUND,
@@ -212,18 +230,28 @@ pub(super) async fn preview_segment(
             "Preview delivery uses GET with a bearer header and no query parameters",
         );
     }
-    let result = tokio::task::spawn_blocking(move || {
+    let owner_stop = owner.stop.clone();
+    let cancel = authority.listener_stop.child_token();
+    let _cancel_on_drop = cancel.clone().drop_guard();
+    let worker = tokio::task::spawn_blocking(move || {
         authority.check()?;
-        let segment = owner
-            .service
-            .browser_segment_bytes(&authority.context, &id)?;
+        let segment =
+            owner
+                .service
+                .browser_segment_bytes_cancellable(&authority.context, &id, &cancel)?;
         authority.check()?;
         owner
             .service
             .revalidate_browser_segment_lease(&authority.context, &id, &segment)?;
         Ok::<_, DomainError>(segment)
-    })
-    .await;
+    });
+    let result = tokio::select! {
+        biased;
+        _ = owner_stop.cancelled() => {
+            return rejected(DomainError::new("OWNER_STOPPING", "Artifact listener is draining"));
+        }
+        result = worker => result,
+    };
     match result {
         Ok(Ok(segment)) => (
             [
@@ -299,12 +327,28 @@ pub(super) async fn receive(
     let service = owner.service.clone();
     let context = authority.context.clone();
     let selected_id = id.clone();
+    let worker_authority = authority.clone();
+    let planned_range = range_header.clone();
     let prepared = tokio::task::spawn_blocking(move || {
-        service.begin_artifact_transfer(context, &selected_id, expected.as_deref(), cancel)
+        worker_authority.check()?;
+        if let Some(header) = planned_range.as_deref() {
+            let total =
+                service.artifact_transfer_size(&context, &selected_id, expected.as_deref())?;
+            if range(Some(header), total).is_err() {
+                worker_authority.check()?;
+                return Ok(Err(total));
+            }
+        }
+        let transfer =
+            service.begin_artifact_transfer(context, &selected_id, expected.as_deref(), cancel)?;
+        worker_authority.check()?;
+        transfer.ensure_current()?;
+        Ok::<_, DomainError>(Ok(transfer))
     })
     .await;
     let transfer = match prepared {
-        Ok(Ok(value)) => value,
+        Ok(Ok(Ok(transfer))) => transfer,
+        Ok(Ok(Err(total))) => return unsatisfiable_range(total),
         Ok(Err(error)) => return rejected(error),
         Err(_) => {
             return rejected(DomainError::new(
@@ -313,22 +357,13 @@ pub(super) async fn receive(
             ));
         }
     };
-    if let Err(error) = authority.check().and_then(|()| transfer.ensure_current()) {
+    if let Err(error) = authority.ensure_running() {
         return rejected(error);
     }
     let total = transfer.bytes();
     let (start, end) = match range(range_header.as_deref(), total) {
         Ok(value) => value,
-        Err(_) => {
-            return (
-                StatusCode::RANGE_NOT_SATISFIABLE,
-                [
-                    (header::CONTENT_RANGE, format!("bytes */{total}")),
-                    (header::CACHE_CONTROL, "no-store".into()),
-                ],
-            )
-                .into_response();
-        }
+        Err(_) => return unsatisfiable_range(total),
     };
     let etag = format!("\"{}\"", transfer.sha256());
     let mut response = Response::new(axum::body::Body::new(ArtifactBody {

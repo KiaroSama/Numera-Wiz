@@ -30,7 +30,7 @@ use std::{
     collections::HashMap,
     path::PathBuf,
     sync::{
-        Arc,
+        Arc, Mutex as SyncMutex,
         atomic::{AtomicUsize, Ordering},
     },
     time::{Duration, Instant},
@@ -56,6 +56,7 @@ pub struct Owner {
     public_active: Arc<AtomicUsize>,
     stop: CancellationToken,
     active: Arc<AtomicUsize>,
+    idle_since: SyncMutex<Instant>,
     slots: Arc<Semaphore>,
     pairing: Mutex<HashMap<String, browser::Pairing>>,
 }
@@ -201,6 +202,7 @@ pub async fn run_owner(
         public_active: Arc::new(AtomicUsize::new(0)),
         stop: CancellationToken::new(),
         active: Arc::new(AtomicUsize::new(0)),
+        idle_since: SyncMutex::new(Instant::now()),
         slots: Arc::new(Semaphore::new(32)),
         pairing: Mutex::new(HashMap::new()),
     });

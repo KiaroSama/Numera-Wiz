@@ -146,6 +146,41 @@ impl Service {
         }
         Ok((job, publication))
     }
+
+    fn publication_for_transfer(
+        &self,
+        context: &Context,
+        artifact_id: &str,
+        expected_sha256: Option<&str>,
+        command: &str,
+    ) -> Result<Publication> {
+        let _guard = self.mutation.lock().map_err(|_| lock_error())?;
+        let (_, publication) = self.artifact_authority(context, artifact_id, command)?;
+        if expected_sha256.is_some_and(|digest| digest != publication.identity.sha256) {
+            return Err(DomainError::new(
+                "ARTIFACT_CHANGED",
+                "Expected digest does not match the published artifact",
+            ));
+        }
+        Ok(publication)
+    }
+
+    /// Read the authorized recorded size without opening a transfer or scanning bytes.
+    pub fn artifact_transfer_size(
+        &self,
+        context: &Context,
+        artifact_id: &str,
+        expected_sha256: Option<&str>,
+    ) -> Result<u64> {
+        let publication = self.publication_for_transfer(
+            context,
+            artifact_id,
+            expected_sha256,
+            "artifacts.read_chunk",
+        )?;
+        nw_domain::artifacts::decimal(&publication.identity.bytes)
+    }
+
     pub fn begin_artifact_transfer(
         self: &Arc<Self>,
         context: Context,
@@ -179,16 +214,8 @@ impl Service {
             self.requests.clone().try_acquire_owned().map_err(|_| {
                 DomainError::new("RESOURCE_LIMIT", "Owner request capacity reached")
             })?;
-        let publication = {
-            let _guard = self.mutation.lock().map_err(|_| lock_error())?;
-            self.artifact_authority(&context, artifact_id, command)?.1
-        };
-        if expected_sha256.is_some_and(|digest| digest != publication.identity.sha256) {
-            return Err(DomainError::new(
-                "ARTIFACT_CHANGED",
-                "Expected digest does not match the published artifact",
-            ));
-        }
+        let publication =
+            self.publication_for_transfer(&context, artifact_id, expected_sha256, command)?;
         let reader =
             ArtifactReader::open(&publication.identity, Path::new(&publication.proof), cancel)
                 .map_err(|error| {
@@ -459,6 +486,19 @@ mod tests {
                 CancellationToken::new(),
             )
             .unwrap();
+        assert_eq!(
+            service
+                .artifact_transfer_size(&context, &id, Some(&identity.sha256))
+                .unwrap(),
+            expected.len() as u64
+        );
+        assert_eq!(
+            service
+                .artifact_transfer_size(&context, &id, Some("incorrect"))
+                .unwrap_err()
+                .code,
+            "ARTIFACT_CHANGED"
+        );
         assert_eq!(
             service
                 .begin_artifact_transfer(context.clone(), &id, None, CancellationToken::new())

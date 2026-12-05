@@ -537,6 +537,15 @@ impl Service {
         context: &Context,
         id: &str,
     ) -> Result<Arc<nw_engine::BrowserSegment>> {
+        self.browser_segment_bytes_cancellable(context, id, &CancellationToken::new())
+    }
+
+    pub fn browser_segment_bytes_cancellable(
+        &self,
+        context: &Context,
+        id: &str,
+        cancel: &CancellationToken,
+    ) -> Result<Arc<nw_engine::BrowserSegment>> {
         let (segment, authority) = {
             let mut segments = self.browser_segments.lock().map_err(|_| lock_error())?;
             let now = Instant::now();
@@ -564,21 +573,19 @@ impl Service {
                         "The registered preview source changed",
                     ));
                 }
-                self.complete_analysis(
-                    context,
-                    &[&asset],
-                    SOURCE_COMMAND,
-                    &CancellationToken::new(),
-                )?;
+                self.complete_analysis(context, &[&asset], SOURCE_COMMAND, cancel)?;
                 stamp.revalidate()?;
                 None
             }
             SegmentAuthority::Program { .. } => {
-                let delivery = self.mutation.lock().map_err(|_| lock_error())?;
+                let delivery = lock_media_mutation(&self.mutation, cancel, || Ok(()))?;
                 self.recheck_program_capture(context, &authority)?;
                 Some(delivery)
             }
         };
+        if cancel.is_cancelled() {
+            return Err(DomainError::new("CANCELLED", "Media delivery stopped"));
+        }
         self.revalidate_browser_segment_lease(context, id, &segment)?;
         Ok(segment)
     }

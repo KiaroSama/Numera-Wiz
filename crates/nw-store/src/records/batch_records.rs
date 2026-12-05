@@ -48,6 +48,10 @@ impl Store {
                     "Batch identity already exists",
                 ));
             }
+            let accepted_jobs = batch.members.iter().filter(|member| member.job_id.is_some()).count();
+            if accepted_jobs > 0 {
+                crate::media_execution::reserve_queue_room(table, accepted_jobs, 0)?;
+            }
             let mut accepted = batch.clone();
             accepted.accepted_at = now.to_string();
             record_quota(table, &batch_key)?;
@@ -55,7 +59,6 @@ impl Store {
                 .insert(batch_key.as_str(), encode(&accepted)?.as_slice())
                 .map_err(storage)?;
             let auth_bytes = encode(authorization)?;
-            let mut count = 0usize;
             for (member, item) in accepted.members.iter().zip(&plan.items) {
                 let Some(id) = &member.job_id else { continue };
                 let reference = item.plan.as_ref().ok_or_else(|| {
@@ -129,11 +132,10 @@ impl Store {
                 table
                     .insert(auth_key.as_str(), auth_bytes.as_slice())
                     .map_err(storage)?;
-                count += 1;
             }
             Ok(serde_json::json!({
                 "batch_id":accepted.id,"plan_id":accepted.plan_id,"plan_hash":accepted.plan_hash,
-                "members":accepted.members,"accepted_jobs":count,"accepted_at":accepted.accepted_at,
+                "members":accepted.members,"accepted_jobs":accepted_jobs,"accepted_at":accepted.accepted_at,
                 "rejected_candidates":plan.items.iter().filter(|item| item.error.is_some()).count(),
             }))
         })

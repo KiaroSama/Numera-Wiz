@@ -1,6 +1,7 @@
 //! Repository automation. Ordinary validation is executed by hosted CI.
 use anyhow::{Context, Result, bail, ensure};
 mod ci_host;
+mod desktop_cpu_observation;
 mod hosted_fixture_receipts;
 mod hygiene;
 #[cfg(all(

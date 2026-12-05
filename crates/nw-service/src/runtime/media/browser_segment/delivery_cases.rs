@@ -143,7 +143,7 @@ async fn withheld_segments_stay_unavailable(
     context: &Context,
     authority: &SegmentAuthority,
 ) {
-    for evict in [false, true] {
+    for (evict, cancel_delivery) in [(false, false), (true, false), (false, true)] {
         let retained = service
             .retain_browser_segment(context, fixture_segment(), authority.clone())
             .unwrap();
@@ -152,13 +152,22 @@ async fn withheld_segments_stay_unavailable(
             service.browser_segment_bytes(context, &id).unwrap().bytes,
             [1, 2]
         );
-        let (reader, captured) = {
+        let (reader, captured, stopped_under_lock) = {
             let _publication = service.mutation.lock().unwrap();
             let shared = service.clone();
             let context = context.clone();
             let requested_id = id.clone();
+            let cancel = CancellationToken::new();
+            let worker_cancel = cancel.clone();
+            let (completed, finished) = std::sync::mpsc::channel();
             let reader = tokio::task::spawn_blocking(move || {
-                shared.browser_segment_bytes(&context, &requested_id)
+                let result = shared.browser_segment_bytes_cancellable(
+                    &context,
+                    &requested_id,
+                    &worker_cancel,
+                );
+                let _ = completed.send(());
+                result
             });
             let cutoff = Instant::now() + Duration::from_secs(2);
             let captured = loop {
@@ -167,7 +176,9 @@ async fn withheld_segments_stay_unavailable(
                     let entry = segments.get_mut(&id).unwrap();
                     // Retention is the only strong reference until delivery captures it.
                     if Arc::strong_count(&entry.segment) > 1 {
-                        if evict {
+                        if cancel_delivery {
+                            cancel.cancel();
+                        } else if evict {
                             segments.remove(&id);
                         } else {
                             entry.expires = Instant::now();
@@ -180,7 +191,9 @@ async fn withheld_segments_stay_unavailable(
                 }
                 std::thread::sleep(Duration::from_millis(5));
             };
-            (reader, captured)
+            let stopped_under_lock =
+                !cancel_delivery || finished.recv_timeout(Duration::from_secs(2)).is_ok();
+            (reader, captured, stopped_under_lock)
         };
         let result = tokio::time::timeout(Duration::from_secs(2), reader)
             .await
@@ -190,7 +203,16 @@ async fn withheld_segments_stay_unavailable(
             captured,
             "Delivery did not capture its lease while the guard was held"
         );
-        assert_eq!(result.err().unwrap().code, "OBJECT_NOT_FOUND");
+        assert!(
+            stopped_under_lock,
+            "Cancelled delivery must finish before publication releases its lock"
+        );
+        let expected = if cancel_delivery {
+            "CANCELLED"
+        } else {
+            "OBJECT_NOT_FOUND"
+        };
+        assert_eq!(result.err().unwrap().code, expected);
     }
 }
 

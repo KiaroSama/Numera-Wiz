@@ -8,7 +8,49 @@ pub(super) fn digest_excludes_correlation_but_not_semantics() {
     b.params["path"] = Value::String("b".into());
     assert_ne!(a.structural_digest(), b.structural_digest());
     finite_input_descriptor_vocabularies();
+    import_path_descriptor_matches_runtime();
     rgb_arithmetic_wire_and_schema_are_closed();
+}
+
+fn import_path_descriptor_matches_runtime() {
+    use crate::projects::import_place::{COMMAND, Input};
+    use serde_json::json;
+
+    let descriptor = finite_input_descriptor(COMMAND);
+    let media = finite_input_property(&descriptor.params_schema, "media");
+    let branches = media["oneOf"].as_array().unwrap();
+    let path = &branches[0]["properties"]["path"];
+    assert_eq!(branches.len(), 2);
+    assert_eq!(path["minLength"], 1);
+    assert_eq!(path["maxLength"], 4096);
+    assert_eq!(path["not"]["pattern"], r"[\u0000-\u001f\u007f-\u009f]");
+    assert!(
+        path["description"]
+            .as_str()
+            .unwrap()
+            .contains("UTF-8 bytes")
+    );
+    assert_eq!(branches[1]["properties"]["path"]["type"], "null");
+    assert!(branches[1]["properties"]["upload_id"]["pattern"].is_string());
+
+    let id = "11111111-1111-4111-8111-111111111111";
+    let parse_input = |media| {
+        parse::<Input>(json!({
+            "media":media,"sequence_id":id,"track_id":id,"stream_index":0,
+            "source_range":{"start":{"num":"0","den":"1"},"end":{"num":"1","den":"1"}},
+            "sequence_start":{"num":"0","den":"1"}
+        }))
+        .unwrap()
+        .validate()
+    };
+    assert!(parse_input(json!({"path":"ویدیو.mkv"})).is_ok());
+    assert!(parse_input(json!({"upload_id":id})).is_ok());
+    assert!(parse_input(json!({"path":"both","upload_id":id})).is_err());
+    for invalid in ["", "middle\u{0085}control", "terminal\n"] {
+        assert!(parse_input(json!({"path":invalid})).is_err());
+    }
+    assert!(parse_input(json!({"path":"آ".repeat(2048)})).is_ok());
+    assert!(parse_input(json!({"path":"آ".repeat(2049)})).is_err());
 }
 
 fn finite_input_descriptor_vocabularies() {

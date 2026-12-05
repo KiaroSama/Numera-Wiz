@@ -73,13 +73,18 @@ pub(in super::super) async fn headers_and_rights() {
         f.service.dispatch(owner.clone(), with_project).await,
         "VALIDATION_ERROR",
     );
-    let mut with_identity = Request::query("projects.list", json!({}));
-    with_identity.replay_scope = Some("not-a-query-field".into());
-    with_identity.idempotency_key = Some("not-a-query-field".into());
-    failed(
-        f.service.dispatch(owner.clone(), with_identity).await,
-        "VALIDATION_ERROR",
-    );
+    for (replay_scope, idempotency_key) in [
+        (Some("not-a-query-field".into()), None),
+        (None, Some("not-a-query-field".into())),
+    ] {
+        let mut with_identity = Request::query("projects.list", json!({}));
+        with_identity.replay_scope = replay_scope;
+        with_identity.idempotency_key = idempotency_key;
+        failed(
+            f.service.dispatch(owner.clone(), with_identity).await,
+            "VALIDATION_ERROR",
+        );
+    }
 
     // Unsupported common headers remain discoverable without any entities or journal.
     let id = "00000000-0000-4000-8000-000000000000";

@@ -50,3 +50,53 @@ pub(super) fn write_report(path: &Path, report: &Value) -> Result<()> {
     file.sync_all()?;
     Ok(())
 }
+
+pub(super) fn record_desktop_cpu(
+    root: &nw_platform::files::DirectoryStamp,
+    invocation: uuid::Uuid,
+    mut family: Value,
+    bundle: &Value,
+    inputs: &Value,
+    device_sha256: &str,
+    (window, cpu): (&Value, &Value),
+) -> Result<()> {
+    use crate::desktop_cpu_observation as composite;
+
+    if !composite::both_passed(window, cpu) {
+        return Ok(());
+    }
+    family["owner_case_inputs_sha256"] = bundle["owner_case_inputs_sha256"].clone();
+    family["decode_fixtures_sha256"] = bundle["decode_fixtures_sha256"].clone();
+    family["device_policy_sha256"] = bundle["device_policy_sha256"].clone();
+    family["device_sha256"] = Value::from(device_sha256);
+    let read = |name: &str| -> Result<_> {
+        let source = root.open_child_source(std::ffi::OsStr::new(name))?;
+        let mut bytes = Vec::new();
+        source
+            .try_clone_file()?
+            .take(composite::MAX_BYTES as u64 + 1)
+            .read_to_end(&mut bytes)?;
+        Ok((source, bytes))
+    };
+    let (window_source, window_bytes) = read(composite::WINDOW_REPORT)?;
+    let (cpu_source, cpu_bytes) = read(composite::CPU_REPORT)?;
+    let manifest = composite::encode(
+        invocation,
+        &family,
+        composite::Leaf {
+            original: window,
+            bytes: &window_bytes,
+            input_sha256: &inputs["supplemental_native_window"]["input_sha256"],
+        },
+        composite::Leaf {
+            original: cpu,
+            bytes: &cpu_bytes,
+            input_sha256: &inputs["cpu_reference"]["input_sha256"],
+        },
+    )?;
+    window_source.revalidate()?;
+    cpu_source.revalidate()?;
+    root.revalidate()?;
+    nw_platform::security::write_private(&root.path().join(composite::REPORT), &manifest, false)?;
+    Ok(())
+}

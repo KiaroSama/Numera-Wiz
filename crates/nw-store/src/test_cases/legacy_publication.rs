@@ -117,4 +117,31 @@ pub(crate) fn additive_policy_revisions_preserve_accepted_work_but_revocation_bl
         store.inspect_job("test-job").unwrap().state,
         JobState::Publishing
     );
+    let artifact = FileIdentity {
+        path: publication.output.clone(),
+        ..publication.identity.clone()
+    };
+    assert_eq!(
+        store
+            .published(
+                "test-job",
+                artifact.clone(),
+                "different verification".into()
+            )
+            .unwrap_err()
+            .code,
+        "VERIFICATION_FAILED"
+    );
+    assert_eq!(
+        store.inspect_job("test-job").unwrap().state,
+        JobState::Publishing
+    );
+    let retained: Publication = store.get("publication/test-job").unwrap().unwrap();
+    assert_eq!(retained.verified, publication.verified);
+    assert!(!retained.published);
+    let completed = store
+        .published("test-job", artifact, publication.verified.clone())
+        .unwrap();
+    assert_eq!(completed.verification, Some(publication.verified));
+    assert_eq!(completed.state, JobState::Succeeded);
 }

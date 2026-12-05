@@ -21,6 +21,10 @@ mod application_nvenc;
 mod application_window;
 
 #[cfg(all(windows, target_arch = "x86_64"))]
+#[path = "../desktop_cpu_observation.rs"]
+mod desktop_cpu_observation;
+
+#[cfg(all(windows, target_arch = "x86_64"))]
 #[path = "../preflight_contract.rs"]
 mod preflight_contract;
 
@@ -471,7 +475,9 @@ mod windows {
         let device_sha256 = hash_bytes(&serde_json::to_vec(&device)?);
 
         fs::create_dir(&output).context("Create a new preflight report directory")?;
-        let output = output.canonicalize()?;
+        let output = nw_platform::security::private_directory(&output)?;
+        let report_root = nw_platform::files::DirectoryStamp::capture_resolved(&output)?;
+        let invocation_id = uuid::Uuid::new_v4();
         let state = output.join("application-state");
         let clock = Instant::now();
         let report: CapabilityReport =
@@ -693,7 +699,8 @@ mod windows {
         {
             eprintln!("Unable to retain the supplemental WDDM observation.");
         }
-        application_window::record(&output, native_window, &receipt_family, &bundle, &inputs)?;
+        let window_report =
+            application_window::record(&output, native_window, &receipt_family, &bundle, &inputs)?;
         compute::record_required_rejection(
             &route,
             &bundle,
@@ -703,8 +710,9 @@ mod windows {
             receipt_family.clone(),
         )
         .await?;
-        let cpu_receipt = case_inputs::bind(receipt_family, &bundle, &inputs, "cpu_reference");
-        compute::record_reference(&output, cpu_reference, cpu_receipt)?;
+        let cpu_receipt =
+            case_inputs::bind(receipt_family.clone(), &bundle, &inputs, "cpu_reference");
+        let cpu_report = compute::record_reference(&output, cpu_reference, cpu_receipt)?;
         write_report(
             &output.join("owner-application-nvenc-lifecycle-observation.json"),
             &json!({
@@ -732,6 +740,15 @@ mod windows {
             &inputs,
             compute::string(&bundle, "owner_case_inputs_sha256")?,
         ).await?;
+        crate::proof_files::record_desktop_cpu(
+            &report_root,
+            invocation_id,
+            receipt_family,
+            &bundle,
+            &inputs,
+            &device_sha256,
+            (&window_report, &cpu_report),
+        )?;
         ensure!(
             passed,
             "A preflight route did not pass; observations are in owner-preflight.json"
