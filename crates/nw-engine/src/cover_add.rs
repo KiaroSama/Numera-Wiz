@@ -113,10 +113,14 @@ pub(super) struct StagedCover {
     source: SourceStamp,
     staged: SourceStamp,
     argument: String,
-    _directory: tempfile::TempDir,
+    directory: tempfile::TempDir,
 }
 
 impl StagedCover {
+    pub(super) fn retain_on_drop(&mut self, retain: bool) {
+        self.directory.disable_cleanup(retain);
+    }
+
     pub(super) fn argument(&self) -> &str {
         &self.argument
     }
@@ -161,7 +165,7 @@ pub(super) async fn stage(
             source,
             staged,
             argument,
-            _directory: directory,
+            directory: directory,
         })
     })
     .await

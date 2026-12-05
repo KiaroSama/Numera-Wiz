@@ -7,6 +7,7 @@ mod native_audio;
 #[cfg(feature = "desktop")]
 mod native_picture;
 mod owner_connection;
+pub(crate) use owner_connection::LauncherRoute;
 mod preview_delivery;
 use anyhow::{Context as _, Result};
 use nw_domain::{

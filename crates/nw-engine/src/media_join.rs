@@ -264,13 +264,17 @@ pub(super) fn invocation(plan: &Plan, profile: OutputProfile) -> Result<Vec<Stri
 }
 
 pub(super) struct StagedJoin {
-    _directory: tempfile::TempDir,
+    directory: tempfile::TempDir,
     files: Vec<files::SourceStamp>,
     originals: Vec<files::SourceStamp>,
     manifest: String,
 }
 
 impl StagedJoin {
+    pub(super) fn retain_on_drop(&mut self, retain: bool) {
+        self.directory.disable_cleanup(retain);
+    }
+
     pub fn manifest(&self) -> &str {
         &self.manifest
     }
@@ -335,7 +339,7 @@ pub(super) async fn stage(
             .map_err(|error| io_error(error.error))?;
         files.push(files::SourceStamp::capture_resolved(&path)?);
         Ok(StagedJoin {
-            _directory: directory,
+            directory: directory,
             files,
             originals,
             manifest: format!("file:{}", files::path_text(&path)?),

@@ -179,18 +179,29 @@ pub(super) fn media_v1_replays_before_proposal_validation() {
         profile: None,
         revision: 0,
     };
-    let submit = |request: &Request| {
-        store.accept_media_with_clock("alice", request, &proposal, &payload, &auth, || Ok(102))
+    let submit = |request: &Request, cancellation: &CancellationToken| {
+        store.accept_media_with_clock(request, &proposal, &payload, &auth, cancellation, || {
+            Ok(102)
+        })
     };
+    let cancelled = CancellationToken::new();
+    cancelled.cancel();
     request.request_id = "media-retry".into();
-    let replay = submit(&request).unwrap();
+    let replay = submit(&request, &cancelled).unwrap();
     assert_eq!(replay.request_id, request.request_id);
     assert_eq!(replay.receipt_id, receipt.receipt_id);
     assert_eq!(replay.result, receipt.result);
 
     request.idempotency_key = Some("fresh-invalid-media".into());
+    assert_eq!(submit(&request, &cancelled).unwrap_err().code, "CANCELLED");
+    assert!(store.replay("alice", &request, 102).unwrap().is_none());
     let validation = proposal.validate_payload(&payload).unwrap_err();
-    assert_eq!(submit(&request).unwrap_err().code, validation.code);
+    assert_eq!(
+        submit(&request, &CancellationToken::new())
+            .unwrap_err()
+            .code,
+        validation.code
+    );
     assert!(store.replay("alice", &request, 102).unwrap().is_none());
     assert!(store.list::<Job>("job/", 8).unwrap().is_empty());
 }

@@ -116,6 +116,9 @@ runs:
             identity, caps, session = receipt['identity'], boot['capabilities'], receipt['session_reopen']
             registry = identity['registry']
             version = caps['browserVersion']
+            runner = boot['runner_image']
+            require(isinstance(runner, str) and 0 < len(runner) <= 128
+                    and runner.isprintable() and runner.strip() == runner, 'Missing hosted Chrome runner image')
             require(boot['schema_version'] == receipt['schema_version'] == 1
                     and boot['source'] == identity['source'] == session['source'] == source
                     and sha256(registry) and boot['registry'] == session['registry'] == registry
@@ -183,19 +186,25 @@ runs:
             image_digests = {name: screenshot(image) for name, image in screenshots.items()}
             require(image_digests[BEFORE] != image_digests[AFTER], 'Chrome screenshots are identical')
             return ({
-                'browser_version': version, 'registry_sha256': registry, 'wasm': asset,
+                'browser_version': version, 'runner_version': runner,
+                'registry_sha256': registry, 'wasm': asset,
                 'boot_sha256': digest(boot_data), 'receipt_sha256': digest(receipt_data),
                 'screenshots': image_digests, 'match_pointer': pointer, 'match': match,
                 'source_frame': {key: paint[key] for key in (
                     'size', 'rgba_sha256', 'painted_rgb_samples', 'sample_tolerance', 'monitor_origin')},
                 'read_only_commands': list(COMMANDS), 'producer_jobs_unchanged': 3,
+                'viewport': identity['viewport'],
+                'project_revision_unchanged': receipt['project_revision_unchanged'],
+                'edit_history_unchanged': receipt['edit_history_unchanged'],
             }, screenshots)
 
         def run():
             env = os.environ
             source, candidate = env['GITHUB_SHA'], env['CANDIDATE_RUN_ID']
+            qualification, qualification_attempt = env['GITHUB_RUN_ID'], env['GITHUB_RUN_ATTEMPT']
             require(env['GITHUB_REPOSITORY'] == REPOSITORY and env['GITHUB_REF'] == 'refs/heads/main'
                     and env['GITHUB_EVENT_NAME'] == 'workflow_dispatch' and numeric_id(candidate)
+                    and numeric_id(qualification) and numeric_id(qualification_attempt) and candidate != qualification
                     and env['GITHUB_WORKFLOW_REF'] == f'{REPOSITORY}/.github/workflows/candidate.yml@refs/heads/main',
                     'Expected the protected main candidate workflow')
             directory = Path(env['EVIDENCE_DIRECTORY'])
@@ -219,6 +228,7 @@ runs:
                 'schema_version': 1, 'scope': 'chrome-original-stream-zero-pts', 'release_qualified': False,
                 'source_sha': source, 'candidate_run_id': candidate, 'candidate_manifest_sha256': digest(manifest_bytes),
                 'rust_ci_run_id': run_id, 'rust_ci_attempt': attempt, 'producers': producers, 'observed': evidence,
+                'candidate_workflow': {'run_id': qualification, 'attempt': int(qualification_attempt)},
                 'unverified': ['nonzero or variable-rate mapping', 'native desktop and other Chrome platforms',
                                'release qualification'],
             }

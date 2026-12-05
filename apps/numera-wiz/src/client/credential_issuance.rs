@@ -87,6 +87,7 @@ impl NativeClient {
 
     pub(crate) async fn issue_public_credential_once(
         &self,
+        record: &OwnerRecord,
         profile: &str,
         port: u16,
     ) -> Result<String> {
@@ -97,12 +98,9 @@ impl NativeClient {
             )
             .into());
         }
-        let record = self.attach().await?;
-        let token = self.scoped_token(&record).await?;
-        // Keep the exact attached owner available for launcher lease release.
         let response = issuance_request(
-            &record,
-            &token,
+            record,
+            &record.bearer,
             "internal/credential",
             &json!({"profile":profile,"port":port}),
         )?

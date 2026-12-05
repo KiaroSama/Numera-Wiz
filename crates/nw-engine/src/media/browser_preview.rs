@@ -342,8 +342,6 @@ pub(super) fn append_browser_output(args: &mut Vec<String>) {
             "yuv420p",
             "-threads:v",
             "1",
-            "-g",
-            "60",
             "-bf",
             "0",
             "-sc_threshold",
@@ -459,6 +457,9 @@ impl Engine {
             append_browser_audio(&mut args);
         }
         args.extend(["-t", "2", "-vf", VIDEO_FILTER].map(str::to_owned));
+        // Keep the source cadence and let the half-second time marks split
+        // fragments, even if more than 60 pictures arrive between marks.
+        args.extend(["-g", "2147483647"].map(str::to_owned));
         append_browser_output(&mut args);
         let ticket = self.process_budget.acquire(&cancel).await?;
         if let Err(error) = identities(self, cancel.clone())

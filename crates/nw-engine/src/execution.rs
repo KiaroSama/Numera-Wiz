@@ -185,6 +185,8 @@ impl Engine {
         observer: Observer,
         executor: RemuxExecutor,
     ) -> Result<(Option<FileIdentity>, String, Option<Vec<String>>)> {
+        self.verify_legacy_normalization_writer(plan, &cancel)
+            .await?;
         let standalone = job_id.is_none();
         let job_id = job_id.unwrap_or("untracked");
         let source = plan.source.identity.clone();
@@ -234,17 +236,15 @@ impl Engine {
             Ok((input, stamp))
         })
         .await?;
-        let staging = prepare_staging(plan, job_id, &observer).await?;
+        let mut staging = prepare_staging(plan, job_id, &observer).await?;
         let standalone_workspace = if standalone {
             let directory = staging.path().parent().expect("Owned staging directory");
             Some(files::DirectoryStamp::capture_resolved(directory)?)
         } else {
             None
         };
-        #[cfg(all(windows, target_arch = "x86_64"))]
-        let mut staging = staging;
         let staging_name = files::path_text(staging.path())?;
-        let additions = track_append::stage(
+        let mut additions = track_append::stage(
             &plan.added_tracks,
             staging
                 .path()
@@ -254,7 +254,7 @@ impl Engine {
             cancel.clone(),
         )
         .await?;
-        let join = if plan.media_join.is_some() {
+        let mut join = if plan.media_join.is_some() {
             Some(
                 media_join::stage(
                     plan,
@@ -266,7 +266,7 @@ impl Engine {
         } else {
             None
         };
-        let caption = if plan.subtitle_burn.is_some() {
+        let mut caption = if plan.subtitle_burn.is_some() {
             Some(
                 self.stage_caption(
                     plan,
@@ -288,12 +288,12 @@ impl Engine {
                 ))
             })
             .collect::<Result<BTreeMap<_, _>>>()?;
-        let sidecar = if let Some(import) = &plan.resolution.chapter_import {
+        let mut sidecar = if let Some(import) = &plan.resolution.chapter_import {
             Some(stage_chapter_sidecar(import, staging.path(), &cancel).await?)
         } else {
             None
         };
-        let cover = if let Some(image) = plan.cover_to_attach() {
+        let mut cover = if let Some(image) = plan.cover_to_attach() {
             Some(
                 cover_add::stage(
                     image,
@@ -355,8 +355,28 @@ impl Engine {
             return ticket.finish(Err(error));
         }
         let deadline = plan.execution_limits.clone().unwrap_or_default().operation;
+        let mut retain_inputs = |retain| {
+            for addition in &mut additions {
+                addition.retain_on_drop(retain);
+            }
+            if let Some(join) = &mut join {
+                join.retain_on_drop(retain);
+            }
+            if let Some(caption) = &mut caption {
+                caption.retain_on_drop(retain);
+            }
+            if let Some(sidecar) = &mut sidecar {
+                sidecar.retain_on_drop(retain);
+            }
+            if let Some(cover) = &mut cover {
+                cover.retain_on_drop(retain);
+            }
+        };
         match executor {
             RemuxExecutor::Software => {
+                // Keep every named child input if supervision ends before custody settles.
+                retain_inputs(true);
+                staging.disable_cleanup(true);
                 let process = progress::run(
                     Path::new(&self.ffmpeg.path),
                     &args,
@@ -366,20 +386,29 @@ impl Engine {
                     &observer,
                 )
                 .await;
-                if let Err(error) = ticket.finish(process) {
+                let settled = ticket.finish(process);
+                if !settled.as_ref().is_err_and(process_lifetime_uncertain) {
+                    retain_inputs(false);
+                }
+                if let Err(error) = settled {
                     if let Some(workspace) =
                         standalone_workspace.filter(|_| !process_lifetime_uncertain(&error))
                     {
                         drop((additions, join, caption, sidecar, cover));
                         let destination = output_parent_stamp(plan);
-                        let cleanup = blocking(move || {
+                        let retained = blocking(move || {
                             let destination = destination?;
                             RetainedStaging::new(staging)?
-                                .remove_failed_workspace(&destination, workspace)
+                                .retain_failed_workspace(&destination, &workspace)
                         })
                         .await;
-                        if let Err(cleanup) = cleanup {
-                            tracing::warn!(target: "nw_engine", code=%cleanup.code, "Could not remove failed standalone staging");
+                        match retained {
+                            Ok(path) => {
+                                tracing::warn!(target: "nw_engine", staging=%path.display(), "Settled standalone staging retained with its workspace");
+                            }
+                            Err(retention) => {
+                                tracing::warn!(target: "nw_engine", code=%retention.code, "Could not confirm retained standalone staging");
+                            }
                         }
                         return Err(error);
                     }
@@ -393,6 +422,7 @@ impl Engine {
                     }
                     return Err(error);
                 }
+                staging.disable_cleanup(false);
             }
             #[cfg(all(windows, target_arch = "x86_64"))]
             RemuxExecutor::Nvidia(process) => {
@@ -415,8 +445,9 @@ impl Engine {
                 }
                 // A dropped request may outlive this future in the native
                 // registry. Keep the journaled payload until receipt or recovery.
+                retain_inputs(true);
                 staging.disable_cleanup(true);
-                progress::run_seekable(
+                let settled = progress::run_seekable(
                     invocation,
                     pinned,
                     deadline,
@@ -424,8 +455,11 @@ impl Engine {
                     cancel.clone(),
                     &observer,
                 )
-                .await
-                .inspect_err(|error| {
+                .await;
+                if !settled.as_ref().is_err_and(process_lifetime_uncertain) {
+                    retain_inputs(false);
+                }
+                settled.inspect_err(|error| {
                     tracing::warn!(target: "nw_engine", code=%error.code, staging=%staging.path().display(), "Owned NVIDIA staging retained for recovery");
                 })?;
                 staging.disable_cleanup(false);

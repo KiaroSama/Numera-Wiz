@@ -1,5 +1,7 @@
 //! Single authorized seekable input using the existing owned native coordinator.
 #[cfg(target_arch = "x86_64")]
+pub(super) mod nvenc_diagnostics;
+#[cfg(target_arch = "x86_64")]
 mod nvidia_observation;
 #[cfg(target_arch = "x86_64")]
 mod nvidia_settlement;
@@ -49,6 +51,8 @@ pub(super) struct Preparation {
     invocation: SeekableInvocationSpec,
     stdout: StdoutMode,
     inherit_base_environment: bool,
+    #[cfg(target_arch = "x86_64")]
+    nvenc_diagnostic: Option<Arc<nvenc_diagnostics::Receipt>>,
     #[cfg(all(test, target_arch = "x86_64"))]
     fixture: NativeFixture,
     #[cfg(all(target_arch = "x86_64", feature = "wddm-preflight"))]
@@ -85,6 +89,8 @@ pub(super) struct Input {
     file: Option<StandardInput>,
     pub(super) compute: Option<ComputeEnvironment>,
     pub(super) inherit_base_environment: bool,
+    #[cfg(target_arch = "x86_64")]
+    pub(super) nvenc_diagnostic: Option<Arc<nvenc_diagnostics::Receipt>>,
     executable: ExecutablePin,
 }
 
@@ -228,6 +234,8 @@ fn native_preparation(
         invocation,
         stdout,
         inherit_base_environment,
+        #[cfg(target_arch = "x86_64")]
+        nvenc_diagnostic: None,
         #[cfg(all(test, target_arch = "x86_64"))]
         fixture: NativeFixture::default(),
         #[cfg(all(target_arch = "x86_64", feature = "wddm-preflight"))]
@@ -348,8 +356,17 @@ impl MediaProcessSession {
         cancel: CancellationToken,
     ) -> Result<ReservedNvidiaRun> {
         let input = input.map(|source| StandardInput::Frozen(Box::new(source)));
+        // The reservation, held source, executable digest and reviewed device
+        // were all checked in run_reserved_nvidia before reaching this path.
+        let observe = invocation.profile_id == crate::claims::NvidiaReservationIdentity::PROFILE_ID
+            && invocation
+                .args
+                .windows(2)
+                .any(|pair| pair[0] == "-c:v" && pair[1] == "h264_nvenc");
+        let mut preparation = native_preparation(input, invocation, stdout, true);
+        preparation.nvenc_diagnostic = observe.then(Arc::default);
         Self::run_nvidia_preparation(
-            native_preparation(input, invocation, stdout, true),
+            preparation,
             policy,
             reservation,
             charge,
@@ -368,6 +385,10 @@ impl MediaProcessSession {
         cancel: CancellationToken,
         #[cfg(test)] admitted_signal: Option<tokio::sync::oneshot::Sender<()>>,
     ) -> Result<ReservedNvidiaRun> {
+        let diagnostic = preparation
+            .nvenc_diagnostic
+            .as_ref()
+            .map(|receipt| (receipt.clone(), cancel.clone()));
         let nvidia_settlement::Settled {
             custody,
             admitted,
@@ -456,6 +477,20 @@ impl MediaProcessSession {
                 ),
                 _ => (None, None),
             };
+            let output = output.map_err(|cause| {
+                if cause.code == "PROCESS_FAILED"
+                    && admitted
+                    && closure.is_some()
+                    && closed.native_child_settled()
+                    && let Some((receipt, requested_cancel)) = diagnostic
+                    && !requested_cancel.is_cancelled()
+                    && let Some(failure) = receipt.confirmed()
+                {
+                    failure.into_error()
+                } else {
+                    cause
+                }
+            });
             Ok(ReservedNvidiaRun {
                 output,
                 closure,
@@ -530,6 +565,8 @@ pub(super) async fn drive(
     let wddm = preparation.wddm;
     #[cfg(all(test, target_arch = "x86_64"))]
     let mut fixture = preparation.fixture;
+    #[cfg(target_arch = "x86_64")]
+    let nvenc_diagnostic = preparation.nvenc_diagnostic;
     let Preparation {
         file,
         invocation,
@@ -573,6 +610,8 @@ pub(super) async fn drive(
         file,
         compute,
         inherit_base_environment,
+        #[cfg(target_arch = "x86_64")]
+        nvenc_diagnostic,
         executable,
     });
     drive_invocation(

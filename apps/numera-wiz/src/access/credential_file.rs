@@ -98,14 +98,7 @@ pub(crate) async fn publish(
 ) -> std::result::Result<String, DomainError> {
     let token_id = hex::encode(Sha256::digest(bearer.as_bytes()));
     if let Err(error) = nw_platform::security::write_private(out, bearer.as_bytes(), false) {
-        let revoked = super::durable(client, "access.tokens.revoke", json!({"token_id":token_id}))
-            .await
-            .is_ok_and(|response| {
-                response.ok
-                    && response.result.is_some_and(|result| {
-                        result["token_id"] == token_id && result["revoked"] == true
-                    })
-            });
+        let revoked = revoke(client, &token_id).await;
         tracing::error!(token_id, revoked, code=%error.code, "Credential file delivery failed; no bearer was printed");
         return Err(DomainError::new(
             "CREDENTIAL_DELIVERY_FAILED",
@@ -117,4 +110,29 @@ pub(crate) async fn publish(
         ));
     }
     Ok(token_id)
+}
+
+pub(crate) async fn discard_unpublished(
+    client: &NativeClient,
+    bearer: &str,
+) -> std::result::Result<(), DomainError> {
+    let token_id = hex::encode(Sha256::digest(bearer.as_bytes()));
+    if revoke(client, &token_id).await {
+        return Ok(());
+    }
+    Err(DomainError::new(
+        "CREDENTIAL_DELIVERY_FAILED",
+        "Shutdown interrupted token delivery and issued-token revocation could not be confirmed",
+    ))
+}
+
+async fn revoke(client: &NativeClient, token_id: &str) -> bool {
+    super::durable(client, "access.tokens.revoke", json!({"token_id":token_id}))
+        .await
+        .is_ok_and(|response| {
+            response.ok
+                && response.result.is_some_and(|result| {
+                    result["token_id"] == token_id && result["revoked"] == true
+                })
+        })
 }

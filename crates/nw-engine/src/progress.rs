@@ -263,7 +263,18 @@ where
         tokio::select! {
             result = &mut process => break result,
             _ = interval.tick() => {
-                if let Err(error) = publish(&parser, observer, &mut last, &mut emitted).await {
+                let delivery = publish(&parser, observer, &mut last, &mut emitted);
+                tokio::pin!(delivery);
+                let delivered = tokio::select! {
+                    biased;
+                    result = &mut delivery => result,
+                    result = &mut process => {
+                        let completed = result?;
+                        finish_delivery(&mut delivery, &owned_cancel).await?;
+                        break Ok(completed);
+                    }
+                };
+                if let Err(error) = delivered {
                     owned_cancel.cancel();
                     let drained = (&mut process).await;
                     if let Err(termination) = drained && process_lifetime_uncertain(&termination) {
@@ -278,8 +289,23 @@ where
         .lock()
         .map_err(|_| invalid("Progress parser lock poisoned"))?
         .finish()?;
-    publish(&parser, observer, &mut last, &mut emitted).await?;
+    finish_delivery(
+        publish(&parser, observer, &mut last, &mut emitted),
+        &owned_cancel,
+    )
+    .await?;
     Ok(result)
+}
+
+async fn finish_delivery(
+    delivery: impl Future<Output = Result<()>>,
+    cancel: &CancellationToken,
+) -> Result<()> {
+    tokio::select! {
+        biased;
+        result = delivery => result,
+        _ = cancel.cancelled() => Err(DomainError::new("CANCELLED", "Progress delivery cancelled")),
+    }
 }
 #[cfg(test)]
 mod tests {
@@ -309,6 +335,40 @@ mod tests {
                 .is_none()
         );
         assert!(unknown.latest.as_ref().unwrap().output_bytes.is_none());
+
+        tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap()
+            .block_on(async {
+                for code in ["PROCESS_TIMEOUT", "CANCELLED", "TREE_SETTLEMENT_UNCERTAIN"] {
+                    let parser = Arc::new(Mutex::new(Parser::new()));
+                    parser
+                        .lock()
+                        .unwrap()
+                        .feed(b"frame=2\nprogress=continue\n")
+                        .unwrap();
+                    let delivering = Arc::new(tokio::sync::Notify::new());
+                    let started = delivering.clone();
+                    let observer: Observer = Arc::new(move |_| {
+                        started.notify_one();
+                        Box::pin(std::future::pending())
+                    });
+                    let process = async {
+                        delivering.notified().await;
+                        Err(DomainError::new(code, "Controlled native outcome"))
+                    };
+                    let result = tokio::time::timeout(
+                        Duration::from_secs(2),
+                        observe_process(parser, CancellationToken::new(), process, &observer),
+                    )
+                    .await
+                    .unwrap()
+                    .err()
+                    .unwrap();
+                    assert_eq!(result.code, code);
+                }
+            });
     }
     #[test]
     fn malformed_duplicate_nonfinite_and_truncated_progress_is_rejected() {

@@ -15,7 +15,7 @@ mod retained;
 mod scenes;
 #[path = "browser_preview_journey/straight_alpha.rs"]
 mod straight_alpha;
-use self::cli::verify_cli_preview_saves;
+use self::{cli::verify_cli_preview_saves, hd::CHROME_CONTINUOUS};
 use super::tests::{driver, fixture_with_components, pairing};
 use nw_domain::commands::{ProjectRef, Request};
 use nw_service::{Context, Service};
@@ -24,47 +24,6 @@ use std::{io::Write, path::Path, sync::Arc, time::Duration};
 use tokio_util::sync::CancellationToken;
 
 const COMPONENTS: &str = "NW_BROWSER_PREVIEW_COMPONENTS";
-const CHROME_CONTINUOUS: &str = r#"
-const [bearer, input, position, finish] = arguments;
-function waiting(video, name, start) {
-    return new Promise((resolve, reject) => {
-        const timer = setTimeout(() => reject(new Error(name + ' deadline')), 4500);
-        video.addEventListener(name, () => { clearTimeout(timer); resolve(); }, {once: true});
-        video.addEventListener('error', () => { clearTimeout(timer); reject(new Error('video decode')); }, {once: true});
-        start();
-    });
-}
-(async () => {
-    const response = await fetch('/api/v1/previews/program', {
-        method: 'POST', redirect: 'error',
-        headers: {'Authorization': `Bearer ${bearer}`, 'Content-Type': 'application/json'},
-        body: JSON.stringify(input)
-    });
-    if (!response.ok || response.headers.get('Cache-Control') !== 'no-store') throw new Error('Program stream unavailable');
-    const bytes = await response.blob();
-    if (bytes.size < 1 || bytes.size > 2 * 1024 * 1024) throw new Error('Unexpected sample extent');
-    const url = URL.createObjectURL(bytes);
-    const video = document.createElement('video');
-    video.muted = true;
-    document.body.append(video);
-    try {
-        await waiting(video, 'loadeddata', () => video.src = url);
-        await waiting(video, 'seeked', () => video.currentTime = position);
-        const canvas = document.createElement('canvas');
-        canvas.width = 320;
-        canvas.height = 180;
-        const image = canvas.getContext('2d', {willReadFrequently: true});
-        image.drawImage(video, 0, 0);
-        finish({ok: true, duration: video.duration, at: video.currentTime,
-            width: video.videoWidth, height: video.videoHeight, pixel: Array.from(image.getImageData(160, 90, 1, 1).data)});
-    } finally {
-        video.removeAttribute('src');
-        video.load();
-        video.remove();
-        URL.revokeObjectURL(url);
-    }
-})().catch(error => finish({ok: false, code: error.message}));
-"#;
 const CHROME_SEGMENT: &str = r#"
 const [bearer, asset, audio, program, finish] = arguments;
 const headers = {'Authorization': `Bearer ${bearer}`};
@@ -487,7 +446,7 @@ pub(super) async fn run(client: &reqwest::Client, base: &str, route: &str, evide
         base,
         reqwest::Method::POST,
         &format!("{route}/execute/async"),
-        json!({"script":CHROME_CONTINUOUS,"args":[bearer,playback_input,5.5]}),
+        json!({"script":CHROME_CONTINUOUS,"args":[bearer,playback_input,{"positions":[0.25,1.125,5.5]}]}),
     )
     .await;
     assert_eq!(
@@ -496,6 +455,20 @@ pub(super) async fn run(client: &reqwest::Client, base: &str, route: &str, evide
     );
     assert_eq!(long_browser["at"], 5.5);
     assert!((5.9..=6.1).contains(&long_browser["duration"].as_f64().unwrap()));
+    let frames = long_browser["samples"].as_array().unwrap();
+    assert_eq!(frames.len(), 3);
+    assert_eq!(frames[0]["at"], 0.25);
+    assert_eq!(frames[1]["at"], 1.125);
+    assert_eq!(frames[2]["at"], 5.5);
+    let channel = |frame: usize, color: usize| frames[frame]["pixel"][color].as_u64().unwrap();
+    assert!(
+        channel(0, 0) > 180 && channel(0, 1) < 20 && channel(0, 2) < 20,
+        "{long_browser}"
+    );
+    assert!(
+        channel(1, 2) > 180 && channel(1, 0) < 20 && channel(1, 1) < 20,
+        "{long_browser}"
+    );
     assert!(
         long_browser["pixel"].as_array().unwrap()[..3]
             .iter()

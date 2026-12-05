@@ -123,22 +123,51 @@ async fn before_attachment_deadline<T>(
     (Instant::now() < deadline).then_some(result)
 }
 
+pub(crate) enum LauncherRoute {
+    Lease,
+    Listener,
+    Pair,
+}
+
 impl NativeClient {
-    /// Release this launcher's lease through the already attached owner.
-    pub(crate) async fn release_public_launcher_lease(&self, id: &str) {
-        let Some(record) = self.cached.lock().await.clone() else {
-            return;
+    pub(crate) async fn public_launcher_request(
+        &self,
+        owner: &OwnerRecord,
+        route: LauncherRoute,
+        body: serde_json::Value,
+    ) -> Result<serde_json::Value> {
+        if self.profile.is_some() {
+            return Err(nw_domain::DomainError::new(
+                "PERMISSION_DENIED",
+                "Public launcher controls require the native owner",
+            )
+            .into());
+        }
+        let path = match route {
+            LauncherRoute::Lease => "lease",
+            LauncherRoute::Listener => "public",
+            LauncherRoute::Pair => "pair",
         };
-        let response = tokio::time::timeout(Duration::from_secs(1), async {
-            let response = self
-                .http
-                .post(format!("http://127.0.0.1:{}/internal/lease", record.port))
-                .bearer_auth(&record.bearer)
-                .json(&serde_json::json!({"id":id,"release":true}))
-                .send()
-                .await?;
-            bounded_json(response).await
-        })
+        let response = self
+            .http
+            .post(format!("http://127.0.0.1:{}/internal/{path}", owner.port))
+            .bearer_auth(&owner.bearer)
+            .json(&body)
+            .send()
+            .await?;
+        bounded_json(response).await
+    }
+
+    /// Release this launcher's lease through the original attached owner.
+    pub(crate) async fn release_public_launcher_lease(&self, owner: &OwnerRecord, id: &str) {
+        let response = tokio::time::timeout(
+            Duration::from_secs(1),
+            self.public_launcher_request(
+                owner,
+                LauncherRoute::Lease,
+                serde_json::json!({"id":id,"release":true}),
+            ),
+        )
         .await;
         if !matches!(response, Ok(Ok(reply)) if reply["ok"] == true) {
             tracing::warn!(target: crate::client::LOG_TARGET, "Public launcher lease release was not acknowledged");

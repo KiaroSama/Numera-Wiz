@@ -72,11 +72,10 @@ impl Engine {
             browser_program_invocation(workspace, &staged, script, None, resolution)?;
         workspace.revalidate()?;
         identities(self, cancel.clone()).await?;
-        let ticket = self.process_budget.acquire(&cancel).await?;
-        let left = match remaining() {
-            Ok(left) => left,
-            Err(error) => return ticket.finish(Err(error)),
-        };
+        let (ticket, left) = self
+            .process_budget
+            .acquire_with_time(&cancel, remaining)
+            .await?;
         let result = process::run(
             Path::new(&self.ffmpeg.path),
             &args,
@@ -174,11 +173,10 @@ impl Engine {
         )?;
         workspace.revalidate()?;
         identities(self, cancel.clone()).await?;
-        let ticket = self.process_budget.acquire(&cancel).await?;
-        let left = match remaining() {
-            Ok(left) => left,
-            Err(error) => return ticket.finish(Err(error)),
-        };
+        let (ticket, left) = self
+            .process_budget
+            .acquire_with_time(&cancel, remaining)
+            .await?;
         let result = process::stream_with_sink(
             Path::new(&self.ffmpeg.path),
             &args,
@@ -345,11 +343,10 @@ impl Engine {
         );
         workspace.revalidate()?;
         identities(self, cancel.clone()).await?;
-        let ticket = self.process_budget.acquire(&cancel).await?;
-        let left = match remaining() {
-            Ok(left) => left,
-            Err(error) => return ticket.finish(Err(error)),
-        };
+        let (ticket, left) = self
+            .process_budget
+            .acquire_with_time(&cancel, remaining)
+            .await?;
         let result = process::stream_with_sink(
             Path::new(&self.ffmpeg.path),
             &args,

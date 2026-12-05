@@ -526,6 +526,8 @@ mod tests {
             )
         };
         launcher_startup::exercise(&owner, &client, listener_id).await;
+        launcher_startup::prime(&owner, &client, launcher, listener_id).await;
+        let prior_expiry = owner.leases.lock().await[&launcher.to_string()].expires;
         let held_public = owner.public.lock().await;
         tokio::time::timeout(Duration::from_secs(5), reap(&owner))
             .await
@@ -542,9 +544,11 @@ mod tests {
         let (stop_renewal, shutdown) = tokio::sync::oneshot::channel();
         let launcher_id = launcher.to_string();
         let heartbeat_id = launcher_id.clone();
+        let attached_owner = owner.record.clone();
         let renewal_task = tokio::spawn(async move {
             maintain_public_launcher_lease(
                 &launcher_client,
+                &attached_owner,
                 &heartbeat_id,
                 listener_id,
                 tokio::time::Instant::now(),
@@ -566,10 +570,13 @@ mod tests {
             health.json::<Value>().await.unwrap()["epoch"],
             owner.record.epoch
         );
-        assert!(owner.leases.lock().await.is_empty());
+        assert_eq!(
+            owner.leases.lock().await[&launcher_id].expires,
+            prior_expiry
+        );
         drop(held_public);
         tokio::time::timeout(Duration::from_secs(5), async {
-            while !owner.leases.lock().await.contains_key(&launcher_id) {
+            while owner.leases.lock().await[&launcher_id].expires <= prior_expiry {
                 tokio::task::yield_now().await;
             }
         })
@@ -712,6 +719,7 @@ mod tests {
                 .unwrap()
         );
         *clock.lock().unwrap() = expired;
+        launcher_startup::prime(&owner, &client, launcher, listener_id).await;
         let lease = renewal(listener_id).send().await.unwrap();
         assert_eq!(lease.status(), StatusCode::OK);
         assert_eq!(lease.json::<Value>().await.unwrap()["ok"], true);
@@ -760,6 +768,7 @@ mod tests {
             StatusCode::CONFLICT
         );
         assert_eq!(owner.leases.lock().await.len(), 1);
+        launcher_startup::prime(&owner, &client, launcher, replacement).await;
         assert_eq!(
             renewal(replacement).send().await.unwrap().status(),
             StatusCode::OK

@@ -1,6 +1,8 @@
 //! Apply scoped owner authorization and credential lifetime.
 use super::*;
-use std::time::Instant;
+use std::{sync::TryLockError, time::Instant};
+
+pub struct ArtifactFrameGrant(Arc<()>);
 
 impl Service {
     pub fn owner(&self) -> Context {
@@ -176,6 +178,50 @@ impl Service {
         }
         Ok(credential.context)
     }
+
+    /// Authenticate an already selected scoped downloader without refreshing its activity.
+    pub fn authenticate_artifact_frame(
+        &self,
+        token: &str,
+        origin: Option<&str>,
+        expected: &Context,
+    ) -> Result<ArtifactFrameGrant> {
+        let _admission = self.ordinary_admission()?;
+        let generation = self.credentials.lock().map_err(|_| lock_error())?;
+        let (_, credential) = self.validated_credential_locked(token, origin, self.clock.now()?)?;
+        if credential.context.principal != expected.principal
+            || credential.context.profile != expected.profile
+        {
+            return Err(DomainError::new(
+                "AUTHENTICATION_REQUIRED",
+                "Artifact transport authority changed",
+            ));
+        }
+        Ok(ArtifactFrameGrant(generation.clone()))
+    }
+
+    /// Hand off the frame under the same lock as durable credential revocation.
+    ///
+    /// The callback only constructs the transport frame. If another operation holds
+    /// the lock, or the grant changed, return the original frame for reauthentication.
+    pub fn try_handoff_artifact_frame<T, R>(
+        &self,
+        grant: &ArtifactFrameGrant,
+        frame: T,
+        handoff: impl FnOnce(T) -> R,
+    ) -> Result<std::result::Result<R, T>> {
+        let generation = match self.credentials.try_lock() {
+            Ok(guard) => guard,
+            Err(TryLockError::WouldBlock) => return Ok(Err(frame)),
+            Err(TryLockError::Poisoned(_)) => return Err(lock_error()),
+        };
+        if Arc::ptr_eq(&generation, &grant.0) {
+            Ok(Ok(handoff(frame)))
+        } else {
+            Ok(Err(frame))
+        }
+    }
+
     // Caller holds ordinary admission and the credential mutex, in that order.
     fn validated_credential_locked(
         &self,
@@ -222,7 +268,7 @@ impl Service {
             ));
         }
         let _admission = self.ordinary_admission()?;
-        let _guard = self.credentials.lock().map_err(|_| lock_error())?;
+        let mut generation = self.credentials.lock().map_err(|_| lock_error())?;
         let (key, credential) = self.validated_credential_locked(token, None, self.clock.now()?)?;
         if credential.context.principal != context.principal
             || credential.context.profile != context.profile
@@ -232,6 +278,7 @@ impl Service {
                 "The authenticated context does not own this credential",
             ));
         }
+        *generation = Arc::new(());
         self.store.remove(&key)
     }
     fn origin_generation(&self, origin: Option<&str>) -> Result<u64> {

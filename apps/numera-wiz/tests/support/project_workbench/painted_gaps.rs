@@ -376,6 +376,24 @@ async fn wait_for_status<D: Driver>(driver: &mut D, name: &str, label: &str) {
     wait_for_label(driver, name, label, STATUS, SPARSE_TEXT, None).await;
 }
 
+pub(super) async fn wait_for_catalog_ready<D: Driver>(driver: &mut D) {
+    let catalog = Rect {
+        left: 0,
+        top: 46,
+        right: 960,
+        bottom: 525,
+    };
+    wait_for_label(
+        driver,
+        "catalog-retirement-acknowledged",
+        "Readable projects loaded.",
+        catalog,
+        SPARSE_TEXT,
+        Some(catalog),
+    )
+    .await;
+}
+
 async fn wait_for_label<D: Driver>(
     driver: &mut D,
     name: &str,

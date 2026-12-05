@@ -1,12 +1,82 @@
 //! Exercise the explicit Program raster with real Chrome, typed CLI, and native decoding.
 use super::super::tests::Fixture;
-use super::{
-    CHROME_CONTINUOUS, CHROME_SEGMENT, ProjectRef, Request, driver, native_decode, project_edit, t,
-};
+use super::{CHROME_SEGMENT, ProjectRef, Request, driver, native_decode, project_edit, t};
 use nw_service::Context;
 use serde_json::{Value, json};
 use std::{path::Path, time::Duration};
 use tokio_util::sync::CancellationToken;
+
+pub(super) const CHROME_CONTINUOUS: &str = r#"
+const [bearer, input, observation, finish] = arguments;
+const {positions, detail_x, detail_y} = typeof observation === 'number'
+    ? {positions: [observation]} : observation;
+function waiting(video, name, start) {
+    return new Promise((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error(name + ' deadline')), 4500);
+        video.addEventListener(name, () => { clearTimeout(timer); resolve(); }, {once: true});
+        video.addEventListener('error', () => { clearTimeout(timer); reject(new Error('video decode')); }, {once: true});
+        start();
+    });
+}
+(async () => {
+    const response = await fetch('/api/v1/previews/program', {
+        method: 'POST', redirect: 'error',
+        headers: {'Authorization': `Bearer ${bearer}`, 'Content-Type': 'application/json'},
+        body: JSON.stringify(input)
+    });
+    if (!response.ok || response.headers.get('Cache-Control') !== 'no-store') throw new Error('Program stream unavailable');
+    const bytes = await response.blob();
+    if (bytes.size < 1 || bytes.size > 2 * 1024 * 1024) throw new Error('Unexpected sample extent');
+    const url = URL.createObjectURL(bytes);
+    const video = document.createElement('video');
+    video.muted = true;
+    document.body.append(video);
+    try {
+        await waiting(video, 'loadeddata', () => video.src = url);
+        const canvas = document.createElement('canvas');
+        canvas.width = video.videoWidth;
+        canvas.height = video.videoHeight;
+        const image = canvas.getContext('2d', {willReadFrequently: true});
+        const samples = [];
+        for (const position of positions) {
+            await waiting(video, 'seeked', () => video.currentTime = position);
+            image.drawImage(video, 0, 0);
+            const pixel = Array.from(image.getImageData(canvas.width / 2, canvas.height / 2, 1, 1).data);
+            const detail = detail_x?.map(x => image.getImageData(x, detail_y, 1, 1).data[0]);
+            samples.push({at: video.currentTime, pixel, detail});
+        }
+        finish({ok: true, duration: video.duration, at: video.currentTime,
+            width: video.videoWidth, height: video.videoHeight, pixel: samples[samples.length - 1].pixel, samples});
+    } finally {
+        video.removeAttribute('src');
+        video.load();
+        video.remove();
+        URL.revokeObjectURL(url);
+    }
+})().catch(error => finish({ok: false, code: error.message}));
+"#;
+const DETAIL_X: [usize; 8] = [40, 42, 44, 46, 48, 50, 52, 54];
+const DETAIL_Y: usize = 64;
+const DETAIL_FILTER: &str = concat!(
+    "drawbox=32:32:32:128:black:t=fill,",
+    "drawbox=36:32:2:128:white:t=fill,",
+    "drawbox=40:32:2:128:white:t=fill,",
+    "drawbox=44:32:2:128:white:t=fill,",
+    "drawbox=48:32:2:128:white:t=fill,",
+    "drawbox=52:32:2:128:white:t=fill,",
+    "drawbox=56:32:2:128:white:t=fill,",
+    "drawbox=60:32:2:128:white:t=fill"
+);
+
+pub(super) fn detail(rgba: &[u8]) -> [u8; 8] {
+    DETAIL_X.map(|x| rgba[(DETAIL_Y * 1280 + x) * 4])
+}
+
+pub(super) fn has_source_detail(detail: [u8; 8]) -> bool {
+    detail
+        .chunks_exact(2)
+        .all(|pair| pair[0] >= 180 && pair[1] <= 75)
+}
 
 async fn run_media(tool: &Path, args: &[&str], limit: usize) -> Vec<u8> {
     let args: Vec<_> = args.iter().map(|arg| (*arg).to_owned()).collect();
@@ -43,7 +113,7 @@ async fn register_source(
             "-i",
             "testsrc2=size=1280x720:rate=24:duration=2",
             "-vf",
-            "drawbox=32:32:1:600:white:t=fill",
+            DETAIL_FILTER,
             "-an",
             "-c:v",
             "ffv1",
@@ -271,11 +341,18 @@ pub(super) async fn verify(
     assert_ne!(compact["digest"], hd["digest"]);
     let (base, route) = driver_route;
     let continuous = driver(client, base, reqwest::Method::POST, &format!("{route}/execute/async"),
-        json!({"script":CHROME_CONTINUOUS,"args":[bearer,{"project_id":project,"selection":high_request.params},1.125]})).await;
+        json!({"script":CHROME_CONTINUOUS,"args":[bearer,{"project_id":project,"selection":high_request.params},
+            {"positions":[1.125],"detail_x":DETAIL_X,"detail_y":DETAIL_Y}]})).await;
     assert_eq!(continuous["ok"], true, "{continuous}");
     assert_eq!(continuous["width"], 1280);
     assert_eq!(continuous["height"], 720);
     assert_eq!(continuous["at"], 1.125);
+    let observed: [u8; 8] =
+        serde_json::from_value(continuous["samples"][0]["detail"].clone()).unwrap();
+    assert!(
+        has_source_detail(observed),
+        "Chrome lost the source stripes: {observed:?}"
+    );
 
     let saved = fixture.root.path().join("typed-cli-720p-preview.mp4");
     cli_save(fixture, project, sequence, &saved).await;

@@ -40,7 +40,7 @@ retrieve() {
 }
 case "$mode" in
     mirror)
-        mirror=$4
+        mirror=${4%/}
         [[ "$mirror" =~ ^https://[a-zA-Z0-9][a-zA-Z0-9.-]*(:443)?(/[a-zA-Z0-9._-]+)*$ ]]
         [[ "$mirror" != *'/../'* && "$mirror" != *'/./'* && "$mirror" != *'/..' && "$mirror" != *'/.' ]]
         ;;

@@ -112,10 +112,14 @@ pub(super) struct ChapterSidecar {
     pub(super) stamp: files::SourceStamp,
     expected: FileIdentity,
     pub(super) argument: String,
-    _temporary: tempfile::NamedTempFile,
+    temporary: tempfile::NamedTempFile,
 }
 
 impl ChapterSidecar {
+    pub(super) fn retain_on_drop(&mut self, retain: bool) {
+        self.temporary.disable_cleanup(retain);
+    }
+
     pub(super) fn verify(&self, cancel: &CancellationToken) -> Result<()> {
         if self
             .stamp
@@ -175,7 +179,7 @@ pub(super) async fn stage_chapter_sidecar(
                 sha256: nw_domain::projects::hash(document.as_bytes()),
             },
             argument: format!("file:{path}"),
-            _temporary: file,
+            temporary: file,
         };
         sidecar.verify(&cancel)?;
         Ok(sidecar)

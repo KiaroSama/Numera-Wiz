@@ -161,16 +161,16 @@ pub(super) async fn run(
     .as_object()
     .unwrap()
     .clone();
-    let registered = stdio
+    let operator_registration = stdio
         .call_tool(
             CallToolRequestParams::new("assets.register")
                 .with_arguments(asset_registration.clone()),
         )
         .await
         .unwrap();
-    let registered = serde_json::to_value(registered).unwrap();
-    let registration = &registered["structuredContent"];
-    assert_eq!(registration["ok"], true, "{registered}");
+    let operator_registration = serde_json::to_value(operator_registration).unwrap();
+    let registration = &operator_registration["structuredContent"];
+    assert_eq!(registration["ok"], true, "{operator_registration}");
     let receipt_id = registration["receipt_id"].as_str().unwrap();
     assert!(!receipt_id.is_empty());
     let operator_asset = registration["result"].clone();
@@ -407,64 +407,72 @@ pub(super) async fn run(
                 scoped_cli_finish_plan["required_rights"]["output_create"]["parent_object"].clone(),
             )
             .unwrap();
-        let scoped_cli_finish_claims = nw_platform::claims::DestinationClaims::try_acquire(vec![
-            nw_platform::claims::Destination::reviewed(
-                &scoped_cli_finish_output,
-                &scoped_cli_finish_parent,
-            )
-            .unwrap(),
-        ])
-        .unwrap();
-        assert!(!scoped_cli_finish_output.exists());
-
-        // The OS claim excludes publication until after the selected CLI exits.
-        let (scoped_cli_finish_accepted, scoped_cli_finish_exit) = cli
-            .human(&[
-                "--access-profile",
-                "operator",
-                "jobs",
-                "submit",
-                "--plan",
-                scoped_cli_finish_plan["id"].as_str().unwrap(),
-                "--plan-hash",
-                scoped_cli_finish_plan["hash"].as_str().unwrap(),
-                "--replay-scope",
-                &operator_scope,
-                "--idempotency-key",
-                "submit-scoped-cli-finish",
-                "--request-id",
-                "scoped-cli-finish-request",
+        // Keep this fixture below the owner's 30-second destination-claim deadline.
+        let scoped_cli_finish_accepted = tokio::time::timeout(Duration::from_secs(20), async {
+            let _claim = nw_platform::claims::DestinationClaims::try_acquire(vec![
+                nw_platform::claims::Destination::reviewed(
+                    &scoped_cli_finish_output,
+                    &scoped_cli_finish_parent,
+                )
+                .unwrap(),
             ])
-            .await;
-        assert_eq!(scoped_cli_finish_exit, 0, "{scoped_cli_finish_accepted}");
-        assert_eq!(scoped_cli_finish_accepted["ok"], true);
-        assert_eq!(
-            scoped_cli_finish_accepted["request_id"],
-            "scoped-cli-finish-request"
-        );
-        assert!(
-            scoped_cli_finish_accepted["receipt_id"]
+            .unwrap();
+            assert!(!scoped_cli_finish_output.exists());
+
+            // The OS claim excludes publication until after the selected CLI exits.
+            let (scoped_cli_finish_accepted, scoped_cli_finish_exit) = cli
+                .human(&[
+                    "--access-profile",
+                    "operator",
+                    "jobs",
+                    "submit",
+                    "--plan",
+                    scoped_cli_finish_plan["id"].as_str().unwrap(),
+                    "--plan-hash",
+                    scoped_cli_finish_plan["hash"].as_str().unwrap(),
+                    "--replay-scope",
+                    &operator_scope,
+                    "--idempotency-key",
+                    "submit-scoped-cli-finish",
+                    "--request-id",
+                    "scoped-cli-finish-request",
+                ])
+                .await;
+            assert_eq!(scoped_cli_finish_exit, 0, "{scoped_cli_finish_accepted}");
+            assert_eq!(scoped_cli_finish_accepted["ok"], true);
+            assert_eq!(
+                scoped_cli_finish_accepted["request_id"],
+                "scoped-cli-finish-request"
+            );
+            assert!(
+                scoped_cli_finish_accepted["receipt_id"]
+                    .as_str()
+                    .is_some_and(|scoped_cli_finish_receipt| !scoped_cli_finish_receipt.is_empty())
+            );
+            let scoped_cli_finish_job_id = scoped_cli_finish_accepted["result"]["job_id"]
                 .as_str()
-                .is_some_and(|scoped_cli_finish_receipt| !scoped_cli_finish_receipt.is_empty())
-        );
+                .filter(|scoped_cli_finish_id| !scoped_cli_finish_id.is_empty())
+                .unwrap();
+            let scoped_cli_finish_pending = call!(
+                stdio,
+                "jobs.inspect",
+                json!({"id":scoped_cli_finish_job_id}),
+                json!({})
+            );
+            assert!(
+                ["queued", "running", "verifying"]
+                    .contains(&scoped_cli_finish_pending["state"].as_str().unwrap()),
+                "{scoped_cli_finish_pending}"
+            );
+            assert!(scoped_cli_finish_pending["artifact"].is_null());
+            assert!(!scoped_cli_finish_output.exists());
+            scoped_cli_finish_accepted
+        })
+        .await
+        .expect("Scoped CLI submit and inspect exceeded the held destination fixture deadline");
         let scoped_cli_finish_job_id = scoped_cli_finish_accepted["result"]["job_id"]
             .as_str()
-            .filter(|scoped_cli_finish_id| !scoped_cli_finish_id.is_empty())
             .unwrap();
-        let scoped_cli_finish_pending = call!(
-            stdio,
-            "jobs.inspect",
-            json!({"id":scoped_cli_finish_job_id}),
-            json!({})
-        );
-        assert!(
-            ["queued", "running", "verifying"]
-                .contains(&scoped_cli_finish_pending["state"].as_str().unwrap()),
-            "{scoped_cli_finish_pending}"
-        );
-        assert!(scoped_cli_finish_pending["artifact"].is_null());
-        assert!(!scoped_cli_finish_output.exists());
-        drop(scoped_cli_finish_claims);
 
         let mut scoped_cli_finish_command = cli.command();
         scoped_cli_finish_command.args(["bridge", "--access-profile", "operator"]);

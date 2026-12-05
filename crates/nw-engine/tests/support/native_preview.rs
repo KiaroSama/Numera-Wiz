@@ -289,12 +289,28 @@ pub async fn exercise(engine: &Engine, token: &CancellationToken) {
 
     let (mut pipe, sink) = NativePreviewPipe::start(profile(8, false), token).unwrap();
     let producing = producer(engine, 8, false, sink, pipe.cancellation());
-    assert!(
-        tokio::time::timeout(Duration::from_secs(4), pipe.video.recv())
-            .await
-            .unwrap()
-            .is_some()
-    );
+    let slots = pipe.video.max_capacity();
+    tokio::time::timeout(Duration::from_secs(4), async {
+        while pipe.video.len() < slots {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+    })
+    .await
+    .unwrap();
+    // Give the producer time to reach the full queue while the clock is frozen.
+    tokio::time::sleep(Duration::from_millis(30)).await;
+    assert!(!producing.is_finished());
+    pipe.advance(GENERATION, t(4, 1)).unwrap();
+    for sequence in 0..slots as u64 {
+        assert_eq!(pipe.video.recv().await.unwrap().sequence, sequence);
+    }
+    let current = tokio::time::timeout(Duration::from_secs(2), pipe.video.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    // The last stale frame ends at 3 + 21/24, before the threshold at 4 - 3/25.
+    assert_eq!(current.sequence, 21);
+    assert_eq!(current.pts, t(31, 8));
     pipe.cancellation().cancel();
     assert_eq!(pipe.settled().await.unwrap_err().code, "CANCELLED");
     assert_eq!(producing.await.unwrap().unwrap_err().code, "CANCELLED");

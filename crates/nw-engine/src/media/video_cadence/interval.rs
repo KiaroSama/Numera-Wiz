@@ -142,10 +142,7 @@ impl ObservedWindow {
         }
         if frame.pts.checked_add(frame.duration)? <= sample {
             return Err(if index + 1 < self.frames.len() {
-                DomainError::new(
-                    "UNSUPPORTED_SOURCE_CLOCK",
-                    "Requested sample lies in a decoded picture gap",
-                )
+                DomainError::new("UNSUPPORTED_SOURCE_CLOCK", DECODED_GAP)
             } else {
                 unsupported()
             });

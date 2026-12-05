@@ -3,17 +3,6 @@ use super::*;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use nw_domain::execution::{CleanupLimits, DeadlinePolicy};
 
-fn contains_manifest_path(value: &Value, path: &str) -> bool {
-    match value {
-        Value::String(text) => text.contains(path),
-        Value::Array(items) => items.iter().any(|item| contains_manifest_path(item, path)),
-        Value::Object(fields) => fields
-            .iter()
-            .any(|(key, value)| key.contains(path) || contains_manifest_path(value, path)),
-        _ => false,
-    }
-}
-
 pub(super) async fn run(
     cli: &Cli,
     media: &fixture::Media,

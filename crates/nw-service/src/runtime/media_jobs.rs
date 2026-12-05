@@ -284,11 +284,11 @@ impl Service {
         let response = {
             let _admission = self.fresh_execution_admission()?;
             self.store.accept_media_with_clock(
-                &context.principal,
                 &request,
                 &job,
                 &accepted,
                 &authorization,
+                &cancellation,
                 || self.clock.now(),
             )?
         };
@@ -635,6 +635,18 @@ impl Service {
         let proof = Path::new(&publication.proof);
         require_publication_file(proof)?;
         require_publication_file(path)?;
+        let resolved = std::fs::canonicalize(proof).map_err(files::io_error)?;
+        if resolved != proof {
+            if std::fs::canonicalize(proof).map_err(files::io_error)? != resolved {
+                return Err(DomainError::new(
+                    "SOURCE_CHANGED",
+                    "The retained proof changed during path inspection",
+                ));
+            }
+            return Err(publication_unconfirmed(
+                "The retained proof resolves to a different path",
+            ));
+        }
         let proof = files::SourceStamp::capture_resolved(proof)?;
         let target = files::SourceStamp::capture_resolved(path)?;
         let expected = domain::exact(&publication.identity.bytes)?;

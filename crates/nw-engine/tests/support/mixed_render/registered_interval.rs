@@ -386,7 +386,7 @@ async fn exercise_windowed_export(
             source.to_str().unwrap(),
             "-an",
             "-vf",
-            "select=between(n\\,1437\\,1461),setsar=1,format=bgr0,format=bgra",
+            "select=between(n\\,1437\\,1461)+gte(n\\,2136),setsar=1,format=bgr0,format=bgra",
             "-fps_mode",
             "passthrough",
             "-c:v",
@@ -394,7 +394,7 @@ async fn exercise_windowed_export(
             "-threads:v",
             "1",
             "-frames:v",
-            "25",
+            "49",
             "-f",
             "rawvideo",
             "-",
@@ -403,7 +403,8 @@ async fn exercise_windowed_export(
     )
     .await;
     let frame_bytes = 96 * 48 * 4;
-    assert_eq!(expected.len(), 25 * frame_bytes);
+    assert_eq!(expected.len(), 49 * frame_bytes);
+    let (expected, tail_pictures) = expected.split_at(25 * frame_bytes);
     // The equal-rate start lies on the original stream timebase, but not on
     // a frame boundary. That case still needs the interval verifier.
     for (rate, capture_origin, tail, full_stage) in [
@@ -534,7 +535,12 @@ async fn exercise_windowed_export(
             if tail {
                 // The last covering picture has no successor. The same valid
                 // alternate review works with the resulting full-stage input.
-                assert_eq!(mismatch.unwrap().proof().video_frames, 24);
+                let candidate = mismatch.unwrap();
+                assert_eq!(candidate.proof().video_frames, 24);
+                assert_eq!(
+                    candidate.proof().video_sha256,
+                    hex::encode(Sha256::digest(tail_pictures))
+                );
                 continue;
             }
             assert!(mismatch.is_err_and(|error| error.code == "INVALID_PLAN"));

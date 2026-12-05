@@ -9,7 +9,7 @@ const PUBLIC_LAUNCHER_RETRY: Duration = Duration::from_secs(60);
 const PUBLIC_LAUNCHER_BACKOFF: Duration = Duration::from_millis(250);
 const PUBLIC_LISTENER_CONFLICT_PREFIX: &str = "A public listener is active at http://127.0.0.1:";
 const PUBLIC_LISTENER_CONFLICT_SUFFIX: &str = ". Close its sessions before changing the port";
-use crate::client::{OwnerRecord, registry_fingerprint};
+use crate::client::{LauncherRoute, OwnerRecord, registry_fingerprint};
 mod artifacts;
 mod browser;
 mod http_routes;
@@ -278,6 +278,7 @@ fn listener_busy(error: &anyhow::Error) -> bool {
 
 async fn settle_public_launcher_phase(
     client: &crate::client::NativeClient,
+    owner: &OwnerRecord,
     lease: &str,
     listener_id: uuid::Uuid,
     phase: LauncherPhase,
@@ -286,9 +287,11 @@ async fn settle_public_launcher_phase(
     let request =
         json!({"id":lease,"public":true,"listener_id":listener_id,"launcher_phase":phase});
     while tokio::time::Instant::now() < expires {
-        let result =
-            tokio::time::timeout_at(expires, client.internal("internal/lease", request.clone()))
-                .await;
+        let result = tokio::time::timeout_at(
+            expires,
+            client.public_launcher_request(owner, LauncherRoute::Lease, request.clone()),
+        )
+        .await;
         if tokio::time::Instant::now() >= expires {
             break;
         }
@@ -313,6 +316,7 @@ async fn settle_public_launcher_phase(
 
 async fn maintain_public_launcher_lease(
     client: &crate::client::NativeClient,
+    owner: &OwnerRecord,
     lease: &str,
     listener_id: uuid::Uuid,
     mut next_heartbeat: tokio::time::Instant,
@@ -328,21 +332,24 @@ async fn maintain_public_launcher_lease(
             _ = tokio::time::sleep_until(next_heartbeat) => {}
         }
         let started = tokio::time::Instant::now();
-        if retry_until.is_some_and(|expires| started >= expires) {
-            return Err(nw_domain::DomainError::new(
-                PUBLIC_LISTENER_BUSY,
-                "Public listener renewal did not settle within its retry window",
-            )
-            .into());
-        }
-        // Settle a sent renewal before the launcher releases its lease.
-        match client.internal("internal/lease", heartbeat.clone()).await {
+        let expires = *retry_until.get_or_insert(started + PUBLIC_LAUNCHER_RETRY);
+        let result = tokio::select! {
+            biased;
+            _ = &mut shutdown => return Ok(()),
+            _ = tokio::time::sleep_until(expires) => {
+                return Err(nw_domain::DomainError::new(
+                    PUBLIC_LISTENER_BUSY,
+                    "Public listener renewal did not settle within its retry window",
+                ).into());
+            }
+            result = client.public_launcher_request(owner, LauncherRoute::Lease, heartbeat.clone()) => result,
+        };
+        match result {
             Ok(_) => {
                 retry_until = None;
                 next_heartbeat = tokio::time::Instant::now() + PUBLIC_LAUNCHER_HEARTBEAT;
             }
             Err(error) if listener_busy(&error) => {
-                let expires = *retry_until.get_or_insert(started + PUBLIC_LAUNCHER_RETRY);
                 next_heartbeat =
                     (tokio::time::Instant::now() + PUBLIC_LAUNCHER_BACKOFF).min(expires);
             }
@@ -369,6 +376,14 @@ pub async fn serve_browser(
     serve_browser_until(client, port, token_file, profile, open_browser, shutdown).await
 }
 
+async fn shutdown_pending(signal: std::pin::Pin<&mut impl std::future::Future>) -> bool {
+    tokio::select! {
+        biased;
+        _ = signal => true,
+        _ = std::future::ready(()) => false,
+    }
+}
+
 async fn serve_browser_until(
     client: crate::client::NativeClient,
     port: u16,
@@ -384,27 +399,47 @@ async fn serve_browser_until(
     }
     let lease = uuid::Uuid::new_v4().to_string();
     tokio::pin!(shutdown);
+    let owner = tokio::select! {
+        biased;
+        _ = &mut shutdown => return Ok(()),
+        owner = client.attach() => owner?,
+    };
     let result = async {
+        if shutdown_pending(shutdown.as_mut()).await {
+            return Ok(());
+        }
+        // Initial admission can create this UUID, so settle it before release.
         client
-            .internal("internal/lease", json!({"id":lease,"public":true}))
+            .public_launcher_request(&owner, LauncherRoute::Lease, json!({"id":lease,"public":true}))
             .await?;
-        let endpoint = client
-            .internal("internal/public", json!({"port":port}))
-            .await?;
+        if shutdown_pending(shutdown.as_mut()).await {
+            return Ok(());
+        }
+        let endpoint = tokio::select! {
+            biased;
+            _ = &mut shutdown => return Ok(()),
+            endpoint = client.public_launcher_request(
+                &owner, LauncherRoute::Listener, json!({"port":port})
+            ) => endpoint?,
+        };
         let listener_id = endpoint["listener_id"]
             .as_str()
             .and_then(|id| uuid::Uuid::parse_str(id).ok())
             .context("Public listener identity missing")?;
         let starting = tokio::time::Instant::now();
         let setup_deadline = starting + PUBLIC_LAUNCHER_STARTUP;
-        settle_public_launcher_phase(
-            &client,
-            &lease,
-            listener_id,
-            LauncherPhase::Starting,
-            starting + PUBLIC_LAUNCHER_RETRY,
-        )
-        .await?;
+        tokio::select! {
+            biased;
+            _ = &mut shutdown => return Ok(()),
+            starting = settle_public_launcher_phase(
+                &client,
+                &owner,
+                &lease,
+                listener_id,
+                LauncherPhase::Starting,
+                starting + PUBLIC_LAUNCHER_RETRY,
+            ) => starting?,
+        }
         if let Some(token_file) = &token_file {
             if token_file.try_exists()? {
                 return Err(nw_domain::DomainError::new(
@@ -413,18 +448,43 @@ async fn serve_browser_until(
                 )
                 .into());
             }
-            let token = client.issue_public_credential_once(&profile, port).await?;
+            if shutdown_pending(shutdown.as_mut()).await {
+                return Ok(());
+            }
+            // Issuance can commit before its reply. Keep the exact result for compensation.
+            let token = client.issue_public_credential_once(&owner, &profile, port).await?;
+            if shutdown_pending(shutdown.as_mut()).await {
+                crate::access::credential_file::discard_unpublished(&client, &token).await?;
+                return Ok(());
+            }
             crate::access::credential_file::publish(&client, token_file, &token).await?;
         }
         let mut pairing_failed = false;
         if open_browser {
-            let paired = async {
-                let paired = client
-                    .internal("internal/pair", json!({"profile":profile}))
-                    .await?;
-                browser::launch(paired["url"].as_str().context("Pairing URL missing")?).await
+            if shutdown_pending(shutdown.as_mut()).await {
+                return Ok(());
             }
-            .await;
+            let paired = tokio::select! {
+                biased;
+                _ = &mut shutdown => return Ok(()),
+                paired = client.public_launcher_request(
+                    &owner, LauncherRoute::Pair, json!({"profile":profile})
+                ) => paired,
+            };
+            let paired = async {
+                let paired = paired?;
+                let url = paired["url"].as_str().context("Pairing URL missing")?;
+                let lifetime = paired["expires_in_seconds"]
+                    .as_u64()
+                    .filter(|seconds| (1..=PUBLIC_LAUNCHER_RETRY.as_secs()).contains(seconds))
+                    .context("Pairing lifetime missing")?;
+                browser::launch(url, Duration::from_secs(lifetime)).await
+            };
+            let paired = tokio::select! {
+                biased;
+                _ = &mut shutdown => return Ok(()),
+                result = paired => result,
+            };
             if let Err(error) = paired {
                 if token_file.is_none() {
                     return Err(error);
@@ -439,6 +499,7 @@ async fn serve_browser_until(
             _ = &mut shutdown => return Ok(()),
             ready = settle_public_launcher_phase(
                 &client,
+                &owner,
                 &lease,
                 listener_id,
                 LauncherPhase::Ready,
@@ -459,6 +520,7 @@ async fn serve_browser_until(
         tracing::info!(endpoint=%endpoint["endpoint"],"Scoped HTTP API/MCP ready; credential omitted");
         maintain_public_launcher_lease(
             &client,
+            &owner,
             &lease,
             listener_id,
             tokio::time::Instant::now() + PUBLIC_LAUNCHER_HEARTBEAT,
@@ -467,7 +529,7 @@ async fn serve_browser_until(
         .await
     }
     .await;
-    client.release_public_launcher_lease(&lease).await;
+    client.release_public_launcher_lease(&owner, &lease).await;
     result
 }
 

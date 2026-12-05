@@ -349,13 +349,17 @@ pub(super) fn invocation(plan: &Plan, profile: OutputProfile) -> Result<Vec<Stri
 }
 
 pub(super) struct StagedCaption {
-    _directory: tempfile::TempDir,
+    directory: tempfile::TempDir,
     subtitle: files::SourceStamp,
     font: files::SourceStamp,
     originals: Vec<files::SourceStamp>,
     filter: String,
 }
 impl StagedCaption {
+    pub(super) fn retain_on_drop(&mut self, retain: bool) {
+        self.directory.disable_cleanup(retain);
+    }
+
     pub fn filter(&self) -> &str {
         &self.filter
     }
@@ -498,7 +502,7 @@ impl Engine {
             escape_option("FontName=DejaVu Sans,Encoding=-1")
         );
         Ok(StagedCaption {
-            _directory: directory,
+            directory: directory,
             originals,
             subtitle,
             font: files::SourceStamp::capture_resolved(&font)?,

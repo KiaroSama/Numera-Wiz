@@ -57,7 +57,7 @@ fn identity<'a>(row: &'a Value, field: &str) -> Result<&'a str> {
     Ok(value)
 }
 
-fn contender(
+pub(super) fn contender(
     work: &Path,
     owner: &Value,
     ffmpeg: &Value,

@@ -44,6 +44,16 @@ fn reviewed_job_submission(action: Action) -> bool {
     )
 }
 
+fn project_mutation(action: Action) -> bool {
+    matches!(
+        action,
+        Action::Project(projects::ProjectAction {
+            phase: projects::Phase::Create | projects::Phase::Mutation,
+            ..
+        })
+    )
+}
+
 fn valid_scope(result: &Value) -> Option<String> {
     let token = result["replay_scope"].as_str()?;
     if token.len() > 2048 {
@@ -223,6 +233,7 @@ impl WizApp {
         let parsed: Result<(), String> = (|| {
             if response.error.is_some()
                 && (reviewed_job_submission(received.action)
+                    || project_mutation(received.action)
                     || matches!(received.action, Action::BatchSubmit | Action::Register))
             {
                 return Err("Acceptance acknowledgement also reports an error".into());
@@ -578,13 +589,7 @@ impl WizApp {
             self.error = Some(format!("Invalid owner response: {error}"));
             self.project_request_failed(received.action);
             self.folder_request_failed(received.action);
-            if matches!(
-                received.action,
-                Action::Project(projects::ProjectAction {
-                    phase: projects::Phase::Create | projects::Phase::Mutation,
-                    ..
-                })
-            ) {
+            if project_mutation(received.action) {
                 self.pending = completed;
                 self.projects.terminal_failure = false;
                 self.status="Mutation acknowledgement is incomplete. Retry the exact captured intent before navigating.".into();

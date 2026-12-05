@@ -245,7 +245,7 @@ pub(super) fn routes(owner: Arc<Owner>) -> Router {
         .with_state(owner)
 }
 
-pub(super) async fn launch(url: &str) -> anyhow::Result<()> {
+pub(super) async fn launch(url: &str, _lifetime: Duration) -> anyhow::Result<()> {
     use std::process::Stdio;
     #[cfg(target_os = "windows")]
     let mut command = {
@@ -272,10 +272,19 @@ pub(super) async fn launch(url: &str) -> anyhow::Result<()> {
         nw_platform::process::with_process_launch(|| command.spawn()).map_err(|_| {
             anyhow::anyhow!("BROWSER_LAUNCH_FAILED: open the workspace from a desktop session")
         })?;
-    tokio::spawn(async move {
-        let _ = child.wait().await;
-    });
-    tracing::info!("Opened one-use browser pairing; proof omitted from diagnostics");
+    let outcome = tokio::spawn(async move { child.wait().await });
+    #[cfg(all(unix, not(target_os = "macos")))]
+    match tokio::time::timeout(_lifetime, outcome).await {
+        Ok(Ok(Ok(status))) if status.success() => {}
+        Ok(_) => {
+            anyhow::bail!("BROWSER_LAUNCH_FAILED: open the workspace from a desktop session");
+        }
+        // On a generic Linux desktop the opener can wait for the browser to exit.
+        Err(_) => tracing::info!("Browser opener is still running; handoff is unconfirmed"),
+    }
+    #[cfg(not(all(unix, not(target_os = "macos"))))]
+    drop(outcome);
+    tracing::info!("Requested one-use browser pairing; proof omitted from diagnostics");
     Ok(())
 }
 

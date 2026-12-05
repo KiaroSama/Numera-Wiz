@@ -316,11 +316,11 @@ fn reject_publication_regression() {
     request.idempotency_key = Some("restore-v1-publication".into());
     store
         .accept_media_with_clock(
-            &job.creator,
             &request,
             &job,
             &accepted,
             &authorization,
+            &tokio_util::sync::CancellationToken::new(),
             || Ok(101),
         )
         .unwrap();
@@ -526,11 +526,11 @@ fn exercise_cancel_capacity() {
 
     let rejected = store
         .accept_media_with_clock(
-            &job.creator,
             &submit,
             &job,
             &accepted,
             &authorization,
+            &tokio_util::sync::CancellationToken::new(),
             || Ok(101),
         )
         .unwrap_err();
@@ -549,11 +549,11 @@ fn exercise_cancel_capacity() {
 
     let submitted = store
         .accept_media_with_clock(
-            &job.creator,
             &submit,
             &job,
             &accepted,
             &authorization,
+            &tokio_util::sync::CancellationToken::new(),
             || Ok(102),
         )
         .unwrap();

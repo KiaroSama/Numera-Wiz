@@ -74,14 +74,13 @@ impl RetainedStaging {
         std::fs::remove_file(&self.path).map_err(io_error)?;
         Ok(())
     }
-    /// Remove the exact payload of a settled failure and its empty reviewed workspace.
-    pub fn remove_failed_workspace(
+    /// Confirm custody of settled standalone staging for later inspection.
+    pub fn retain_failed_workspace(
         self,
         parent: &DirectoryStamp,
-        workspace: DirectoryStamp,
-    ) -> Result<()> {
-        let path = workspace.path().to_owned();
-        let name = filename(&path)?;
+        workspace: &DirectoryStamp,
+    ) -> Result<PathBuf> {
+        let path = workspace.path();
         if path.parent() != Some(parent.path()) || self.directory.path() != path {
             return Err(DomainError::new(
                 "TARGET_CHANGED",
@@ -91,20 +90,9 @@ impl RetainedStaging {
         parent.revalidate()?;
         self.directory
             .require_object(&workspace.object_identity()?)?;
-        self.remove_owned_name()?;
-        workspace.revalidate()?;
-        parent.revalidate()?;
-        // Windows denies removal while our directory handle remains open.
-        drop(workspace);
-        #[cfg(unix)]
-        {
-            rustix::fs::unlinkat(parent.held_file(), name, rustix::fs::AtFlags::REMOVEDIR)
-                .map_err(io_error)
-        }
-        #[cfg(not(unix))]
-        {
-            std::fs::remove_dir(parent.path().join(name)).map_err(io_error)
-        }
+        self.revalidate()?;
+        // Preserve custody until the workspace can be removed without touching other names.
+        Ok(self.path)
     }
 
     fn revalidate(&self) -> Result<()> {
@@ -158,9 +146,9 @@ impl RetainedStaging {
         parent.revalidate()?;
         self.file.sync_all().map_err(io_error)?;
         before_link()?;
-        // Both operands are single names relative to retained directory handles.
-        // No pathname reopening or check-then-replace fallback follows this point.
-        #[cfg(unix)]
+        #[cfg(target_os = "linux")]
+        self.link_held_linux(parent, name)?;
+        #[cfg(all(unix, not(target_os = "linux")))]
         rustix::fs::linkat(
             self.directory.held_file(),
             self.name.as_os_str(),
@@ -169,8 +157,8 @@ impl RetainedStaging {
             rustix::fs::AtFlags::empty(),
         )
         .map_err(|error| publication_error(std::io::Error::from(error), parent, name))?;
-        // Windows directory handles exclude delete sharing. The existing native
-        // no-replace hard-link primitive cannot redirect either held parent.
+        #[cfg(windows)]
+        let _source_guard = self.pin_windows_source_name()?;
         #[cfg(not(unix))]
         std::fs::hard_link(&self.path, parent.path().join(name))
             .map_err(|error| publication_error(error, parent, name))?;
@@ -185,6 +173,73 @@ impl RetainedStaging {
         self.revalidate()?;
         parent.revalidate()?;
         Ok(())
+    }
+
+    #[cfg(windows)]
+    fn pin_windows_source_name(&self) -> Result<File> {
+        use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+        use windows_sys::Win32::Storage::FileSystem::{
+            FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ,
+            FILE_SHARE_WRITE,
+        };
+
+        // Delete sharing is needed to rename or remove the existing source name.
+        let source = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+            .security_qos_flags(0)
+            .open(&self.path)
+            .map_err(io_error)?;
+        let metadata = source.metadata().map_err(io_error)?;
+        if !metadata.is_file()
+            || metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+            || native_object(&source)? != self.object
+        {
+            return Err(DomainError::new(
+                "TARGET_CHANGED",
+                "The pinned source name no longer identifies the retained publication object",
+            ));
+        }
+        Ok(source)
+    }
+
+    #[cfg(target_os = "linux")]
+    fn link_held_linux(&self, parent: &DirectoryStamp, name: &OsStr) -> Result<()> {
+        use rustix::fs::{self, AtFlags, Mode, OFlags};
+        use std::os::fd::AsRawFd;
+
+        // procfs follows the still-open descriptor without requiring a privileged empty path.
+        let descriptors = fs::open(
+            "/proc/self/fd",
+            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::empty(),
+        )
+        .map_err(io_error)?;
+        if fs::fstatfs(&descriptors).map_err(io_error)?.f_type != fs::PROC_SUPER_MAGIC {
+            return Err(DomainError::new(
+                "PUBLICATION_UNAVAILABLE",
+                "The held descriptor directory is outside procfs",
+            ));
+        }
+        let descriptor = self.file.as_raw_fd().to_string();
+        let held = fs::fstat(&self.file).map_err(io_error)?;
+        let named =
+            fs::statat(&descriptors, descriptor.as_str(), AtFlags::empty()).map_err(io_error)?;
+        if (named.st_dev, named.st_ino) != (held.st_dev, held.st_ino) {
+            return Err(DomainError::new(
+                "TARGET_CHANGED",
+                "The descriptor does not identify the retained publication object",
+            ));
+        }
+        fs::linkat(
+            &descriptors,
+            descriptor.as_str(),
+            parent.held_file(),
+            name,
+            AtFlags::SYMLINK_FOLLOW,
+        )
+        .map_err(|error| publication_error(error.into(), parent, name))
     }
 }
 fn publication_error(error: std::io::Error, parent: &DirectoryStamp, name: &OsStr) -> DomainError {
@@ -318,17 +373,25 @@ mod tests {
             let payload_path = payload.path().to_owned();
             let unrelated = failed.join("unrelated");
             if extra_entry {
-                std::fs::write(&unrelated, b"not an owned staging payload").unwrap();
-                assert!(payload.remove_failed_workspace(&parent, workspace).is_err());
+                std::fs::write(&unrelated, b"unrelated workspace bytes").unwrap();
+            }
+            assert_eq!(
+                payload
+                    .retain_failed_workspace(&parent, &workspace)
+                    .unwrap(),
+                payload_path
+            );
+            assert_eq!(
+                std::fs::read(payload_path).unwrap(),
+                b"independently verified bytes"
+            );
+            if extra_entry {
                 assert_eq!(
                     std::fs::read(unrelated).unwrap(),
-                    b"not an owned staging payload"
+                    b"unrelated workspace bytes"
                 );
-            } else {
-                payload.remove_failed_workspace(&parent, workspace).unwrap();
-                assert!(!failed.exists());
             }
-            assert!(!payload_path.exists());
+            assert!(failed.is_dir());
             assert_eq!(
                 std::fs::read(&output).unwrap(),
                 b"independently verified bytes"

@@ -4,7 +4,11 @@ pub(super) mod source_segment;
 use crate::client::{DocumentReply, InlineDocument};
 use crate::{CommandClient, Reply, SaveReply};
 use nw_domain::commands::{self, Request};
-use std::{cell::RefCell, sync::Arc};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+    sync::Arc,
+};
 use wasm_bindgen::{JsCast, prelude::*};
 use wasm_bindgen_futures::JsFuture;
 
@@ -317,15 +321,16 @@ async fn fetch_value(
 }
 struct BrowserLease {
     window: web_sys::Window,
-    interval: i32,
-    _callback: Closure<dyn FnMut()>,
+    heartbeat: Option<(i32, Closure<dyn FnMut()>)>,
     origin: String,
     bearer: String,
     id: String,
 }
 impl Drop for BrowserLease {
     fn drop(&mut self) {
-        self.window.clear_interval_with_handle(self.interval);
+        if let Some((interval, _)) = &self.heartbeat {
+            self.window.clear_interval_with_handle(*interval);
+        }
         let init = web_sys::RequestInit::new();
         init.set_method("POST");
         let _ = js_sys::Reflect::set(
@@ -449,10 +454,22 @@ impl WebHandle {
         )
         .await
         .map_err(|error| JsValue::from_str(&error))?;
+        let mut lease = BrowserLease {
+            window: window.clone(),
+            heartbeat: None,
+            origin: endpoint.clone(),
+            bearer: bearer.clone(),
+            id: session.clone(),
+        };
+        let ready = Rc::new(Cell::new(false));
+        let heartbeat_ready = ready.clone();
         let heartbeat_origin = endpoint.clone();
         let heartbeat_token = bearer.clone();
         let heartbeat_id = session.clone();
         let callback = Closure::new(move || {
+            if !heartbeat_ready.get() {
+                return;
+            }
             let origin = heartbeat_origin.clone();
             let token = heartbeat_token.clone();
             let id = heartbeat_id.clone();
@@ -470,19 +487,15 @@ impl WebHandle {
             callback.as_ref().unchecked_ref(),
             15000,
         )?;
-        *self.lease.borrow_mut() = Some(BrowserLease {
-            window: window.clone(),
-            interval,
-            _callback: callback,
-            origin: endpoint.clone(),
-            bearer: bearer.clone(),
-            id: session.clone(),
-        });
+        lease.heartbeat = Some((interval, callback));
+        *self.lease.borrow_mut() = Some(lease);
+        let lease_id = session.clone();
         let client: Arc<dyn CommandClient> = Arc::new(BrowserClient {
             origin: endpoint,
             bearer,
         });
-        self.runner
+        let started = self
+            .runner
             .start(
                 canvas,
                 eframe::WebOptions {
@@ -491,7 +504,16 @@ impl WebHandle {
                 },
                 Box::new(move |cc| Ok(Box::new(crate::WizApp::new(cc, client, session)))),
             )
-            .await
+            .await;
+        if started.is_ok() {
+            ready.set(true);
+        } else {
+            let mut lease = self.lease.borrow_mut();
+            if lease.as_ref().is_some_and(|lease| lease.id == lease_id) {
+                lease.take();
+            }
+        }
+        started
     }
     pub fn destroy(&self) {
         self.lease.borrow_mut().take();

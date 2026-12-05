@@ -147,15 +147,15 @@ async fn present(
     } else {
         0
     };
+    let (mut pipe, sink) = NativePreviewPipe::start_retained(profile, cancel)?;
+    let decode_cancel = pipe.cancellation();
     let mut device = if profile.audio {
-        Some(AudioPlayout::open_retained(sample_frames).await?)
+        Some(AudioPlayout::open_retained(sample_frames, decode_cancel.clone()).await?)
     } else {
         None
     };
-    let (mut pipe, sink) = NativePreviewPipe::start_retained(profile, cancel)?;
     let control = pipe.control();
     let [mut video, mut audio] = pipe.take_receivers();
-    let decode_cancel = pipe.cancellation();
     let (sender, mut picture_clock) = watch::channel(profile.range.start);
     let mut audio_progress = sender.subscribe();
     let done = CancellationToken::new();

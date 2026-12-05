@@ -2,7 +2,7 @@
 use super::*;
 use axum::extract::Path;
 use nw_domain::{DomainError, artifacts::ARTIFACT_CHUNK_BYTES};
-use nw_service::ArtifactTransfer;
+use nw_service::{ArtifactFrameGrant, ArtifactTransfer};
 use std::{
     pin::Pin,
     task::{Context as TaskContext, Poll},
@@ -44,6 +44,27 @@ impl DownloadAuthority {
         }
         Ok(())
     }
+
+    fn authorize_frame(
+        &self,
+        transfer: &ArtifactTransfer,
+        bytes: Vec<u8>,
+    ) -> nw_domain::Result<AuthorizedFrame> {
+        self.ensure_running()?;
+        let grant = self
+            .token
+            .as_deref()
+            .map(|token| {
+                self.owner.service.authenticate_artifact_frame(
+                    token,
+                    self.origin.as_deref(),
+                    &self.context,
+                )
+            })
+            .transpose()?;
+        transfer.ensure_current()?;
+        Ok(AuthorizedFrame { bytes, grant })
+    }
 }
 struct CancelOnDrop(CancellationToken);
 impl Drop for CancelOnDrop {
@@ -53,10 +74,17 @@ impl Drop for CancelOnDrop {
 }
 const TRANSFER_ID: &str = "x-numera-transfer-id";
 
+struct AuthorizedFrame {
+    bytes: Vec<u8>,
+    grant: Option<ArtifactFrameGrant>,
+}
+type PendingFrame = tokio::task::JoinHandle<(ArtifactTransfer, nw_domain::Result<AuthorizedFrame>)>;
+type FramePoll = Poll<Option<Result<http_body::Frame<bytes::Bytes>, axum::Error>>>;
+
 struct ArtifactBody {
     id: uuid::Uuid,
     transfer: Option<ArtifactTransfer>,
-    pending: Option<tokio::task::JoinHandle<(ArtifactTransfer, nw_domain::Result<Vec<u8>>)>>,
+    pending: Option<PendingFrame>,
     authority: DownloadAuthority,
     position: u64,
     end: u64,
@@ -67,29 +95,57 @@ fn body_error(error: DomainError) -> axum::Error {
     // Transport errors contain safe codes, never paths or credentials.
     axum::Error::new(std::io::Error::other(error.code))
 }
+impl ArtifactBody {
+    fn refuse(&mut self, error: DomainError) -> FramePoll {
+        self.finished = true;
+        if matches!(
+            error.code.as_str(),
+            "AUTHENTICATION_REQUIRED" | "OBJECT_NOT_FOUND" | "PERMISSION_DENIED"
+        ) {
+            tracing::info!(
+                target: "numera_wiz::server::artifact_delivery",
+                transfer_id = %self.id,
+                code = %error.code,
+                "Artifact HTTP body authority refused"
+            );
+        }
+        Poll::Ready(Some(Err(body_error(error))))
+    }
+
+    fn handoff(&mut self, transfer: ArtifactTransfer, bytes: Vec<u8>) -> FramePoll {
+        if let Err(error) = self.authority.ensure_running() {
+            return self.refuse(error);
+        }
+        if bytes.is_empty() {
+            return self.refuse(DomainError::new(
+                "ARTIFACT_CHANGED",
+                "Artifact ended before the admitted range",
+            ));
+        }
+        self.position += bytes.len() as u64;
+        self.transfer = Some(transfer);
+        Poll::Ready(Some(Ok(http_body::Frame::data(bytes.into()))))
+    }
+}
+
 impl http_body::Body for ArtifactBody {
     type Data = bytes::Bytes;
     type Error = axum::Error;
-    fn poll_frame(
-        self: Pin<&mut Self>,
-        cx: &mut TaskContext<'_>,
-    ) -> Poll<Option<Result<http_body::Frame<Self::Data>, Self::Error>>> {
+    fn poll_frame(self: Pin<&mut Self>, cx: &mut TaskContext<'_>) -> FramePoll {
         let state = self.get_mut();
         if state.finished || state.position >= state.end {
             state.finished = true;
             return Poll::Ready(None);
         }
         if let Err(error) = state.authority.ensure_running() {
-            state.finished = true;
-            return Poll::Ready(Some(Err(body_error(error))));
+            return state.refuse(error);
         }
         if state.pending.is_none() {
             let Some(mut transfer) = state.transfer.take() else {
-                state.finished = true;
-                return Poll::Ready(Some(Err(body_error(DomainError::new(
+                return state.refuse(DomainError::new(
                     "INTERNAL_ERROR",
                     "Artifact reader state is absent",
-                )))));
+                ));
             };
             let offset = state.position;
             let length = (state.end - offset).min(ARTIFACT_CHUNK_BYTES as u64) as usize;
@@ -97,10 +153,8 @@ impl http_body::Body for ArtifactBody {
             state.pending = Some(tokio::task::spawn_blocking(move || {
                 let result = (|| {
                     authority.check()?;
-                    let block = transfer.read_range(offset, length)?;
-                    authority.check()?;
-                    transfer.ensure_current()?;
-                    Ok(block)
+                    let bytes = transfer.read_range(offset, length)?;
+                    authority.authorize_frame(&transfer, bytes)
                 })();
                 (transfer, result)
             }));
@@ -114,44 +168,31 @@ impl http_body::Body for ArtifactBody {
         };
         state.pending = None;
         match result {
-            Ok((transfer, Ok(bytes))) => {
-                if let Err(error) = state.authority.ensure_running() {
-                    state.finished = true;
-                    return Poll::Ready(Some(Err(body_error(error))));
-                }
-                if bytes.is_empty() {
-                    state.finished = true;
-                    return Poll::Ready(Some(Err(body_error(DomainError::new(
-                        "ARTIFACT_CHANGED",
-                        "Artifact ended before the admitted range",
-                    )))));
-                }
-                state.position += bytes.len() as u64;
-                state.transfer = Some(transfer);
-                Poll::Ready(Some(Ok(http_body::Frame::data(bytes.into()))))
-            }
-            Ok((_, Err(error))) => {
-                state.finished = true;
-                if matches!(
-                    error.code.as_str(),
-                    "AUTHENTICATION_REQUIRED" | "OBJECT_NOT_FOUND" | "PERMISSION_DENIED"
+            Ok((transfer, Ok(AuthorizedFrame { bytes, grant }))) => {
+                let Some(grant) = grant else {
+                    return state.handoff(transfer, bytes);
+                };
+                let service = state.authority.owner.service.clone();
+                match service.try_handoff_artifact_frame(
+                    &grant,
+                    (transfer, bytes),
+                    |(transfer, bytes)| state.handoff(transfer, bytes),
                 ) {
-                    tracing::info!(
-                        target: "numera_wiz::server::artifact_delivery",
-                        transfer_id = %state.id,
-                        code = %error.code,
-                        "Artifact HTTP body authority refused"
-                    );
+                    Ok(Ok(frame)) => frame,
+                    Ok(Err((transfer, bytes))) => {
+                        let authority = state.authority.clone();
+                        state.pending = Some(tokio::task::spawn_blocking(move || {
+                            let result = authority.authorize_frame(&transfer, bytes);
+                            (transfer, result)
+                        }));
+                        cx.waker().wake_by_ref();
+                        Poll::Pending
+                    }
+                    Err(error) => state.refuse(error),
                 }
-                Poll::Ready(Some(Err(body_error(error))))
             }
-            Err(_) => {
-                state.finished = true;
-                Poll::Ready(Some(Err(body_error(DomainError::new(
-                    "WORKER_FAILED",
-                    "Artifact worker failed",
-                )))))
-            }
+            Ok((_, Err(error))) => state.refuse(error),
+            Err(_) => state.refuse(DomainError::new("WORKER_FAILED", "Artifact worker failed")),
         }
     }
     fn is_end_stream(&self) -> bool {

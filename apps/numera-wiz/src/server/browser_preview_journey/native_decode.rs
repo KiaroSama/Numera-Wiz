@@ -6,7 +6,7 @@ use nw_domain::{
     time::{Rational, TimeRange},
 };
 use nw_engine::{Engine, NativePreviewPipe, NativePreviewProfile};
-use nw_platform::download::ProgramPreviewCopy;
+use nw_platform::download::{ProgramPreviewCopy, VerifiedProgramInput};
 use serde_json::{Value, json};
 use std::{path::Path, time::Duration};
 use tokio_util::sync::CancellationToken;
@@ -92,9 +92,19 @@ pub(super) async fn exercise_hd(
         height: 720,
         audio: true,
     };
-    let (counts, _, component, first_sha) = decode(components, encoded, profile, None).await;
+    let (counts, _, component, first) = decode(components, encoded, profile, None).await;
+    let first_detail = first.detail.unwrap();
+    let compact_detail = super::hd::detail(compact_upscale);
+    assert!(
+        super::hd::has_source_detail(first_detail),
+        "Native HD lost the source stripes: {first_detail:?}"
+    );
+    assert!(
+        !super::hd::has_source_detail(compact_detail),
+        "Upscaled Compact preserved the same detail: {compact_detail:?}"
+    );
     let compact_upscale_sha = nw_domain::projects::hash(compact_upscale);
-    assert_ne!(first_sha, compact_upscale_sha);
+    assert_ne!(first.sha256, compact_upscale_sha);
     assert_eq!(counts, (48, 96_000));
     let root = tempfile::tempdir().unwrap();
     let engine = Engine::new(components.join("ffmpeg"), components.join("ffprobe"))
@@ -117,13 +127,19 @@ pub(super) async fn exercise_hd(
     assert!(copy.finish_playback(&control).is_err());
     assert!(!target.exists());
     json!({"frames": counts.0, "stereo_sample_frames": counts.1, "width":1280, "height":720,
-        "first_picture_sha256":first_sha, "compact_upscale_sha256":compact_upscale_sha,
+        "first_picture_sha256":first.sha256, "compact_upscale_sha256":compact_upscale_sha,
+        "hd_source_detail":first_detail, "compact_upscale_detail":compact_detail,
         "decoder_component_sha256":component, "cancelled_copy_absent":true,
         "compact_raster_refused_by_native_hd":true,
         "ordered_video_queue_capacity":3})
 }
 
-type DecodeEvidence = ((i64, i64), [f32; 2], String, String);
+struct FirstPicture {
+    sha256: String,
+    detail: Option<[u8; 8]>,
+}
+
+type DecodeEvidence = ((i64, i64), [f32; 2], String, FirstPicture);
 
 async fn decode(
     components: &Path,
@@ -172,7 +188,11 @@ async fn decode(
                         (profile.width * profile.height * 4) as usize
                     );
                     if first_picture.is_none() {
-                        first_picture = Some(nw_domain::projects::hash(&packet.bytes));
+                        first_picture = Some(FirstPicture {
+                            sha256: nw_domain::projects::hash(&packet.bytes),
+                            detail: ((profile.width, profile.height) == (1280, 720))
+                                .then(|| super::hd::detail(&packet.bytes)),
+                        });
                     }
                     if black_frame == Some(picture) {
                         let (pixels, remainder) = packet.bytes.as_chunks::<4>();

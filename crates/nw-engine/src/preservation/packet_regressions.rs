@@ -5,6 +5,7 @@ fn ledger() -> Ledger {
     Ledger {
         records: ProbeRecords::new(b"{\"packets\":["),
         clocks: [(0, Rational::new(1, 1000).unwrap())].into(),
+        normalized_pcm: BTreeMap::new(),
         streams: BTreeMap::new(),
         window: None,
         shift: Rational::ZERO,
@@ -99,6 +100,7 @@ fn packet_clock(times: [Option<i64>; 3]) -> StreamDigest {
     for pts in times {
         Ledger::packet(
             &ledger.clocks,
+            &ledger.normalized_pcm,
             &mut ledger.streams,
             None,
             Rational::ZERO,
@@ -110,4 +112,25 @@ fn packet_clock(times: [Option<i64>; 3]) -> StreamDigest {
         .unwrap();
     }
     ledger.streams.remove(&0).unwrap()
+}
+
+pub(super) fn normalized_pcm_extent_requires_exact_end() {
+    let mut source = StreamDigest {
+        bytes: 4,
+        ..Default::default()
+    };
+    let mut output = StreamDigest {
+        bytes: 4,
+        ..Default::default()
+    };
+    assert!(!source.same_normalized_pcm_extent(&output));
+    source.first = Some((Rational::ZERO, false));
+    assert!(!source.same_normalized_pcm_extent(&output));
+    output.first = Some((Rational::ZERO, true));
+    assert!(!source.same_normalized_pcm_extent(&output));
+    source.last_end = Some(Rational::new(1, 1000).unwrap());
+    output.last_end = Some(Rational::new(1, 500).unwrap());
+    assert!(!source.same_normalized_pcm_extent(&output));
+    output.last_end = source.last_end;
+    assert!(source.same_normalized_pcm_extent(&output));
 }

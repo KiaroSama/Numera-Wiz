@@ -20,6 +20,7 @@ mod scheduler;
 mod startup;
 mod viewport_sessions;
 pub use artifacts::ArtifactTransfer;
+pub use owner_access::ArtifactFrameGrant;
 mod clock;
 mod command_routes;
 use command_routes::DispatchInput;
@@ -89,7 +90,7 @@ pub struct Service {
     mutation: Mutex<()>,
     maintenance: std::sync::RwLock<()>,
     root_lease: Arc<nw_store::generations::RootLease>,
-    credentials: Mutex<()>,
+    credentials: Mutex<Arc<()>>,
     snapshots: Mutex<read_model::Snapshots>,
     viewports: Mutex<viewport_sessions::Sessions>,
     project_writers: Mutex<HashMap<String, nw_platform::project_lease::ProjectWriterLease>>,

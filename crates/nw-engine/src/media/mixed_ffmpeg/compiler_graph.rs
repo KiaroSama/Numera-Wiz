@@ -479,9 +479,13 @@ fn sequence_phase(
     let pitch = period.checked_mul(rate)?;
     let first_den = i128::from(initial.denominator());
     let next_den = i128::from(pitch.denominator());
-    let denominator = first_den * next_den;
-    let offset = i128::from(initial.numerator()) * next_den;
-    let stride = i128::from(pitch.numerator()) * first_den;
+    let (mut common, mut other) = (first_den, next_den);
+    while other != 0 {
+        (common, other) = (other, common % other);
+    }
+    let denominator = (first_den / common) * next_den;
+    let offset = i128::from(initial.numerator()) * (denominator / first_den);
+    let stride = i128::from(pitch.numerator()) * (denominator / next_den);
     let limit = 1_i128 << 48;
     if denominator >= limit
         || offset.abs() >= limit

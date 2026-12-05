@@ -52,18 +52,19 @@ pub(super) struct AudioClock {
 
 impl AudioPlayout {
     pub async fn open(expected: u64) -> Result<Self> {
-        Self::open_bounded(expected, 120).await
+        Self::open_bounded(expected, 120, CancellationToken::new()).await
     }
 
-    pub(super) async fn open_retained(expected: u64) -> Result<Self> {
+    pub(super) async fn open_retained(expected: u64, output: CancellationToken) -> Result<Self> {
         Self::open_bounded(
             expected,
             nw_domain::preview::PROGRAM_PLAYBACK_MAX_SECONDS as u64,
+            output,
         )
         .await
     }
 
-    async fn open_bounded(expected: u64, seconds: u64) -> Result<Self> {
+    async fn open_bounded(expected: u64, seconds: u64, output: CancellationToken) -> Result<Self> {
         ensure!(
             (1..=seconds * u64::from(RATE)).contains(&expected),
             "Native audio range exceeds its budget"
@@ -84,6 +85,7 @@ impl AudioPlayout {
                 delivered: 0,
                 marks: marks_tx,
                 failed: driver_failure.clone(),
+                output,
             };
             let stream = match device(cursor) {
                 Ok(stream) => stream,
@@ -270,6 +272,7 @@ struct Cursor {
     delivered: u64,
     marks: clock_channel::SyncSender<Mark>,
     failed: Arc<AtomicBool>,
+    output: CancellationToken,
 }
 
 impl Cursor {
@@ -278,6 +281,30 @@ impl Cursor {
         samples: &mut [T],
         info: &OutputCallbackInfo,
     ) {
+        let first_frame = self.delivered;
+        self.fill(samples);
+        if self.delivered > first_frame {
+            let timestamp = info.timestamp();
+            let offset = timestamp
+                .playback
+                .saturating_duration_since(timestamp.callback);
+            let mark = Mark {
+                starts_at: Instant::now() + offset,
+                first_frame,
+                frames: self.delivered - first_frame,
+            };
+            if self.marks.try_send(mark).is_err() {
+                self.failed.store(true, Ordering::Release);
+            }
+        }
+    }
+
+    fn fill<T: SizedSample + FromSample<f32>>(&mut self, samples: &mut [T]) {
+        let silence = <T as cpal::Sample>::from_sample(0.0);
+        if self.output.is_cancelled() {
+            samples.fill(silence);
+            return;
+        }
         let first_frame = self.delivered;
         for frame in samples.chunks_exact_mut(2) {
             if self.current.is_none() {
@@ -294,19 +321,9 @@ impl Cursor {
                 self.current = None;
             }
         }
-        if self.delivered > first_frame {
-            let timestamp = info.timestamp();
-            let offset = timestamp
-                .playback
-                .saturating_duration_since(timestamp.callback);
-            let mark = Mark {
-                starts_at: Instant::now() + offset,
-                first_frame,
-                frames: self.delivered - first_frame,
-            };
-            if self.marks.try_send(mark).is_err() {
-                self.failed.store(true, Ordering::Release);
-            }
+        if self.output.is_cancelled() {
+            samples.fill(silence);
+            self.delivered = first_frame;
         }
     }
 }
@@ -344,4 +361,28 @@ pub(super) fn exercise_device_clock() {
     assert_eq!(clock.position_at(at(50)).unwrap(), 960);
     failed.store(true, Ordering::Release);
     assert!(clock.position_at(at(51)).is_err());
+
+    let (send, receiver) = mpsc::channel(2);
+    send.try_send(vec![0.5_f32, -0.5].into_boxed_slice())
+        .unwrap();
+    send.try_send(vec![0.25_f32, -0.25].into_boxed_slice())
+        .unwrap();
+    let parent = CancellationToken::new();
+    let mut cursor = Cursor {
+        receiver,
+        current: None,
+        delivered: 0,
+        marks: callback,
+        failed,
+        output: parent.child_token(),
+    };
+    let mut samples = [0.0_f32; 2];
+    cursor.fill(&mut samples);
+    assert_eq!(samples, [0.5, -0.5]);
+    assert_eq!(cursor.delivered, 1);
+    parent.cancel();
+    cursor.fill(&mut samples);
+    assert_eq!(samples, [0.0, 0.0]);
+    assert_eq!(cursor.delivered, 1);
+    assert_eq!(&*cursor.receiver.try_recv().unwrap(), &[0.25, -0.25]);
 }

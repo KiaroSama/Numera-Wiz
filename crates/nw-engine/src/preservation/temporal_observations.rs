@@ -120,6 +120,7 @@ pub(crate) async fn check_cuts(
                     if let Ok(ledger) = entry
                         && let Err(error) = Ledger::packet(
                             &ledger.clocks,
+                            &ledger.normalized_pcm,
                             &mut ledger.streams,
                             ledger.window,
                             ledger.shift,

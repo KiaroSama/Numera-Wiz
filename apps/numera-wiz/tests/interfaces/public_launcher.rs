@@ -4,6 +4,8 @@ use anyhow::{Context, Result, ensure};
 use nw_domain::commands::Request;
 use serde_json::{Value, json};
 use std::{
+    fs::File,
+    io::Read,
     net::{Ipv4Addr, TcpListener},
     path::Path,
     process::Stdio,
@@ -25,13 +27,35 @@ fn launcher(root: &Path, port: u16, delivery: &Path) -> Command {
     command
 }
 
-async fn launch_token(child: &mut Child, delivery: &Path) -> Result<String> {
+async fn launch_token(child: &mut Child, delivery: &Path, port: u16) -> Result<String> {
+    let diagnostics = delivery.with_extension("stderr");
+    let endpoint = json!(format!("http://127.0.0.1:{port}")).to_string();
+    let endpoint_field = format!("endpoint={}", endpoint.escape_debug());
     tokio::time::timeout(Duration::from_secs(25), async {
         loop {
             if let Some(status) = child.try_wait()? {
                 anyhow::bail!("A public launcher exited before readiness: {status}");
             }
-            if delivery.exists() {
+            let mut log = Vec::new();
+            File::open(&diagnostics)?
+                .take(65_537)
+                .read_to_end(&mut log)?;
+            ensure!(
+                log.len() <= 65_536,
+                "Public launcher diagnostics exceeded the fixture bound"
+            );
+            let ready = String::from_utf8_lossy(&log).lines().any(|line| {
+                line.strip_prefix('[')
+                    .and_then(|line| line.split_once("] "))
+                    .is_some_and(|(_, diagnostic)| {
+                        diagnostic
+                            .starts_with("[INFO] Scoped HTTP API/MCP ready; credential omitted ")
+                            && diagnostic
+                                .split_ascii_whitespace()
+                                .any(|part| part == endpoint_field)
+                    })
+            });
+            if ready {
                 let bytes = nw_platform::security::read_private(delivery, 256)
                     .map_err(|_| anyhow::anyhow!("Launcher credential delivery was unavailable"))?;
                 let credential = String::from_utf8(bytes)
@@ -64,8 +88,12 @@ async fn launch_token(child: &mut Child, delivery: &Path) -> Result<String> {
     .context("Public launcher startup exceeded its deadline")?
 }
 
-async fn stop(child: &mut Child) -> Result<()> {
+async fn stop(child: &mut Child, require_live: bool) -> Result<()> {
     if let Some(status) = child.try_wait()? {
+        ensure!(
+            !require_live,
+            "The public launcher exited before SIGINT: {status}"
+        );
         ensure!(
             status.success(),
             "The public launcher exited unsuccessfully: {status}"
@@ -137,8 +165,8 @@ async fn interact(
     port: u16,
     unselected: TcpListener,
 ) -> Result<Value> {
-    let first_bearer = launch_token(first, delivery_a).await?;
-    let second_bearer = launch_token(second, delivery_b).await?;
+    let first_bearer = launch_token(first, delivery_a, port).await?;
+    let second_bearer = launch_token(second, delivery_b, port).await?;
     ensure!(
         first_bearer != second_bearer,
         "Launchers did not receive independent credentials"
@@ -193,14 +221,17 @@ async fn interact(
     let project = accepted["result"]["project_id"]
         .as_str()
         .context("Missing accepted project identity")?;
-    stop(first).await?;
+    stop(first, true).await?;
+    // Let the 15-second public idle grace and the one-second owner monitor
+    // sample pass without a request that could keep the listener active.
+    tokio::time::sleep(Duration::from_secs(16)).await;
     ensure!(
         second.try_wait()?.is_none(),
         "Closing the first launcher ended the survivor"
     );
     ensure!(
         health(&second_bearer).await? == owner,
-        "Closing one launcher changed the owner"
+        "The surviving launcher did not preserve the scoped listener past idle grace"
     );
 
     let other_port = unselected.local_addr()?.port();
@@ -297,8 +328,14 @@ pub(super) async fn exercise() {
     let delivery_a = root.join("launcher-a-token");
     let delivery_b = root.join("launcher-b-token");
     drop(selected);
-    let mut first = launcher(root, port, &delivery_a).spawn().unwrap();
-    let mut second = launcher(root, port, &delivery_b).spawn().unwrap();
+    let spawn = |delivery: &Path| {
+        launcher(root, port, delivery)
+            .stderr(File::create_new(delivery.with_extension("stderr")).unwrap())
+            .spawn()
+            .unwrap()
+    };
+    let mut first = spawn(&delivery_a);
+    let mut second = spawn(&delivery_b);
     let result = tokio::time::timeout(
         Duration::from_secs(75),
         interact(
@@ -312,8 +349,8 @@ pub(super) async fn exercise() {
         ),
     )
     .await;
-    let first_closed = stop(&mut first).await;
-    let second_closed = stop(&mut second).await;
+    let first_closed = stop(&mut first, false).await;
+    let second_closed = stop(&mut second, false).await;
     let mut observation = result
         .expect("Public launcher journey exceeded its deadline")
         .expect("Public launcher journey failed");

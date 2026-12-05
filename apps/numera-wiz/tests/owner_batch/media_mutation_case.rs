@@ -18,6 +18,51 @@ pub(super) struct EditEvidence {
     pub(super) independently_measured: Vec<Value>,
 }
 
+async fn require_succeeded(cli: &Cli, job: &Value) {
+    let terminal = cli.completed(job["job_id"].as_str().unwrap()).await;
+    assert_eq!(terminal["state"], "succeeded", "{terminal}");
+}
+
+async fn assert_pcm_frequency(media: &fixture::Media, file: &Path, index: u64, hz: usize) {
+    let result = nw_platform::process::run(
+        &media.bin.join("ffmpeg"),
+        &[
+            "-hide_banner".into(),
+            "-nostdin".into(),
+            "-v".into(),
+            "error".into(),
+            "-i".into(),
+            file.to_str().unwrap().into(),
+            "-map".into(),
+            format!("0:{index}"),
+            "-c:a".into(),
+            "pcm_s16le".into(),
+            "-f".into(),
+            "s16le".into(),
+            "pipe:1".into(),
+        ],
+        Duration::from_secs(15),
+        512 * 1024,
+        CancellationToken::new(),
+    )
+    .await
+    .unwrap();
+    let pcm = result.stdout.chunks_exact(2);
+    assert!(pcm.remainder().is_empty());
+    let samples: Vec<_> = pcm
+        .map(|bytes| i16::from_le_bytes([bytes[0], bytes[1]]))
+        .collect();
+    assert_eq!(samples.len(), 5 * 48_000);
+    let positive_crossings = samples
+        .windows(2)
+        .filter(|pair| pair[0] <= 0 && pair[1] > 0)
+        .count();
+    assert!(
+        positive_crossings.abs_diff(hz * 5) <= 5,
+        "Unexpected tone in stream {index}"
+    );
+}
+
 pub(super) async fn run(
     media: &fixture::Media,
     intake: &PreparedIntake,
@@ -37,7 +82,46 @@ pub(super) async fn run(
 
     let original_packets = &explicit.original_packets;
     let append_audio = media.directory.path().join("append-external-audio.mkv");
-    std::fs::copy(&media.source, &append_audio).unwrap();
+    nw_platform::process::run(
+        &media.bin.join("ffmpeg"),
+        &[
+            "-hide_banner",
+            "-nostdin",
+            "-v",
+            "error",
+            "-i",
+            media.source.to_str().unwrap(),
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=530:sample_rate=48000:duration=1",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=1140:sample_rate=48000:duration=1",
+            "-map",
+            "0:v:0",
+            "-map",
+            "1:a:0",
+            "-map",
+            "2:a:0",
+            "-c:v",
+            "copy",
+            "-c:a",
+            "pcm_s16le",
+            append_audio.to_str().unwrap(),
+        ]
+        .map(str::to_owned),
+        Duration::from_secs(15),
+        4096,
+        CancellationToken::new(),
+    )
+    .await
+    .unwrap();
+    let addition_packets = packets(&media.bin, &append_audio).await;
+    for index in [1, 2] {
+        assert_ne!(addition_packets[&index], original_packets[&index]);
+    }
     let append_captions = media.directory.path().join("زیرنویس-append.srt");
     std::fs::write(&append_captions, subrip_case::PERSIAN_CUES).unwrap();
     let append_translation = media.directory.path().join("append-translation.srt");
@@ -111,7 +195,7 @@ pub(super) async fn run(
         json!({"plan_id":http_append["id"],"plan_hash":http_append["hash"]}),
         json!({"replay_scope":http_scope,"idempotency_key":"append-verified"})
     );
-    cli.completed(append_job["job_id"].as_str().unwrap()).await;
+    require_succeeded(cli, &append_job).await;
     let appended_probe = fixture::probe(&media.bin, &appended).await;
     assert_eq!(appended_probe["streams"].as_array().unwrap().len(), 7);
     assert_eq!(
@@ -131,8 +215,8 @@ pub(super) async fn run(
         (original_packets, 0u64),
         (original_packets, 1),
         (original_packets, 2),
-        (original_packets, 1),
-        (original_packets, 2),
+        (&addition_packets, 1),
+        (&addition_packets, 2),
         (&subrip, 0),
         (&translation, 0),
     ]
@@ -228,7 +312,7 @@ pub(super) async fn run(
         json!({"plan_id":http_cut["id"],"plan_hash":http_cut["hash"]}),
         json!({"replay_scope":http_scope,"idempotency_key":"keyframe-copy-cut"})
     );
-    cli.completed(cut_job["job_id"].as_str().unwrap()).await;
+    require_succeeded(cli, &cut_job).await;
     let source_packets = packets(&media.bin, &gop_source).await;
     let cut_packets = packets(&media.bin, &cut_output).await;
     let expected_cut: Vec<_> = source_packets[&0]
@@ -491,7 +575,7 @@ pub(super) async fn run(
         json!({"plan_id":http_replace["id"],"plan_hash":http_replace["hash"]}),
         json!({"replay_scope":http_scope,"idempotency_key":"verified-track-replacement"})
     );
-    cli.completed(replace_job["job_id"].as_str().unwrap()).await;
+    require_succeeded(cli, &replace_job).await;
     let replacement_probe = fixture::probe(&media.bin, &replacement_output).await;
     assert!(replacement_probe["format"]["tags"]["title"].is_null());
     assert_eq!(
@@ -502,7 +586,7 @@ pub(super) async fn run(
     let replacement_packets = packets(&media.bin, &replacement_output).await;
     assert_eq!(replacement_packets[&0], original_packets[&0]);
     assert_eq!(replacement_packets[&1], original_packets[&1]);
-    let mut expected_replacement = original_packets[&1].clone();
+    let mut expected_replacement = addition_packets[&1].clone();
     for packet in &mut expected_replacement {
         packet["stream_index"] = json!(2);
     }
@@ -523,7 +607,7 @@ pub(super) async fn run(
         json!({"plan_id":strip["id"],"plan_hash":strip["hash"]}),
         json!({"replay_scope":http_scope,"idempotency_key":"verified-metadata-only"})
     );
-    cli.completed(strip_job["job_id"].as_str().unwrap()).await;
+    require_succeeded(cli, &strip_job).await;
     assert!(fixture::probe(&media.bin, &strip_output).await["format"]["tags"]["title"].is_null());
     assert_eq!(packets(&media.bin, &strip_output).await, *original_packets);
 
@@ -639,8 +723,7 @@ pub(super) async fn run(
         json!({"plan_id":http_normalize["id"],"plan_hash":http_normalize["hash"]}),
         json!({"replay_scope":http_scope,"idempotency_key":"verified-independent-normalization"})
     );
-    cli.completed(normalized_job["job_id"].as_str().unwrap())
-        .await;
+    require_succeeded(cli, &normalized_job).await;
     let normalized_probe = fixture::probe(&media.bin, &normalize_output).await;
     let global_writer = normalized_probe["format"]["tags"]
         .as_object()
@@ -655,7 +738,8 @@ pub(super) async fn run(
     assert_eq!(input_packets[&0], output_packets[&0]);
     assert_eq!(input_packets[&3], output_packets[&3]);
     let mut independently_measured = Vec::new();
-    for index in [1, 2] {
+    for (index, frequency) in [(1, 440), (2, 950)] {
+        assert_pcm_frequency(media, &normalize_output, index, frequency).await;
         let bytes = |packets: &[Value]| {
             packets
                 .iter()

@@ -200,7 +200,7 @@ impl Service {
             mutation: Mutex::new(()),
             maintenance: std::sync::RwLock::new(()),
             root_lease,
-            credentials: Mutex::new(()),
+            credentials: Mutex::new(Arc::new(())),
             snapshots: Mutex::new(read_model::Snapshots::default()),
             viewports: Mutex::new(viewport_sessions::Sessions::default()),
             project_writers: Mutex::new(HashMap::new()),

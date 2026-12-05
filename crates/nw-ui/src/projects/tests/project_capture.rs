@@ -58,8 +58,23 @@ pub(super) fn creation_and_terminal_denial() {
     app.projects.forms.project_name = "Later form name".into();
     port.complete(json!({"replay_scope":scope()}));
     app.receive(&ctx);
-    let created =
-        port.accept(json!({"project_id":PROJECT,"root_bin_id":BIN,"revision":"0","created":{}}));
+    let result = json!({"project_id":PROJECT,"root_bin_id":BIN,"revision":"0","created":{}});
+    let (sent, reply) = port.pop();
+    contradictory_acceptance(&sent, reply, result.clone());
+    app.receive(&ctx);
+    assert!(app.projects.acceptance.is_none() && app.projects.group.is_none() && port.empty());
+    assert!(
+        app.error
+            .as_ref()
+            .unwrap()
+            .contains("also reports an error")
+    );
+    app.retry_pending(&ctx);
+    let created = port.accept(result);
+    assert_eq!(
+        serde_json::to_vec(&created).unwrap(),
+        serde_json::to_vec(&sent).unwrap()
+    );
     app.receive(&ctx);
     assert_eq!(created.params, captured.params);
     assert_eq!(created.request_id, captured.request_id);
@@ -135,6 +150,23 @@ pub(super) fn captured_scope_and_retry() {
         retry.project.as_ref().unwrap().expected_revision.as_deref(),
         Some("0")
     );
+    contradictory_acceptance(
+        &retry,
+        reply,
+        json!({"project_id":PROJECT,"revision":"1","created":{}}),
+    );
+    app.receive(&ctx);
+    assert!(app.projects.acceptance.is_none() && port.empty());
+    assert_eq!(app.projects.group.as_ref().unwrap().key.revision, "9");
+    assert!(
+        app.error
+            .as_ref()
+            .unwrap()
+            .contains("also reports an error")
+    );
+    app.retry_pending(&ctx);
+    let (retry, reply) = port.pop();
+    assert_eq!(serde_json::to_vec(&retry).unwrap(), pending_bytes);
     reply(Ok(Response::error(
         &retry.request_id,
         nw_domain::DomainError::new("STALE_REVISION", "External edit committed"),
@@ -152,6 +184,17 @@ pub(super) fn captured_scope_and_retry() {
         1,
         "Cleanup cannot claim unconfirmed retirement"
     );
+}
+
+fn contradictory_acceptance(request: &Request, reply: Reply, result: Value) {
+    let mut response = Response::success(&request.request_id, result);
+    response.receipt_id = Some(JOB_RECEIPT.into());
+    response.error = Response::error(
+        &request.request_id,
+        nw_domain::DomainError::new("INTERNAL", "Contradictory acknowledgement"),
+    )
+    .error;
+    reply(Ok(response));
 }
 
 pub(super) fn malformed_scope_retains_intent() {

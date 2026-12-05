@@ -7,11 +7,12 @@ use nw_domain::{
     records::{Asset, FileIdentity, MediaProbe, Plan},
 };
 use nw_platform::files;
-use std::path::Path;
+use std::{path::Path, time::Duration};
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    matroska_encoder::MAX_ENCODER_TAG_BYTES, muxing::apply_matroska_encoder,
+    matroska_encoder::MAX_ENCODER_TAG_BYTES,
+    muxing::{apply_matroska_encoder, expected_container_tags},
     output_profile::OutputProfile,
 };
 
@@ -104,6 +105,47 @@ impl Engine {
         Ok(plan)
     }
 
+    pub(super) async fn verify_legacy_normalization_writer(
+        &self,
+        plan: &Plan,
+        cancel: &CancellationToken,
+    ) -> Result<()> {
+        if plan.audio_normalization.is_empty()
+            || plan.argv_template != normalization_arguments(plan, OutputProfile::Matroska, false)?
+        {
+            return Ok(());
+        }
+
+        let ticket = self.process_budget.acquire(cancel).await?;
+        let result = nw_platform::process::run_with_output_limits(
+            Path::new(&self.ffmpeg.path),
+            &["-version".into()],
+            Duration::from_secs(5),
+            16 * 1024,
+            4096,
+            cancel.clone(),
+        )
+        .await;
+        let result = ticket.finish(result)?;
+        let banner = std::str::from_utf8(&result.stdout).map_err(|_| legacy_review_required())?;
+        let format = format!("Lavf{}", writer_version(banner, "libavformat")?);
+        let codec = format!("Lavc{} pcm_s16le", writer_version(banner, "libavcodec")?);
+        let tags = expected_container_tags(&plan.source, &plan.resolution);
+        if tags
+            .get("encoder")
+            .is_some_and(|encoder| encoder != &format)
+        {
+            return Err(legacy_review_required());
+        }
+        for track in &plan.audio_normalization {
+            let position = output_position(plan, track.request.stream_index)?;
+            if plan.resolution.streams[position].tags.get("encoder") != Some(&codec) {
+                return Err(legacy_review_required());
+            }
+        }
+        Ok(())
+    }
+
     pub(super) async fn verify_normalization(
         &self,
         plan: &Plan,
@@ -152,6 +194,45 @@ impl Engine {
         blocking(move || source.revalidate()).await?;
         Ok(results)
     }
+}
+
+fn legacy_review_required() -> DomainError {
+    DomainError::new(
+        "INVALID_PLAN",
+        "Review a fresh PCM normalization plan to preserve the frozen encoder tags",
+    )
+}
+
+fn writer_version(banner: &str, library: &str) -> Result<String> {
+    let mut matches = banner.lines().filter_map(|line| {
+        line.strip_prefix(library).filter(|suffix| {
+            suffix
+                .as_bytes()
+                .first()
+                .is_some_and(u8::is_ascii_whitespace)
+        })
+    });
+    let (compiled, linked) = matches
+        .next()
+        .and_then(|line| line.split_once('/'))
+        .ok_or_else(legacy_review_required)?;
+    let normalize = |version: &str| {
+        version
+            .chars()
+            .filter(|character| !character.is_ascii_whitespace())
+            .collect::<String>()
+    };
+    let compiled = normalize(compiled);
+    if matches.next().is_some()
+        || compiled != normalize(linked)
+        || compiled.split('.').count() != 3
+        || compiled
+            .split('.')
+            .any(|part| part.is_empty() || !part.bytes().all(|byte| byte.is_ascii_digit()))
+    {
+        return Err(legacy_review_required());
+    }
+    Ok(compiled)
 }
 
 fn output_position(plan: &Plan, stream_index: u32) -> Result<usize> {

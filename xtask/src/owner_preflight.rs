@@ -2,6 +2,7 @@
 
 use crate::{owner_case_inputs, preflight_contract as policy};
 use anyhow::{Context, Result, ensure};
+use preparation::{PreparationIdentity, PreparedFamily, authenticate_preparation};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
@@ -19,8 +20,12 @@ mod lifecycle;
 mod nvdec_preparation;
 mod observations;
 mod packaged_nvdec;
+mod preparation;
+mod qualification_plan;
 mod report_version;
 mod required_rejection;
+
+pub(crate) use qualification_plan::prepare_qualification_plan;
 
 const MIB: u64 = 1024 * 1024;
 const REPOSITORY: &str = "KiaroSama/Numera-Wiz";
@@ -155,93 +160,31 @@ fn one<'a>(rows: &'a Value, field: &str, name: &str) -> Result<&'a Value> {
 }
 
 fn exact_family(work: &Path, origin: &Origin) -> Result<(Value, Value, Option<Uuid>)> {
-    let bytes = read_file(&work.join("candidate/candidate-manifest.json"), MIB)?;
-    let candidate_sha = sha256(&bytes);
-    let candidate_root = work.join("bundle");
-    ensure!(
-        read_file(&candidate_root.join("candidate-manifest.json"), MIB)? == bytes,
-        "The bundle retained a different immutable candidate manifest"
-    );
-    let candidate: Value = serde_json::from_slice(&bytes)?;
+    let PreparedFamily {
+        candidate,
+        bundle,
+        package,
+        fixtures,
+        case_inputs,
+        candidate_sha,
+        bundle_sha,
+    } = authenticate_preparation(
+        work,
+        &PreparationIdentity {
+            source: &origin.source,
+            candidate_run: &origin.candidate_run,
+            candidate_artifact: &origin.candidate_artifact,
+            bundle_run: &origin.bundle_run,
+            bundle_attempt: origin.bundle_attempt,
+            package_profile_sha256: &origin.package_profile_sha256,
+        },
+        None,
+    )?;
     let target = &candidate["owner_target"];
-    ensure!(
-        candidate["schema_version"] == 1
-            && candidate["source_sha"] == origin.source
-            && target["platform"] == "windows-x64",
-        "Immutable candidate source or target differs"
-    );
-    let (bundle, _, bundle_sha) = read_json(
-        &candidate_root.join("owner-preflight-manifest.json"),
-        16 * 1024,
-    )?;
-    ensure!(
-        bundle["schema_version"] == 1
-            && bundle["scope"] == policy::SCOPE
-            && bundle["source_sha"] == origin.source
-            && bundle["candidate_sha256"] == candidate_sha
-            && bundle["candidate_run_id"] == origin.candidate_run
-            && bundle["candidate_manifest_artifact_id"] == origin.candidate_artifact
-            && bundle["bundle_run_id"] == origin.bundle_run
-            && bundle["bundle_run_attempt"] == origin.bundle_attempt,
-        "The protected bundle does not identify the selected candidate, run and attempt"
-    );
+    let profile = origin.package_profile_sha256.as_str();
     let harness = digest(&bundle, "harness_sha256")?;
-    ensure!(
-        sha256(&read_file(
-            &candidate_root.join("numera-qualify.exe"),
-            32 * MIB
-        )?) == harness,
-        "The verified preflight harness checksum differs"
-    );
-    let (source_policy, _, policy_sha) = read_json(
-        &candidate_root.join("owner-preflight-policy.json"),
-        16 * 1024,
-    )?;
-    ensure!(
-        source_policy == policy::policy() && bundle["device_policy_sha256"] == policy_sha,
-        "The bundle policy differs from the checked-out trusted preflight source"
-    );
-
-    let release_tag = text(&candidate, "release_tag", 32)?;
-    let release = release_tag
-        .strip_prefix('v')
-        .context("Invalid candidate release tag")?;
-    ensure!(
-        release.split('.').count() == 3
-            && release.split('.').all(|segment| {
-                !segment.is_empty() && segment.bytes().all(|byte| byte.is_ascii_digit())
-            }),
-        "Invalid candidate release version"
-    );
-    let verification = format!("numera-wiz-{release}-windows-x64-verification.json");
-    let package_asset = one(&candidate["assets"], "name", &verification)?;
-    let (package, bytes, package_sha) =
-        read_json(&candidate_root.join("portable-package.json"), MIB)?;
-    ensure!(
-        package_asset["bytes"] == bytes
-            && package_asset["sha256"] == package_sha
-            && package["source"] == origin.source
-            && package["target"] == "x86_64-pc-windows-msvc"
-            && digest(&package["executable"], "sha256")? == digest(target, "application_sha256")?,
-        "The portable package identity differs from the immutable candidate"
-    );
-    let profile = digest(target, "profile_sha256")?;
-    ensure!(
-        origin.package_profile_sha256 == profile,
-        "The candidate component profile differs"
-    );
-
-    let fixtures_root = candidate_root.join("fixtures");
-    let (fixtures, _, fixture_sha) =
-        read_json(&fixtures_root.join("decode-fixtures.json"), 128 * 1024)?;
-    ensure!(
-        fixtures["schema_version"] == 1
-            && fixtures["candidate_sha256"] == candidate_sha
-            && bundle["decode_fixtures_sha256"] == fixture_sha,
-        "The fixture corpus does not belong to the immutable candidate"
-    );
-    observations::validate_fixtures(&fixtures_root, &fixtures)?;
-    let case_inputs = owner_case_inputs::authenticate(&candidate_root, &candidate, &bundle)?;
+    let fixture_sha = digest(&bundle, "decode_fixtures_sha256")?;
+    let policy_sha = digest(&bundle, "device_policy_sha256")?;
 
     let reports = work.join("receipt");
     let (receipt, _, receipt_sha) =
@@ -395,6 +338,7 @@ pub(crate) fn self_check() -> Result<()> {
     packaged_nvdec::self_check()?;
     required_rejection::self_check()?;
     nvdec_preparation::self_check()?;
+    qualification_plan::self_check()?;
     check_native_nvidia_closure()?;
     check_case_inputs()
 }

@@ -10,7 +10,8 @@ mod stage_clock;
 mod verification;
 mod windowed_stage;
 use super::video_cadence::{
-    SampleWindow as PictureWindow, VideoCadence, WindowCadence, WindowTiming, activation_expression,
+    SampleWindow as PictureWindow, VideoCadence, WindowCadence, WindowTiming,
+    activation_expression, is_decoded_gap,
 };
 use super::{
     BrowserSegment, Listing,
@@ -281,24 +282,37 @@ impl Engine {
                 let key = (input, ordinal);
                 let mut fallback = false;
                 if let Some(windows) = requests.windows.get(&key) {
-                    match self
-                        .picture_window_cadences(
-                            (asset, stream),
-                            (stage, ordinal),
-                            windows,
-                            &remaining,
-                            cancel,
-                        )
-                        .await
-                    {
-                        Ok(window_cadences) => clocks.windows.extend(window_cadences),
-                        Err(error)
-                            if error.code == "UNSUPPORTED_SOURCE_CLOCK"
-                                && requests.fallback_to_whole.contains(&key) =>
-                        {
-                            fallback = true;
+                    let required = requests.fallback_to_whole.contains(&key);
+                    let budget = clock_probe_budget(remaining()?, required, optional_budget);
+                    if required || budget >= Duration::from_secs(1) {
+                        let started = Instant::now();
+                        let observed = self
+                            .picture_window_cadences(
+                                (asset, stream),
+                                (stage, ordinal),
+                                windows,
+                                &|| clock_probe_time(started, budget),
+                                cancel,
+                            )
+                            .await;
+                        if !required {
+                            optional_budget = optional_budget.saturating_sub(started.elapsed());
                         }
-                        Err(error) => return Err(error),
+                        match observed {
+                            Ok(window_cadences) => clocks.windows.extend(window_cadences),
+                            Err(error)
+                                if required
+                                    && error.code == "UNSUPPORTED_SOURCE_CLOCK"
+                                    && !is_decoded_gap(&error) =>
+                            {
+                                fallback = true;
+                            }
+                            Err(error) if !required && error.code == "PROCESS_TIMEOUT" => {
+                                identities(self, cancel.clone()).await?;
+                                stage.revalidate(cancel).await?;
+                            }
+                            Err(error) => return Err(error),
+                        }
                     }
                 }
                 let whole = requests.whole.get(&key).copied();
@@ -306,29 +320,12 @@ impl Engine {
                     continue;
                 }
                 let required = fallback || whole.unwrap_or(false);
-                let budget = remaining()?;
-                let probe_budget = if required {
-                    budget
-                } else {
-                    budget
-                        .saturating_sub(Duration::from_secs(4))
-                        .min(optional_budget)
-                };
+                let probe_budget = clock_probe_budget(remaining()?, required, optional_budget);
                 if !required && probe_budget < Duration::from_secs(1) {
                     continue;
                 }
                 let started = Instant::now();
-                let time = || {
-                    probe_budget
-                        .checked_sub(started.elapsed())
-                        .filter(|left| !left.is_zero())
-                        .ok_or_else(|| {
-                            DomainError::new(
-                                "PROCESS_TIMEOUT",
-                                "Picture clock observation exceeded its admission deadline",
-                            )
-                        })
-                };
+                let time = || clock_probe_time(started, probe_budget);
                 let observed = async {
                     let path = Path::new(&asset.identity.path);
                     let original =
@@ -383,6 +380,28 @@ impl Engine {
         }
         Ok(clocks)
     }
+}
+
+fn clock_probe_budget(remaining: Duration, required: bool, optional_budget: Duration) -> Duration {
+    if required {
+        remaining
+    } else {
+        remaining
+            .saturating_sub(Duration::from_secs(4))
+            .min(optional_budget)
+    }
+}
+
+fn clock_probe_time(started: Instant, budget: Duration) -> Result<Duration> {
+    budget
+        .checked_sub(started.elapsed())
+        .filter(|left| !left.is_zero())
+        .ok_or_else(|| {
+            DomainError::new(
+                "PROCESS_TIMEOUT",
+                "Picture clock observation exceeded its admission deadline",
+            )
+        })
 }
 
 fn optional_clock_unavailable(error: &DomainError) -> bool {
@@ -536,9 +555,7 @@ fn browser_program_invocation(
     let (sidecar, mut args) = composition_invocation(workspace, staged, &script)?;
     args.extend(["-map", "[viewv]", "-map", audio].map(str::to_owned));
     append_browser_audio(&mut args);
-    if continuous_samples.is_some() {
-        args.extend(["-maxrate:v", "2M", "-bufsize:v", "2M"].map(str::to_owned));
-    }
+    args.extend(["-maxrate:v", "2M", "-bufsize:v", "2M", "-g", "60"].map(str::to_owned));
     append_browser_output(&mut args);
     Ok((sidecar, args))
 }

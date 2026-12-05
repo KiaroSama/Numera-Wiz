@@ -741,8 +741,9 @@ pub async fn run<D: Driver>(driver: &mut D, name: &str) {
         0,
         2,
     );
-    // Acknowledge retirement before frontend/page teardown; observers do not retire tickets.
+    // The painted catalog confirms every captured handle has been acknowledged.
     activate(driver, 70, 95, "projects.list", 0).await;
+    painted_gaps::wait_for_catalog_ready(driver).await;
     evidence.push(driver.reopen().await);
     driver.mark().await;
     driver.click(358, 13).await;

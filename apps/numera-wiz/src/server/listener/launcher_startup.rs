@@ -94,6 +94,8 @@ pub(super) async fn exercise(owner: &Owner, client: &reqwest::Client, listener_i
     );
     assert!(owner.leases.lock().await[&lease].expires < expires);
 
+    let survivor = uuid::Uuid::new_v4();
+    prime(owner, client, survivor, listener_id).await;
     assert_eq!(
         request(json!({"id":lease,"release":true}))
             .send()
@@ -108,4 +110,62 @@ pub(super) async fn exercise(owner: &Owner, client: &reqwest::Client, listener_i
         .unwrap();
     assert_eq!(after_release.status(), StatusCode::CONFLICT);
     assert!(!owner.leases.lock().await.contains_key(&lease));
+
+    let heartbeat = |id| request(json!({"id":id,"public":true,"listener_id":listener_id}));
+    let late = heartbeat(uuid::Uuid::parse_str(&lease).unwrap())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(late.status(), StatusCode::CONFLICT);
+    assert_eq!(
+        late.json::<Value>().await.unwrap()["error"]["code"],
+        "PUBLIC_LISTENER_EXPIRED"
+    );
+    assert_eq!(
+        heartbeat(survivor).send().await.unwrap().status(),
+        StatusCode::OK
+    );
+    let leases = owner.leases.lock().await;
+    assert!(!leases.contains_key(&lease));
+    let survivor_id = survivor.to_string();
+    assert_eq!(leases[&survivor_id].listener_id, Some(listener_id));
+    assert_eq!(
+        leases[&survivor_id].launcher_phase,
+        Some(LauncherPhase::Ready)
+    );
+    drop(leases);
+    assert_eq!(
+        request(json!({"id":survivor,"release":true}))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::OK,
+    );
+}
+
+pub(super) async fn prime(
+    owner: &Owner,
+    client: &reqwest::Client,
+    id: uuid::Uuid,
+    listener: uuid::Uuid,
+) {
+    let url = format!("http://127.0.0.1:{}/internal/lease", owner.record.port);
+    for body in [
+        json!({"id":id,"public":true}),
+        json!({"id":id,"public":true,"listener_id":listener,"launcher_phase":"starting"}),
+        json!({"id":id,"public":true,"listener_id":listener,"launcher_phase":"ready"}),
+    ] {
+        assert_eq!(
+            client
+                .post(&url)
+                .bearer_auth(&owner.record.bearer)
+                .json(&body)
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::OK,
+        );
+    }
 }

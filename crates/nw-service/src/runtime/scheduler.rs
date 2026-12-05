@@ -438,6 +438,25 @@ fn exercise_confirmed_publication_deferred_write(service: &Service) {
         .unwrap()
         .unwrap();
 
+    #[cfg(unix)]
+    {
+        let alias = directory.join("proof ancestor alias");
+        std::os::unix::fs::symlink(staging, &alias).unwrap();
+        let mut aliased = fence.clone();
+        aliased.proof = files::path_text(&alias.join(proof.file_name().unwrap())).unwrap();
+        service.store.put(&key, &aliased).unwrap();
+        let error = service
+            .confirmed_media_publication(&id, &fence.output, &parent, |_, _| {
+                panic!("A proof at a different canonical path must never reach completion")
+            })
+            .unwrap_err();
+        assert_eq!(error.code, "PUBLICATION_UNCONFIRMED");
+        assert!(!recovery_retryable(&error));
+        assert_eq!(std::fs::read(&proof).unwrap().as_slice(), bytes);
+        assert_eq!(std::fs::read(&output).unwrap().as_slice(), bytes);
+        service.store.put(&key, &fence).unwrap();
+    }
+
     std::fs::remove_file(&proof).unwrap();
     std::fs::write(&proof, bytes).unwrap();
     let error = service

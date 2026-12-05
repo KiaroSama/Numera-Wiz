@@ -119,13 +119,14 @@ impl Service {
                         "Token ID must be the lowercase SHA-256 identifier",
                     ));
                 }
-                let _credential_guard = self.credentials.lock().map_err(|_| lock_error())?;
+                let mut generation = self.credentials.lock().map_err(|_| lock_error())?;
                 let key = format!("credential/{}", input.token_id);
                 let mut credential: Credential = self
                     .store
                     .get(&key)?
                     .ok_or_else(DomainError::object_not_found)?;
                 credential.revoked = true;
+                *generation = Arc::new(());
                 return self.store.commit_with_clock(
                     &context.principal,
                     &request,
@@ -278,6 +279,8 @@ impl Service {
                     read_roots: roots(input.read_roots)?,
                     write_roots: roots(input.write_roots)?,
                 };
+                let mut generation = self.credentials.lock().map_err(|_| lock_error())?;
+                *generation = Arc::new(());
                 let response = self.store.commit_with_clock(
                     &context.principal,
                     &request,
@@ -285,6 +288,7 @@ impl Service {
                     value(&profile)?,
                     &[(key, value(&profile)?)],
                 )?;
+                drop(generation);
                 if let Err(error) = self.cancel_revoked() {
                     tracing::error!(target: crate::runtime::LOG_TARGET, code=%error.code,"Accepted policy change retained; active authority checks will fail closed");
                 }

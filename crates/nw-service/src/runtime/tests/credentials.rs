@@ -2,6 +2,8 @@
 use super::super::*;
 use super::mutate;
 
+mod frame_handoff;
+
 pub(super) async fn profile_replay_precedes_current_revision_and_revocation_invalidates_credentials()
  {
     presentation_events::tests::clearing_preserves_history_and_newer_events().await;
@@ -22,9 +24,18 @@ pub(super) async fn profile_replay_precedes_current_revision_and_revocation_inva
     assert!(accepted.ok, "{:?}", accepted.error);
     let token = service.credential("operator").unwrap();
     let release_context = service.profile_context("operator").unwrap();
+    let frame = service
+        .authenticate_artifact_frame(&token, None, &release_context)
+        .unwrap();
     let principal = service.authenticate(&token).unwrap().principal;
     let changed = mutate(&service, &owner, &scope, "access.profiles.put", json!({"name":"operator","expected_revision":1,"enabled":false,"mode":"operate","owned_object_access":true,"allowed_command_ids":[],"object_grants":[],"read_roots":[],"write_roots":[]})).await;
     assert!(changed.ok);
+    assert_eq!(
+        service
+            .try_handoff_artifact_frame(&frame, (), |_| true)
+            .unwrap(),
+        Err(())
+    );
     assert!(service.authenticate(&token).is_err());
     assert!(
         service
@@ -682,6 +693,7 @@ pub(super) async fn public_credentials_are_bound_to_origin_and_owner_epoch() {
             .is_err()
     );
     let context = first.profile_context("agent").unwrap();
+    frame_handoff::verify_final_frame(&first, &context, &token).await;
     assert!(first.release_private_credential(&token, &context).is_err());
     let private = first.credential("agent").unwrap();
     let survivor = first.credential("agent").unwrap();
@@ -704,9 +716,18 @@ pub(super) async fn public_credentials_are_bound_to_origin_and_owner_epoch() {
             .is_err()
     );
     assert!(first.authenticate(&private).is_ok());
+    let released_frame = first
+        .authenticate_artifact_frame(&private, None, &context)
+        .unwrap();
     first
         .release_private_credential(&private, &context)
         .unwrap();
+    assert_eq!(
+        first
+            .try_handoff_artifact_frame(&released_frame, (), |_| true)
+            .unwrap(),
+        Err(())
+    );
     assert!(first.authenticate(&private).is_err());
     assert!(
         first

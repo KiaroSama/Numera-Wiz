@@ -324,6 +324,10 @@ pub(super) struct StagedInput {
 }
 
 impl StagedInput {
+    pub(super) fn retain_on_drop(&mut self, retain: bool) {
+        self.file.disable_cleanup(retain);
+    }
+
     pub fn path(&self) -> &Path {
         self.file.path()
     }

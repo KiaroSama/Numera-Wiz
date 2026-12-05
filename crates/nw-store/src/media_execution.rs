@@ -482,18 +482,24 @@ impl Store {
     }
     pub fn accept_media_with_clock(
         &self,
-        principal: &str,
         request: &Request,
         job: &MediaJobV1,
         accepted: &AcceptedMediaPayload,
         authorization: &ExecutionAuthorization,
+        cancellation: &tokio_util::sync::CancellationToken,
         clock: impl FnOnce() -> Result<u64>,
     ) -> Result<Response> {
+        let principal = &authorization.principal;
         self.commit_composed_with_clock(principal, request, clock, |table, now| {
+            if cancellation.is_cancelled() {
+                return Err(DomainError::new(
+                    "CANCELLED",
+                    "Request cancelled before fresh acceptance",
+                ));
+            }
             let plan = job.validate_payload(accepted)?;
             if job.state != MediaJobState::Queued
-                || job.creator != principal
-                || authorization.principal != principal
+                || job.creator != *principal
                 || plan.payload.root_id != self.root_id()
             {
                 return Err(DomainError::new(

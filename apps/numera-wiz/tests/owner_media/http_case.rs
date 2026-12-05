@@ -522,7 +522,13 @@ pub(super) async fn run(
         json!({"artifact_id":artifact_id}),
         json!({})
     );
-    assert!(!manifest.to_string().contains(cli.data.to_str().unwrap()));
+    let canonical_data = cli.data.canonicalize().unwrap();
+    for path in [cli.data.as_path(), canonical_data.as_path()] {
+        assert!(
+            !contains_manifest_path(&manifest, path.to_str().unwrap()),
+            "Browser manifest exposed its local data directory"
+        );
+    }
     let bytes_url = format!("{endpoint}{}", manifest["bytes_route"].as_str().unwrap());
     let etag = format!("\"{}\"", manifest["sha256"].as_str().unwrap());
     let response = client
@@ -642,39 +648,32 @@ pub(super) async fn run(
     assert_eq!(status["retained_file_limit"], 5);
     let logs = std::path::Path::new(status["directory"].as_str().unwrap());
     let mut events = 0;
-    for entry in std::fs::read_dir(logs).unwrap() {
-        let path = entry.unwrap().path();
-        if path
-            .extension()
-            .is_some_and(|extension| extension == "jsonl")
+    for bytes in retained_log_snapshot(logs) {
+        let text = std::str::from_utf8(&bytes).unwrap();
+        for value in [
+            &token,
+            &issued_bearer,
+            &browser_bearer,
+            &topology_bearer,
+            &mix_peak_bearer,
+            &clock_bearer,
+        ] {
+            assert!(
+                !text.contains(value.as_str()),
+                "Protected logs must not contain a transport bearer"
+            );
+        }
+        for line in bytes
+            .split(|byte| *byte == b'\n')
+            .filter(|line| !line.is_empty())
         {
-            let bytes = nw_platform::security::read_private(&path, 2 * 1024 * 1024 + 1024).unwrap();
-            let text = String::from_utf8(bytes.clone()).unwrap();
-            for value in [
-                &token,
-                &issued_bearer,
-                &browser_bearer,
-                &topology_bearer,
-                &mix_peak_bearer,
-                &clock_bearer,
-            ] {
-                assert!(
-                    !text.contains(value.as_str()),
-                    "Protected logs must not contain a transport bearer"
-                );
-            }
-            for line in bytes
-                .split(|byte| *byte == b'\n')
-                .filter(|line| !line.is_empty())
-            {
-                let row = nw_domain::commands::decode_json(line).unwrap();
-                assert!(
-                    ["INFO", "WARNING", "ERROR", "DEBUG"].contains(&row["level"].as_str().unwrap())
-                );
-                assert!(row["timestamp"].is_string());
-                if row.get("fields").is_some() {
-                    events += 1;
-                }
+            let row = nw_domain::commands::decode_json(line).unwrap();
+            assert!(
+                ["INFO", "WARNING", "ERROR", "DEBUG"].contains(&row["level"].as_str().unwrap())
+            );
+            assert!(row["timestamp"].is_string());
+            if row.get("fields").is_some() {
+                events += 1;
             }
         }
     }
@@ -684,6 +683,34 @@ pub(super) async fn run(
     );
     server.kill().await.unwrap();
     server.wait().await.unwrap();
+}
+
+fn retained_log_snapshot(logs: &Path) -> Vec<Vec<u8>> {
+    'snapshot: for _ in 0..3 {
+        let mut files = Vec::new();
+        for entry in std::fs::read_dir(logs).unwrap() {
+            let path = entry.unwrap().path();
+            if path
+                .extension()
+                .is_some_and(|extension| extension == "jsonl")
+            {
+                match nw_platform::security::read_private(&path, 2 * 1024 * 1024 + 1024) {
+                    Ok(bytes) => files.push(bytes),
+                    Err(error) => {
+                        if matches!(
+                            std::fs::symlink_metadata(&path),
+                            Err(status) if status.kind() == std::io::ErrorKind::NotFound
+                        ) {
+                            continue 'snapshot;
+                        }
+                        panic!("Failed to read protected owner log: {error}");
+                    }
+                }
+            }
+        }
+        return files;
+    }
+    panic!("Could not capture a complete protected owner log listing during rotation");
 }
 
 async fn start_controller(
@@ -716,10 +743,9 @@ async fn start_controller(
             .kill_on_drop(true)
             .spawn()
             .unwrap();
+        let endpoint = json!(format!("http://127.0.0.1:{port}")).to_string();
+        let endpoint_field = format!("endpoint={}", endpoint.escape_debug());
         loop {
-            if token_file.exists() {
-                return (server, port);
-            }
             if let Some(status) = server.try_wait().unwrap() {
                 let log = std::fs::read_to_string(&server_log).unwrap();
                 let port_in_use = log.lines().any(|line| {
@@ -742,6 +768,21 @@ async fn start_controller(
                 panic!(
                     "HTTP controller exited before protected credential export: {status}; {log}"
                 );
+            }
+            if token_file.is_file()
+                && std::fs::read_to_string(&server_log)
+                    .unwrap()
+                    .lines()
+                    .any(|line| {
+                        line.split_once(" [INFO] Scoped HTTP API/MCP ready; credential omitted ")
+                            .is_some_and(|(_, fields)| {
+                                fields
+                                    .split_ascii_whitespace()
+                                    .any(|field| field == endpoint_field)
+                            })
+                    })
+            {
+                return (server, port);
             }
             assert!(
                 std::time::Instant::now() < deadline,

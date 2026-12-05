@@ -1,5 +1,7 @@
 //! Drive owned processes and join native output before releasing the session.
+mod streams;
 use super::*;
+use streams::{diagnostics, observe_tasks, output};
 
 type OutputTask = tokio::task::JoinHandle<Result<(Vec<u8>, u64)>>;
 pub(super) struct CoordinatorState {
@@ -18,6 +20,8 @@ pub(super) struct CoordinatorState {
     spawned: bool,
     #[cfg(all(windows, target_arch = "x86_64"))]
     output_dispatch_started: bool,
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    nvenc_failure_before_deadline: bool,
     stdout_started: bool,
     stderr_started: bool,
 }
@@ -52,6 +56,8 @@ pub(super) fn coordinator(shared: Arc<Shared>) -> CoordinatorDone {
         spawned: false,
         #[cfg(all(windows, target_arch = "x86_64"))]
         output_dispatch_started: false,
+        #[cfg(all(windows, target_arch = "x86_64"))]
+        nvenc_failure_before_deadline: false,
         stdout_started: false,
         stderr_started: false,
     });
@@ -123,6 +129,20 @@ pub(super) fn coordinator(shared: Arc<Shared>) -> CoordinatorDone {
             })
         }
     };
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    if state.nvenc_failure_before_deadline
+        && state.err.is_some()
+        && !shared.retained.load(Ordering::Acquire)
+        && output
+            .as_ref()
+            .is_err_and(|cause| cause.code == "PROCESS_FAILED")
+        && let Some(receipt) = state
+            .held
+            .as_ref()
+            .and_then(|input| input.nvenc_diagnostic.as_ref())
+    {
+        receipt.confirm();
+    }
     // Native settlement has already proved the exact child, Job, pipes and namespace.
     // This fact can authorize marker cleanup but supplies no reader-join receipt.
     #[cfg(all(windows, target_arch = "x86_64"))]
@@ -334,7 +354,15 @@ pub(super) async fn drive_invocation(
         result
     }));
     state.stdout_started = true;
-    state.stderr = Some(tokio::spawn(diagnostics(stderr, shared.clone())));
+    state.stderr = Some(tokio::spawn(diagnostics(
+        stderr,
+        shared.clone(),
+        #[cfg(all(windows, target_arch = "x86_64"))]
+        state
+            .held
+            .as_ref()
+            .and_then(|input| input.nvenc_diagnostic.clone()),
+    )));
     state.stderr_started = true;
     if let Some(relays) = state.relays.as_mut() {
         relays.start()?;
@@ -362,6 +390,13 @@ pub(super) async fn drive_invocation(
             return Err(shared.cause());
         }
         if state.exit.is_some_and(|status| !status.success()) {
+            #[cfg(all(windows, target_arch = "x86_64"))]
+            {
+                state.nvenc_failure_before_deadline = shared
+                    .policy
+                    .execution
+                    .is_some_and(|limit| started.elapsed() < limit);
+            }
             return Err(error(
                 "PROCESS_FAILED",
                 "Owned byte child exited unsuccessfully",
@@ -515,31 +550,6 @@ fn observe_child(shared: &Shared, state: &mut CoordinatorState) -> Result<()> {
     }
     Ok(())
 }
-async fn observe_tasks(shared: &Shared, state: &mut CoordinatorState) {
-    for (task, output) in [
-        (&mut state.stdout, &mut state.out),
-        (&mut state.stderr, &mut state.err),
-    ] {
-        if task
-            .as_ref()
-            .is_some_and(tokio::task::JoinHandle::is_finished)
-            && let Some(join) = task.take()
-        {
-            match join.await {
-                Ok(Ok(result)) => *output = Some(result),
-                Ok(Err(cause)) => shared.fail(cause),
-                Err(problem) if problem.is_panic() => shared.fail(error(
-                    "SESSION_COORDINATOR_PANIC",
-                    "Owned output task panicked",
-                )),
-                Err(_) => shared.fail(error(
-                    "SESSION_OUTPUT_FAILED",
-                    "Output task was unexpectedly cancelled",
-                )),
-            }
-        }
-    }
-}
 async fn settle(shared: &Shared, state: &mut CoordinatorState) {
     let stop = Instant::now() + shared.policy.cleanup_deadline();
     loop {
@@ -619,74 +629,10 @@ fn probe_settled(state: &CoordinatorState) -> bool {
     }
 }
 
-async fn output<R: AsyncRead + Unpin>(
-    mut reader: R,
-    mut mode: StdoutMode,
-    shared: &Shared,
-) -> Result<(Vec<u8>, u64)> {
-    let cancel = &shared.cancel;
-    let mut buffer = [0; 8192];
-    let mut total = 0u64;
-    let mut captured = Vec::new();
-    loop {
-        let count = tokio::select! { biased; _ = cancel.cancelled() => return Err(error("CANCELLED", "Output wait cancelled")), count = reader.read(&mut buffer) => count.map_err(crate::files::io_error)? };
-        if count == 0 {
-            break;
-        }
-        total = total
-            .checked_add(count as u64)
-            .ok_or_else(|| error("RESOURCE_LIMIT", "Output count overflow"))?;
-        shared.stdout_bytes.store(total, Ordering::Release);
-        match &mut mode {
-            StdoutMode::Capture { limit } => {
-                if total > *limit as u64 {
-                    return Err(error("RESOURCE_LIMIT", "Capture budget exceeded"));
-                }
-                captured.extend_from_slice(&buffer[..count]);
-            }
-            StdoutMode::Binary { sink, byte_limit } => {
-                if total > *byte_limit {
-                    return Err(error("RESOURCE_LIMIT", "Binary output budget exceeded"));
-                }
-                tokio::select! { biased; _ = cancel.cancelled() => return Err(error("CANCELLED", "Sink wait cancelled")), result = sink.write(&buffer[..count]) => result? }
-            }
-        }
-    }
-    if let StdoutMode::Binary { sink, .. } = &mut mode {
-        tokio::select! { biased; _ = cancel.cancelled() => return Err(error("CANCELLED", "Sink finish cancelled")), result = sink.finish() => result? }
-    }
-    Ok((captured, total))
-}
-async fn diagnostics<R: AsyncRead + Unpin>(
-    mut reader: R,
-    shared: Arc<Shared>,
-) -> Result<(Vec<u8>, u64)> {
-    let mut buffer = [0; 8192];
-    let mut tail = std::collections::VecDeque::with_capacity(4096);
-    let mut total = 0u64;
-    loop {
-        let count = reader
-            .read(&mut buffer)
-            .await
-            .map_err(crate::files::io_error)?;
-        if count == 0 {
-            return Ok((tail.into_iter().collect(), total));
-        }
-        total = total
-            .checked_add(count as u64)
-            .ok_or_else(|| error("RESOURCE_LIMIT", "Diagnostic count overflow"))?;
-        shared.diagnostic_bytes.store(total, Ordering::Release);
-        for byte in &buffer[..count] {
-            if tail.len() == 4096 {
-                tail.pop_front();
-            }
-            tail.push_back(*byte);
-        }
-    }
-}
-
 #[cfg(test)]
 pub(super) fn preparation_cases() {
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    held::nvenc_diagnostics::exercise();
     struct Charge(Arc<AtomicUsize>);
     impl SessionCharge for Charge {
         fn mark_uncertain(&mut self) {

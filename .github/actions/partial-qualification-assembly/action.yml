@@ -62,6 +62,10 @@ runs:
             "hosted-artifact-transfer-v1",
         )
         UNAVAILABLE = {"failure", "skipped", "cancelled"}
+        BROWSER_MATCH_JOB = "hosted-browser-match-frame"
+        BROWSER_REPORT = "observed-forward-match-frame.json"
+        BROWSER_SCREENSHOTS = ("browser-project-match-frame-before-click.png",
+                               "browser-project-match-frame-source-monitor.png")
 
 
         def require(condition, message):
@@ -147,15 +151,23 @@ runs:
                 ("source-obligations", (("scope", "source_scope"),)),
                 ("protected-package-intake", (("required", "capability_required"), ("observed", "capability_observed"))),
                 ("hosted-artifact-transfer", (("cases", "transfer_cases"),)),
+                (BROWSER_MATCH_JOB, (("observation", "browser_match_frame"),)),
             ):
+                if job == BROWSER_MATCH_JOB and job not in producers:
+                    continue
                 result = producers[job]["result"]
                 require(result == "success" or result in UNAVAILABLE, "Invalid candidate producer status")
-                statuses[job] = result
+                if job != BROWSER_MATCH_JOB:
+                    statuses[job] = result
                 if result != "success":
                     continue
                 fields = producers[job]["outputs"]
                 attempt = int(numeric(fields["archive_attempt"]))
                 require(attempt <= workflow_attempt, "The upload claims a future producer attempt")
+                if job == BROWSER_MATCH_JOB:
+                    if attempt != workflow_attempt:
+                        continue
+                    statuses[job] = result
                 for prefix, role in outputs:
                     archives[role] = {
                         "artifact_id": numeric(fields[f"{prefix}_id"]),
@@ -254,6 +266,132 @@ runs:
             return pairs, claims
 
 
+        def browser_match_requirement(repo, source, candidate):
+            key = {
+                'subject_id': 'timeline.match_frame', 'variant': 'original-stream-zero-pts',
+                'platform': 'linux-x64', 'browser': 'chrome', 'backend': 'same-source-browser-wasm',
+                'surface': 'browser-gui', 'suite': 'hosted-browser-match-frame-v1',
+                'fixture': 'original-registered-frame-zero',
+            }
+            recipe = {path: sha(read_bounded(repo / path, 262144)) for path in (
+                'apps/numera-wiz/tests/support/project_workbench/forward_match.rs',
+                'apps/numera-wiz/src/server/browser_project_journey.rs',
+                'apps/numera-wiz/src/server/browser/hosted_case.rs',
+                '.github/actions/browser-match-frame-evidence/action.yml',
+                'ci/qualification/select-hosted-fixture-artifacts.bash',
+            )}
+            zero = {'num': '0', 'den': '1'}
+            identity = {
+                'source_sha': source, 'candidate_sha256': candidate, 'case': key.copy(),
+                'fixture_recipe_sha256': recipe,
+                'controller': {
+                    'stream_index': 0, 'sequence_at': zero, 'source_pts': zero,
+                    'frame_index': 0, 'duration': {'num': '1', 'den': '4'},
+                    'time_base': {'num': '1', 'den': '1000'}, 'picture_size': [160, 90],
+                    'viewport': [1440, 861], 'sample_tolerance': 6,
+                    'read_only_commands': ['timeline.match_frame', 'assets.inspect', 'media.preview_frame'],
+                    'jobs_unchanged': 3, 'project_revision_unchanged': True, 'edit_history_unchanged': True,
+                },
+            }
+            key['input_sha256'] = sha(json.dumps(identity, sort_keys=True, separators=(',', ':'), allow_nan=False).encode('utf-8'))
+            return {'key': key, 'input_identity': identity, 'required_outcome': 'pass'}
+
+
+        def validate_browser_controls(observed, contract):
+            match = observed['match']
+            frame = match['frame']
+            paint = observed['source_frame']
+            require(type(match['stream_index']) is int and match['stream_index'] == contract['stream_index']
+                    and type(frame['frame_index']) is int and frame['frame_index'] == contract['frame_index']
+                    and match['selection']['at'] == contract['sequence_at']
+                    and all(frame[field] == contract[field] for field in ('source_pts', 'duration', 'time_base')),
+                    'Chrome observation is outside the original stream and zero-PTS fixture')
+            require(observed['viewport'] == contract['viewport'] and paint['size'] == contract['picture_size'] and type(paint['sample_tolerance']) is int
+                    and paint['sample_tolerance'] == contract['sample_tolerance']
+                    and type(paint['painted_rgb_samples']) is int and 24 <= paint['painted_rgb_samples'] <= 204,
+                    'Chrome observation did not preserve the reviewed paint controls')
+            return {
+                'registered_source_sha256': digest(match['source_sha256']),
+                'stream_index': match['stream_index'], 'sequence_at': match['selection']['at'],
+                'frame_index': frame['frame_index'], 'source_pts': frame['source_pts'],
+                'duration': frame['duration'], 'time_base': frame['time_base'],
+                'painted_frame_sha256': digest(paint['rgba_sha256']),
+                'painted_rgb_samples': paint['painted_rgb_samples'],
+            }
+
+
+        def validate_browser_read_only(observed, contract):
+            require(observed['read_only_commands'] == contract['read_only_commands']
+                    and type(observed['producer_jobs_unchanged']) is int
+                    and observed['producer_jobs_unchanged'] == contract['jobs_unchanged']
+                    and observed['project_revision_unchanged'] is contract['project_revision_unchanged']
+                    and observed['edit_history_unchanged'] is contract['edit_history_unchanged'],
+                    'Chrome observation did not preserve the reviewed read-only controls')
+
+
+        def match_browser_observation(report, required, expected, screenshot_digests, reserved_ids):
+            identity = required['input_identity']
+            require(type(report['schema_version']) is int and report['schema_version'] == 1
+                    and report['scope'] == 'chrome-original-stream-zero-pts' and report['release_qualified'] is False
+                    and all(type(report[field]) is type(value) and report[field] == value
+                            for field, value in expected.items())
+                    and type(report['candidate_workflow']['attempt']) is int,
+                    'Chrome report differs from the protected candidate or exact workflow attempts')
+            producers = report['producers']
+            require(type(producers) is list and [item['producer'] for item in producers] == ['browser-match-frame', 'embedded-web']
+                    and all(set(item) == {'producer', 'job_id', 'artifact_id', 'artifact_sha256'} for item in producers),
+                    'Chrome report lacks its original browser and WebAssembly producers')
+            for field in ('job_id', 'artifact_id'):
+                require(len({numeric(item[field]) for item in producers}) == 2, 'Chrome producers reuse an immutable identity')
+            for item in producers:
+                require(item['artifact_id'] not in reserved_ids, 'Chrome report reuses a candidate-layer artifact identity')
+                digest(item['artifact_sha256'])
+
+            observed = report['observed']
+            measured_frame = validate_browser_controls(observed, identity['controller'])
+            validate_browser_read_only(observed, identity['controller'])
+            require(set(screenshot_digests) == set(BROWSER_SCREENSHOTS)
+                    and screenshot_digests == observed['screenshots'] and len(set(screenshot_digests.values())) == 2,
+                    'Chrome screenshot identities differ from the protected report')
+            runner = observed['runner_version']
+            version = observed['browser_version']
+            wasm = observed['wasm']
+            wasm_sha = digest(wasm['sha256'])
+            require(text(runner) and len(runner) <= 128 and matches(r'(?:[0-9]{1,6}\.){3}[0-9]{1,6}', version)
+                    and wasm['path'] == f'assets/{wasm_sha}.wasm' and type(wasm['bytes']) is int
+                    and 0 < wasm['bytes'] <= 20 * 1024 * 1024, 'Missing the actual Chrome runner or WebAssembly identity')
+            browser = producers[0]
+            origin = f"{RUN_ORIGIN}/{expected['rust_ci_run_id']}"
+            return {
+                'key': required['key'], 'input_identity': identity, 'status': 'pass', 'outcome': 'pass',
+                'artifact_sha256': browser['artifact_sha256'], 'runner_version': runner,
+                'ci_run_url': f"{origin}/job/{browser['job_id']}",
+                'evidence_location': f"{origin}/artifacts/{browser['artifact_id']}",
+                'assertions': [
+                    'Physical Chrome toolbar selection painted the original stream zero frame at zero PTS',
+                    'The same-source WebAssembly and both measured screenshots matched the protected observation',
+                    'Three exact reads preserved project revision, edit history and three existing jobs',
+                ],
+                'observed_fixture': {
+                    **measured_frame, 'browser_version': version,
+                    'registry_sha256': digest(observed['registry_sha256']), 'wasm_sha256': wasm_sha,
+                    'boot_sha256': digest(observed['boot_sha256']), 'receipt_sha256': digest(observed['receipt_sha256']),
+                    'screenshots': screenshot_digests, 'producers': producers,
+                },
+            }
+
+
+        def browser_screenshot_digests(members, viewport):
+            result = {}
+            for name in BROWSER_SCREENSHOTS:
+                data = members[name]
+                require(data[:16] == b'\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR'
+                        and [int.from_bytes(data[16:20], 'big'), int.from_bytes(data[20:24], 'big')] == viewport,
+                        'Invalid protected browser screenshot or viewport')
+                result[name] = sha(data)
+            return result
+
+
         def assemble(work, repo, source, workflow_run, workflow_attempt, candidate_run, manifest_id, archives, statuses):
             candidate_zip, manifest = archive_members(work / "candidate", {"candidate-manifest.json": 131072})
             raw = manifest["candidate-manifest.json"]
@@ -292,6 +430,21 @@ runs:
                 sections["bounded_artifact_transfer"], _ = pair_cases(
                     decode(transfer[first]), decode(transfer[second]), TRANSFER, candidate, source, run, obligations,
                 )
+            if "browser_match_frame" in archives:
+                requirement = browser_match_requirement(repo, source, candidate)
+                members = read("browser_match_frame", {BROWSER_REPORT: 65536,
+                                                       **dict.fromkeys(BROWSER_SCREENSHOTS, 524288)})
+                identities = {
+                    "source_sha": source, "candidate_manifest_sha256": candidate, "candidate_run_id": candidate_run,
+                    "rust_ci_run_id": run, "rust_ci_attempt": attempt,
+                    "candidate_workflow": {"run_id": workflow_run, "attempt": workflow_attempt},
+                }
+                screenshot_digests = browser_screenshot_digests(members, requirement["input_identity"]["controller"]["viewport"])
+                observation = match_browser_observation(
+                    decode(members[BROWSER_REPORT]), requirement, identities, screenshot_digests,
+                    {manifest_id, *(item["artifact_id"] for item in archives.values())},
+                )
+                sections["browser_match_frame"] = [{"requirement": requirement, "observation": observation}]
             return {
                 "schema_version": 1, "scope": "partial_candidate_case_assembly",
                 "source_sha": source, "candidate_sha256": candidate,
@@ -394,6 +547,14 @@ runs:
       with:
         artifact-ids: ${{ steps.inputs.outputs.transfer_cases }}
         path: ${{ inputs.directory }}/transfer_cases
+        skip-decompress: true
+        digest-mismatch: error
+    - name: Retrieve the raw protected Chrome Match Frame observation
+      if: steps.inputs.outputs.browser_match_frame != ''
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        artifact-ids: ${{ steps.inputs.outputs.browser_match_frame }}
+        path: ${{ inputs.directory }}/browser_match_frame
         skip-decompress: true
         digest-mismatch: error
     - name: Authenticate the raw sections and assemble the partial result

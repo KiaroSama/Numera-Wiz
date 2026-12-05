@@ -60,6 +60,7 @@ fn run() -> Result<()> {
         "record-ci-evidence" => package::evidence(root),
         "prepare-project-compatibility" => project_compatibility::prepare(root),
         "import-owner-preflight" => owner_preflight::import(),
+        "prepare-owner-qualification-plan" => owner_preflight::prepare_qualification_plan(),
         "ci-linux-dependencies" => ci_host::linux_dependencies(),
         "capture-linux-toolchain" => toolchain_capture::run(root),
         "build-standard-linux-profile" => toolchain_capture::bootstrap(root),
@@ -103,6 +104,7 @@ fn run() -> Result<()> {
             println!(
                 "xtask package-standard-linux-application | prepare-browser-preview-components"
             );
+            println!("xtask prepare-owner-qualification-plan <staging-directory>");
             Ok(())
         }
         _ => bail!("Unknown task: {task}"),
@@ -318,6 +320,7 @@ fn build_fixture_profile(root: &Path) -> Result<()> {
         "--enable-protocol=file,pipe,fd",
         "--enable-zlib",
         "--enable-demuxer=matroska,mov,wav,srt,nut,rawvideo,ffmetadata,image_png_pipe,image_jpeg_pipe,gif",
+        // The pcm_s16le configure component registers the s16le muxer.
         "--enable-muxer=matroska,mov,mp4,null,rawvideo,pcm_s16le,nut,wav,streamhash,framehash,image2pipe,srt,gif",
         "--enable-encoder=ffv1,mpeg4,pcm_s16le,pcm_f32le,pcm_f64le,rawvideo,png,mjpeg,gif",
         "--enable-decoder=ffv1,h264,mpeg4,pcm_s16le,pcm_f32le,subrip,wrapped_avframe,rawvideo,png,mjpeg,gif",

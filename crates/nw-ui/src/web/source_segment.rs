@@ -478,6 +478,7 @@ async fn play(
         })?
     };
     let visibility = {
+        let id = id.clone();
         let document = document.clone();
         let target: EventTarget = document.clone().unchecked_into();
         Listener::new(&target, "visibilitychange", move |_| {

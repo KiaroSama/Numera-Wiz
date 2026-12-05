@@ -433,7 +433,12 @@ fn demux(
                         if stream == 0 && end <= time.checked_sub(lateness)? {
                             return Ok::<_, DomainError>(true);
                         }
-                        senders[stream].send(packet).await.map_err(|_| cancelled())?;
+                        let capacity = senders[stream].reserve().await.map_err(|_| cancelled())?;
+                        let time = *clock.borrow_and_update();
+                        if stream == 0 && end <= time.checked_sub(lateness)? {
+                            return Ok(true);
+                        }
+                        capacity.send(packet);
                         return Ok(false);
                     }
                     clock.changed().await.map_err(|_| cancelled())?;

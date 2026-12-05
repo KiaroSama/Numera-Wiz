@@ -136,11 +136,17 @@ fn next_lease(
         (Some(Ready), Some(lease)) if lease.launcher_phase.is_some() && same_listener(lease) => {
             Some((Some(Ready), ordinary))
         }
-        (None, existing) => match existing.and_then(|lease| lease.launcher_phase) {
-            None => Some((None, ordinary)),
-            Some(Ready) if existing.is_some_and(same_listener) => Some((Some(Ready), ordinary)),
-            _ => None,
-        },
+        (None, Some(lease)) if lease.launcher_phase == Some(Ready) && same_listener(lease) => {
+            Some((Some(Ready), ordinary))
+        }
+        (None, existing)
+            if input.listener_id.is_none()
+                && existing.is_none_or(|lease| {
+                    lease.launcher_phase.is_none() && lease.listener_id.is_none()
+                }) =>
+        {
+            Some((None, ordinary))
+        }
         _ => None,
     }
 }

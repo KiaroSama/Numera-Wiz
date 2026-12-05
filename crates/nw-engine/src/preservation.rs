@@ -1,5 +1,6 @@
 //! Full packet reads use bounded record framing and per-stream incremental digests.
 mod codec;
+mod normalized_pcm;
 
 pub(super) use codec::verify_codec;
 use codec::{CodecChange, verify_codec_fields};
@@ -46,6 +47,7 @@ struct StreamDigest {
     last_end: Option<Rational>,
     irregular_clock: bool,
     missing_presentation: bool,
+    normalized_pcm: normalized_pcm::Clock,
 }
 
 impl StreamDigest {
@@ -56,6 +58,8 @@ impl StreamDigest {
                 .first
                 .zip(other.first)
                 .is_some_and(|(original, output)| original.0 == output.0)
+            && self.last_end.is_some()
+            && self.last_end == other.last_end
     }
 
     fn same_complete_presentation(&self, other: &Self) -> bool {
@@ -81,6 +85,7 @@ pub(super) struct ProbeRecords {
 struct Ledger {
     records: ProbeRecords,
     clocks: BTreeMap<u32, Rational>,
+    normalized_pcm: BTreeMap<u32, normalized_pcm::Layout>,
     streams: BTreeMap<u32, StreamDigest>,
     window: Option<TimeRange>,
     shift: Rational,
@@ -100,6 +105,7 @@ impl Ledger {
         Self {
             records: ProbeRecords::new(b"{\"packets\":["),
             clocks,
+            normalized_pcm: BTreeMap::new(),
             streams: BTreeMap::new(),
             window,
             shift: Rational::ZERO,
@@ -110,17 +116,19 @@ impl Ledger {
         let Self {
             records,
             clocks,
+            normalized_pcm,
             streams,
             window,
             shift,
         } = self;
         records.feed(bytes, |value| {
-            Self::packet(clocks, streams, *window, *shift, &value)
+            Self::packet(clocks, normalized_pcm, streams, *window, *shift, &value)
         })
     }
 
     fn packet(
         clocks: &BTreeMap<u32, Rational>,
+        normalized_pcm: &BTreeMap<u32, normalized_pcm::Layout>,
         streams: &mut BTreeMap<u32, StreamDigest>,
         window: Option<TimeRange>,
         shift: Rational,
@@ -171,6 +179,15 @@ impl Ledger {
         let bytes =
             serde_json::to_vec(&record).map_err(|_| invalid("Packet digest encoding failed"))?;
         let stream = streams.entry(index).or_default();
+        if let Some(&layout) = normalized_pcm.get(&index) {
+            stream.normalized_pcm.observe(
+                layout,
+                clock,
+                stream.bytes,
+                size,
+                (pts, dts, duration),
+            )?;
+        }
         if stream.packets == 0 {
             stream.first = pts.map(|pts| (pts, flags.starts_with('K')));
             stream.first_payload_sha256 = Some(hash[7..].to_owned());
@@ -587,9 +604,22 @@ pub(super) async fn verify(
         .iter()
         .zip(&plan.added_tracks)
         .map(|(path, input)| (*path, &input.source.probe));
+    let normalized = |index| {
+        plan.audio_normalization
+            .iter()
+            .any(|track| track.request.stream_index == index)
+    };
     let mut inputs = Vec::with_capacity(1 + additional_paths.len());
     for (index, (source_path, probe)) in std::iter::once(primary).chain(additional).enumerate() {
-        let ledger = Ledger::new(probe, plan.packet_cut)?;
+        let mut ledger = Ledger::new(probe, plan.packet_cut)?;
+        if index == 0 {
+            for track in &plan.audio_normalization {
+                let index = track.request.stream_index;
+                ledger
+                    .normalized_pcm
+                    .insert(index, normalized_pcm::Layout::for_stream(probe, index)?);
+            }
+        }
         let input = if let (
             0,
             PacketFiles::Held {
@@ -608,7 +638,15 @@ pub(super) async fn verify(
         }
         inputs.push((ledger, probe));
     }
-    let ledger = Ledger::new(observed, None)?;
+    let mut ledger = Ledger::new(observed, None)?;
+    for ((slot, stream), actual) in layout.clone().zip(&observed.streams) {
+        if slot == 0 && normalized(stream.index) {
+            ledger.normalized_pcm.insert(
+                actual.index,
+                normalized_pcm::Layout::for_stream(observed, actual.index)?,
+            );
+        }
+    }
     let input = match files {
         PacketFiles::Paths(output) => open_packet_input(output, &cancel).await?,
         PacketFiles::Held {
@@ -641,18 +679,13 @@ pub(super) async fn verify(
             crate::subtitle_burn::verify_picture(plan, observed, output_index)?;
             continue;
         }
-        if slot == 0
-            && plan
-                .audio_normalization
-                .iter()
-                .any(|track| track.request.stream_index == stream.index)
-        {
+        if slot == 0 && normalized(stream.index) {
             let samples_match = left
                 .zip(right)
                 .is_some_and(|(left, right)| left.same_normalized_pcm_extent(right));
             if !samples_match {
                 return Err(invalid(
-                    "Normalized PCM sample count or start differs from the original",
+                    "Normalized PCM sample count or original-clock extent differs",
                 ));
             }
             verify_codec(probe, stream.index, observed, output_index, &name)?;
@@ -746,19 +779,8 @@ mod tests {
 
     #[test]
     fn packet_clock_comparison_uses_exact_rationals() {
-        let mut source = StreamDigest {
-            bytes: 4,
-            ..Default::default()
-        };
-        let mut output = StreamDigest {
-            bytes: 4,
-            ..Default::default()
-        };
-        assert!(!source.same_normalized_pcm_extent(&output));
-        source.first = Some((Rational::ZERO, false));
-        assert!(!source.same_normalized_pcm_extent(&output));
-        output.first = Some((Rational::ZERO, true));
-        assert!(source.same_normalized_pcm_extent(&output));
+        packet_regressions::normalized_pcm_extent_requires_exact_end();
+        normalized_pcm::assert_packet_clock();
         assert_eq!(
             timestamp(&json!(9000), Rational::new(1, 90000).unwrap()).unwrap(),
             timestamp(&json!(100), Rational::new(1, 1000).unwrap()).unwrap()
