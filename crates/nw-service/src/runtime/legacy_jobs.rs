@@ -1,5 +1,5 @@
 //! Run and revoke accepted single-media jobs.
-use super::*;
+use super::{scheduler::DispatchOutcome, *};
 use nw_domain::media_execution::StoredJob;
 
 #[cfg(test)]
@@ -9,8 +9,10 @@ const FAIL_LEGACY_PERMISSION_READ: u64 = 32;
 #[cfg(test)]
 const FAIL_LEGACY_PATH_READ: u64 = 64;
 
+#[derive(Debug)]
 enum LegacyStartFailure {
     ReadUnavailable(DomainError),
+    Deferred,
     Rejected(DomainError),
 }
 
@@ -63,21 +65,33 @@ impl Service {
 
     fn start_legacy_job(&self, id: &str) -> std::result::Result<Option<Job>, LegacyStartFailure> {
         let _guard = self.mutation.lock().map_err(|_| lock_error())?;
-        #[cfg(test)]
-        self.dispatch_fault(FAIL_LEGACY_START_READ)
-            .map_err(LegacyStartFailure::from_read)?;
-        let StoredJob::Legacy(job) = self
-            .store
-            .inspect_execution(id)
-            .map_err(LegacyStartFailure::from_read)?
-        else {
-            return Err(DomainError::new("INVALID_RECORD", "Expected a legacy job").into());
-        };
-        if job.state.terminal() {
+        if self.require_fresh_execution().is_err() {
+            return Err(LegacyStartFailure::Deferred);
+        }
+        let checked = (|| -> std::result::Result<bool, LegacyStartFailure> {
+            #[cfg(test)]
+            self.dispatch_fault(FAIL_LEGACY_START_READ)
+                .map_err(LegacyStartFailure::from_read)?;
+            let StoredJob::Legacy(job) = self
+                .store
+                .inspect_execution(id)
+                .map_err(LegacyStartFailure::from_read)?
+            else {
+                return Err(DomainError::new("INVALID_RECORD", "Expected a legacy job").into());
+            };
+            if job.state.terminal() {
+                return Ok(false);
+            }
+            self.validate_legacy_start_authority(id, &job)
+                .map_err(LegacyStartFailure::from_read)?;
+            Ok(true)
+        })();
+        let _admission = self
+            .fresh_execution_admission()
+            .map_err(|_| LegacyStartFailure::Deferred)?;
+        if !checked? {
             return Ok(None);
         }
-        self.validate_legacy_start_authority(id, &job)
-            .map_err(LegacyStartFailure::from_read)?;
         // The transition may have committed if its write reports an error.
         Ok(Some(self.store.transition_job(
             id,
@@ -90,36 +104,29 @@ impl Service {
         self: &Arc<Self>,
         id: &str,
         token: &CancellationToken,
-    ) -> Result<Option<Job>> {
+    ) -> std::result::Result<Option<Job>, LegacyStartFailure> {
+        let cancelled = || DomainError::new("CANCELLED", "Legacy execution cancelled before start");
         let mut retry_read = true;
         loop {
+            if token.is_cancelled() {
+                return Err(cancelled().into());
+            }
             let start = self.clone();
             let job_id = id.to_owned();
             let attempt = tokio::task::spawn_blocking(move || start.start_legacy_job(&job_id))
                 .await
                 .map_err(|error| DomainError::new("WORKER_FAILED", error.to_string()))?;
             match attempt {
-                Ok(started) => return Ok(started),
-                Err(LegacyStartFailure::ReadUnavailable(error))
-                    if retry_read && !self.execution_quarantined.load(Ordering::Acquire) =>
-                {
+                Err(LegacyStartFailure::ReadUnavailable(error)) if retry_read => {
                     retry_read = false;
                     tracing::warn!(code=%error.code, job_id=%id, "Legacy job read unavailable before start");
                     tokio::select! {
                         biased;
-                        () = token.cancelled() => return Err(error),
+                        () = token.cancelled() => return Err(cancelled().into()),
                         () = tokio::time::sleep(scheduler::RETRY_DELAY) => {}
                     }
-                    if token.is_cancelled() || self.execution_quarantined.load(Ordering::Acquire) {
-                        return Err(error);
-                    }
                 }
-                Err(
-                    LegacyStartFailure::ReadUnavailable(error)
-                    | LegacyStartFailure::Rejected(error),
-                ) => {
-                    return Err(error);
-                }
+                outcome => return outcome,
             }
         }
     }
@@ -158,11 +165,19 @@ impl Service {
             FAIL_LEGACY_PERMISSION_READ | FAIL_LEGACY_PATH_READ,
             Ordering::Release,
         );
+        self.pending.fetch_add(1, Ordering::AcqRel);
         let exhausted = self
-            .start_legacy_with_read_retry(&queued.id, &cancel)
-            .await
-            .unwrap_err();
-        assert_eq!(exhausted.code, "STORAGE_ERROR");
+            .run_legacy_scheduled(
+                queued.id.clone(),
+                cancel.clone(),
+                false,
+                Pending(self.pending.clone()),
+            )
+            .await;
+        assert!(matches!(
+            exhausted,
+            DispatchOutcome::Deferred(Some(error)) if error.code == "STORAGE_ERROR"
+        ));
         assert_eq!(self.dispatch_faults.load(Ordering::Acquire), 0);
         assert_eq!(
             self.store.inspect_job(&queued.id).unwrap().state,
@@ -175,7 +190,10 @@ impl Service {
             .start_legacy_with_read_retry(&queued.id, &cancel)
             .await
             .unwrap_err();
-        assert_eq!(collision.code, "OUTPUT_COLLISION");
+        assert!(matches!(
+            collision,
+            LegacyStartFailure::Rejected(error) if error.code == "OUTPUT_COLLISION"
+        ));
         assert_eq!(
             std::fs::read(&queued.plan.output).unwrap().as_slice(),
             existing
@@ -191,7 +209,10 @@ impl Service {
             .start_legacy_with_read_retry(&queued.id, &cancel)
             .await
             .unwrap_err();
-        assert_eq!(denied.code, "PERMISSION_DENIED");
+        assert!(matches!(
+            denied,
+            LegacyStartFailure::Rejected(error) if error.code == "PERMISSION_DENIED"
+        ));
         assert_eq!(
             self.store.inspect_job(&queued.id).unwrap().state,
             JobState::Queued
@@ -205,7 +226,7 @@ impl Service {
         token: CancellationToken,
         required_nvidia: bool,
         pending: Pending,
-    ) -> bool {
+    ) -> DispatchOutcome {
         let service = self.clone();
         let late = required_nvidia
             .then(|| Arc::new(nw_platform::process::NvidiaLateSettlement::default()));
@@ -254,11 +275,20 @@ impl Service {
                 }
             }
             Ok(None) => Ok(()),
-            Err(error) => Err(error),
+            Err(LegacyStartFailure::Deferred) => return DispatchOutcome::Deferred(None),
+            Err(LegacyStartFailure::ReadUnavailable(error)) => {
+                return DispatchOutcome::Deferred(Some(error));
+            }
+            Err(LegacyStartFailure::Rejected(error)) => Err(error),
         };
-        service
+        if service
             .finish_legacy_outcome(id, required_nvidia, outcome, pending, late.as_deref())
             .await
+        {
+            DispatchOutcome::Quarantined
+        } else {
+            DispatchOutcome::Settled
+        }
     }
     async fn finish_legacy_outcome(
         self: &Arc<Self>,
@@ -275,14 +305,19 @@ impl Service {
                 .is_err_and(|error| error.code == "SESSION_SETTLEMENT_UNCERTAIN")
             && late.has_retained()
             && self.hold_late_nvidia_quarantine().await
-            && late.wait().await
         {
-            // The dispatcher retains its only permit until this exact job settles.
-            recovered = true;
-            outcome = Err(DomainError::new(
-                "PROCESS_FAILED",
-                "NVIDIA execution failed before late process settlement was confirmed",
-            ));
+            let failure = match late.wait().await {
+                Ok(true) => Some(DomainError::new(
+                    "PROCESS_FAILED",
+                    "NVIDIA execution failed before late process settlement was confirmed",
+                )),
+                Err(error) if error.code == "GPU_MARKER_CLEANUP_FAILED" => Some(error),
+                Ok(false) | Err(_) => None,
+            };
+            if let Some(error) = failure {
+                recovered = true;
+                outcome = Err(error);
+            }
         }
         let uncertain = outcome
             .as_ref()
@@ -291,7 +326,7 @@ impl Service {
             self.quarantine_execution_async().await;
         }
         let settled = self
-            .finish_joined_legacy(id, required_nvidia, outcome, uncertain, pending)
+            .finish_joined_legacy(id, required_nvidia, outcome, uncertain, pending, recovered)
             .await;
         if recovered {
             if !settled || !self.release_late_nvidia_quarantine().await {

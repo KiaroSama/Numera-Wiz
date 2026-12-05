@@ -317,9 +317,14 @@ pub(super) async fn run(
         assert_eq!(accepted["job_id"], repeated["job_id"]);
         let job = cli.completed(accepted["job_id"].as_str().unwrap()).await;
         assert_eq!(job["state"], "succeeded", "{job}");
-        assert_eq!(
-            std::fs::read(&media.source).unwrap(),
-            std::fs::read(output).unwrap()
+        assert_eq!(job["plan"]["hash"], plan["hash"]);
+        cleanup_parity::assert_copy(
+            media,
+            &serde_json::from_value(plan["resolution"].clone()).unwrap(),
+            plan["source_sha256"].as_str().unwrap(),
+            &output,
+            job["artifact"]["sha256"].as_str().unwrap(),
+            job["artifact"]["bytes"].as_str().unwrap(),
         );
         let artifact_id = format!("job-{}", accepted["job_id"].as_str().unwrap());
         let manifest = call!(

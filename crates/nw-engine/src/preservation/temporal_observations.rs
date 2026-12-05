@@ -323,12 +323,7 @@ pub(crate) async fn verify_avc_timing(
         .ok_or_else(|| invalid("Missing original or exported picture clock"))?;
     let picture = &plan.resolution.streams[0];
     let picture_count = if picture.codec == "ffv1" {
-        if input_picture.packets != output_picture.packets
-            || input_picture.first.is_none()
-            || output_picture.first.is_none()
-            || input_picture.presentation.clone().finalize()
-                != output_picture.presentation.clone().finalize()
-        {
+        if !input_picture.same_complete_presentation(output_picture) {
             return Err(invalid(
                 "AVC encoding changed the source frame presentation times",
             ));

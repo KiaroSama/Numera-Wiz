@@ -12,6 +12,8 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{collections::BTreeMap, fs, fs::File, io::Read, path::Path};
 
+#[path = "owner_case_inputs/lifecycle_review.rs"]
+pub(crate) mod lifecycle_review;
 #[path = "owner_case_inputs/packaged_nvdec.rs"]
 mod packaged_nvdec;
 pub(crate) use packaged_nvdec::binding as packaged_nvdec_binding;
@@ -56,6 +58,7 @@ enum Preparation {
 
 struct PreparedEncode {
     case: &'static str,
+    backend: &'static str,
     binding: Value,
     recipe: Value,
 }
@@ -76,6 +79,7 @@ impl PreparedEncode {
         });
         Ok(Self {
             case,
+            backend: "nvidia-nvenc",
             binding: json!({
                 "input_sha256":sha256(&serde_json::to_vec(&input)?),
                 "status":"owner_run_pending",
@@ -157,7 +161,7 @@ fn prepared_product_row<'a>(inputs: &'a Value, case: &str) -> Result<(&'a Value,
             );
             &preparation["case_scope"]
         }
-        Some(_) => anyhow::bail!("Unknown prepared owner product summary version"),
+        Some(_) | None => anyhow::bail!("Unknown prepared owner product summary version"),
     };
     ensure!(
         scope == "packaged_application",
@@ -414,6 +418,16 @@ fn build_preparation(
             .context("Missing unresolved owner case IDs")?
             .retain(|case| case != control.case_id);
     }
+    let cpu_input = &document["cpu_reference"]["input"];
+    if let Some(lifecycle) =
+        lifecycle_review::prepare(&policy, bundle, fixtures, cpu_input, summary_version)?
+    {
+        document["unresolved_product_input_ids"]
+            .as_array_mut()
+            .context("Missing unresolved owner case IDs")?
+            .retain(|case| case != lifecycle_review::CASE);
+        encode_products.push(lifecycle);
+    }
     document["product_plan_preparation"] =
         product_plan_preparation(&document, &policy, cases, &encode_products, summary_version)?;
     document[NATIVE_FRAME_INPUT] = native_frame_input(&document)?;
@@ -517,7 +531,7 @@ fn product_plan_preparation(
     }
     for prepared in encode_products {
         entries.push((
-            product_case(policy, prepared.case, "nvidia-nvenc")?,
+            product_case(policy, prepared.case, prepared.backend)?,
             &prepared.binding,
             Some(prepared.recipe.clone()),
         ));
@@ -734,6 +748,7 @@ pub(crate) fn verify(
             && !av1_review::CONTROLS
                 .iter()
                 .any(|control| control.present(&fixtures))
+            && fixtures.get(lifecycle_review::CORPUS_FIELD).is_none()
             && fixtures.get(PRODUCT_SUMMARY_EPOCH).is_none())
             || (document.get("product_plan_preparation").is_some()
                 && document.get(DESKTOP_CPU_INPUT).is_some()),

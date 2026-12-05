@@ -79,7 +79,12 @@ pub(super) fn open(
     })
 }
 
-pub(super) fn prepare(fixtures: &Path, candidate: &Value, expected: &str) -> Result<()> {
+pub(super) fn prepare(
+    fixtures: &Path,
+    candidate: &Value,
+    expected: &str,
+    contender_manifest: Option<&str>,
+) -> Result<()> {
     let root = fixtures
         .parent()
         .context("Missing preflight bundle directory")?;
@@ -89,12 +94,15 @@ pub(super) fn prepare(fixtures: &Path, candidate: &Value, expected: &str) -> Res
         "Candidate preflight policy differs from trusted source"
     );
     let manifest = proof_files::read_document(&fixtures.join("decode-fixtures.json"))?;
-    let bundle = json!({
+    let mut bundle = json!({
         "candidate_sha256":expected,
         "harness_sha256":proof_files::hash_file(&env::current_exe()?)?.1,
         "device_policy_sha256":proof_files::hash_bytes(&policy),
         "decode_fixtures_sha256":proof_files::hash_bytes(&manifest)
     });
+    if let Some(contender_manifest) = contender_manifest {
+        bundle["application_fixtures_sha256"] = json!(contender_manifest);
+    }
     let plan = owner_case_inputs::build(candidate, &bundle, &decode_json(&manifest)?)?;
     let bytes = owner_case_inputs::encode(&plan)?;
     let mut file = OpenOptions::new()

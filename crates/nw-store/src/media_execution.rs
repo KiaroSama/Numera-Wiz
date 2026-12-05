@@ -151,11 +151,19 @@ pub(crate) fn reserve_queue_room(
     Ok(())
 }
 
-/// Count first cancellations still owed to accepted MediaV1 jobs.
-pub(crate) fn pending_cancel_receipts(
+pub(crate) const MAX_CANCEL_ROWS_PER_MEDIA_JOB: u64 = 2;
+
+#[derive(Default)]
+pub(crate) struct PendingMediaCancellations {
+    pub receipts: usize,
+    pub records: u64,
+}
+
+/// Count records still owed to the first cancellation of each accepted media job.
+pub(crate) fn pending_media_cancellations(
     table: &impl ReadableTable<&'static str, &'static [u8]>,
-) -> Result<usize> {
-    let mut pending = 0;
+) -> Result<PendingMediaCancellations> {
+    let mut pending = PendingMediaCancellations::default();
     for (index, row) in table.range("job-queue/"..).map_err(storage)?.enumerate() {
         let (key, value) = row.map_err(storage)?;
         let Some(id) = key.value().strip_prefix("job-queue/") else {
@@ -167,30 +175,32 @@ pub(crate) fn pending_cancel_receipts(
                 "The media queue exceeds its bounds",
             ));
         }
+        let mismatch =
+            || DomainError::new("INVALID_RECORD", "The media queue does not match its job");
         let queue: QueueFact = decode(value.value())?;
-        if queue.schema_version != 1 {
-            continue;
-        }
-        let StoredJob::MediaV1(job) = read_job(table, id)? else {
-            return Err(DomainError::new(
-                "INVALID_RECORD",
-                "The MediaV1 queue does not match its job",
-            ));
+        let job = read_job(table, id)?;
+        let (schema, ticket, state, records) = match &job {
+            StoredJob::MediaV1(job) => (
+                1,
+                job.queue_ticket.as_str(),
+                job.state,
+                MAX_CANCEL_ROWS_PER_MEDIA_JOB,
+            ),
+            StoredJob::MediaV2(job) => (2, job.queue_ticket.as_str(), job.state, 1),
+            StoredJob::Legacy(_) => return Err(mismatch()),
         };
-        if queue.job_id != job.id || queue.ticket != job.queue_ticket {
-            return Err(DomainError::new(
-                "INVALID_RECORD",
-                "The MediaV1 queue does not match its job",
-            ));
+        if queue.schema_version != schema || queue.job_id != id || queue.ticket != ticket {
+            return Err(mismatch());
         }
         if matches!(
-            job.state,
+            state,
             MediaJobState::Queued
                 | MediaJobState::Preparing
                 | MediaJobState::Running
                 | MediaJobState::Verifying
         ) {
-            pending += 1;
+            pending.receipts += 1;
+            pending.records += records;
         }
     }
     Ok(pending)

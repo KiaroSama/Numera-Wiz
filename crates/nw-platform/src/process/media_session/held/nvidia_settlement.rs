@@ -104,14 +104,8 @@ impl Drop for Pending {
         } else {
             None
         };
-        // The user-wide reservation bounds this independent settlement
-        // worker. A spawn failure leaves the marker and quarantine intact.
-        if let Err(cause) = std::thread::Builder::new()
-            .name("nw-nvidia-settlement".into())
-            .spawn(move || phase.settle_late(proof))
-        {
-            tracing::error!(session = id.get(), %cause, "Could not start retained NVIDIA settlement");
-        }
+        let owner = phase.custody.reservation.cleanup_owner();
+        owner.defer(move || phase.settle_late(proof));
     }
 }
 
@@ -162,21 +156,19 @@ impl OwnedPhase {
         } else {
             reservation.release(&closed).map(drop)
         };
-        match removed {
-            Ok(()) => {
-                tracing::info!(session = id.get(), "Settled retained NVIDIA resources");
-                if registry_charge_released
-                    && charge_released
-                    && let Some(proof) = proof
-                {
-                    proof.prove();
-                }
-            }
+        match &removed {
+            Ok(()) => tracing::info!(session = id.get(), "Settled retained NVIDIA resources"),
             Err(cause) => tracing::error!(
                 session = id.get(),
                 code = %cause.code,
                 "NVIDIA process closed but its original marker could not be removed"
             ),
+        }
+        if registry_charge_released
+            && charge_released
+            && let Some(proof) = proof
+        {
+            proof.prove(removed);
         }
     }
 }

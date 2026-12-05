@@ -119,7 +119,6 @@ struct OutputPipe {
     connected: bool,
     ended: bool,
     cancel_sent: bool,
-    cancel_error: Option<u32>,
     sender: Option<tokio::sync::mpsc::Sender<Vec<u8>>>,
 }
 impl OutputPipe {
@@ -137,7 +136,6 @@ impl OutputPipe {
             connected: false,
             ended: false,
             cancel_sent: false,
-            cancel_error: None,
             sender: None,
         }
     }
@@ -228,17 +226,32 @@ impl OutputPipe {
         self.cancel_sent = false;
         Ok(())
     }
+    fn pump(&mut self, cancel: bool) -> Result<()> {
+        self.pump_with_cancel(cancel, Self::cancel_pending)
+    }
+
     #[expect(
         unsafe_code,
-        reason = "Cancel and poll only this owner's stable OVERLAPPED; no native storage is released before exact terminal completion"
+        reason = "Request cancellation only for the exact live retained pipe and its stable pending OVERLAPPED"
     )]
-    fn pump(&mut self, cancel: bool) -> Result<()> {
+    fn cancel_pending(&self) -> Result<Option<u32>> {
+        // SAFETY: this pipe, pending request, buffer and event stay retained.
+        let submitted = unsafe { CancelIoEx(self.pipe.raw()?, &self.storage.operation) } != 0;
+        Ok((!submitted).then(last_code))
+    }
+
+    #[expect(
+        unsafe_code,
+        reason = "Poll only this owner's stable OVERLAPPED; no native storage is released before exact terminal completion"
+    )]
+    fn pump_with_cancel(
+        &mut self,
+        cancel: bool,
+        cancel_pending: impl FnOnce(&Self) -> Result<Option<u32>>,
+    ) -> Result<()> {
         if self.pipe.absent() {
             self.sender.take();
             return Ok(());
-        }
-        if let Some(code) = self.cancel_error {
-            return Err(failure("CancelIoEx", code));
         }
         if self.phase == Phase::Unknown {
             return Err(error(
@@ -250,17 +263,15 @@ impl OutputPipe {
             .sender
             .as_ref()
             .is_some_and(tokio::sync::mpsc::Sender::is_closed);
-        let cancel = cancel || abandoned;
+        let cancel = cancel || abandoned || self.cancel_sent;
         if cancel && matches!(self.phase, Phase::Connect | Phase::Read) && !self.cancel_sent {
             self.cancel_sent = true;
-            // SAFETY: the exact operation, handle, buffer and private event are
-            // still retained; ERROR_NOT_FOUND is not itself completion proof.
-            if unsafe { CancelIoEx(self.pipe.raw()?, &self.storage.operation) } == 0 {
-                let code = last_code();
-                if code != ERROR_NOT_FOUND {
-                    self.cancel_error = Some(code);
-                    return Err(failure("CancelIoEx", code));
-                }
+            // A cancel submission error becomes the first failure, but does
+            // not prove that the original operation is still pending forever.
+            if let Some(code) = cancel_pending(self)?
+                && code != ERROR_NOT_FOUND
+            {
+                return Err(failure("CancelIoEx", code));
             }
         }
         if matches!(self.phase, Phase::Connect | Phase::Read) {

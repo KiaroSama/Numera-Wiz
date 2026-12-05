@@ -3,6 +3,10 @@ const LOG_TARGET: &str = module_path!();
 const PUBLIC_LISTENER_CONFLICT: &str = "PUBLIC_LISTENER_CONFLICT";
 const PUBLIC_LISTENER_BUSY: &str = "PUBLIC_LISTENER_BUSY";
 const PUBLIC_LAUNCHER_HEARTBEAT: Duration = Duration::from_secs(15);
+const PUBLIC_LEASE_DURATION: Duration = Duration::from_secs(90);
+const PUBLIC_LAUNCHER_STARTUP: Duration = Duration::from_secs(600);
+const PUBLIC_LAUNCHER_RETRY: Duration = Duration::from_secs(60);
+const PUBLIC_LAUNCHER_BACKOFF: Duration = Duration::from_millis(250);
 const PUBLIC_LISTENER_CONFLICT_PREFIX: &str = "A public listener is active at http://127.0.0.1:";
 const PUBLIC_LISTENER_CONFLICT_SUFFIX: &str = ". Close its sessions before changing the port";
 use crate::client::{OwnerRecord, registry_fingerprint};
@@ -28,7 +32,7 @@ use listener::PublicListener;
 use nw_domain::commands;
 use nw_service::{Context, Service};
 use response_body::ActiveBody;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     collections::HashMap,
@@ -50,7 +54,15 @@ struct Lease {
     principal: String,
     profile: Option<String>,
     public: bool,
+    listener_id: Option<uuid::Uuid>,
+    launcher_phase: Option<LauncherPhase>,
     expires: Instant,
+}
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+enum LauncherPhase {
+    Starting,
+    Ready,
 }
 pub struct Owner {
     service: Arc<Service>,
@@ -258,6 +270,47 @@ pub(crate) fn public_listener_conflict_endpoint(error: &nw_domain::DomainError) 
     Some(format!("http://127.0.0.1:{port}"))
 }
 
+fn listener_busy(error: &anyhow::Error) -> bool {
+    error
+        .downcast_ref::<nw_domain::DomainError>()
+        .is_some_and(|error| error.code == PUBLIC_LISTENER_BUSY)
+}
+
+async fn settle_public_launcher_phase(
+    client: &crate::client::NativeClient,
+    lease: &str,
+    listener_id: uuid::Uuid,
+    phase: LauncherPhase,
+    expires: tokio::time::Instant,
+) -> Result<()> {
+    let request =
+        json!({"id":lease,"public":true,"listener_id":listener_id,"launcher_phase":phase});
+    while tokio::time::Instant::now() < expires {
+        let result =
+            tokio::time::timeout_at(expires, client.internal("internal/lease", request.clone()))
+                .await;
+        if tokio::time::Instant::now() >= expires {
+            break;
+        }
+        match result {
+            Ok(Ok(_)) => return Ok(()),
+            Ok(Err(error)) if listener_busy(&error) => {
+                tokio::time::sleep_until(
+                    (tokio::time::Instant::now() + PUBLIC_LAUNCHER_BACKOFF).min(expires),
+                )
+                .await;
+            }
+            Ok(Err(error)) => return Err(error),
+            Err(_) => break,
+        }
+    }
+    Err(nw_domain::DomainError::new(
+        PUBLIC_LISTENER_BUSY,
+        "The startup listener lease did not settle within its deadline",
+    )
+    .into())
+}
+
 async fn maintain_public_launcher_lease(
     client: &crate::client::NativeClient,
     lease: &str,
@@ -288,14 +341,10 @@ async fn maintain_public_launcher_lease(
                 retry_until = None;
                 next_heartbeat = tokio::time::Instant::now() + PUBLIC_LAUNCHER_HEARTBEAT;
             }
-            Err(error)
-                if error
-                    .downcast_ref::<nw_domain::DomainError>()
-                    .is_some_and(|error| error.code == PUBLIC_LISTENER_BUSY) =>
-            {
-                let expires = *retry_until.get_or_insert(started + Duration::from_secs(60));
+            Err(error) if listener_busy(&error) => {
+                let expires = *retry_until.get_or_insert(started + PUBLIC_LAUNCHER_RETRY);
                 next_heartbeat =
-                    (tokio::time::Instant::now() + Duration::from_millis(250)).min(expires);
+                    (tokio::time::Instant::now() + PUBLIC_LAUNCHER_BACKOFF).min(expires);
             }
             Err(error) => return Err(error),
         }
@@ -345,6 +394,16 @@ async fn serve_browser_until(
             .as_str()
             .and_then(|id| uuid::Uuid::parse_str(id).ok())
             .context("Public listener identity missing")?;
+        let starting = tokio::time::Instant::now();
+        let setup_deadline = starting + PUBLIC_LAUNCHER_STARTUP;
+        settle_public_launcher_phase(
+            &client,
+            &lease,
+            listener_id,
+            LauncherPhase::Starting,
+            starting + PUBLIC_LAUNCHER_RETRY,
+        )
+        .await?;
         if let Some(token_file) = &token_file {
             if token_file.try_exists()? {
                 return Err(nw_domain::DomainError::new(
@@ -356,6 +415,7 @@ async fn serve_browser_until(
             let token = client.issue_public_credential_once(&profile, port).await?;
             crate::access::credential_file::publish(&client, token_file, &token).await?;
         }
+        let mut pairing_failed = false;
         if open_browser {
             let paired = async {
                 let paired = client
@@ -368,10 +428,28 @@ async fn serve_browser_until(
                 if token_file.is_none() {
                     return Err(error);
                 }
-                tracing::warn!(
-                    "Browser setup failed. The token file is ready and the scoped HTTP listener remains active."
-                );
+                pairing_failed = true;
             }
+        }
+        let handoff_deadline = (tokio::time::Instant::now() + PUBLIC_LAUNCHER_RETRY).min(setup_deadline);
+        if let Err(error) = settle_public_launcher_phase(
+            &client,
+            &lease,
+            listener_id,
+            LauncherPhase::Ready,
+            handoff_deadline,
+        )
+        .await
+        {
+            if token_file.is_some() {
+                tracing::warn!("The token file was written, but the scoped HTTP listener could not be confirmed ready.");
+            }
+            return Err(error);
+        }
+        if pairing_failed {
+            tracing::warn!(
+                "Browser setup failed. The token file is ready and the scoped HTTP listener remains active."
+            );
         }
         tracing::info!(endpoint=%endpoint["endpoint"],"Scoped HTTP API/MCP ready; credential omitted");
         maintain_public_launcher_lease(

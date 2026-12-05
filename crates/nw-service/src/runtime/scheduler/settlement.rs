@@ -224,7 +224,7 @@ impl Service {
         } else {
             JoinedKind::MediaV1
         };
-        self.finish_joined(id, kind, outcome, uncertain, pending)
+        self.finish_joined(id, kind, outcome, uncertain, pending, false)
             .await;
     }
 
@@ -235,6 +235,7 @@ impl Service {
         outcome: Result<()>,
         uncertain: bool,
         pending: Pending,
+        keep_native_close: bool,
     ) -> bool {
         self.finish_joined(
             id,
@@ -242,6 +243,7 @@ impl Service {
             outcome,
             uncertain,
             pending,
+            keep_native_close,
         )
         .await
     }
@@ -253,6 +255,7 @@ impl Service {
         outcome: Result<()>,
         uncertain: bool,
         pending: Pending,
+        keep_native_close: bool,
     ) -> bool {
         let entry = Arc::new(JoinedMediaSettlement {
             id,
@@ -274,7 +277,10 @@ impl Service {
             if let Err(error) = result {
                 tracing::error!(code=%error.code, job_id=%entry.id, "Joined execution settlement failed");
             }
-            if self.release_joined_worker(&entry, retry) {
+            // Keep the dispatcher permit and reversible owner gate with this
+            // exact proved closure while the same durable write is retryable.
+            let retain_here = retry && keep_native_close && !self.heavy.is_closed();
+            if !retain_here && self.release_joined_worker(&entry, retry) {
                 return settled;
             }
             tokio::time::sleep(delay).await;
@@ -308,6 +314,45 @@ impl Service {
         }
         let _ = self.events.send(entry.id.clone());
     }
+}
+
+#[cfg(test)]
+pub(super) async fn exercise_recoverable_nvidia_completion(service: &Arc<Service>, template: &Job) {
+    let mut job = template.clone();
+    job.id = Uuid::new_v4().to_string();
+    let key = named("job", &job.id).unwrap();
+    service.store.put(&key, &job).unwrap();
+    let permit = service.heavy.clone().acquire_owned().await.unwrap();
+    assert!(service.hold_late_nvidia_quarantine().await);
+    service
+        .dispatch_faults
+        .store(FAIL_LEGACY_SETTLEMENT, Ordering::Release);
+    service.pending.fetch_add(1, Ordering::AcqRel);
+    let failure = DomainError::new("PROCESS_FAILED", "Exact joined native failure fixture");
+    assert!(
+        service
+            .finish_joined_legacy(
+                job.id.clone(),
+                true,
+                Err(failure),
+                false,
+                Pending(service.pending.clone()),
+                true,
+            )
+            .await
+    );
+    assert_eq!(service.dispatch_faults.load(Ordering::Acquire), 0);
+    assert_eq!(
+        service.store.inspect_job(&job.id).unwrap().state,
+        JobState::Failed
+    );
+    assert!(!service.has_joined_media_settlement(&job.id).unwrap());
+    assert!(service.execution_quarantined.load(Ordering::Acquire));
+    assert!(!service.heavy.is_closed());
+    assert!(service.release_late_nvidia_quarantine().await);
+    drop(permit);
+    assert!(service.heavy.try_acquire().is_ok());
+    service.store.remove(&key).unwrap();
 }
 
 #[cfg(test)]

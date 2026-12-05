@@ -3,7 +3,7 @@ pub(super) use crate::preflight_contract::{HEIGHT, WIDTH};
 use crate::{
     owner_case_inputs::{
         COMPACT_PRODUCT_SUMMARY, PRODUCT_SUMMARY_EPOCH, av1_review, hevc_main8_review,
-        hevc_main10_review,
+        hevc_main10_review, lifecycle_review,
     },
     preflight_contract::{DECODE_CASES, FRAMES},
     windows::{hash_bytes, hash_file, read_document, run, run_app},
@@ -263,6 +263,7 @@ pub(super) async fn prepare(
     ffprobe: &Path,
     output: &Path,
     candidate: &str,
+    contender_manifest: Option<&str>,
 ) -> Result<()> {
     let mut fixtures = Vec::with_capacity(CASES.len());
     let mut hevc_main8_proof = None;
@@ -378,6 +379,10 @@ pub(super) async fn prepare(
     for (control, proof) in av1_review::CONTROLS.into_iter().zip(av1_proofs) {
         manifest[control.corpus_field] = proof.context("Missing the candidate AV1 CPU mirror")?;
         manifest[control.product_epoch] = json!(av1_review::PRODUCT_VERSION);
+    }
+    if let Some(contender_manifest) = contender_manifest {
+        manifest[lifecycle_review::CORPUS_FIELD] =
+            lifecycle_review::corpus_record(contender_manifest)?;
     }
     fs::write(
         output.join("decode-fixtures.json"),

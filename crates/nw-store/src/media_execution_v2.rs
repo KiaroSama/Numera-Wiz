@@ -336,13 +336,9 @@ impl Store {
                     current_authority(&table, &plan, &originals, &authority)?;
                     failure.is_none()
                 }
-                (
-                    MediaJobState::Queued
-                    | MediaJobState::Preparing
-                    | MediaJobState::Running
-                    | MediaJobState::Verifying,
-                    MediaJobState::Cancelling,
-                ) => failure.is_none(),
+                (MediaJobState::Running | MediaJobState::Verifying, MediaJobState::Cancelling) => {
+                    failure.is_none()
+                }
                 (
                     MediaJobState::Queued
                     | MediaJobState::Preparing
@@ -390,7 +386,8 @@ impl Store {
                 ));
             }
             if !job.state.terminal() && job.state != MediaJobState::Cancelling {
-                let state = if job.state == MediaJobState::Queued {
+                let state = if matches!(job.state, MediaJobState::Queued | MediaJobState::Preparing)
+                {
                     MediaJobState::Cancelled
                 } else {
                     MediaJobState::Cancelling
@@ -437,6 +434,7 @@ impl Store {
             }
             domain::hash(&publication.identity.sha256)?;
             let key = format!("publication/{id}/{}", domain::MEDIA_OUTPUT_ARTIFACT);
+            save_state(&mut table, &mut job, MediaJobState::Publishing)?;
             record_quota(&table, &key)?;
             if table
                 .insert(key.as_str(), encode(publication)?.as_slice())
@@ -447,7 +445,6 @@ impl Store {
                     "Mixed output already has a durable publication fence",
                 ));
             }
-            save_state(&mut table, &mut job, MediaJobState::Publishing)?;
         }
         write.commit().map_err(storage)
     }

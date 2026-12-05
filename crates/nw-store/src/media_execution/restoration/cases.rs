@@ -18,6 +18,8 @@ use nw_domain::{
 use redb::ReadableTableMetadata;
 use serde_json::json;
 
+mod media_v2;
+
 const HEADER: &[u8] = b"media-header";
 const ENTITY: &[u8] = b"media-sequence";
 
@@ -350,7 +352,51 @@ pub(crate) fn exercise_media_v1_continuity() {
     let ended_read = store.db.begin_read().unwrap();
     let ended = ended_read.open_table(RECORDS).unwrap();
     validate_queue_removal(&queued_before, &ended, &queued.id).unwrap();
+    reject_cancel_regression(&store, &path);
     exercise_cancel_capacity();
+    media_v2::exercise_cancel_capacity();
+}
+
+fn reject_cancel_regression(store: &Store, output: &std::path::Path) {
+    let (queued, accepted) = accepted_gap_fixture(store, output);
+    seed_accepted_snapshot(store, &queued, &accepted);
+    store
+        .update_media_job(&queued.id, |job| {
+            job.state = MediaJobState::Preparing;
+            Ok(())
+        })
+        .unwrap();
+    let mut request = Request::query("jobs.cancel", json!({"id":queued.id}));
+    request.replay_scope = Some(store.issue_scope(&queued.creator, 103).unwrap());
+    request.idempotency_key = Some("restore-v1-cancelling".into());
+    let response = store
+        .cancel_media_with_clock(&queued.creator, &request, &queued.id, || Ok(104))
+        .unwrap();
+    assert_eq!(response.result.unwrap()["state"], "cancelling");
+    let old_read = store.db.begin_read().unwrap();
+    let old_table = old_read.open_table(RECORDS).unwrap();
+    let old = accepted_job(&old_table, &queued.id).unwrap();
+    let mut regressed = queued.clone();
+    regressed.revision = (domain::exact(&old.revision).unwrap() + 1).to_string();
+    seed_accepted_snapshot(store, &regressed, &accepted);
+    let read = store.db.begin_read().unwrap();
+    let table = read.open_table(RECORDS).unwrap();
+    let marker = format!("cancel/{}", old.id);
+    let before_marker = old_table.get(marker.as_str()).unwrap().unwrap();
+    let after_marker = table.get(marker.as_str()).unwrap().unwrap();
+    assert_eq!(before_marker.value(), after_marker.value());
+    assert_eq!(
+        validate_job_transition(
+            &old_table,
+            &table,
+            &old.id,
+            &encode(&old).unwrap(),
+            &encode(&regressed).unwrap()
+        )
+        .unwrap_err()
+        .code,
+        "RESTORATION_REFUSED"
+    );
 }
 
 fn exercise_cancel_capacity() {

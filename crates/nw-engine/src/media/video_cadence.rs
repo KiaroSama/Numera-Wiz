@@ -95,16 +95,18 @@ fn exceeded() -> DomainError {
 
 impl ClockRows {
     fn feed(&mut self, bytes: &[u8], index: u32) -> Result<()> {
+        let mut row = std::mem::take(&mut self.row);
         for &byte in bytes {
             if byte == b'\n' {
-                let row = std::mem::take(&mut self.row);
                 self.accept(&row, index)?;
-            } else if self.row.len() < 256 {
-                self.row.push(byte);
+                row.clear();
+            } else if row.len() < 256 {
+                row.push(byte);
             } else {
                 return Err(malformed());
             }
         }
+        self.row = row;
         Ok(())
     }
 

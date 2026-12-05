@@ -1,5 +1,6 @@
 //! Bounded records, replay-first acceptance and atomic execution journals.
 mod batch_records;
+mod internal_batch;
 pub(crate) mod legacy_cancel;
 mod legacy_fence;
 pub(crate) mod legacy_reservation;
@@ -13,7 +14,6 @@ use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 
 const GENERATION_RECORD_LIMIT: u64 = 49_000;
-const MEDIA_V1_CANCEL_ROWS: u64 = 2;
 const PUBLICATION_RECORD_LIMIT: usize = 4096;
 
 fn valid_key(key: &str) -> Result<()> {
@@ -34,16 +34,18 @@ pub(crate) fn record_quota(
         return Ok(());
     }
     let records = table.len().map_err(storage)?;
-    let maximum_reserved = MEDIA_V1_CANCEL_ROWS * nw_domain::media_execution::MAX_QUEUE as u64;
+    use crate::media_execution::{
+        MAX_CANCEL_ROWS_PER_MEDIA_JOB, PendingMediaCancellations, pending_media_cancellations,
+    };
+    let maximum_reserved =
+        MAX_CANCEL_ROWS_PER_MEDIA_JOB * nw_domain::media_execution::MAX_QUEUE as u64;
     let pending_media =
         if key.starts_with("receipt/") || records >= GENERATION_RECORD_LIMIT - maximum_reserved {
-            crate::media_execution::pending_cancel_receipts(table)?
+            pending_media_cancellations(table)?
         } else {
-            0
+            PendingMediaCancellations::default()
         };
-    if records.saturating_add(MEDIA_V1_CANCEL_ROWS * pending_media as u64)
-        >= GENERATION_RECORD_LIMIT
-    {
+    if records.saturating_add(pending_media.records) >= GENERATION_RECORD_LIMIT {
         return Err(DomainError::new(
             "RESOURCE_LIMIT",
             "Generation record headroom exhausted",
@@ -94,7 +96,7 @@ pub(crate) fn record_quota(
     ] {
         if key.starts_with(prefix) {
             let mut count = if prefix == "receipt/" {
-                legacy_cancel::pending_count(table)? + pending_media
+                legacy_cancel::pending_count(table)? + pending_media.receipts
             } else {
                 0
             };
@@ -293,7 +295,7 @@ impl Store {
         self.internal_batch(&[(key.into(), serde_json::to_value(value).map_err(storage)?)])
     }
     pub fn internal_batch(&self, records: &[(String, Value)]) -> Result<()> {
-        self.write_internal_batch(records, 64)
+        self.write_internal_batch(records, 64, None)
     }
     pub fn retain_media_batch_review(
         &self,
@@ -336,35 +338,7 @@ impl Store {
             format!("batch-plan/{}", batch.id),
             serde_json::to_value(batch).map_err(storage)?,
         ));
-        self.write_internal_batch(&records, MAX_BATCH_ITEMS + 1)
-    }
-    fn write_internal_batch(&self, records: &[(String, Value)], limit: usize) -> Result<()> {
-        if records.len() > limit {
-            return Err(DomainError::new(
-                "RESOURCE_LIMIT",
-                "Transaction record budget exceeded",
-            ));
-        }
-        let write = if records
-            .iter()
-            .all(|(key, _)| key.starts_with("credential/"))
-        {
-            self.db.begin_control_write()
-        } else {
-            self.db.begin_write()
-        }
-        .map_err(storage)?;
-        {
-            let mut table = write.open_table(RECORDS).map_err(storage)?;
-            for (key, value) in records {
-                valid_key(key)?;
-                record_quota(&table, key)?;
-                table
-                    .insert(key.as_str(), encode(value)?.as_slice())
-                    .map_err(storage)?;
-            }
-        }
-        write.commit().map_err(storage)
+        self.write_internal_batch(&records, MAX_BATCH_ITEMS + 1, None)
     }
     pub(super) fn replay_key(
         &self,

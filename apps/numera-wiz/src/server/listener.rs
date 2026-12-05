@@ -1,5 +1,7 @@
 //! Public sessions own their listener independently of background/private work.
 use super::*;
+#[cfg(test)]
+mod launcher_startup;
 pub(super) struct PublicListener {
     pub id: uuid::Uuid,
     pub port: u16,
@@ -18,10 +20,15 @@ impl Owner {
         let Ok(mut active) = self.public.try_lock() else {
             return Ok(());
         };
-        let busy = self.public_active.load(Ordering::Acquire) != 0
-            || leases.values().any(|lease| lease.public);
         if let Some(listener) = active.as_ref()
-            && idle_elapsed(&listener.last_used, Instant::now(), busy)
+            && idle_elapsed(
+                &listener.last_used,
+                Instant::now(),
+                self.public_active.load(Ordering::Acquire) != 0
+                    || leases.values().any(|lease| {
+                        lease.public && lease.listener_id.is_none_or(|id| id == listener.id)
+                    }),
+            )
         {
             let listener = active.take().expect("selected listener");
             listener.stop.cancel();
@@ -509,6 +516,7 @@ mod tests {
                 listener.last_used.clone(),
             )
         };
+        launcher_startup::exercise(&owner, &client, listener_id).await;
         let held_public = owner.public.lock().await;
         tokio::time::timeout(Duration::from_secs(5), reap(&owner))
             .await

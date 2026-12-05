@@ -1,4 +1,5 @@
 //! Hosted proof of the WDDM worker's inherited process authority and closure.
+use super::super::{OutputPipe, Phase};
 use super::{Handle, OwnedChild, Result, error, failure, last_code};
 use std::{
     ffi::OsStr,
@@ -10,7 +11,10 @@ use std::{
 };
 use tokio::io::AsyncReadExt;
 use windows_sys::Win32::{
-    Foundation::{DuplicateHandle, HANDLE_FLAG_INHERIT, SetHandleInformation, WAIT_TIMEOUT},
+    Foundation::{
+        DuplicateHandle, ERROR_ACCESS_DENIED, HANDLE_FLAG_INHERIT, SetHandleInformation,
+        WAIT_TIMEOUT,
+    },
     System::Threading::{CreateEventW, EVENT_MODIFY_STATE, GetCurrentProcess, WaitForSingleObject},
 };
 
@@ -84,6 +88,7 @@ pub(in crate::process::media_session) fn custody_cases() {
         .build()
         .unwrap()
         .block_on(async {
+            exercise_failed_output_cancel().await.unwrap();
             let mut cancelled = ManuallyDrop::new(OwnedChild::new());
             let cause = cancelled
                 .launch(&program, &["sleep".into()], &|| {
@@ -115,6 +120,55 @@ pub(in crate::process::media_session) fn custody_cases() {
             assert!(source_closed.unwrap().is_some());
             result.unwrap();
         });
+}
+
+async fn exercise_failed_output_cancel() -> Result<()> {
+    let mut output = ManuallyDrop::new(OutputPipe::new());
+    let observed = async {
+        let reader = output.prepare(&uuid::Uuid::new_v4().simple().to_string(), 0)?;
+        let end = Instant::now() + DEADLINE;
+        loop {
+            output.pump(false)?;
+            if output.phase == Phase::Read {
+                break;
+            }
+            if Instant::now() >= end {
+                return Err(error(
+                    "CUSTODY_FIXTURE_TIMEOUT",
+                    "An exact native read did not start",
+                ));
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let failed = output
+            .pump_with_cancel(true, |_| Ok(Some(ERROR_ACCESS_DENIED)))
+            .expect_err("The injected cancellation submission must fail");
+        assert_eq!(failed.code, "SESSION_NATIVE_FAILED");
+        assert!(output.phase == Phase::Read && !output.settled());
+        Ok(reader)
+    }
+    .await;
+    let writer = output.writer.close();
+    let end = Instant::now() + DEADLINE;
+    while !output.settled() && Instant::now() < end {
+        // Writer closure completes the exact read even though the cancellation
+        // request failed. The output still owns the original OVERLAPPED.
+        output.pump(observed.is_err())?;
+        if !output.settled() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+    let settled = output.settled();
+    if settled {
+        drop(ManuallyDrop::into_inner(output));
+    }
+    writer?;
+    drop(observed?);
+    assert!(
+        settled,
+        "The original overlapped read did not settle after writer closure"
+    );
+    Ok(())
 }
 
 async fn exercise(program: &Path, source: &mut OwnedChild, worker: &mut OwnedChild) -> Result<()> {

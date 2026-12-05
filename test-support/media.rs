@@ -27,6 +27,10 @@ pub fn rules() -> CleanIntent {
     }
 }
 pub async fn generate() -> Media {
+    generate_with_output_flags(&[]).await
+}
+
+pub async fn generate_with_output_flags(flags: &[&str]) -> Media {
     assert_eq!(std::env::var("GITHUB_ACTIONS").as_deref(), Ok("true"));
     let bin = PathBuf::from(std::env::var_os("NW_FIXTURE_COMPONENTS").expect("CI component path"));
     let directory = tempfile::tempdir().unwrap();
@@ -73,6 +77,7 @@ pub async fn generate() -> Media {
     ]
     .map(str::to_owned)
     .to_vec();
+    args.extend(flags.iter().map(|flag| (*flag).to_owned()));
     args.push(source.to_str().unwrap().into());
     nw_platform::process::run(
         &bin.join("ffmpeg"),

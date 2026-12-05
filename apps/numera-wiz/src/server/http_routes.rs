@@ -4,9 +4,9 @@ use axum::routing::get;
 use rmcp::transport::streamable_http_server::{
     StreamableHttpServerConfig, StreamableHttpService, session::local::LocalSessionManager,
 };
-use serde::Serialize;
-
+mod leases;
 mod scoped_auth;
+use leases::lease;
 
 const HTTP_PREFLIGHT_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -17,15 +17,6 @@ struct Auth {
     origin: String,
     public_idle: Option<Arc<SyncMutex<Instant>>>,
     listener_stop: CancellationToken,
-}
-#[derive(Deserialize, Serialize)]
-struct LeaseInput {
-    id: String,
-    #[serde(default)]
-    release: bool,
-    #[serde(default)]
-    public: bool,
-    listener_id: Option<uuid::Uuid>,
 }
 #[derive(Deserialize)]
 struct PublicInput {
@@ -403,93 +394,6 @@ async fn dispatch(
         ),
     }
 }
-async fn lease(
-    State(owner): State<Arc<Owner>>,
-    axum::Extension(context): axum::Extension<Context>,
-    axum::Extension(purpose): axum::Extension<PublicRoute>,
-    Json(input): Json<LeaseInput>,
-) -> Response {
-    if owner.service.client_lease_allowed(&context).is_err() {
-        return failure(
-            StatusCode::FORBIDDEN,
-            "PERMISSION_DENIED",
-            "Profile does not admit editor-client leases",
-        );
-    }
-    let Ok(id) = uuid::Uuid::parse_str(&input.id) else {
-        return failure(
-            StatusCode::BAD_REQUEST,
-            "VALIDATION_ERROR",
-            "Client lease ID must be a UUID",
-        );
-    };
-    let id = id.to_string();
-    if input.listener_id.is_some()
-        && (purpose.0 || context.profile.is_some() || !input.public || input.release)
-    {
-        return failure(
-            StatusCode::BAD_REQUEST,
-            "VALIDATION_ERROR",
-            "A listener identity requires a native public launcher renewal",
-        );
-    }
-    let mut leases = owner.leases.lock().await;
-    // Keep the generation guard through the lease update. A credential
-    // worker can hold the public lock while private admission needs leases.
-    let _listener = if let Some(listener_id) = input.listener_id {
-        let Ok(listener) = owner.public.try_lock() else {
-            return failure(
-                StatusCode::CONFLICT,
-                PUBLIC_LISTENER_BUSY,
-                "The public listener is busy. Retry the same launcher renewal.",
-            );
-        };
-        if !listener
-            .as_ref()
-            .is_some_and(|listener| listener.id == listener_id && !listener.stop.is_cancelled())
-        {
-            return failure(
-                StatusCode::CONFLICT,
-                "PUBLIC_LISTENER_EXPIRED",
-                "The public listener ended. Restart the launcher to issue a fresh credential.",
-            );
-        }
-        Some(listener)
-    } else {
-        None
-    };
-    leases.retain(|_, lease| lease.expires > Instant::now());
-    if let Some(lease) = leases.get(&id)
-        && lease.principal != context.principal
-    {
-        return failure(
-            StatusCode::FORBIDDEN,
-            "PERMISSION_DENIED",
-            "Another principal owns this lease",
-        );
-    }
-    if input.release {
-        leases.remove(&id);
-    } else {
-        if leases.len() >= 64 && !leases.contains_key(&id) {
-            return failure(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "RESOURCE_LIMIT",
-                "Client lease budget reached",
-            );
-        }
-        leases.insert(
-            id,
-            Lease {
-                principal: context.principal,
-                profile: context.profile,
-                public: purpose.0 || input.public,
-                expires: Instant::now() + Duration::from_secs(90),
-            },
-        );
-    }
-    Json(json!({"ok":true,"expires_in_seconds":90})).into_response()
-}
 async fn health(State(owner): State<Arc<Owner>>) -> Json<Value> {
     Json(
         json!({"product":"Numera Wiz","epoch":owner.record.epoch,"root_id":owner.record.root_id,"build":owner.record.build,"registry":owner.record.registry,"ui_source":crate::web_assets::UI_SOURCE}),
@@ -524,12 +428,16 @@ pub(super) async fn credential(
                 "Enable the selected listener before issuing its credential",
             );
         }
-        match owner.service.credential_for_origin_bound(
+        match owner.service.credential_for_origin_bound_before(
             &input.profile,
             input.port.map(|port| format!("http://127.0.0.1:{port}")),
             input.expected_principal.as_deref(),
+            expires.into_std(),
         ) {
             Ok((bearer, identity)) => Json(json!({"bearer":bearer,"principal":identity.principal,"profile":identity.profile,"expires_in_seconds":28800})).into_response(),
+            Err(error) if error.code == "REQUEST_TIMEOUT" => {
+                (StatusCode::REQUEST_TIMEOUT, Json(json!({"error":error}))).into_response()
+            }
             Err(error) => (StatusCode::FORBIDDEN, Json(json!({"error":error}))).into_response(),
         }
     })

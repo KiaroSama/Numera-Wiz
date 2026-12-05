@@ -1,8 +1,9 @@
 //! User-wide reservation for one controlled NVIDIA invocation at a time.
+mod acquisition;
 #[cfg(test)]
 mod cancellation_fixture;
+mod cleanup;
 mod preparation;
-use super::{contended, namespace, open_lock};
 use crate::{
     files::{DirectoryStamp, SourceStamp},
     process::ClosedSession,
@@ -14,6 +15,7 @@ pub(crate) use cancellation_fixture::run_cancellation_fixture_child;
 use cancellation_fixture::{
     exercise_active_cancellation, exercise_decode_lifecycle, exercise_settled_failure,
 };
+use cleanup::CleanupOwner;
 use nw_domain::{
     DomainError, Result, avc_export::NvidiaBinding, preview::nvdec, projects::validate_id,
 };
@@ -211,70 +213,14 @@ pub struct NvidiaReservation {
     stamp: SourceStamp,
     record: Vec<u8>,
     scope: Scope,
+    cleanup: CleanupOwner,
     // Keep the user-wide lock until the other retained handles have closed.
     _guard: fs::File,
 }
 
 impl NvidiaReservation {
-    /// A fixed, private OS-user slot covers separate Numera Wiz data roots.
-    /// A surviving marker blocks all new GPU submissions even after a crash.
-    pub fn acquire(request: NvidiaReservationRequest, cancel: &CancellationToken) -> Result<Self> {
-        Self::acquire_in_directory(request, cancel, &namespace().map_err(unavailable)?)
-    }
-
-    fn acquire_in_directory(
-        request: NvidiaReservationRequest,
-        cancel: &CancellationToken,
-        path: &Path,
-    ) -> Result<Self> {
-        let (scope, record) = request.into_record()?;
-        let directory = DirectoryStamp::capture_resolved(path).map_err(unavailable)?;
-        let guard =
-            open_lock(&directory.path().join("nvidia-device-v1.guard")).map_err(unavailable)?;
-        fs2::FileExt::try_lock_exclusive(&guard).map_err(|error| {
-            if contended(&error) {
-                let mut busy = DomainError::new(
-                    "GPU_DEVICE_BUSY",
-                    "Another Numera Wiz owner is using the NVIDIA reservation",
-                );
-                busy.retryable = true;
-                busy
-            } else {
-                unavailable(error)
-            }
-        })?;
-        if cancel.is_cancelled() {
-            return Err(DomainError::new(
-                "CANCELLED",
-                "NVIDIA reservation cancelled before preparing a process",
-            ));
-        }
-        directory.revalidate().map_err(unavailable)?;
-        let marker = directory.path().join("nvidia-device-v1.active");
-        match marker.symlink_metadata() {
-            Ok(_) => {
-                return Err(uncertain(
-                    "A prior NVIDIA reservation still needs closure proof",
-                ));
-            }
-            Err(problem) if problem.kind() == std::io::ErrorKind::NotFound => {}
-            Err(problem) => return Err(unavailable(problem)),
-        }
-        security::write_private(&marker, &record, false).map_err(uncertain)?;
-        let stamp = SourceStamp::capture_resolved(&marker).map_err(uncertain)?;
-        if security::read_private(&marker, MAX_RECORD_BYTES).map_err(uncertain)? != record {
-            return Err(uncertain(
-                "NVIDIA reservation record changed during creation",
-            ));
-        }
-        Ok(Self {
-            directory,
-            marker,
-            stamp,
-            record,
-            scope,
-            _guard: guard,
-        })
+    pub(crate) fn cleanup_owner(&self) -> CleanupOwner {
+        self.cleanup.clone()
     }
 
     pub(crate) fn matches_invocation(
@@ -347,35 +293,40 @@ impl NvidiaReservation {
     /// The caller supplies closure from the same newly admitted seekable session.
     /// Dropping this reservation always preserves its durable active record.
     pub(crate) fn release(self, closed: &ClosedSession) -> Result<Option<ClosureIdentity>> {
-        if closed.child_spawned()
-            && !(closed.child_reaped()
-                && closed.outputs_joined()
-                && closed.namespace_cleaned()
-                && closed.coordinator_joined())
+        if !closed.namespace_cleaned()
+            || (closed.child_spawned()
+                && !(closed.child_reaped()
+                    && closed.outputs_joined()
+                    && closed.coordinator_joined()))
         {
             return Err(uncertain(
                 "The native NVIDIA session has an incomplete closure receipt",
             ));
         }
-        Ok(match self.remove_verified_marker()? {
-            Scope::Encode {
-                job_id,
-                plan_sha256,
-                ..
-            } => Some(ClosureIdentity::Encode {
-                job_id,
-                plan_sha256,
-            }),
-            Scope::DecodePreview {
-                observation_id,
-                graph_sha256,
-                ..
-            } => Some(ClosureIdentity::DecodePreview {
-                observation_id,
-                graph_sha256,
-            }),
-            Scope::CapabilityProbe { .. } => None,
-        })
+        Ok(
+            match self
+                .remove_verified_marker()
+                .map_err(marker_cleanup_failed)?
+            {
+                Scope::Encode {
+                    job_id,
+                    plan_sha256,
+                    ..
+                } => Some(ClosureIdentity::Encode {
+                    job_id,
+                    plan_sha256,
+                }),
+                Scope::DecodePreview {
+                    observation_id,
+                    graph_sha256,
+                    ..
+                } => Some(ClosureIdentity::DecodePreview {
+                    observation_id,
+                    graph_sha256,
+                }),
+                Scope::CapabilityProbe { .. } => None,
+            },
+        )
     }
 
     /// Remove the same reservation after a proven native failure before reader dispatch.
@@ -383,8 +334,9 @@ impl NvidiaReservation {
         if !closed.failed_before_output_dispatch() {
             return Err(uncertain("The native NVIDIA start failure did not settle"));
         }
-        self.remove_verified_marker()?;
-        Ok(())
+        self.remove_verified_marker()
+            .map(drop)
+            .map_err(marker_cleanup_failed)
     }
 
     fn remove_verified_marker(self) -> Result<Scope> {
@@ -429,6 +381,16 @@ impl NvidiaReservation {
         }
         self.stamp.revalidate().map_err(uncertain)
     }
+}
+
+fn marker_cleanup_failed(cause: DomainError) -> DomainError {
+    DomainError::new(
+        "GPU_MARKER_CLEANUP_FAILED",
+        format!(
+            "Native execution settled but the NVIDIA marker could not be removed: {}",
+            cause.message
+        ),
+    )
 }
 
 fn unavailable(error: impl std::fmt::Display) -> DomainError {
@@ -625,6 +587,7 @@ pub(crate) fn reservation_cases(device: &str) {
         |path| NvidiaReservation::acquire_in_directory(identity(root_b), &token, path),
         &token,
     );
+    acquisition::exercise_cleanup_start_failure(&temp, identity(root_b), &token);
     exercise_marker_retry(&temp, identity(root_b), &token);
     exercise_native_closure(&temp, identity(root_b), &token);
     exercise_active_cancellation(&temp, identity(root_b), &token);

@@ -39,8 +39,12 @@ namespace and preserves the two unrelated files. The same journey records
 two software FFV1 stages and zero GPU preparations during a forced component
 refresh and CPU-only MPEG4 review. The report checks the
 raw archive from the exact successful main CI attempt and records separate
-inputs and receipt digests for each case. `D6-J01`, Windows and owner GPU
-qualification still require their own evidence.
+inputs and receipt digests for each case. The job prepares the two required
+case keys and input digests from the candidate manifest, the pinned Annex A
+and the fixture sources before it reads the observations. Both observed rows
+must match the corresponding required case. The job keeps the requirements
+in `numera-protected-required-capability-cases`. `D6-J01`, Windows and owner
+GPU qualification still require their own evidence.
 
 The candidate run retains `numera-client-track-lanes` after the exact Chrome
 and packaged Linux X11 jobs pass. It checks five acknowledged edit and undo
@@ -78,7 +82,7 @@ pixel fidelity bounds. The owner harness and protected importer both verify
 the prepared inputs before relying on the resulting receipt. The runtime
 command plan has a separate digest.
 
-The current bundle records 13 prepared inputs under `product_plan_preparation`.
+The current bundle records 14 prepared inputs under `product_plan_preparation`.
 They cover desktop startup with a CPU baseline, a standalone CPU reference,
 required-GPU refusal, five first-frame NVDEC routes, and fixed H.264, HEVC Main8,
 HEVC Main10, and AV1 Main at 8 and 10 bits for NVENC. The NVDEC inputs bind
@@ -87,7 +91,12 @@ reviewed graph and strict decode settings for H.264 8-bit, HEVC Main 8-bit,
 HEVC Main 10 and AV1 Main at 8 and 10 bits. The V2 summary stores the shared
 scope and `owner_run_pending` status once while retaining each case ID and
 input digest. The 16 KiB archive limit covers both formats. The manifest lists
-the eight remaining inputs under `unresolved_product_input_ids`.
+the seven remaining inputs under `unresolved_product_input_ids`.
+
+The lifecycle preparation binds the exact long contender manifest and the
+fixed short H.264 source to the existing owner contention, cancellation and
+re-admission recipe. It issues one pending input. Actual GPU execution and
+its protected report remain separate.
 
 Both AV1 Main recipes use a test qindex of 128. The packaged CPU fixtures
 verify each depth's independently decoded horizontal mirror on all six

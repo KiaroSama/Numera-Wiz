@@ -3,6 +3,7 @@ use super::*;
 
 mod legacy_publication;
 mod queue_admission;
+mod timed_credential_grant;
 pub(super) use legacy_publication::additive_policy_revisions_preserve_accepted_work_but_revocation_blocks_the_atomic_fence;
 use nw_domain::{
     commands::CommandRef,
@@ -50,6 +51,7 @@ pub(super) fn scope_issuance_samples_time_after_waiting_for_the_writer() {
             .issued_at,
         "80"
     );
+    timed_credential_grant::exercise(&store);
     assert!(
         store
             .verify_scope(&token, "writer-time-fixture", 79)

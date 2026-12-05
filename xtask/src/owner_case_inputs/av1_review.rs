@@ -21,7 +21,7 @@ pub(crate) struct Control {
     pub(crate) corpus_field: &'static str,
     pub(crate) product_epoch: &'static str,
     pub(crate) preview_profile: Profile,
-    pub(super) case_id: &'static str,
+    pub(crate) case_id: &'static str,
     proof_scope: &'static str,
     recipe_scope: &'static str,
     encoder_profile: NvencProfile,
@@ -128,27 +128,7 @@ pub(super) fn prepare_product(
     let mut settings = packaged_nvenc::settings(None);
     settings["codec"] = json!(VideoCodec::Av1);
     settings["compute"]["profile"] = json!(profile);
-    let mut pairs = packaged_nvenc::REQUIRED_ARGUMENTS
-        .iter()
-        .filter_map(|pair| match *pair {
-            ["-c:0", "h264"] => Some(["-c:0", "libdav1d"]),
-            ["-c:v", "h264_nvenc"] => Some(["-c:v", "av1_nvenc"]),
-            ["-profile:v" | "-qp", _] => None,
-            other => Some(other),
-        })
-        .map(|pair| pair.map(str::to_owned))
-        .collect::<Vec<_>>();
-    let qindex = QINDEX.to_string();
-    pairs.extend(
-        [
-            ["-b:v", "0"],
-            ["-highbitdepth", "0"],
-            ["-init_qpI", qindex.as_str()],
-            ["-init_qpP", qindex.as_str()],
-            ["-init_qpB", qindex.as_str()],
-        ]
-        .map(|pair| pair.map(str::to_owned)),
-    );
+    let pairs = reviewed_argument_pairs(control);
     let recipe = json!({
         "command":{"id":"media.encode","version":1},"settings":settings,
         "device_selection":"verified_owner_nvidia_device","reviewed_argument_pairs":pairs,
@@ -177,4 +157,35 @@ pub(super) fn prepare_product(
         &binding,
         recipe,
     )
+}
+
+pub(crate) fn reviewed_argument_pairs(control: Control) -> Vec<[String; 2]> {
+    let surface = control.preview_profile.decoded_surface();
+    let upload = format!(
+        "hflip,setsar=1/1:max=65535,format={},hwupload",
+        surface.download_pixel_format()
+    );
+    let mut pairs = packaged_nvenc::REQUIRED_ARGUMENTS
+        .iter()
+        .filter_map(|pair| match *pair {
+            ["-c:0", "h264"] => Some(["-c:0", "libdav1d"]),
+            ["-c:v", "h264_nvenc"] => Some(["-c:v", "av1_nvenc"]),
+            ["-profile:v" | "-qp", _] => None,
+            ["-filter:v", _] => Some(["-filter:v", upload.as_str()]),
+            other => Some(other),
+        })
+        .map(|pair| pair.map(str::to_owned))
+        .collect::<Vec<_>>();
+    let qindex = QINDEX.to_string();
+    pairs.extend(
+        [
+            ["-b:v", "0"],
+            ["-highbitdepth", "0"],
+            ["-init_qpI", qindex.as_str()],
+            ["-init_qpP", qindex.as_str()],
+            ["-init_qpB", qindex.as_str()],
+        ]
+        .map(|pair| pair.map(str::to_owned)),
+    );
+    pairs
 }

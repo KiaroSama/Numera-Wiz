@@ -73,6 +73,8 @@ pub const MIXED_FILTERS: &[&str] = &[
 pub struct StagedMixedInput {
     stage: tempfile::NamedTempFile,
     original: SourceStamp,
+    source_identity: FileIdentity,
+    source_probe_sha256: String,
     identity: FileIdentity,
     asset_id: String,
     stream_indices: Vec<u32>,
@@ -174,6 +176,12 @@ fn invalid(message: &'static str) -> DomainError {
     DomainError::new("INVALID_PLAN", message)
 }
 
+fn source_probe_sha256(asset: &Asset) -> Result<String> {
+    let encoded =
+        serde_json::to_vec(&asset.probe).map_err(|_| invalid("Cannot encode original probe"))?;
+    Ok(nw_domain::projects::hash(&encoded))
+}
+
 fn uncertain(error: &DomainError) -> bool {
     matches!(
         error.code.as_str(),
@@ -255,21 +263,33 @@ impl Engine {
                 .enumerate()
             {
                 let key = (input, ordinal);
-                let Some(&required) = requests.whole.get(&key) else {
-                    if let Some(windows) = requests.windows.get(&key) {
-                        let window_cadences = self
-                            .picture_window_cadences(
-                                (asset, stream),
-                                (stage, ordinal),
-                                windows,
-                                &remaining,
-                                cancel,
-                            )
-                            .await?;
-                        clocks.windows.extend(window_cadences);
+                let mut fallback = false;
+                if let Some(windows) = requests.windows.get(&key) {
+                    match self
+                        .picture_window_cadences(
+                            (asset, stream),
+                            (stage, ordinal),
+                            windows,
+                            &remaining,
+                            cancel,
+                        )
+                        .await
+                    {
+                        Ok(window_cadences) => clocks.windows.extend(window_cadences),
+                        Err(error)
+                            if error.code == "UNSUPPORTED_SOURCE_CLOCK"
+                                && requests.fallback_to_whole.contains(&key) =>
+                        {
+                            fallback = true;
+                        }
+                        Err(error) => return Err(error),
                     }
+                }
+                let whole = requests.whole.get(&key).copied();
+                if !fallback && whole.is_none() {
                     continue;
-                };
+                }
+                let required = fallback || whole.unwrap_or(false);
                 let budget = remaining()?;
                 let probe_budget = if required {
                     budget
@@ -371,6 +391,18 @@ async fn validate_staged_inputs(
     }
     for (asset, stage) in assets.iter().zip(staged) {
         let streams = sources.iter().filter(|stream| stream.asset_id == asset.id);
+        if stage.source_identity != asset.identity
+            || stage.source_probe_sha256 != source_probe_sha256(asset)?
+            || streams.clone().any(|stream| {
+                stream.content_sha256 != stage.source_identity.sha256
+                    || stream.probe_sha256 != stage.source_probe_sha256
+            })
+        {
+            return Err(DomainError::new(
+                "SOURCE_CHANGED",
+                "Normalized picture belongs to a different registered source or probe",
+            ));
+        }
         if asset.id != stage.asset_id
             || stage.clock != StageClock::choose(streams.clone())?
             || !streams
@@ -547,8 +579,11 @@ impl Engine {
         let first = streams
             .first()
             .ok_or_else(|| invalid("Mixed source has no reviewed streams"))?;
+        let source_probe_sha256 = source_probe_sha256(asset)?;
         if streams.iter().any(|stream| {
-            stream.asset_id != asset.id || stream.content_sha256 != asset.identity.sha256
+            stream.asset_id != asset.id
+                || stream.content_sha256 != asset.identity.sha256
+                || stream.probe_sha256 != source_probe_sha256
         }) || streams
             .windows(2)
             .any(|pair| pair[0].stream_index >= pair[1].stream_index)
@@ -563,9 +598,13 @@ impl Engine {
             nw_domain::projects::TrackKind::Video => nw_domain::mux::StreamKind::Video,
             nw_domain::projects::TrackKind::Audio => nw_domain::mux::StreamKind::Audio,
         };
-        let admission::RegisteredInput { input, source, .. } =
-            admission::registered_stream(asset, source, first.stream_index, kind, cancel.clone())
-                .await?;
+        let admission::RegisteredInput {
+            input,
+            source,
+            expected: source_identity,
+            ..
+        } = admission::registered_stream(asset, source, first.stream_index, kind, cancel.clone())
+            .await?;
         workspace.revalidate()?;
         let stage = tempfile::Builder::new()
             .prefix(".numera-owned-mixed-input-")
@@ -662,6 +701,8 @@ impl Engine {
             Ok(StagedMixedInput {
                 stage,
                 original: source,
+                source_identity,
+                source_probe_sha256,
                 identity,
                 asset_id,
                 stream_indices,

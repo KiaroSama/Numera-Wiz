@@ -225,7 +225,11 @@ pub async fn verify(cli: &Cli, media: &fixture::Media, scope: &str) {
     assert_eq!(split_result["result"]["revision"], "5");
     let (replay, exit) = cli.human(&split).await;
     assert_eq!(exit, 0, "{replay}");
-    assert_eq!(split_result["receipt_id"], replay["receipt_id"]);
+    let receipt = split_result["receipt_id"]
+        .as_str()
+        .filter(|id| !id.is_empty())
+        .expect("Caption split must return a receipt ID");
+    assert_eq!(replay["receipt_id"].as_str(), Some(receipt));
     split[21] = "split-caption-stale";
     let (rejected, exit) = cli.human(&split).await;
     assert_ne!(exit, 0, "{rejected}");

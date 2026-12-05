@@ -135,6 +135,20 @@ pub(crate) fn validate_job(
     check_fence(table, &accepted_job(table, id)?)
 }
 
+// Restoration can skip intermediate commits, but it cannot reverse a durable lifecycle edge.
+fn reachable(old: MediaJobState, new: MediaJobState) -> bool {
+    use MediaJobState::*;
+    match old {
+        Queued => true,
+        Preparing => new != Queued,
+        Running => !matches!(new, Queued | Preparing),
+        Verifying => !matches!(new, Queued | Preparing | Running),
+        Cancelling => matches!(new, Cancelling | Cancelled | Failed | Interrupted),
+        Publishing => matches!(new, Publishing | Succeeded | Interrupted),
+        Succeeded | Failed | Cancelled | Interrupted => false,
+    }
+}
+
 fn advanced_job(
     before: &impl ReadableTable<&'static str, &'static [u8]>,
     current: &impl ReadableTable<&'static str, &'static [u8]>,
@@ -142,7 +156,7 @@ fn advanced_job(
 ) -> Result<MediaJobV1> {
     let old = accepted_job(before, id)?;
     let new = accepted_job(current, id)?;
-    if old.state.terminal()
+    if !reachable(old.state, new.state)
         || domain::exact(&new.revision)? <= domain::exact(&old.revision)?
         || old.creator != new.creator
         || old.plan_id != new.plan_id

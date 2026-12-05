@@ -141,6 +141,14 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
+      - name: Retain the required hosted capability cases
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: numera-protected-required-capability-cases
+          path: ${{ runner.temp }}/numera-protected-package-intake/required-capability-cases.json
+          if-no-files-found: error
+          retention-days: 30
+
   owner-preflight-bundle:
     needs: identify
     environment: owner-qualification
@@ -350,8 +358,9 @@ jobs:
           @(
             '### Owner GPU preflight command'
             ''
-            'After this run succeeds, copy the full block into PowerShell 7 on the owner PC.'
-            'If this run fails, dispatch the candidate workflow again on the same main commit with the same candidate run ID. Use the command from the new successful run.'
+            'After the owner-preflight-bundle job succeeds and the run finishes, copy the full block into PowerShell 7 on the owner PC. A separate fixture job may have failed.'
+            'For a transient failure or an expired owner bundle with retained candidate inputs, dispatch the candidate workflow again on the same main commit with the same candidate run ID.'
+            'If the pinned CI fixture artifacts expired, use a complete successful main CI attempt with retained artifacts to assemble a fresh initial-release candidate with publish=false. Dispatch the candidate workflow with that new run ID.'
             ''
             '```powershell'
             $command

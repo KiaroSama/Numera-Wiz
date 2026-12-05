@@ -1,5 +1,6 @@
 //! Apply scoped owner authorization and credential lifetime.
 use super::*;
+use std::time::Instant;
 
 impl Service {
     pub fn owner(&self) -> Context {
@@ -267,8 +268,36 @@ impl Service {
         origin: Option<String>,
         expected_principal: Option<&str>,
     ) -> Result<(String, Context)> {
+        self.issue_scoped_credential(name, origin, expected_principal, None)
+    }
+    pub fn credential_for_origin_bound_before(
+        &self,
+        name: &str,
+        origin: Option<String>,
+        expected_principal: Option<&str>,
+        expires: Instant,
+    ) -> Result<(String, Context)> {
+        self.issue_scoped_credential(name, origin, expected_principal, Some(expires))
+    }
+    fn issue_scoped_credential(
+        &self,
+        name: &str,
+        origin: Option<String>,
+        expected_principal: Option<&str>,
+        expires: Option<Instant>,
+    ) -> Result<(String, Context)> {
         let _admission = self.ordinary_admission()?;
         let _guard = self.credentials.lock().map_err(|_| lock_error())?;
+        let check_deadline = || {
+            if expires.is_some_and(|deadline| Instant::now() >= deadline) {
+                return Err(DomainError::new(
+                    "REQUEST_TIMEOUT",
+                    "Bounded request deadline exceeded",
+                ));
+            }
+            Ok(())
+        };
+        check_deadline()?;
         let context = self.profile_context(name)?;
         if expected_principal.is_some_and(|principal| principal != context.principal) {
             return Err(DomainError::new(
@@ -290,6 +319,7 @@ impl Service {
                 live += 1;
             }
         }
+        check_deadline()?;
         if live >= 32 {
             return Err(DomainError::new(
                 "RESOURCE_LIMIT",
@@ -301,20 +331,24 @@ impl Service {
             "credential/{}",
             hex::encode(Sha256::digest(token.as_bytes()))
         );
-        self.store.put(
-            &key,
-            &Credential {
-                context: context.clone(),
-                epoch: self.epoch.clone(),
-                expires: now.checked_add(8 * 3600).ok_or_else(|| {
-                    DomainError::new("RESOURCE_LIMIT", "Credential clock range exhausted")
-                })?,
-                last_active: now,
-                audience: self.origin_generation(origin.as_deref())?,
-                origin,
-                revoked: false,
-            },
-        )?;
+        let credential = Credential {
+            context: context.clone(),
+            epoch: self.epoch.clone(),
+            expires: now.checked_add(8 * 3600).ok_or_else(|| {
+                DomainError::new("RESOURCE_LIMIT", "Credential clock range exhausted")
+            })?,
+            last_active: now,
+            audience: self.origin_generation(origin.as_deref())?,
+            origin,
+            revoked: false,
+        };
+        check_deadline()?;
+        if let Some(expires) = expires {
+            self.store
+                .put_credential_before(&key, &credential, expires)?;
+        } else {
+            self.store.put(&key, &credential)?;
+        }
         Ok((token, context))
     }
 }

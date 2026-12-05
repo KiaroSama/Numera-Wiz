@@ -420,25 +420,28 @@ mod windows {
         );
         let bin = admitted_components(&candidate, &state, &report)?;
         fs::create_dir(&output)?;
+        let contender_manifest = application_contender::prepare_optional(
+            &bin,
+            contender.as_deref(),
+            &expected,
+            &candidate.manifest,
+            &report,
+        )
+        .await?;
         decode::prepare(
             &bin.join("ffmpeg.exe"),
             &bin.join("ffprobe.exe"),
             &output.canonicalize()?,
             &expected,
+            contender_manifest.as_deref(),
         )
         .await?;
-        case_inputs::prepare(&output, &candidate.manifest, &expected)?;
-        if let Some(contender) = contender {
-            fs::create_dir(&contender)?;
-            application_contender::prepare(
-                &bin,
-                &contender.canonicalize()?,
-                &expected,
-                &candidate.manifest,
-                &report,
-            )
-            .await?;
-        }
+        case_inputs::prepare(
+            &output,
+            &candidate.manifest,
+            &expected,
+            contender_manifest.as_deref(),
+        )?;
         Ok(())
     }
 

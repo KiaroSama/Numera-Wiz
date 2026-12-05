@@ -105,13 +105,28 @@ fn verify_clock(probe: &Value) -> Result<Value> {
     }))
 }
 
-pub(super) async fn prepare(
+pub(super) async fn prepare_optional(
+    bin: &Path,
+    root: Option<&Path>,
+    candidate_sha256: &str,
+    candidate: &Value,
+    capabilities: &CapabilityReport,
+) -> Result<Option<String>> {
+    let Some(root) = root else { return Ok(None) };
+    fs::create_dir(root)?;
+    let root = root.canonicalize()?;
+    prepare(bin, &root, candidate_sha256, candidate, capabilities)
+        .await
+        .map(Some)
+}
+
+async fn prepare(
     bin: &Path,
     root: &Path,
     candidate_sha256: &str,
     candidate: &Value,
     capabilities: &CapabilityReport,
-) -> Result<()> {
+) -> Result<String> {
     let input = root.join(FIXTURE);
     let input_name = input
         .to_str()
@@ -153,8 +168,9 @@ pub(super) async fn prepare(
         "The contender source or its candidate media component changed during preparation"
     );
     let recipe_sha256 = hash_bytes(&serde_json::to_vec(RECIPE)?);
+    let manifest = root.join("owner-application-fixtures.json");
     write_report(
-        &root.join("owner-application-fixtures.json"),
+        &manifest,
         &json!({
             "schema_version": 1,
             "scope": "hosted_cpu_prepared_packaged_nvenc_contender",
@@ -169,7 +185,8 @@ pub(super) async fn prepare(
                 "stream": expected_stream, "clock": clock,
             },
         }),
-    )
+    )?;
+    Ok(hash_file(&manifest)?.1)
 }
 
 pub(super) struct Contender {

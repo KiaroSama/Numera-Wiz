@@ -6,6 +6,7 @@ use std::time::Duration;
 
 #[cfg(test)]
 mod cold_launch_cases;
+mod dispatch_loop;
 #[cfg(test)]
 mod recovery_cases;
 mod settlement;
@@ -14,6 +15,12 @@ pub(super) use settlement::JoinedMediaSettlement;
 pub(super) const RETRY_DELAY: Duration = Duration::from_millis(50);
 const MAX_RETRY_DELAY: Duration = Duration::from_secs(1);
 const RECOVERY_ACTIVE: u64 = 1;
+
+pub(super) enum DispatchOutcome {
+    Settled,
+    Deferred(Option<DomainError>),
+    Quarantined,
+}
 
 pub(super) enum MediaDispatch {
     Completed,
@@ -346,125 +353,6 @@ impl Service {
         }
         Ok(())
     }
-
-    pub(super) fn start_dispatcher(
-        service: &Arc<Self>,
-        mut receiver: tokio::sync::mpsc::Receiver<String>,
-    ) {
-        let weak = Arc::downgrade(service);
-        tokio::spawn(async move {
-            while let Some(id) = receiver.recv().await {
-                let Some(service) = weak.upgrade() else {
-                    break;
-                };
-                let pending = Pending(service.pending.clone());
-                let token = match service.cancellations.lock() {
-                    Ok(tokens) => tokens.get(&id).cloned(),
-                    Err(_) => None,
-                };
-                let Some(token) = token else {
-                    continue;
-                };
-                let permit = match service.heavy.clone().acquire_owned().await {
-                    Ok(permit) => permit,
-                    Err(_) => break,
-                };
-                let inspect = service.clone();
-                let job_id = id.clone();
-                let inspected = tokio::task::spawn_blocking(move || {
-                    #[cfg(test)]
-                    inspect.dispatch_fault(FAIL_INSPECTION)?;
-                    let job = inspect.store.inspect_execution(&job_id)?;
-                    if job.id() != job_id {
-                        return Err(DomainError::new(
-                            "INVALID_RECORD",
-                            "Dispatch job identity differs from its queue key",
-                        ));
-                    }
-                    Ok(job)
-                })
-                .await
-                .map_err(|error| DomainError::new("WORKER_FAILED", error.to_string()))
-                .flatten();
-                let kind = match inspected {
-                    Ok(job) => job,
-                    Err(error) => {
-                        if let Ok(mut tokens) = service.cancellations.lock() {
-                            tokens.remove(&id);
-                        }
-                        tracing::error!(code=%error.code, job_id=%id, "Retained queued job failed closed during dispatch");
-                        drop(permit);
-                        drop(pending);
-                        if recovery_retryable(&error) {
-                            service.request_dispatch_recovery();
-                        }
-                        continue;
-                    }
-                };
-                let mixed = matches!(&kind, StoredJob::MediaV2(_));
-                match kind {
-                    StoredJob::Legacy(job) => {
-                        let required_nvidia = nvidia::required_device(&job.plan).is_some();
-                        if service
-                            .with_dispatch_launch_admission(service.run_legacy_scheduled(
-                                id,
-                                token,
-                                required_nvidia,
-                                pending,
-                            ))
-                            .await
-                        {
-                            permit.forget();
-                            break;
-                        }
-                    }
-                    StoredJob::MediaV1(_) | StoredJob::MediaV2(_) => {
-                        let outcome = service
-                            .with_dispatch_launch_admission(async {
-                                if mixed {
-                                    service.run_mixed_job(&id, token).await
-                                } else {
-                                    service.run_media_job(&id, token).await
-                                }
-                            })
-                            .await;
-                        let outcome = match outcome {
-                            Ok(MediaDispatch::Deferred) => {
-                                if let Ok(mut tokens) = service.cancellations.lock() {
-                                    tokens.remove(&id);
-                                }
-                                break;
-                            }
-                            Ok(MediaDispatch::RetryRead(error)) => {
-                                if let Ok(mut tokens) = service.cancellations.lock() {
-                                    tokens.remove(&id);
-                                }
-                                tracing::warn!(code=%error.code, job_id=%id, "Media read unavailable before preparation");
-                                drop(permit);
-                                drop(pending);
-                                tokio::time::sleep(RETRY_DELAY).await;
-                                service.request_dispatch_recovery();
-                                continue;
-                            }
-                            Ok(MediaDispatch::Completed) => Ok(()),
-                            Err(error) => Err(error),
-                        };
-                        let uncertain = outcome.as_ref().is_err_and(process_lifetime_uncertain);
-                        if uncertain {
-                            service.quarantine_execution_async().await;
-                            permit.forget();
-                        }
-                        service
-                            .finish_joined_media(id, mixed, outcome, uncertain, pending)
-                            .await;
-                        if uncertain {
-                            break;
-                        }
-                    }
-                }
-            }
-        });
-    }
 }
 
 #[cfg(test)]
@@ -615,6 +503,37 @@ async fn exercise_live_queue_recovery() {
     let running = job("live-runner", JobState::Running);
     let queued = job("retained-queued", JobState::Queued);
     service.exercise_legacy_start_reads(&queued, &profile).await;
+    settlement::exercise_recoverable_nvidia_completion(&service, &running).await;
+    let held = job("temporary-hold-dispatch", JobState::Queued);
+    let held_key = named("job", &held.id).unwrap();
+    service.store.put(&held_key, &held).unwrap();
+    assert!(service.hold_late_nvidia_quarantine().await);
+    service.schedule(held.id.clone()).unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while service.pending.load(Ordering::Acquire) != 0 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(!service.dispatcher.is_closed());
+    assert_eq!(
+        service.store.inspect_job(&held.id).unwrap().state,
+        JobState::Queued
+    );
+    assert!(service.release_late_nvidia_quarantine().await);
+    let mut resumed = service.events.subscribe();
+    service.request_dispatch_recovery();
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(5), resumed.recv())
+            .await
+            .unwrap()
+            .unwrap(),
+        held.id
+    );
+    let committed = service.store.inspect_job(&held.id).unwrap();
+    assert_eq!(committed.error.unwrap().code, "PERMISSION_DENIED");
+    service.store.remove(&held_key).unwrap();
     let mut events = service.events.subscribe();
     {
         let _guard = service.mutation.lock().unwrap();

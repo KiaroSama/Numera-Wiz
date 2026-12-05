@@ -1,5 +1,5 @@
 //! Retain the original reservation worker when its foreground wait ends.
-use super::{NvidiaReservation, NvidiaReservationRequest, uncertain};
+use super::{NvidiaReservation, NvidiaReservationRequest, marker_cleanup_failed, uncertain};
 use nw_domain::Result;
 use std::time::Duration;
 use tokio::{runtime::Handle, task::JoinHandle};
@@ -18,7 +18,9 @@ impl NvidiaReservation {
     }
 
     pub(crate) fn discard_unsubmitted(self) -> Result<()> {
-        self.remove_verified_marker().map(|_| ())
+        self.remove_verified_marker()
+            .map(drop)
+            .map_err(marker_cleanup_failed)
     }
 }
 

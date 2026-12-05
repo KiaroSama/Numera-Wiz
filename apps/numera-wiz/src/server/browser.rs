@@ -288,6 +288,13 @@ pub(super) async fn launch(url: &str) -> anyhow::Result<()> {
 mod media_fixture;
 
 #[cfg(all(test, feature = "embedded-web"))]
+use media_fixture as fixture;
+
+#[cfg(all(test, feature = "embedded-web"))]
+#[path = "../../../../test-support/cleanup_parity.rs"]
+mod cleanup_parity;
+
+#[cfg(all(test, feature = "embedded-web"))]
 #[path = "browser_project_journey.rs"]
 mod project_journey;
 

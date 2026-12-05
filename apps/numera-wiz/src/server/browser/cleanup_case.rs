@@ -1,6 +1,6 @@
 //! Drive file intake, plan review and the genuine Chrome OS Save As interaction.
 use super::{
-    media_fixture,
+    cleanup_parity, media_fixture,
     project_journey::{REVIEW_CLEANUP_BUTTON, SELECTION_REPORT_BUTTON},
     test_harness::{Fixture, browser_click, driver},
 };
@@ -391,9 +391,14 @@ pub(super) async fn run(
         .artifact
         .as_ref()
         .expect("A verified published artifact is required");
-    assert_eq!(
-        std::fs::read(&artifact.path).unwrap(),
-        std::fs::read(&media.source).unwrap()
+    assert_eq!(job.plan.source.id, asset.id);
+    cleanup_parity::assert_copy(
+        media,
+        &job.plan.resolution,
+        &job.plan.source.identity.sha256,
+        Path::new(&artifact.path),
+        &artifact.sha256,
+        &artifact.bytes,
     );
     std::fs::write(directory.join("media-output.json"),serde_json::to_vec_pretty(&json!({"job_id":job.id,"plan_hash":job.plan.hash,"state":job.state,"artifact":artifact,"verification":job.verification,"oracle":"Full independent source/output byte equality after actual shared UI file selection, review and Run"})).unwrap()).unwrap();
     tokio::time::sleep(Duration::from_millis(1200)).await;

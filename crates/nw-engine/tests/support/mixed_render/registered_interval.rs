@@ -87,7 +87,7 @@ pub(super) async fn exercise(
             previous,
             request,
             token,
-            (&source, "25/1"),
+            (&source, "25/1", true),
             cases,
         )
         .await;
@@ -101,18 +101,24 @@ async fn exercise_cases(
     previous: &MediaPlanV2,
     request: &RenderContractV2,
     token: &CancellationToken,
-    (source, expected_rate): (&Path, &str),
+    (source, expected_rate, large): (&Path, &str, bool),
     cases: &[SampleCase<'_>],
 ) {
     let asset = engine
         .register(source.to_path_buf(), "fixture".into(), token.clone())
         .await
         .unwrap();
-    assert!(asset.identity.bytes.parse::<u64>().unwrap() > 8 * 1024 * 1024);
+    assert_eq!(
+        asset.identity.bytes.parse::<u64>().unwrap() > 8 * 1024 * 1024,
+        large
+    );
     assert_eq!(
         asset.probe.stream_details[&0]["r_frame_rate"],
         expected_rate
     );
+    if !large {
+        assert_eq!(asset.probe.stream_details[&0]["avg_frame_rate"], "1000/1");
+    }
     let mut capture = previous.payload.capture.clone();
     capture.tracks.truncate(1);
     capture.tracks[0].clips.truncate(1);
@@ -134,7 +140,7 @@ async fn exercise_cases(
         )
         .await
         .unwrap();
-    for &(rate, first, speed, expected) in cases {
+    for (case, &(rate, first, speed, expected)) in cases.iter().enumerate() {
         let mut capture = capture.clone();
         let count = if expected.is_empty() {
             1
@@ -172,6 +178,40 @@ async fn exercise_cases(
             },
         )
         .unwrap();
+        if !large && case == 0 {
+            let mut alternate = asset.clone();
+            alternate
+                .probe
+                .verification_scope
+                .push_str(" Different reviewed probe.");
+            let mut alternate_capture = plan.payload.capture.clone();
+            let clip = &mut alternate_capture.tracks[0].clips[0];
+            clip.source = registered(&alternate, 0, TrackKind::Video);
+            let alternate_source = bind_mixed_source(clip, &alternate, "a".repeat(64)).unwrap();
+            let alternate_plan = MediaPlanV2::compile(
+                &contract,
+                alternate_capture,
+                vec![alternate_source],
+                previous.payload.tools.clone(),
+                MixedReview {
+                    root_id: id().as_str(),
+                    application_build: &"c".repeat(64),
+                    principal: "fixture",
+                    id: id().as_str(),
+                    now: 10,
+                },
+            )
+            .unwrap();
+            let mismatch = engine
+                .verify_mixed_candidate(
+                    &alternate_plan,
+                    &[&alternate],
+                    std::slice::from_ref(&stage),
+                    limits(),
+                )
+                .await;
+            assert!(mismatch.is_err_and(|error| error.code == "SOURCE_CHANGED"));
+        }
         let actual = engine
             .verify_mixed_candidate(&plan, &[&asset], std::slice::from_ref(&stage), limits())
             .await;
@@ -211,8 +251,10 @@ async fn exercise_vfr(
         .collect::<Vec<_>>();
     std::fs::write(&raw, video).unwrap();
     let pts = "if(eq(N,0),0,if(eq(N,1),40,if(eq(N,2),100,if(eq(N,3),160,if(eq(N,4),220,300)))))";
+    let full_duration = "if(eq(N,0),40,if(eq(N,4),80,if(eq(N,5),30,60)))";
     for (name, source_duration) in [
-        ("six", "if(eq(N,0),40,if(eq(N,4),80,if(eq(N,5),30,60)))"),
+        ("six", full_duration),
+        ("compact", full_duration),
         (
             "gap",
             "if(eq(N,2),35,if(eq(N,0),40,if(eq(N,4),80,if(eq(N,5),30,60))))",
@@ -220,47 +262,44 @@ async fn exercise_vfr(
     ] {
         let clock = format!("setts=ts='{pts}':duration='{source_duration}':time_base=1/1000");
         let source = directory.path().join(format!("registered-vfr-{name}.mkv"));
-        ffmpeg(
-            engine,
-            &[
-                "-f",
-                "rawvideo",
-                "-pixel_format",
-                "bgra",
-                "-video_size",
-                "64x48",
-                "-framerate",
-                "1000",
-                "-i",
-                raw.to_str().unwrap(),
-                "-f",
-                "lavfi",
-                "-i",
-                "anullsrc=r=192000:cl=7.1:d=4",
-                "-map",
-                "0:v:0",
-                "-map",
-                "1:a:0",
-                "-c:v",
-                "ffv1",
-                "-threads:v",
-                "1",
-                "-enc_time_base:v",
-                "1:1000",
-                "-fps_mode",
-                "passthrough",
-                "-bsf:v",
-                &clock,
-                "-c:a",
-                "pcm_s16le",
-                source.to_str().unwrap(),
-            ],
-            token,
-        )
-        .await;
+        let large = name != "compact";
+        let mut args = vec![
+            "-f",
+            "rawvideo",
+            "-pixel_format",
+            "bgra",
+            "-video_size",
+            "64x48",
+            "-framerate",
+            "1000",
+            "-i",
+            raw.to_str().unwrap(),
+        ];
+        if large {
+            args.extend(["-f", "lavfi", "-i", "anullsrc=r=192000:cl=7.1:d=4"]);
+        }
+        args.extend(["-map", "0:v:0"]);
+        if large {
+            args.extend(["-map", "1:a:0", "-c:a", "pcm_s16le"]);
+        }
+        args.extend([
+            "-c:v",
+            "ffv1",
+            "-threads:v",
+            "1",
+            "-enc_time_base:v",
+            "1:1000",
+            "-fps_mode",
+            "passthrough",
+            "-bsf:v",
+            &clock,
+            source.to_str().unwrap(),
+        ]);
+        ffmpeg(engine, &args, token).await;
         let cases: &[SampleCase<'_>] = if name == "six" {
             &[
                 (rate(100, 11), ms(0), rate(1, 1), &[0, 2, 4]),
+                (rate(50, 1), rate(1, 2_000), rate(1, 1), &[0, 0, 1]),
                 (
                     rate(50, 1),
                     ms(9),
@@ -270,6 +309,11 @@ async fn exercise_vfr(
                 (rate(50, 1), ms(205), rate(2, 1), &[3, 4, 4]),
                 (rate(100, 1), ms(300), rate(1, 1), &[5, 5, 5]),
                 (rate(100, 1), ms(330), rate(1, 1), &[]),
+            ]
+        } else if name == "compact" {
+            &[
+                (rate(50, 1), ms(3), rate(1, 1), &[0, 0, 1]),
+                (rate(25, 1), ms(20), rate(1, 1), &[0, 1, 2]),
             ]
         } else {
             &[
@@ -283,7 +327,7 @@ async fn exercise_vfr(
             previous,
             request,
             token,
-            (&source, "50/1"),
+            (&source, "50/1", large),
             cases,
         )
         .await;

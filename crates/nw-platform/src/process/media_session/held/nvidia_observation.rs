@@ -51,26 +51,22 @@ impl Drop for Unsubmitted {
         if catch_unwind(AssertUnwindSafe(|| charge.mark_uncertain())).is_err() {
             tracing::error!("The unsubmitted NVIDIA charge could not be marked");
         }
-        if let Err(cause) = std::thread::Builder::new()
-            .name("nw-nvidia-unsubmitted".into())
-            .spawn(move || match reservation.discard_unsubmitted() {
-                Ok(()) => {
-                    if catch_unwind(AssertUnwindSafe(|| {
-                        charge.release(&ClosedSession::empty(SessionId(0)));
-                    }))
-                    .is_err()
-                    {
-                        tracing::error!("The unsubmitted NVIDIA charge could not be released");
-                    }
-                }
-                Err(cause) => tracing::error!(
+        let owner = reservation.cleanup_owner();
+        owner.defer(move || {
+            if catch_unwind(AssertUnwindSafe(|| {
+                charge.release(&ClosedSession::empty(SessionId(0)));
+            }))
+            .is_err()
+            {
+                tracing::error!("The unsubmitted NVIDIA charge could not be released");
+            }
+            if let Err(cause) = reservation.discard_unsubmitted() {
+                tracing::error!(
                     code = %cause.code,
                     "Could not remove the unsubmitted NVIDIA marker"
-                ),
-            })
-        {
-            tracing::error!(%cause, "Could not start unsubmitted NVIDIA settlement");
-        }
+                );
+            }
+        });
     }
 }
 

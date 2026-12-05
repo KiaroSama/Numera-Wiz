@@ -435,7 +435,7 @@ async fn scan_admitted(
 ) -> Result<Ledger> {
     let ledger = Arc::new(Mutex::new(ledger));
     let consumer = ledger.clone();
-    consume_admitted_packets(
+    let observation = consume_admitted_packets(
         engine,
         input,
         None,
@@ -450,6 +450,7 @@ async fn scan_admitted(
         },
     )
     .await?;
+    require_quiet_packet_scan(&observation)?;
     let ledger = take_observation(ledger)?;
     ledger.finish()?;
     Ok(ledger)
@@ -471,9 +472,16 @@ async fn consume_packets(
     consume: impl FnMut(&[u8]) -> Result<()> + Send + 'static,
 ) -> Result<()> {
     let input = open_packet_input(path, &cancel).await?;
-    consume_admitted_packets(engine, input, None, cancel, observer, deadline, consume)
-        .await
-        .map(|_| ())
+    let observation =
+        consume_admitted_packets(engine, input, None, cancel, observer, deadline, consume).await?;
+    require_quiet_packet_scan(&observation)
+}
+
+fn require_quiet_packet_scan(output: &nw_platform::process::RunOutput) -> Result<()> {
+    if output.diagnostic_bytes != 0 {
+        return Err(invalid("The full packet scan reported a demuxer error"));
+    }
+    Ok(())
 }
 
 async fn open_packet_input(path: &Path, cancel: &CancellationToken) -> Result<admission::Input> {

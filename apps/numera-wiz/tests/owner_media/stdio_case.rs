@@ -596,14 +596,18 @@ pub(super) async fn run(
         json!({"plan_id":delegated_plan["id"],"plan_hash":delegated_plan["hash"]}),
         json!({"replay_scope":operator_scope,"idempotency_key":"delegated-submit"})
     );
-    assert_eq!(
-        cli.completed(delegated_job["job_id"].as_str().unwrap())
-            .await["state"],
-        "succeeded"
-    );
-    assert_eq!(
-        std::fs::read(&media.source).unwrap(),
-        std::fs::read(&delegated_output).unwrap()
+    let copy = cli
+        .completed(delegated_job["job_id"].as_str().unwrap())
+        .await;
+    assert_eq!(copy["state"], "succeeded");
+    assert_eq!(copy["plan"]["hash"], equivalent["hash"]);
+    cleanup_parity::assert_copy(
+        media,
+        &serde_json::from_value(equivalent["resolution"].clone()).unwrap(),
+        equivalent["source_sha256"].as_str().unwrap(),
+        &delegated_output,
+        copy["artifact"]["sha256"].as_str().unwrap(),
+        copy["artifact"]["bytes"].as_str().unwrap(),
     );
     delegated_policy["expected_revision"] = json!(2);
     delegated_policy["owned_object_access"] = json!(false);

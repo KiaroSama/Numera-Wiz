@@ -58,15 +58,18 @@ select_fixture() {
     gh api -X GET "repos/$GITHUB_REPOSITORY/actions/runs/$run/artifacts" -f name="$name" -f per_page=100 |
         jq -ec --arg name "$name" --arg start "$from" --arg until "$until" --arg source "$GITHUB_SHA" \
             --arg run "$run" --arg producer "$producer" --arg job "$job" --argjson limit "$limit" '
-            [.artifacts[] | select(.name == $name and .expired == false and .created_at >= $start
+            [.artifacts[] | select(.name == $name and .created_at >= $start
                 and .created_at <= $until
                 and (.size_in_bytes > 0 and .size_in_bytes <= $limit)
                 and (.digest | test("^sha256:[0-9a-f]{64}$"))
                 and .workflow_run.head_sha == $source and .workflow_run.head_branch == "main"
                 and (.workflow_run.id | tostring) == $run)]
-            | if length == 1 then
-                {producer: $producer, job_id: $job, artifact_id: (.[0].id | tostring),
-                 artifact_sha256: (.[0].digest | sub("^sha256:"; ""))}
+            | map(select(.expired == false)) as $retained
+            | if ($retained | length) == 1 then
+                {producer: $producer, job_id: $job, artifact_id: ($retained[0].id | tostring),
+                 artifact_sha256: ($retained[0].digest | sub("^sha256:"; ""))}
+              elif ($retained | length) == 0 and any(.[]; .expired == true) then
+                error("The exact hosted fixture archive \($name) expired. Assemble a fresh candidate from a complete successful main CI attempt with retained artifacts.")
               else error("Missing or ambiguous exact hosted fixture receipt archive") end
         '
 }

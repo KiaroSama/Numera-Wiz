@@ -707,6 +707,8 @@ impl Service {
         } else if job.state == MediaJobState::Publishing {
             self.reconcile_mixed_job(job)?;
         } else if !job.state.terminal() && job.state != MediaJobState::Queued {
+            // Current cancellation can finish from Preparing without writing
+            // Cancelling. Older rows in Cancelling have no launch witness.
             let launched = matches!(
                 job.state,
                 MediaJobState::Running | MediaJobState::Verifying | MediaJobState::Cancelling

@@ -1,5 +1,7 @@
 //! Actual CI-built native window and human input, exercised under hosted X11.
 #![cfg(target_os = "linux")]
+#[path = "../../../test-support/cleanup_parity.rs"]
+mod cleanup_parity;
 #[path = "support/evidence.rs"]
 mod evidence;
 #[allow(
@@ -52,7 +54,7 @@ async fn journey() {
     );
     std::fs::create_dir_all(&evidence).unwrap();
     let mut wm = window_manager();
-    let media = fixture::generate().await;
+    let media = cleanup_parity::generate().await;
     let root = media.directory.path().join("native-data");
     let _owner_logs = RetainLogs {
         source: root.join("logs"),
@@ -210,15 +212,18 @@ async fn journey() {
         .artifact
         .as_ref()
         .expect("Native UI must produce a verified artifact");
-    assert_eq!(
-        std::fs::read(&media.source).unwrap(),
-        std::fs::read(
+    cleanup_parity::assert_copy(
+        &media,
+        &job.plan.resolution,
+        &job.plan.source_sha256,
+        Path::new(
             artifact
                 .path
-                .as_ref()
-                .expect("Owner inspection retains the authorized output path")
-        )
-        .unwrap()
+                .as_deref()
+                .expect("Owner can inspect the copy path"),
+        ),
+        &artifact.sha256,
+        &artifact.bytes,
     );
     assert_eq!(job.plan.source.id, assets[0]["id"].as_str().unwrap());
     std::fs::write(evidence.join("native-output.json"), serde_json::to_vec_pretty(&json!({"job_id":job.id,"plan_hash":job.plan.hash,"artifact":artifact,"verification":job.verification,"review_completion_event":review_event,"oracle":"Independent source/output byte equality after native input, Review and Ctrl+Enter Run"})).unwrap()).unwrap();

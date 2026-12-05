@@ -1,5 +1,5 @@
 //! Order child launch against the dispatching owner's recovery and quarantine.
-use super::{ProcessInput, child_environment};
+use super::{ProcessInput, SessionPolicy, child_environment};
 use nw_domain::{DomainError, Result};
 #[cfg(windows)]
 use process_wrap::tokio::JobObject;
@@ -54,12 +54,12 @@ impl OwnerLaunchAdmission {
     pub(super) fn retain_nvidia_phase(&self) -> Option<NvidiaLateProof> {
         let settlement = self.nvidia_late_settlement.as_ref()?;
         if settlement.retained.swap(true, Ordering::AcqRel) {
-            settlement.outcome.send_replace(Some(false));
+            settlement.outcome.send_replace(Some(Ok(false)));
             return None;
         }
         Some(NvidiaLateProof {
             settlement: settlement.clone(),
-            proved: false,
+            result: None,
         })
     }
 
@@ -72,7 +72,7 @@ impl OwnerLaunchAdmission {
 #[derive(Default)]
 pub struct NvidiaLateSettlement {
     retained: AtomicBool,
-    outcome: watch::Sender<Option<bool>>,
+    outcome: watch::Sender<Option<Result<bool>>>,
 }
 
 impl NvidiaLateSettlement {
@@ -80,29 +80,35 @@ impl NvidiaLateSettlement {
         self.retained.load(Ordering::Acquire)
     }
 
-    /// The owner bounds this wait and matches the same attempt before resuming.
-    pub async fn wait(&self) -> bool {
+    /// Wait one native cleanup interval for the exact retained phase.
+    /// Marker failure after native closure is reported independently of expiry.
+    pub async fn wait(&self) -> Result<bool> {
         if !self.has_retained() {
-            return false;
+            return Ok(false);
         }
         let mut outcome = self.outcome.subscribe();
-        outcome
-            .wait_for(Option::is_some)
-            .await
-            .is_ok_and(|proof| *proof == Some(true))
+        let observed = tokio::time::timeout(
+            SessionPolicy::byte_fixture().cleanup_deadline(),
+            outcome.wait_for(Option::is_some),
+        )
+        .await;
+        match observed {
+            Ok(Ok(proof)) => proof.as_ref().cloned().unwrap_or(Ok(false)),
+            _ => Ok(false),
+        }
     }
 }
 
 #[cfg(all(windows, target_arch = "x86_64"))]
 pub(super) struct NvidiaLateProof {
     settlement: Arc<NvidiaLateSettlement>,
-    proved: bool,
+    result: Option<Result<bool>>,
 }
 
 #[cfg(all(windows, target_arch = "x86_64"))]
 impl NvidiaLateProof {
-    pub(super) fn prove(mut self) {
-        self.proved = true;
+    pub(super) fn prove(mut self, marker_cleanup: Result<()>) {
+        self.result = Some(marker_cleanup.map(|()| true));
     }
 }
 
@@ -113,7 +119,7 @@ impl Drop for NvidiaLateProof {
             if outcome.is_some() {
                 return false;
             }
-            *outcome = Some(self.proved);
+            *outcome = Some(self.result.take().unwrap_or(Ok(false)));
             true
         });
     }

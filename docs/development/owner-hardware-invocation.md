@@ -1,12 +1,16 @@
 # Owner GPU preflight in PowerShell
 
-After a failed candidate run, start a new `candidate.yml` dispatch on the same
-main commit with the same `candidate_run_id`. Use the command from the new
-successful run. A rerun of failed jobs can leave the bundle in the prior
-attempt.
+For a transient failure or an expired owner bundle with its candidate inputs
+still retained, start a new `candidate.yml` dispatch on the same main commit
+with the same `candidate_run_id`. A rerun of failed jobs can leave the bundle
+in the prior attempt. If the pinned CI fixture archives expired, use a complete
+successful main CI attempt with retained artifacts to assemble a fresh
+`initial-release.yml` candidate with `publish=false`. Start the owner candidate
+workflow with that new candidate run ID.
 
-After the **Numera Wiz owner qualification candidate** run succeeds, copy the
-full block under **Owner GPU preflight command** from its summary. Run it once
+Once the run finishes and its **owner-preflight-bundle** job succeeds, copy
+the full block under **Owner GPU preflight command** from the summary of that
+job. A separate hosted fixture job may have failed. Run it once
 in PowerShell 7 from a signed-in, unlocked Windows 11 Enterprise x64 desktop
 with the RTX 4070 Ti and an authenticated GitHub CLI. The generated block
 contains the exact commit, two run IDs and owner bundle SHA-256.
@@ -89,30 +93,63 @@ That route also uses P010LE.
   }
 
   function Get-Archive([string] $RunId, [string] $Workflow, [string] $Name, [long] $Limit) {
+    $ownerBundle = $Workflow -ceq 'candidate.yml'
     $run = Get-Json "repos/$repo/actions/runs/$RunId"
     if ([string]$run.id -cne $RunId -or [string]$run.run_attempt -cnotmatch '^[1-9][0-9]{0,9}$' -or
-      $run.head_sha -cne $SourceCommit -or $run.head_branch -cne 'main' -or
-      $run.event -cne 'workflow_dispatch' -or $run.path -cne ".github/workflows/$Workflow" -or
-      $run.repository.full_name -cne $repo -or $run.head_repository.full_name -cne $repo -or
-      $run.status -cne 'completed' -or $run.conclusion -cne 'success') {
-      throw 'Workflow run or candidate source mismatch.'
+      $run.status -cne 'completed' -or
+      ($run.conclusion -cne 'success' -and !($ownerBundle -and $run.conclusion -ceq 'failure'))) {
+      throw 'Workflow run failed verification.'
     }
-    $attempt = Get-Json "repos/$repo/actions/runs/$RunId/attempts/$($run.run_attempt)"
+    $attemptPath = "repos/$repo/actions/runs/$RunId/attempts/$($run.run_attempt)"
+    $attempt = Get-Json $attemptPath
     if ([string]$attempt.id -cne $RunId -or $attempt.run_attempt -ne $run.run_attempt -or
-      $attempt.head_sha -cne $SourceCommit -or $attempt.status -cne 'completed' -or
-      $attempt.conclusion -cne 'success' -or !$attempt.run_started_at) {
+      $attempt.head_sha -cne $SourceCommit -or $attempt.head_branch -cne 'main' -or
+      $attempt.event -cne 'workflow_dispatch' -or $attempt.path -cne ".github/workflows/$Workflow" -or
+      $attempt.repository.full_name -cne $repo -or $attempt.head_repository.full_name -cne $repo -or
+      $attempt.status -cne 'completed' -or $attempt.conclusion -cne $run.conclusion -or !$attempt.run_started_at) {
       throw 'Workflow attempt failed verification.'
     }
+    $from = [DateTimeOffset]$attempt.run_started_at
+    $until = [DateTimeOffset]::MaxValue
+    if ($ownerBundle) {
+      $owner = ($repo -split '/')[0]
+      if ($attempt.actor.login -cne $owner -or $attempt.triggering_actor.login -cne $owner) {
+        throw 'The protected owner candidate was not dispatched by the repository owner.'
+      }
+      $producer = @((Get-Json "$attemptPath/jobs?per_page=100").jobs | Where-Object {
+        $_.name -ceq 'owner-preflight-bundle' -and $_.status -ceq 'completed' -and $_.conclusion -ceq 'success' -and
+        [string]$_.run_id -ceq $RunId -and $_.run_attempt -eq $run.run_attempt -and
+        $_.head_sha -ceq $SourceCommit -and $_.labels -ccontains 'windows-2025'
+      })
+      if ($producer.Count -ne 1) { throw 'Expected one successful protected Windows bundle job.' }
+      $uploadName = switch -CaseSensitive ($Name) {
+        'numera-owner-hardware-preflight' { 'Retain the prebuilt preflight bundle' }
+        'numera-owner-application-fixtures' { 'Retain the separately bounded CPU-prepared contender fixture' }
+        default { throw 'Unexpected protected bundle artifact name.' }
+      }
+      $upload = @($producer[0].steps | Where-Object {
+        $_.name -ceq $uploadName -and $_.status -ceq 'completed' -and $_.conclusion -ceq 'success' -and
+        $_.started_at -and $_.completed_at -and [DateTimeOffset]$_.started_at -ge $from -and
+        [DateTimeOffset]$_.completed_at -ge [DateTimeOffset]$_.started_at
+      })
+      if ($upload.Count -ne 1) { throw 'Expected one successful protected artifact upload.' }
+      $from = [DateTimeOffset]$upload[0].started_at
+      $until = [DateTimeOffset]$upload[0].completed_at
+    }
     $list = Get-Json "repos/$repo/actions/runs/$RunId/artifacts" @('-X', 'GET', '-f', "name=$Name", '-f', 'per_page=100')
-    $artifacts = @($list.artifacts | Where-Object {
-      $_.name -ceq $Name -and $_.expired -eq $false -and
+    $matching = @($list.artifacts | Where-Object {
+      $_.name -ceq $Name -and
       $_.workflow_run.head_sha -ceq $SourceCommit -and $_.workflow_run.head_branch -ceq 'main' -and
       [string]$_.workflow_run.id -ceq $RunId -and
-      [DateTimeOffset]$_.created_at -ge [DateTimeOffset]$attempt.run_started_at -and
+      [DateTimeOffset]$_.created_at -ge $from -and [DateTimeOffset]$_.created_at -le $until -and
       $_.size_in_bytes -gt 0 -and $_.size_in_bytes -le $Limit -and
       $_.digest -cmatch '^sha256:[0-9a-f]{64}$'
     })
-    if ($artifacts.Count -ne 1) { throw 'Expected one matching artifact.' }
+    $artifacts = @($matching | Where-Object { $_.expired -eq $false })
+    if ($artifacts.Count -eq 0 -and @($matching | Where-Object { $_.expired -eq $true }).Count -gt 0) {
+      throw "The exact artifact expired. Follow the owner preflight recovery instructions for $Name."
+    }
+    if ($artifacts.Count -ne 1) { throw 'Expected one matching retained artifact.' }
     $artifact = $artifacts[0]
     if ([string]$artifact.id -cnotmatch '^[1-9][0-9]{0,19}$') { throw 'Invalid archive artifact ID.' }
     $destination = Join-Path $root "$Name.zip"
@@ -122,6 +159,9 @@ That route also uses P010LE.
       Invoke-WebRequest -Uri "https://api.github.com/repos/$repo/actions/artifacts/$($artifact.id)/zip" `
         -Headers @{ Accept = 'application/vnd.github+json'; Authorization = "Bearer $token" } `
         -MaximumRedirection 4 -TimeoutSec 600 -OutFile $destination
+    } catch {
+      if ($_.Exception.Response.StatusCode -eq 410) { throw "The artifact $Name expired before download." }
+      throw
     } finally {
       Remove-Variable token
     }

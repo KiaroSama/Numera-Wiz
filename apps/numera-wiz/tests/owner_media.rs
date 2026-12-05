@@ -1,4 +1,6 @@
 //! Actual media, durable owner and official MCP transport integration, hosted CI only.
+#[path = "../../../test-support/cleanup_parity.rs"]
+mod cleanup_parity;
 #[path = "../../../test-support/media.rs"]
 mod fixture;
 use nw_domain::{
@@ -222,7 +224,7 @@ struct TransportEvidence<'a> {
 #[ignore = "Uses the CI-built CPU profile, actual owner processes and SDK clients"]
 async fn cli_and_both_official_mcp_transports_share_real_verified_jobs() {
     nw_platform::init_logging();
-    let media = fixture::generate().await;
+    let media = cleanup_parity::generate().await;
     let cli = Cli {
         data: media.directory.path().join("data"),
         components: media.bin.clone(),

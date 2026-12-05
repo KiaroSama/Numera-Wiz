@@ -154,7 +154,19 @@ impl MediaProcessSession {
                     settlement,
                 },
             ));
-            assert_eq!(outcome.unwrap_err().code, "GPU_RESERVATION_UNCERTAIN");
+            let error = outcome.unwrap_err();
+            assert_eq!(
+                error.code,
+                if complete {
+                    "GPU_MARKER_CLEANUP_FAILED"
+                } else {
+                    "GPU_RESERVATION_UNCERTAIN"
+                }
+            );
+            assert_eq!(
+                nw_domain::execution::process_lifetime_uncertain(&error),
+                !complete
+            );
             assert_eq!(pool.available_permits(), usize::from(complete));
             assert_eq!(std::fs::read(&marker).unwrap(), original);
             drop(deny_delete);
@@ -163,11 +175,16 @@ impl MediaProcessSession {
                 "GPU_RESERVATION_UNCERTAIN"
             );
         }
-        let unsubmitted =
-            crate::security::private_directory(&root.join("unsubmitted-query")).unwrap();
-        dropped_preparation_case(&runtime, &unsubmitted, &acquire);
+        for (name, blocked) in [("unsubmitted-query", false), ("unsubmitted-marker", true)] {
+            let unsubmitted = crate::security::private_directory(&root.join(name)).unwrap();
+            dropped_preparation_case(&runtime, &unsubmitted, &acquire, blocked);
+        }
         drop(runtime);
-        for (name, query) in [("retained-media", false), ("retained-query", true)] {
+        for (name, query, blocked) in [
+            ("retained-media", false, false),
+            ("retained-query", true, false),
+            ("retained-marker", true, true),
+        ] {
             let directory = crate::security::private_directory(&root.join(name)).unwrap();
             retained_case(
                 &binary,
@@ -176,6 +193,7 @@ impl MediaProcessSession {
                 &acquire,
                 cancel,
                 query,
+                blocked,
             );
         }
     }
@@ -185,10 +203,12 @@ fn dropped_preparation_case(
     runtime: &tokio::runtime::Runtime,
     directory: &Path,
     acquire: &impl Fn(&Path) -> Result<NvidiaReservation>,
+    blocked: bool,
 ) {
     let reservation = acquire(directory).unwrap();
     let marker = directory.join("nvidia-device-v1.active");
     let original = std::fs::read(&marker).unwrap();
+    let _deny_delete = blocked.then(|| deny_marker_delete(&marker));
     let pool = Arc::new(Semaphore::new(1));
     let charge = Box::new(ProcessPermit {
         permit: Some(pool.clone().try_acquire_owned().unwrap()),
@@ -211,11 +231,37 @@ fn dropped_preparation_case(
     assert_eq!(pool.available_permits(), 0);
     drop(caller);
     let deadline = Instant::now() + Duration::from_secs(5);
-    while (marker.exists() || pool.available_permits() != 1) && Instant::now() < deadline {
+    while ((!blocked && marker.exists()) || pool.available_permits() != 1)
+        && Instant::now() < deadline
+    {
         std::thread::sleep(Duration::from_millis(10));
     }
-    assert!(!marker.exists());
     assert_eq!(pool.available_permits(), 1);
+    if blocked {
+        assert_eq!(std::fs::read(&marker).unwrap(), original);
+        loop {
+            let failure = acquire(directory).map(drop).unwrap_err();
+            if failure.code == "GPU_RESERVATION_UNCERTAIN" {
+                break;
+            }
+            assert_eq!(failure.code, "GPU_DEVICE_BUSY");
+            assert!(
+                Instant::now() < deadline,
+                "The unsubmitted cleanup never released its lock"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    } else {
+        assert!(!marker.exists());
+    }
+}
+
+fn deny_marker_delete(marker: &Path) -> File {
+    OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ)
+        .open(marker)
+        .unwrap()
 }
 
 struct OpenOnDrop(Arc<NativeFixtureGate>);
@@ -233,10 +279,12 @@ fn retained_case(
     acquire: &impl Fn(&Path) -> Result<NvidiaReservation>,
     cancel: &CancellationToken,
     query: bool,
+    blocked: bool,
 ) {
     let reservation = acquire(directory).unwrap();
     let marker = directory.join("nvidia-device-v1.active");
     let original = std::fs::read(&marker).unwrap();
+    let _deny_delete = blocked.then(|| deny_marker_delete(&marker));
     let gate = OpenOnDrop(Arc::default());
     let pool = Arc::new(Semaphore::new(1));
     let released = Arc::new(AtomicU64::new(0));
@@ -310,6 +358,16 @@ fn retained_case(
     }));
     assert_eq!(failure.code, "SESSION_SETTLEMENT_UNCERTAIN");
     assert!(proof.has_retained());
+    if !query {
+        // The pre-spawn phase reached its own preparation deadline while the
+        // coordinator still holds the gate. Only this observer should expire.
+        let started = Instant::now();
+        let settled = runtime
+            .block_on(async { tokio::time::timeout(Duration::from_secs(4), proof.wait()).await })
+            .expect("The actual late NVIDIA observer must return within its cleanup interval");
+        assert!(!settled.unwrap());
+        assert!(started.elapsed() >= policy.cleanup_deadline());
+    }
     let session = gate.0.id.load(Ordering::Acquire);
     assert_ne!(
         session, 0,
@@ -325,21 +383,32 @@ fn retained_case(
     drop(runtime);
     drop(gate);
     let stop = Instant::now() + Duration::from_secs(5);
-    while (pool.available_permits() != 1 || marker.exists()) && Instant::now() < stop {
+    while (pool.available_permits() != 1 || (!blocked && marker.exists())) && Instant::now() < stop
+    {
         std::thread::sleep(Duration::from_millis(10));
     }
     assert_eq!(released.load(Ordering::Acquire), session);
     assert_eq!(pool.available_permits(), 1);
-    assert!(!marker.exists());
     let reader = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .unwrap();
-    assert!(
-        reader
-            .block_on(async { tokio::time::timeout(Duration::from_secs(1), proof.wait()).await })
-            .unwrap()
-    );
+    let outcome = reader
+        .block_on(async { tokio::time::timeout(Duration::from_secs(1), proof.wait()).await })
+        .unwrap();
+    if blocked {
+        let failure = outcome.unwrap_err();
+        assert_eq!(failure.code, "GPU_MARKER_CLEANUP_FAILED");
+        assert!(!nw_domain::execution::process_lifetime_uncertain(&failure));
+        assert_eq!(std::fs::read(&marker).unwrap(), original);
+        assert_eq!(
+            acquire(directory).map(drop).unwrap_err().code,
+            "GPU_RESERVATION_UNCERTAIN"
+        );
+        return;
+    }
+    assert!(outcome.unwrap());
+    assert!(!marker.exists());
     loop {
         match acquire(directory) {
             Ok(recovered) => {

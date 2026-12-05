@@ -95,9 +95,14 @@ pub(super) async fn run(
     assert_eq!(job["progress"]["total_bytes"], job["artifact"]["bytes"]);
     assert_eq!(job["file_times"]["policy"], "preserve_best_effort");
     assert_eq!(job["file_times"]["preserved"], true);
-    assert_eq!(
-        std::fs::read(&media.source).unwrap(),
-        std::fs::read(&output).unwrap()
+    assert_eq!(job["plan"]["hash"], plan["hash"]);
+    cleanup_parity::assert_copy(
+        media,
+        &serde_json::from_value(plan["resolution"].clone()).unwrap(),
+        plan["source_sha256"].as_str().unwrap(),
+        &output,
+        job["artifact"]["sha256"].as_str().unwrap(),
+        job["artifact"]["bytes"].as_str().unwrap(),
     );
     let artifact_id = format!("job-{id}");
     let (manifest, exit) = cli

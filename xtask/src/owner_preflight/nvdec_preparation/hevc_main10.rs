@@ -1,7 +1,7 @@
 //! Exercise protected Main10 input replay in the existing preflight self-check.
 
 use crate::owner_case_inputs::{
-    self, COMPACT_PRODUCT_SUMMARY, PRODUCT_SUMMARY_EPOCH, av1_main8_review as av1,
+    self, COMPACT_PRODUCT_SUMMARY, PRODUCT_SUMMARY_EPOCH, av1_review as av1,
     hevc_main8_review as main8, hevc_main10_review as main10, packaged_nvenc, sha256,
 };
 use anyhow::{Context, Result, ensure};
@@ -251,9 +251,11 @@ fn check_compact_summary(
         "A compact corpus must refuse the historical full row format"
     );
 
+    let [av1_main8, _] = av1::CONTROLS;
     let mirror = "b".repeat(64);
-    corpus[av1::CORPUS_FIELD] = av1::cpu_control(&corpus["fixtures"][3], &mirror, &mirror)?;
-    corpus[av1::PRODUCT_EPOCH] = json!(av1::PRODUCT_VERSION);
+    corpus[av1_main8.corpus_field] =
+        av1::cpu_control(av1_main8, &corpus["fixtures"][3], &mirror, &mirror)?;
+    corpus[av1_main8.product_epoch] = json!(av1::PRODUCT_VERSION);
     let fixtures = serde_json::to_vec_pretty(&corpus)?;
     bundle["decode_fixtures_sha256"] = json!(sha256(&fixtures));
     let with_av1 = owner_case_inputs::build(candidate, &bundle, &corpus)?;
@@ -264,11 +266,11 @@ fn check_compact_summary(
         .context("Missing compact AV1 prepared inventory")?;
     ensure!(
         av1_rows.len() == 12
-            && av1_rows[11]["id"] == av1::CASE
+            && av1_rows[11]["id"] == av1_main8.case_id
             && av1_rows[11]["input_sha256"].is_string()
             && with_av1["unresolved_product_input_ids"]
                 .as_array()
-                .is_some_and(|ids| ids.len() == 9 && ids.iter().all(|id| id != av1::CASE))
+                .is_some_and(|ids| ids.len() == 9 && ids.iter().all(|id| id != av1_main8.case_id))
             && with_av1["release_qualified"] == false
             && archive.len() < full.len()
             && owner_case_inputs::verify(candidate, &bundle, &fixtures, &archive)? == with_av1,
@@ -287,14 +289,14 @@ fn check_compact_summary(
             "The compact preparation must reject substituted scope or success status"
         );
     }
-    let mut altered_mirror = corpus[av1::CORPUS_FIELD].clone();
+    let mut altered_mirror = corpus[av1_main8.corpus_field].clone();
     altered_mirror["mirror"]["software_filter_sha256"] = json!("7".repeat(64));
     bundle["owner_case_inputs_sha256"] = json!(sha256(&archive));
     for (key, altered) in [
         (PRODUCT_SUMMARY_EPOCH, json!(1)),
-        (av1::PRODUCT_EPOCH, json!(2)),
-        (av1::CORPUS_FIELD, Value::Null),
-        (av1::CORPUS_FIELD, altered_mirror),
+        (av1_main8.product_epoch, json!(2)),
+        (av1_main8.corpus_field, Value::Null),
+        (av1_main8.corpus_field, altered_mirror),
     ] {
         let mut forged = corpus.clone();
         forged[key] = altered;
@@ -305,6 +307,8 @@ fn check_compact_summary(
             "The compact reader must refuse forged version or missing CPU proof"
         );
     }
+    check_summary_bindings(full, &with_av1, &corpus["fixtures"][0])?;
+    check_av1_main10(candidate, &bundle, &corpus, &archive)?;
     let oversized = {
         let mut bytes = archive;
         bytes.resize(owner_case_inputs::MAX_INPUT_BYTES + 1, b' ');
@@ -315,6 +319,123 @@ fn check_compact_summary(
     ensure!(
         owner_case_inputs::verify(candidate, &bundle, &fixtures, &oversized).is_err(),
         "The compact reader must retain the existing raw archive byte limit"
+    );
+    Ok(())
+}
+
+fn check_summary_bindings(full: &[u8], compact: &Value, fixture: &Value) -> Result<()> {
+    let bindings = |inputs: &Value| -> Result<()> {
+        let digest = sha256(&serde_json::to_vec(inputs)?);
+        let nvenc = packaged_nvenc::binding(inputs, &digest, fixture)?
+            .context("Missing H.264 NVENC summary binding")?;
+        let nvdec = owner_case_inputs::packaged_nvdec_binding(
+            inputs,
+            &digest,
+            &crate::preflight_contract::PACKAGED_NVDEC_CASES[0],
+            fixture,
+        )?
+        .context("Missing H.264 NVDEC summary binding")?;
+        ensure!(
+            nvenc["scope"] == "packaged_application" && nvdec["scope"] == nvenc["scope"],
+            "Prepared owner bindings must use the packaged application scope"
+        );
+        Ok(())
+    };
+    let mut historical: Value = serde_json::from_slice(full)?;
+    bindings(&historical)?;
+    ensure!(
+        historical["product_plan_preparation"]
+            .as_object_mut()
+            .context("Missing historical owner summary")?
+            .remove("schema_version")
+            == Some(json!(1)),
+        "The historic fixture must use explicit V1 before testing omission"
+    );
+    bindings(&historical)?;
+    bindings(compact)?;
+    for version in [Value::Null, json!("2"), json!(3), json!(-1)] {
+        let mut forged = compact.clone();
+        forged["product_plan_preparation"]["schema_version"] = version;
+        let digest = sha256(&serde_json::to_vec(&forged)?);
+        ensure!(
+            packaged_nvenc::binding(&forged, &digest, fixture).is_err()
+                && owner_case_inputs::packaged_nvdec_binding(
+                    &forged,
+                    &digest,
+                    &crate::preflight_contract::PACKAGED_NVDEC_CASES[0],
+                    fixture,
+                )
+                .is_err(),
+            "An explicit malformed or unknown summary version must refuse both product bindings"
+        );
+    }
+    Ok(())
+}
+
+fn check_av1_main10(
+    candidate: &Value,
+    bundle: &Value,
+    corpus: &Value,
+    main8_archive: &[u8],
+) -> Result<()> {
+    let [main8, main10] = av1::CONTROLS;
+    for (control, expected) in [
+        (main8, "hflip,setsar=1/1:max=65535,format=nv12,hwupload"),
+        (main10, "hflip,setsar=1/1:max=65535,format=p010le,hwupload"),
+    ] {
+        ensure!(
+            av1::reviewed_argument_pairs(control)
+                .iter()
+                .filter(|pair| pair[0] == "-filter:v")
+                .map(|pair| pair[1].as_str())
+                .eq([expected]),
+            "The reviewed AV1 upload must match its exact coded depth"
+        );
+    }
+    let mut corpus = corpus.clone();
+    let mut bundle = bundle.clone();
+    let mirror = "b".repeat(64);
+    ensure!(
+        av1::cpu_control(main10, &corpus["fixtures"][3], &mirror, &mirror).is_err(),
+        "A Main8 fixture cannot certify AV1 Main10"
+    );
+    corpus[main10.corpus_field] =
+        av1::cpu_control(main10, &corpus["fixtures"][4], &mirror, &mirror)?;
+    corpus[main10.product_epoch] = json!(av1::PRODUCT_VERSION);
+    let fixtures = serde_json::to_vec_pretty(&corpus)?;
+    bundle["decode_fixtures_sha256"] = json!(sha256(&fixtures));
+    let inputs = owner_case_inputs::build(candidate, &bundle, &corpus)?;
+    let archive = owner_case_inputs::encode(&inputs)?;
+    bundle["owner_case_inputs_sha256"] = json!(sha256(&archive));
+    ensure!(
+        inputs["product_plan_preparation"]["prepared_cases"]
+            .as_array()
+            .is_some_and(|rows| {
+                rows.len() == 13
+                    && rows[11]["id"] == main8.case_id
+                    && rows[12]["id"] == main10.case_id
+                    && rows[12]["input_sha256"].is_string()
+            })
+            && inputs["unresolved_product_input_ids"]
+                .as_array()
+                .is_some_and(|ids| ids.len() == 8 && ids.iter().all(|id| id != main10.case_id))
+            && inputs["product_plan_preparation"]["case_status"] == "owner_run_pending"
+            && inputs["release_qualified"] == false
+            && owner_case_inputs::verify(candidate, &bundle, &fixtures, &archive)? == inputs,
+        "Both AV1 owner cases must replay under the compact pending summary"
+    );
+    corpus[main10.corpus_field]["frames"]["pixel_format"] = json!("yuv420p");
+    let forged = serde_json::to_vec_pretty(&corpus)?;
+    bundle["decode_fixtures_sha256"] = json!(sha256(&forged));
+    ensure!(
+        owner_case_inputs::verify(candidate, &bundle, &forged, &archive).is_err(),
+        "An 8-bit CPU mirror description cannot authenticate the Main10 input"
+    );
+    bundle["decode_fixtures_sha256"] = json!(sha256(&fixtures));
+    bundle["owner_case_inputs_sha256"] = json!(sha256(main8_archive));
+    ensure!(
+        owner_case_inputs::verify(candidate, &bundle, &fixtures, main8_archive).is_err(),
+        "A Main10 corpus cannot replay a Main8-only prepared archive"
     );
     Ok(())
 }

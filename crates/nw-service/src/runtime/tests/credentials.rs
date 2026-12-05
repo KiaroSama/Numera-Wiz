@@ -649,6 +649,13 @@ pub(super) async fn reattachment_cannot_issue_for_a_replacement_profile_principa
     );
     assert_eq!(
         service
+            .credential_for_origin_bound_before("agent", None, None, std::time::Instant::now())
+            .unwrap_err()
+            .code,
+        "REQUEST_TIMEOUT"
+    );
+    assert_eq!(
+        service
             .store
             .rows::<Credential>("credential/", 10000)
             .unwrap()

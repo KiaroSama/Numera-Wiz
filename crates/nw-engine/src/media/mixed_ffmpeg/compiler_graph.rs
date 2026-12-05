@@ -1,5 +1,6 @@
 //! Lower the reviewed picture and audio spans to one fixed composition graph.
 use super::*;
+use std::collections::BTreeSet;
 
 pub(super) struct Inputs<'a> {
     assets: BTreeMap<&'a str, (usize, &'a Asset)>,
@@ -25,10 +26,8 @@ impl<'a> Inputs<'a> {
             let (_, original) = indexed
                 .get(stream.asset_id.as_str())
                 .ok_or_else(|| invalid("Mixed asset is missing from the admitted inputs"))?;
-            let observed_probe = serde_json::to_vec(&original.probe)
-                .map_err(|_| invalid("Cannot encode original probe"))?;
             if stream.content_sha256 != original.identity.sha256
-                || stream.probe_sha256 != nw_domain::projects::hash(&observed_probe)
+                || stream.probe_sha256 != source_probe_sha256(original)?
             {
                 return Err(invalid(
                     "Mixed graph original hash differs from the reviewed source",
@@ -126,6 +125,7 @@ pub(super) fn mixed_filtergraph(
 pub(super) struct PictureClockRequests {
     pub(super) whole: BTreeMap<(usize, usize), bool>,
     pub(super) windows: BTreeMap<(usize, usize), Vec<(usize, PictureWindow)>>,
+    pub(super) fallback_to_whole: BTreeSet<(usize, usize)>,
 }
 
 pub(super) fn picture_clock_requests(
@@ -163,15 +163,18 @@ pub(super) fn picture_clock_requests(
         let end_off_grid = needs_measurement(window.range.end)?;
         let required = start_off_grid || end_off_grid;
         let key = (input, ordinal);
-        let seek_conversion =
-            reported_rate_conversion(asset, stream, clip.rate, capture.settings.frame_rate);
-        if required || (source_clock.is_some() && seek_conversion && small_original(asset)) {
-            requests
-                .whole
-                .entry(key)
-                .and_modify(|existing| *existing |= required)
-                .or_insert(required);
-        } else if seek_conversion && large_original(asset) {
+        let nominal = reported_rate(asset, stream, "r_frame_rate");
+        let seek_conversion = nominal.is_some_and(|rate| {
+            rate.checked_mul(clip.rate)
+                .is_ok_and(|rate| rate != capture.settings.frame_rate)
+        });
+        let compact = small_original(asset);
+        let whole = required || (source_clock.is_some() && seek_conversion && compact);
+        let compact_clock_hint = compact
+            && nominal
+                .zip(reported_rate(asset, stream, "avg_frame_rate"))
+                .is_some_and(|(nominal, average)| nominal != average);
+        if required || compact_clock_hint || (!whole && seek_conversion && large_original(asset)) {
             let window = requested_samples(
                 stream,
                 window.range.start,
@@ -179,44 +182,46 @@ pub(super) fn picture_clock_requests(
                 capture.settings.frame_rate,
                 &span.frame_count,
             )?;
-            // The bounded observation targets short, previously unmeasured
-            // rate conversions. Long or other timing profiles keep their
-            // existing admission path until separately qualified.
+            // Rate hints select a bounded observation. Only the measured
+            // source and held carrier determine the selected intervals.
             if window.last.checked_sub(window.first)? <= Rational::new(12, 1)? {
                 requests
                     .windows
                     .entry(key)
                     .or_default()
                     .push((span_index, window));
+                if required {
+                    requests.fallback_to_whole.insert(key);
+                }
+                continue;
             }
         }
+        if whole {
+            requests
+                .whole
+                .entry(key)
+                .and_modify(|existing| *existing |= required)
+                .or_insert(required);
+        }
     }
-    for key in requests.whole.keys() {
-        requests.windows.remove(key);
+    for (key, required) in &requests.whole {
+        if *required || !requests.fallback_to_whole.contains(key) {
+            requests.windows.remove(key);
+            requests.fallback_to_whole.remove(key);
+        }
     }
     Ok(requests)
 }
 
-fn reported_rate_conversion(
-    asset: &Asset,
-    stream: &BoundSource,
-    speed: Rational,
-    sequence_rate: Rational,
-) -> bool {
-    // Reported rate selects the observation, never a frame or a result.
-    let rate = asset
+fn reported_rate(asset: &Asset, stream: &BoundSource, field: &str) -> Option<Rational> {
+    asset
         .probe
         .stream_details
         .get(&stream.stream_index)
-        .and_then(|details| details["r_frame_rate"].as_str())
+        .and_then(|details| details[field].as_str())
         .and_then(|rate| rate.split_once('/'))
-        .and_then(|(num, den)| Rational::new(num.parse().ok()?, den.parse().ok()?).ok());
-    rate.is_some_and(|rate| {
-        rate > Rational::ZERO
-            && rate
-                .checked_mul(speed)
-                .is_ok_and(|rate| rate != sequence_rate)
-    })
+        .and_then(|(num, den)| Rational::new(num.parse().ok()?, den.parse().ok()?).ok())
+        .filter(|rate| *rate > Rational::ZERO)
 }
 
 fn large_original(asset: &Asset) -> bool {

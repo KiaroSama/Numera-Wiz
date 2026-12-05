@@ -49,7 +49,7 @@ runs:
         if ($commandLines[-1] -cne $template) { throw 'The guide no longer has the expected invocation.' }
         $commandLines[-1] = "} -SourceCommit '$env:NW_OWNER_SOURCE_COMMIT' -CandidateRunId '$env:NW_CANDIDATE_RUN_ID' -BundleRunId '$env:NW_OWNER_BUNDLE_RUN_ID' -BundleManifestSha256 '$env:NW_OWNER_BUNDLE_SHA256'"
         $command = $commandLines -join "`n"
-        if ($utf8.GetByteCount($command) -gt 32KB) { throw 'The generated owner command exceeds its size limit.' }
+        if ($utf8.GetByteCount($command) -gt 34KB) { throw 'The generated owner command exceeds its size limit.' }
         $tokens = $null
         $parseErrors = $null
         [System.Management.Automation.Language.Parser]::ParseInput($command, [ref]$tokens, [ref]$parseErrors) | Out-Null

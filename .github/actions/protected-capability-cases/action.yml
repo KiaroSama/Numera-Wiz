@@ -1,5 +1,5 @@
 name: Validate protected capability cases
-description: Bind the two hosted capability observations to the exact protected candidate
+description: Match the two hosted capability observations to the exact protected candidate requirements
 inputs:
   directory:
     description: Runner-owned staging directory for authenticated evidence
@@ -40,6 +40,11 @@ runs:
             "test-support/hosted_fixture_receipt.rs",
         )
         SENTINELS = (b"unrelated owner setting\n", b"unrelated external cache\n")
+        CASE_FIXTURES = {
+            "F14-C": "component-cache-namespace-isolation",
+            "F14-D": "forced-component-refresh-cpu-mpeg4-review",
+        }
+        SOFTWARE_REFRESH = {"components": True, "devices": False, "force": True}
         MEMBER = "target/owner-evidence/capability-cache-receipt.json"
         ARCHIVE_LIMIT = 2 * 1024 * 1024
         RECEIPT_LIMIT = 16 * 1024
@@ -92,6 +97,48 @@ runs:
             return sha(json.dumps(value, separators=(",", ":"), sort_keys=True).encode("utf-8"))
 
 
+        def case_identity(variant, platform, inputs):
+            return {
+                "key": {"subject_id": "F14", "variant": variant, "platform": platform, "browser": "none",
+                        "backend": "ci-cpu-fixture-component", "surface": "cli", "suite": "hosted-owner-capability-cache-v1",
+                        "fixture": CASE_FIXTURES[variant], "input_sha256": canonical_sha(inputs)},
+                "source_obligations": [f"A:{variant}"], "input_identity": inputs,
+            }
+
+
+        def shared_inputs(source, candidate):
+            require(sha(read_bytes(Path(ANNEX), 1024 * 1024)) == ANNEX_SHA256, "The pinned Annex A contract changed")
+            return {
+                "candidate_sha256": candidate, "source_sha": source, "annex_sha256": ANNEX_SHA256,
+                "fixture_sources_sha256": {path: sha(read_bytes(Path(path), 262144)) for path in FIXTURE_FILES},
+            }
+
+
+        def prepare_requirements(source, candidate, inputs):
+            cases = (
+                ("F14-C", {"namespace": "components", "sentinel_sha256": [sha(data) for data in SENTINELS]}),
+                ("F14-D", {"compute": "cpu_only", "encoder": "mpeg4", "refresh": SOFTWARE_REFRESH}),
+            )
+            return {
+                "schema_version": 1, "scope": "protected_partial_capability_requirements", "release_qualified": False,
+                "candidate_sha256": candidate, "source_sha": source,
+                "source_contract": {"obligations": [f"A:{variant}" for variant in CASE_FIXTURES],
+                                    "source": ANNEX, "sha256": ANNEX_SHA256},
+                "unresolved_related_obligations": ["scenario:D6-J01"],
+                "cases": [{**case_identity(variant, "linux-x64", {**inputs, **case_inputs}), "required_outcome": "pass"}
+                          for variant, case_inputs in cases],
+            }
+
+
+        def join_cases(required, observed):
+            require(len(required) == len(observed) == len(CASE_FIXTURES),
+                    "The exact required capability cases were not observed")
+            for expected, actual in zip(required, observed, strict=True):
+                require(all(expected[field] == actual[field] for field in ("key", "source_obligations", "input_identity"))
+                        and actual["outcome"] == expected["required_outcome"] and actual["status"] == "pass"
+                        and actual["assertions"], "The observation differs from its required capability case")
+
+
         def receipt_bytes(directory, expected_sha256):
             require(directory.is_dir() and not directory.is_symlink(), "Invalid archive staging directory")
             archives = list(directory.iterdir())
@@ -133,6 +180,8 @@ runs:
             require(producer["producer"] == PRODUCER and numeric(producer["job_id"])
                     and numeric(producer["artifact_id"]) and producer["assertion_step"] == ASSERTION_STEP
                     and producer["upload_step"] == UPLOAD_STEP, "Unexpected capability-cache producer identity")
+            inputs = shared_inputs(source, candidate)
+            required = prepare_requirements(source, candidate, inputs)
             payload = receipt_bytes(work / "capability-cache", producer["artifact_sha256"])
             receipt = document(payload)
             require(type(receipt["schema_version"]) is int and receipt["schema_version"] == 1
@@ -145,16 +194,14 @@ runs:
             cases = receipt["cases"]
             require(isinstance(cases, list) and 2 <= len(cases) <= 16, "Invalid capability-cache case inventory")
             by_case = {row["source_case"]: row for row in cases}
-            require(len(by_case) == len(cases) and {"F14-C", "F14-D"} <= by_case.keys(),
+            require(len(by_case) == len(cases) and CASE_FIXTURES.keys() <= by_case.keys(),
                     "Capability-cache receipt omits or repeats the required identity rows")
             cleared, planned = by_case["F14-C"], by_case["F14-D"]
-            sentinels = [sha(data) for data in SENTINELS]
-            require(sha(read_bytes(Path(ANNEX), 1024 * 1024)) == ANNEX_SHA256, "The pinned Annex A contract changed")
             require(cleared["scope"] == "linux_owner_component_namespace" and cleared["namespace"] == "components"
                     and cleared["wrong_namespace_error"] == "VALIDATION_ERROR"
                     and cleared["wrong_fingerprint_cleared"] is False and cleared["exact_fingerprint_cleared"] is True
                     and cleared["after_clear_cpu_round_trip"] == "unknown"
-                    and cleared["unchanged_unrelated_file_sha256"] == sentinels
+                    and cleared["unchanged_unrelated_file_sha256"] == required["cases"][0]["input_identity"]["sentinel_sha256"]
                     and all(digest(cleared[name]) for name in
                             ("component_fingerprint", "retained_plan_sha256", "retained_source_sha256")),
                     "Incomplete capability-cache isolation assertions")
@@ -173,23 +220,16 @@ runs:
                     and planned["explicit_devices_request_hardware"] == "unavailable"
                     and digest(planned["application_sha256"]), "Incomplete CPU-only planning launch assertions")
 
-            shared_inputs = {
-                "candidate_sha256": candidate, "source_sha": source, "annex_sha256": ANNEX_SHA256,
-                "fixture_sources_sha256": {path: sha(read_bytes(Path(path), 262144)) for path in FIXTURE_FILES},
-            }
             origin = f"https://github.com/{REPOSITORY}/actions/runs/{run}"
             observation = {
                 "application_sha256": planned["application_sha256"], "harness_sha256": receipt["harness_sha256"],
                 "ffmpeg_sha256": receipt["ffmpeg_sha256"], "ffprobe_sha256": receipt["ffprobe_sha256"],
             }
 
-            def case(variant, fixture, case_inputs, retained, assertions):
-                inputs = {**shared_inputs, **case_inputs}
+            def case(case_inputs, retained, assertions):
                 return {
-                    "key": {"subject_id": "F14", "variant": variant, "platform": "linux-x64", "browser": "none",
-                            "backend": "ci-cpu-fixture-component", "surface": "cli", "suite": "hosted-owner-capability-cache-v1",
-                            "fixture": fixture, "input_sha256": canonical_sha(inputs)},
-                    "source_obligations": [f"A:{variant}"], "input_identity": inputs, "status": "pass", "outcome": "pass",
+                    **case_identity(retained["source_case"], receipt["platform"], {**inputs, **case_inputs}),
+                    "status": "pass", "outcome": "pass",
                     "runner_version": receipt["runner_version"], "artifact_sha256": producer["artifact_sha256"],
                     "ci_run_url": f"{origin}/job/{producer['job_id']}",
                     "evidence_location": f"{origin}/artifacts/{producer['artifact_id']}",
@@ -197,24 +237,25 @@ runs:
                     "observed": {**observation, "case_result": retained},
                 }
 
-            return {
+            observed = {
                 "schema_version": 1, "scope": "protected_partial_capability_cases", "release_qualified": False,
                 "candidate_sha256": candidate, "source_sha": source,
-                "source_contract": {"obligations": ["A:F14-C", "A:F14-D"], "source": ANNEX, "sha256": ANNEX_SHA256},
-                "unresolved_related_obligations": ["scenario:D6-J01"],
+                "source_contract": required["source_contract"],
+                "unresolved_related_obligations": required["unresolved_related_obligations"],
                 "producer": {**producer, "run_id": run, "attempt": attempt, "member": MEMBER, "member_sha256": sha(payload)},
                 "cases": [
-                    case("F14-C", "component-cache-namespace-isolation", {"namespace": "components", "sentinel_sha256": sentinels},
+                    case({"namespace": cleared["namespace"], "sentinel_sha256": cleared["unchanged_unrelated_file_sha256"]},
                          cleared, ["The exact component fingerprint cleared and reset the component cache",
                                    "An unrelated namespace was denied and a mismatched fingerprint cleared nothing",
                                    "Both unrelated file byte sequences and the retained reviewed plan were unchanged"]),
-                    case("F14-D", "forced-component-refresh-cpu-mpeg4-review",
-                         {"compute": "cpu_only", "encoder": "mpeg4", "refresh": {"components": True, "devices": False, "force": True}},
+                    case({"compute": planned["compute"], "encoder": planned["reviewed_encoder"], "refresh": SOFTWARE_REFRESH},
                          planned, ["The forced component refresh exercised two software FFV1 stages",
                                    "The bounded owner launch audit recorded no GPU preparation before the CPU-only plan completed",
                                    "The explicit device request afterward was unavailable on the Linux CPU fixture"]),
                 ],
             }
+            join_cases(required["cases"], observed["cases"])
+            return required, observed
 
 
         def main():
@@ -227,11 +268,12 @@ runs:
                     and subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip() == source,
                     "Expected the exact protected candidate workflow")
             work = Path(sys.argv[1])
-            result = verify(work, source, env["CANDIDATE_RUN_ID"])
+            required, observed = verify(work, source, env["CANDIDATE_RUN_ID"])
             os.umask(0o077)
-            with (work / "observed-capability-cases.json").open("x", encoding="utf-8", newline="\n") as stream:
-                json.dump(result, stream, indent=2, sort_keys=True)
-                stream.write("\n")
+            for member, result in (("required-capability-cases.json", required), ("observed-capability-cases.json", observed)):
+                with (work / member).open("x", encoding="utf-8", newline="\n") as stream:
+                    json.dump(result, stream, indent=2, sort_keys=True)
+                    stream.write("\n")
 
 
         if __name__ == "__main__":

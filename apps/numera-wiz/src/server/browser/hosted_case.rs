@@ -1,6 +1,6 @@
 //! Keep the real Chrome process, same-source WebAssembly and browser leases owned.
 use super::{
-    batch_case, cleanup_case, discovery, folder_case, inventory_journey, media_fixture,
+    batch_case, cleanup_case, cleanup_parity, discovery, folder_case, inventory_journey,
     preview_journey, project_journey,
     test_harness::{driver, fixture, pairing},
 };
@@ -154,7 +154,7 @@ pub(super) async fn run() {
     if headful {
         discovery::run(&fixture, &client, &base, &route, &directory).await;
     }
-    let media = media_fixture::generate().await;
+    let media = cleanup_parity::generate().await;
     {
         let choose_media = cleanup_case::run(
             &fixture, &client, &base, &route, &directory, &media, headful,
