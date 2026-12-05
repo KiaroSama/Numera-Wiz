@@ -26,6 +26,26 @@ impl<R: ProjectRead> Edit<'_, R> {
     }
 
     fn admit_effect_raster(&self, entity: &EntityEnvelope, effect: &PictureEffect) -> Result<()> {
+        if effect.has_alpha_curve() {
+            let clip: Clip = entity.payload("clip")?;
+            let sequence: Sequence = self.get(&clip.sequence_id)?.payload("sequence")?;
+            let source = self.get(&clip.source_id)?;
+            source.semantics()?;
+            if sequence.settings.composition.is_none()
+                || !source.enabled
+                || source.semantic_scope != "entity"
+                || source.owner_id.as_ref() != Some(&self.read.header().root_bin_id)
+                || !matches!(
+                    source.payload::<SourceBinding>("source_binding")?,
+                    SourceBinding::SolidColor { .. }
+                )
+            {
+                return Err(DomainError::new(
+                    "UNSUPPORTED_COMPOSITION",
+                    "Alpha curves require an opted-in generated color",
+                ));
+            }
+        }
         if let PictureEffect::BoxBlur {
             strength,
             bypass: false,

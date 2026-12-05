@@ -2175,6 +2175,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "nix"
+version = "0.32.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "77730ed34f01f4990cb2ea67fec715ecebc6fab9a6396cf83c5529b13f581bdc"
+dependencies = [
+ "bitflags 2.13.2",
+ "cfg-if",
+ "cfg_aliases",
+ "libc",
+]
+
+[[package]]
 name = "nohash-hasher"
 version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2318,7 +2330,7 @@ dependencies = [
  "hex",
  "libc",
  "nw-domain",
- "process-wrap",
+ "process-wrap 11.0.0",
  "rustix 1.1.6",
  "same-file",
  "sha2 0.10.9",
@@ -2948,9 +2960,22 @@ checksum = "1f21b97672d2dc848e7b25701ab4535618b92f4861c13cc3f7f7bed52ad3c8da"
 dependencies = [
  "futures",
  "indexmap",
- "nix",
+ "nix 0.31.3",
  "tokio",
  "tracing",
+ "windows",
+]
+
+[[package]]
+name = "process-wrap"
+version = "11.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e3655b18489c90df24f2c401ac65f908b17210e59cf676127f79890f67f3e30e"
+dependencies = [
+ "futures",
+ "indexmap",
+ "nix 0.32.0",
+ "tokio",
  "windows",
 ]
 
@@ -3195,7 +3220,7 @@ dependencies = [
  "pastey",
  "percent-encoding",
  "pin-project-lite",
- "process-wrap",
+ "process-wrap 10.0.1",
  "rand",
  "reqwest",
  "rmcp-macros",

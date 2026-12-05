@@ -1,5 +1,5 @@
 //! Bounded leaf execution; arguments are never executed as shell text.
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod drain_cases;
 mod gpu_device;
 mod input_relay;
@@ -689,6 +689,7 @@ fn child_environment(command: &mut Command, compute: Option<&ComputeEnvironment>
 
 #[cfg(test)]
 pub(crate) fn compute_environment_cases() {
+    #[cfg(unix)]
     drain_cases::run_cases();
     #[cfg(windows)]
     launch_admission::cancelled_inheritance_wait_case();

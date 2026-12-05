@@ -1,3 +1,6 @@
+#[cfg(windows)]
+#[path = "support/direct_drain.rs"]
+mod direct_drain;
 #[path = "support/relay.rs"]
 mod relay;
 #[cfg(windows)]
@@ -79,7 +82,10 @@ async fn independent_pipe_draining_stays_bounded_under_flood() {
     }
     relay::positive(fixture()).await;
     #[cfg(windows)]
-    seekable::cases(fixture()).await;
+    {
+        direct_drain::cases(fixture()).await;
+        seekable::cases(fixture()).await;
+    }
 }
 #[tokio::test]
 async fn cancellation_waits_for_termination_and_reaping() {

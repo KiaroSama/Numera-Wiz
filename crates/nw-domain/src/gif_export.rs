@@ -67,12 +67,19 @@ pub struct Input {
 #[derive(Debug, Clone, Copy)]
 pub struct TimedPicture {
     pub keep_ticks: [(u64, u64); 2],
+    pub resampled: Option<[ResampledRange; 2]>,
     pub width: u16,
     pub height: u16,
     pub selected_frames: u64,
     pub cycle_frames: u64,
     pub frames: u64,
     pub delay_centiseconds: u16,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct ResampledRange {
+    pub source_frames: u64,
+    pub output_frames: u64,
 }
 
 fn invalid(message: &str) -> DomainError {
@@ -122,24 +129,40 @@ impl Input {
         let window = self.window()?;
         let timeline_fps = sequence.frame_rate;
         let output_fps = Rational::new(i64::from(self.settings.fps), 1)?;
-        let mut selected_frames = 0;
+        let start_tick = projects::grid_tick(window.start, timeline_fps)?;
         let mut keep_ticks = [(0, 0); 2];
-        for (ticks, range) in keep_ticks.iter_mut().zip(self.keep_ranges) {
-            let frame_count = projects::grid_tick(range.end.checked_sub(range.start)?, output_fps)
-                .map_err(|_| {
-                    invalid("Each GIF keep range must last a whole number of selected-rate frames")
-                })?;
+        let mut output_frames = [0; 2];
+        let mut resample = false;
+        for (index, range) in self.keep_ranges.into_iter().enumerate() {
+            let start = projects::grid_tick(range.start, timeline_fps)? - start_tick;
+            let end = projects::grid_tick(range.end, timeline_fps)? - start_tick;
+            keep_ticks[index] = (start, end);
+            let count = range
+                .end
+                .checked_sub(range.start)?
+                .checked_mul(output_fps)?;
+            let numerator = i128::from(count.numerator());
+            let denominator = i128::from(count.denominator());
+            let frame_count: u64 = if denominator == 1 {
+                numerator
+            } else if timeline_fps.denominator() == 1 {
+                return Err(invalid(
+                    "Each GIF keep range must last a whole number of selected-rate frames",
+                ));
+            } else {
+                resample = true;
+                (2 * numerator + denominator) / (2 * denominator)
+            }
+            .try_into()
+            .map_err(|_| invalid("GIF frame count exceeds its bounded cadence"))?;
             if frame_count == 0 {
                 return Err(invalid(
                     "A GIF keep range must contribute at least one output frame",
                 ));
             }
-            selected_frames += frame_count;
-            *ticks = (
-                projects::grid_tick(range.start.checked_sub(window.start)?, timeline_fps)?,
-                projects::grid_tick(range.end.checked_sub(window.start)?, timeline_fps)?,
-            );
+            output_frames[index] = frame_count;
         }
+        let selected_frames = output_frames.iter().sum::<u64>();
         let width = self.settings.width;
         let denominator = u64::from(sequence.width);
         if denominator == 0 {
@@ -162,8 +185,32 @@ impl Input {
                 "GIF output exceeds the bounded raster or frame count",
             ));
         }
+        let resampled = if resample {
+            let sample_range = |index: usize| -> Result<ResampledRange> {
+                let count = output_frames[index];
+                let (start, end) = keep_ticks[index];
+                let output_tick =
+                    i128::from(self.settings.fps) * i128::from(timeline_fps.denominator());
+                // Include only through the source frame covering the last retained sample.
+                let source_frames =
+                    1 + i128::from(count - 1) * i128::from(timeline_fps.numerator()) / output_tick;
+                if source_frames > i128::from(end - start) {
+                    return Err(invalid("GIF samples exceed their exact source range"));
+                }
+                Ok(ResampledRange {
+                    source_frames: source_frames
+                        .try_into()
+                        .map_err(|_| invalid("GIF source count exceeds its bounded cadence"))?,
+                    output_frames: count,
+                })
+            };
+            Some([sample_range(0)?, sample_range(1)?])
+        } else {
+            None
+        };
         Ok(TimedPicture {
             keep_ticks,
+            resampled,
             width,
             height: height as u16,
             selected_frames,

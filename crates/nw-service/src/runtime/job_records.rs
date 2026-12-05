@@ -315,24 +315,31 @@ impl Service {
             && Path::new(&publication.output)
                 .try_exists()
                 .map_err(files::io_error)?
-            && Path::new(&publication.proof)
-                .try_exists()
-                .map_err(files::io_error)?
-            && files::same_object(
-                Path::new(&publication.proof),
-                Path::new(&publication.output),
-            )?
         {
-            let actual =
-                files::identity(Path::new(&publication.output), &CancellationToken::new())?;
-            if actual.sha256 == publication.identity.sha256
-                && actual.bytes == publication.identity.bytes
-            {
-                claims.revalidate()?;
-                parent.revalidate()?;
-                self.store
-                    .published(&job.id, actual, publication.verified)?;
-                return Ok(());
+            let proof = Path::new(&publication.proof);
+            let output = Path::new(&publication.output);
+            let proof_matches = proof
+                .try_exists()
+                .map_err(files::io_error)
+                .and_then(|exists| Ok(exists && files::same_object(proof, output)?));
+            let proof_matches = match proof_matches {
+                Err(error) if error.code == "FILESYSTEM_ERROR" => {
+                    tracing::warn!(job_id=%job.id, code=%error.code, "Legacy publication proof could not be verified during recovery");
+                    return Ok(());
+                }
+                result => result?,
+            };
+            if proof_matches {
+                let actual = files::identity(output, &CancellationToken::new())?;
+                if actual.sha256 == publication.identity.sha256
+                    && actual.bytes == publication.identity.bytes
+                {
+                    claims.revalidate()?;
+                    parent.revalidate()?;
+                    self.store
+                        .published(&job.id, actual, publication.verified)?;
+                    return Ok(());
+                }
             }
         }
         self.store.update_job(&job.id, |job| {
@@ -439,6 +446,11 @@ impl Service {
             queued |= execution.queued();
             match execution {
                 nw_domain::media_execution::StoredJob::Legacy(job) => {
+                    if let Some(error) = job.error.as_ref().filter(|error| scheduler::process_lifetime_uncertain(error)) {
+                        self.quarantine_execution();
+                        tracing::warn!(job_id=%job.id, code=%error.code, "Legacy process custody remains unresolved after restart");
+                        return Ok(());
+                    }
                     if self.recover_nvidia_reservation(&job) {
                         return Ok(());
                     }

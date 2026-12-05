@@ -22,10 +22,7 @@ impl AsyncChunkSink for GatedFinish {
 
     fn finish(&mut self) -> SinkFuture<'_> {
         Box::pin(async {
-            #[cfg(unix)]
             observe_exited_primary(&self.bytes).await;
-            #[cfg(windows)]
-            assert_eq!(self.bytes.trim_ascii(), b"direct-drain-fixture");
             self.entered.take().unwrap().send(self.bytes.len()).unwrap();
             self.release.take().unwrap().await.unwrap()
         })
@@ -38,7 +35,6 @@ impl Drop for GatedFinish {
     }
 }
 
-#[cfg(unix)]
 async fn observe_exited_primary(bytes: &[u8]) {
     use rustix::process::{Pid, WaitId, WaitIdOptions, waitid};
     let pid = Pid::from_raw(std::str::from_utf8(bytes).unwrap().parse().unwrap()).unwrap();
@@ -57,14 +53,7 @@ async fn observe_exited_primary(bytes: &[u8]) {
 }
 
 fn emitter() -> (PathBuf, Vec<String>) {
-    #[cfg(unix)]
     let (program, args) = (PathBuf::from("/bin/sh"), vec!["-c", "printf '%s' \"$$\""]);
-    #[cfg(windows)]
-    let (program, args) = (
-        PathBuf::from(std::env::var_os("WINDIR").expect("System fixture directory"))
-            .join("System32/cmd.exe"),
-        vec!["/D", "/C", "echo direct-drain-fixture"],
-    );
     (program, args.into_iter().map(String::from).collect())
 }
 
@@ -169,13 +158,7 @@ async fn gated_drain(case: Case) {
     if matches!(case, Case::DisabledDrain) {
         assert!(error.message.contains("post-exit drain deadline"));
     }
-    #[cfg(unix)]
     assert_eq!(error.code, expected);
-    #[cfg(windows)]
-    {
-        assert_eq!(error.code, "TREE_TERMINATION_UNCERTAIN");
-        assert!(error.message.contains(expected));
-    }
 }
 
 pub(super) fn run_cases() {

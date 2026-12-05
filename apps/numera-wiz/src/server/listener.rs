@@ -13,7 +13,11 @@ impl Owner {
         &self,
         leases: &tokio::sync::MutexGuard<'_, HashMap<String, Lease>>,
     ) -> anyhow::Result<()> {
-        let mut active = self.public.lock().await;
+        // A credential worker can hold the listener lock while storage settles.
+        // Keep the shared admission lock available and retry on the next monitor sample.
+        let Ok(mut active) = self.public.try_lock() else {
+            return Ok(());
+        };
         let busy = self.public_active.load(Ordering::Acquire) != 0
             || leases.values().any(|lease| lease.public);
         if let Some(listener) = active.as_ref()
@@ -220,6 +224,34 @@ mod tests {
         owner.reap_public(&leases).await.unwrap();
     }
 
+    async fn verify_admission_deadline(owner: &Owner) {
+        let lease_guard = owner.leases.lock().await;
+        let slots = owner.slots.available_permits();
+        let permit = owner.slots.clone().try_acquire_owned().unwrap();
+        let response = http_routes::admit_work(
+            owner,
+            &owner.stop,
+            permit,
+            true,
+            tokio::time::Instant::now(),
+        )
+        .await
+        .err()
+        .expect("Held lease admission must time out");
+        assert_eq!(response.status(), StatusCode::REQUEST_TIMEOUT);
+        assert_eq!(owner.active.load(Ordering::Acquire), 0);
+        assert_eq!(owner.public_active.load(Ordering::Acquire), 0);
+        assert_eq!(owner.slots.available_permits(), slots);
+        drop(lease_guard);
+        let bytes = axum::body::to_bytes(response.into_body(), 512)
+            .await
+            .unwrap();
+        assert_eq!(
+            serde_json::from_slice::<Value>(&bytes).unwrap()["error"]["code"],
+            "REQUEST_TIMEOUT"
+        );
+    }
+
     async fn wait_for_public_work(owner: &Owner, expected: usize) {
         tokio::time::timeout(Duration::from_secs(5), async {
             while owner.public_active.load(Ordering::Acquire) != expected {
@@ -264,6 +296,7 @@ mod tests {
             slots: Arc::new(Semaphore::new(32)),
             pairing: Mutex::new(HashMap::new()),
         });
+        verify_admission_deadline(&owner).await;
         let runtime = nw_platform::security::private_directory(&data.join("runtime")).unwrap();
         nw_platform::security::write_private(
             &runtime.join("owner.json"),
@@ -321,6 +354,18 @@ mod tests {
                 listener.last_used.clone(),
             )
         };
+        let held_public = owner.public.lock().await;
+        tokio::time::timeout(Duration::from_secs(5), reap(&owner))
+            .await
+            .expect("The idle monitor must not wait for a busy public listener lock");
+        let health = client
+            .get(format!("http://127.0.0.1:{private_port}/health"))
+            .bearer_auth(&owner.record.bearer)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(health.status(), StatusCode::OK);
+        drop(held_public);
         let existing = publish().send().await.unwrap();
         assert_eq!(existing.status(), StatusCode::OK);
         let endpoint = existing.json::<Value>().await.unwrap();

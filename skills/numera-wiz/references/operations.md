@@ -134,7 +134,12 @@ artifact. Read the current schema for the exact tagged-variant fields.
   endpoints at 0 and 255. Master applies after the color channels. The CLI
   accepts `clips add-curves --red 0:0,128:165,255:255` with the ordinary write
   context. On `clips update-curves`, pass the existing effect ID and all
-  intended curve flags, bypass and hold keys. Omitted channels use identity.
+  intended curve flags, bypass and hold keys. Omitted RGB channels use identity.
+  On an enabled finite solid in an opted-in RGB8 straight-alpha sequence, add
+  an Alpha map to its sole Curves effect with `--alpha '0:0,128:96,255:192'`
+  or the matching `effect.settings.alpha` array. Updating without Alpha clears
+  its previous map. Bypass and hold keys apply to all curves. Use a plain opaque
+  finite solid or black under the composited foreground.
 - To review a program audio peak, open **Mix peak review** or query
   `audio.mix_peak_normalize.plan` for an exact range of up to two seconds
   on an admitted 48 kHz stereo sequence. Review the measured peak,

@@ -6,6 +6,7 @@ use crate::{
 };
 use nw_domain::{
     DomainError, Result,
+    execution::process_lifetime_uncertain,
     media::MediaPlanV1,
     media_execution::{
         AcceptedMediaPayload, MEDIA_OUTPUT_ARTIFACT, MEDIA_PUBLISH_STAGE, MEDIA_RENDER_STAGE,
@@ -218,10 +219,22 @@ impl Engine {
         )
         .await;
         if let Err(error) = ticket.finish(run) {
-            let (_, retained) = staging
-                .keep()
-                .map_err(|error| files::io_error(error.error))?;
-            tracing::warn!(staging=%retained.display(), "Owned media staging retained after process failure; no output was published");
+            match staging.keep() {
+                Ok((_, retained)) => {
+                    tracing::warn!(staging=%retained.display(), "Owned media staging retained after process failure; no output was published");
+                }
+                Err(mut retention) => {
+                    if process_lifetime_uncertain(&error) {
+                        // A producer of uncertain lifetime may still own this staging name.
+                        retention.file.disable_cleanup(true);
+                    }
+                    tracing::warn!(
+                        staging = %retention.file.path().display(),
+                        error = %retention.error,
+                        "Could not retain owned media staging after process failure; no output was published"
+                    );
+                }
+            }
             return Err(error);
         }
         components(self, &cancel).await?;

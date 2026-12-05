@@ -53,7 +53,8 @@ its earlier credentials. Owner and client requests have finite timeouts and limi
 The following commands use the same canonical owner port, access profile,
 strict schemas and typed JSON responses as request/MCP. Run any command with
 `--help` for its options. Output is JSON. See [channel arithmetic commands](MCP.md#channel-arithmetic).
-See the [RGB Curves commands](CURVES.md#use-the-cli) for exact color maps.
+See the [RGB Curves commands](CURVES.md#use-the-cli) for exact color maps and
+optional Alpha maps on generated solids.
 
 To transfer selected effects, save one `clips copy` result as a JSON file and
 inspect the source clip's effect IDs. Run `clips paste-picture-effects` with
@@ -138,8 +139,9 @@ sets `settings.composition` to `encoded_rgb8_straight_source_over_v1`. Use the
 fourth `clips place --rgba` channel for straight alpha on a finite solid.
 The Program frame, PNG and mixed render blend one translucent generated
 solid over a plain opaque solid or black. They return opaque RGB8 output.
-Composited spans admit generated colors without picture effects or transitions.
-The legacy finite render and track interchange profiles reject this setting.
+The foreground can also use one [Curves Alpha map](CURVES.md#use-the-cli)
+with a plain opaque base. The legacy finite render and track interchange
+profiles reject this setting.
 
 See the [project command guide](PROJECTS.md) for exact fractions, expected
 revisions, typed examples, source rights and bounded snapshot/history behavior.
@@ -1411,6 +1413,13 @@ numera-wiz timeline export-gif --project PROJECT --sequence SEQUENCE --revision 
 The canonical command is `timeline.gif`. Pass the same two half-open times in
 `keep_ranges` and set `settings.palette_policy` to `full_frame`. The CLI,
 native and browser panels, stdio and HTTP use the same settings.
+Keep range boundaries lie on the sequence's frame grid. On an integer-rate
+timeline each range must also span a whole number of GIF frames. For a
+fractional-rate timeline such as 30000/1001, each range is rounded to the
+nearest GIF frame, with half frames rounded up. A range whose rounded count
+is zero is refused. For a rounded export, sampling starts at each range's
+first frame and uses only its retained original pictures. Each range's GIF
+duration can differ from its timeline duration by up to half a GIF frame.
 `--boomerang --repeat-count 1` sets `settings.playback` to
 `{"boomerang":true,"repeat_count":1}`. The default omits playback and stores
 one forward cycle. A boomerang needs at least three selected frames. A

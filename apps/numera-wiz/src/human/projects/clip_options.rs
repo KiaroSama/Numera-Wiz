@@ -195,9 +195,9 @@ pub enum Clips {
         #[arg(long = "enable-key")]
         enable_keys: Vec<String>,
     },
-    /// Add PCHIP curves for the master and individual RGB channels.
+    /// Add PCHIP color curves and optional coverage for an opted-in generated solid.
     AddCurves(curves::Add),
-    /// Replace a committed RGB Curves effect and optionally move it.
+    /// Replace a committed Curves effect and optionally move it.
     UpdateCurves(curves::Update),
     /// Map sRGB luminance to selected black and white colors.
     AddTint {

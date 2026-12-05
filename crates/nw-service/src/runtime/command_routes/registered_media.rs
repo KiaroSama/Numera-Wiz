@@ -48,11 +48,13 @@ impl Service {
                             "Admitted source changed before preflight",
                         )
                     })?;
-                    let result = runtime.block_on(engine.register_with_policy(
-                        path,
-                        context.principal.clone(),
-                        probe_timeout,
-                        cancellation.clone(),
+                    let result = runtime.block_on(self.with_dispatch_launch_admission(
+                        engine.register_with_policy(
+                            path,
+                            context.principal.clone(),
+                            probe_timeout,
+                            cancellation.clone(),
+                        ),
                     ));
                     stamp.revalidate()?;
                     let asset = result?;

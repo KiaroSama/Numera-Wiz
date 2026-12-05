@@ -1,6 +1,7 @@
 //! Versioned clip effect values and source-clock hold lanes.
 use super::transitions::DipArm;
 use super::{EntityId, Rational, Result, invalid, limit};
+use crate::DomainError;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
@@ -526,6 +527,10 @@ impl PictureEffect {
         Ok(())
     }
 
+    pub fn has_alpha_curve(&self) -> bool {
+        matches!(self, Self::Curves { settings, .. } if settings.alpha.is_some())
+    }
+
     pub fn enabled_at(&self, at: Rational) -> bool {
         if self.bypassed() {
             return false;
@@ -548,6 +553,12 @@ pub struct ClipEffect {
 pub fn validate_stack(stack: &[ClipEffect]) -> Result<()> {
     if stack.len() > MAX_EFFECTS {
         return Err(limit("A clip admits at most four picture effects"));
+    }
+    if stack.len() > 1 && stack.iter().any(|item| item.effect.has_alpha_curve()) {
+        return Err(DomainError::new(
+            "UNSUPPORTED_COMPOSITION",
+            "A generated alpha curve requires a single Curves effect",
+        ));
     }
     let mut ids = BTreeSet::new();
     for (index, item) in stack.iter().enumerate() {

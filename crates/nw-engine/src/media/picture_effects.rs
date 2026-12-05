@@ -3,6 +3,7 @@ mod arithmetic;
 mod box_blur;
 mod channel_matrix;
 mod curves;
+pub(super) mod generated_alpha;
 mod minimax;
 mod monochrome;
 
@@ -78,6 +79,9 @@ fn required_filters<'a>(effects: impl Iterator<Item = &'a ClipEffect>) -> BTreeS
 pub(super) fn required_capture_filters(capture: &MixedCapture) -> BTreeSet<&'static str> {
     let clips = || capture.tracks.iter().flat_map(|track| &track.clips);
     let mut required = required_filters(clips().flat_map(|clip| &clip.picture_effects));
+    if generated_alpha::uses_curved_alpha(capture) {
+        required.extend(generated_alpha::REQUIRED);
+    }
     if clips().any(|clip| clip.straight_alpha.is_some()) {
         required.insert(RGB_LUT_FILTER);
     }
@@ -181,6 +185,52 @@ fn first_frame(delta: Rational, step: Rational) -> Result<u64> {
         .map_err(|_| projects::limit("Picture effect frame boundary exceeds its budget"))
 }
 
+struct FilterEnable(Option<String>);
+
+fn filter_enable(
+    effect: &PictureEffect,
+    start: Rational,
+    source_step: Rational,
+    frames: u64,
+) -> Result<Option<FilterEnable>> {
+    if effect.bypassed() {
+        return Ok(None);
+    }
+    let mut schedule = BTreeMap::from([(0, effect.enabled_at(start)), (frames, false)]);
+    if frames > 1 {
+        // Project times are exact rationals. Quantization is only at the output-frame grid.
+        let last_index = i64::try_from(frames - 1)
+            .map_err(|_| projects::limit("Picture effect frame count exceeds its budget"))?;
+        let last = start.checked_add(source_step.checked_mul(Rational::new(last_index, 1)?)?)?;
+        for key in effect
+            .enable_keys()
+            .iter()
+            .filter(|key| start < key.source_time && key.source_time <= last)
+        {
+            let frame = first_frame(key.source_time.checked_sub(start)?, source_step)?;
+            schedule.insert(frame, key.enabled);
+        }
+    }
+    let mut frames_enabled = Vec::new();
+    let mut points = schedule.into_iter().peekable();
+    while let Some((from, enabled)) = points.next() {
+        if enabled && let Some(&(next, _)) = points.peek() {
+            frames_enabled.push((from, next - 1));
+        }
+    }
+    if frames_enabled.is_empty() {
+        return Ok(None);
+    }
+    let expression = (frames_enabled.as_slice() != [(0, frames - 1)]).then(|| {
+        frames_enabled
+            .iter()
+            .map(|(first, last)| format!("between(n,{first},{last})"))
+            .collect::<Vec<_>>()
+            .join("+")
+    });
+    Ok(Some(FilterEnable(expression)))
+}
+
 pub(super) fn filters(
     stack: &[ClipEffect],
     start: Rational,
@@ -189,6 +239,12 @@ pub(super) fn filters(
     raster: (u32, u32),
 ) -> Result<String> {
     projects::effects::validate_stack(stack)?;
+    if stack.iter().any(|item| item.effect.has_alpha_curve()) {
+        return Err(DomainError::new(
+            "UNSUPPORTED_COMPOSITION",
+            "Alpha curves require a generated foreground before composition",
+        ));
+    }
     if frames == 0 || source_step <= Rational::ZERO {
         return Err(projects::invalid(
             "Picture effect lowering needs a nonempty forward frame schedule",
@@ -224,40 +280,10 @@ pub(super) fn filters(
         if matches!(name, RGB_LUT_FILTER | curves::FILTER) && options.is_none() {
             continue;
         }
-        let mut schedule = BTreeMap::from([(0, item.effect.enabled_at(start)), (frames, false)]);
-        if frames > 1 {
-            // Project times are exact rationals. Quantization is only at the output-frame grid.
-            let last_index = i64::try_from(frames - 1)
-                .map_err(|_| projects::limit("Picture effect frame count exceeds its budget"))?;
-            let last =
-                start.checked_add(source_step.checked_mul(Rational::new(last_index, 1)?)?)?;
-            for key in item
-                .effect
-                .enable_keys()
-                .iter()
-                .filter(|key| start < key.source_time && key.source_time <= last)
-            {
-                let frame = first_frame(key.source_time.checked_sub(start)?, source_step)?;
-                schedule.insert(frame, key.enabled);
-            }
-        }
-        let mut frames_enabled = Vec::new();
-        let mut points = schedule.into_iter().peekable();
-        while let Some((from, enabled)) = points.next() {
-            if enabled && let Some(&(next, _)) = points.peek() {
-                frames_enabled.push((from, next - 1));
-            }
-        }
-        if frames_enabled.is_empty() {
+        let Some(FilterEnable(enable)) = filter_enable(&item.effect, start, source_step, frames)?
+        else {
             continue;
-        }
-        let enable = (frames_enabled.as_slice() != [(0, frames - 1)]).then(|| {
-            frames_enabled
-                .iter()
-                .map(|(first, last)| format!("between(n,{first},{last})"))
-                .collect::<Vec<_>>()
-                .join("+")
-        });
+        };
         if let PictureEffect::Transform { placement, .. } = &item.effect {
             super::affine_picture::append(&mut chain, *placement, enable.as_deref());
             continue;
@@ -506,8 +532,11 @@ impl Engine {
                 "Incomplete processed picture",
             ));
         }
-        let graph = serde_json::to_vec(args.as_slice())
-            .map_err(|error| projects::invalid(error.to_string()))?;
-        Ok((output.stdout, Some(projects::hash(&graph))))
+        Ok((output.stdout, Some(internal_graph_hash(&args)?)))
     }
+}
+
+fn internal_graph_hash(args: &[String]) -> Result<String> {
+    let graph = serde_json::to_vec(args).map_err(|error| projects::invalid(error.to_string()))?;
+    Ok(projects::hash(&graph))
 }

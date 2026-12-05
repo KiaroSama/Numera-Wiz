@@ -49,8 +49,14 @@ fn reject_invalid_curves() {
     }
     let baseline = serde_json::to_value(effect(CurvesSettings::default(), vec![]).effect).unwrap();
     assert_eq!(baseline["capability_id"], "nw.video.color.curves");
+    assert!(baseline["settings"].get("alpha").is_none());
+    let mut curved_alpha = baseline.clone();
+    curved_alpha["settings"]["alpha"] = json!(CurvePoint::IDENTITY);
+    let effect = serde_json::from_value::<PictureEffect>(curved_alpha).unwrap();
+    assert!(effect.has_alpha_curve());
+    effect.validate().unwrap();
     let mut unsupported = baseline.clone();
-    unsupported["settings"]["alpha"] = json!(CurvePoint::IDENTITY);
+    unsupported["settings"]["coverage"] = json!(CurvePoint::IDENTITY);
     assert!(serde_json::from_value::<PictureEffect>(unsupported).is_err());
     let mut invalid = baseline;
     invalid["settings"]["master"][0]["input_code"] = json!(256);

@@ -1,4 +1,4 @@
-//! Lower the four RGB curve maps to the existing durable effect commands.
+//! Lower typed Curves points to the existing durable effect commands.
 use super::{WriteContext, model};
 use anyhow::Result;
 use clap::Args;
@@ -25,6 +25,9 @@ struct Settings {
     /// Blue curve as comma-separated input:output byte pairs. Omit for identity.
     #[arg(long, value_name = "INPUT:OUTPUT,...", value_parser = points)]
     blue: Option<Curve>,
+    /// Coverage curve for an opted-in generated color. Omit to leave coverage unchanged.
+    #[arg(long, value_name = "INPUT:OUTPUT,...", value_parser = points)]
+    alpha: Option<Curve>,
     #[arg(long)]
     bypass: bool,
     /// Repeat with one canonical enable-key JSON object per option.
@@ -40,6 +43,7 @@ impl Settings {
             red,
             green,
             blue,
+            ..
         } = CurvesSettings::default();
         let effect = PictureEffect::Curves {
             signal_domain: SignalDomain::Rgb8,
@@ -49,6 +53,7 @@ impl Settings {
                 red: self.red.map_or(red, |curve| curve.0),
                 green: self.green.map_or(green, |curve| curve.0),
                 blue: self.blue.map_or(blue, |curve| curve.0),
+                alpha: self.alpha.map(|curve| curve.0),
             },
             bypass: self.bypass,
             enable_keys: self

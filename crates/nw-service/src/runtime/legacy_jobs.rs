@@ -247,15 +247,24 @@ impl Service {
             Ok(None) => Ok(()),
             Err(error) => Err(error),
         };
-        let uncertain = required_nvidia
-            && outcome
-                .as_ref()
-                .is_err_and(scheduler::process_lifetime_uncertain);
-        if uncertain {
-            service.quarantine_execution_async().await;
-        }
         service
-            .finish_joined_legacy(id, required_nvidia, outcome, uncertain, pending)
+            .finish_legacy_outcome(id, required_nvidia, outcome, pending)
+            .await
+    }
+    async fn finish_legacy_outcome(
+        self: &Arc<Self>,
+        id: String,
+        required_nvidia: bool,
+        outcome: Result<()>,
+        pending: Pending,
+    ) -> bool {
+        let uncertain = outcome
+            .as_ref()
+            .is_err_and(scheduler::process_lifetime_uncertain);
+        if uncertain {
+            self.quarantine_execution_async().await;
+        }
+        self.finish_joined_legacy(id, required_nvidia, outcome, uncertain, pending)
             .await;
         uncertain
     }
@@ -300,5 +309,120 @@ impl Service {
             }
         }
         first_error.map_or(Ok(()), Err)
+    }
+}
+
+#[cfg(test)]
+pub(super) async fn exercise_process_quarantine() {
+    for (phase, code, state, uncertain) in [
+        (
+            JobState::Running,
+            "TREE_TERMINATION_UNCERTAIN",
+            JobState::Failed,
+            true,
+        ),
+        (
+            JobState::Publishing,
+            "PROCESS_CAPTURE_FAILED",
+            JobState::Publishing,
+            true,
+        ),
+        (JobState::Running, "PROCESS_FAILED", JobState::Failed, false),
+        (JobState::Running, "CANCELLED", JobState::Cancelled, false),
+    ] {
+        let (root, service, context, request, output) = tests::preflight_fixture().await;
+        let plan = service
+            .store
+            .get_plan(request.params["plan_id"].as_str().unwrap())
+            .unwrap()
+            .unwrap();
+        assert!(nvidia::required_device(&plan).is_none());
+        let id = Uuid::new_v4().to_string();
+        let root_id = service.store.root_id().to_owned();
+        let record = Job {
+            id: id.clone(),
+            creator: context.principal,
+            plan,
+            state: phase,
+            native_nvidia_closure: None,
+            remux_progress: None,
+            progress: None,
+            file_times: None,
+            prepared_argv: None,
+            prepared_stages: Vec::new(),
+            owned_staging: None,
+            artifact: None,
+            verification: None,
+            error: None,
+        };
+        service
+            .store
+            .put(&named("job", &id).unwrap(), &record)
+            .unwrap();
+        let bytes = b"Existing destination retained across Legacy settlement";
+        std::fs::write(&output, bytes).unwrap();
+        let permit = service.heavy.clone().acquire_owned().await.unwrap();
+        service.pending.fetch_add(1, Ordering::AcqRel);
+        // Supply typed outcomes to the actual worker settlement without launching a process.
+        let failure =
+            DomainError::new(code, "Exact retained Legacy process fixture").field("outcome");
+        let joined = service
+            .finish_legacy_outcome(
+                id.clone(),
+                false,
+                Err(failure.clone()),
+                Pending(service.pending.clone()),
+            )
+            .await;
+        assert_eq!(joined, uncertain);
+        if joined {
+            permit.forget();
+        } else {
+            drop(permit);
+        }
+        assert_legacy_process_custody(&service, &id, &state, &failure, uncertain).await;
+        assert_eq!(std::fs::read(&output).unwrap(), bytes);
+        drop(service);
+
+        let reopened = Service::open(root.path().join("data"), None).await.unwrap();
+        assert_eq!(reopened.store.root_id(), root_id);
+        assert_legacy_process_custody(&reopened, &id, &state, &failure, uncertain).await;
+        assert_eq!(std::fs::read(&output).unwrap(), bytes);
+    }
+}
+
+#[cfg(test)]
+async fn assert_legacy_process_custody(
+    service: &Arc<Service>,
+    id: &str,
+    state: &JobState,
+    failure: &DomainError,
+    uncertain: bool,
+) {
+    let retained = service.store.inspect_job(id).unwrap();
+    assert_eq!(&retained.state, state);
+    assert_eq!(
+        value(&retained.error.unwrap()).unwrap(),
+        value(failure).unwrap()
+    );
+    assert!(retained.artifact.is_none() && retained.verification.is_none());
+    assert_eq!(
+        service.execution_quarantined.load(Ordering::Acquire),
+        uncertain
+    );
+    assert_eq!(
+        service.pending.load(Ordering::Acquire),
+        usize::from(uncertain)
+    );
+    assert_eq!(service.heavy.is_closed(), uncertain);
+    assert_eq!(service.heavy.try_acquire().is_err(), uncertain);
+    if uncertain {
+        let mut request = Request::query(nw_domain::projects::frame_match::COMMAND, json!({}));
+        request.project = Some(nw_domain::commands::ProjectRef {
+            id: "00000000-0000-0000-0000-000000000001".into(),
+            expected_revision: None,
+        });
+        let denied = service.dispatch(service.owner(), request).await;
+        assert_eq!(denied.error.unwrap().code, "RESOURCE_LIMIT");
     }
 }

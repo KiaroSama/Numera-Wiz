@@ -937,7 +937,8 @@ Use the canonical request below with
 `numera-wiz --data-dir DATA request --file invert.json` or open
 **Commands** in the desktop or browser workspace and select `effects.add`.
 [Channel arithmetic](MCP.md#channel-arithmetic) has typed CLI and MCP examples.
-The [RGB Curves guide](CURVES.md) covers the shared Inspector, CLI and MCP.
+The [RGB Curves guide](CURVES.md) covers color and generated Alpha in the
+shared Inspector, CLI and MCP.
 For the request below, use your clip UUID, project revision, and replay scope.
 
 To edit directly, select a clip on a video track and open **Picture effects**

@@ -367,9 +367,10 @@ and mixed render use their stored track order. An uncovered background is
 opaque black. An opaque solid above both hides the lower layers. Alpha is
 rounded to the nearest byte before blending. The output stays opaque.
 
-This setting admits one translucent generated solid at a time. Composited
-spans require plain generated colors without picture effects or transitions.
-Choose **Mixed picture and sound** to render the sequence or **Save frame PNG**
+This setting admits one translucent generated solid at a time. The foreground
+can be a plain generated solid or use one Curves effect with an
+[Alpha map](CURVES.md#remap-a-generated-solids-alpha). The opaque base stays
+plain. Choose **Mixed picture and sound** to render the sequence or **Save frame PNG**
 to save a still. Leave the setting off for the legacy finite and track
 interchange workflows.
 
@@ -395,8 +396,10 @@ replacement document, including `client_sessions`.
 
 ## RGB curves
 
-Use the [RGB Curves guide](CURVES.md#edit-a-clip) to grade an opaque RGB clip
-with exact point controls in the native or browser Inspector.
+Use the [RGB Curves guide](CURVES.md#edit-a-clip) for exact color point
+controls in the native or browser Inspector. To remap coverage on an opted-in
+finite solid, open [Alpha](CURVES.md#remap-a-generated-solids-alpha) in the
+same Curves panel.
 
 ## Paste selected picture effects
 

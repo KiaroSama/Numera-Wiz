@@ -510,7 +510,8 @@ stack order. This operation needs project read and edit rights. A restricted
 profile needs the command in its explicit allowlist.
 
 The same clip effect commands support [Minimax](MINIMAX.md) and
-[RGB Curves](CURVES.md#use-commands-or-mcp).
+[RGB Curves](CURVES.md#use-commands-or-mcp), including `effect.settings.alpha`
+for an eligible generated solid.
 
 ## Channel arithmetic
 

@@ -190,7 +190,8 @@ impl WizApp {
         }
         if matches!(received.action, Action::Scope) {
             let token = response.result.as_ref().and_then(valid_scope);
-            let Some(token) = token.filter(|_| response.receipt_id.is_none()) else {
+            let coherent = response.receipt_id.is_none() && response.error.is_none();
+            let Some(token) = token.filter(|_| coherent) else {
                 self.error=Some("Invalid owner replay scope. The captured intent is retained; retry the same bootstrap request.".into());
                 return;
             };
@@ -210,8 +211,11 @@ impl WizApp {
         let receipt = response.receipt_id.clone();
         let result = response.result.unwrap_or(Value::Null);
         let parsed: Result<(), String> = (|| {
-            if reviewed_job_submission(received.action) && response.error.is_some() {
-                return Err("Accepted job response also reports an error".into());
+            if response.error.is_some()
+                && (reviewed_job_submission(received.action)
+                    || matches!(received.action, Action::BatchSubmit | Action::Register))
+            {
+                return Err("Acceptance acknowledgement also reports an error".into());
             }
             match received.action {
                 Action::Project(action) => {
@@ -574,7 +578,10 @@ impl WizApp {
             } else if (reviewed_job_submission(received.action)
                 || matches!(
                     received.action,
-                    Action::CommandOutput | Action::AssetPresets | Action::BatchSubmit
+                    Action::CommandOutput
+                        | Action::AssetPresets
+                        | Action::BatchSubmit
+                        | Action::Register
                 ))
                 && completed
                     .as_ref()
@@ -587,6 +594,8 @@ impl WizApp {
                 } else if reviewed_job_submission(received.action) {
                     self.status =
                         "Job acceptance is unconfirmed. Retry the captured request.".into();
+                } else if received.action == Action::Register {
+                    self.status = "Registration is unconfirmed. Retry the captured request.".into();
                 }
             }
             return;

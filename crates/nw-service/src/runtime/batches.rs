@@ -330,11 +330,13 @@ impl Service {
                 DomainError::new("RESOURCE_LIMIT", "Packet split review capacity is full")
             })?;
         let ranges: Vec<_> = input.outputs.iter().map(|item| item.range).collect();
-        let (stamp, results) = runtime.block_on(self.engine()?.inspect_packet_cuts(
-            &source,
-            &ranges,
-            cancel.clone(),
-        ))?;
+        let (stamp, results) = runtime.block_on(
+            self.with_dispatch_launch_admission(self.engine()?.inspect_packet_cuts(
+                &source,
+                &ranges,
+                cancel.clone(),
+            )),
+        )?;
         let _delivery = self.mutation.lock().map_err(|_| lock_error())?;
         self.confirm_batch_policy(context, initial_revision, "media.split_plan")?;
         self.batch_child_command(context, "media.cut")?;

@@ -146,6 +146,14 @@ fn validate_capture(capture: &MixedCapture, require_audio_grid: bool) -> Result<
                     "Mixed occurrence identity or rational map differs from the capture",
                 ));
             }
+            if clip.has_alpha_curve()
+                && (capture.composition.is_none() || clip.solid_rgb().is_none())
+            {
+                return Err(DomainError::new(
+                    "UNSUPPORTED_COMPOSITION",
+                    "Alpha curves require an opted-in generated color",
+                ));
+            }
             if clip.straight_alpha.is_some_and(|alpha| {
                 capture.composition.is_none() || alpha == 255 || clip.solid_rgb().is_none()
             }) {
@@ -212,7 +220,9 @@ impl VideoLayers<'_> {
 pub fn video_layers(capture: &MixedCapture, at: Rational) -> Result<VideoLayers<'_>> {
     let mut active = super::capture::mixed::active_video(capture, at);
     let top = active.next();
-    let Some(foreground) = top.filter(|clip| clip.straight_alpha.is_some()) else {
+    let Some(foreground) =
+        top.filter(|clip| clip.straight_alpha.is_some() || clip.has_alpha_curve())
+    else {
         return Ok(VideoLayers {
             base: top,
             foreground: None,
@@ -221,8 +231,13 @@ pub fn video_layers(capture: &MixedCapture, at: Rational) -> Result<VideoLayers<
     let base = active.next();
     let plain_solid =
         |clip: &CapturedOccurrence| clip.solid_rgb().is_some() && clip.picture_effects.is_empty();
+    let valid_foreground = if foreground.has_alpha_curve() {
+        foreground.solid_rgb().is_some() && foreground.picture_effects.len() == 1
+    } else {
+        plain_solid(foreground)
+    };
     if capture.composition.is_none()
-        || !plain_solid(foreground)
+        || !valid_foreground
         || base.is_some_and(|clip| clip.straight_alpha.is_some() || !plain_solid(clip))
     {
         return Err(DomainError::new(

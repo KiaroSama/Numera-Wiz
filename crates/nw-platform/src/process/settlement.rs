@@ -248,13 +248,12 @@ impl<'a> Family<'a> {
 
     #[cfg(windows)]
     async fn stop(&mut self) -> Result<()> {
-        // The exact Job handle remains held after the primary exits. The wrapper's
-        // completion notification alone cannot prove that its active process count is zero.
+        // process-wrap 11 checks the exact Job's active process count before reporting exit.
+        if self.child.try_wait().map_err(uncertain)?.is_some() {
+            return Ok(());
+        }
         self.child.start_kill().map_err(uncertain)?;
-        self.child.inner_mut().wait().await.map_err(uncertain)?;
-        Err(uncertain(
-            "The stopped Windows Job did not provide empty-family accounting",
-        ))
+        self.child.wait().await.map(|_| ()).map_err(uncertain)
     }
 }
 

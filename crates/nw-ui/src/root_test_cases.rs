@@ -33,13 +33,15 @@ impl CommandClient for Port {
     }
 }
 impl Port {
-    fn complete(&self, result: Value) -> Request {
-        let (request, reply) = self
-            .waiting
+    fn pop(&self) -> (Request, Reply) {
+        self.waiting
             .lock()
             .unwrap()
             .pop_front()
-            .expect("Expected pending owner request");
+            .expect("Expected pending owner request")
+    }
+    fn complete(&self, result: Value) -> Request {
+        let (request, reply) = self.pop();
         reply(Ok(Response::success(&request.request_id, result)));
         request
     }
@@ -75,6 +77,7 @@ pub(super) fn exercise() {
     app.receive(&ctx);
     port.complete(json!({"schema_version":1,"project_revision":null,"snapshot_id":"jobs","snapshot_expires_at":"30","projection":"jobs.summary.v1","items":[],"next_cursor":null,"event_cursor":null,"total_count":0,"count_accuracy":"exact"}));
     app.receive(&ctx);
+    exercise_registration_reply(&mut app, &port, &ctx);
     let a = asset("a");
     let b = asset("b");
     app.assets = vec![
@@ -171,6 +174,39 @@ pub(super) fn exercise() {
     crate::projects::tests::controller_cases();
     crate::command_workspace::controller_cases();
     crate::jobs::exercise();
+}
+
+fn exercise_registration_reply(app: &mut WizApp, port: &Port, ctx: &egui::Context) {
+    let registered = asset("registration-retry");
+    let scope = app.scope.replace(format!("c2NvcGU.{}", "A".repeat(43)));
+    assert!(app.dispatch_mutation(
+        Request::query(
+            "assets.register",
+            json!({"path":registered.identity.path.as_str()}),
+        ),
+        Action::Register,
+        ctx,
+    ));
+    let first = port.complete(json!({"id":registered.id}));
+    assert_eq!(
+        first.idempotency_key.as_deref(),
+        Some(first.request_id.as_str())
+    );
+    let original = serde_json::to_vec(&first).unwrap();
+    app.receive(ctx);
+    assert!(app.selected_asset().is_none() && !app.request_idle());
+    assert!(app.status.contains("Registration is unconfirmed"));
+
+    app.retry_pending(ctx);
+    let (retry, reply) = port.pop();
+    assert_eq!(serde_json::to_vec(&retry).unwrap(), original);
+    let mut accepted = Response::success(&retry.request_id, registered.as_ref());
+    accepted.receipt_id = Some("70000000-0000-4000-8000-000000000059".into());
+    reply(Ok(accepted));
+    app.receive(ctx);
+    assert!(app.request_idle());
+    assert_eq!(app.selected_asset().unwrap().id, registered.id);
+    app.scope = scope;
 }
 
 fn exercise_chapter_saves(

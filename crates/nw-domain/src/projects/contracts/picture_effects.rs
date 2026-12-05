@@ -41,6 +41,14 @@ pub(super) fn definitions(defs: &mut Map<String, Value>) {
         "type":"array","minItems":MIN_CURVE_POINTS,"maxItems":MAX_CURVE_POINTS,
         "items":object([("input_code",byte.clone()),("output_code",byte.clone())]),
     });
+    let mut curves = object([
+        ("interpolation", json!({"const":"pchip"})),
+        ("master", curve.clone()),
+        ("red", curve.clone()),
+        ("green", curve.clone()),
+        ("blue", curve.clone()),
+    ]);
+    curves["properties"]["alpha"] = curve;
     let mix_row = json!({"type":"array","minItems":4,"maxItems":4,
         "items":{"type":"integer","minimum":-MAX_CHANNEL_MIX_BASIS_POINTS,"maximum":MAX_CHANNEL_MIX_BASIS_POINTS}});
     defs.insert("ClipPictureEffect".into(), json!({"oneOf":[
@@ -86,13 +94,7 @@ pub(super) fn definitions(defs: &mut Map<String, Value>) {
         ]),
         variant(CURVES_CAPABILITY, vec![
             ("signal_domain",json!({"const":"rgb8"})),
-            ("settings", object([
-                ("interpolation",json!({"const":"pchip"})),
-                ("master",curve.clone()),
-                ("red",curve.clone()),
-                ("green",curve.clone()),
-                ("blue",curve),
-            ])),
+            ("settings", curves),
         ]),
         variant("nw.video.color.two_color_tint", vec![
             ("settings", object([

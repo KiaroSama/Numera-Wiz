@@ -1,6 +1,6 @@
 {
   "name": "numera-wiz",
-  "description": "Inspect media, edit timelines, grade clips with RGB curves, review audio peaks, prepare reports and subtitles, and save verified Numera Wiz output.",
+  "description": "Inspect media, edit timelines, grade clips and adjust solid alpha with Curves, review audio peaks, prepare reports and subtitles, and save verified Numera Wiz output.",
   "owner": {
     "name": "Numera Wiz contributors"
   },
@@ -8,7 +8,7 @@
     {
       "name": "numera-wiz",
       "version": "0.1.0",
-      "description": "Inspect media, edit timelines, grade clips with RGB curves, review audio peaks, prepare reports and subtitles, and save verified Numera Wiz output.",
+      "description": "Inspect media, edit timelines, grade clips and adjust solid alpha with Curves, review audio peaks, prepare reports and subtitles, and save verified Numera Wiz output.",
       "author": {
         "name": "Numera Wiz contributors"
       },

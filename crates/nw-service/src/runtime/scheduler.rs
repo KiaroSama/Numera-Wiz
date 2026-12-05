@@ -626,6 +626,7 @@ async fn exercise_live_queue_recovery() {
 #[cfg(test)]
 pub(super) async fn exercise_uncertain_cancellation() {
     exercise_live_queue_recovery().await;
+    super::legacy_jobs::exercise_process_quarantine().await;
     for code in [
         "TREE_TERMINATION_UNCERTAIN",
         "PROCESS_WAIT_FAILED",

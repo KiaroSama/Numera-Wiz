@@ -452,11 +452,15 @@ impl Engine {
         }
         identities(self, cancel).await?;
         // A revised profile binds approved plans to the proportional square-pixel fit.
-        let mut profile = match capture.composition {
-            Some(projects::CompositionPolicy::EncodedRgb8StraightSourceOverV1) => {
-                b"NumeraWiz.MixedEncodedRgb8SourceOver.v1\0".to_vec()
+        let mut profile = if picture_effects::generated_alpha::uses_curved_alpha(capture) {
+            b"NumeraWiz.MixedEncodedRgb8CurvedSourceOver.v1\0".to_vec()
+        } else {
+            match capture.composition {
+                Some(projects::CompositionPolicy::EncodedRgb8StraightSourceOverV1) => {
+                    b"NumeraWiz.MixedEncodedRgb8SourceOver.v1\0".to_vec()
+                }
+                None => b"NumeraWiz.MixedOpaqueFfv1Pcm.v3\0".to_vec(),
             }
-            None => b"NumeraWiz.MixedOpaqueFfv1Pcm.v3\0".to_vec(),
         };
         for name in MIXED_FILTERS {
             profile.extend_from_slice(name.as_bytes());

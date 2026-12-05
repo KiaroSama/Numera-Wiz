@@ -68,7 +68,10 @@ pub(crate) fn additive_policy_revisions_preserve_accepted_work_but_revocation_bl
         job_id: "test-job".into(),
         proof: "unit-journal-proof".into(),
         output: job.plan.output.clone(),
-        identity: job.plan.source.identity.clone(),
+        identity: FileIdentity {
+            path: job.plan.output.clone(),
+            ..job.plan.source.identity.clone()
+        },
         verified: "unit authorization journal only".into(),
         published: false,
     };
@@ -90,6 +93,34 @@ pub(crate) fn additive_policy_revisions_preserve_accepted_work_but_revocation_bl
     policy.revision = 4;
     policy.write_roots.push(path);
     store.put("profile/operator", &policy).unwrap();
+    let unrelated = root
+        .path()
+        .join("other-output.mkv")
+        .to_str()
+        .unwrap()
+        .to_owned();
+    for (output, identity_path) in [
+        (unrelated.clone(), job.plan.output.clone()),
+        (job.plan.output.clone(), unrelated),
+    ] {
+        let mut mismatched = publication.clone();
+        mismatched.output = output;
+        mismatched.identity.path = identity_path;
+        assert_eq!(
+            store.publication_fence(&mismatched).unwrap_err().code,
+            "VERIFICATION_FAILED"
+        );
+        assert_eq!(
+            store.inspect_job("test-job").unwrap().state,
+            JobState::Verifying
+        );
+        assert!(
+            store
+                .get::<Publication>("publication/test-job")
+                .unwrap()
+                .is_none()
+        );
+    }
     let write = store.db.begin_write().unwrap();
     {
         let mut table = write.open_table(RECORDS).unwrap();
@@ -125,10 +156,7 @@ pub(crate) fn additive_policy_revisions_preserve_accepted_work_but_revocation_bl
         store.inspect_job("test-job").unwrap().state,
         JobState::Publishing
     );
-    let artifact = FileIdentity {
-        path: publication.output.clone(),
-        ..publication.identity.clone()
-    };
+    let artifact = publication.identity.clone();
     assert_eq!(
         store
             .published(

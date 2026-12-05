@@ -460,7 +460,11 @@ impl Service {
                         "Select at least one capability source to refresh",
                     ));
                 }
-                value(&runtime.block_on(self.engine()?.refresh_capabilities(input, cancel))?)
+                value(
+                    &self.block_on_source_media(
+                        self.engine()?.refresh_capabilities(input, cancel),
+                    )?,
+                )
             }
             "capabilities.clear" => {
                 let ClearInput {

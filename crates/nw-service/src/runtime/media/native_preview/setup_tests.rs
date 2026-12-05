@@ -58,3 +58,56 @@ pub(super) async fn exercise_dropped_open(
     assert!(service.native_preview.lock().unwrap().is_none());
     drop(slot);
 }
+
+pub(super) async fn uncertain_settlement_holds_the_preview_slot() {
+    let cancel = CancellationToken::new();
+    let error = settle_live_preview(Instant::now(), &cancel, async {
+        cancel.cancelled().await;
+        Err(DomainError::new(
+            "TREE_TERMINATION_UNCERTAIN",
+            "Fixture could not prove native process termination",
+        ))
+    })
+    .await
+    .unwrap_err();
+    assert_eq!(error.code, "TREE_TERMINATION_UNCERTAIN");
+
+    let (_root, service, _, _, _) = crate::runtime::tests::preflight_fixture().await;
+    let idle = service.pending.load(Ordering::Acquire);
+    let slot = service
+        .native_preview_slot
+        .clone()
+        .try_acquire_owned()
+        .unwrap();
+    service.pending.fetch_add(1, Ordering::AcqRel);
+    let pending = Pending(service.pending.clone());
+    let owner = Arc::downgrade(&service);
+    let (result, report) = watch::channel(None);
+    let admission = service.execution_admission.lock().await;
+    let mut finish = std::pin::pin!(finish_live_preview(
+        &owner,
+        &result,
+        Err(error),
+        (slot, pending)
+    ));
+    {
+        let mut poll = std::task::Context::from_waker(std::task::Waker::noop());
+        assert!(std::future::Future::poll(finish.as_mut(), &mut poll).is_pending());
+    }
+    assert_eq!(service.native_preview_slot.available_permits(), 0);
+    assert_eq!(service.pending.load(Ordering::Acquire), idle + 1);
+    assert!(!service.execution_quarantined.load(Ordering::Acquire));
+    assert!(report.borrow().is_none());
+
+    drop(admission);
+    finish.await;
+    assert!(service.execution_quarantined.load(Ordering::Acquire));
+    assert!(service.heavy.is_closed());
+    assert_eq!(service.native_preview_slot.available_permits(), 1);
+    assert_eq!(service.pending.load(Ordering::Acquire), idle + 1);
+    let delivered = report.borrow();
+    assert_eq!(
+        delivered.as_ref().unwrap().as_ref().unwrap_err().code,
+        "TREE_TERMINATION_UNCERTAIN",
+    );
+}

@@ -167,5 +167,62 @@ pub async fn verify(cli: &Cli, media: &fixture::Media, scope: &str) {
     let response = serde_json::to_value(response).unwrap();
     assert_eq!(response["structuredContent"]["ok"], true, "{response}");
     assert_eq!(&response["structuredContent"]["result"], frame);
+    let (curve, status) = cli
+        .human(&[
+            "clips",
+            "add-curves",
+            "--project",
+            project_id,
+            "--expected-revision",
+            "3",
+            "--clip",
+            clips[1].as_str().unwrap(),
+            "--red",
+            "0:0,255:200",
+            "--alpha",
+            "0:255,128:64,255:0",
+            "--replay-scope",
+            scope,
+            "--idempotency-key",
+            "straight-alpha-curve",
+        ])
+        .await;
+    assert_eq!(status, 0, "{}", curve["error"]);
+    assert!(curve["result"]["created"]["effect_id"].is_string());
+    let (curved, status) = cli
+        .human(&[
+            "timeline",
+            "preview-frame",
+            "--project",
+            project_id,
+            "--sequence",
+            sequence_id,
+            "--revision",
+            "4",
+            "--at",
+            "1/4",
+        ])
+        .await;
+    assert_eq!(status, 0, "{}", curved["error"]);
+    let curved = &curved["result"];
+    assert_eq!(curved["origin"], origin);
+    assert_eq!(
+        STANDARD
+            .decode(curved["rgba_base64"].as_str().unwrap())
+            .unwrap(),
+        [50, 0, 191, 255].repeat(nw_domain::preview::WIDTH * nw_domain::preview::HEIGHT),
+    );
+    let response = sdk
+        .call_tool(
+            CallToolRequestParams::new("timeline.preview_frame").with_arguments(
+                rmcp::object!({"params":{"sequence_id":sequence_id,"revision":"4","at":t(1,4)},
+                    "context":{"project":{"id":project_id}}}),
+            ),
+        )
+        .await
+        .unwrap();
+    let response = serde_json::to_value(response).unwrap();
+    assert_eq!(response["structuredContent"]["ok"], true, "{response}");
+    assert_eq!(&response["structuredContent"]["result"], curved);
     sdk.cancel().await.unwrap();
 }

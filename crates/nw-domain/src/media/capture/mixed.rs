@@ -72,6 +72,12 @@ impl CapturedOccurrence {
         Ok(relative)
     }
 
+    pub fn has_alpha_curve(&self) -> bool {
+        self.picture_effects
+            .iter()
+            .any(|item| item.effect.has_alpha_curve())
+    }
+
     pub fn solid_rgb(&self) -> Option<[u8; 3]> {
         match &self.source {
             OccurrenceSource::SolidColor { rgb } => Some(*rgb),
@@ -259,6 +265,16 @@ fn occurrence<R: RenderRead>(
     let picture_effects = entity.clip_effects()?;
     if track.kind != TrackKind::Video && !picture_effects.is_empty() {
         return Err(corrupt("Picture effect stack is attached to an audio clip"));
+    }
+    if picture_effects
+        .iter()
+        .any(|item| item.effect.has_alpha_curve())
+        && (composition.is_none() || !matches!(source, OccurrenceSource::SolidColor { .. }))
+    {
+        return Err(DomainError::new(
+            "UNSUPPORTED_COMPOSITION",
+            "Alpha curves require an opted-in generated color",
+        ));
     }
     let gain_centidb = entity.clip_gain_centidb()?;
     let sequence_range = TimeRange {

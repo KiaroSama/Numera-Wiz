@@ -48,9 +48,10 @@ pub(super) async fn verify_gif(
     bytes: &[u8],
     timed: TimedPicture,
     loop_mode: Loop,
-    deadline: Duration,
+    deadline: Instant,
     cancel: &CancellationToken,
 ) -> Result<()> {
+    gif_time_left(deadline)?;
     let token = cancel.clone();
     if !bytes.starts_with(b"GIF89a") || bytes.last() != Some(&b';') {
         return Err(invalid(
@@ -90,12 +91,15 @@ pub(super) async fn verify_gif(
         "-of".into(),
         "json".into(),
     ]);
-    let ticket = engine.process_budget.acquire(cancel).await?;
+    let (ticket, time_left) = engine
+        .process_budget
+        .acquire_with_time(cancel, || gif_time_left(deadline))
+        .await?;
     let result = ticket.finish(
         process::run_readonly(
             Path::new(&engine.ffprobe.path),
             &args,
-            deadline,
+            time_left,
             24 * 1024,
             input,
             cancel.clone(),

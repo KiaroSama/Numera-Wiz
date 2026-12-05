@@ -19,18 +19,22 @@ pub(super) fn options(settings: &CurvesSettings) -> Option<String> {
         CurveInterpolation::Pchip => "interp=pchip",
     });
     for (channel, points) in channels {
-        write!(options, ":{channel}='").expect("String formatting cannot fail");
-        for (index, point) in points.iter().enumerate() {
-            if index != 0 {
-                options.push(' ');
-            }
-            // The native parser truncates x*255 before testing adjacent knots.
-            // Keep enough decimal places to round-trip every normalized RGB8 code.
-            let input = f64::from(point.input_code) / 255.0;
-            let output = f64::from(point.output_code) / 255.0;
-            write!(options, "{input:.20}/{output:.20}").expect("String formatting cannot fail");
-        }
-        options.push('\'');
+        append_points(&mut options, channel, points);
     }
     Some(options)
+}
+
+pub(super) fn append_points(options: &mut String, channel: &str, points: &[CurvePoint]) {
+    write!(options, ":{channel}='").expect("String formatting cannot fail");
+    for (index, point) in points.iter().enumerate() {
+        if index != 0 {
+            options.push(' ');
+        }
+        // The native parser truncates x*255 before testing adjacent knots.
+        // Keep enough decimal places to round-trip every normalized RGB8 code.
+        let input = f64::from(point.input_code) / 255.0;
+        let output = f64::from(point.output_code) / 255.0;
+        write!(options, "{input:.20}/{output:.20}").expect("String formatting cannot fail");
+    }
+    options.push('\'');
 }

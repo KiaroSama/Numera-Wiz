@@ -231,7 +231,7 @@ impl EffectDraft {
         Err("Could not reserve a distinct hold key identity.".into())
     }
 
-    fn panel(&mut self, ui: &mut egui::Ui) -> Option<Result<ClipEffect, String>> {
+    fn panel(&mut self, ui: &mut egui::Ui, alpha: bool) -> Option<Result<ClipEffect, String>> {
         match &mut self.effect {
             PictureEffect::Invert {
                 channels,
@@ -343,7 +343,7 @@ impl EffectDraft {
             PictureEffect::Curves {
                 settings, bypass, ..
             } => {
-                curves::controls(ui, settings);
+                curves::controls(ui, settings, alpha);
                 ui.checkbox(bypass, "Bypass");
             }
             PictureEffect::TwoColorTint {
@@ -618,6 +618,9 @@ impl WizApp {
                 }}),
             ),
             EffectEdit::Update { item, index } => {
+                if !curves::can_update(group, clip, &item) {
+                    return;
+                }
                 let mut params = json!({"clip_id":id,"effect_id":item.id,"effect":item.effect});
                 if let Some(index) = index {
                     params["index"] = json!(index);
@@ -777,7 +780,11 @@ impl WizApp {
                 });
                 if let Some(draft) = draft {
                     ui.separator();
-                    let result = ui.add_enabled_ui(ready, |ui| draft.panel(ui)).inner;
+                    let alpha = ready && curves::alpha_available(group, clip, &draft.id);
+                    let can_apply = ready && (alpha || !draft.effect.has_alpha_curve());
+                    let result = ui
+                        .add_enabled_ui(can_apply, |ui| draft.panel(ui, alpha))
+                        .inner;
                     match result {
                         Some(Ok(item)) => action = Some(EffectEdit::Update { item, index: None }),
                         Some(Err(error)) => self.error = Some(error),

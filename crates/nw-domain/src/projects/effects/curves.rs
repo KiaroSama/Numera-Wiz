@@ -46,6 +46,10 @@ pub struct CurvesSettings {
     pub green: Vec<CurvePoint>,
     #[schemars(length(min = MIN_CURVE_POINTS, max = MAX_CURVE_POINTS))]
     pub blue: Vec<CurvePoint>,
+    /// Optional coverage curve for an opted-in generated straight-alpha foreground.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(length(min = MIN_CURVE_POINTS, max = MAX_CURVE_POINTS))]
+    pub alpha: Option<Vec<CurvePoint>>,
 }
 
 impl Default for CurvesSettings {
@@ -56,26 +60,28 @@ impl Default for CurvesSettings {
             red: CurvePoint::IDENTITY.to_vec(),
             green: CurvePoint::IDENTITY.to_vec(),
             blue: CurvePoint::IDENTITY.to_vec(),
+            alpha: None,
         }
     }
 }
 
 impl CurvesSettings {
     pub fn validate(&self) -> Result<()> {
-        for points in [&self.master, &self.red, &self.green, &self.blue] {
+        for points in [&self.master, &self.red, &self.green, &self.blue]
+            .into_iter()
+            .chain(self.alpha.iter())
+        {
             if !(MIN_CURVE_POINTS..=MAX_CURVE_POINTS).contains(&points.len()) {
-                return Err(invalid("Each color curve requires two to sixteen points"));
+                return Err(invalid("Each curve requires two to sixteen points"));
             }
             if points[0].input_code != 0 || points[points.len() - 1].input_code != 255 {
-                return Err(invalid("Color curves require input endpoints at 0 and 255"));
+                return Err(invalid("Curves require input endpoints at 0 and 255"));
             }
             if points
                 .windows(2)
                 .any(|pair| pair[0].input_code >= pair[1].input_code)
             {
-                return Err(invalid(
-                    "Color curve input codes must be strictly increasing",
-                ));
+                return Err(invalid("Curve input codes must be strictly increasing"));
             }
         }
         Ok(())

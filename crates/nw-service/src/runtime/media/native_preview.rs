@@ -1,6 +1,7 @@
 //! Owner-scoped playback state. Demand must arrive before starting the producer.
 use super::{mixed::MixedInputs, *};
 use nw_domain::{
+    execution::process_lifetime_uncertain,
     media::{MixedCapture, OccurrenceSource, capture_mixed},
     preview::native_wire::{
         ClockUpdate, Descriptor, Format, LIVE_STREAM_TIMEOUT, OpenRequest, Opened,
@@ -11,8 +12,8 @@ use nw_engine::{
     MixedProcessLimits, NativePreviewControl, NativePreviewOutput, NativePreviewPacket,
     NativePreviewPipe, NativePreviewProfile,
 };
-use std::{collections::BTreeSet, future::Future};
-use tokio::sync::{Notify, mpsc, watch};
+use std::{collections::BTreeSet, future::Future, sync::Weak};
+use tokio::sync::{Notify, OwnedSemaphorePermit, mpsc, watch};
 
 #[cfg(test)]
 mod setup_tests;
@@ -81,11 +82,28 @@ async fn settle_live_preview(
         () = tokio::time::sleep_until(deadline.into()) => {
             cancel.cancel();
             // Wait for the media process and parser to release their resources.
-            let _ = work.await;
-            Err(preview_ended())
+            match work.await {
+                Err(error) if process_lifetime_uncertain(&error) => Err(error),
+                _ => Err(preview_ended()),
+            }
         }
         result = &mut work => result,
     }
+}
+
+async fn finish_live_preview(
+    owner: &Weak<Service>,
+    result: &watch::Sender<Option<Result<()>>>,
+    settled: Result<()>,
+    owners: (OwnedSemaphorePermit, Pending),
+) {
+    if settled.as_ref().is_err_and(process_lifetime_uncertain)
+        && let Some(owner) = owner.upgrade()
+    {
+        owner.quarantine_execution_async().await;
+    }
+    result.send_replace(Some(settled));
+    drop(owners);
 }
 
 pub struct NativePreviewTransfer {
@@ -326,8 +344,7 @@ impl Service {
                 outcome.and(parsed)
             })
             .await;
-            session.result.send_replace(Some(settled));
-            drop(owners);
+            finish_live_preview(&owner, &session.result, settled, owners).await;
             if !demanded
                 && let Some(owner) = owner.upgrade()
                 && let Ok(mut active) = owner.native_preview.lock()
@@ -571,6 +588,7 @@ pub(in crate::runtime) async fn exercise_live_preview_deadline() {
     .await;
     assert_eq!(result.unwrap_err().code, "CANCELLED");
     assert!(settled);
+    setup_tests::uncertain_settlement_holds_the_preview_slot().await;
     exercise_quarantined_native_preview_launch().await;
 }
 

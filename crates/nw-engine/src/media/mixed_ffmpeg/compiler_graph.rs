@@ -217,6 +217,36 @@ pub(super) fn compose_picture_chains(
     for (ordinal, span) in video.iter().enumerate() {
         let count = &span.frame_count;
         let label = format!("[v{ordinal}]");
+        let foreground = span
+            .foreground
+            .as_ref()
+            .map(|window| {
+                let clip = inputs.clip(window.occurrence_id.as_str())?;
+                Ok::<_, DomainError>((clip, window))
+            })
+            .transpose()?;
+        if let Some((clip, window)) = foreground
+            && clip.has_alpha_curve()
+        {
+            let background = match &span.window {
+                Some(base) => inputs
+                    .clip(base.occurrence_id.as_str())?
+                    .solid_rgb()
+                    .ok_or_else(|| invalid("Missing the opaque generated background"))?,
+                None => [0, 0, 0],
+            };
+            chains.extend(picture_effects::generated_alpha::picture_chains(
+                clip,
+                window.range.start,
+                background,
+                rate,
+                nw_domain::media_execution::exact(count)?,
+                (width, height),
+                ordinal,
+            )?);
+            video_labels.push_str(&label);
+            continue;
+        }
         let color = |rgb: &[u8; 3]| {
             format!(
                 "color=c=0x{:02x}{:02x}{:02x}:s={width}x{height}:r={fps},format=bgra",
@@ -293,8 +323,7 @@ pub(super) fn compose_picture_chains(
         } else {
             color(&[0, 0, 0])
         };
-        if let Some(window) = &span.foreground {
-            let clip = inputs.clip(window.occurrence_id.as_str())?;
+        if let Some((clip, _)) = foreground {
             let rgb = clip
                 .solid_rgb()
                 .ok_or_else(|| invalid("Missing straight-alpha color"))?;

@@ -633,16 +633,24 @@ pub(super) fn folder_batch_review_and_submit() {
     app.run_reviewed_batch(&ctx);
     assert!(port.empty());
     let wire = serde_json::to_vec(&submit).unwrap();
-    for (result, receipt) in [
-        (json!({"accepted_jobs":1}), Some("fixture-receipt")),
-        (json!({"batch_id":"folder-batch"}), None),
-        (json!({"batch_id":""}), Some("fixture-receipt")),
+    for (result, receipt, contradictory) in [
+        (json!({"accepted_jobs":1}), Some("fixture-receipt"), false),
+        (json!({"batch_id":"folder-batch"}), None, false),
+        (json!({"batch_id":""}), Some("fixture-receipt"), false),
+        (
+            json!({"batch_id":"folder-batch"}),
+            Some("fixture-receipt"),
+            true,
+        ),
     ] {
         app.retry_pending(&ctx);
         let (request, reply) = port.pop();
         assert_eq!(serde_json::to_vec(&request).unwrap(), wire);
         let mut incomplete = Response::success(&request.request_id, result);
         incomplete.receipt_id = receipt.map(str::to_owned);
+        if contradictory {
+            incomplete.error = Some(nw_domain::DomainError::new("OWNER_BUSY", "Owner is busy"));
+        }
         reply(Ok(incomplete));
         app.receive(&ctx);
         assert!(!app.request_idle());

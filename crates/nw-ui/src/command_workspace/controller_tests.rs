@@ -218,6 +218,24 @@ pub(super) fn commands_from_projects_review_and_retry_canonical_requests() {
     app.close_commands(&ctx);
     assert!(app.command_workspace.open && app.deferred.is_some());
     app.retry_pending(&ctx);
+    let (contradictory_scope, reply) = port.take("access.replay_scope.create");
+    assert_eq!(
+        serde_json::to_vec(&contradictory_scope).unwrap(),
+        serde_json::to_vec(&scope_request).unwrap(),
+    );
+    let mut contradictory = Response::success(
+        &contradictory_scope.request_id,
+        json!({"replay_scope":scope}),
+    );
+    contradictory.error = Some(nw_domain::DomainError::new("OWNER_BUSY", "Owner is busy"));
+    reply(Ok(contradictory));
+    app.receive(&ctx);
+    assert!(app.scope.is_none() && app.deferred.is_some() && !app.request_idle());
+    assert!(
+        port.is_empty(),
+        "Contradictory scope must not send a mutation"
+    );
+    app.retry_pending(&ctx);
     let scope_retry = port.complete("access.replay_scope.create", json!({"replay_scope": scope}));
     assert_eq!(
         serde_json::to_vec(&scope_retry).unwrap(),

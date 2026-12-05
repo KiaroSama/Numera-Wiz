@@ -20,31 +20,50 @@ pub struct ObservedGif {
     pub palette_sha256: String,
 }
 
-fn gif_time_left(started: Instant, deadline: Duration) -> Result<Duration> {
+fn gif_timeout() -> DomainError {
+    DomainError::new(
+        "PROCESS_TIMEOUT",
+        "GIF export exceeded its total processing deadline",
+    )
+}
+
+fn gif_time_left(deadline: Instant) -> Result<Duration> {
     deadline
-        .checked_sub(started.elapsed())
+        .checked_duration_since(Instant::now())
         .filter(|left| !left.is_zero())
-        .ok_or_else(|| {
-            DomainError::new(
-                "PROCESS_TIMEOUT",
-                "GIF export exceeded its total processing deadline",
-            )
-        })
+        .ok_or_else(gif_timeout)
 }
 
 fn adapter(capture: &MixedCapture, request: &Input, timed: TimedPicture) -> String {
     let [(first_start, first_end), (second_start, second_end)] = timed.keep_ticks;
     let rate = capture.settings.frame_rate;
-    let mut graph = format!(
-        "[outv]select='between(n,{first_start},{})+between(n,{second_start},{})',settb={}/{},setpts=N,fps={}:round=near,scale={}:{},setsar=1,format=bgra",
-        first_end - 1,
-        second_end - 1,
-        rate.denominator(),
-        rate.numerator(),
-        request.settings.fps,
-        timed.width,
-        timed.height,
-    );
+    let fps = request.settings.fps;
+    let mut graph = if let Some([first, second]) = timed.resampled {
+        let scale = i128::from(fps) * i128::from(rate.denominator());
+        let divisor = rate.numerator();
+        let first_source = first.source_frames;
+        let first_output = first.output_frames;
+        // Start each interval at its first sample. Ceil maps a source frame to
+        // the first GIF tick it covers. Both intervals stream through one FPS filter.
+        format!(
+            "[outv]select='between(n,{first_start},{})+between(n,{second_start},{})',settb=1/{fps},setpts='if(lt(N,{first_source}),ceil(N*{scale}/{divisor}),{first_output}+ceil((N-{first_source})*{scale}/{divisor}))',fps={fps}:start_time=0:round=up,trim=end_frame={}",
+            first_start + first.source_frames - 1,
+            second_start + second.source_frames - 1,
+            timed.selected_frames,
+        )
+    } else {
+        format!(
+            "[outv]select='between(n,{first_start},{})+between(n,{second_start},{})',settb={}/{},setpts=N,fps={fps}:round=near",
+            first_end - 1,
+            second_end - 1,
+            rate.denominator(),
+            rate.numerator(),
+        )
+    };
+    graph.push_str(&format!(
+        ",scale={}:{},setsar=1,format=bgra",
+        timed.width, timed.height,
+    ));
     let playback = request.settings.playback;
     if playback.boomerang {
         // Reverse only the already scaled interior, leaving one copy of each turn frame.
@@ -76,13 +95,64 @@ impl Engine {
         staged: Vec<StagedMixedInput>,
         limits: MixedProcessLimits<'_>,
     ) -> Result<ObservedGif> {
-        let started = Instant::now();
+        let caller = limits.cancel.clone();
+        if caller.is_cancelled() {
+            return Err(DomainError::new("CANCELLED", "GIF export was cancelled"));
+        }
+        let deadline = Instant::now()
+            .checked_add(limits.deadline)
+            .ok_or_else(gif_timeout)?;
+        let phase = caller.child_token();
+        let work = self.export_gif_stages(
+            capture,
+            request,
+            sources,
+            assets,
+            staged,
+            (
+                MixedProcessLimits {
+                    cancel: phase.clone(),
+                    ..limits
+                },
+                deadline,
+            ),
+        );
+        tokio::pin!(work);
+        tokio::select! {
+            biased;
+            _ = tokio::time::sleep_until(tokio::time::Instant::from_std(deadline)) => {
+                phase.cancel();
+                // Let the original stage supervisor settle its child and readers.
+                match work.await {
+                    Err(error) if uncertain(&error) => Err(error),
+                    Err(error) if error.code == "CANCELLED" && caller.is_cancelled() => Err(error),
+                    _ => Err(gif_timeout()),
+                }
+            }
+            result = &mut work => result.and_then(|gif| {
+                gif_time_left(deadline)?;
+                Ok(gif)
+            }),
+        }
+    }
+
+    async fn export_gif_stages(
+        &self,
+        capture: &MixedCapture,
+        request: &Input,
+        sources: &[BoundSource],
+        assets: &[&Asset],
+        staged: Vec<StagedMixedInput>,
+        (limits, deadline): (MixedProcessLimits<'_>, Instant),
+    ) -> Result<ObservedGif> {
         let MixedProcessLimits {
             workspace,
             max_bytes,
-            deadline,
             cancel,
+            ..
         } = limits;
+        let remaining = || gif_time_left(deadline);
+        remaining()?;
         let output_limit = max_bytes.min(MAX_INLINE_BYTES as u64) as usize;
         if output_limit == 0
             || capture.range != request.window()?
@@ -99,6 +169,7 @@ impl Engine {
         }
         let timed = request.resolve(&capture.settings)?;
         let video = compile_mixed_picture(capture)?;
+        remaining()?;
         let available = listing(self, "-filters", Listing::Filters, cancel.clone()).await?;
         if MIXED_FILTERS.iter().any(|name| !available.contains(*name))
             || ["select", "split", "palettegen", "paletteuse"]
@@ -112,6 +183,7 @@ impl Engine {
                 "Selected FFmpeg lacks required GIF composition filters",
             ));
         }
+        remaining()?;
         self.require_picture_effect_filters(
             picture_effects::required_capture_filters(capture),
             cancel.clone(),
@@ -124,7 +196,7 @@ impl Engine {
                 sources,
                 assets,
                 &staged,
-                || gif_time_left(started, deadline),
+                remaining,
                 &cancel,
             )
             .await?;
@@ -137,8 +209,10 @@ impl Engine {
         let (sidecar, mut args) = composition_invocation(workspace, &staged, &script)?;
         files.append_generation(&mut args)?;
         identities(self, cancel.clone()).await?;
-        let time_left = gif_time_left(started, deadline)?;
-        let ticket = self.process_budget.acquire(&cancel).await?;
+        let (ticket, time_left) = self
+            .process_budget
+            .acquire_with_time(&cancel, remaining)
+            .await?;
         let prepared = process::run(
             Path::new(&self.ffmpeg.path),
             &args,
@@ -191,8 +265,10 @@ impl Engine {
             "gif".into(),
             "pipe:1".into(),
         ]);
-        let time_left = gif_time_left(started, deadline)?;
-        let ticket = self.process_budget.acquire(&cancel).await?;
+        let (ticket, time_left) = self
+            .process_budget
+            .acquire_with_time(&cancel, remaining)
+            .await?;
         let result = process::run(
             Path::new(&self.ffmpeg.path),
             &argv,
@@ -215,7 +291,7 @@ impl Engine {
             &bytes,
             timed,
             request.settings.loop_mode,
-            gif_time_left(started, deadline)?,
+            deadline,
             &cancel,
         )
         .await?;
@@ -223,7 +299,7 @@ impl Engine {
         validate_staged_inputs(sources, assets, &staged, &cancel).await?;
         workspace.revalidate()?;
         identities(self, cancel).await?;
-        gif_time_left(started, deadline)?;
+        remaining()?;
         let identity = serde_json::to_vec(&(
             "NumeraWiz.EditedTwoRangeGif.v1",
             script,

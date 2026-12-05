@@ -115,16 +115,9 @@ impl Service {
         let mut composition_graph = None;
         let (origin, pixels) = match (occurrence, layers.foreground) {
             (_, Some(foreground)) => {
-                let (Some(origin), Some(rgb), Some(alpha)) = (
-                    FrameOrigin::solid_source_over(layers),
-                    foreground.solid_rgb(),
-                    foreground.straight_alpha,
-                ) else {
-                    return Err(DomainError::new(
-                        "UNSUPPORTED_COMPOSITION",
-                        "Missing the validated solid source-over frame",
-                    ));
-                };
+                let origin = FrameOrigin::solid_source_over(layers).ok_or_else(|| {
+                    DomainError::new("UNSUPPORTED_COMPOSITION", "Missing straight-alpha origin")
+                })?;
                 let background = match layers.base {
                     Some(clip) => clip.solid_rgb().ok_or_else(|| {
                         DomainError::new(
@@ -134,15 +127,32 @@ impl Service {
                     })?,
                     None => [0, 0, 0],
                 };
-                let (pixels, graph) = tokio::runtime::Handle::current().block_on(
-                    self.engine()?.source_over_monitor_rgba(
+                let runtime = tokio::runtime::Handle::current();
+                let engine = self.engine()?;
+                let (pixels, graph) = if foreground.has_alpha_curve() {
+                    runtime.block_on(engine.generated_alpha_monitor_rgba(
+                        foreground,
+                        background,
+                        capture.settings.frame_rate,
+                        cancel.clone(),
+                    ))?
+                } else {
+                    let (Some(rgb), Some(alpha)) =
+                        (foreground.solid_rgb(), foreground.straight_alpha)
+                    else {
+                        return Err(DomainError::new(
+                            "UNSUPPORTED_COMPOSITION",
+                            "Missing the validated solid source-over frame",
+                        ));
+                    };
+                    runtime.block_on(engine.source_over_monitor_rgba(
                         background,
                         rgb,
                         alpha,
                         self.root.join("runtime").join("timeline-monitor"),
                         cancel.clone(),
-                    ),
-                )?;
+                    ))?
+                };
                 composition_graph = graph;
                 (origin, pixels)
             }

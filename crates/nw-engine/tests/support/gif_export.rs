@@ -303,15 +303,156 @@ async fn exercise_playback(
                 .map(|index| (index * 100, 100))
                 .collect::<Vec<_>>()
         );
+        let live_frames = order.len() + usize::from(mode == Loop::Forever);
+        assert_eq!(
+            clock(engine, file, "0", order.len() + 1, cancel).await,
+            (0..live_frames as u64)
+                .map(|index| (index * 100, 100))
+                .collect::<Vec<_>>()
+        );
         cases.push(json!({
             "playback": request.settings.playback,
             "loop": mode,
             "stored_frames": order.len(),
+            "bounded_live_frames": live_frames,
             "decoded_rgba_sha256": projects::hash(&expected),
             "encoded_sha256": projects::hash(&gif.bytes),
         }));
     }
     cases
+}
+
+async fn exercise_fractional(
+    engine: &Engine,
+    workspace: &DirectoryStamp,
+    cancel: &CancellationToken,
+) -> Value {
+    let colors = [
+        [218, 16, 32],
+        [55, 68, 81],
+        [13, 233, 31],
+        [84, 19, 43],
+        [69, 23, 77],
+        [95, 37, 87],
+        [23, 36, 215],
+        [92, 15, 33],
+        [236, 190, 29],
+        [67, 42, 31],
+        [45, 86, 34],
+    ];
+    let mut capture = capture(&colors);
+    let time = |frame| Rational::new(frame * 1001, 30_000).unwrap();
+    let keep = |start, end| TimeRange {
+        start: time(start),
+        end: time(end),
+    };
+    capture.settings.frame_rate = Rational::new(30_000, 1001).unwrap();
+    capture.range = keep(0, 11);
+    for (i, clip) in capture.tracks[0].clips.iter_mut().enumerate() {
+        let i = i64::try_from(i).unwrap();
+        clip.sequence_range = keep(i, i + 1);
+        clip.source_range = keep(0, 1);
+    }
+    let request = Input {
+        sequence_id: capture.sequence_id.clone(),
+        revision: capture.project_revision,
+        keep_ranges: [keep(0, 5), keep(6, 11)],
+        settings: Settings {
+            width: 48,
+            fps: 10,
+            palette_policy: PalettePolicy::FullFrame,
+            loop_mode: Loop::Once,
+            playback: Playback::default(),
+        },
+    };
+    let timed = request.resolve(&capture.settings).unwrap();
+    assert_eq!(timed.keep_ticks, [(0, 5), (6, 11)]);
+    assert_eq!(timed.frames, 4);
+    assert_eq!(
+        timed
+            .resampled
+            .unwrap()
+            .map(|range| (range.source_frames, range.output_frames)),
+        [(3, 2), (3, 2)]
+    );
+    let mut invalid = request.clone();
+    invalid.keep_ranges[0] = keep(0, 1);
+    assert!(
+        invalid
+            .resolve(&capture.settings)
+            .is_err_and(|error| error.code == "INVALID_GIF_EXPORT")
+    );
+    invalid.keep_ranges[0].end = Rational::new(1001, 60_000).unwrap();
+    assert!(
+        invalid
+            .resolve(&capture.settings)
+            .is_err_and(|error| error.code == "OFF_GRID")
+    );
+    let mut half = request.clone();
+    let mut other_grid = capture.settings.clone();
+    other_grid.frame_rate = Rational::new(20, 3).unwrap();
+    half.settings.fps = 5;
+    half.keep_ranges = [
+        TimeRange {
+            start: Rational::ZERO,
+            end: Rational::new(3, 10).unwrap(),
+        },
+        TimeRange {
+            start: Rational::new(3, 5).unwrap(),
+            end: Rational::new(9, 10).unwrap(),
+        },
+    ];
+    let half_rounded = half.resolve(&other_grid).unwrap();
+    assert_eq!(
+        half_rounded
+            .resampled
+            .unwrap()
+            .map(|range| range.output_frames),
+        [2, 2]
+    );
+    let mut aligned = request.clone();
+    other_grid.frame_rate = Rational::new(25, 2).unwrap();
+    aligned.settings.fps = 25;
+    aligned.keep_ranges = [seconds(0, 2), seconds(4, 6)];
+    assert!(aligned.resolve(&other_grid).unwrap().resampled.is_none());
+    let gif = engine
+        .export_mixed_gif(
+            &capture,
+            &request,
+            &[],
+            &[],
+            vec![],
+            MixedProcessLimits {
+                workspace,
+                max_bytes: 96 * 1024,
+                deadline: LIMIT,
+                cancel: cancel.clone(),
+            },
+        )
+        .await
+        .unwrap();
+    let path = workspace.path().join("fractional.gif");
+    std::fs::write(&path, &gif.bytes).unwrap();
+    let file = path.to_str().unwrap();
+    // At 10 fps each 5-tick interval rounds to two frames. Their covering
+    // source ticks are 0 and 2 relative to each range. The edit subtracts 11 from the first RGB pixel.
+    let mut first = colors[0].map(|channel| channel - 11).to_vec();
+    first.push(255);
+    let expected = [
+        first,
+        [colors[2].as_slice(), &[255]].concat(),
+        [colors[6].as_slice(), &[255]].concat(),
+        [colors[8].as_slice(), &[255]].concat(),
+    ]
+    .into_iter()
+    .flat_map(|rgba| rgba.repeat(48 * 36))
+    .collect::<Vec<_>>();
+    assert_eq!(decode(engine, file, expected.len(), cancel).await, expected);
+    assert_eq!(
+        clock(engine, file, "1", 5, cancel).await,
+        [(0, 10), (10, 10), (20, 10), (30, 10)]
+    );
+    json!({"source_fps":"30000/1001","output_fps":10,"source_ticks":[0,2,6,8],"encoded_sha256":projects::hash(&gif.bytes)})
 }
 
 pub(crate) async fn exercise(engine: &Engine, media: &Media, cancel: &CancellationToken) -> Value {
@@ -332,6 +473,25 @@ pub(crate) async fn exercise(engine: &Engine, media: &Media, cancel: &Cancellati
             playback: Playback::default(),
         },
     };
+    let capacity = engine.media_process_capacity();
+    let expired = engine
+        .export_mixed_gif(
+            &capture,
+            &request,
+            &[],
+            &[],
+            vec![],
+            MixedProcessLimits {
+                workspace: &workspace,
+                max_bytes: 96 * 1024,
+                deadline: Duration::ZERO,
+                cancel: cancel.clone(),
+            },
+        )
+        .await;
+    assert!(expired.is_err_and(|error| error.code == "PROCESS_TIMEOUT"));
+    assert_eq!(engine.media_process_capacity(), capacity);
+    assert_eq!(std::fs::read_dir(&path).unwrap().count(), 0);
     let mut old_wire = serde_json::to_value(&request).unwrap();
     assert!(old_wire["settings"].get("playback").is_none());
     assert_eq!(
@@ -403,5 +563,6 @@ pub(crate) async fn exercise(engine: &Engine, media: &Media, cancel: &Cancellati
         "retained_frames":20,"frame_delay_centiseconds":10,
         "decoded_rgba_sha256":projects::hash(&expected),"palette_sha256":expected_palette,"cases": cases,
         "playback": exercise_playback(engine, &workspace, cancel).await,
+        "fractional_grid": exercise_fractional(engine, &workspace, cancel).await,
     })
 }

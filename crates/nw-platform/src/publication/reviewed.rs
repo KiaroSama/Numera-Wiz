@@ -209,7 +209,7 @@ impl RetainedStaging {
 }
 
 /// Recover a failed publication into an empty original name. Returns false when
-/// the private leaf is absent and the exact original is already in place.
+/// the private leaf is absent and the exact original is already durable in place.
 pub fn restore_reviewed_predecessor(
     parent: &DirectoryStamp,
     output: &Path,
@@ -231,6 +231,11 @@ pub fn restore_reviewed_predecessor(
     if !staging.child_entry_exists(predecessor)? {
         target
             .open_verified(cancel)
+            .and_then(|original| {
+                // A prior restore may have moved the file before its directory flush failed.
+                flush_move(staging, parent)?;
+                original.revalidate()
+            })
             .map_err(|error| recovery_required(&error))?;
         return Ok(false);
     }

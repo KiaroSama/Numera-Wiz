@@ -195,6 +195,8 @@ pub(super) async fn a_receipt_accepted_during_preflight_wins_over_its_later_sour
     quarantine_refuses_fresh_legacy_preflight().await;
     quarantine_refuses_fresh_batch_preflight().await;
     quarantine_refuses_registered_source_launch_on_blocking_worker().await;
+    quarantine_fences_standalone_media_workers().await;
+    quarantine_fences_registration_after_initial_acceptance().await;
 }
 
 async fn quarantine_refuses_registered_source_launch_on_blocking_worker() {
@@ -568,5 +570,152 @@ pub(super) async fn a_waiting_request_cannot_accept_a_profile_snapshot_from_befo
     assert_eq!(
         worker.join().unwrap().unwrap_err().code,
         "PERMISSION_DENIED"
+    );
+}
+
+async fn quarantine_fences_standalone_media_workers() {
+    use nw_domain::{
+        packet_cut::{ChapterPolicy, SplitInput, SplitOutput},
+        time::{Rational, TimeRange},
+    };
+
+    let (root, service, _, request, _) = preflight_fixture().await;
+    let source = root.path().join("source.mkv");
+    std::fs::write(&source, b"\x1a\x45\xdf\xa3").unwrap();
+    let mut asset = service
+        .store
+        .get_plan(request.params["plan_id"].as_str().unwrap())
+        .unwrap()
+        .unwrap()
+        .source;
+    asset.creator = service.owner().principal;
+    asset.identity = files::identity(&source, &CancellationToken::new()).unwrap();
+    asset.source_object = Some(files::source_object(&source).unwrap());
+    asset.probe.format = "matroska".into();
+    for stream in &asset.probe.streams {
+        asset
+            .probe
+            .stream_details
+            .insert(stream.index, json!({"time_base":"1/1000"}));
+    }
+    service
+        .store
+        .put(&named("asset", &asset.id).unwrap(), &asset)
+        .unwrap();
+
+    let split = SplitInput {
+        asset_id: asset.id,
+        outputs: (0..2)
+            .map(|index| SplitOutput {
+                output: files::path_text(&root.path().join(format!("split-{index}.mkv"))).unwrap(),
+                range: TimeRange {
+                    start: Rational::new(index, 1).unwrap(),
+                    end: Rational::new(index + 1, 1).unwrap(),
+                },
+            })
+            .collect(),
+        removed_ranges: None,
+        chapters: ChapterPolicy::Drop,
+    };
+    let launch_split = || {
+        let worker = service.clone();
+        let split = split.clone();
+        tokio::task::spawn_blocking(move || {
+            worker.prepare_packet_split(
+                &worker.owner(),
+                split,
+                &CancellationToken::new(),
+                &tokio::runtime::Handle::current(),
+            )
+        })
+    };
+    let error = launch_split()
+        .await
+        .unwrap()
+        .err()
+        .expect("packet inspection reached launch");
+    assert_eq!(error.code, "PROCESS_LAUNCH_FAILED", "{error:?}");
+    service.quarantine_execution_async().await;
+    let blocked = launch_split()
+        .await
+        .unwrap()
+        .err()
+        .expect("packet inspection was quarantined");
+    let expected = scheduler::execution_quarantined_error();
+    assert_eq!(blocked.code, expected.code);
+    assert_eq!(blocked.message, expected.message);
+
+    let (_root, service, _, _, _) = preflight_fixture().await;
+    let launch_refresh = || {
+        let worker = service.clone();
+        tokio::task::spawn_blocking(move || {
+            worker.component_capabilities(
+                "capabilities.refresh",
+                json!({"components":true,"devices":false,"force":true}),
+                true,
+                CancellationToken::new(),
+            )
+        })
+    };
+    let error = launch_refresh().await.unwrap().unwrap_err();
+    assert_eq!(error.code, "PROCESS_LAUNCH_FAILED", "{error:?}");
+    service.quarantine_execution_async().await;
+    let blocked = launch_refresh().await.unwrap().unwrap_err();
+    assert_eq!(blocked.code, expected.code);
+    assert_eq!(blocked.message, expected.message);
+}
+
+async fn quarantine_fences_registration_after_initial_acceptance() {
+    use std::time::Duration;
+
+    let (root, service, _, _, _) = preflight_fixture().await;
+    let source = root.path().join("register.wav");
+    let wav = b"RIFF\x26\0\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0\x80\xbb\0\0\0\x77\x01\0\x02\0\x10\0data\x02\0\0\0\0\0";
+    std::fs::write(&source, wav).unwrap();
+    let owner = service.owner();
+    let mut request = Request::query(
+        "assets.register",
+        json!({"path":files::path_text(&source).unwrap()}),
+    );
+    request.replay_scope = Some(
+        service
+            .store
+            .issue_scope(&owner.principal, service.clock.now().unwrap())
+            .unwrap(),
+    );
+    request.idempotency_key = Some("registered-launch-quarantine".into());
+    let admitted = service.dispatch(owner.clone(), request.clone()).await;
+    assert_eq!(admitted.error.unwrap().code, "PROCESS_LAUNCH_FAILED");
+
+    let (started, ready) = tokio::sync::oneshot::channel();
+    let (resume, waiting) = std::sync::mpsc::channel();
+    let preflight = Mutex::new(Some((started, waiting)));
+    *service.preflight_hook.lock().unwrap() = Some(Arc::new(move || {
+        let (started, waiting) = preflight.lock().unwrap().take().unwrap();
+        started.send(()).unwrap();
+        waiting.recv_timeout(Duration::from_secs(10)).unwrap();
+    }));
+    let worker = service.clone();
+    let submission = request.clone();
+    let effective = owner.clone();
+    let launched = tokio::spawn(async move { worker.dispatch(effective, submission).await });
+    tokio::time::timeout(Duration::from_secs(5), ready)
+        .await
+        .unwrap()
+        .unwrap();
+    service.quarantine_execution_async().await;
+    resume.send(()).unwrap();
+    let result = launched.await.unwrap();
+    let error = result.error.unwrap();
+    let expected = scheduler::execution_quarantined_error();
+    assert_eq!(error.code, expected.code);
+    assert_eq!(error.message, expected.message);
+    assert!(result.receipt_id.is_none());
+    assert!(
+        service
+            .store
+            .replay_with_clock(&owner.principal, &request, || service.clock.now())
+            .unwrap()
+            .is_none()
     );
 }

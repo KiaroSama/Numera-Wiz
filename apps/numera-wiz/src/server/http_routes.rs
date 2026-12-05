@@ -36,6 +36,42 @@ struct ReleaseBearer(String);
 #[derive(Clone)]
 struct CommandCompleted;
 
+pub(super) async fn admit_work(
+    owner: &Owner,
+    listener_stop: &CancellationToken,
+    permit: OwnedSemaphorePermit,
+    private: bool,
+    expires: tokio::time::Instant,
+) -> std::result::Result<Work, Response> {
+    let _leases = match tokio::time::timeout_at(expires, owner.leases.lock()).await {
+        Ok(leases) if tokio::time::Instant::now() < expires => leases,
+        _ => {
+            return Err(failure(
+                StatusCode::REQUEST_TIMEOUT,
+                "REQUEST_TIMEOUT",
+                "Owner request admission deadline exceeded",
+            ));
+        }
+    };
+    if owner.stop.is_cancelled() || listener_stop.is_cancelled() {
+        return Err(failure(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "OWNER_STOPPING",
+            "Reconnect to a compatible owner",
+        ));
+    }
+    owner.active.fetch_add(1, Ordering::AcqRel);
+    if !private {
+        owner.public_active.fetch_add(1, Ordering::AcqRel);
+    }
+    Ok(Work {
+        active: owner.active.clone(),
+        public: (!private).then(|| owner.public_active.clone()),
+        public_mcp: None,
+        _permit: permit,
+    })
+}
+
 async fn authenticate(State(auth): State<Auth>, mut request: Request, next: Next) -> Response {
     let private = auth.public_idle.is_none();
     let private_release = private
@@ -80,6 +116,7 @@ async fn authenticate(State(auth): State<Auth>, mut request: Request, next: Next
             "Unexpected or null Origin",
         );
     }
+    let expires = tokio::time::Instant::now() + HTTP_PREFLIGHT_TIMEOUT;
     let supplied = request
         .headers()
         .get(header::AUTHORIZATION)
@@ -106,7 +143,7 @@ async fn authenticate(State(auth): State<Auth>, mut request: Request, next: Next
         match scoped_auth::authenticate(
             permit,
             move || service.authenticate_at(&supplied, origin.as_deref(), active),
-            tokio::time::sleep(HTTP_PREFLIGHT_TIMEOUT),
+            tokio::time::sleep_until(expires),
         )
         .await
         {
@@ -114,26 +151,11 @@ async fn authenticate(State(auth): State<Auth>, mut request: Request, next: Next
             Err(response) => return response,
         }
     };
-    {
-        let _lease_guard = auth.owner.leases.lock().await;
-        if auth.owner.stop.is_cancelled() || auth.listener_stop.is_cancelled() {
-            return failure(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "OWNER_STOPPING",
-                "Reconnect to a compatible owner",
-            );
-        }
-        auth.owner.active.fetch_add(1, Ordering::AcqRel);
-        if !private {
-            auth.owner.public_active.fetch_add(1, Ordering::AcqRel);
-        }
-    }
-    let mut work = Work {
-        active: auth.owner.active.clone(),
-        public: (!private).then(|| auth.owner.public_active.clone()),
-        public_mcp: None,
-        _permit: permit,
-    };
+    let mut work =
+        match admit_work(&auth.owner, &auth.listener_stop, permit, private, expires).await {
+            Ok(work) => work,
+            Err(response) => return response,
+        };
     if request.uri().path().starts_with("/internal/")
         && context.profile.is_some()
         && !private_release

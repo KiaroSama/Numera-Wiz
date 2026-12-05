@@ -14,6 +14,19 @@ fn main() -> std::process::ExitCode {
     if args.get(1).is_some_and(|mode| mode == "wddm-custody") {
         return custody::verify(&args);
     }
+    #[cfg(windows)]
+    if matches!(args.as_slice(), [_, mode] if mode == "direct-drain") {
+        let mut stdout = std::io::stdout().lock();
+        return if stdout
+            .write_all(b"direct-drain-fixture")
+            .and_then(|()| stdout.flush())
+            .is_ok()
+        {
+            std::process::ExitCode::SUCCESS
+        } else {
+            std::process::ExitCode::FAILURE
+        };
+    }
     nw_platform::init_logging();
     tracing::info!("Hosted process fixture starting");
     match args.get(1).map(String::as_str) {
