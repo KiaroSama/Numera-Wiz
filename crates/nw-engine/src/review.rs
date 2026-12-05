@@ -1,7 +1,7 @@
 //! Freeze and validate reviewed stream-copy plans and their authorization.
 use super::{
     Engine, admit_matroska, audio_edit, audio_normalization, avc_export, cover_add, cover_edit,
-    lower_with_additions, media_join, muxing::lower_legacy_remux, output_profile::OutputProfile,
+    lower_with_additions, media_join, muxing::rebuild_generic_remux, output_profile::OutputProfile,
     packet_cut, plan_digest, publication::reviewed_parent, registered_object, subrip_extract,
     subtitle_burn, track_append, video_retime, video_signaling,
 };
@@ -430,17 +430,7 @@ impl Engine {
             } else if !plan.audio_normalization.is_empty() {
                 audio_normalization::invocation(plan, profile)?
             } else {
-                let current = lower_with_additions(
-                    &plan.source,
-                    &plan.resolution,
-                    profile,
-                    &plan.added_tracks,
-                )?;
-                if plan.argv_template == current {
-                    current
-                } else {
-                    lower_legacy_remux(&plan.source, &plan.resolution, profile, &plan.added_tracks)?
-                }
+                rebuild_generic_remux(plan, profile)?
             };
             if plan.argv_template != expected {
                 return Err(DomainError::new(

@@ -104,10 +104,56 @@ pub(super) fn lower_with_additions(
     profile: OutputProfile,
     additions: &[nw_domain::track_append::AddedInput],
 ) -> Result<Vec<String>> {
-    remux_arguments(asset, resolution, profile, additions, true)
+    let args = remux_arguments(asset, resolution, profile, additions, true)?;
+    Ok(with_frozen_matroska_encoder(
+        args, asset, resolution, profile,
+    ))
 }
 
-pub(super) fn lower_legacy_remux(
+pub(super) fn rebuild_generic_remux(plan: &Plan, profile: OutputProfile) -> Result<Vec<String>> {
+    let previous = remux_arguments(
+        &plan.source,
+        &plan.resolution,
+        profile,
+        &plan.added_tracks,
+        true,
+    )?;
+    if plan.argv_template == previous {
+        return Ok(previous);
+    }
+    let current = with_frozen_matroska_encoder(previous, &plan.source, &plan.resolution, profile);
+    if plan.argv_template == current {
+        return Ok(current);
+    }
+    lower_legacy_remux(&plan.source, &plan.resolution, profile, &plan.added_tracks)
+}
+
+fn with_frozen_matroska_encoder(
+    mut args: Vec<String>,
+    asset: &Asset,
+    resolution: &mux::CleanResolution,
+    profile: OutputProfile,
+) -> Vec<String> {
+    let inherited = if resolution.preservation.global_tags {
+        asset.probe.global_tags.get("encoder")
+    } else {
+        None
+    };
+    let encoder = resolution
+        .chapter_import
+        .as_ref()
+        .and_then(|import| import.global_tags.get("encoder"))
+        .or(inherited)
+        .map(String::as_str);
+    if profile == OutputProfile::Matroska && encoder == Some("Lavf") {
+        // FFprobe reads MuxingApp as encoder. FFmpeg emits Lavf in bitexact mode.
+        let muxer = args.len() - 3;
+        args.splice(muxer..muxer, ["-fflags".into(), "+bitexact".into()]);
+    }
+    args
+}
+
+fn lower_legacy_remux(
     asset: &Asset,
     resolution: &mux::CleanResolution,
     profile: OutputProfile,

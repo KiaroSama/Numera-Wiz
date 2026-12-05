@@ -8,6 +8,7 @@ mod interval_clock;
 mod mix_peak;
 mod stage_clock;
 mod verification;
+mod windowed_stage;
 use super::video_cadence::{
     SampleWindow as PictureWindow, VideoCadence, WindowCadence, WindowTiming, activation_expression,
 };
@@ -79,6 +80,7 @@ pub struct StagedMixedInput {
     asset_id: String,
     stream_indices: Vec<u32>,
     clock: StageClock,
+    window: Option<windowed_stage::WindowScope>,
 }
 
 impl StagedMixedInput {
@@ -262,6 +264,19 @@ impl Engine {
                 .filter(|stream| stream.asset_id == asset.id)
                 .enumerate()
             {
+                if let Some(scope) = &stage.window {
+                    let observed = self
+                        .picture_window_cadences(
+                            (asset, stream),
+                            (stage, ordinal),
+                            &[(0, scope.samples)],
+                            &remaining,
+                            cancel,
+                        )
+                        .await?;
+                    clocks.windows.extend(observed);
+                    continue;
+                }
                 let key = (input, ordinal);
                 let mut fallback = false;
                 if let Some(windows) = requests.windows.get(&key) {
@@ -384,12 +399,35 @@ async fn validate_staged_inputs(
     staged: &[StagedMixedInput],
     cancel: &CancellationToken,
 ) -> Result<()> {
+    validate_staged_inputs_for(sources, assets, staged, None, cancel).await
+}
+
+async fn validate_staged_inputs_for(
+    sources: &[BoundSource],
+    assets: &[&Asset],
+    staged: &[StagedMixedInput],
+    export: Option<(&MediaPlanV2, &DirectoryStamp)>,
+    cancel: &CancellationToken,
+) -> Result<()> {
     if assets.len() != staged.len() {
         return Err(invalid(
             "Mixed original set differs from admitted staged inputs",
         ));
     }
     for (asset, stage) in assets.iter().zip(staged) {
+        if let Some(scope) = &stage.window {
+            let (plan, workspace) =
+                export.ok_or_else(|| invalid("Windowed input requires its reviewed export"))?;
+            plan.validate_hash()?;
+            if scope.plan_id != plan.id
+                || scope.plan_hash != plan.hash
+                || stage.path().parent() != Some(workspace.path())
+            {
+                return Err(invalid(
+                    "Windowed input differs from its reviewed export or workspace",
+                ));
+            }
+        }
         let streams = sources.iter().filter(|stream| stream.asset_id == asset.id);
         if stage.source_identity != asset.identity
             || stage.source_probe_sha256 != source_probe_sha256(asset)?
@@ -547,170 +585,5 @@ impl Engine {
             ffprobe: qualified.ffprobe,
             profile_sha256: nw_domain::projects::hash(&profile),
         })
-    }
-
-    /// Create a private normalized NUT input from the retained original. The
-    /// later graph executor accepts these staged objects as its only file inputs.
-    pub async fn stage_mixed_original(
-        &self,
-        asset: &Asset,
-        source: SourceStamp,
-        streams: &[BoundSource],
-        limits: MixedProcessLimits<'_>,
-    ) -> Result<StagedMixedInput> {
-        let MixedProcessLimits {
-            workspace,
-            max_bytes,
-            deadline,
-            cancel,
-        } = limits;
-        let started = Instant::now();
-        let remaining = || {
-            deadline
-                .checked_sub(started.elapsed())
-                .filter(|left| !left.is_zero())
-                .ok_or_else(|| {
-                    DomainError::new(
-                        "PROCESS_TIMEOUT",
-                        "Mixed input staging exceeded its deadline",
-                    )
-                })
-        };
-        let first = streams
-            .first()
-            .ok_or_else(|| invalid("Mixed source has no reviewed streams"))?;
-        let source_probe_sha256 = source_probe_sha256(asset)?;
-        if streams.iter().any(|stream| {
-            stream.asset_id != asset.id
-                || stream.content_sha256 != asset.identity.sha256
-                || stream.probe_sha256 != source_probe_sha256
-        }) || streams
-            .windows(2)
-            .any(|pair| pair[0].stream_index >= pair[1].stream_index)
-            || max_bytes == 0
-        {
-            return Err(invalid("Staged mixed stream identities or ordering differ"));
-        }
-        let asset_id = asset.id.clone();
-        let stream_indices = streams.iter().map(|stream| stream.stream_index).collect();
-        let clock = StageClock::choose(streams.iter())?;
-        let kind = match first.media_kind {
-            nw_domain::projects::TrackKind::Video => nw_domain::mux::StreamKind::Video,
-            nw_domain::projects::TrackKind::Audio => nw_domain::mux::StreamKind::Audio,
-        };
-        let admission::RegisteredInput {
-            input,
-            source,
-            expected: source_identity,
-            ..
-        } = admission::registered_stream(asset, source, first.stream_index, kind, cancel.clone())
-            .await?;
-        workspace.revalidate()?;
-        let stage = tempfile::Builder::new()
-            .prefix(".numera-owned-mixed-input-")
-            .suffix(".nut")
-            .tempfile_in(workspace.path())
-            .map_err(files::io_error)?;
-        let path = files::path_text(stage.path())?;
-        let mut args = [
-            "-hide_banner",
-            "-nostdin",
-            "-v",
-            "error",
-            "-xerror",
-            "-y",
-            "-copyts",
-            "-max_alloc",
-        ]
-        .map(String::from)
-        .to_vec();
-        args.extend([
-            nw_domain::media::MIXED_FFV1_ALLOCATION_BYTES.to_string(),
-            "-threads".into(),
-            "1".into(),
-        ]);
-        args.extend(input.options());
-        args.extend(["-i".into(), "fd:".into()]);
-        for stream in streams {
-            args.extend(["-map".into(), format!("0:{}", stream.stream_index)]);
-        }
-        args.extend(
-            [
-                "-map_metadata",
-                "-1",
-                "-map_chapters",
-                "-1",
-                "-c:v",
-                "ffv1",
-                "-threads:v",
-                "1",
-                "-fps_mode",
-                "passthrough",
-                "-enc_time_base:v",
-                "demux",
-                "-c:a",
-                "pcm_s16le",
-                "-avoid_negative_ts",
-                "disabled",
-            ]
-            .map(String::from),
-        );
-        if let Some(seconds) = clock.offset_seconds() {
-            args.extend(["-output_ts_offset".into(), seconds.to_string()]);
-        }
-        args.extend(["-f", "nut", "-fs"].map(String::from));
-        args.extend([max_bytes.to_string(), path]);
-        identities(self, cancel.clone()).await?;
-        let (ticket, deadline) = self
-            .process_budget
-            .acquire_with_time(&cancel, remaining)
-            .await?;
-        let result = process::run_readonly(
-            Path::new(&self.ffmpeg.path),
-            &args,
-            deadline,
-            4096,
-            input.file,
-            cancel.clone(),
-        )
-        .await;
-        if let Err(error) = ticket.finish(result) {
-            if uncertain(&error) && stage.keep().is_err() {
-                tracing::error!(
-                    "Could not retain the mixed input stage after uncertain process settlement"
-                );
-            }
-            return Err(error);
-        }
-        workspace.revalidate()?;
-        identities(self, cancel.clone()).await?;
-        let staged = blocking(move || {
-            source.revalidate()?;
-            let file = stage.as_file();
-            file.sync_all().map_err(files::io_error)?;
-            let output = SourceStamp::capture_open_resolved(
-                stage.path(),
-                file.try_clone().map_err(files::io_error)?,
-            )?;
-            if output.byte_len()? == 0 || output.byte_len()? >= max_bytes {
-                return Err(invalid(
-                    "Staged mixed input is empty or reached its reserved limit",
-                ));
-            }
-            let identity = output.identity_with_limit(&cancel, max_bytes)?;
-            Ok(StagedMixedInput {
-                stage,
-                original: source,
-                source_identity,
-                source_probe_sha256,
-                identity,
-                asset_id,
-                stream_indices,
-                clock,
-            })
-        })
-        .await?;
-        remaining()?;
-        Ok(staged)
     }
 }

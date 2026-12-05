@@ -244,7 +244,7 @@ fn small_original(asset: &Asset) -> bool {
             .is_some_and(|duration| Rational::new(12, 1).is_ok_and(|limit| duration <= limit))
 }
 
-fn requested_samples(
+pub(super) fn requested_samples(
     stream: &BoundSource,
     start: Rational,
     speed: Rational,

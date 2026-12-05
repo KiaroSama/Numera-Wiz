@@ -102,7 +102,14 @@ impl Engine {
                 "Mixed components or output reservation differ from the review",
             ));
         }
-        validate_staged_inputs(&plan.payload.sources, assets, staged, &cancel).await?;
+        validate_staged_inputs_for(
+            &plan.payload.sources,
+            assets,
+            staged,
+            Some((plan, workspace)),
+            &cancel,
+        )
+        .await?;
         workspace.revalidate()?;
         let clocks = self
             .measure_picture_clocks(

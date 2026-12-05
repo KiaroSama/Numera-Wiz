@@ -186,7 +186,9 @@ mod tests {
         assert!(owner.leases.lock().await.is_empty());
         assert!(!refuse.load(Ordering::Acquire));
 
-        let target = data.join("paired setup token");
+        let token_directory = nw_platform::security::private_directory(&data.join("paired setup"))
+            .expect("Create the launcher fixture's protected token directory");
+        let target = token_directory.join("access.token");
         let origin = format!("http://127.0.0.1:{public_port}");
         refuse.store(true, Ordering::Release);
         tokio::time::timeout(
@@ -198,7 +200,9 @@ mod tests {
                 "browser".into(),
                 true,
                 async {
-                    assert!(owner.leases.lock().await.values().any(|lease| lease.public));
+                    assert!(owner.leases.lock().await.values().any(|lease| {
+                        lease.public && lease.launcher_phase == Some(LauncherPhase::Ready)
+                    }));
                     assert!(!refuse.load(Ordering::Acquire));
                     let bytes = nw_platform::security::read_private(&target, 128).unwrap();
                     let bearer = std::str::from_utf8(&bytes).unwrap();

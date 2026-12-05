@@ -24,6 +24,7 @@ use std::{
     fs,
     path::{Path, PathBuf},
 };
+#[cfg(test)]
 use tokio_util::sync::CancellationToken;
 
 const MAX_RECORD_BYTES: u64 = 4096;

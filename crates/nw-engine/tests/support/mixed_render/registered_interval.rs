@@ -48,7 +48,7 @@ pub(super) async fn exercise(
                 "-f",
                 "lavfi",
                 "-i",
-                "anullsrc=r=192000:cl=7.1:d=4",
+                "anullsrc=r=192000:cl=7.1:d=4,aformat=sample_fmts=s16",
                 "-map",
                 "0:v:0",
                 "-map",
@@ -93,6 +93,7 @@ pub(super) async fn exercise(
         .await;
     }
     exercise_vfr(engine, directory, previous, request, token).await;
+    exercise_windowed_export(engine, directory, previous, request, token).await;
 }
 
 async fn exercise_cases(
@@ -276,7 +277,12 @@ async fn exercise_vfr(
             raw.to_str().unwrap(),
         ];
         if large {
-            args.extend(["-f", "lavfi", "-i", "anullsrc=r=192000:cl=7.1:d=4"]);
+            args.extend([
+                "-f",
+                "lavfi",
+                "-i",
+                "anullsrc=r=192000:cl=7.1:d=4,aformat=sample_fmts=s16",
+            ]);
         }
         args.extend(["-map", "0:v:0"]);
         if large {
@@ -331,5 +337,202 @@ async fn exercise_vfr(
             cases,
         )
         .await;
+    }
+}
+
+async fn exercise_windowed_export(
+    engine: &Engine,
+    directory: &DirectoryStamp,
+    previous: &MediaPlanV2,
+    request: &RenderContractV2,
+    token: &CancellationToken,
+) {
+    let seed = directory.path().join("windowed-background.pgm");
+    let source = directory.path().join("windowed-registered.mp4");
+    let mut image = b"P5\n96 48\n255\n".to_vec();
+    let mut random = 92_420_u32;
+    for _ in 0..96 * 48 {
+        random ^= random << 13;
+        random ^= random >> 17;
+        random ^= random << 5;
+        image.push(random.to_le_bytes()[0]);
+    }
+    std::fs::write(&seed, image).unwrap();
+    ffmpeg(
+        engine,
+        &[
+            "-filter_complex_threads",
+            "1",
+            "-loop",
+            "1",
+            "-framerate",
+            "24",
+            "-i",
+            seed.to_str().unwrap(),
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=s=64x32:r=24:d=90",
+            "-filter_complex",
+            "[0:v]format=yuv420p[bg];[bg][1:v]overlay=x=8:y=8:shortest=1",
+            "-an",
+            "-c:v",
+            "libx264",
+            "-threads:v",
+            "1",
+            "-preset",
+            "ultrafast",
+            "-pix_fmt",
+            "yuv420p",
+            "-qp",
+            "19",
+            "-g",
+            "240",
+            "-keyint_min",
+            "240",
+            "-sc_threshold",
+            "0",
+            "-bf",
+            "2",
+            "-frames:v",
+            "2160",
+            "-movflags",
+            "+faststart",
+            source.to_str().unwrap(),
+        ],
+        token,
+    )
+    .await;
+    let asset = engine
+        .register(source.clone(), "fixture".into(), token.clone())
+        .await
+        .unwrap();
+    let expected = ffmpeg(
+        engine,
+        &[
+            "-threads",
+            "1",
+            "-i",
+            source.to_str().unwrap(),
+            "-an",
+            "-vf",
+            "select=between(n\\,1437\\,1461),setsar=1,format=bgr0,format=bgra",
+            "-fps_mode",
+            "passthrough",
+            "-c:v",
+            "rawvideo",
+            "-threads:v",
+            "1",
+            "-frames:v",
+            "25",
+            "-f",
+            "rawvideo",
+            "-",
+        ],
+        token,
+    )
+    .await;
+    let frame_bytes = 96 * 48 * 4;
+    assert_eq!(expected.len(), 25 * frame_bytes);
+    // The equal-rate start lies on the original stream timebase, but not on
+    // a frame boundary. That case still needs the interval verifier.
+    for (rate, capture_origin, tail) in [
+        (48, Rational::new(599, 10).unwrap(), false),
+        (24, Rational::new(736_051, 12_288).unwrap(), false),
+        (24, Rational::new(89, 1).unwrap(), true),
+    ] {
+        let duration = Rational::new(1, 1).unwrap();
+        let mut capture = previous.payload.capture.clone();
+        capture.tracks.truncate(1);
+        capture.tracks[0].clips.truncate(1);
+        capture.range.end = duration;
+        capture.settings.width = 96;
+        capture.settings.height = 48;
+        capture.settings.frame_rate = Rational::new(i64::try_from(rate).unwrap(), 1).unwrap();
+        let clip = &mut capture.tracks[0].clips[0];
+        clip.source = registered(&asset, 0, TrackKind::Video);
+        clip.source_range = TimeRange {
+            start: capture_origin,
+            end: capture_origin.checked_add(duration).unwrap(),
+        };
+        clip.sequence_range = capture.range;
+        clip.rate = duration;
+        let binding = bind_mixed_source(clip, &asset, "a".repeat(64)).unwrap();
+        let mut contract = request.clone();
+        contract.range = capture.range;
+        let plan = MediaPlanV2::compile(
+            &contract,
+            capture,
+            vec![binding],
+            previous.payload.tools.clone(),
+            MixedReview {
+                root_id: id().as_str(),
+                application_build: &"c".repeat(64),
+                principal: "fixture",
+                id: id().as_str(),
+                now: 10,
+            },
+        )
+        .unwrap();
+
+        let limits = |max_bytes| MixedProcessLimits {
+            workspace: directory,
+            max_bytes,
+            deadline: TEST_DEADLINE,
+            cancel: token.clone(),
+        };
+        let stage = engine
+            .stage_mixed_export_original(
+                &asset,
+                SourceStamp::capture_resolved(&source_path(&source).unwrap()).unwrap(),
+                &plan,
+                limits(if tail { 16 * 1024 * 1024 } else { 512 * 1024 }),
+            )
+            .await
+            .unwrap();
+        let mut different = plan.clone();
+        different.id = id().as_str().to_owned();
+        let mismatch = engine
+            .verify_mixed_candidate(
+                &different,
+                &[&asset],
+                std::slice::from_ref(&stage),
+                limits(16 * 1024 * 1024),
+            )
+            .await;
+        if tail {
+            // The last covering picture has no successor. The same valid
+            // alternate review works with the resulting full-stage input.
+            assert_eq!(mismatch.unwrap().proof().video_frames, 24);
+            continue;
+        }
+        assert!(mismatch.is_err_and(|error| error.code == "INVALID_PLAN"));
+
+        let candidate = engine
+            .verify_mixed_candidate(
+                &plan,
+                &[&asset],
+                std::slice::from_ref(&stage),
+                limits(16 * 1024 * 1024),
+            )
+            .await
+            .unwrap();
+        assert_eq!(candidate.proof().video_frames, u64::try_from(rate).unwrap());
+        let mut digest = Sha256::new();
+        for output in 0..rate {
+            let original = if rate == 48 {
+                // This playback sample is exactly 59.9 + output / 48 seconds.
+                (14_376 + 5 * output) / 10
+            } else {
+                // The other start is inside the same source frame on its tick grid.
+                1437 + output
+            };
+            let start = (original - 1437) * frame_bytes;
+            digest.update(&expected[start..start + frame_bytes]);
+        }
+        assert_eq!(
+            candidate.proof().video_sha256,
+            hex::encode(digest.finalize())
+        );
     }
 }

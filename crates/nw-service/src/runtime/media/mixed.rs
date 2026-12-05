@@ -582,17 +582,9 @@ impl Service {
         let mut staged = Vec::new();
         let mut assets = Vec::new();
         for (asset, stamp, limit) in originals {
-            let bindings = accepted
-                .plan
-                .payload
-                .sources
-                .iter()
-                .filter(|stream| stream.asset_id == asset.id)
-                .cloned()
-                .collect::<Vec<_>>();
             staged.push(
                 engine
-                    .stage_mixed_original(&asset, stamp, &bindings, limits(limit)?)
+                    .stage_mixed_export_original(&asset, stamp, &accepted.plan, limits(limit)?)
                     .await?,
             );
             assets.push(asset);

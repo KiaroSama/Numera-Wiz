@@ -194,9 +194,15 @@ pub(super) fn exercise_abandoned_acquisition(
     security::write_private(&marker, &claim.record, false).unwrap();
     let replacement = files::source_object(&marker).unwrap();
     assert_ne!(replacement, original);
-    assert_eq!(
-        claim.discard_unsubmitted().unwrap_err().code,
-        "GPU_RESERVATION_UNCERTAIN"
-    );
+    let cleanup = claim.discard_unsubmitted().unwrap_err();
+    assert_eq!(cleanup.code, "GPU_MARKER_CLEANUP_FAILED");
+    assert!(!nw_domain::execution::process_lifetime_uncertain(&cleanup));
     assert_eq!(files::source_object(&marker).unwrap(), replacement);
+    let unrecognized = NvidiaReservation::acquire_in_directory(request(), cancel, &path)
+        .map(drop)
+        .unwrap_err();
+    assert_eq!(unrecognized.code, "GPU_RESERVATION_UNCERTAIN");
+    assert!(nw_domain::execution::process_lifetime_uncertain(
+        &unrecognized
+    ));
 }

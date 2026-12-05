@@ -13,7 +13,8 @@ use nw_domain::{
 pub(super) fn exercise_cancel_capacity() {
     let data = tempfile::tempdir().unwrap();
     let store = Store::open(data.path()).unwrap();
-    let output = data.path().join("mixed-capacity.mkv");
+    let output = files::output_path(&data.path().join("mixed-capacity.mkv")).unwrap();
+    let output_parent = output.parent().unwrap();
     let (starter, accepted) = accepted_gap_fixture(&store, &output);
     let capture = accepted.plan().unwrap().payload.capture;
     let id = starter.id;
@@ -90,8 +91,8 @@ pub(super) fn exercise_cancel_capacity() {
         plan_hash: plan.hash.clone(),
         raw_plan_sha256: raw_plan_sha256.clone(),
         original_bindings_sha256: original_bindings_sha256.clone(),
-        output: output.to_str().unwrap().into(),
-        output_parent: nw_platform::files::DirectoryStamp::capture_resolved(data.path())
+        output: files::path_text(&output).unwrap(),
+        output_parent: files::DirectoryStamp::capture_resolved(output_parent)
             .unwrap()
             .object_identity()
             .unwrap(),
@@ -211,7 +212,7 @@ pub(super) fn exercise_cancel_capacity() {
     store
         .advance_mixed_job(&id, MediaJobState::Preparing, None)
         .unwrap();
-    let workspace = data.path().join(format!(".numera-job-{id}"));
+    let workspace = output_parent.join(format!(".numera-job-{id}"));
     store.journal_mixed_workspace(&id, &workspace).unwrap();
     let write = store.db.begin_control_write().unwrap();
     {

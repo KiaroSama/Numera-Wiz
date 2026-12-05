@@ -15,6 +15,7 @@ use nw_domain::{
     records::{FileIdentity, StagingIntent},
     time::{Rational, TimeRange},
 };
+use nw_platform::files;
 use redb::ReadableTableMetadata;
 use serde_json::json;
 
@@ -104,8 +105,8 @@ fn accepted_gap_fixture(
             artifact_id: MEDIA_OUTPUT_ARTIFACT.into(),
             job_id: id,
             principal: creator.into(),
-            output: output.to_str().unwrap().to_owned(),
-            parent: nw_platform::files::DirectoryStamp::capture_resolved(output.parent().unwrap())
+            output: files::path_text(output).unwrap(),
+            parent: files::DirectoryStamp::capture_resolved(output.parent().unwrap())
                 .unwrap()
                 .object_identity()
                 .unwrap(),
@@ -166,7 +167,7 @@ fn seed_accepted_snapshot(store: &Store, job: &MediaJobV1, accepted: &AcceptedMe
 pub(crate) fn exercise_media_v1_continuity() {
     let data = tempfile::tempdir().unwrap();
     let store = Store::open(data.path()).unwrap();
-    let path = data.path().join("output.mkv");
+    let path = files::output_path(&data.path().join("output.mkv")).unwrap();
     let (job, accepted) = accepted_gap_fixture(&store, &path);
     seed_accepted_snapshot(&store, &job, &accepted);
     let id = job.id.as_str();
@@ -256,7 +257,8 @@ pub(crate) fn exercise_media_v1_continuity() {
     interrupted.state = MediaJobState::Interrupted;
     interrupted.artifact.state = MediaArtifactState::Publishing;
     interrupted.revision = "5".into();
-    let staging = data.path().join(format!(".numera-job-{id}"));
+    let output_parent = path.parent().unwrap();
+    let staging = output_parent.join(format!(".numera-job-{id}"));
     interrupted.owned_staging = Some(StagingIntent {
         job_id: id.into(),
         directory: staging.to_str().unwrap().into(),
@@ -303,8 +305,7 @@ pub(crate) fn exercise_media_v1_continuity() {
     let mut bad_proof = publication.clone();
     bad_proof.proof = staging.join("retained-proof").to_str().unwrap().into();
     assert!(validate_publication(&recovered, &publication_key(id), &bad_proof).is_err());
-    bad_proof.proof = data
-        .path()
+    bad_proof.proof = output_parent
         .join(format!(".numera-proof-{id}"))
         .to_str()
         .unwrap()
@@ -402,7 +403,8 @@ fn reject_cancel_regression(store: &Store, output: &std::path::Path) {
 fn exercise_cancel_capacity() {
     let data = tempfile::tempdir().unwrap();
     let store = Store::open(data.path()).unwrap();
-    let (job, accepted) = accepted_gap_fixture(&store, &data.path().join("quota.mkv"));
+    let output = files::output_path(&data.path().join("quota.mkv")).unwrap();
+    let (job, accepted) = accepted_gap_fixture(&store, &output);
     let plan = accepted.plan().unwrap();
     let authorization = ExecutionAuthorization {
         principal: job.creator.clone(),

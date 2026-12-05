@@ -263,6 +263,23 @@ pub(super) async fn run(
             .await;
         assert_eq!(job["state"], "succeeded", "{job}");
         let output_probe = fixture::probe(&media.bin, &extraction).await;
+        let output_tags = nw_engine::parse_probe(output_probe.clone())
+            .unwrap()
+            .global_tags;
+        let encoder = asset["probe"]["global_tags"]["encoder"].as_str().unwrap();
+        assert_eq!(
+            output_tags.get("encoder").map(String::as_str),
+            Some(encoder)
+        );
+        if encoder == "Lavf" {
+            assert!(
+                reviewed["argv_template"]
+                    .as_array()
+                    .unwrap()
+                    .windows(2)
+                    .any(|args| args[0] == "-fflags" && args[1] == "+bitexact")
+            );
+        }
         let output_streams = output_probe["streams"].as_array().unwrap();
         assert_eq!(output_streams.len(), 1);
         assert_eq!(output_streams[0]["codec_name"], "pcm_s16le");

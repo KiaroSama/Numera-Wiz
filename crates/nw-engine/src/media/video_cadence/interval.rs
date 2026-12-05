@@ -9,6 +9,8 @@ const PACKET_LIMIT: usize = 2048;
 const FRAME_LIMIT: usize = PACKET_LIMIT * 2;
 const PROBE_BYTES: u64 = 1024 * 1024;
 const ENTRIES: &str = "packet=stream_index:frame=stream_index,pts,duration:stream=index,time_base";
+const STAGE_ENTRIES: &str =
+    "packet=stream_index:frame=stream_index,pts,duration,key_frame:stream=index,time_base";
 
 #[derive(Clone, Copy)]
 pub(in crate::media) struct SampleWindow {
@@ -16,6 +18,13 @@ pub(in crate::media) struct SampleWindow {
     pub(in crate::media) last: Rational,
     pub(in crate::media) step: Rational,
     pub(in crate::media) frames: i64,
+}
+
+pub(in crate::media) struct ObservedStageWindow {
+    pub(in crate::media) seek: String,
+    pub(in crate::media) start_tick: i64,
+    pub(in crate::media) end_tick: i64,
+    pub(in crate::media) frames: usize,
 }
 
 pub(in crate::media) enum WindowTiming {
@@ -52,6 +61,7 @@ enum ProbeRow {
         stream_index: u32,
         pts: i64,
         duration: Option<i64>,
+        key_frame: Option<u8>,
     },
 }
 
@@ -59,6 +69,7 @@ struct Frame {
     tick: i64,
     pts: Rational,
     duration: Rational,
+    key_frame: bool,
 }
 
 struct ObservedWindow {
@@ -91,6 +102,7 @@ impl ObservedWindow {
                     stream_index,
                     pts,
                     duration,
+                    key_frame,
                 } if stream_index == index => {
                     let tick = pts;
                     let pts = base.checked_mul(Rational::new(pts, 1)?)?;
@@ -104,6 +116,7 @@ impl ObservedWindow {
                         tick,
                         pts,
                         duration,
+                        key_frame: key_frame == Some(1),
                     });
                 }
                 _ => return Err(malformed()),
@@ -216,6 +229,64 @@ fn seek_before(first: Rational) -> Result<Option<String>> {
 }
 
 impl Engine {
+    pub(in crate::media) async fn observe_stage_video_window(
+        &self,
+        original: (&SourceStamp, &str, u32, Rational),
+        window: SampleWindow,
+        deadline: Duration,
+        cancel: &CancellationToken,
+    ) -> Result<ObservedStageWindow> {
+        let (source, format, index, expected_base) = original;
+        let seek = seek_before(window.first)?.ok_or_else(unsupported)?;
+        let observed = self
+            .read_video_interval(
+                (source, format, index),
+                window.first,
+                deadline,
+                cancel,
+                true,
+            )
+            .await?;
+        if observed.base != expected_base {
+            return Err(DomainError::new(
+                "SOURCE_CHANGED",
+                "Observed frame clock differs from the registered stream",
+            ));
+        }
+        let covered = observed.visible(window)?;
+        let predecessor = covered.start.checked_sub(1).ok_or_else(unsupported)?;
+        if predecessor == 0 || !observed.frames[0].key_frame {
+            return Err(unsupported());
+        }
+        // The short carrier is anchored on an actual predecessor and successor.
+        let rows = observed
+            .frames
+            .get(predecessor..=covered.end)
+            .ok_or_else(unsupported)?;
+        let first = &rows[0];
+        let period = first.duration;
+        let mut next = first.pts;
+        for row in rows {
+            if row.pts != next || row.duration != period || period <= Rational::ZERO {
+                return Err(unsupported());
+            }
+            next = next.checked_add(period)?;
+        }
+        let end = next.checked_mul(Rational::new(
+            observed.base.denominator(),
+            observed.base.numerator(),
+        )?)?;
+        if end.denominator() != 1 || rows.len() > 256 {
+            return Err(unsupported());
+        }
+        Ok(ObservedStageWindow {
+            seek,
+            start_tick: first.tick,
+            end_tick: end.numerator(),
+            frames: rows.len(),
+        })
+    }
+
     pub(in crate::media) async fn measure_video_window(
         &self,
         original: (&SourceStamp, &str, u32, Rational),
@@ -234,6 +305,7 @@ impl Engine {
                 window.first,
                 left(started, deadline)?,
                 cancel,
+                false,
             )
             .await?;
         if original.base != expected_base {
@@ -248,6 +320,7 @@ impl Engine {
                 window.first.checked_add(shift)?,
                 left(started, deadline)?,
                 cancel,
+                false,
             )
             .await?;
         match verify_constant(&original, &staged, window, shift) {
@@ -264,6 +337,7 @@ impl Engine {
         first: Rational,
         deadline: Duration,
         cancel: &CancellationToken,
+        stage_admission: bool,
     ) -> Result<ObservedWindow> {
         let started = Instant::now();
         let seek = seek_before(first)?;
@@ -289,7 +363,12 @@ impl Engine {
             "-show_frames".into(),
             "-show_streams".into(),
             "-show_entries".into(),
-            ENTRIES.into(),
+            if stage_admission {
+                STAGE_ENTRIES
+            } else {
+                ENTRIES
+            }
+            .into(),
             "-of".into(),
             "json".into(),
         ]);
@@ -325,7 +404,14 @@ impl Engine {
         )
         .await;
         if ticket.finish(output)?.diagnostic_bytes != 0 {
-            return Err(unsupported());
+            return Err(if stage_admission {
+                DomainError::new(
+                    "INVALID_PROBE",
+                    "Registered picture emitted decoder diagnostics during stage admission",
+                )
+            } else {
+                unsupported()
+            });
         }
         identities(self, cancel.clone()).await?;
         source.revalidate()?;
@@ -334,6 +420,10 @@ impl Engine {
             .map_err(|_| malformed())?
             .into_inner()
             .map_err(|_| malformed())?;
-        ObservedWindow::read(&captured, index, seek.is_none())
+        match ObservedWindow::read(&captured, index, seek.is_none()) {
+            // A quiet inconclusive row shape is optional for short staging.
+            Err(error) if stage_admission && error.code == "INVALID_PROBE" => Err(unsupported()),
+            result => result,
+        }
     }
 }
