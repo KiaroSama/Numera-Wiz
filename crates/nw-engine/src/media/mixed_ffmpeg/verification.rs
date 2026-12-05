@@ -3,6 +3,20 @@ use super::*;
 
 mod pcm_clock;
 
+fn verification_timeout() -> DomainError {
+    DomainError::new(
+        "PROCESS_TIMEOUT",
+        "Mixed output verification exceeded its complete deadline",
+    )
+}
+
+fn verification_time_left(deadline: Instant) -> Result<Duration> {
+    deadline
+        .checked_duration_since(Instant::now())
+        .filter(|left| !left.is_zero())
+        .ok_or_else(verification_timeout)
+}
+
 impl Engine {
     /// Compose verified normalized inputs into one owned candidate. The caller
     /// commits its independent signal proof before attempting publication.
@@ -13,30 +27,69 @@ impl Engine {
         staged: &[StagedMixedInput],
         limits: MixedProcessLimits<'_>,
     ) -> Result<VerifiedMixedCandidate> {
+        let caller = limits.cancel.clone();
+        if caller.is_cancelled() {
+            return Err(DomainError::new(
+                "CANCELLED",
+                "Mixed output verification was cancelled",
+            ));
+        }
+        let deadline = Instant::now()
+            .checked_add(limits.deadline)
+            .ok_or_else(verification_timeout)?;
+        let phase = caller.child_token();
+        let work = self.verify_mixed_stages(
+            plan,
+            assets,
+            staged,
+            MixedProcessLimits {
+                cancel: phase.clone(),
+                ..limits
+            },
+            deadline,
+        );
+        tokio::pin!(work);
+        tokio::select! {
+            biased;
+            _ = tokio::time::sleep_until(tokio::time::Instant::from_std(deadline)) => {
+                phase.cancel();
+                // Drive the same owner future until its active process and readers settle.
+                match work.await {
+                    Err(error) if nw_domain::execution::process_lifetime_uncertain(&error) => Err(error),
+                    Err(error) if error.code == "CANCELLED" && caller.is_cancelled() => Err(error),
+                    _ => Err(verification_timeout()),
+                }
+            }
+            result = &mut work => result.and_then(|candidate| {
+                verification_time_left(deadline)?;
+                Ok(candidate)
+            }),
+        }
+    }
+
+    async fn verify_mixed_stages(
+        &self,
+        plan: &MediaPlanV2,
+        assets: &[&Asset],
+        staged: &[StagedMixedInput],
+        limits: MixedProcessLimits<'_>,
+        deadline: Instant,
+    ) -> Result<VerifiedMixedCandidate> {
         let MixedProcessLimits {
             workspace,
             max_bytes,
-            deadline,
             cancel,
+            ..
         } = limits;
-        let started = Instant::now();
-        let remaining = || {
-            deadline
-                .checked_sub(started.elapsed())
-                .filter(|left| !left.is_zero())
-                .ok_or_else(|| {
-                    DomainError::new(
-                        "PROCESS_TIMEOUT",
-                        "Mixed output verification exceeded its complete deadline",
-                    )
-                })
-        };
+        let remaining = || verification_time_left(deadline);
+        remaining()?;
         let gain_required = plan.payload.graph.requires_volume();
         let current = self
             .qualify_mixed_compiler(gain_required, &plan.payload.capture, cancel.clone())
             .await?;
         let captions = plan.payload.captions.as_ref();
         let current = if captions.is_some() {
+            remaining()?;
             self.qualify_subrip_mux(current, cancel.clone()).await?
         } else {
             current
@@ -164,9 +217,10 @@ impl Engine {
         };
         let output = admission::from_file(candidate.try_clone_file()?, &cancel)?;
         let probe = self
-            .probe_input(
+            .probe_input_with_time(
                 output,
                 nw_domain::execution::CleanupLimits::default().probe,
+                Some(&remaining),
                 cancel.clone(),
             )
             .await;
@@ -213,7 +267,7 @@ impl Engine {
         let (captions_proof, file) = if let Some(captions) = captions {
             caption_mux::verify_declaration(&probe, captions)?;
             let recovered = self
-                .verify_muxed_captions(&candidate, captions, remaining()?, &cancel)
+                .verify_muxed_captions(&candidate, captions, remaining, &cancel)
                 .await;
             let (digest, file) = retain_candidate_on_error(recovered, file)?;
             (Some((captions.cue_count, digest)), file)
@@ -226,7 +280,7 @@ impl Engine {
                 settings,
                 [video_frames, audio_samples],
                 captions.is_some(),
-                remaining()?,
+                remaining,
                 &cancel,
             )
             .await;
@@ -242,7 +296,7 @@ impl Engine {
                 &candidate,
                 ["0:v:0", "rawvideo", "-pix_fmt", "bgra", "rawvideo"],
                 video_bytes,
-                remaining()?,
+                remaining,
                 &cancel,
                 None,
             )
@@ -253,7 +307,7 @@ impl Engine {
                 &candidate,
                 ["0:a:0", "pcm_s16le", "-sample_fmt", "s16", "s16le"],
                 audio_bytes,
-                remaining()?,
+                remaining,
                 &cancel,
                 None,
             )
@@ -303,7 +357,7 @@ impl Engine {
                 &source,
                 [index.as_str(), "pcm_s16le", "-sample_fmt", "s16", "s16le"],
                 expected,
-                remaining()?,
+                &remaining,
                 cancel,
                 Some(&stop),
             )
@@ -318,7 +372,7 @@ impl Engine {
         settings: &nw_domain::media::MediaSettings,
         [frames, samples]: [u64; 2],
         has_captions: bool,
-        deadline: Duration,
+        remaining: impl Fn() -> Result<Duration>,
         cancel: &CancellationToken,
     ) -> Result<()> {
         let input = admission::from_file(source.try_clone_file()?, cancel)?;
@@ -358,7 +412,10 @@ impl Engine {
                 .map_err(|_| invalid("Mixed clock verifier lock failed"))?
                 .feed(chunk, video_clock, audio_clock)
         });
-        let ticket = self.process_budget.acquire(cancel).await?;
+        let (ticket, deadline) = self
+            .process_budget
+            .acquire_with_time(cancel, remaining)
+            .await?;
         let result = process::stream_verified_readonly(
             Path::new(&self.ffprobe.path),
             &args,
@@ -471,7 +528,7 @@ impl Engine {
         source: &SourceStamp,
         [stream, codec, option, format, muxer]: [&str; 5],
         expected: u64,
-        deadline: Duration,
+        remaining: impl Fn() -> Result<Duration>,
         cancel: &CancellationToken,
         normalized_audio_filter: Option<&str>,
     ) -> Result<String> {
@@ -527,7 +584,10 @@ impl Engine {
             actual.1.update(bytes);
             Ok(())
         });
-        let ticket = self.process_budget.acquire(cancel).await?;
+        let (ticket, deadline) = self
+            .process_budget
+            .acquire_with_time(cancel, remaining)
+            .await?;
         let result = process::stream_verified_readonly(
             Path::new(&self.ffmpeg.path),
             &args,

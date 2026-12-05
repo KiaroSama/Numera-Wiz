@@ -99,6 +99,23 @@ fn decode_execution(bytes: &[u8]) -> Result<StoredJob> {
     domain::decode_job(bytes)
 }
 
+pub(crate) fn visit_pending_jobs(
+    table: &impl ReadableTable<&'static str, &'static [u8]>,
+    mut visit: impl FnMut(&str, StoredJob) -> Result<()>,
+) -> Result<()> {
+    for row in table.range("job/"..).map_err(storage)? {
+        let (key, row) = row.map_err(storage)?;
+        let Some(id) = key.value().strip_prefix("job/") else {
+            break;
+        };
+        let job = decode_execution(row.value())?;
+        if !job.terminal() {
+            visit(id, job)?;
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn reserve_queue_room(
     table: &impl ReadableTable<&'static str, &'static [u8]>,
     requested_jobs: usize,
@@ -106,15 +123,7 @@ pub(crate) fn reserve_queue_room(
 ) -> Result<()> {
     let mut pending = 0usize;
     let mut retained_bytes = requested_bytes;
-    for row in table.range("job/"..).map_err(storage)? {
-        let (key, row) = row.map_err(storage)?;
-        if !key.value().starts_with("job/") {
-            break;
-        }
-        let job = decode_execution(row.value())?;
-        if job.terminal() {
-            continue;
-        }
+    visit_pending_jobs(table, |_, job| {
         pending += 1;
         let bytes = match job {
             StoredJob::MediaV1(job) => domain::exact(&job.resources.estimated_memory_bytes)?,
@@ -127,7 +136,8 @@ pub(crate) fn reserve_queue_room(
                 "Durable queue reservation exceeds its byte counter",
             )
         })?;
-    }
+        Ok(())
+    })?;
     if pending.saturating_add(requested_jobs) > domain::MAX_QUEUE
         || retained_bytes > domain::MEDIA_RESERVATION_POOL_BYTES
     {

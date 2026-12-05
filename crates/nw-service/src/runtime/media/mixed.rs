@@ -28,6 +28,11 @@ struct MixedRun {
     max_output_bytes: u64,
 }
 
+pub(in crate::runtime) enum MixedDispatch {
+    Completed,
+    Deferred,
+}
+
 fn capture_captions(
     read: &impl RenderRead,
     input: &RenderContractV2,
@@ -378,8 +383,11 @@ impl Service {
         Ok(response)
     }
 
-    fn prepare_mixed_run(&self, id: &str) -> Result<MixedRun> {
+    fn prepare_mixed_run(&self, id: &str) -> Result<Option<MixedRun>> {
         let _guard = self.mutation.lock().map_err(|_| lock_error())?;
+        if self.execution_quarantined.load(Ordering::Acquire) {
+            return Ok(None);
+        }
         let accepted = self.store.allow_mixed_execution(id)?;
         let context = Context {
             principal: accepted.authority.principal.clone(),
@@ -441,36 +449,45 @@ impl Service {
             originals.insert(asset.id.clone(), (asset, stamp, limit));
         }
         self.store.require_media_space(parent, disk)?;
-        self.store
-            .advance_mixed_job(id, MediaJobState::Preparing, None)?;
+        {
+            let _admission = self.execution_admission.blocking_lock();
+            if self.execution_quarantined.load(Ordering::Acquire) {
+                return Ok(None);
+            }
+            self.store
+                .advance_mixed_job(id, MediaJobState::Preparing, None)?;
+        }
         let scratch = parent.join(format!(".numera-job-{}", Uuid::new_v4()));
         self.store.journal_mixed_workspace(id, &scratch)?;
         let path = nw_platform::security::private_directory(&scratch)?;
         destination.revalidate()?;
-        Ok(MixedRun {
+        Ok(Some(MixedRun {
             accepted,
             originals: originals.into_values().collect(),
             workspace: files::DirectoryStamp::capture_resolved(&path)?,
             max_output_bytes,
-        })
+        }))
     }
 
     pub(in crate::runtime) async fn run_mixed_job(
         self: &Arc<Self>,
         id: &str,
         cancel: CancellationToken,
-    ) -> Result<()> {
+    ) -> Result<MixedDispatch> {
         let started = std::time::Instant::now();
         let service = self.clone();
         let job_id = id.to_owned();
-        let MixedRun {
+        let Some(MixedRun {
             accepted,
             originals,
             workspace,
             max_output_bytes,
-        } = tokio::task::spawn_blocking(move || service.prepare_mixed_run(&job_id))
+        }) = tokio::task::spawn_blocking(move || service.prepare_mixed_run(&job_id))
             .await
-            .map_err(|error| DomainError::new("PROCESS_WAIT_FAILED", error.to_string()))??;
+            .map_err(|error| DomainError::new("PROCESS_WAIT_FAILED", error.to_string()))??
+        else {
+            return Ok(MixedDispatch::Deferred);
+        };
         let build_cancel = cancel.clone();
         let build = tokio::task::spawn_blocking(move || {
             files::identity(
@@ -587,7 +604,7 @@ impl Service {
                 observer,
             })
             .await?;
-        Ok(())
+        Ok(MixedDispatch::Completed)
     }
 
     pub(in crate::runtime) fn mixed_job_view(&self, job: &MediaJobV2) -> Value {

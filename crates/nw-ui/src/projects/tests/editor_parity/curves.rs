@@ -86,7 +86,8 @@ fn generated_alpha(clip: &str, effect: ClipEffect) {
     source["compatibility"] = json!("supported_or_optional_annotation");
     let edited = exercise_curves_draft(group, clip, &effect, Some(&ctx));
     let accepted = app.projects.group.as_ref().unwrap().clone();
-    let refused: [(&str, fn(&mut Group)); 11] = [
+    type RejectedEdit = (&'static str, fn(&mut Group));
+    let refused: [RejectedEdit; 11] = [
         ("unbound source", |group| group.source = None),
         ("registered source", |group| {
             group.source.as_mut().unwrap()["source_kind"] = json!("registered")

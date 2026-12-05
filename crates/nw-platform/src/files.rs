@@ -8,6 +8,8 @@ mod native;
 #[cfg(all(windows, target_arch = "x86_64"))]
 mod pinned_media;
 mod source;
+#[cfg(windows)]
+mod windows_names;
 
 pub use copy::{
     copy_into_staging, copy_into_staging_bound, copy_into_staging_bound_held,
@@ -173,6 +175,8 @@ mod tests {
         for name in ["résumé.mkv", ".output.mkv", "composition.mkv", "COM10.mkv"] {
             windows_output_name(name).unwrap();
         }
+        #[cfg(windows)]
+        super::windows_names::verify_batch_output_aliases();
     }
     #[test]
     fn reviewed_directory_identity_rejects_replacement_after_its_handle_closes() {

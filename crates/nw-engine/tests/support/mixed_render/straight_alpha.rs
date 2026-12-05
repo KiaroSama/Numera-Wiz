@@ -229,7 +229,12 @@ async fn curved_alpha<'a>(
             ],
         },
     };
-    registered.tracks[0].clips[0].picture_effects = vec![curve.clone()];
+    let registered_picture = registered.tracks[0]
+        .clips
+        .iter_mut()
+        .find(|clip| matches!(&clip.source, OccurrenceSource::Registered { .. }))
+        .expect("Mixed fixture has a registered video occurrence");
+    registered_picture.picture_effects = vec![curve.clone()];
     assert_eq!(
         nw_domain::media::compile_mixed_graph(&registered)
             .unwrap_err()

@@ -243,7 +243,7 @@ mod tests {
         assert_eq!(owner.public_active.load(Ordering::Acquire), 0);
         assert_eq!(owner.slots.available_permits(), slots);
         drop(lease_guard);
-        let bytes = axum::body::to_bytes(response.into_body(), 512)
+        let bytes = axum::body::to_bytes((*response).into_body(), 512)
             .await
             .unwrap();
         assert_eq!(

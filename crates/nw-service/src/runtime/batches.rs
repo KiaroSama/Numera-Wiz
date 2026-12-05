@@ -1,5 +1,6 @@
 //! Media batch composition. Child media plans and jobs remain the authoritative engine work.
 mod folder;
+mod output_names;
 mod retained;
 
 use super::*;
@@ -15,6 +16,7 @@ use nw_domain::ingest::{
     CompanionIntakePolicy, FOLDER_COMPANION_FORMAT, FolderCompanionSource, FolderEntry,
     FolderEntryOutcome, FolderSnapshot,
 };
+use output_names::BatchOutputNames;
 use std::collections::BTreeMap;
 
 const FOLDER_BATCH_COMMAND: &str = "streams.clean.folder_batch_plan";
@@ -407,7 +409,7 @@ impl Service {
     ) -> Result<ReviewedBatchItems> {
         let mut items = Vec::with_capacity(targets.len());
         let mut children = Vec::with_capacity(targets.len());
-        let mut resolved_outputs = BTreeSet::new();
+        let mut resolved_outputs = BatchOutputNames::default();
         for (index, (item, selector)) in targets.enumerate() {
             if cancel.is_cancelled() {
                 return Err(DomainError::new("CANCELLED", "Batch preview cancelled"));
@@ -443,36 +445,33 @@ impl Service {
                     source_index: None,
                 }),
             };
-            match compile(item, selector, index) {
+            let reviewed = compile(item, selector, index).and_then(|plan| {
+                resolved_outputs.admit(&plan, None)?;
+                Ok(plan)
+            });
+            match reviewed {
                 Ok(plan) => {
-                    if !resolved_outputs.insert(plan.output.clone()) {
-                        candidate.error = Some(DomainError::new(
-                            "OUTPUT_COLLISION",
-                            "Two reviewed candidates select the same canonical output",
-                        ));
-                    } else {
-                        candidate.output_name = plan
-                            .output
-                            .rsplit(['/', '\\'])
-                            .next()
-                            .unwrap_or("")
-                            .to_owned();
-                        candidate.requested_output = plan.output.clone();
-                        candidate.action = Some(plan.resolution.action.clone());
-                        if let Some(extraction) = &mut candidate.extraction {
-                            extraction.source_index = plan
-                                .resolution
-                                .outcomes
-                                .iter()
-                                .find(|outcome| outcome.output_index == Some(0))
-                                .map(|outcome| outcome.source_index);
-                        }
-                        candidate.plan = Some(PlanReference {
-                            id: plan.id.clone(),
-                            hash: plan.hash.clone(),
-                        });
-                        children.push(plan);
+                    candidate.output_name = plan
+                        .output
+                        .rsplit(['/', '\\'])
+                        .next()
+                        .unwrap_or("")
+                        .to_owned();
+                    candidate.requested_output = plan.output.clone();
+                    candidate.action = Some(plan.resolution.action.clone());
+                    if let Some(extraction) = &mut candidate.extraction {
+                        extraction.source_index = plan
+                            .resolution
+                            .outcomes
+                            .iter()
+                            .find(|outcome| outcome.output_index == Some(0))
+                            .map(|outcome| outcome.source_index);
                     }
+                    candidate.plan = Some(PlanReference {
+                        id: plan.id.clone(),
+                        hash: plan.hash.clone(),
+                    });
+                    children.push(plan);
                 }
                 Err(error) => candidate.error = Some(rejected(error)),
             }

@@ -138,12 +138,56 @@ pub(super) fn exercise_restoration_overlay() {
             .as_str()
             .is_some_and(|hash| hash.len() == 64)
     );
-    // Real old control traffic may change allocator bytes after exposure.
-    f.store.issue_scope(&f.principal, 109).unwrap();
+    // Exercise a real accepted Legacy reservation in the exposed source before
+    // the existing independent repair/reopen validates its adopted business rows.
+    let mut job = crate::test_cases::job();
+    job.id = "restored-legacy-publication-capacity".into();
+    job.creator = f.principal.clone();
+    let scope = f.store.issue_scope(&f.principal, 109).unwrap();
+    let mut submit = Request::query(
+        "jobs.submit",
+        serde_json::json!({"plan_id":job.plan.id,"plan_hash":job.plan.hash}),
+    );
+    submit.replay_scope = Some(scope);
+    submit.idempotency_key = Some("restored-Legacy-journal-capacity".into());
+    let submitted = f
+        .store
+        .accept_legacy_job_with_clock(
+            &submit,
+            &job,
+            &nw_domain::access::ExecutionAuthorization {
+                principal: f.principal.clone(),
+                profile: None,
+                revision: 0,
+            },
+            &tokio_util::sync::CancellationToken::new(),
+            || Ok(110),
+        )
+        .unwrap();
+    let slot = format!("publication/{}", job.id);
+    let retained_slot = raw_rows(&f.store, &slot);
+    assert_eq!(retained_slot.len(), 1);
     drop(f.store);
     crate::restorations::repair_owned_suffix(&f.lease).unwrap();
     let reopened = Store::open_selected(&f.lease).unwrap();
     assert_eq!(raw_rows(&reopened, "restoration-control/"), barrier);
+    assert_eq!(raw_rows(&reopened, &slot), retained_slot);
+    assert_eq!(
+        reopened
+            .replay(&f.principal, &submit, 110)
+            .unwrap()
+            .unwrap()
+            .receipt_id,
+        submitted.receipt_id
+    );
+    reopened
+        .transition_job(
+            &job.id,
+            nw_domain::records::JobState::Queued,
+            nw_domain::records::JobState::Cancelled,
+        )
+        .unwrap();
+    assert!(raw_rows(&reopened, &slot).is_empty());
     assert_eq!(
         std::fs::read(&observation_path).unwrap(),
         captured,

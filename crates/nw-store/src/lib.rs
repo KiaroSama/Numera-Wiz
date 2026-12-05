@@ -502,6 +502,7 @@ impl Store {
                 ));
             }
             current.state = next;
+            records::legacy_reservation::retire(&mut table, self.root_id(), &current)?;
             table
                 .insert(key.as_str(), encode(&current)?.as_slice())
                 .map_err(storage)?;

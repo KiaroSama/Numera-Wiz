@@ -1,4 +1,5 @@
 //! One fixed dispatcher consumes accepted durable work without one waiting task per job.
+use super::media::mixed::MixedDispatch;
 use super::*;
 pub(super) use nw_domain::execution::process_lifetime_uncertain;
 use nw_domain::media_execution::{MediaJobState, StoredJob};
@@ -385,10 +386,23 @@ impl Service {
                                 if mixed {
                                     service.run_mixed_job(&id, token).await
                                 } else {
-                                    service.run_media_job(&id, token).await
+                                    service
+                                        .run_media_job(&id, token)
+                                        .await
+                                        .map(|()| MixedDispatch::Completed)
                                 }
                             })
                             .await;
+                        let outcome = match outcome {
+                            Ok(MixedDispatch::Deferred) => {
+                                if let Ok(mut tokens) = service.cancellations.lock() {
+                                    tokens.remove(&id);
+                                }
+                                break;
+                            }
+                            Ok(MixedDispatch::Completed) => Ok(()),
+                            Err(error) => Err(error),
+                        };
                         let uncertain = outcome.as_ref().is_err_and(process_lifetime_uncertain);
                         if uncertain {
                             service.quarantine_execution_async().await;

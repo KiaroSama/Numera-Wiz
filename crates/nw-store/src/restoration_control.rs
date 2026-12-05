@@ -469,7 +469,13 @@ pub(crate) fn validate_continuity(
         match bytes(current, key)? {
             Some(actual) if actual == old.value() => {}
             Some(actual) if adopted || key.starts_with("credential/") => {
-                crate::restoration_legacy::validate_transition(key, old.value(), &actual)?;
+                crate::restoration_legacy::validate_transition(
+                    preimage,
+                    current,
+                    key,
+                    old.value(),
+                    &actual,
+                )?;
                 validate_changed_business(current, key, &actual, operation.mixed_media)?;
             }
             None if adopted || key.starts_with("credential/") => {
@@ -598,7 +604,13 @@ fn validate_changed_business(
             }
         }
         "publication" => {
-            let publication: nw_domain::access::Publication = decode(raw)?;
+            use crate::records::legacy_reservation::{self, Row};
+            let publication = match legacy_reservation::decode_row(raw)? {
+                Row::Reserved(reservation) => {
+                    return reservation.validate_pending(table, key);
+                }
+                Row::Fenced(publication) => publication,
+            };
             if key != format!("publication/{}", publication.job_id)
                 || publication.identity.path != publication.output
             {

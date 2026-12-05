@@ -9,7 +9,7 @@ use nw_domain::{
 };
 use serde_json::{Value, json};
 use sha2::Digest as _;
-pub(super) use shared::{REVIEW_CLEANUP_BUTTON, project_mutation};
+pub(super) use shared::{REVIEW_CLEANUP_BUTTON, SELECTION_REPORT_BUTTON, project_mutation};
 use std::{
     path::Path,
     time::{Duration, Instant},

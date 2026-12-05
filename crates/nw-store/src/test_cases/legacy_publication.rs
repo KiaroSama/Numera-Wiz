@@ -1,4 +1,5 @@
 //! Verify authorization and capacity at the legacy publication fence.
+mod reservation_cases;
 use super::*;
 
 pub(crate) fn additive_policy_revisions_preserve_accepted_work_but_revocation_blocks_the_atomic_fence()
@@ -180,4 +181,5 @@ pub(crate) fn additive_policy_revisions_preserve_accepted_work_but_revocation_bl
         .unwrap();
     assert_eq!(completed.verification, Some(publication.verified));
     assert_eq!(completed.state, JobState::Succeeded);
+    reservation_cases::exercise();
 }

@@ -1,7 +1,7 @@
 //! Drive file intake, plan review and the genuine Chrome OS Save As interaction.
-use super::project_journey;
 use super::{
     media_fixture,
+    project_journey::{REVIEW_CLEANUP_BUTTON, SELECTION_REPORT_BUTTON},
     test_harness::{Fixture, browser_click, driver},
 };
 use base64::Engine as _;
@@ -192,7 +192,8 @@ pub(super) async fn run(
         "cmd":"Network.enable",
         "params":{"maxTotalBufferSize":1048576,"maxResourceBufferSize":262144,"maxPostDataSize":16384}
     })).await;
-    driver(client,base,reqwest::Method::POST,&format!("{route}/actions"),json!({"actions":[{"type":"pointer","id":"mouse","parameters":{"pointerType":"mouse"},"actions":[{"type":"pointerMove","duration":150,"origin":"viewport","x":322,"y":721},{"type":"pointerDown","button":0},{"type":"pause","duration":150},{"type":"pointerUp","button":0}]}]})).await;
+    let (report_x, report_y) = SELECTION_REPORT_BUTTON;
+    browser_click(client, base, route, report_x, report_y).await;
     let started = Instant::now();
     let mut report_request = None::<String>;
     let mut report_correlation = None::<String>;
@@ -289,7 +290,7 @@ pub(super) async fn run(
         // output-suggestion reply. Retry only this nonmutating pointer
         // action while no report request is observed; UI guards remain.
         if report_request.is_none() && last_report_input.elapsed() >= Duration::from_secs(1) {
-            driver(client,base,reqwest::Method::POST,&format!("{route}/actions"),json!({"actions":[{"type":"pointer","id":"mouse","parameters":{"pointerType":"mouse"},"actions":[{"type":"pointerMove","duration":150,"origin":"viewport","x":322,"y":721},{"type":"pointerDown","button":0},{"type":"pause","duration":150},{"type":"pointerUp","button":0}]}]})).await;
+            browser_click(client, base, route, report_x, report_y).await;
             last_report_input = Instant::now();
             report_input_attempts += 1;
         }
@@ -324,15 +325,19 @@ pub(super) async fn run(
     }
     driver(client,base,reqwest::Method::POST,&format!("{route}/actions"),json!({"actions":[{"type":"key","id":"keyboard","actions":[{"type":"keyDown","value":"\u{E00C}"},{"type":"keyUp","value":"\u{E00C}"}]}]})).await;
     tokio::time::sleep(Duration::from_millis(150)).await;
-    // The Browser cleanup row is centered at y694 with the mandatory font.
-    let (review_x, _) = project_journey::REVIEW_CLEANUP_BUTTON;
-    browser_click(client, base, route, review_x, 694).await;
+    let store = &fixture.owner.service.store;
+    assert!(
+        store
+            .list::<nw_domain::records::Plan>("plan/", 1)
+            .unwrap()
+            .is_empty(),
+        "Selection report must not create a cleanup plan"
+    );
+    let (review_x, review_y) = REVIEW_CLEANUP_BUTTON;
+    browser_click(client, base, route, review_x, review_y).await;
     let start = Instant::now();
     loop {
-        if !fixture
-            .owner
-            .service
-            .store
+        if !store
             .list::<nw_domain::records::Plan>("plan/", 128)
             .unwrap()
             .is_empty()

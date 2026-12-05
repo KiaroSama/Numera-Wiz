@@ -633,9 +633,11 @@ fn callback_cases() {
         .unwrap_or_else(|failure| panic!("{}", failure.cause));
         owners.push((client, count, gate));
     }
-    let (first, count, gate) = owners.remove(0);
+    let (mut first, count, gate) = owners.remove(0);
     for _ in 0..2 {
-        let failure = first.retained();
+        let Err(failure) = first.finish_at_cleanup_deadline() else {
+            panic!("An active coordinator still owns the session");
+        };
         assert_eq!(failure.cause.code, "SESSION_CHARGE_CALLBACK_FAILED");
         assert!(matches!(failure.settlement, Settlement::Retained(id) if id == first.shared.id));
     }
@@ -643,13 +645,17 @@ fn callback_cases() {
     assert_eq!(count.drops.load(Ordering::Acquire), 0);
     assert_eq!(status().admitted(), 2);
     assert_eq!(reconcile().unwrap(), 0);
+    // The timeout caller first saw no result; the registry joins the same
+    // coordinator before that caller reaches the deadline decision.
+    assert!(lock(&first.shared.mailbox).finished.is_none());
     gate.0.store(true, Ordering::Release);
     let stop = Instant::now() + Duration::from_secs(3);
     while count.drops.load(Ordering::Acquire) == 0 && Instant::now() < stop {
         reconcile().unwrap();
         std::thread::sleep(Duration::from_millis(1));
     }
-    let first_result = lock(&first.shared.mailbox).finished.take();
+    let first_slot_removed = status().admitted() == 1;
+    let first_result = first.finish_at_cleanup_deadline();
     // Release the sibling gate before inspecting the first result; an assertion
     // failure cannot strand its finite actual thread or charge.
     let (second, sibling_count, sibling_gate) = owners.remove(0);
@@ -660,9 +666,14 @@ fn callback_cases() {
         reconcile().unwrap();
         std::thread::sleep(Duration::from_millis(1));
     }
+    assert!(first_slot_removed);
     assert!(
-        matches!(first_result, Some(Err(SessionFailure { cause, settlement: Settlement::Closed(_) })) if cause.code == "SESSION_CHARGE_CALLBACK_FAILED")
+        matches!(first_result, Err(SessionFailure { cause, settlement: Settlement::Closed(closed) })
+            if cause.code == "SESSION_CHARGE_CALLBACK_FAILED"
+                && closed.id() == first.shared.id
+                && closed.coordinator_joined())
     );
+    assert!(!first.armed);
     assert_eq!(count.releases.load(Ordering::Acquire), 1);
     assert_eq!(count.drops.load(Ordering::Acquire), 1);
     assert!(sibling_untouched);

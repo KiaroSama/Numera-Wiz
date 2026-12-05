@@ -231,6 +231,14 @@ pub(crate) fn validate_removed(
     key: &str,
     raw: &[u8],
 ) -> Result<()> {
+    if key.starts_with("publication/") {
+        use crate::records::legacy_reservation::{self, Row};
+        let Row::Reserved(reservation) = legacy_reservation::decode_row(raw)? else {
+            return Err(refused());
+        };
+        reservation.validate_pending(before, key)?;
+        return reservation.validate_retirement(current, key);
+    }
     if !removable(key) {
         return Err(refused());
     }
@@ -273,7 +281,13 @@ pub(crate) fn validate_removed(
     Ok(())
 }
 
-pub(crate) fn validate_transition(key: &str, before: &[u8], after: &[u8]) -> Result<()> {
+pub(crate) fn validate_transition(
+    preimage: &impl ReadableTable<&'static str, &'static [u8]>,
+    current: &impl ReadableTable<&'static str, &'static [u8]>,
+    key: &str,
+    before: &[u8],
+    after: &[u8],
+) -> Result<()> {
     match key.split('/').next().ok_or_else(refused)? {
         "asset-view-presets" => {
             use nw_domain::projects::asset_presets::State;
@@ -306,14 +320,24 @@ pub(crate) fn validate_transition(key: &str, before: &[u8], after: &[u8]) -> Res
             }
         }
         "publication" => {
-            let mut old: nw_domain::access::Publication = decode(before)?;
-            let new: nw_domain::access::Publication = decode(after)?;
-            if old.published || !new.published {
+            use crate::records::legacy_reservation::{self, Row};
+            let Row::Fenced(new) = legacy_reservation::decode_row(after)? else {
                 return Err(refused());
-            }
-            old.published = true;
-            if crate::encode(&old)? != crate::encode(&new)? {
-                return Err(refused());
+            };
+            match legacy_reservation::decode_row(before)? {
+                Row::Reserved(reservation) => {
+                    reservation.validate_pending(preimage, key)?;
+                    reservation.validate_fenced(current, key, &new)?;
+                }
+                Row::Fenced(mut old) => {
+                    if old.published || !new.published {
+                        return Err(refused());
+                    }
+                    old.published = true;
+                    if crate::encode(&old)? != crate::encode(&new)? {
+                        return Err(refused());
+                    }
+                }
             }
         }
         "project" => {

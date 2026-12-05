@@ -56,7 +56,7 @@ pub(super) fn scope_issuance_samples_time_after_waiting_for_the_writer() {
             .is_err()
     );
 }
-fn job() -> Job {
+pub(crate) fn job() -> Job {
     let identity = FileIdentity {
         path: "synthetic-unit-fixture".into(),
         bytes: "1".into(),

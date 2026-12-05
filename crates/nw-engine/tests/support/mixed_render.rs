@@ -362,6 +362,23 @@ pub(crate) async fn exercise(engine: &Engine, media: &fixture::Media, token: &Ca
                 .unwrap(),
         );
     }
+    let candidate_path = directory.path().join("payload.mkv");
+    assert!(!candidate_path.exists());
+    let capacity = engine.media_process_capacity();
+    let expired = engine
+        .verify_mixed_candidate(
+            &plan,
+            &originals,
+            &staged,
+            MixedProcessLimits {
+                deadline: Duration::ZERO,
+                ..limits()
+            },
+        )
+        .await;
+    assert!(expired.is_err_and(|error| error.code == "PROCESS_TIMEOUT"));
+    assert_eq!(engine.media_process_capacity(), capacity);
+    assert!(!candidate_path.exists());
     let result = engine
         .verify_mixed_candidate(&plan, &originals, &staged, limits())
         .await

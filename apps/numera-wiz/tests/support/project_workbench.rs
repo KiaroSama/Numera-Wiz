@@ -19,8 +19,9 @@ use serde_json::{Value, json};
 use std::{future::Future, time::Instant};
 
 pub const OBSERVER_PREFIX: &str = "project-observer-";
-// The Review cleanup plan button is centered on this row in the 1440 × 861 layout.
-pub const REVIEW_CLEANUP_BUTTON: (u32, u32) = (331, 694);
+// These buttons sit below the collision control in the 1440 × 861 layout.
+pub const REVIEW_CLEANUP_BUTTON: (u32, u32) = (331, 718);
+pub const SELECTION_REPORT_BUTTON: (u32, u32) = (322, 745);
 const TIMELINE_TOOLBAR_Y: u32 = 130;
 const SOURCE_TABS_Y: u32 = 145;
 const PAGE: usize = 128;

@@ -12,6 +12,8 @@ use std::{collections::BTreeMap, fs, fs::File, io::Read, path::Path};
 #[path = "owner_case_inputs/packaged_nvdec.rs"]
 mod packaged_nvdec;
 pub(crate) use packaged_nvdec::binding as packaged_nvdec_binding;
+#[path = "owner_case_inputs/hevc_main10_review.rs"]
+pub(crate) mod hevc_main10_review;
 #[path = "owner_case_inputs/hevc_main8_review.rs"]
 pub(crate) mod hevc_main8_review;
 #[path = "owner_case_inputs/packaged_nvenc.rs"]
@@ -239,6 +241,7 @@ fn build_preparation(
             .retain(|case| case != packaged_nvenc::CASE);
         document[packaged_nvenc::INPUT] = nvenc;
     }
+    let mut hevc_product = None;
     if matches!(preparation, Preparation::DesktopCpuV1) {
         let prepared = desktop_cpu_input(&document, &policy)?;
         document[DESKTOP_CPU_INPUT] = prepared;
@@ -246,14 +249,33 @@ fn build_preparation(
             .as_array_mut()
             .context("Missing unresolved owner case IDs")?
             .retain(|case| case != DESKTOP_CPU_CASE);
-        if let Some(proof) = fixtures.get(hevc_main8_review::CORPUS_FIELD) {
-            let cpu = &document["cpu_reference"]["input"];
+        let cpu = &document["cpu_reference"]["input"];
+        let hevc_proof = fixtures.get(hevc_main8_review::CORPUS_FIELD);
+        if let Some(epoch) = fixtures.get(hevc_main8_review::PRODUCT_EPOCH) {
+            hevc_product = Some(hevc_main8_review::prepare_product(
+                &policy,
+                &cpu["identities"],
+                &cpu["fixture"],
+                hevc_proof.context("Missing protected HEVC Main8 CPU reference")?,
+                epoch,
+            )?);
+            document["unresolved_product_input_ids"]
+                .as_array_mut()
+                .context("Missing unresolved owner case IDs")?
+                .retain(|case| case != hevc_main8_review::CASE);
+        } else if let Some(proof) = hevc_proof {
             let supplemental =
                 hevc_main8_review::prepare(&policy, &cpu["identities"], &cpu["fixture"], proof)?;
             document[hevc_main8_review::INPUT] = supplemental;
         }
+        if let Some(proof) = fixtures.get(hevc_main10_review::CORPUS_FIELD) {
+            let identities = &document["cpu_reference"]["input"]["identities"];
+            let supplemental = hevc_main10_review::prepare(&policy, identities, fixtures, proof)?;
+            document[hevc_main10_review::INPUT] = supplemental;
+        }
     }
-    document["product_plan_preparation"] = product_plan_preparation(&document, &policy, cases)?;
+    document["product_plan_preparation"] =
+        product_plan_preparation(&document, &policy, cases, hevc_product.as_ref())?;
     document[NATIVE_FRAME_INPUT] = native_frame_input(&document)?;
     Ok(document)
 }
@@ -327,6 +349,7 @@ fn product_plan_preparation(
     document: &Value,
     policy: &Value,
     nvdec_cases: &[PackagedNvdecCase],
+    hevc_product: Option<&hevc_main8_review::PreparedProduct>,
 ) -> Result<Value> {
     let mut entries = ["cpu_reference", GPU_REJECTION_INPUT]
         .map(|section| {
@@ -351,6 +374,13 @@ fn product_plan_preparation(
     if let Some(prepared) = document.get(DESKTOP_CPU_INPUT) {
         entries.push((&prepared["input"]["policy"], prepared, None));
     }
+    if let Some(prepared) = hevc_product {
+        entries.push((
+            product_case(policy, hevc_main8_review::CASE, "nvidia-nvenc")?,
+            &prepared.binding,
+            Some(prepared.recipe.clone()),
+        ));
+    }
     let mut recipes = BTreeMap::new();
     let mut prepared_cases = Vec::new();
     for (policy, prepared, recipe) in entries {
@@ -363,11 +393,15 @@ fn product_plan_preparation(
             recipes.insert(case, recipe).is_none(),
             "A prepared product case appears twice"
         );
-        prepared_cases.push(json!({
+        let mut row = json!({
             "id":case,"required":policy["required"],"suite":policy["suite"],
             "platform":policy["platform"],"surface":policy["surface"],"backend":policy["backend"],
             "scope":policy["scope"],"input_sha256":prepared["input_sha256"],
-        }));
+        });
+        if case == hevc_main8_review::CASE {
+            row["status"] = prepared["status"].clone();
+        }
+        prepared_cases.push(row);
     }
     let identities = &document["cpu_reference"]["input"]["identities"];
     Ok(json!({
@@ -534,7 +568,9 @@ pub(crate) fn verify(
     let document = decode_json(input)?;
     let fixtures = decode_json(fixtures)?;
     ensure!(
-        fixtures.get(hevc_main8_review::CORPUS_FIELD).is_none()
+        (fixtures.get(hevc_main8_review::CORPUS_FIELD).is_none()
+            && fixtures.get(hevc_main8_review::PRODUCT_EPOCH).is_none()
+            && fixtures.get(hevc_main10_review::CORPUS_FIELD).is_none())
             || (document.get("product_plan_preparation").is_some()
                 && document.get(DESKTOP_CPU_INPUT).is_some()),
         "A current HEVC CPU control requires the current prepared case document"

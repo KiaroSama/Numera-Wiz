@@ -428,11 +428,16 @@ async fn abandon_before_run(
         } else {
             reservation.release(&closed).map(drop)
         };
-        if let Err(cause) = settled {
+        if settled.is_ok()
+            || (!closed.child_spawned() && closed.namespace_cleaned())
+            || closed.failed_before_output_dispatch()
+            || closed.native_child_settled()
+        {
+            charge.release(&closed);
+        } else {
             charge.mark_uncertain();
-            return Err(cause);
         }
-        charge.release(&closed);
+        settled?;
         Err(failure.cause)
     })
     .await

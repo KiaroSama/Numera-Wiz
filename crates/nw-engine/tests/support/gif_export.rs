@@ -414,6 +414,16 @@ async fn exercise_fractional(
     other_grid.frame_rate = Rational::new(25, 2).unwrap();
     aligned.settings.fps = 25;
     aligned.keep_ranges = [seconds(0, 2), seconds(4, 6)];
+    assert_eq!(
+        aligned
+            .resolve(&other_grid)
+            .unwrap()
+            .resampled
+            .unwrap()
+            .map(|range| (range.source_frames, range.output_frames)),
+        [(25, 50), (25, 50)]
+    );
+    other_grid.frame_rate = Rational::new(25, 1).unwrap();
     assert!(aligned.resolve(&other_grid).unwrap().resampled.is_none());
     let gif = engine
         .export_mixed_gif(
@@ -453,6 +463,80 @@ async fn exercise_fractional(
         [(0, 10), (10, 10), (20, 10), (30, 10)]
     );
     json!({"source_fps":"30000/1001","output_fps":10,"source_ticks":[0,2,6,8],"encoded_sha256":projects::hash(&gif.bytes)})
+}
+
+async fn exercise_aligned(
+    engine: &Engine,
+    workspace: &DirectoryStamp,
+    cancel: &CancellationToken,
+) -> Value {
+    let mut capture = capture(&[
+        [218, 16, 32],
+        [55, 68, 81],
+        [13, 233, 31],
+        [95, 37, 87],
+        [23, 36, 215],
+        [84, 19, 43],
+        [236, 190, 29],
+    ]);
+    let frames = |start, end| TimeRange {
+        start: Rational::new(start, 60).unwrap(),
+        end: Rational::new(end, 60).unwrap(),
+    };
+    capture.settings.frame_rate = Rational::new(60, 1).unwrap();
+    capture.range = frames(0, 32);
+    let edges = [0, 1, 2, 12, 20, 21, 22, 32];
+    for (clip, edge) in capture.tracks[0].clips.iter_mut().zip(edges.windows(2)) {
+        clip.sequence_range = frames(edge[0], edge[1]);
+        clip.source_range = frames(0, edge[1] - edge[0]);
+    }
+    let request = Input {
+        sequence_id: capture.sequence_id.clone(),
+        revision: capture.project_revision,
+        keep_ranges: [frames(0, 12), frames(20, 32)],
+        settings: Settings {
+            width: 48,
+            fps: 25,
+            palette_policy: PalettePolicy::FullFrame,
+            loop_mode: Loop::Once,
+            playback: Playback::default(),
+        },
+    };
+    let gif = engine
+        .export_mixed_gif(
+            &capture,
+            &request,
+            &[],
+            &[],
+            vec![],
+            MixedProcessLimits {
+                workspace,
+                max_bytes: 96 * 1024,
+                deadline: LIMIT,
+                cancel: cancel.clone(),
+            },
+        )
+        .await
+        .unwrap();
+    let path = workspace.path().join("aligned.gif");
+    std::fs::write(&path, &gif.bytes).unwrap();
+    let file = path.to_str().unwrap();
+    // The source ticks are 0, 2, 4, 7, 9 and 20, 22, 24, 27, 29.
+    // The first picture of each keep differs from the next timeline frame.
+    let expected = [
+        [207, 5, 21, 255].repeat(48 * 36),
+        [13, 233, 31, 255].repeat(4 * 48 * 36),
+        [23, 36, 215, 255].repeat(48 * 36),
+        [236, 190, 29, 255].repeat(4 * 48 * 36),
+    ]
+    .concat();
+    assert_eq!(decode(engine, file, expected.len(), cancel).await, expected);
+    assert_eq!(
+        clock(engine, file, "1", 11, cancel).await,
+        (0..10).map(|frame| (frame * 4, 4)).collect::<Vec<_>>()
+    );
+    json!({"source_fps":60,"output_fps":25,"source_ticks":[0,2,4,7,9,20,22,24,27,29],
+        "encoded_sha256":projects::hash(&gif.bytes)})
 }
 
 pub(crate) async fn exercise(engine: &Engine, media: &Media, cancel: &CancellationToken) -> Value {
@@ -564,5 +648,6 @@ pub(crate) async fn exercise(engine: &Engine, media: &Media, cancel: &Cancellati
         "decoded_rgba_sha256":projects::hash(&expected),"palette_sha256":expected_palette,"cases": cases,
         "playback": exercise_playback(engine, &workspace, cancel).await,
         "fractional_grid": exercise_fractional(engine, &workspace, cancel).await,
+        "aligned_grid": exercise_aligned(engine, &workspace, cancel).await,
     })
 }

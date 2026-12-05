@@ -1,8 +1,8 @@
-//! Candidate CPU proof for the fixed HEVC Main 8-bit horizontal reflection.
+//! Candidate CPU proofs for the fixed HEVC horizontal reflections.
 
-use super::{CASES, FRAMES, HEIGHT, PathKind, WIDTH, decode, identity, path_text};
+use super::{CASES, Case, FRAMES, HEIGHT, PathKind, WIDTH, decode, identity, path_text};
 use crate::{
-    owner_case_inputs::{CPU_TICKS, hevc_main8_review},
+    owner_case_inputs::{CPU_TICKS, hevc_main8_review, hevc_main10_review},
     windows::{hash_bytes, run},
 };
 use anyhow::{Context, Result, ensure};
@@ -10,7 +10,19 @@ use nw_domain::avc_export::HevcProfile;
 use serde_json::Value;
 use std::{fs, path::Path};
 
-async fn check_clock(ffprobe: &Path, input: &Path, decoder: &str) -> Result<()> {
+#[derive(Clone, Copy)]
+pub(super) enum Control {
+    Main8,
+    Main10,
+}
+
+async fn check_clock(
+    ffprobe: &Path,
+    input: &Path,
+    case: &Case,
+    expected_profile: HevcProfile,
+) -> Result<()> {
+    let decoder = case.cpu_decoder;
     let args = [
         "-v", "error", "-threads", "1", "-c:v", decoder, "-show_streams", "-show_frames",
         "-show_entries",
@@ -30,7 +42,7 @@ async fn check_clock(ffprobe: &Path, input: &Path, decoder: &str) -> Result<()> 
     let layout_matches = |picture: &Value| {
         picture["width"] == WIDTH
             && picture["height"] == HEIGHT
-            && picture["pix_fmt"] == "yuv420p"
+            && picture["pix_fmt"] == case.planar()
             && picture["color_range"] == "tv"
             && ["color_space", "color_transfer", "color_primaries"]
                 .into_iter()
@@ -43,7 +55,7 @@ async fn check_clock(ffprobe: &Path, input: &Path, decoder: &str) -> Result<()> 
             && stream["sample_aspect_ratio"] == "1:1"
             && stream["field_order"] == "progressive"
             && (decoder != "hevc"
-                || HevcProfile::from_probe(&stream["profile"]) == Some(HevcProfile::Main))
+                || HevcProfile::from_probe(&stream["profile"]) == Some(expected_profile))
             && layout_matches(stream)
             && frames.len() == FRAMES
             && frames.iter().zip(CPU_TICKS).all(|(frame, tick)| {
@@ -56,27 +68,32 @@ async fn check_clock(ffprobe: &Path, input: &Path, decoder: &str) -> Result<()> 
     Ok(())
 }
 
-fn reflected_planar(reference: &[u8]) -> Result<Vec<u8>> {
-    const LUMA_BYTES: usize = WIDTH * HEIGHT;
-    const FRAME_BYTES: usize = LUMA_BYTES * 3 / 2;
+fn reflected_planar(reference: &[u8], case: &Case) -> Result<Vec<u8>> {
+    let bytes_per_sample = case.depth.div_ceil(8);
+    let luma_bytes = WIDTH * HEIGHT * bytes_per_sample;
+    let frame_bytes = luma_bytes * 3 / 2;
     ensure!(
-        reference.len() == FRAMES * FRAME_BYTES,
-        "The HEVC CPU control requires the complete H.264 reference"
+        reference.len() == case.byte_count(),
+        "The HEVC CPU control requires all decoded source samples"
     );
     let mut reflected = Vec::with_capacity(reference.len());
-    for frame in reference.chunks_exact(FRAME_BYTES) {
-        let (luma, chroma) = frame.split_at(LUMA_BYTES);
+    let row_bytes = WIDTH * bytes_per_sample;
+    for frame in reference.chunks_exact(frame_bytes) {
+        let (luma, chroma) = frame.split_at(luma_bytes);
         for row in luma
-            .chunks_exact(WIDTH)
-            .chain(chroma.chunks_exact(WIDTH / 2))
+            .chunks_exact(row_bytes)
+            .chain(chroma.chunks_exact(row_bytes / 2))
         {
-            reflected.extend(row.iter().rev().copied());
+            for sample in row.rchunks_exact(bytes_per_sample) {
+                reflected.extend_from_slice(sample);
+            }
         }
     }
     Ok(reflected)
 }
 
 pub(super) async fn prepare(
+    control: Control,
     ffmpeg: &Path,
     ffprobe: &Path,
     source: &Path,
@@ -84,26 +101,49 @@ pub(super) async fn prepare(
     reference: &[u8],
     temporary_parent: &Path,
 ) -> Result<Value> {
+    let (source_case, output_case, profile, profile_argument, directory) = match control {
+        Control::Main8 => (
+            &CASES[0],
+            &CASES[1],
+            HevcProfile::Main,
+            "main",
+            ".hevc-main8-cpu-control",
+        ),
+        Control::Main10 => (
+            &CASES[2],
+            &CASES[2],
+            HevcProfile::Main10,
+            "main10",
+            ".hevc-main10-cpu-control",
+        ),
+    };
     ensure!(
         identity(source)? == fixture["encoded"]
             && fixture["cpu_reference_sha256"] == hash_bytes(reference),
-        "The H.264 source differs from the retained HEVC CPU control input"
+        "The source differs from the retained HEVC CPU control input"
     );
-    check_clock(ffprobe, source, "h264").await?;
-    let expected = reflected_planar(reference)?;
+    check_clock(ffprobe, source, source_case, profile).await?;
+    let expected = reflected_planar(reference, source_case)?;
     ensure!(
         expected.as_slice() != reference,
-        "The H.264 source cannot distinguish the mirror control"
+        "The source cannot distinguish the mirror control"
     );
-    let temporary = temporary_parent.join(".hevc-main8-cpu-control");
+    if matches!(control, Control::Main10) {
+        let (samples, _) = reference.as_chunks::<2>();
+        ensure!(
+            samples.iter().any(|sample| sample[0] & 3 != 0),
+            "The HEVC Main10 source cannot distinguish an eight-bit conversion"
+        );
+    }
+    let temporary = temporary_parent.join(directory);
     fs::create_dir(&temporary)?;
     let output = temporary.join("output.mkv");
     let verified = async {
         let args = [
             "-hide_banner", "-nostdin", "-v", "error", "-xerror", "-n", "-filter_threads", "1",
-            "-hwaccel", "none", "-threads", "2", "-c:v", "h264", "-i", path_text(source)?,
-            "-map", "0:v:0", "-an", "-frames:v", "6", "-pix_fmt", "yuv420p", "-threads:v", "1",
-            "-c:v", "libx265", "-profile:v", "main", "-preset", "ultrafast",
+            "-hwaccel", "none", "-threads", "2", "-c:v", source_case.cpu_decoder, "-i", path_text(source)?,
+            "-map", "0:v:0", "-an", "-frames:v", "6", "-pix_fmt", output_case.planar(), "-threads:v", "1",
+            "-c:v", "libx265", "-profile:v", profile_argument, "-preset", "ultrafast",
             "-vf", "hflip,setsar=1/1:max=65535,setparams=range=limited:color_primaries=bt709:color_trc=bt709:colorspace=bt709",
             "-color_range", "tv", "-colorspace", "bt709", "-color_trc", "bt709", "-color_primaries", "bt709",
             "-x265-params", "lossless=1:pools=none:frame-threads=1:bframes=0:colorprim=bt709:transfer=bt709:colormatrix=bt709:range=limited",
@@ -112,14 +152,19 @@ pub(super) async fn prepare(
         ].map(str::to_owned);
         run(ffmpeg, &args, 30, 8192).await?;
         let encoded = identity(&output)?;
-        check_clock(ffprobe, &output, "hevc").await?;
-        let decoded = decode(ffmpeg, &CASES[1], &output, PathKind::Cpu).await?;
+        check_clock(ffprobe, &output, output_case, profile).await?;
+        let decoded = decode(ffmpeg, output_case, &output, PathKind::Cpu).await?;
         ensure!(
             decoded == expected && identity(source)? == fixture["encoded"]
                 && identity(&output)? == encoded,
             "The independently decoded HEVC picture or fixture custody differs"
         );
-        hevc_main8_review::cpu_control(fixture, &encoded, &hash_bytes(&expected), &hash_bytes(&decoded))
+        let expected = hash_bytes(&expected);
+        let decoded = hash_bytes(&decoded);
+        match control {
+            Control::Main8 => hevc_main8_review::cpu_control(fixture, &encoded, &expected, &decoded),
+            Control::Main10 => hevc_main10_review::cpu_control(fixture, &encoded, &expected, &decoded),
+        }
     }.await;
     if output.try_exists()? {
         fs::remove_file(&output)?;

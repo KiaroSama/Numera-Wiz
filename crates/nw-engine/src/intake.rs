@@ -10,6 +10,7 @@ use serde_json::Value;
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
+    time::Duration,
 };
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
@@ -45,6 +46,17 @@ impl Engine {
         &self,
         input: admission::Input,
         deadline: nw_domain::execution::DeadlinePolicy,
+        cancel: CancellationToken,
+    ) -> Result<MediaProbe> {
+        self.probe_input_with_time(input, deadline, None, cancel)
+            .await
+    }
+
+    pub(super) async fn probe_input_with_time(
+        &self,
+        input: admission::Input,
+        deadline: nw_domain::execution::DeadlinePolicy,
+        remaining: Option<&(dyn Fn() -> Result<Duration> + Sync)>,
         cancel: CancellationToken,
     ) -> Result<MediaProbe> {
         let mut args = [
@@ -88,17 +100,40 @@ impl Engine {
         }
         args.extend(input.options());
         args.extend(["-i".into(), "fd:".into()]);
-        let ticket = self.process_budget.acquire(&cancel).await?;
-        let result = nw_platform::process::run_readonly_with_policy(
-            Path::new(&self.ffprobe.path),
-            &args,
-            deadline,
-            4 * 1024 * 1024,
-            input.file,
-            cancel,
-        )
-        .await;
-        let result = ticket.finish(result)?;
+        let probe_path = Path::new(&self.ffprobe.path);
+        let output_limit = 4 * 1024 * 1024;
+        let result = if let Some(remaining) = remaining {
+            let policy_cap = deadline.duration()?;
+            let (ticket, left) = self
+                .process_budget
+                .acquire_with_time(&cancel, remaining)
+                .await?;
+            let left = policy_cap.map_or(left, |cap| cap.min(left));
+            ticket.finish(
+                nw_platform::process::run_readonly(
+                    probe_path,
+                    &args,
+                    left,
+                    output_limit,
+                    input.file,
+                    cancel,
+                )
+                .await,
+            )?
+        } else {
+            let ticket = self.process_budget.acquire(&cancel).await?;
+            ticket.finish(
+                nw_platform::process::run_readonly_with_policy(
+                    probe_path,
+                    &args,
+                    deadline,
+                    output_limit,
+                    input.file,
+                    cancel,
+                )
+                .await,
+            )?
+        };
         let value: Value = serde_json::from_slice(&result.stdout)
             .map_err(|e| DomainError::new("INVALID_PROBE", e.to_string()))?;
         let mut probe = parse_probe(value)?;

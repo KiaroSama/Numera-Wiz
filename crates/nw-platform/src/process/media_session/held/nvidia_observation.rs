@@ -1,4 +1,6 @@
 //! Observe the reviewed device inside the existing encode reservation.
+#[cfg(test)]
+mod settlement_fixture;
 use super::*;
 #[cfg(feature = "wddm-preflight")]
 use crate::process::gpu_device::{NvidiaFreeMemory, parse_free_memory};
@@ -190,12 +192,7 @@ impl MediaProcessSession {
             failure
         })?;
         let closed = result.closed;
-        if !(closed.child_spawned()
-            && closed.child_reaped()
-            && closed.outputs_joined()
-            && closed.namespace_cleaned()
-            && closed.coordinator_joined())
-        {
+        if !closed.native_child_settled() {
             return Err(SessionFailure {
                 cause: uncertain(),
                 settlement: Settlement::Retained(closed.id()),

@@ -42,23 +42,23 @@ pub(super) async fn admit_work(
     permit: OwnedSemaphorePermit,
     private: bool,
     expires: tokio::time::Instant,
-) -> std::result::Result<Work, Response> {
+) -> std::result::Result<Work, Box<Response>> {
     let _leases = match tokio::time::timeout_at(expires, owner.leases.lock()).await {
         Ok(leases) if tokio::time::Instant::now() < expires => leases,
         _ => {
-            return Err(failure(
+            return Err(Box::new(failure(
                 StatusCode::REQUEST_TIMEOUT,
                 "REQUEST_TIMEOUT",
                 "Owner request admission deadline exceeded",
-            ));
+            )));
         }
     };
     if owner.stop.is_cancelled() || listener_stop.is_cancelled() {
-        return Err(failure(
+        return Err(Box::new(failure(
             StatusCode::SERVICE_UNAVAILABLE,
             "OWNER_STOPPING",
             "Reconnect to a compatible owner",
-        ));
+        )));
     }
     owner.active.fetch_add(1, Ordering::AcqRel);
     if !private {
@@ -148,13 +148,13 @@ async fn authenticate(State(auth): State<Auth>, mut request: Request, next: Next
         .await
         {
             Ok(admitted) => admitted,
-            Err(response) => return response,
+            Err(response) => return *response,
         }
     };
     let mut work =
         match admit_work(&auth.owner, &auth.listener_stop, permit, private, expires).await {
             Ok(work) => work,
-            Err(response) => return response,
+            Err(response) => return *response,
         };
     if request.uri().path().starts_with("/internal/")
         && context.profile.is_some()

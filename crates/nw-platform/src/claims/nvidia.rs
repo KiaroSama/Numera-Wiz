@@ -607,6 +607,11 @@ pub(crate) fn reservation_cases(device: &str) {
     );
     drop(hevc_claim);
     exercise_rejected_invocation(&temp, device, || identity(root_b), &token);
+    crate::process::MediaProcessSession::reservation_query_cleanup_cases(
+        temp.path(),
+        |path| NvidiaReservation::acquire_in_directory(identity(root_b), &token, path),
+        &token,
+    );
     exercise_native_closure(&temp, identity(root_b), &token);
     exercise_active_cancellation(&temp, identity(root_b), &token);
     exercise_settled_failure(&temp, || identity(root_b), identity(root_a), &token);

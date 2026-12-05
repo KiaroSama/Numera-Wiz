@@ -1,6 +1,7 @@
 //! Bounded records, replay-first acceptance and atomic execution journals.
 mod batch_records;
 mod legacy_fence;
+pub(crate) mod legacy_reservation;
 
 use super::*;
 use nw_domain::{
@@ -9,6 +10,9 @@ use nw_domain::{
 };
 use serde_json::Value;
 use tokio_util::sync::CancellationToken;
+
+const GENERATION_RECORD_LIMIT: u64 = 49_000;
+const PUBLICATION_RECORD_LIMIT: usize = 4096;
 
 fn valid_key(key: &str) -> Result<()> {
     if key.len() > 512 || key.is_empty() || key.starts_with("meta/") || key.starts_with("receipt/")
@@ -27,7 +31,7 @@ pub(crate) fn record_quota(
     if table.get(key).map_err(storage)?.is_some() {
         return Ok(());
     }
-    if table.len().map_err(storage)? >= 49000 {
+    if table.len().map_err(storage)? >= GENERATION_RECORD_LIMIT {
         return Err(DomainError::new(
             "RESOURCE_LIMIT",
             "Generation record headroom exhausted",
@@ -71,7 +75,7 @@ pub(crate) fn record_quota(
         ("job-auth/", 4096),
         ("job-auth-v2/", 4096),
         ("job-input-v2/", 4096),
-        ("publication/", 4096),
+        ("publication/", PUBLICATION_RECORD_LIMIT),
         ("profile/", 128),
         ("plan/", 512),
         ("receipt/", 10000),
@@ -438,8 +442,21 @@ impl Store {
             for (record_key, value) in records {
                 valid_key(record_key)?;
                 record_quota(table, record_key)?;
+                let bytes = encode(value)?;
+                if request.command.id == "jobs.cancel"
+                    && let Some(id) = record_key.strip_prefix("job/")
+                {
+                    let job = decode_job(&bytes)?;
+                    if job.id != id {
+                        return Err(DomainError::new(
+                            "INVALID_RECORD",
+                            "Cancellation job key and identity differ",
+                        ));
+                    }
+                    legacy_reservation::retire(table, self.root_id(), &job)?;
+                }
                 table
-                    .insert(record_key.as_str(), encode(value)?.as_slice())
+                    .insert(record_key.as_str(), bytes.as_slice())
                     .map_err(storage)?;
             }
             Ok(result)
@@ -507,6 +524,8 @@ impl Store {
                     .insert(record_key.as_str(), bytes.as_slice())
                     .map_err(storage)?;
             }
+            legacy_reservation::reserve(table, self.root_id(), job)?;
+            legacy_reservation::preserve_earlier_headroom(table)?;
             Ok(serde_json::json!({"job_id":job.id,"state":"queued"}))
         })
     }
@@ -618,6 +637,7 @@ impl Store {
                     "Published artifact and verification facts are required",
                 ));
             }
+            legacy_reservation::retire(&mut table, self.root_id(), &current)?;
             table
                 .insert(key.as_str(), encode(&current)?.as_slice())
                 .map_err(storage)?;

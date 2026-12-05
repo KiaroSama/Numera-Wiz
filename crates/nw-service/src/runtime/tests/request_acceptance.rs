@@ -313,6 +313,11 @@ async fn quarantine_refuses_fresh_legacy_preflight() {
     resume.send(()).unwrap();
     let refused = task.await.unwrap();
     assert_eq!(refused.error.unwrap().code, "RESOURCE_LIMIT");
+    let unstarted = service
+        .run_mixed_job("unstarted-mixed", CancellationToken::new())
+        .await
+        .unwrap();
+    assert!(matches!(unstarted, media::mixed::MixedDispatch::Deferred));
     assert!(service.store.list::<Job>("job/", 8).unwrap().is_empty());
     assert!(
         service

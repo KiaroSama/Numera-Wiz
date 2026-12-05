@@ -249,7 +249,11 @@ impl WizApp {
                         .as_ref()
                         .ok_or("Command response has no captured request")?
                         .request;
-                    if request.idempotency_key.is_some() && receipt.is_none() {
+                    let durable = request.idempotency_key.is_some();
+                    if durable && response.error.is_some() {
+                        return Err("Command write acknowledgement also reports an error".into());
+                    }
+                    if durable && receipt.is_none() {
                         return Err("Command write acknowledgement is missing its receipt".into());
                     }
                     if let Some(project) = request.project.as_ref()

@@ -48,10 +48,18 @@ does not authorize an agent to replace its scoped connection with an owner one.
 Actual named-client loading remains separate from hosted official-SDK evidence.
 
 `access.tokens.issue` and `access.credentials.issue` additionally require an
-absolute `credential_file` beside `params` in the MCP tool arguments:
+absolute `credential_file` beside `params` in the MCP tool arguments.
+
+Use `access.tokens.issue` to issue a token for the listener on port 1578:
 
 ```json
 {"params":{"for_access_profile":"operator","port":1578},"credential_file":"<absolute-private-output-file>"}
+```
+
+Use `access.credentials.issue` to issue a private credential for the profile:
+
+```json
+{"params":{"profile":"operator"},"credential_file":"<absolute-private-output-file>"}
 ```
 
 Only explicit native-owner stdio performs this delivery. Scoped and HTTP bridges
@@ -601,15 +609,14 @@ never null. The error's nullable `field` is always present. Static requirements
 appear under `_meta["numera-wiz/authorization_requirements"]` and contain no live
 caller policy or project rights.
 
-Discovery returns the complete standard unpaged tools list. Both its serialized
-result and full JSON-RPC envelope, including the stdio newline, must fit the
-262144-byte response budget. The implementation rejects an oversized or incomplete
-list. Whole-Response validation has passed the actual typed CLI, official stdio
-and both HTTP lifecycle journeys in
+Each discovery page and its full JSON-RPC envelope, including the stdio newline,
+must fit the 262144-byte response budget. Follow `nextCursor` until a response omits
+it. Whole-Response validation passed the actual typed CLI, official stdio and
+both HTTP lifecycle journeys in
 [run 43324562802](https://github.com/KiaroSama/Numera-Wiz/actions/runs/43324562802).
-That run retained the same complete 144151-byte stdio JSON-RPC line on all four
-native targets; the standard list result was 144107 bytes, with 52 active tools
-and 13 project output schemas. Independent artifact checks matched those emitted
+In that run, the standard list fit in one response on all four native targets.
+The stdio JSON-RPC line was 144151 bytes and the list result was 144107 bytes,
+with 52 active tools and 13 project output schemas. Independent artifact checks matched those emitted
 schemas to all three transport validation batches. Later source changes and new
 tools require fresh checks; this scoped evidence is not whole-current-CI or full-v1
 qualification. See the [project contract guide](PROJECTS.md#command-contracts-and-qualification).

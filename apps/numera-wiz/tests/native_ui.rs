@@ -129,28 +129,26 @@ async fn journey() {
     assert_eq!(asset["probe"]["streams"].as_array().unwrap().len(), 3);
     tokio::time::sleep(Duration::from_millis(500)).await;
     screenshot(&window, &evidence.join("native-loaded-workspace.png")).await;
-    click(&window, "322", "721").await;
-    let started = Instant::now();
-    let report_event = loop {
-        let log = std::fs::read_to_string(root.join("logs/owner.jsonl")).unwrap();
-        if let Some(event) = log
+    let owner_log = root.join("logs/owner.jsonl");
+    let after = std::fs::read_to_string(&owner_log).unwrap().lines().count();
+    let (report_x, report_y) = project_workbench::SELECTION_REPORT_BUTTON;
+    click(&window, &report_x.to_string(), &report_y.to_string()).await;
+    let report_event = ui_event(
+        &root,
+        "command.completed",
+        Some("streams.clean.report"),
+        after,
+    )
+    .await;
+    assert!(
+        std::fs::read_to_string(&owner_log)
+            .unwrap()
             .lines()
+            .skip(after)
             .filter_map(|line| serde_json::from_str::<Value>(line).ok())
-            .find(|event| {
-                event["fields"]["message"] == "command.completed"
-                    && event["fields"]["command"] == "streams.clean.report"
-                    && event["fields"]["ok"] == true
-                    && event["fields"]["request_id"] != "local"
-            })
-        {
-            break event;
-        }
-        assert!(
-            started.elapsed() < Duration::from_secs(10),
-            "Human Selection report input did not complete its canonical request"
-        );
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    };
+            .all(|event| event["fields"]["command"] != "streams.clean"),
+        "Selection report input must not request a cleanup plan"
+    );
     tokio::time::sleep(Duration::from_millis(500)).await;
     screenshot(&window, &evidence.join("native-selection-report.png")).await;
     {
@@ -180,8 +178,10 @@ async fn journey() {
     std::fs::write(evidence.join("native-selection-report.json"), serde_json::to_vec_pretty(&json!({"ui_completion_event":report_event,"independent_report":report,"scope":"Actual Selection report pointer input completed before the harness query, retained window PNG, Escape closes the report"})).unwrap()).unwrap();
     input(&["key", "--clearmodifiers", "Escape"]).await;
     tokio::time::sleep(Duration::from_millis(150)).await;
+    let after = std::fs::read_to_string(&owner_log).unwrap().lines().count();
     let (review_x, review_y) = project_workbench::REVIEW_CLEANUP_BUTTON;
     click(&window, &review_x.to_string(), &review_y.to_string()).await;
+    let review_event = ui_event(&root, "command.completed", Some("streams.clean"), after).await;
     tokio::time::sleep(Duration::from_secs(1)).await;
     screenshot(&window, &evidence.join("native-reviewed-workspace.png")).await;
     input(&["windowactivate", "--sync", &window]).await;
@@ -221,32 +221,19 @@ async fn journey() {
         .unwrap()
     );
     assert_eq!(job.plan.source.id, assets[0]["id"].as_str().unwrap());
-    std::fs::write(evidence.join("native-output.json"), serde_json::to_vec_pretty(&json!({"job_id":job.id,"plan_hash":job.plan.hash,"artifact":artifact,"verification":job.verification,"oracle":"Independent source/output byte equality after native input, Review and Ctrl+Enter Run"})).unwrap()).unwrap();
+    std::fs::write(evidence.join("native-output.json"), serde_json::to_vec_pretty(&json!({"job_id":job.id,"plan_hash":job.plan.hash,"artifact":artifact,"verification":job.verification,"review_completion_event":review_event,"oracle":"Independent source/output byte equality after native input, Review and Ctrl+Enter Run"})).unwrap()).unwrap();
     tokio::time::sleep(Duration::from_millis(1200)).await;
     screenshot(&window, &evidence.join("native-completed-workspace.png")).await;
     // Observe the canonical UI request before this harness asks for its own manifest oracle.
+    let after = std::fs::read_to_string(&owner_log).unwrap().lines().count();
     click(&window, "533", "850").await;
-    let started = Instant::now();
-    let manifest_event = loop {
-        let log = std::fs::read_to_string(root.join("logs/owner.jsonl")).unwrap();
-        if let Some(event) = log
-            .lines()
-            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
-            .find(|event| {
-                event["fields"]["message"] == "command.completed"
-                    && event["fields"]["command"] == "artifacts.manifest"
-                    && event["fields"]["ok"] == true
-                    && event["fields"]["request_id"] != "local"
-            })
-        {
-            break event;
-        }
-        assert!(
-            started.elapsed() < Duration::from_secs(10),
-            "Human Output details input did not complete a canonical manifest request"
-        );
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    };
+    let manifest_event = ui_event(
+        &root,
+        "command.completed",
+        Some("artifacts.manifest"),
+        after,
+    )
+    .await;
     tokio::time::sleep(Duration::from_millis(700)).await;
     screenshot(&window, &evidence.join("native-output-details.png")).await;
     // A bounded image transport keeps visual review possible without running a local GUI.

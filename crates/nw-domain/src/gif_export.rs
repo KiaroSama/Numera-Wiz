@@ -132,7 +132,6 @@ impl Input {
         let start_tick = projects::grid_tick(window.start, timeline_fps)?;
         let mut keep_ticks = [(0, 0); 2];
         let mut output_frames = [0; 2];
-        let mut resample = false;
         for (index, range) in self.keep_ranges.into_iter().enumerate() {
             let start = projects::grid_tick(range.start, timeline_fps)? - start_tick;
             let end = projects::grid_tick(range.end, timeline_fps)? - start_tick;
@@ -150,7 +149,6 @@ impl Input {
                     "Each GIF keep range must last a whole number of selected-rate frames",
                 ));
             } else {
-                resample = true;
                 (2 * numerator + denominator) / (2 * denominator)
             }
             .try_into()
@@ -185,7 +183,7 @@ impl Input {
                 "GIF output exceeds the bounded raster or frame count",
             ));
         }
-        let resampled = if resample {
+        let resampled = if timeline_fps != output_fps {
             let sample_range = |index: usize| -> Result<ResampledRange> {
                 let count = output_frames[index];
                 let (start, end) = keep_ticks[index];

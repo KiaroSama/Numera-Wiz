@@ -105,7 +105,7 @@ impl Engine {
         &self,
         source: &SourceStamp,
         captions: &MuxedCaptions,
-        deadline: Duration,
+        remaining: impl Fn() -> Result<Duration>,
         cancel: &CancellationToken,
     ) -> Result<String> {
         let input = admission::from_file(source.try_clone_file()?, cancel)?;
@@ -127,7 +127,10 @@ impl Engine {
             ]
             .map(str::to_owned),
         );
-        let ticket = self.process_budget.acquire(cancel).await?;
+        let (ticket, deadline) = self
+            .process_budget
+            .acquire_with_time(cancel, remaining)
+            .await?;
         let output = ticket.finish(
             process::run_readonly(
                 Path::new(&self.ffmpeg.path),

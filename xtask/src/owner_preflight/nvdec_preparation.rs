@@ -9,6 +9,11 @@ use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
+#[path = "nvdec_preparation/hevc_main10.rs"]
+mod hevc_main10;
+#[path = "nvdec_preparation/hevc_main8_product.rs"]
+mod hevc_main8_product;
+
 pub(super) fn self_check() -> Result<()> {
     let candidate = json!({"schema_version":1,"owner_target":{
         "platform":"windows-x64","application_sha256":"a".repeat(64),"profile_sha256":"b".repeat(64),
@@ -71,6 +76,8 @@ pub(super) fn self_check() -> Result<()> {
     let recipes = check_rows(&previous, &corpus, &expanded)?;
     check_desktop_case(&candidate, &bundle, &bytes, &plan, &previous, recipes)?;
     check_hevc_main8_control(&candidate, &bundle, &corpus)?;
+    hevc_main10::check(&candidate, &bundle, &corpus)?;
+    hevc_main8_product::check(&candidate, &bundle, &corpus)?;
     let expanded_bytes = owner_case_inputs::encode(&expanded)?;
     bundle["owner_case_inputs_sha256"] = json!(sha256(&expanded_bytes));
     ensure!(

@@ -332,12 +332,14 @@ impl Service {
                         DomainError::new("RESOURCE_LIMIT", "Sample edit review capacity is full")
                     })?;
                 drop(guard);
-                let (stamp, edit) = runtime.block_on(self.engine()?.inspect_audio_edit(
-                    &bound,
-                    Path::new(&input.output),
-                    input.stream_index,
-                    input.pieces,
-                    cancellation.clone(),
+                let (stamp, edit) = runtime.block_on(self.with_dispatch_launch_admission(
+                    self.engine()?.inspect_audio_edit(
+                        &bound,
+                        Path::new(&input.output),
+                        input.stream_index,
+                        input.pieces,
+                        cancellation.clone(),
+                    ),
                 ))?;
                 let _delivery = self.mutation.lock().map_err(|_| lock_error())?;
                 if cancellation.is_cancelled() {
@@ -409,12 +411,13 @@ impl Service {
                         DomainError::new("RESOURCE_LIMIT", "Loudness review capacity is full")
                     })?;
                 drop(guard);
-                let (tracks, inspected) =
-                    runtime.block_on(self.engine()?.inspect_normalization(
+                let (tracks, inspected) = runtime.block_on(self.with_dispatch_launch_admission(
+                    self.engine()?.inspect_normalization(
                         &bound,
                         &input.tracks,
                         cancellation.clone(),
-                    ))?;
+                    ),
+                ))?;
                 let _delivery = self.mutation.lock().map_err(|_| lock_error())?;
                 if cancellation.is_cancelled() {
                     return Err(DomainError::new(
@@ -601,11 +604,13 @@ impl Service {
                         DomainError::new("RESOURCE_LIMIT", "Packet cut inspection capacity is full")
                     })?;
                 drop(guard);
-                let inspected = runtime.block_on(self.engine()?.inspect_packet_cut(
-                    &bound,
-                    input.range,
-                    cancellation.clone(),
-                ))?;
+                let inspected = runtime.block_on(
+                    self.with_dispatch_launch_admission(self.engine()?.inspect_packet_cut(
+                        &bound,
+                        input.range,
+                        cancellation.clone(),
+                    )),
+                )?;
                 let _delivery = self.mutation.lock().map_err(|_| lock_error())?;
                 if cancellation.is_cancelled() {
                     return Err(DomainError::new(

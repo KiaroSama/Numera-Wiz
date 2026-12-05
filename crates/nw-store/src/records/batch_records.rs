@@ -129,9 +129,14 @@ impl Store {
                 table
                     .insert(key.as_str(), encode(&job)?.as_slice())
                     .map_err(storage)?;
+                record_quota(table, &auth_key)?;
                 table
                     .insert(auth_key.as_str(), auth_bytes.as_slice())
                     .map_err(storage)?;
+                legacy_reservation::reserve(table, self.root_id(), &job)?;
+            }
+            if accepted_jobs > 0 {
+                legacy_reservation::preserve_earlier_headroom(table)?;
             }
             Ok(serde_json::json!({
                 "batch_id":accepted.id,"plan_id":accepted.plan_id,"plan_hash":accepted.plan_hash,
@@ -218,6 +223,7 @@ impl Store {
                 }
                 if job.state == JobState::Queued {
                     job.state = JobState::Cancelled;
+                    legacy_reservation::retire(table, self.root_id(), &job)?;
                     table
                         .insert(key.as_str(), encode(&job)?.as_slice())
                         .map_err(storage)?;

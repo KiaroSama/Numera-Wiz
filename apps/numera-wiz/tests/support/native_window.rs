@@ -124,7 +124,8 @@ pub(super) async fn ui_event(
         }
         assert!(
             started.elapsed() < Duration::from_secs(10),
-            "Actual folder controls did not complete the expected UI event: {message}"
+            "Actual native input did not complete {message} for {}",
+            command.unwrap_or("the active native control")
         );
         tokio::time::sleep(Duration::from_millis(100)).await;
     }

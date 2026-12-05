@@ -271,6 +271,18 @@ pub(super) fn commands_from_projects_review_and_retry_canonical_requests() {
     app.retry_pending(&ctx);
     let (retry, reply) = port.take("bins.add");
     assert_eq!(serde_json::to_vec(&retry).unwrap(), first_wire);
+    let mut contradictory = Response::success(&retry.request_id, json!({"revision": "42"}));
+    contradictory.receipt_id = Some("receipt-bin-add".into());
+    contradictory.error = Some(nw_domain::DomainError::new("OWNER_BUSY", "Owner is busy"));
+    let previous_result = app.command_workspace.result.clone();
+    reply(Ok(contradictory));
+    app.receive(&ctx);
+    assert!(!app.request_idle() && !app.can_close_commands());
+    assert_eq!(app.command_workspace.result, previous_result);
+
+    app.retry_pending(&ctx);
+    let (retry, reply) = port.take("bins.add");
+    assert_eq!(serde_json::to_vec(&retry).unwrap(), first_wire);
     let mut accepted = Response::success(&retry.request_id, json!({"revision": "42"}));
     accepted.receipt_id = Some("receipt-bin-add".into());
     reply(Ok(accepted));
@@ -301,11 +313,22 @@ fn native_owner_protected_actions() {
         "access.tokens.issue",
         "access.replay_scope.create",
     ];
-    let descriptors = ids.map(|id| commands::descriptor(id).unwrap());
-    let rows: Vec<_> = descriptors.iter().map(Descriptor::catalog_entry).collect();
+    let active = commands::active_registry();
+    let rows: Vec<_> = active.iter().map(Descriptor::catalog_entry).collect();
     port.complete("commands.list", json!({"commands":rows}));
     app.receive(&ctx);
-    assert_eq!(app.command_workspace.catalog.len(), ids.len());
+    let expected: BTreeSet<_> = active
+        .iter()
+        .map(|descriptor| descriptor.id.as_str())
+        .collect();
+    let offered: BTreeSet<_> = app
+        .command_workspace
+        .catalog
+        .iter()
+        .map(|row| row.id.as_str())
+        .collect();
+    assert_eq!(offered, expected);
+    assert_eq!(app.command_workspace.catalog.len(), expected.len());
 
     for (id, params, outcome) in [
         (ids[0], json!({"profile":"agent"}), "cancel"),

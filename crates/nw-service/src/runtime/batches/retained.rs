@@ -390,6 +390,7 @@ impl Service {
         for component in &prepared.components {
             component.revalidate()?;
         }
+        let mut output_names = BatchOutputNames::default();
         for member in &prepared.members {
             let item = &plan.items[member.index as usize];
             if item.plan.as_ref() != Some(&member.reference) {
@@ -428,6 +429,7 @@ impl Service {
                         DomainError::new("INVALID_PLAN", "Batch output parent identity is missing")
                     })?,
             )?;
+            output_names.admit(&child, Some(&member.output_parent))?;
         }
         Ok(())
     }

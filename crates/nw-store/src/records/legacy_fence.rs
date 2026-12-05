@@ -72,7 +72,7 @@ impl Store {
                 ));
             }
             let fence = format!("publication/{id}");
-            record_quota(&table, &fence)?;
+            legacy_reservation::authorize_fence(&table, self.root_id(), &job, publication, &fence)?;
             job.state = JobState::Publishing;
             table
                 .insert(key.as_str(), encode(&job)?.as_slice())

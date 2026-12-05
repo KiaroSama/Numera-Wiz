@@ -1,10 +1,12 @@
 //! Completion-neutral HEVC Main review and candidate CPU reference binding.
 
-use super::{CPU_TICKS, identity, packaged_nvdec, packaged_nvenc, product_case, sha256};
+use super::{
+    CPU_TICKS, GPU_REJECTION_DEVICE, identity, packaged_nvdec, packaged_nvenc, product_case, sha256,
+};
 use crate::preflight_contract::{FRAMES, HEIGHT, WIDTH};
 use anyhow::{Context, Result, ensure};
 use nw_domain::{
-    avc_export::{NvencProfile, VideoCodec},
+    avc_export::{Encode, NvencProfile, VideoCodec},
     preview::nvdec::Profile,
 };
 use serde_json::{Value, json};
@@ -12,6 +14,8 @@ use serde_json::{Value, json};
 pub(crate) const CASE: &str = "application_nvenc_hevc_8bit";
 pub(crate) const CORPUS_FIELD: &str = "hevc_main8_cpu_control";
 pub(crate) const INPUT: &str = "supplemental_hevc_main8_review_input";
+pub(crate) const PRODUCT_EPOCH: &str = "hevc_main8_product_input_version";
+pub(crate) const PRODUCT_VERSION: u64 = 1;
 const FIXTURE: &str = "h264_8bit";
 
 pub(crate) fn cpu_control(
@@ -110,4 +114,54 @@ pub(super) fn prepare(
         "recipe_sha256":sha256(&serde_json::to_vec(&recipe())?),
     });
     Ok(json!({"schema_version":1,"input_sha256":sha256(&serde_json::to_vec(&input)?)}))
+}
+
+pub(super) struct PreparedProduct {
+    pub(super) binding: Value,
+    pub(super) recipe: Value,
+}
+
+pub(super) fn prepare_product(
+    policy: &Value,
+    identities: &Value,
+    fixture: &Value,
+    proof: &Value,
+    epoch: &Value,
+) -> Result<PreparedProduct> {
+    ensure!(
+        epoch.as_u64() == Some(PRODUCT_VERSION),
+        "Unknown HEVC Main8 product input version"
+    );
+    let supplemental = prepare(policy, identities, fixture, proof)?;
+    let mut recipe = recipe();
+    // Parse the settings with the existing syntax-test device. The archived
+    // recipe requires the actual owner device to be bound at runtime.
+    let mut settings = recipe["settings"].clone();
+    settings["compute"]["device"] = json!(GPU_REJECTION_DEVICE);
+    let settings: Encode = serde_json::from_value(settings)?;
+    settings.validate()?;
+    ensure!(
+        settings.nvenc_profile() == Some(NvencProfile::HevcMainNvencCqp18),
+        "Expected the fixed typed HEVC Main8 product profile"
+    );
+    recipe["expected_output"] = json!({
+        "container":"matroska","codec":"hevc","profile":"Main","video_streams":1,"audio_streams":0,
+        "frames":proof["frames"],"clock":proof["clock"],
+        "comparison_reference_sha256":proof["output"]["cpu_decoded_sha256"],
+        "comparison":"independent_cpu_decoded_horizontal_mirror",
+        "requires_packaged_device_run":true,"requires_codec_specific_lossy_acceptance":true,
+    });
+    let input = json!({
+        "schema_version":PRODUCT_VERSION,
+        "scope":"prepared_hevc_main8_owner_case",
+        "checked_case_input_sha256":supplemental["input_sha256"],
+        "recipe_sha256":sha256(&serde_json::to_vec(&recipe)?),
+    });
+    Ok(PreparedProduct {
+        binding: json!({
+            "input_sha256":sha256(&serde_json::to_vec(&input)?),
+            "status":"owner_run_pending",
+        }),
+        recipe,
+    })
 }

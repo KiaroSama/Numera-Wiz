@@ -228,6 +228,14 @@ impl ClosedSession {
             && self.namespace_cleaned()
             && self.coordinator_joined()
     }
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    fn native_child_settled(&self) -> bool {
+        self.child_spawned()
+            && self.child_reaped()
+            && self.outputs_joined()
+            && self.namespace_cleaned()
+            && self.coordinator_joined()
+    }
     pub fn namespace_cleaned(&self) -> bool {
         self.facts.namespace_cleaned
     }
@@ -462,14 +470,27 @@ impl Client {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     }
+    fn take_finished(&mut self) -> Option<SessionResult<SessionOutput>> {
+        let result = lock(&self.shared.mailbox).finished.take();
+        if result.is_some() {
+            self.armed = false;
+        }
+        result
+    }
+
+    fn finish_at_cleanup_deadline(&mut self) -> SessionResult<SessionOutput> {
+        let retained = self.retained();
+        // Reconciliation publishes the joined result before removing its slot.
+        self.take_finished().unwrap_or(Err(retained))
+    }
+
     async fn finish(&mut self) -> SessionResult<SessionOutput> {
         let execution = self.shared.policy.execution;
         let started = Instant::now();
         let mut cleanup = None;
         loop {
             let _ = registry::reconcile();
-            if let Some(result) = lock(&self.shared.mailbox).finished.take() {
-                self.armed = false;
+            if let Some(result) = self.take_finished() {
                 return result;
             }
             if execution.is_some_and(|limit| started.elapsed() >= limit) {
@@ -482,7 +503,7 @@ impl Client {
                 let stop = *cleanup
                     .get_or_insert_with(|| Instant::now() + self.shared.policy.cleanup_deadline());
                 if Instant::now() >= stop {
-                    return Err(self.retained());
+                    return self.finish_at_cleanup_deadline();
                 }
             }
             tokio::time::sleep(Duration::from_millis(10)).await;

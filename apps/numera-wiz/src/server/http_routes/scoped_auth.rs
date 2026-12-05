@@ -7,7 +7,7 @@ pub(super) async fn authenticate(
     permit: OwnedSemaphorePermit,
     verify: impl FnOnce() -> nw_domain::Result<Context> + Send + 'static,
     deadline: impl Future<Output = ()>,
-) -> Result<(Context, OwnedSemaphorePermit), Response> {
+) -> Result<(Context, OwnedSemaphorePermit), Box<Response>> {
     // A running blocking worker cannot be aborted. Its closure, not the waiter,
     // owns the permit until verification ends and any result is transferred.
     let worker = AbortOnDropHandle::new(tokio::task::spawn_blocking(move || {
@@ -16,38 +16,38 @@ pub(super) async fn authenticate(
     let result = tokio::select! {
         biased;
         _ = deadline => {
-            return Err(failure(
+            return Err(Box::new(failure(
                 StatusCode::REQUEST_TIMEOUT,
                 "REQUEST_TIMEOUT",
                 "Owner authentication deadline exceeded",
-            ));
+            )));
         }
         joined = worker => joined,
     };
     match result {
         Ok(Ok(admitted)) => Ok(admitted),
-        Ok(Err(error)) if error.code == "OWNER_BUSY" => Err(failure(
+        Ok(Err(error)) if error.code == "OWNER_BUSY" => Err(Box::new(failure(
             StatusCode::SERVICE_UNAVAILABLE,
             "OWNER_BUSY",
             "Owner maintenance has paused request admission",
-        )),
+        ))),
         Ok(Err(error))
             if matches!(
                 error.code.as_str(),
                 "AUTHENTICATION_REQUIRED" | "PERMISSION_DENIED"
             ) =>
         {
-            Err(failure(
+            Err(Box::new(failure(
                 StatusCode::UNAUTHORIZED,
                 "AUTHENTICATION_REQUIRED",
                 "A current scoped bearer is required",
-            ))
+            )))
         }
-        _ => Err(failure(
+        _ => Err(Box::new(failure(
             StatusCode::INTERNAL_SERVER_ERROR,
             "AUTHENTICATION_UNAVAILABLE",
             "Owner could not verify the scoped credential",
-        )),
+        ))),
     }
 }
 
@@ -94,7 +94,7 @@ pub(super) async fn verify_permit_survives_unfinished_authentication() {
             let result = tokio::time::timeout(bound, waiter).await.unwrap().unwrap();
             let timeout = result.err().unwrap();
             assert_eq!(timeout.status(), StatusCode::REQUEST_TIMEOUT);
-            let payload = axum::body::to_bytes(timeout.into_body(), 512)
+            let payload = axum::body::to_bytes((*timeout).into_body(), 512)
                 .await
                 .unwrap();
             assert_eq!(
