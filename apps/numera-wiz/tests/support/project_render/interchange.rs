@@ -258,28 +258,47 @@ pub(super) async fn otio_round_trip(
         "<xmeml version=\"5\"><sequence><name>Selected cuts</name><duration>36</duration>",
         "<rate><timebase>24</timebase><ntsc>FALSE</ntsc></rate>",
         "<media><video><track><clipitem id=\"cut1\">",
-        "<name>Picture &#38; sound</name><start>12</start><end>24</end><in>48</in><out>60</out>",
+        "<name>Picture &#38; sound</name><start>12</start><end>24</end><in>24</in><out>36</out>",
         "<file id=\"file1\"><pathurl>file://localhost/example.mov</pathurl></file>",
         "</clipitem></track></video></media></sequence></xmeml>"
     );
     let mut sources = exported["sources"].clone();
     sources[0]["target_url"] = json!("file://localhost/example.mov");
-    let mut external = Request::query(
-        "interchange.fcp7.import",
-        json!({
-            "sequence_id":sequence,"track_id":video,"start":{"num":"4","den":"1"},
-            "document":fcp7.replace("<!DOCTYPE xmeml>", "<!DOCTYPE xmeml SYSTEM \"https://invalid.example/xmeml.dtd\">"),
-            "sources":sources
-        }),
+    let import_request = |key: &str, document: String| {
+        let mut request = Request::query(
+            "interchange.fcp7.import",
+            json!({
+                "sequence_id":sequence,"track_id":video,"start":{"num":"4","den":"1"},
+                "document":document,"sources":sources
+            }),
+        );
+        request.project = Some(ProjectRef {
+            id: project.into(),
+            expected_revision: Some("16".into()),
+        });
+        request.replay_scope = Some(scope.into());
+        request.idempotency_key = Some(key.into());
+        request
+    };
+    let external = import_request(
+        "fcp7-external-doctype",
+        fcp7.replace(
+            "<!DOCTYPE xmeml>",
+            "<!DOCTYPE xmeml SYSTEM \"https://invalid.example/xmeml.dtd\">",
+        ),
     );
-    external.project = Some(ProjectRef {
-        id: project.into(),
-        expected_revision: Some("16".into()),
-    });
-    external.replay_scope = Some(scope.into());
-    external.idempotency_key = Some("fcp7-external-doctype".into());
     let rejected = cli.raw(&external).await;
     assert_eq!(rejected["error"]["code"], "FCP7_INVALID");
+    let out_of_bounds = import_request(
+        "fcp7-out-of-bounds",
+        fcp7.replace("<in>24</in><out>36</out>", "<in>48</in><out>60</out>"),
+    );
+    let rejected = cli.raw(&out_of_bounds).await;
+    assert_eq!(rejected["error"]["code"], "VALIDATION_ERROR");
+    assert_eq!(
+        rejected["error"]["message"],
+        "Requested asset-relative source span exceeds established probe-declared bounds"
+    );
     let imported = edit(
         cli,
         scope,

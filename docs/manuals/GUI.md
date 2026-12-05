@@ -43,9 +43,19 @@ The command workspace displays the result and the receipt, when one is issued.
 document, or an exact PNG or audio observation. The workspace checks the
 returned SHA-256 before opening the file picker.
 If the connection fails, **Retry captured request** resends the same request
-identity. The workspace obtains its replay scope during submission. Follow the
-[CLI command and profile guide](CLI.md) for protected credential delivery.
-Use the editor for bins, the timeline, preview and reviewed export.
+identity. The workspace obtains its replay scope during submission. Use the
+editor for bins, the timeline, preview and reviewed export.
+
+In the native owner workspace, review `access.credentials.issue` or
+`access.tokens.issue`, then choose **Choose private credential file**. The
+chooser opens in the private application directory when available. Select a
+new file path to start issuance, or cancel to leave credentials unchanged. The result shows the file and token
+ID. Closing the desktop waits for a started delivery to finish.
+
+Use `access.replay_scope.create` with empty parameters to request an explicit
+scope for the current owner. Automatic editor submission keeps its own scope.
+See the [CLI command and profile guide](CLI.md) for access profiles and replay
+scope use.
 
 ## Save an Avid clip log
 

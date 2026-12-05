@@ -193,6 +193,7 @@ pub(super) async fn a_receipt_accepted_during_preflight_wins_over_its_later_sour
     assert_eq!(accepted.result, repeated.result);
     assert_eq!(service.store.list::<Job>("job/", 4096).unwrap().len(), 1);
     quarantine_refuses_fresh_legacy_preflight().await;
+    quarantine_refuses_fresh_batch_preflight().await;
 }
 
 async fn quarantine_refuses_fresh_legacy_preflight() {
@@ -215,18 +216,149 @@ async fn quarantine_refuses_fresh_legacy_preflight() {
         .await
         .unwrap()
         .unwrap();
+    let missing = service.root.join("absent-launch-probe");
+    assert!(!missing.exists());
     let admission = service.execution_admission.lock().await;
     let mut quarantine = std::pin::pin!(service.quarantine_execution_async());
+    let deadline = std::time::Duration::from_secs(3);
+    let caller = CancellationToken::new();
+    let mut launch = std::pin::pin!(service.with_dispatch_launch_admission(
+        nw_platform::process::run(&missing, &[], deadline, 0, CancellationToken::new())
+    ));
+    let mut cancelled = std::pin::pin!(service.with_dispatch_launch_admission(
+        nw_platform::process::run(&missing, &[], deadline, 0, caller.child_token())
+    ));
     {
         let mut poll = std::task::Context::from_waker(std::task::Waker::noop());
+        // Queue quarantine first under the same gate the real OS spawn must use.
         assert!(std::future::Future::poll(quarantine.as_mut(), &mut poll).is_pending());
+        assert!(std::future::Future::poll(launch.as_mut(), &mut poll).is_pending());
+        assert!(std::future::Future::poll(cancelled.as_mut(), &mut poll).is_pending());
     }
+    caller.cancel();
+    assert_eq!(
+        tokio::time::timeout(deadline, cancelled.as_mut())
+            .await
+            .unwrap()
+            .unwrap_err()
+            .code,
+        "CANCELLED"
+    );
     assert!(!service.execution_quarantined.load(Ordering::Acquire));
     drop(admission);
     quarantine.await;
+    let blocked = tokio::time::timeout(deadline, launch.as_mut())
+        .await
+        .unwrap()
+        .unwrap_err();
+    assert_eq!(blocked.code, "RESOURCE_LIMIT");
+    assert_eq!(
+        blocked.message,
+        scheduler::execution_quarantined_error().message
+    );
     resume.send(()).unwrap();
     let refused = task.await.unwrap();
     assert_eq!(refused.error.unwrap().code, "RESOURCE_LIMIT");
+    assert!(service.store.list::<Job>("job/", 8).unwrap().is_empty());
+    assert!(
+        service
+            .store
+            .list::<ExecutionAuthorization>("job-auth/", 8)
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        service
+            .store
+            .replay_with_clock(&context.principal, &request, || service.clock.now())
+            .unwrap()
+            .is_none()
+    );
+    assert!(!output.exists());
+}
+
+async fn quarantine_refuses_fresh_batch_preflight() {
+    use nw_domain::batches::{
+        Batch, BatchPlan, FailurePolicy, PlanReference, PlannedItem, UnresolvedPolicy,
+    };
+
+    let (_root, service, context, original, output) = preflight_fixture().await;
+    let mut profile: AccessProfile = service.store.get("profile/preflight").unwrap().unwrap();
+    profile.allowed_command_ids.insert("batches.submit".into());
+    service.store.put("profile/preflight", &profile).unwrap();
+    let plan_id = original.params["plan_id"].as_str().unwrap();
+    let plan: Plan = service
+        .store
+        .get(&format!("plan/{plan_id}"))
+        .unwrap()
+        .unwrap();
+    let mut batch = BatchPlan {
+        schema_version: 1,
+        id: "quarantined-batch-plan".into(),
+        creator: context.principal.clone(),
+        data_root: service.store.root_id().into(),
+        hash: String::new(),
+        created_at: plan.created_at.clone(),
+        expires_at: plan.expires_at.clone(),
+        failure_policy: FailurePolicy::RejectAll,
+        unresolved_policy: UnresolvedPolicy::Reject,
+        unresolved: Vec::new(),
+        items: vec![PlannedItem {
+            index: 0,
+            asset_id: plan.source.id.clone(),
+            source_sha256: plan.source.identity.sha256.clone(),
+            source_bytes: plan.source.identity.bytes.clone(),
+            output_name: output.file_name().unwrap().to_str().unwrap().into(),
+            requested_output: plan.output.clone(),
+            plan: Some(PlanReference {
+                id: plan.id.clone(),
+                hash: plan.hash.clone(),
+            }),
+            action: Some(plan.resolution.action.clone()),
+            error: None,
+            companion: None,
+            extraction: None,
+            packet_cut: None,
+        }],
+        folder_intake: None,
+    };
+    batch.hash = batch.digest().unwrap();
+    service
+        .store
+        .put(&format!("batch-plan/{}", batch.id), &batch)
+        .unwrap();
+    let mut request = Request::query(
+        "batches.submit",
+        json!({"plan_id":batch.id,"plan_hash":batch.hash}),
+    );
+    request.replay_scope = original.replay_scope;
+    request.idempotency_key = Some("batch-preflight-quarantine".into());
+
+    let (started, ready) = tokio::sync::oneshot::channel();
+    let (resume, waiting) = std::sync::mpsc::channel();
+    let preflight = Mutex::new(Some((started, waiting)));
+    *service.preflight_hook.lock().unwrap() = Some(Arc::new(move || {
+        let (started, waiting) = preflight.lock().unwrap().take().unwrap();
+        started.send(()).unwrap();
+        waiting
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .unwrap();
+    }));
+    let worker = service.clone();
+    let submission = request.clone();
+    let effective = context.clone();
+    let task = tokio::spawn(async move { worker.dispatch(effective, submission).await });
+    tokio::time::timeout(std::time::Duration::from_secs(5), ready)
+        .await
+        .unwrap()
+        .unwrap();
+    service.quarantine_execution_async().await;
+    resume.send(()).unwrap();
+    let refused = task.await.unwrap().error.unwrap();
+    let expected = scheduler::execution_quarantined_error();
+    assert_eq!(refused.code, expected.code);
+    assert_eq!(refused.message, expected.message);
+    assert!(service.store.list::<Batch>("batch/", 8).unwrap().is_empty());
     assert!(service.store.list::<Job>("job/", 8).unwrap().is_empty());
     assert!(
         service

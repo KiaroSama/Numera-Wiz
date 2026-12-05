@@ -225,6 +225,8 @@ pub(super) async fn fixture_with_components(variable: &str) -> Fixture {
         .await
         .unwrap();
     let port = listener.local_addr().unwrap().port();
+    let public_stop = CancellationToken::new();
+    let last_used = Arc::new(SyncMutex::new(Instant::now()));
     let owner = Arc::new(Owner {
         record: OwnerRecord {
             canonical_root: "test".into(),
@@ -238,9 +240,10 @@ pub(super) async fn fixture_with_components(variable: &str) -> Fixture {
         service,
         leases: Mutex::new(HashMap::new()),
         public: Mutex::new(Some(PublicListener {
+            id: uuid::Uuid::new_v4(),
             port,
-            stop: CancellationToken::new(),
-            last_used: Instant::now(),
+            stop: public_stop.clone(),
+            last_used: last_used.clone(),
         })),
         public_active: Arc::new(AtomicUsize::new(0)),
         stop: CancellationToken::new(),
@@ -250,7 +253,7 @@ pub(super) async fn fixture_with_components(variable: &str) -> Fixture {
         pairing: Mutex::new(HashMap::new()),
     });
     let observed_reports = Arc::new(Mutex::new(ObservedState::default()));
-    let routes = super::super::router(owner.clone(), port, false, owner.stop.clone()).layer(
+    let routes = super::super::router(owner.clone(), port, public_stop, Some(last_used)).layer(
         axum::middleware::from_fn_with_state(observed_reports.clone(), observe_reports),
     );
     let task = tokio::spawn(async move {

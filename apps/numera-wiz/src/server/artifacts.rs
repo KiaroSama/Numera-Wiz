@@ -332,8 +332,12 @@ pub(super) async fn receive(
     let prepared = tokio::task::spawn_blocking(move || {
         worker_authority.check()?;
         if let Some(header) = planned_range.as_deref() {
-            let total =
-                service.artifact_transfer_size(&context, &selected_id, expected.as_deref())?;
+            let total = service.artifact_transfer_size(
+                &context,
+                &selected_id,
+                expected.as_deref(),
+                &cancel,
+            )?;
             if range(Some(header), total).is_err() {
                 worker_authority.check()?;
                 return Ok(Err(total));

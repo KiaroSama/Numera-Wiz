@@ -28,7 +28,7 @@ impl WizApp {
         {
             return;
         }
-        if matches!(action, Action::CommandOutput)
+        if matches!(action, Action::CommandOutput | Action::CommandCredential)
             && serde_json::to_vec(&request)
                 .is_ok_and(|bytes| bytes.len() > nw_domain::commands::MAX_COMMAND_BYTES)
         {
@@ -44,19 +44,21 @@ impl WizApp {
         let inbox = self.inbox.clone();
         let repaint = ctx.clone();
         let request_id = request.request_id.clone();
-        self.client.send(
-            request,
-            Box::new(move |response| {
-                if let Ok(mut slot) = inbox.lock() {
-                    *slot = Some(Received {
-                        request_id: Some(request_id),
-                        action,
-                        response,
-                    });
-                }
-                repaint.request_repaint();
-            }),
-        );
+        let reply: Reply = Box::new(move |response| {
+            if let Ok(mut slot) = inbox.lock() {
+                *slot = Some(Received {
+                    request_id: Some(request_id),
+                    action,
+                    response,
+                });
+            }
+            repaint.request_repaint();
+        });
+        if action == Action::CommandCredential {
+            self.client.deliver_credential_file(request, reply);
+        } else {
+            self.client.send(request, reply);
+        }
     }
     pub(super) fn query(&mut self, id: &str, params: Value, action: Action, ctx: &egui::Context) {
         self.query_with_project(id, params, None, action, ctx);
@@ -80,9 +82,10 @@ impl WizApp {
     }
     fn action_allowed(&self, action: Action, ctx: &egui::Context) -> bool {
         match action {
-            Action::CommandCatalog | Action::CommandSchema | Action::CommandOutput => {
-                self.command_workspace.open
-            }
+            Action::CommandCatalog
+            | Action::CommandSchema
+            | Action::CommandOutput
+            | Action::CommandCredential => self.command_workspace.open,
             Action::Scope => self.deferred.is_some(),
             Action::PresentationEvents => self.event_window.open,
             _ if self.command_workspace.open => false,
@@ -193,6 +196,7 @@ impl WizApp {
     pub(super) fn retry_pending(&mut self, ctx: &egui::Context) {
         if !self.waiting
             && let Some(pending) = &self.pending
+            && pending.action != Action::CommandCredential
         {
             let request = pending.request.clone();
             let action = pending.action;

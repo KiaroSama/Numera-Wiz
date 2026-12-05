@@ -123,10 +123,13 @@ The optional `owner-wddm-local-memory-observation.json` records Windows
 local-segment usage for the still-active, owned FFmpeg control after the
 other process has closed. A successful record binds the observation to the
 verified candidate, preflight receipts, executable, fixture and NVIDIA
-device. The diagnostic also records when a sample is unavailable. The
-existing device-wide memory and release checks keep their own results. If the
-observer's Windows Job cannot close, the supervisor withholds closure for the
-whole control run.
+device. Version 2 also records the process-local budget, its current
+reservation, the amount available for reservation, and the observed slack or
+overage against that budget. Version 1 records usage only. Both describe a
+single observation. Driver allocations, device-wide capacity and peak usage
+require separate measurements. The diagnostic records when the sample is
+unavailable. If the observer's Windows Job cannot close, the supervisor
+withholds closure for the whole control run.
 
 A separate native owner
 exercise runs the reviewed CPU export route, attempts cancellation while a
@@ -176,7 +179,9 @@ application admission.
 The same PowerShell command writes `owner-preflight-receipt.json` and
 `owner-preflight.json`. Review both before sharing them. Keep their exact bytes
 so the printed receipt SHA-256 continues to identify them. The harness keeps
-runtime paths and detailed failure diagnostics out of these files.
+runtime paths and detailed failure diagnostics out of these files. New runs
+store the same invocation ID in both version 2 files. Older version 1 files
+remain valid when reviewed as a pair.
 
 On a separate evidence branch, place the two files under
 `.github/owner-preflight-evidence/<candidate_sha256>/`. The repository owner
@@ -184,7 +189,7 @@ dispatches `owner-evidence.yml` on the same main commit as the candidate and
 the protected preflight bundle. Supply those two run IDs, the reviewed evidence
 commit and the printed receipt SHA-256. The workflow compares the actual
 candidate and bundle artifacts with the checked-out case policy, fixture bytes,
-device report and receipt. It retains only the bounded
+device report and receipt. The base import retains the bounded
 `numera-owner-preflight-observation` artifact, including real failed or unrun
 cases. The import does not qualify application GPU execution or release.
 
@@ -208,6 +213,17 @@ Windows candidate, fixture, software encode, output clock and pixel comparison,
 and private owner Job closure. The receipt binds that observation to the
 candidate-issued CPU input digest and covers this single Windows x64 CLI case.
 Release qualification is checked separately.
+
+When both desktop and CPU observations pass, the harness also saves
+`owner-application-desktop-cpu-baseline-observation.json` in the local
+receipt directory. Review that manifest and the original native window and
+CPU reference reports it names. Place the three exact files beside the
+preflight report and receipt in the same evidence commit, and pass the
+manifest's SHA-256 as `desktop_cpu_observation_sha256`. The protected import
+checks both leaf digests and both preflight digests. Version 2 pairs also
+require the manifest to match their invocation ID and the CPU report to be
+recorded within 720 seconds of preflight. The supplemental receipt records
+that authenticated ID. Release qualification remains pending.
 
 To import the packaged GPU-required refusal, put the exact bytes of
 `owner-application-gpu-required-rejection-observation.json` and
@@ -316,13 +332,12 @@ For that card, `vram_mib` is the
 nominal 12288 MiB and `reported_vram_mib` is the driver's integer reading
 from 11500 through 12288 MiB inclusive.
 
-The report lists every planned case by `id`, with the planned `input_sha256`
-and the matching `scope: "packaged_application"`. A
-`supported_and_passed` result includes `assertions`, `command_plan_sha256`
-and `samples` (`elapsed_ms`, `peak_rss_bytes`, `peak_vram_bytes`). Optional
-`unavailable_on_this_device` and `not_run` cases require a `reason`. A failed
-case or a required skip blocks promotion. Each `attachments` entry contains
-its safe file `name` and `sha256`.
+The promotion report lists a `supported_and_passed` result for every
+planned case, with its `id`, `input_sha256` and
+`scope: "packaged_application"`. Each result includes `assertions`,
+`command_plan_sha256` and `samples` (`elapsed_ms`, `peak_rss_bytes`,
+`peak_vram_bytes`). Each `attachments` entry contains its safe file `name`
+and `sha256`.
 
 Configure the repository's `initial-release` environment with the intended
 deployment protections. The [PowerShell owner setup](github-owner-setup.md)

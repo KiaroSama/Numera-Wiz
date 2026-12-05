@@ -108,25 +108,38 @@ impl Service {
             .iter()
             .map(|(id, token)| (id.clone(), token.clone()))
             .collect::<Vec<_>>();
+        let mut first_error = None;
         for (id, token) in tokens {
-            if self.store.execution_allowed(&id).is_err() {
-                let job = self.store.inspect_execution(&id)?;
-                let publishing = match &job {
-                    nw_domain::media_execution::StoredJob::Legacy(job) => {
-                        job.state == JobState::Publishing
-                    }
-                    nw_domain::media_execution::StoredJob::MediaV1(job) => {
-                        job.state == nw_domain::media_execution::MediaJobState::Publishing
-                    }
-                    nw_domain::media_execution::StoredJob::MediaV2(job) => {
-                        job.state == nw_domain::media_execution::MediaJobState::Publishing
-                    }
-                };
-                if !publishing && !job.terminal() {
-                    token.cancel();
+            match self.store.execution_allowed(&id) {
+                Ok(()) => continue,
+                Err(error) if error.code == "PERMISSION_DENIED" => {}
+                Err(error) => {
+                    first_error.get_or_insert(error);
+                    continue;
                 }
             }
+            let job = match self.store.inspect_execution(&id) {
+                Ok(job) => job,
+                Err(error) => {
+                    first_error.get_or_insert(error);
+                    continue;
+                }
+            };
+            let publishing = match &job {
+                nw_domain::media_execution::StoredJob::Legacy(job) => {
+                    job.state == JobState::Publishing
+                }
+                nw_domain::media_execution::StoredJob::MediaV1(job) => {
+                    job.state == nw_domain::media_execution::MediaJobState::Publishing
+                }
+                nw_domain::media_execution::StoredJob::MediaV2(job) => {
+                    job.state == nw_domain::media_execution::MediaJobState::Publishing
+                }
+            };
+            if !publishing && !job.terminal() {
+                token.cancel();
+            }
         }
-        Ok(())
+        first_error.map_or(Ok(()), Err)
     }
 }

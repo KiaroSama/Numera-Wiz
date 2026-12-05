@@ -86,6 +86,14 @@ pub trait CommandClient: Send + Sync {
             "Program preview saving is unavailable in this client".into()
         ));
     }
+    fn supports_native_owner_access(&self) -> bool {
+        false
+    }
+    fn deliver_credential_file(&self, _request: Request, reply: Reply) {
+        reply(Err(
+            "Private credential delivery is unavailable in this client".into(),
+        ));
+    }
     fn can_select_owner_nvdec(&self) -> bool {
         false
     }

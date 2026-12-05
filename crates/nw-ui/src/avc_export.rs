@@ -24,6 +24,7 @@ pub(super) struct AvcUi {
     preset: Preset,
     picture_transform: Option<PictureTransform>,
     compute: ComputeChoice,
+    nvidia_profile: NvencProfile,
     nvidia_uuid: String,
     nvidia_mirror: bool,
 }
@@ -49,6 +50,7 @@ impl Default for AvcUi {
             preset: Preset::Balanced,
             picture_transform: None,
             compute: ComputeChoice::Auto,
+            nvidia_profile: NvencProfile::H264NvencCqp18,
             nvidia_uuid: String::new(),
             nvidia_mirror: false,
         }
@@ -139,7 +141,17 @@ impl WizApp {
                         }
                     });
                 if nvidia {
-                    ui.label("H.264 Matroska · CQP 18 · No audio");
+                    ui.horizontal_wrapped(|ui| {
+                        for (profile, label) in [
+                            (NvencProfile::H264NvencCqp18, "H.264"),
+                            (NvencProfile::HevcMainNvencCqp18, "HEVC Main 8-bit"),
+                        ] {
+                            changed |= ui
+                                .radio_value(&mut self.avc_export.nvidia_profile, profile, label)
+                                .changed();
+                        }
+                    });
+                    ui.label("Matroska · CQP 18 · No audio");
                     ui.horizontal_wrapped(|ui| {
                         let label = ui.label("NVIDIA GPU UUID");
                         let field = ui.add(
@@ -325,8 +337,9 @@ impl WizApp {
                 },
             };
             if let Some(device) = selected_device {
+                let profile = self.avc_export.nvidia_profile;
                 settings = Encode {
-                    codec: VideoCodec::H264,
+                    codec: profile.codec(),
                     crf: None,
                     quantizer: None,
                     bitrate: None,
@@ -339,7 +352,7 @@ impl WizApp {
                     compute: Some(ComputePolicy::GpuRequired {
                         device,
                         stages: [GpuStage::Encode],
-                        profile: NvencProfile::H264NvencCqp18,
+                        profile,
                     }),
                     ..settings
                 };

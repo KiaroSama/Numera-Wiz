@@ -312,9 +312,7 @@ fn resolution(streams: &[Stream], settings: &Encode) -> Result<CleanResolution> 
         )
     };
     resolved.reasons = vec![match &settings.compute {
-        Some(ComputePolicy::GpuRequired { .. }) => {
-            "Decode and transform the SDR picture on CPU, upload NV12 to the selected NVIDIA device, encode H.264 with NVENC CQP 18, and mux on CPU".into()
-        }
+        Some(ComputePolicy::GpuRequired { profile, .. }) => nvenc::review_reason(*profile),
         Some(ComputePolicy::Auto {}) => format!(
             "{}. No equivalent GPU export route has been qualified for these settings.",
             cpu()
@@ -427,6 +425,7 @@ impl Engine {
         }
         let source_picture = stream(&plan.source.probe, encode.video_stream)?;
         let output_picture = stream(observed, primary.index)?;
+        nvenc::verify_output_profile(encode.nvenc_profile(), output_picture)?;
         let original_is_compressed = matches!(
             plan.resolution.streams[0].codec.as_str(),
             "h264" | "hevc" | "av1" | "vp9" | "mpeg4"

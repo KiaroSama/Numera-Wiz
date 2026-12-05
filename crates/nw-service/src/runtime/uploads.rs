@@ -145,6 +145,7 @@ impl Service {
                 "Invalid filename, digest or declared upload length (maximum 1 GiB)",
             ));
         }
+        self.recover_uploads()?;
         let now = self.clock.now()?;
         let mut active = 0;
         let mut count = 0;
@@ -213,6 +214,7 @@ impl Service {
         let _admission = self.ordinary_admission()?;
         let _guard = self.mutation.lock().map_err(|_| lock_error())?;
         self.upload_allowed(context)?;
+        self.recover_uploads()?;
         let key = named("upload", id)?;
         let mut upload: Upload = self
             .store
@@ -346,7 +348,11 @@ impl Service {
             .ok_or_else(|| DomainError::new("INGEST_NOT_READY", "Intake is not sealed"))?;
         Ok((identity, upload.display_name))
     }
+    // Startup and intake call this under the mutation lock before a writer can start.
     pub(super) fn recover_uploads(&self) -> Result<()> {
+        if self.uploads_recovered.load(Ordering::Acquire) {
+            return Ok(());
+        }
         for (key, mut upload) in self.store.rows::<Upload>("upload/", 10000)? {
             if upload.phase == "receiving" || upload.expires <= self.clock.now()? {
                 let _ = std::fs::remove_file(&upload.staging);
@@ -354,6 +360,7 @@ impl Service {
                 self.store.put(&key, &upload)?;
             }
         }
+        self.uploads_recovered.store(true, Ordering::Release);
         Ok(())
     }
 }
@@ -364,7 +371,9 @@ mod tests {
     #[tokio::test]
     async fn streamed_intake_is_principal_scoped_and_only_exact_bytes_become_ready() {
         let root = tempfile::tempdir().unwrap();
-        let service = Service::open(root.path().to_owned(), None).await.unwrap();
+        let service = Service::open_runtime(root.path().to_owned(), None, false, true)
+            .await
+            .unwrap();
         let owner = service.owner();
         let browser = service.profile_context("browser").unwrap();
         let agent = service.profile_context("agent").unwrap();
@@ -373,11 +382,54 @@ mod tests {
             bytes: "6".into(),
             sha256: Some(hex::encode(Sha256::digest(b"abcdef"))),
         };
+        let interrupted = Uuid::new_v4().to_string();
+        let interrupted_key = named("upload", &interrupted).unwrap();
+        let ingest =
+            nw_platform::security::private_directory(&service.root.join("ingest")).unwrap();
+        let part = ingest.join(format!("{interrupted}.part"));
+        std::fs::write(&part, b"abc").unwrap();
+        service
+            .store
+            .put(
+                &interrupted_key,
+                &Upload {
+                    id: interrupted,
+                    principal: browser.principal.clone(),
+                    profile: browser.profile.clone(),
+                    display_name: input.display_name.clone(),
+                    expected: 6,
+                    expected_hash: input.sha256.clone(),
+                    expires: service.clock.now().unwrap() + 3600,
+                    phase: "receiving".into(),
+                    staging: files::path_text(&part).unwrap(),
+                    sealed: None,
+                },
+            )
+            .unwrap();
         assert!(service.create_upload(&agent, input.clone()).is_err());
+        assert!(part.is_file());
         let ticket = service.create_upload(&browser, input.clone()).unwrap();
+        assert!(!part.exists());
+        assert_eq!(
+            service
+                .store
+                .get::<Upload>(&interrupted_key)
+                .unwrap()
+                .unwrap()
+                .phase,
+            "interrupted"
+        );
         assert!(service.begin_upload(&owner, &ticket.upload_id).is_err());
         let mut writer = service.begin_upload(&browser, &ticket.upload_id).unwrap();
         writer.write(b"abc").await.unwrap();
+        service.dispatcher_ready.store(true, Ordering::Release);
+        let recovering = service.clone();
+        assert!(
+            !tokio::task::spawn_blocking(move || recovering.resume_dispatcher())
+                .await
+                .unwrap()
+                .unwrap()
+        );
         writer.write(b"def").await.unwrap();
         writer.finish().await.unwrap();
         let (path, label) = service.resolve_upload(&browser, &ticket.upload_id).unwrap();

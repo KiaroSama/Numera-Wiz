@@ -16,7 +16,7 @@ A versioned publication byte purpose distinguishes retained proofs from earlier
 development journals. Older jobs whose proof was already removed remain unavailable for
 byte retrieval; their historical success facts are not rewritten or fabricated.
 
-Every transfer first scans the held object, verifies the complete published SHA-256
+Every byte transfer first scans the held object, verifies the complete published SHA-256
 and length and builds a temporary disk index of 128 KiB block digests. A returned
 block must match the index before any of its requested bytes are returned. Reads
 also recheck held physical identity, path identity, length/mtime and current job/
@@ -42,7 +42,9 @@ No native path or credential appears in the manifest. The same canonical query
 backs CLI, shared native/browser Output details and both MCP transports. MCP
 advertises resources without subscription/list-change promises. Explicit resource
 listing uses authorization-filtered, paginated artifact summaries; resource reads
-revalidate current authority and current publication bytes.
+revalidate current authority and current publication bytes. Two manifest
+verifications can run independently of the two byte-transfer slots. The
+manifest checks the complete published digest without building a range index.
 
 `artifacts.read_chunk` requires artifact_id, expected_sha256, canonical decimal
 string offset and length from 1 through 131072. It returns offset, actual_length,

@@ -1,10 +1,12 @@
 //! Bounded leaf execution; arguments are never executed as shell text.
 mod gpu_device;
 mod input_relay;
+mod launch_admission;
 mod media_session;
 #[cfg(all(windows, target_arch = "x86_64", feature = "wddm-preflight"))]
 pub mod wddm_probe;
 pub use gpu_device::{NvidiaDeviceObservation, observe_nvidia_device};
+pub use launch_admission::{owner_process_quarantined, with_owner_launch_admission};
 #[cfg(windows)]
 pub use media_session::SeekableInvocationSpec;
 pub use media_session::{
@@ -29,11 +31,7 @@ mod windows_launch;
 #[cfg(windows)]
 mod windows_stdio;
 use nw_domain::{DomainError, Result};
-#[cfg(windows)]
-use process_wrap::tokio::JobObject;
-#[cfg(unix)]
-use process_wrap::tokio::ProcessGroup;
-use process_wrap::tokio::{ChildWrapper, CommandWrap, KillOnDrop};
+use process_wrap::tokio::ChildWrapper;
 use std::{collections::VecDeque, path::Path, process::Stdio, time::Duration};
 use tokio::{
     io::{AsyncRead, AsyncReadExt},
@@ -609,7 +607,7 @@ async fn run_with_stdin(
             "Media stage cancelled before process launch",
         ));
     }
-    let mut child = spawn_owned(program, args, input)?;
+    let mut child = launch_admission::spawn_owned(program, args, input, &cancel).await?;
     let stdout = child
         .stdout()
         .take()
@@ -724,37 +722,6 @@ fn child_environment(command: &mut Command, compute: Option<&ComputeEnvironment>
     if let Some(compute) = compute {
         command.env("CUDA_VISIBLE_DEVICES", &compute.nvidia_device);
     }
-}
-
-fn spawn_owned(
-    program: &Path,
-    args: &[String],
-    input: ProcessInput<'_>,
-) -> Result<Box<dyn ChildWrapper>> {
-    let cwd = program.parent().ok_or_else(|| {
-        DomainError::new(
-            "COMPONENT_UNAVAILABLE",
-            "Executable parent directory is required",
-        )
-    })?;
-    tracing::info!(program=%program.display(),cwd=%cwd.display(),argv=?args,"stage.prepared");
-    let mut command = Command::new(program);
-    command
-        .current_dir(cwd)
-        .args(args)
-        .stdin(input.stdin)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true);
-    child_environment(&mut command, input.compute);
-    let mut owned = CommandWrap::from(command);
-    #[cfg(unix)]
-    owned.wrap(ProcessGroup::leader());
-    #[cfg(windows)]
-    owned.wrap(JobObject);
-    owned.wrap(KillOnDrop);
-    let result = with_process_launch(|| owned.spawn());
-    result.map_err(|e| DomainError::new("PROCESS_LAUNCH_FAILED", e.to_string()))
 }
 
 #[cfg(test)]

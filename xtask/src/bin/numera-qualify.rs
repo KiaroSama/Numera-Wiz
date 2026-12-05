@@ -649,7 +649,7 @@ mod windows {
         write_report(
             &report_path,
             &json!({
-                "schema_version": 1,
+                "schema_version": 2, "invocation_id": invocation_id.simple().to_string(),
                 "scope": policy::SCOPE,
                 "candidate_sha256": expected,
                 "bundle_manifest_sha256": bundle_digest,
@@ -673,7 +673,7 @@ mod windows {
         write_report(
             &receipt_path,
             &json!({
-                "schema_version": 1, "scope": policy::SCOPE,
+                "schema_version": 2, "invocation_id": invocation_id.simple().to_string(), "scope": policy::SCOPE,
                 "candidate_sha256": expected, "bundle_manifest_sha256": bundle_digest,
                 "report": {"name": "owner-preflight.json", "bytes": report_bytes, "sha256": report_digest},
                 "all_observed_cases_passed": passed

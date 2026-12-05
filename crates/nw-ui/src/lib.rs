@@ -60,6 +60,7 @@ enum Action {
     CommandCatalog,
     CommandSchema,
     CommandOutput,
+    CommandCredential,
     Assets,
     Asset,
     Register,

@@ -1,10 +1,37 @@
-//! Lower the reviewed H.264 CUDA/NVENC profile.
+//! Lower reviewed 8-bit CUDA/NVENC profiles from the same bounded H.264 source.
 use super::{Raster, append_output_clock, lower_remux, picture_filter, raster, stream};
 use crate::output_profile::OutputProfile;
-use nw_domain::{DomainError, Result, avc_export::Encode, records::Plan, time::Rational};
+use nw_domain::{
+    DomainError, Result,
+    avc_export::{Encode, HevcProfile, NvencProfile, unavailable_gpu_route},
+    records::Plan,
+    time::Rational,
+};
 use serde_json::Value;
 
 pub(crate) const MAX_NVENC_DECODE_PIXELS: &str = "2073600";
+
+pub(super) fn review_reason(profile: NvencProfile) -> String {
+    let codec = match profile {
+        NvencProfile::H264NvencCqp18 => "H.264",
+        NvencProfile::HevcMainNvencCqp18 => "HEVC Main 8-bit",
+    };
+    format!(
+        "Decode and transform the SDR picture on CPU, upload NV12 to the selected NVIDIA device, encode {codec} with NVENC CQP 18, and mux on CPU"
+    )
+}
+
+pub(super) fn verify_output_profile(profile: Option<NvencProfile>, facts: &Value) -> Result<()> {
+    if profile == Some(NvencProfile::HevcMainNvencCqp18)
+        && HevcProfile::from_probe(&facts["profile"]) != Some(HevcProfile::Main)
+    {
+        return Err(DomainError::new(
+            "VERIFICATION_FAILED",
+            "Encoded output does not use the reviewed HEVC Main profile",
+        ));
+    }
+    Ok(())
+}
 
 #[derive(Clone, Copy)]
 pub(crate) struct NvencFrameLayout(Raster);
@@ -34,6 +61,11 @@ pub(super) fn invocation(
     settings: &Encode,
     clock: Rational,
 ) -> Result<Vec<String>> {
+    let (encoder, output_codec_profile) =
+        match settings.nvenc_profile().ok_or_else(unavailable_gpu_route)? {
+            NvencProfile::H264NvencCqp18 => ("h264_nvenc", "high"),
+            NvencProfile::HevcMainNvencCqp18 => ("hevc_nvenc", "main"),
+        };
     let original = stream(&plan.source.probe, settings.video_stream)?;
     let (raster, mut filters) = picture_filter(original, settings)?;
     if original["codec_name"] != "h264"
@@ -87,11 +119,11 @@ pub(super) fn invocation(
 
     let mut output_args = [
         "-c:v",
-        "h264_nvenc",
+        encoder,
         "-pix_fmt",
         "cuda",
         "-profile:v",
-        "high",
+        output_codec_profile,
         "-preset",
         "p4",
         "-tune",

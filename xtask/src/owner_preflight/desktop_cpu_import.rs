@@ -16,6 +16,7 @@ use uuid::Uuid;
 
 pub(super) const RECEIPT: &str = "owner-packaged-desktop-cpu-observation-receipt.json";
 const REVIEWED_DIGEST: &str = "OWNER_DESKTOP_CPU_OBSERVATION_SHA256";
+const AUTHENTICATED_CPU_RECORDING_WINDOW_SECONDS: u64 = 12 * 60;
 
 struct PrivateMember {
     stamp: SourceStamp,
@@ -125,7 +126,8 @@ pub(super) fn verify_pair(
     [manifest_bytes, window_bytes, cpu_bytes]: [&[u8]; 3],
     expected: &str,
     preflight: &Value,
-    cpu_recording_window: u64,
+    preflight_invocation: Option<Uuid>,
+    legacy_cpu_recording_window: u64,
 ) -> Result<VerifiedPair> {
     ensure!(
         [manifest_bytes, window_bytes, cpu_bytes]
@@ -136,6 +138,10 @@ pub(super) fn verify_pair(
     );
     let manifest = decode_json(manifest_bytes).context("Invalid reviewed desktop manifest")?;
     let invocation = Uuid::parse_str(text(&manifest, "invocation_id", 32)?)?;
+    ensure!(
+        preflight_invocation.is_none_or(|expected| expected == invocation),
+        "The reviewed desktop manifest belongs to another preflight invocation"
+    );
     let window = decode_json(window_bytes).context("Invalid reviewed native Window JSON")?;
     let cpu = decode_json(cpu_bytes).context("Invalid reviewed CPU reference JSON")?;
     let mut family = preflight.clone();
@@ -160,7 +166,11 @@ pub(super) fn verify_pair(
         "The reviewed desktop manifest does not identify these exact preflight and leaf bytes"
     );
     validate_window(&window)?;
-    cpu_reference::validate_reviewed_report(&cpu, preflight, cpu_recording_window)?;
+    // The harness writes the CPU report after the required GPU refusal check.
+    let recording_window = preflight_invocation.map_or(legacy_cpu_recording_window, |_| {
+        AUTHENTICATED_CPU_RECORDING_WINDOW_SECONDS
+    });
+    cpu_reference::validate_reviewed_report(&cpu, preflight, recording_window)?;
     Ok(VerifiedPair {
         manifest,
         window,
@@ -172,6 +182,7 @@ pub(super) fn optional_import(
     work: &Path,
     origin: &Origin,
     preflight: &Value,
+    preflight_invocation: Option<Uuid>,
     refusal: Option<&ReviewedRefusal>,
 ) -> Result<Option<Value>> {
     if env::var(REVIEWED_DIGEST).unwrap_or_default().is_empty() {
@@ -217,6 +228,7 @@ pub(super) fn optional_import(
         [&manifest.bytes, &window.bytes, &cpu.bytes],
         &expected,
         preflight,
+        preflight_invocation,
         cpu_reference::recording_window(refusal, &cpu_sha),
     )?;
     cpu_reference::validate_pass_in_family(work, preflight, &pair.cpu["observation"])?;
@@ -225,7 +237,7 @@ pub(super) fn optional_import(
     }
     directory.revalidate()?;
 
-    Ok(Some(json!({
+    let mut receipt = json!({
         "schema_version": 1,
         "scope": "verified_packaged_windows_x64_desktop_cpu_leaf_observations",
         "derived_for_case_id": pair.manifest["case_id"],
@@ -244,5 +256,10 @@ pub(super) fn optional_import(
         "bundle_archive_sha256": origin.bundle_archive_sha256,
         "import_run_id": decimal("GITHUB_RUN_ID")?,
         "import_run_attempt": decimal("GITHUB_RUN_ATTEMPT")?,
-    })))
+    });
+    if let Some(invocation) = preflight_invocation {
+        receipt["schema_version"] = json!(2);
+        receipt["authenticated_invocation_id"] = json!(invocation.simple().to_string());
+    }
+    Ok(Some(receipt))
 }

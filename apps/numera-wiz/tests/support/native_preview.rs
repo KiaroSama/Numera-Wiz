@@ -67,18 +67,46 @@ pub async fn exercise(cli: &Cli, project: &str, sequence: &str) {
     });
     let denied = client.post(&route).json(&input).send().await.unwrap();
     assert_eq!(denied.status(), StatusCode::UNAUTHORIZED);
-    let opened: Opened = client
-        .post(&route)
-        .bearer_auth(bearer)
-        .json(&input)
-        .send()
-        .await
-        .unwrap()
-        .error_for_status()
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
+    let open = || async {
+        client
+            .post(&route)
+            .bearer_auth(bearer)
+            .json(&input)
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json::<Opened>()
+            .await
+            .unwrap()
+    };
+    let abandoned = open().await;
+    let abandoned_clock = format!("{route}/{}/clock", abandoned.picture.session_id);
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let response = client
+                .put(&abandoned_clock)
+                .bearer_auth(bearer)
+                .json(&json!({"generation":abandoned.picture.generation,"at":Rational::ZERO}))
+                .send()
+                .await
+                .unwrap();
+            if response.status() == StatusCode::NOT_FOUND {
+                break;
+            }
+            assert!(matches!(
+                response.status(),
+                StatusCode::NO_CONTENT | StatusCode::BAD_REQUEST
+            ));
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("The undemanded native preview kept its active identity after settlement");
+
+    let opened = open().await;
+    assert_ne!(opened.picture.session_id, abandoned.picture.session_id);
     assert_eq!(opened.picture.project_id.as_str(), project);
     assert_eq!(opened.picture.sequence_id.as_str(), sequence);
     assert_eq!(opened.picture.revision.to_string(), "4");

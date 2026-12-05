@@ -12,12 +12,6 @@ enum JoinedKind {
     MediaV2,
 }
 
-impl JoinedKind {
-    fn legacy(self) -> bool {
-        matches!(self, Self::Legacy { .. })
-    }
-}
-
 pub(in crate::runtime) struct JoinedMediaSettlement {
     id: String,
     kind: JoinedKind,
@@ -80,8 +74,18 @@ impl Service {
                 self.settle_joined_legacy(&job, entry, required_nvidia)?;
             }
             (JoinedKind::MediaV1, StoredJob::MediaV1(job)) => {
-                if job.state == MediaJobState::Publishing && !entry.uncertain {
-                    self.reconcile_media(&job)?;
+                if job.state == MediaJobState::Publishing {
+                    if job.error.as_ref().is_some_and(process_lifetime_uncertain) {
+                        return Ok(());
+                    }
+                    if entry.uncertain {
+                        self.store.update_media_job(id, |job| {
+                            job.error = Some(entry.failure());
+                            Ok(())
+                        })?;
+                    } else {
+                        self.reconcile_media(&job)?;
+                    }
                 } else if !job.state.terminal() {
                     self.store.update_media_job(id, |job| {
                         let error = entry.failure();
@@ -92,9 +96,20 @@ impl Service {
                 }
             }
             (JoinedKind::MediaV2, StoredJob::MediaV2(job)) => {
-                if job.state == MediaJobState::Publishing && !entry.uncertain {
-                    self.reconcile_mixed_job(&job)?;
-                } else if !job.state.terminal() && job.state != MediaJobState::Publishing {
+                if job.state == MediaJobState::Publishing {
+                    if job.error.as_ref().is_some_and(process_lifetime_uncertain) {
+                        return Ok(());
+                    }
+                    if entry.uncertain {
+                        self.store.advance_mixed_job(
+                            id,
+                            MediaJobState::Publishing,
+                            Some(entry.failure()),
+                        )?;
+                    } else {
+                        self.reconcile_mixed_job(&job)?;
+                    }
+                } else if !job.state.terminal() {
                     let error = entry.failure();
                     let state = media_failure_state(job.state, &error);
                     self.store.advance_mixed_job(id, state, Some(error))?;
@@ -120,11 +135,17 @@ impl Service {
             return Ok(());
         }
         if job.state == JobState::Publishing {
-            return if entry.uncertain {
-                Ok(())
-            } else {
-                self.reconcile(job)
-            };
+            if job.error.as_ref().is_some_and(process_lifetime_uncertain) {
+                return Ok(());
+            }
+            if entry.uncertain {
+                self.store.update_job(&job.id, |job| {
+                    job.error = Some(entry.failure());
+                    Ok(())
+                })?;
+                return Ok(());
+            }
+            return self.reconcile(job);
         }
         #[cfg(test)]
         self.dispatch_fault(FAIL_LEGACY_SETTLEMENT)?;
@@ -175,7 +196,7 @@ impl Service {
                     entries.push_back(entry.clone());
                     true
                 });
-            if retry && !retained && entry.kind.legacy() {
+            if retry && !retained {
                 // The dispatcher keeps the same joined result, token and
                 // Pending guard when the bounded retry queue cannot take them.
                 return false;
@@ -183,9 +204,6 @@ impl Service {
             tokens.remove(id);
             retained
         };
-        if retry && !retained {
-            tracing::error!(job_id=%id, "Joined settlement could not acquire its bounded retry slot");
-        }
         let _ = self.events.send(id.to_owned());
         if retained {
             self.request_dispatch_recovery();
@@ -251,11 +269,9 @@ impl Service {
                 .await
                 .map_err(|error| DomainError::new("WORKER_FAILED", error.to_string()))
                 .flatten();
-            let retry = result.as_ref().is_err_and(retryable)
-                && (kind.legacy()
-                    || !uncertain && !self.execution_quarantined.load(Ordering::Acquire));
+            let retry = result.as_ref().is_err_and(retryable);
             if let Err(error) = result {
-                tracing::error!(code=%error.code, job_id=%entry.id, "Joined execution settlement remains retained");
+                tracing::error!(code=%error.code, job_id=%entry.id, "Joined execution settlement failed");
             }
             if self.release_joined_worker(&entry, retry) {
                 break;
@@ -266,20 +282,13 @@ impl Service {
     }
 
     pub(super) fn retry_joined_media(&self) {
-        let quarantined = self.execution_quarantined.load(Ordering::Acquire);
-        if quarantined && let Ok(mut entries) = self.media_settlements.lock() {
-            entries.retain(|entry| entry.kind.legacy());
-        }
         let Ok(_admission) = self.ordinary_admission() else {
             return;
         };
         let Ok(mut entries) = self.media_settlements.lock() else {
             return;
         };
-        let index = entries
-            .iter()
-            .position(|entry| !quarantined || entry.kind.legacy() && entry.uncertain);
-        let Some(entry) = index.and_then(|index| entries.remove(index)) else {
+        let Some(entry) = entries.pop_front() else {
             return;
         };
         // Keep the ID present during the attempt so live queue discovery cannot
@@ -343,4 +352,91 @@ pub(super) async fn exercise_joined_retry_custody(service: &Arc<Service>) {
     .unwrap();
     assert!(!service.has_joined_media_settlement(&id).unwrap());
     assert!(!service.cancellations.lock().unwrap().contains_key(&id));
+}
+
+#[cfg(test)]
+pub(super) async fn exercise_quarantined_joined_retry(service: &Arc<Service>, publishing: &Job) {
+    let mut publishing = publishing.clone();
+    publishing.id = "retained-joined-publisher".into();
+    service
+        .store
+        .put(&format!("job/{}", publishing.id), &publishing)
+        .unwrap();
+    service.quarantine_execution_async().await;
+    let mixed_id = Uuid::new_v4().to_string();
+    let mut events = service.events.subscribe();
+    {
+        let _admission = service.maintenance.write().unwrap();
+        let entry = |id: String, kind| {
+            service.pending.fetch_add(1, Ordering::AcqRel);
+            Arc::new(JoinedMediaSettlement {
+                id,
+                kind,
+                failure: None,
+                uncertain: false,
+                _pending: Pending(service.pending.clone()),
+            })
+        };
+        let legacy = entry(
+            publishing.id.clone(),
+            JoinedKind::Legacy {
+                required_nvidia: false,
+            },
+        );
+        assert!(service.release_joined_worker(&legacy, true));
+        {
+            let mut entries = service.media_settlements.lock().unwrap();
+            for index in 1..MAX_QUEUE {
+                entries.push_back(entry(format!("queue-filler-{index}"), JoinedKind::MediaV1));
+            }
+        }
+        service
+            .cancellations
+            .lock()
+            .unwrap()
+            .insert(mixed_id.clone(), CancellationToken::new());
+        let mixed = entry(mixed_id.clone(), JoinedKind::MediaV2);
+        assert!(!service.release_joined_worker(&mixed, true));
+        assert!(
+            service
+                .cancellations
+                .lock()
+                .unwrap()
+                .contains_key(&mixed_id)
+        );
+        assert!(!service.has_joined_media_settlement(&mixed_id).unwrap());
+        assert_eq!(service.pending.load(Ordering::Acquire), MAX_QUEUE + 2);
+        service.media_settlements.lock().unwrap().truncate(1);
+        assert!(service.release_joined_worker(&mixed, true));
+        assert!(
+            !service
+                .cancellations
+                .lock()
+                .unwrap()
+                .contains_key(&mixed_id)
+        );
+        assert!(service.has_joined_media_settlement(&mixed_id).unwrap());
+    }
+    // The known joined publisher and the absent joined MediaV2 ID both retire.
+    // Neither result can reopen the owner's permanently quarantined capacity.
+    for expected in [&publishing.id, &mixed_id, &publishing.id, &mixed_id] {
+        let observed = tokio::time::timeout(Duration::from_secs(5), events.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(&observed, expected);
+    }
+    let job = service.store.inspect_job(&publishing.id).unwrap();
+    assert_eq!(job.state, JobState::Interrupted);
+    assert_eq!(job.error.unwrap().code, "PUBLICATION_UNCONFIRMED");
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while service.pending.load(Ordering::Acquire) != 1 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(!service.has_media_retries());
+    assert!(service.execution_quarantined.load(Ordering::Acquire));
+    assert!(service.heavy.is_closed());
 }

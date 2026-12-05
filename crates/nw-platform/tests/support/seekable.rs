@@ -9,7 +9,7 @@ use std::{
     path::Path,
     sync::{
         Arc, Mutex,
-        atomic::{AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
     },
     time::{Duration, Instant},
 };
@@ -105,9 +105,77 @@ enum Completion {
     Dropped,
 }
 
+async fn quarantined_launch_closes_without_a_child(program: &Path, executable_sha256: [u8; 32]) {
+    struct Charge(Arc<AtomicUsize>);
+    impl SessionCharge for Charge {
+        fn mark_uncertain(&mut self) {
+            self.0.store(2, Ordering::Release);
+        }
+
+        fn release(self: Box<Self>, closed: &ClosedSession) {
+            assert!(!closed.child_spawned());
+            assert!(!closed.child_reaped());
+            assert!(closed.coordinator_joined());
+            assert!(closed.namespace_cleaned());
+            assert_eq!(self.0.swap(0, Ordering::AcqRel), 1);
+        }
+    }
+
+    let root = tempfile::tempdir().unwrap();
+    let source = root.path().join("quarantined-input");
+    let ready = root.path().join("quarantined-ready");
+    let release = root.path().join("quarantined-release");
+    fs::write(&source, INPUT).unwrap();
+    let state = Arc::new(AtomicUsize::new(1));
+    let gate = Arc::new(tokio::sync::Mutex::new(()));
+    let quarantined = Arc::new(AtomicBool::new(false));
+    let admission = gate.lock().await;
+    let operation = MediaProcessSession::spawn_seekable(
+        fs::File::open(source).unwrap(),
+        SeekableInvocationSpec {
+            program: program.to_owned(),
+            args: vec![
+                "held-seekable".into(),
+                ready.to_str().unwrap().into(),
+                release.to_str().unwrap().into(),
+            ],
+            executable_sha256,
+            profile_id: "windows-held-input-fixture".into(),
+            compute: None,
+        },
+        StdoutMode::Capture { limit: 4096 },
+        SessionPolicy::byte_fixture(),
+        Box::new(Charge(state.clone())),
+        CancellationToken::new(),
+    );
+    let mut launch = std::pin::pin!(with_owner_launch_admission(
+        gate.clone(),
+        quarantined.clone(),
+        operation,
+    ));
+    {
+        let mut poll = std::task::Context::from_waker(std::task::Waker::noop());
+        assert!(std::future::Future::poll(launch.as_mut(), &mut poll).is_pending());
+    }
+    assert_eq!(session_registry_status().admitted(), 1);
+    quarantined.store(true, Ordering::Release);
+    drop(admission);
+    let failure = launch
+        .await
+        .err()
+        .expect("Quarantined launch must be refused");
+    assert_eq!(failure.cause.code, "RESOURCE_LIMIT");
+    assert_eq!(failure.cause.message, owner_process_quarantined().message);
+    assert!(matches!(failure.settlement, Settlement::Closed(_)));
+    assert_eq!(state.load(Ordering::Acquire), 0);
+    assert_eq!(session_registry_status().admitted(), 0);
+    assert!(!ready.exists());
+}
+
 pub(super) async fn cases(program: &Path) {
     let program = files::source_path(program).unwrap();
     let executable_sha256 = Sha256::digest(fs::read(&program).unwrap()).into();
+    quarantined_launch_closes_without_a_child(&program, executable_sha256).await;
     for completion in [
         Completion::Normal,
         Completion::Cancelled,

@@ -243,9 +243,11 @@ pub(super) async fn drive_invocation(
         }
         _ => {}
     }
-    if shared.cancel.is_cancelled() {
-        return Err(shared.cause());
-    }
+    let launch =
+        launch_admission::acquire(shared.launch_admission.as_ref(), &shared.cancel, || {
+            shared.cause()
+        })
+        .await?;
     invocation.executable.revalidate()?;
     state.executable = Some(invocation.executable);
     // Install the complete native owner before launch can create a process,
@@ -263,6 +265,7 @@ pub(super) async fn drive_invocation(
     #[cfg(not(windows))]
     let launched = child.launch(&invocation.program, &invocation.args);
     state.spawned = child.spawned();
+    drop(launch);
     let (stdout_reader, stderr) = launched?;
     state
         .executable

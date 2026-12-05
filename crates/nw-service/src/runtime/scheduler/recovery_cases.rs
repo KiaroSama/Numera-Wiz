@@ -21,13 +21,10 @@ pub(super) async fn exercise_quarantined_cold_retry(publishing: &Job, queued: &J
     service.quarantine_execution_async().await;
     service.dispatcher_ready.store(true, Ordering::Release);
     let starting = service.clone();
-    let blocked = tokio::task::spawn_blocking(move || {
-        let mut uploads_recovered = false;
-        starting.resume_dispatcher(&mut uploads_recovered)
-    })
-    .await
-    .unwrap()
-    .unwrap_err();
+    let blocked = tokio::task::spawn_blocking(move || starting.resume_dispatcher())
+        .await
+        .unwrap()
+        .unwrap_err();
     assert_eq!(blocked.code, "PUBLICATION_BUSY");
     assert!(recovery_retryable(&blocked));
     assert!(

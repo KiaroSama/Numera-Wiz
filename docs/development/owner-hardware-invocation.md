@@ -288,7 +288,7 @@ That route also uses P010LE.
     throw "Qualification ended before generating a receipt. Files are in $root"
   }
   $receipt = Read-BoundedJson $receiptPath 16KB
-  if ($receipt.schema_version -ne 1 -or $receipt.scope -cne 'owner_nvenc_nvdec_preflight' -or
+  if ($receipt.schema_version -notin @(1, 2) -or $receipt.scope -cne 'owner_nvenc_nvdec_preflight' -or
     $receipt.bundle_manifest_sha256 -cne $BundleManifestSha256 -or
     $receipt.candidate_sha256 -cne $bundleInfo.candidate_sha256 -or
     $receipt.report.name -cne 'owner-preflight.json' -or $receipt.all_observed_cases_passed -isnot [bool]) {
@@ -297,8 +297,19 @@ That route also uses P010LE.
   $report = Join-Path $receipts 'owner-preflight.json'
   $reportInfo = Read-BoundedJson $report 256KB
   Assert-Digest $report $receipt.report.sha256
+  $invocationPattern = '^[0-9a-f]{12}4[0-9a-f]{3}[89ab][0-9a-f]{15}\z'
+  if ($reportInfo.schema_version -ne $receipt.schema_version -or
+    ($receipt.schema_version -eq 1 -and
+      ($null -ne $receipt.PSObject.Properties['invocation_id'] -or
+        $null -ne $reportInfo.PSObject.Properties['invocation_id'])) -or
+    ($receipt.schema_version -eq 2 -and
+      ($receipt.invocation_id -isnot [string] -or $reportInfo.invocation_id -isnot [string] -or
+        $receipt.invocation_id -cnotmatch $invocationPattern -or
+        $reportInfo.invocation_id -cne $receipt.invocation_id))) {
+    throw 'The owner report and receipt versions or invocations differ.'
+  }
   if ((Get-Item -LiteralPath $report).Length -ne $receipt.report.bytes -or
-    $reportInfo.schema_version -ne 1 -or $reportInfo.scope -cne 'owner_nvenc_nvdec_preflight' -or
+    $reportInfo.scope -cne 'owner_nvenc_nvdec_preflight' -or
     $reportInfo.candidate_sha256 -cne $receipt.candidate_sha256 -or
     $reportInfo.bundle_manifest_sha256 -cne $BundleManifestSha256 -or
     $reportInfo.application_sha256 -cne $candidate.owner_target.application_sha256 -or

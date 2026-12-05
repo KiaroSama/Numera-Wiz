@@ -1,7 +1,8 @@
 //! Protected owner discovery, identity checks, and startup rendezvous.
 use super::{
-    NativeClient, OwnerRecord, OwnerStartupCode, OwnerStartupObservation, bounded_json,
-    collect_owner_startup_failure, registry_fingerprint,
+    CREDENTIAL_RELEASE_ADMISSION_REFUSED, NativeClient, OwnerRecord, OwnerStartupCode,
+    OwnerStartupObservation, ScopedCredential, bounded_json, collect_owner_startup_failure,
+    registry_fingerprint,
 };
 use anyhow::{Context as _, Result};
 use std::{
@@ -83,6 +84,73 @@ impl NativeClient {
         if !matches!(response, Ok(Ok(reply)) if reply["ok"] == true) {
             tracing::warn!(target: crate::client::LOG_TARGET, "Public launcher lease release was not acknowledged");
         }
+    }
+
+    pub(super) async fn release_candidate(
+        &self,
+        candidate: ScopedCredential,
+        deadline: tokio::time::Instant,
+    ) -> std::result::Result<(), &'static str> {
+        let mut retry = true;
+        let mut response = loop {
+            let remaining = deadline
+                .checked_duration_since(tokio::time::Instant::now())
+                .filter(|remaining| !remaining.is_zero())
+                .ok_or("deadline")?;
+            let response = self
+                .http
+                .post(format!(
+                    "http://127.0.0.1:{}/internal/credential/release",
+                    candidate.issuer.port
+                ))
+                .bearer_auth(&candidate.token)
+                .timeout(remaining)
+                .json(&serde_json::json!({}))
+                .send()
+                .await
+                .map_err(|error| {
+                    if error.is_timeout() {
+                        "deadline"
+                    } else {
+                        "transport"
+                    }
+                })?;
+            if retry
+                && response.status() == reqwest::StatusCode::SERVICE_UNAVAILABLE
+                && response.headers().get(CREDENTIAL_RELEASE_ADMISSION_REFUSED)
+                    == Some(&reqwest::header::HeaderValue::from_static("1"))
+            {
+                retry = false;
+                tokio::time::sleep(Duration::from_millis(25)).await;
+                continue;
+            }
+            break response;
+        };
+        if !response.status().is_success() {
+            return Err(if response.status() == reqwest::StatusCode::UNAUTHORIZED {
+                "authentication"
+            } else {
+                "denied"
+            });
+        }
+        let mut bytes = Vec::new();
+        while let Some(chunk) = response.chunk().await.map_err(|error| {
+            if error.is_timeout() {
+                "deadline"
+            } else {
+                "transport"
+            }
+        })? {
+            if bytes.len().saturating_add(chunk.len()) > 64 {
+                return Err("acknowledgement");
+            }
+            bytes.extend_from_slice(&chunk);
+        }
+        let value = nw_domain::commands::decode_json(&bytes).map_err(|_| "acknowledgement")?;
+        if value != serde_json::json!({"released":true}) {
+            return Err("acknowledgement");
+        }
+        Ok(())
     }
 
     pub async fn attach(&self) -> Result<OwnerRecord> {

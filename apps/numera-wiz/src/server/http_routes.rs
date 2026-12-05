@@ -11,7 +11,7 @@ struct Auth {
     owner: Arc<Owner>,
     host: String,
     origin: String,
-    private: bool,
+    public_idle: Option<Arc<SyncMutex<Instant>>>,
     listener_stop: CancellationToken,
 }
 #[derive(Deserialize, Serialize)]
@@ -21,6 +21,7 @@ struct LeaseInput {
     release: bool,
     #[serde(default)]
     public: bool,
+    listener_id: Option<uuid::Uuid>,
 }
 #[derive(Deserialize)]
 struct PublicInput {
@@ -29,20 +30,28 @@ struct PublicInput {
 #[derive(Clone)]
 struct ReleaseBearer(String);
 #[derive(Clone)]
-struct PrivateCommandCompleted;
+struct CommandCompleted;
 
 async fn authenticate(State(auth): State<Auth>, mut request: Request, next: Next) -> Response {
-    let private_release = auth.private
+    let private = auth.public_idle.is_none();
+    let private_release = private
         && request.method() == axum::http::Method::POST
         && request.uri().path() == "/internal/credential/release";
     let permit = match auth.owner.slots.clone().try_acquire_owned() {
         Ok(permit) => permit,
         Err(_) => {
-            return failure(
+            let mut response = failure(
                 StatusCode::SERVICE_UNAVAILABLE,
                 "RESOURCE_LIMIT",
                 "HTTP admission capacity reached",
             );
+            if private_release {
+                response.headers_mut().insert(
+                    crate::client::CREDENTIAL_RELEASE_ADMISSION_REFUSED,
+                    header::HeaderValue::from_static("1"),
+                );
+            }
+            return response;
         }
     };
 
@@ -75,7 +84,7 @@ async fn authenticate(State(auth): State<Auth>, mut request: Request, next: Next
         .unwrap_or("")
         .to_owned();
     let download_token = supplied.clone();
-    let context = if auth.private
+    let context = if private
         && bool::from(
             supplied
                 .as_bytes()
@@ -84,7 +93,7 @@ async fn authenticate(State(auth): State<Auth>, mut request: Request, next: Next
         auth.owner.service.owner()
     } else {
         let service = auth.owner.service.clone();
-        let origin = if auth.private {
+        let origin = if private {
             None
         } else {
             Some(auth.origin.clone())
@@ -96,6 +105,13 @@ async fn authenticate(State(auth): State<Auth>, mut request: Request, next: Next
         .await
         {
             Ok(Ok(context)) => context,
+            Ok(Err(error)) if error.code == "OWNER_BUSY" => {
+                return failure(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "OWNER_BUSY",
+                    "Owner maintenance has paused request admission",
+                );
+            }
             _ => {
                 return failure(
                     StatusCode::UNAUTHORIZED,
@@ -115,13 +131,14 @@ async fn authenticate(State(auth): State<Auth>, mut request: Request, next: Next
             );
         }
         auth.owner.active.fetch_add(1, Ordering::AcqRel);
-        if !auth.private {
+        if !private {
             auth.owner.public_active.fetch_add(1, Ordering::AcqRel);
         }
     }
-    let work = Work {
+    let mut work = Work {
         active: auth.owner.active.clone(),
-        public: (!auth.private).then(|| auth.owner.public_active.clone()),
+        public: (!private).then(|| auth.owner.public_active.clone()),
+        public_mcp: None,
         _permit: permit,
     };
     if request.uri().path().starts_with("/internal/")
@@ -190,7 +207,7 @@ async fn authenticate(State(auth): State<Auth>, mut request: Request, next: Next
             .insert(ReleaseBearer(download_token));
     } else if request.uri().path().starts_with("/api/v1/artifacts/")
         || request.uri().path().starts_with("/api/v1/previews/")
-        || (auth.private
+        || (private
             && request
                 .uri()
                 .path()
@@ -201,18 +218,18 @@ async fn authenticate(State(auth): State<Auth>, mut request: Request, next: Next
             .insert(artifacts::DownloadAuthority {
                 owner: auth.owner.clone(),
                 token: context.profile.as_ref().map(|_| download_token),
-                origin: (!auth.private).then(|| auth.origin.clone()),
+                origin: (!private).then(|| auth.origin.clone()),
                 context: context.clone(),
                 listener_stop: auth.listener_stop.clone(),
             });
     }
     request.extensions_mut().insert(context);
-    request.extensions_mut().insert(PublicRoute(!auth.private));
+    request.extensions_mut().insert(PublicRoute(!private));
     let deadline = if request.method() == axum::http::Method::PUT
         && request.uri().path().starts_with("/api/v1/uploads/")
     {
         900
-    } else if auth.private
+    } else if private
         && request
             .uri()
             .path()
@@ -225,15 +242,31 @@ async fn authenticate(State(auth): State<Auth>, mut request: Request, next: Next
         130
     };
     let expires = tokio::time::Instant::now() + Duration::from_secs(deadline);
-    let private_idle = auth.private.then_some(&auth.owner.idle_since);
-    bounded_response(next.run(request), expires, work, private_idle).await
+    let path = request.uri().path();
+    if let Some(idle) = &auth.public_idle
+        && (path == "/mcp" || path.starts_with("/mcp/"))
+        && request.method() == axum::http::Method::POST
+    {
+        let completion = PublicMcpCompletion {
+            idle: idle.clone(),
+            deadline: expires,
+            completed: Arc::new(std::sync::OnceLock::new()),
+        };
+        request.extensions_mut().insert(completion.clone());
+        work.public_mcp = Some(completion);
+    }
+    let idle = auth
+        .public_idle
+        .as_deref()
+        .unwrap_or(&auth.owner.idle_since);
+    bounded_response(next.run(request), expires, work, Some(idle)).await
 }
 
 async fn bounded_response(
     handler: impl std::future::Future<Output = Response>,
     expires: tokio::time::Instant,
     work: Work,
-    private_idle: Option<&SyncMutex<Instant>>,
+    idle: Option<&SyncMutex<Instant>>,
 ) -> Response {
     let response = match tokio::time::timeout_at(expires, handler).await {
         Ok(response) if tokio::time::Instant::now() < expires => response,
@@ -246,16 +279,10 @@ async fn bounded_response(
         }
     };
     let (mut parts, body) = response.into_parts();
-    if parts
-        .extensions
-        .remove::<PrivateCommandCompleted>()
-        .is_some()
-        && let Some(private_idle) = private_idle
+    if parts.extensions.remove::<CommandCompleted>().is_some()
+        && let Some(idle) = idle
     {
-        let mut idle = private_idle
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        *idle = Instant::now();
+        refresh_idle_clock(idle, Instant::now());
     }
     Response::from_parts(
         parts,
@@ -277,6 +304,7 @@ pub(super) async fn handler_timeout_keeps_its_json_body() {
         Work {
             active: active.clone(),
             public: None,
+            public_mcp: None,
             _permit: slots.clone().try_acquire_owned().unwrap(),
         }
     };
@@ -301,7 +329,7 @@ pub(super) async fn handler_timeout_keeps_its_json_body() {
     let expired_anchor = Instant::now() - Duration::from_secs(16);
     let idle = SyncMutex::new(expired_anchor);
     let mut reply = "Handler response".into_response();
-    reply.extensions_mut().insert(PrivateCommandCompleted);
+    reply.extensions_mut().insert(CommandCompleted);
     let handler = std::future::ready(reply);
     let late = bounded_response(handler, expires, work(), Some(&idle)).await;
     assert_eq!(late.status(), StatusCode::REQUEST_TIMEOUT);
@@ -330,25 +358,15 @@ pub(super) async fn handler_timeout_keeps_its_json_body() {
 async fn dispatch(
     State(owner): State<Arc<Owner>>,
     axum::Extension(context): axum::Extension<Context>,
-    axum::Extension(purpose): axum::Extension<PublicRoute>,
     Json(request): Json<commands::Request>,
 ) -> Response {
-    let substantive = !purpose.0
-        && !matches!(
-            request.command.id.as_str(),
-            "batches.inspect"
-                | "batches.list"
-                | "commands.list"
-                | "commands.schema"
-                | "jobs.inspect"
-                | "jobs.list"
-        );
+    let substantive = command_counts_as_activity(&request.command.id);
     let response = owner.service.dispatch(context, request).await;
     match serde_json::to_vec(&response) {
         Ok(bytes) if bytes.len() <= 256 * 1024 => {
             let mut reply = ([(header::CONTENT_TYPE, "application/json")], bytes).into_response();
             if substantive && response.ok {
-                reply.extensions_mut().insert(PrivateCommandCompleted);
+                reply.extensions_mut().insert(CommandCompleted);
             }
             reply
         }
@@ -381,6 +399,27 @@ async fn lease(
     };
     let id = id.to_string();
     let mut leases = owner.leases.lock().await;
+    if let Some(listener_id) = input.listener_id {
+        if purpose.0 || context.profile.is_some() || !input.public || input.release {
+            return failure(
+                StatusCode::BAD_REQUEST,
+                "VALIDATION_ERROR",
+                "A listener identity requires a native public launcher renewal",
+            );
+        }
+        // The idle monitor holds the lease lock before it retires a listener.
+        let listener = owner.public.lock().await;
+        if !listener
+            .as_ref()
+            .is_some_and(|listener| listener.id == listener_id && !listener.stop.is_cancelled())
+        {
+            return failure(
+                StatusCode::CONFLICT,
+                "PUBLIC_LISTENER_EXPIRED",
+                "The public listener ended. Restart the launcher to issue a fresh credential.",
+            );
+        }
+    }
     leases.retain(|_, lease| lease.expires > Instant::now());
     if let Some(lease) = leases.get(&id)
         && lease.principal != context.principal
@@ -422,33 +461,34 @@ async fn credential(
     State(owner): State<Arc<Owner>>,
     Json(input): Json<nw_domain::access::CredentialInput>,
 ) -> Response {
-    if let Some(port) = input.port
-        && owner
-            .public
-            .lock()
-            .await
-            .as_ref()
-            .map(|listener| listener.port)
-            != Some(port)
-    {
-        return failure(
-            StatusCode::CONFLICT,
-            "PUBLIC_LISTENER_REQUIRED",
-            "Enable the selected listener before issuing its credential",
-        );
-    }
-    let service = owner.service.clone();
     match tokio::task::spawn_blocking(move || {
-        service.credential_for_origin_bound(
+        // A timed-out handler can leave its blocking worker running. Keep the
+        // listener guard here so retirement cannot race an admitted issuance.
+        let public = input.port.map(|_| owner.public.blocking_lock());
+        if let Some(port) = input.port
+            && !public
+                .as_ref()
+                .and_then(|active| active.as_ref())
+                .is_some_and(|listener| listener.port == port && !listener.stop.is_cancelled())
+        {
+            return failure(
+                StatusCode::CONFLICT,
+                "PUBLIC_LISTENER_REQUIRED",
+                "Enable the selected listener before issuing its credential",
+            );
+        }
+        match owner.service.credential_for_origin_bound(
             &input.profile,
             input.port.map(|port| format!("http://127.0.0.1:{port}")),
             input.expected_principal.as_deref(),
-        )
+        ) {
+            Ok((bearer, identity)) => Json(json!({"bearer":bearer,"principal":identity.principal,"profile":identity.profile,"expires_in_seconds":28800})).into_response(),
+            Err(error) => (StatusCode::FORBIDDEN, Json(json!({"error":error}))).into_response(),
+        }
     })
     .await
     {
-        Ok(Ok((bearer, identity))) => Json(json!({"bearer":bearer,"principal":identity.principal,"profile":identity.profile,"expires_in_seconds":28800})).into_response(),
-        Ok(Err(error)) => (StatusCode::FORBIDDEN, Json(json!({"error":error}))).into_response(),
+        Ok(response) => response,
         Err(_) => failure(
             StatusCode::INTERNAL_SERVER_ERROR,
             "WORKER_FAILED",
@@ -498,9 +538,10 @@ async fn release_credential(
 pub(super) fn router(
     owner: Arc<Owner>,
     port: u16,
-    private: bool,
     listener_stop: CancellationToken,
+    public_idle: Option<Arc<SyncMutex<Instant>>>,
 ) -> Router {
+    let private = public_idle.is_none();
     let host = format!("127.0.0.1:{port}");
     let origin = format!("http://{host}");
     let mut config = StreamableHttpServerConfig::default()
@@ -576,7 +617,7 @@ pub(super) fn router(
                 owner: owner.clone(),
                 host,
                 origin,
-                private,
+                public_idle,
                 listener_stop,
             },
             authenticate,
@@ -609,7 +650,7 @@ async fn public(State(owner): State<Arc<Owner>>, Json(input): Json<PublicInput>)
     if let Some(listener) = active.as_ref() {
         let port = listener.port;
         return if port == input.port {
-            Json(json!({"endpoint":format!("http://127.0.0.1:{port}")})).into_response()
+            public_endpoint(port, listener.id)
         } else {
             failure(
                 StatusCode::CONFLICT,
@@ -630,9 +671,18 @@ async fn public(State(owner): State<Arc<Owner>>, Json(input): Json<PublicInput>)
             );
         }
     };
+    start_bound_public_listener(owner.clone(), &mut active, listener, input.port)
+}
+
+pub(super) fn start_bound_public_listener(
+    owner: Arc<Owner>,
+    active: &mut Option<PublicListener>,
+    listener: TcpListener,
+    port: u16,
+) -> Response {
     if let Err(error) = owner
         .service
-        .advance_origin(&format!("http://127.0.0.1:{}", input.port))
+        .advance_origin(&format!("http://127.0.0.1:{port}"))
     {
         return (
             StatusCode::SERVICE_UNAVAILABLE,
@@ -641,12 +691,15 @@ async fn public(State(owner): State<Arc<Owner>>, Json(input): Json<PublicInput>)
             .into_response();
     }
     let stop = owner.stop.child_token();
+    let listener_id = uuid::Uuid::new_v4();
+    let last_used = Arc::new(SyncMutex::new(Instant::now()));
     *active = Some(PublicListener {
-        port: input.port,
+        id: listener_id,
+        port,
         stop: stop.clone(),
-        last_used: Instant::now(),
+        last_used: last_used.clone(),
     });
-    let routes = router(owner.clone(), input.port, false, stop.clone());
+    let routes = router(owner.clone(), port, stop.clone(), Some(last_used));
     tokio::spawn(async move {
         if let Err(error) = axum::serve(listener, routes)
             .with_graceful_shutdown(stop.cancelled_owned())
@@ -655,5 +708,10 @@ async fn public(State(owner): State<Arc<Owner>>, Json(input): Json<PublicInput>)
             tracing::error!(target: crate::server::LOG_TARGET, %error,"Public listener stopped");
         }
     });
-    Json(json!({"endpoint":format!("http://127.0.0.1:{}",input.port)})).into_response()
+    public_endpoint(port, listener_id)
+}
+
+fn public_endpoint(port: u16, listener_id: uuid::Uuid) -> Response {
+    Json(json!({"endpoint":format!("http://127.0.0.1:{port}"),"listener_id":listener_id}))
+        .into_response()
 }

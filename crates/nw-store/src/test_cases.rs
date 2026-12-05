@@ -15,37 +15,33 @@ pub(super) fn scope_issuance_samples_time_after_waiting_for_the_writer() {
         atomic::{AtomicU64, Ordering},
         mpsc,
     };
+    use std::time::{Duration, Instant};
     let directory = tempfile::tempdir().unwrap();
     let store = Arc::new(Store::open(directory.path()).unwrap());
     let writer = store.db.begin_write().unwrap();
     let wall = Arc::new(AtomicU64::new(40));
     let source = wall.clone();
     let issuer = store.clone();
-    let (started, ready) = mpsc::channel();
     let (sampled, observed) = mpsc::channel();
     let worker = std::thread::spawn(move || {
-        started.send(()).unwrap();
         issuer.issue_scope_with_clock("writer-time-fixture", || {
             let time = source.load(Ordering::SeqCst);
             sampled.send(time).unwrap();
             Ok(time)
         })
     });
-    ready
-        .recv_timeout(std::time::Duration::from_secs(5))
-        .unwrap();
-    assert_eq!(
-        observed.recv_timeout(std::time::Duration::from_millis(100)),
-        Err(mpsc::RecvTimeoutError::Timeout)
-    );
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while store.db.active_transactions() != 2 {
+        assert!(
+            Instant::now() < deadline,
+            "The second writer never entered real transaction admission"
+        );
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert_eq!(observed.try_recv(), Err(mpsc::TryRecvError::Empty));
     wall.store(80, Ordering::SeqCst);
     drop(writer);
-    assert_eq!(
-        observed
-            .recv_timeout(std::time::Duration::from_secs(5))
-            .unwrap(),
-        80
-    );
+    assert_eq!(observed.recv_timeout(Duration::from_secs(5)).unwrap(), 80);
     let token = worker.join().unwrap().unwrap();
     assert_eq!(
         store

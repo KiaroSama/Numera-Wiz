@@ -9,13 +9,33 @@ const PROJECT: &str = "10000000-0000-4000-8000-000000000001";
 const PARENT_BIN: &str = "10000000-0000-4000-8000-000000000002";
 
 #[derive(Default)]
-struct Capture(Mutex<Option<(Request, Reply)>>);
+struct Capture {
+    request: Mutex<Option<(Request, Reply)>>,
+    credential: Mutex<Option<(Request, Reply)>>,
+    native_owner: bool,
+}
 
 impl CommandClient for Capture {
     fn send(&self, request: Request, reply: Reply) {
-        let mut pending = self.0.lock().unwrap();
+        assert!(!credential_issuance(&request.command.id));
+        let mut pending = self.request.lock().unwrap();
         assert!(pending.is_none(), "Expected at most one owner request");
         *pending = Some((request, reply));
+    }
+
+    fn supports_native_owner_access(&self) -> bool {
+        self.native_owner
+    }
+
+    fn deliver_credential_file(&self, request: Request, reply: Reply) {
+        assert!(self.native_owner);
+        assert!(
+            self.credential
+                .lock()
+                .unwrap()
+                .replace((request, reply))
+                .is_none()
+        );
     }
 
     fn choose_media(&self, _: Reply) {
@@ -36,7 +56,7 @@ impl CommandClient for Capture {
 impl Capture {
     fn take(&self, id: &str) -> (Request, Reply) {
         let (request, reply) = self
-            .0
+            .request
             .lock()
             .unwrap()
             .take()
@@ -52,7 +72,7 @@ impl Capture {
     }
 
     fn is_empty(&self) -> bool {
-        self.0.lock().unwrap().is_none()
+        self.request.lock().unwrap().is_none() && self.credential.lock().unwrap().is_none()
     }
 }
 
@@ -201,4 +221,116 @@ pub(super) fn commands_from_projects_review_and_retry_canonical_requests() {
         json!({"result": {"revision": "42"}, "receipt_id": "receipt-bin-add"})
     );
     assert!(app.request_idle() && port.is_empty() && app.projects.active);
+    native_owner_protected_actions();
+}
+
+fn native_owner_protected_actions() {
+    let ctx = egui::Context::default();
+    let port = Arc::new(Capture {
+        native_owner: true,
+        ..Default::default()
+    });
+    let mut app = WizApp::with_context(&ctx, port.clone(), "native-access-controller".into());
+    port.complete("assets.list", empty_page("assets.summary.v1"));
+    app.receive(&ctx);
+    port.complete("jobs.list", empty_page("jobs.summary.v1"));
+    app.receive(&ctx);
+    app.open_commands(&ctx);
+    let ids = [
+        "access.credentials.issue",
+        "access.tokens.issue",
+        "access.replay_scope.create",
+    ];
+    let rows: Vec<_> = ids
+        .iter()
+        .map(|id| commands::descriptor(id).unwrap().catalog_entry())
+        .collect();
+    port.complete("commands.list", json!({"commands":rows}));
+    app.receive(&ctx);
+    assert_eq!(app.command_workspace.catalog.len(), ids.len());
+
+    for (id, params, outcome) in [
+        (ids[0], json!({"profile":"agent"}), "cancel"),
+        (ids[0], json!({"profile":"agent"}), "unconfirmed"),
+        (
+            ids[1],
+            json!({"for_access_profile":"agent","port":43800}),
+            "saved",
+        ),
+    ] {
+        app.select_command(id.into(), &ctx);
+        port.complete("commands.schema", json!(commands::descriptor(id).unwrap()));
+        app.receive(&ctx);
+        app.command_workspace.params = params.to_string();
+        app.review_command().unwrap();
+        assert!(
+            port.is_empty(),
+            "Review cannot open delivery or issue a credential"
+        );
+        app.submit_command(&ctx);
+        assert!(port.request.lock().unwrap().is_none());
+        let (request, reply) = port.credential.lock().unwrap().take().unwrap();
+        assert_eq!(request.command.id, id);
+        assert_eq!(request.params, params);
+        assert!(request.idempotency_key.is_none() && request.replay_scope.is_none());
+        let secret = "untrusted-result-must-stay-hidden";
+        match outcome {
+            "cancel" => reply(Ok(Response::error(
+                &request.request_id,
+                nw_domain::DomainError::new("CANCELLED", secret),
+            ))),
+            "unconfirmed" => reply(Err(secret.into())),
+            "saved" => reply(Ok(Response::success(
+                &request.request_id,
+                json!({
+                    "file":"/fixture/credential.token", "token_id":"a".repeat(64),
+                    "bearer":secret, "profile":{"unexpected":secret},
+                }),
+            ))),
+            _ => unreachable!(),
+        }
+        app.receive(&ctx);
+        app.retry_pending(&ctx);
+        assert!(app.request_idle() && port.is_empty());
+        assert!(!app.error.as_deref().unwrap_or_default().contains(secret));
+        assert!(!app.command_workspace.result.contains(secret));
+        if outcome == "saved" {
+            let metadata: Value = serde_json::from_str(&app.command_workspace.result).unwrap();
+            assert_eq!(
+                metadata["result"],
+                json!({"file":"/fixture/credential.token","token_id":"a".repeat(64)})
+            );
+        } else {
+            assert!(app.command_workspace.result.is_empty());
+        }
+    }
+
+    let explicit = ids[2];
+    app.scope = Some("automatic-editor-scope".into());
+    app.select_command(explicit.into(), &ctx);
+    port.complete(
+        "commands.schema",
+        json!(commands::descriptor(explicit).unwrap()),
+    );
+    app.receive(&ctx);
+    app.review_command().unwrap();
+    app.submit_command(&ctx);
+    let request = port.complete(
+        explicit,
+        json!({"replay_scope":"explicit-owner-scope","expires_in_seconds":604800}),
+    );
+    assert_eq!(request.params, json!({}));
+    assert!(
+        request.project.is_none()
+            && request.idempotency_key.is_none()
+            && request.replay_scope.is_none()
+    );
+    app.receive(&ctx);
+    assert!(
+        app.command_workspace
+            .result
+            .contains("explicit-owner-scope")
+    );
+    assert_eq!(app.scope.as_deref(), Some("automatic-editor-scope"));
+    assert!(app.request_idle() && port.is_empty());
 }

@@ -17,6 +17,9 @@ pub(crate) mod packaged_nvenc;
 
 pub(crate) const FILE: &str = "owner-qualification-inputs.json";
 pub(crate) const MAX_INPUT_BYTES: usize = 16 * 1024;
+const MAX_FIXTURE_MANIFEST_BYTES: usize = 128 * 1024;
+pub(crate) const DESKTOP_CPU_CASE: &str = "application_desktop_startup_cpu_baseline";
+pub(crate) const DESKTOP_CPU_INPUT: &str = "desktop_startup_cpu_baseline";
 pub(crate) const CPU_CASE: &str = "application_cpu_only_reference";
 pub(crate) const GPU_REJECTION_CASE: &str = "application_gpu_required_rejection";
 pub(crate) const GPU_REJECTION_INPUT: &str = "gpu_required_rejection";
@@ -37,6 +40,7 @@ enum Preparation {
     ExpandedNvdec,
     CompactNvdec,
     CompactWithNvenc,
+    DesktopCpuV1,
 }
 
 pub(crate) fn cpu_settings() -> Value {
@@ -70,6 +74,15 @@ fn selected<'a>(rows: &'a [Value], id: &str) -> Result<&'a Value> {
 }
 
 fn product_case<'a>(policy: &'a Value, case_id: &str, backend: &str) -> Result<&'a Value> {
+    product_case_for_surface(policy, case_id, "cli", backend)
+}
+
+fn product_case_for_surface<'a>(
+    policy: &'a Value,
+    case_id: &str,
+    surface: &str,
+    backend: &str,
+) -> Result<&'a Value> {
     let cases = policy["cases"]
         .as_array()
         .context("Expected source-owned product cases")?;
@@ -80,7 +93,7 @@ fn product_case<'a>(policy: &'a Value, case_id: &str, backend: &str) -> Result<&
             && case["required"] == true
             && case["suite"] == "owner-gpu-qualification"
             && case["platform"] == "windows-x64"
-            && case["surface"] == "cli"
+            && case["surface"] == surface
             && case["backend"] == backend
             && case["scope"] == "packaged_application",
         "The input recipe does not match the source-owned product case"
@@ -134,6 +147,14 @@ pub(crate) fn cpu_policy_identity() -> Result<Value> {
 }
 
 pub(crate) fn build(candidate: &Value, bundle: &Value, fixtures: &Value) -> Result<Value> {
+    build_preparation(candidate, bundle, fixtures, Preparation::DesktopCpuV1)
+}
+
+pub(crate) fn build_nvenc_preparation(
+    candidate: &Value,
+    bundle: &Value,
+    fixtures: &Value,
+) -> Result<Value> {
     build_preparation(candidate, bundle, fixtures, Preparation::CompactWithNvenc)
 }
 
@@ -183,7 +204,9 @@ fn build_preparation(
     let (cases, compact) = match preparation {
         Preparation::Legacy => (&cases[..0], false),
         Preparation::ExpandedNvdec => (&cases[..4], false),
-        Preparation::CompactNvdec | Preparation::CompactWithNvenc => (cases.as_slice(), true),
+        Preparation::CompactNvdec | Preparation::CompactWithNvenc | Preparation::DesktopCpuV1 => {
+            (cases.as_slice(), true)
+        }
     };
     if !cases.is_empty() {
         let inputs = packaged_nvdec::prepare(
@@ -202,7 +225,10 @@ fn build_preparation(
     if compact {
         document[NVDEC_RECIPE_VERSION] = json!(2);
     }
-    if matches!(preparation, Preparation::CompactWithNvenc) {
+    if matches!(
+        preparation,
+        Preparation::CompactWithNvenc | Preparation::DesktopCpuV1
+    ) {
         let cpu = &document["cpu_reference"]["input"];
         let nvenc = packaged_nvenc::prepare(&policy, &cpu["identities"], &cpu["fixture"])?;
         document["unresolved_product_input_ids"]
@@ -211,9 +237,61 @@ fn build_preparation(
             .retain(|case| case != packaged_nvenc::CASE);
         document[packaged_nvenc::INPUT] = nvenc;
     }
+    if matches!(preparation, Preparation::DesktopCpuV1) {
+        let prepared = desktop_cpu_input(&document, &policy)?;
+        document[DESKTOP_CPU_INPUT] = prepared;
+        document["unresolved_product_input_ids"]
+            .as_array_mut()
+            .context("Missing unresolved owner case IDs")?
+            .retain(|case| case != DESKTOP_CPU_CASE);
+    }
     document["product_plan_preparation"] = product_plan_preparation(&document, &policy, cases)?;
     document[NATIVE_FRAME_INPUT] = native_frame_input(&document)?;
     Ok(document)
+}
+
+fn desktop_cpu_input(document: &Value, policy: &Value) -> Result<Value> {
+    let product = product_case_for_surface(policy, DESKTOP_CPU_CASE, "native-gui", "software")?;
+    let window = &document["supplemental_native_window"];
+    let cpu = &document["cpu_reference"];
+    let identities = &window["input"]["identities"];
+    ensure!(
+        window["id"] == NATIVE_SUPPLEMENT
+            && cpu["input"]["policy"]["id"] == CPU_CASE
+            && identities == &cpu["input"]["identities"],
+        "The desktop baseline leaves must use the exact packaged candidate"
+    );
+    let member = |row: &Value, case: &str| -> Result<Value> {
+        let input = &row["input"];
+        ensure!(
+            row["status"] == "owner_run_pending"
+                && row["input_sha256"] == sha256(&serde_json::to_vec(input)?)
+                && input["recipe"].is_object(),
+            "The desktop baseline leaf must bind its exact input and recipe"
+        );
+        Ok(json!({
+            "case_id": case,
+            "input_sha256": row["input_sha256"],
+            "recipe_sha256": sha256(&serde_json::to_vec(&input["recipe"])?),
+        }))
+    };
+    let input = json!({
+        "identities_sha256": sha256(&serde_json::to_vec(identities)?),
+        "policy": product,
+        "recipe": {
+            "schema_version": 1,
+            "owner_preflight_schema_version": 2,
+            "distinct_private_owner_roots": true,
+            "native_window": member(window, NATIVE_SUPPLEMENT)?,
+            "cpu_reference": member(cpu, CPU_CASE)?,
+        }
+    });
+    Ok(json!({
+        "id": DESKTOP_CPU_CASE,
+        "input": input,
+        "input_sha256": sha256(&serde_json::to_vec(&input)?),
+        "status": "owner_run_pending",
+    }))
 }
 
 fn native_frame_input(document: &Value) -> Result<Value> {
@@ -261,6 +339,9 @@ fn product_plan_preparation(
             prepared,
             Some(packaged_nvenc::recipe()),
         ));
+    }
+    if let Some(prepared) = document.get(DESKTOP_CPU_INPUT) {
+        entries.push((&prepared["input"]["policy"], prepared, None));
     }
     let mut recipes = BTreeMap::new();
     let mut prepared_cases = Vec::new();
@@ -417,7 +498,10 @@ fn read_file(path: &Path, maximum: u64) -> Result<Vec<u8>> {
 
 pub(crate) fn authenticate(root: &Path, candidate: &Value, bundle: &Value) -> Result<Value> {
     let input = read_file(&root.join(FILE), MAX_INPUT_BYTES as u64)?;
-    let fixtures = read_file(&root.join("fixtures/decode-fixtures.json"), 128 * 1024)?;
+    let fixtures = read_file(
+        &root.join("fixtures/decode-fixtures.json"),
+        MAX_FIXTURE_MANIFEST_BYTES as u64,
+    )?;
     verify(candidate, bundle, &fixtures, &input)
 }
 
@@ -428,6 +512,13 @@ pub(crate) fn verify(
     input: &[u8],
 ) -> Result<Value> {
     ensure!(
+        !input.is_empty()
+            && input.len() <= MAX_INPUT_BYTES
+            && !fixtures.is_empty()
+            && fixtures.len() <= MAX_FIXTURE_MANIFEST_BYTES,
+        "Protected owner inputs or fixture corpus exceed their byte limits"
+    );
+    ensure!(
         bundle["owner_case_inputs_sha256"] == sha256(input)
             && bundle["decode_fixtures_sha256"] == sha256(fixtures),
         "The protected case inputs or fixture corpus differ from the preflight manifest"
@@ -435,8 +526,11 @@ pub(crate) fn verify(
     let document = decode_json(input)?;
     let fixtures = decode_json(fixtures)?;
     let expected = if document.get("product_plan_preparation").is_some() {
-        let mut expected = if document.get(packaged_nvenc::INPUT).is_some() {
+        let current = document.get(DESKTOP_CPU_INPUT).is_some();
+        let mut expected = if current {
             build(candidate, bundle, &fixtures)?
+        } else if document.get(packaged_nvenc::INPUT).is_some() {
+            build_nvenc_preparation(candidate, bundle, &fixtures)?
         } else if document.get(NVDEC_RECIPE_VERSION).is_some() {
             build_compact_preparation(candidate, bundle, &fixtures)?
         } else if document.get(NVDEC_INPUTS).is_some() {
@@ -444,7 +538,7 @@ pub(crate) fn verify(
         } else {
             build_legacy_preparation(candidate, bundle, &fixtures)?
         };
-        if document.get(NATIVE_FRAME_INPUT).is_none() {
+        if !current && document.get(NATIVE_FRAME_INPUT).is_none() {
             expected
                 .as_object_mut()
                 .context("Expected protected case inputs")?

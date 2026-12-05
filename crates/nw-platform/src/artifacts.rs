@@ -16,20 +16,28 @@ fn changed() -> DomainError {
         "Published artifact physical identity or verified bytes changed",
     )
 }
-/// The temporary fixed-size hash index is built while checking the complete digest.
-/// It uses at most 64 MiB of disk for the 256 GiB admitted file bound, not RAM.
-/// Every returned block must match that index; a changed file never supplies new bytes.
-pub struct ArtifactReader {
+/// A held publication whose complete SHA-256 and length matched the recorded identity.
+pub struct VerifiedArtifact {
     public: SourceStamp,
     proof: SourceStamp,
     file: File,
-    index: tempfile::NamedTempFile,
     bytes: u64,
     cancel: CancellationToken,
     deadline: Instant,
 }
-impl ArtifactReader {
-    pub fn open(
+
+impl VerifiedArtifact {
+    pub fn verify(
+        identity: &FileIdentity,
+        proof_path: &Path,
+        cancel: CancellationToken,
+    ) -> Result<Self> {
+        let mut source = Self::capture(identity, proof_path, cancel)?;
+        source.verify_bytes(&identity.sha256, None)?;
+        Ok(source)
+    }
+
+    fn capture(
         identity: &FileIdentity,
         proof_path: &Path,
         cancel: CancellationToken,
@@ -51,48 +59,51 @@ impl ArtifactReader {
         if file.metadata().map_err(files::io_error)?.len() != bytes {
             return Err(changed());
         }
-        let parent = proof_path.parent().ok_or_else(changed)?;
-        let index = tempfile::NamedTempFile::new_in(parent).map_err(files::io_error)?;
-        let mut reader = Self {
+        Ok(Self {
             public,
             proof,
             file,
-            index,
             bytes,
             cancel,
             deadline: Instant::now() + Duration::from_secs(120),
-        };
+        })
+    }
+
+    fn verify_bytes(&mut self, sha256: &str, mut index: Option<&mut File>) -> Result<()> {
         let mut buffer = vec![0; ARTIFACT_CHUNK_BYTES];
         let mut full = Sha256::new();
         let mut offset = 0u64;
-        while offset < bytes {
-            reader.check()?;
-            let n = ((bytes - offset).min(ARTIFACT_CHUNK_BYTES as u64)) as usize;
-            reader
-                .file
+        while offset < self.bytes {
+            self.check()?;
+            let n = ((self.bytes - offset).min(ARTIFACT_CHUNK_BYTES as u64)) as usize;
+            self.file
                 .read_exact(&mut buffer[..n])
                 .map_err(|_| changed())?;
             full.update(&buffer[..n]);
-            reader
-                .index
-                .write_all(&Sha256::digest(&buffer[..n]))
-                .map_err(files::io_error)?;
+            if let Some(file) = index.as_mut() {
+                file.write_all(&Sha256::digest(&buffer[..n]))
+                    .map_err(files::io_error)?;
+            }
             offset += n as u64;
         }
         let mut extra = [0u8; 1];
-        if reader.file.read(&mut extra).map_err(files::io_error)? != 0
-            || hex::encode(full.finalize()) != identity.sha256
+        if self.file.read(&mut extra).map_err(files::io_error)? != 0
+            || hex::encode(full.finalize()) != sha256
         {
             return Err(changed());
         }
-        reader.index.flush().map_err(files::io_error)?;
-        reader.check()?;
-        Ok(reader)
+        if let Some(file) = index {
+            file.flush().map_err(files::io_error)?;
+        }
+        self.check()
     }
+
     pub fn bytes(&self) -> u64 {
         self.bytes
     }
-    pub fn check(&self) -> Result<()> {
+
+    /// Check cancellation and the reader deadline while waiting for authority.
+    pub fn check_budget(&self) -> Result<()> {
         if self.cancel.is_cancelled() {
             return Err(DomainError::new("CANCELLED", "Artifact transfer cancelled"));
         }
@@ -102,14 +113,52 @@ impl ArtifactReader {
                 "Artifact transfer exceeded its 120 second deadline",
             ));
         }
+        Ok(())
+    }
+    pub fn check(&self) -> Result<()> {
+        self.check_budget()?;
         self.public.revalidate().map_err(|_| changed())?;
         self.proof.revalidate().map_err(|_| changed())?;
         Ok(())
     }
+}
+
+/// Each delivered block must match the scan's private digest index.
+/// The 256 GiB file limit bounds the index to 64 MiB of temporary disk.
+pub struct ArtifactReader {
+    source: VerifiedArtifact,
+    index: tempfile::NamedTempFile,
+}
+
+impl ArtifactReader {
+    pub fn open(
+        identity: &FileIdentity,
+        proof_path: &Path,
+        cancel: CancellationToken,
+    ) -> Result<Self> {
+        let mut source = VerifiedArtifact::capture(identity, proof_path, cancel)?;
+        let parent = proof_path.parent().ok_or_else(changed)?;
+        let mut index = tempfile::NamedTempFile::new_in(parent).map_err(files::io_error)?;
+        source.verify_bytes(&identity.sha256, Some(index.as_file_mut()))?;
+        Ok(Self { source, index })
+    }
+
+    pub fn bytes(&self) -> u64 {
+        self.source.bytes()
+    }
+
+    pub fn check_budget(&self) -> Result<()> {
+        self.source.check_budget()
+    }
+
+    pub fn check(&self) -> Result<()> {
+        self.source.check()
+    }
+
     pub fn read_range(&mut self, offset: u64, length: usize) -> Result<Vec<u8>> {
         if length == 0
             || length > ARTIFACT_CHUNK_BYTES
-            || offset > self.bytes
+            || offset > self.source.bytes
             || offset.checked_add(length as u64).is_none()
         {
             return Err(DomainError::new(
@@ -118,7 +167,7 @@ impl ArtifactReader {
             ));
         }
         self.check()?;
-        let end = self.bytes.min(offset + length as u64);
+        let end = self.source.bytes.min(offset + length as u64);
         let mut position = offset;
         let mut result = Vec::with_capacity((end - offset) as usize);
         let mut buffer = vec![0; ARTIFACT_CHUNK_BYTES];
@@ -126,7 +175,7 @@ impl ArtifactReader {
             self.check()?;
             let block = position / ARTIFACT_CHUNK_BYTES as u64;
             let start = block * ARTIFACT_CHUNK_BYTES as u64;
-            let n = ((self.bytes - start).min(ARTIFACT_CHUNK_BYTES as u64)) as usize;
+            let n = ((self.source.bytes - start).min(ARTIFACT_CHUNK_BYTES as u64)) as usize;
             let mut digest = [0u8; 32];
             self.index
                 .as_file_mut()
@@ -136,10 +185,12 @@ impl ArtifactReader {
                 .as_file_mut()
                 .read_exact(&mut digest)
                 .map_err(files::io_error)?;
-            self.file
+            self.source
+                .file
                 .seek(SeekFrom::Start(start))
                 .map_err(files::io_error)?;
-            self.file
+            self.source
+                .file
                 .read_exact(&mut buffer[..n])
                 .map_err(|_| changed())?;
             let actual: [u8; 32] = Sha256::digest(&buffer[..n]).into();

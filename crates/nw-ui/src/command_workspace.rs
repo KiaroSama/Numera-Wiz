@@ -27,6 +27,7 @@ type PendingSave = Arc<Mutex<Option<Result<String, String>>>>;
 #[derive(Default)]
 pub(super) struct CommandWorkspace {
     pub(super) open: bool,
+    native_owner_access: bool,
     catalog: Vec<CommandRow>,
     filter: String,
     selected: Option<String>,
@@ -42,12 +43,12 @@ pub(super) struct CommandWorkspace {
     pending_save: Option<PendingSave>,
 }
 
-fn in_workspace(id: &str) -> bool {
-    // Credential issuers use local protected delivery; scope bootstrap is automatic.
-    !matches!(
-        id,
-        "access.credentials.issue" | "access.tokens.issue" | "access.replay_scope.create"
-    )
+fn credential_issuance(id: &str) -> bool {
+    matches!(id, "access.credentials.issue" | "access.tokens.issue")
+}
+
+fn in_workspace(id: &str, native_owner_access: bool) -> bool {
+    native_owner_access || !(credential_issuance(id) || id == "access.replay_scope.create")
 }
 
 fn required_text<'a>(value: &'a Value, key: &str) -> Result<&'a str, String> {
@@ -64,7 +65,7 @@ impl CommandWorkspace {
         let mut catalog = Vec::new();
         for command in commands {
             let id = required_text(command, "id")?;
-            if in_workspace(id) {
+            if in_workspace(id, self.native_owner_access) {
                 catalog.push(CommandRow {
                     id: id.into(),
                     label: required_text(command, "label")?.into(),
@@ -78,7 +79,8 @@ impl CommandWorkspace {
 
     pub(super) fn accept_schema(&mut self, result: Value) -> Result<(), String> {
         let descriptor: Descriptor = serde_json::from_value(result).map_err(|e| e.to_string())?;
-        if self.selected.as_deref() != Some(descriptor.id.as_str()) || !in_workspace(&descriptor.id)
+        if self.selected.as_deref() != Some(descriptor.id.as_str())
+            || !in_workspace(&descriptor.id, self.native_owner_access)
         {
             return Err("Command schema does not match the selected operation".into());
         }
@@ -102,6 +104,57 @@ impl CommandWorkspace {
         }
         let message = json!({"result": result, "receipt_id": receipt});
         self.result = serde_json::to_string_pretty(&message).expect("JSON value serializes");
+    }
+
+    pub(super) fn accept_credential_result(
+        &mut self,
+        id: &str,
+        response: Result<nw_domain::commands::Response, String>,
+    ) -> Result<(), String> {
+        const UNCONFIRMED: &str = "Credential file delivery could not be confirmed.";
+        let response = response.map_err(|_| UNCONFIRMED.to_owned())?;
+        if response.request_id != id || response.receipt_id.is_some() {
+            return Err(UNCONFIRMED.into());
+        }
+        if !response.ok {
+            let message = match response.error.as_ref().map(|error| error.code.as_str()) {
+                Some("CANCELLED") => "Credential file selection cancelled.",
+                Some("OUTPUT_COLLISION") => "That file already exists. No credential was issued.",
+                Some("PERMISSION_DENIED") => {
+                    "Credential file delivery requires native owner access."
+                }
+                Some("CREDENTIAL_DELIVERY_FAILED") => match response.error.as_ref() {
+                    Some(error)
+                        if error.message
+                            == "Token file publication failed; the issued token was revoked" =>
+                    {
+                        "Credential file publication failed. The issued credential was revoked."
+                    }
+                    _ => "Credential file publication failed. Revocation could not be confirmed.",
+                },
+                _ => UNCONFIRMED,
+            };
+            return Err(message.into());
+        }
+        let result = response.result.ok_or(UNCONFIRMED)?;
+        let file = result["file"]
+            .as_str()
+            .filter(|path| !path.is_empty())
+            .ok_or(UNCONFIRMED)?;
+        let token_id = result["token_id"]
+            .as_str()
+            .filter(|id| {
+                id.len() == 64
+                    && id
+                        .bytes()
+                        .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+            })
+            .ok_or(UNCONFIRMED)?;
+        self.result = serde_json::to_string_pretty(&json!({
+            "result": {"file": file, "token_id": token_id}
+        }))
+        .map_err(|_| UNCONFIRMED.to_owned())?;
+        Ok(())
     }
 
     pub(super) fn saving(&self) -> bool {
@@ -224,6 +277,7 @@ impl WizApp {
             self.stop_project_playback();
             self.command_workspace = CommandWorkspace {
                 open: true,
+                native_owner_access: self.client.supports_native_owner_access(),
                 ..Default::default()
             };
             self.query("commands.list", json!({}), Action::CommandCatalog, ctx);
@@ -288,7 +342,15 @@ impl WizApp {
             self.command_workspace.result.clear();
             self.command_workspace.document = None;
             self.command_workspace.document_notice = None;
-            if review.durable {
+            if !in_workspace(
+                &review.request.command.id,
+                self.command_workspace.native_owner_access,
+            ) {
+                return;
+            }
+            if credential_issuance(&review.request.command.id) {
+                self.dispatch(review.request, Action::CommandCredential, ctx);
+            } else if review.durable {
                 self.dispatch_mutation(review.request, Action::CommandOutput, ctx);
             } else {
                 self.dispatch(review.request, Action::CommandOutput, ctx);
@@ -331,8 +393,13 @@ impl WizApp {
                     } else if let Some(review) = &self.command_workspace.review {
                         ui.strong("Canonical request");
                         text_panel(ui, "command-review", &review.text);
+                        let submit = if credential_issuance(&review.request.command.id) {
+                            "Choose private credential file…"
+                        } else {
+                            "Send reviewed request"
+                        };
                         ui.horizontal(|ui| {
-                            if ui.button("Send reviewed request").clicked() {
+                            if ui.button(submit).clicked() {
                                 self.submit_command(ui.ctx());
                             }
                             if ui.button("Back to parameters").clicked() {
@@ -400,7 +467,7 @@ mod tests {
         workspace.accept_catalog(json!({"commands": rows})).unwrap();
         for descriptor in descriptors {
             let available = workspace.catalog.iter().any(|row| row.id == descriptor.id);
-            if in_workspace(&descriptor.id) {
+            if in_workspace(&descriptor.id, false) {
                 assert!(available, "Missing {}", descriptor.id);
                 workspace.selected = Some(descriptor.id.clone());
                 workspace.accept_schema(json!(descriptor)).unwrap();

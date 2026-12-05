@@ -215,7 +215,7 @@ runs:
           [[ "$bundle_attempt" =~ ^[1-9][0-9]{0,9}$ ]]
           printf 'manifest_artifact=%s\npreflight_bundle_artifact=%s\npreflight_bundle_sha256=%s\npreflight_bundle_attempt=%s\n' \
             "$manifest_artifact" "$bundle_artifact" "$bundle_sha" "$bundle_attempt" >> "$GITHUB_OUTPUT"
-          if [[ -n "${OWNER_LIFECYCLE_SHA256:-}$cpu_sha" ]]; then
+          if [[ -n "${OWNER_LIFECYCLE_SHA256:-}" || -n "$cpu_sha" || -n "${OWNER_NVDEC_OBSERVATION:-}" ]]; then
             bundle_job=$(protected_preflight_job "$bundle_artifact" "$bundle_attempt" "$bundle_sha")
             job_id=$(jq -er '.id | tostring | select(test("^[1-9][0-9]{0,19}$"))' <<< "$bundle_job")
             printf 'preflight_bundle_job_id=%s\n' "$job_id" >> "$GITHUB_OUTPUT"
@@ -411,11 +411,21 @@ runs:
           receipt="$work/receipt/owner-preflight-receipt.json"
           read_blob "$path/owner-preflight-receipt.json" "$receipt" 16384 "$OWNER_RECEIPT_SHA256"
           report_sha=$(jq -er --arg candidate "$candidate" '
-            select(.schema_version == 1 and .scope == "owner_nvenc_nvdec_preflight"
+            def canonical_invocation:
+              strings | select(length == 32) | test("^[0-9a-f]{12}4[0-9a-f]{3}[89ab][0-9a-f]{15}$");
+            select((.schema_version == 1 and (has("invocation_id") | not)
+                or .schema_version == 2 and (.invocation_id | canonical_invocation))
+              and .scope == "owner_nvenc_nvdec_preflight"
               and .candidate_sha256 == $candidate and .report.name == "owner-preflight.json")
             | .report.sha256 | strings | select(test("^[0-9a-f]{64}$"))
           ' "$receipt")
           read_blob "$path/owner-preflight.json" "$work/receipt/owner-preflight.json" 262144 "$report_sha"
+          jq -e --slurpfile receipt "$receipt" '
+            .schema_version == $receipt[0].schema_version
+            and (if .schema_version == 2 then .invocation_id == $receipt[0].invocation_id
+                 else (has("invocation_id") | not) end)
+          ' "$work/receipt/owner-preflight.json" >/dev/null ||
+            fail 'The reviewed preflight report and receipt versions or invocations differ.'
           if [[ -n "${OWNER_DESKTOP_CPU_OBSERVATION_SHA256:-}" ]]; then
             fetch_desktop_cpu_observation "$candidate" "$work/receipt" \
               "$OWNER_DESKTOP_CPU_OBSERVATION_SHA256" "$cpu_sha"
@@ -498,16 +508,11 @@ runs:
                   . as $case |
                   (.input_sha256 | hash) and ($policy.cases[] | select(.id == $case.id)
                     | .input_sha256 == $case.input_sha256 and .scope == $case.scope)
-                  and if .status == "supported_and_passed" then
-                    (.assertions | type == "array" and length > 0 and length <= 64 and all(.[]; text))
-                      and (.command_plan_sha256 | hash)
-                      and (.samples | (.elapsed_ms | nonnegative_integer)
-                        and (.peak_rss_bytes | nonnegative_integer) and (.peak_vram_bytes | nonnegative_integer))
-                  else
-                    (.status == "unavailable_on_this_device" or .status == "not_run")
-                      and ($policy.cases[] | select(.id == $case.id) | .required == false)
-                      and (.reason | text)
-                  end))
+                  and .status == "supported_and_passed"
+                  and (.assertions | type == "array" and length > 0 and length <= 64 and all(.[]; text))
+                  and (.command_plan_sha256 | hash)
+                  and (.samples | (.elapsed_ms | nonnegative_integer)
+                    and (.peak_rss_bytes | nonnegative_integer) and (.peak_vram_bytes | nonnegative_integer))))
               and (.attachments | type == "array" and length <= 8
                 and all(.[]; (.name | attachment_name) and (.sha256 | hash))
                 and (map(.name) | length == (unique | length))))

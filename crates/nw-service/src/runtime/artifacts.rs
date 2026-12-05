@@ -1,18 +1,18 @@
 //! Published bytes use a current job-read purpose, independently of output roots.
-use super::*;
+use super::{media::lock_media_mutation, *};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use nw_domain::artifacts::{ARTIFACT_CHUNK_BYTES, ArtifactChunk, ArtifactManifest, ChunkInput};
 use nw_domain::media_execution::{MediaArtifactState, StoredJob};
-use nw_platform::artifacts::ArtifactReader;
+use nw_platform::artifacts::{ArtifactReader, VerifiedArtifact};
 use tokio::sync::OwnedSemaphorePermit;
 
 pub struct ArtifactTransfer {
     service: Arc<Service>,
     context: Context,
     artifact_id: String,
-    command: String,
     publication: Publication,
     reader: ArtifactReader,
+    cancel: CancellationToken,
     _capacity: OwnedSemaphorePermit,
     _request: OwnedSemaphorePermit,
 }
@@ -24,18 +24,15 @@ impl ArtifactTransfer {
         &self.publication.identity.sha256
     }
     pub fn ensure_current(&self) -> Result<()> {
-        let _guard = self.service.mutation.lock().map_err(|_| lock_error())?;
-        let (_, publication) =
-            self.service
-                .artifact_authority(&self.context, &self.artifact_id, &self.command)?;
-        if publication.identity != self.publication.identity
-            || publication.proof != self.publication.proof
-        {
-            return Err(DomainError::new(
-                "ARTIFACT_CHANGED",
-                "Stored publication identity changed",
-            ));
-        }
+        let _guard = lock_media_mutation(&self.service.mutation, &self.cancel, || {
+            self.reader.check_budget()
+        })?;
+        let (_, publication) = self.service.artifact_authority(
+            &self.context,
+            &self.artifact_id,
+            "artifacts.read_chunk",
+        )?;
+        require_same_publication(&self.publication, &publication)?;
         self.reader.check()
     }
     pub fn read_range(&mut self, offset: u64, length: usize) -> Result<Vec<u8>> {
@@ -45,6 +42,27 @@ impl ArtifactTransfer {
         Ok(bytes)
     }
 }
+fn require_same_publication(opened: &Publication, current: &Publication) -> Result<()> {
+    if opened.identity != current.identity || opened.proof != current.proof {
+        return Err(DomainError::new(
+            "ARTIFACT_CHANGED",
+            "Stored publication identity changed",
+        ));
+    }
+    Ok(())
+}
+
+fn verification_error(error: DomainError) -> DomainError {
+    if error.code == "FILESYSTEM_ERROR" {
+        DomainError::new(
+            "ARTIFACT_UNAVAILABLE",
+            "Protected artifact verification could not be completed",
+        )
+    } else {
+        error
+    }
+}
+
 impl Service {
     fn artifact_authority(
         &self,
@@ -153,8 +171,9 @@ impl Service {
         artifact_id: &str,
         expected_sha256: Option<&str>,
         command: &str,
+        cancel: &CancellationToken,
     ) -> Result<Publication> {
-        let _guard = self.mutation.lock().map_err(|_| lock_error())?;
+        let _guard = lock_media_mutation(&self.mutation, cancel, || Ok(()))?;
         let (_, publication) = self.artifact_authority(context, artifact_id, command)?;
         if expected_sha256.is_some_and(|digest| digest != publication.identity.sha256) {
             return Err(DomainError::new(
@@ -171,12 +190,14 @@ impl Service {
         context: &Context,
         artifact_id: &str,
         expected_sha256: Option<&str>,
+        cancel: &CancellationToken,
     ) -> Result<u64> {
         let publication = self.publication_for_transfer(
             context,
             artifact_id,
             expected_sha256,
             "artifacts.read_chunk",
+            cancel,
         )?;
         nw_domain::artifacts::decimal(&publication.identity.bytes)
     }
@@ -188,22 +209,6 @@ impl Service {
         expected_sha256: Option<&str>,
         cancel: CancellationToken,
     ) -> Result<ArtifactTransfer> {
-        self.open_artifact_transfer(
-            context,
-            artifact_id,
-            expected_sha256,
-            cancel,
-            "artifacts.read_chunk",
-        )
-    }
-    fn open_artifact_transfer(
-        self: &Arc<Self>,
-        context: Context,
-        artifact_id: &str,
-        expected_sha256: Option<&str>,
-        cancel: CancellationToken,
-        command: &str,
-    ) -> Result<ArtifactTransfer> {
         let capacity = self.transfers.clone().try_acquire_owned().map_err(|_| {
             DomainError::new(
                 "RESOURCE_LIMIT",
@@ -214,27 +219,26 @@ impl Service {
             self.requests.clone().try_acquire_owned().map_err(|_| {
                 DomainError::new("RESOURCE_LIMIT", "Owner request capacity reached")
             })?;
-        let publication =
-            self.publication_for_transfer(&context, artifact_id, expected_sha256, command)?;
-        let reader =
-            ArtifactReader::open(&publication.identity, Path::new(&publication.proof), cancel)
-                .map_err(|error| {
-                    if error.code == "FILESYSTEM_ERROR" {
-                        DomainError::new(
-                            "ARTIFACT_UNAVAILABLE",
-                            "Artifact reader could not open its protected working index",
-                        )
-                    } else {
-                        error
-                    }
-                })?;
+        let publication = self.publication_for_transfer(
+            &context,
+            artifact_id,
+            expected_sha256,
+            "artifacts.read_chunk",
+            &cancel,
+        )?;
+        let reader = ArtifactReader::open(
+            &publication.identity,
+            Path::new(&publication.proof),
+            cancel.clone(),
+        )
+        .map_err(verification_error)?;
         let transfer = ArtifactTransfer {
             service: self.clone(),
             context,
             artifact_id: artifact_id.into(),
-            command: command.into(),
             publication,
             reader,
+            cancel,
             _capacity: capacity,
             _request: request,
         };
@@ -242,19 +246,29 @@ impl Service {
         Ok(transfer)
     }
     pub(super) fn artifact_manifest(
-        self: &Arc<Self>,
+        &self,
         context: &Context,
         id: &str,
         cancel: &CancellationToken,
     ) -> Result<ArtifactManifest> {
-        let transfer = self.open_artifact_transfer(
-            context.clone(),
-            id,
-            None,
+        let publication =
+            self.publication_for_transfer(context, id, None, "artifacts.manifest", cancel)?;
+        let _capacity = self.artifact_manifests.try_acquire().map_err(|_| {
+            DomainError::new(
+                "RESOURCE_LIMIT",
+                "Two artifact manifest verifications are already active",
+            )
+        })?;
+        let verified = VerifiedArtifact::verify(
+            &publication.identity,
+            Path::new(&publication.proof),
             cancel.clone(),
-            "artifacts.manifest",
-        )?;
-        let (job, _) = self.artifact_authority(context, id, "artifacts.manifest")?;
+        )
+        .map_err(verification_error)?;
+        let _guard = lock_media_mutation(&self.mutation, cancel, || verified.check_budget())?;
+        let (job, current) = self.artifact_authority(context, id, "artifacts.manifest")?;
+        require_same_publication(&publication, &current)?;
+        verified.check()?;
         let can_read = self
             .policy(context)?
             .as_ref()
@@ -270,8 +284,8 @@ impl Service {
             job_id: job.id().to_owned(),
             plan_id: job.plan_id().to_owned(),
             mime_type: "application/octet-stream".into(),
-            encoded_byte_count: transfer.bytes().to_string(),
-            sha256: transfer.sha256().into(),
+            encoded_byte_count: verified.bytes().to_string(),
+            sha256: publication.identity.sha256,
             availability: "retained_published_object".into(),
             expires_at: None,
             retrieval_methods: if can_read {
@@ -470,12 +484,13 @@ mod tests {
     #[tokio::test]
     async fn replaced_output_capacity_and_restart_do_not_invent_publication_identity() {
         let (root, service, context, id, identity, expected) = fixture().await;
+        let first_cancel = CancellationToken::new();
         let first = service
             .begin_artifact_transfer(
                 context.clone(),
                 &id,
                 Some(&identity.sha256),
-                CancellationToken::new(),
+                first_cancel.clone(),
             )
             .unwrap();
         let second = service
@@ -488,13 +503,13 @@ mod tests {
             .unwrap();
         assert_eq!(
             service
-                .artifact_transfer_size(&context, &id, Some(&identity.sha256))
+                .artifact_transfer_size(&context, &id, Some(&identity.sha256), &first_cancel)
                 .unwrap(),
             expected.len() as u64
         );
         assert_eq!(
             service
-                .artifact_transfer_size(&context, &id, Some("incorrect"))
+                .artifact_transfer_size(&context, &id, Some("incorrect"), &first_cancel)
                 .unwrap_err()
                 .code,
             "ARTIFACT_CHANGED"
@@ -507,8 +522,23 @@ mod tests {
                 .code,
             "RESOURCE_LIMIT"
         );
-        drop(first);
+        let request = || Request::query("artifacts.manifest", json!({"artifact_id":id}));
+        let manifest = service.dispatch(context.clone(), request()).await;
+        assert!(manifest.ok, "{manifest:?}");
+        let manifest = manifest.result.unwrap();
+        assert_eq!(manifest["sha256"], identity.sha256);
+        assert_eq!(manifest["encoded_byte_count"], identity.bytes);
+
         drop(second);
+        cancelled_transfers_release_capacity(&service, context.clone(), &id, first, first_cancel)
+            .await;
+
+        let mut changed = expected.clone();
+        changed[0] ^= 0xff;
+        std::fs::write(&identity.path, changed).unwrap();
+        let denied = service.dispatch(context.clone(), request()).await;
+        assert_eq!(denied.error.unwrap().code, "ARTIFACT_CHANGED");
+        std::fs::write(&identity.path, &expected).unwrap();
         drop(service);
         let service = Service::open(root.path().join("data"), None).await.unwrap();
         let mut transfer = service
@@ -540,6 +570,55 @@ mod tests {
                 .code,
             "ARTIFACT_CHANGED"
         );
+    }
+
+    async fn cancelled_transfers_release_capacity(
+        service: &Arc<Service>,
+        context: Context,
+        artifact_id: &str,
+        opened: ArtifactTransfer,
+        opened_cancel: CancellationToken,
+    ) {
+        let bound = std::time::Duration::from_secs(5);
+        let (holding, held) = tokio::sync::oneshot::channel();
+        let (release, released) = tokio::sync::oneshot::channel();
+        let owner = Arc::clone(service);
+        let holder = tokio::task::spawn_blocking(move || {
+            let _guard = owner.mutation.lock().unwrap();
+            let _ = holding.send(());
+            let _ = released.blocking_recv();
+        });
+        tokio::time::timeout(bound, held).await.unwrap().unwrap();
+
+        let checking = tokio::task::spawn_blocking(move || opened.ensure_current());
+        let opening_cancel = CancellationToken::new();
+        let worker_cancel = opening_cancel.clone();
+        let owner = Arc::clone(service);
+        let id = artifact_id.to_owned();
+        let opening = tokio::task::spawn_blocking(move || {
+            owner
+                .begin_artifact_transfer(context, &id, None, worker_cancel)
+                .map(drop)
+        });
+
+        let both_admitted = tokio::time::timeout(bound, async {
+            while service.transfers.available_permits() != 0 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await;
+        opened_cancel.cancel();
+        opening_cancel.cancel();
+        let stopped = tokio::time::timeout(bound, async { tokio::join!(checking, opening) }).await;
+        let free_while_held = service.transfers.available_permits();
+        let _ = release.send(());
+        holder.await.unwrap();
+
+        both_admitted.unwrap();
+        let (checking, opening) = stopped.unwrap();
+        assert_eq!(checking.unwrap().unwrap_err().code, "CANCELLED");
+        assert_eq!(opening.unwrap().unwrap_err().code, "CANCELLED");
+        assert_eq!(free_while_held, 2);
     }
 }
 

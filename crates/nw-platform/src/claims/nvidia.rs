@@ -17,6 +17,7 @@ use cancellation_fixture::{
 use nw_domain::{
     DomainError, Result, avc_export::NvidiaBinding, preview::nvdec, projects::validate_id,
 };
+use sha2::{Digest, Sha256};
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -204,12 +205,13 @@ impl NvidiaReservationRequest {
 }
 
 pub struct NvidiaReservation {
-    _guard: fs::File,
     directory: DirectoryStamp,
     marker: PathBuf,
     stamp: SourceStamp,
     record: Vec<u8>,
     scope: Scope,
+    // Keep the user-wide lock until the other retained handles have closed.
+    _guard: fs::File,
 }
 
 impl NvidiaReservation {
@@ -265,12 +267,12 @@ impl NvidiaReservation {
             ));
         }
         Ok(Self {
-            _guard: guard,
             directory,
             marker,
             stamp,
             record,
             scope,
+            _guard: guard,
         })
     }
 
@@ -354,9 +356,7 @@ impl NvidiaReservation {
                 "The native NVIDIA session has an incomplete closure receipt",
             ));
         }
-        self.recheck_marker()?;
-        fs::remove_file(&self.marker).map_err(uncertain)?;
-        Ok(match self.scope {
+        Ok(match self.remove_verified_marker()? {
             Scope::Encode {
                 job_id,
                 plan_sha256,
@@ -375,6 +375,25 @@ impl NvidiaReservation {
             }),
             Scope::CapabilityProbe { .. } => None,
         })
+    }
+
+    fn remove_verified_marker(self) -> Result<Scope> {
+        self.recheck_marker()?;
+        let object = self.stamp.object_identity().map_err(uncertain)?;
+        let digest = hex::encode(Sha256::digest(&self.record));
+        self.directory.revalidate().map_err(uncertain)?;
+        crate::generation_restoration::remove_windows(&self.marker, &object, &digest)
+            .map_err(uncertain)?;
+        // Windows can defer deletion until this retained marker handle closes.
+        drop(self.stamp);
+        self.directory.revalidate().map_err(uncertain)?;
+        match self.marker.symlink_metadata() {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(self.scope),
+            Err(error) => Err(uncertain(error)),
+            Ok(_) => Err(uncertain(
+                "NVIDIA reservation marker remains after verified deletion",
+            )),
+        }
     }
 
     fn recheck_marker(&self) -> Result<()> {

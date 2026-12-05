@@ -1,4 +1,5 @@
 //! Check the derived manifest without creating or importing hardware evidence.
+use super::{desktop_cpu_import::verify_pair, sha256};
 use crate::desktop_cpu_observation::{self as paired, Leaf};
 use anyhow::{Result, ensure};
 use serde_json::{Value, json};
@@ -114,15 +115,17 @@ pub(super) fn self_check() -> Result<()> {
     preflight["supplemental_native_window_input_sha256"] = input_window.clone();
     preflight["cpu_reference_input_sha256"] = input_cpu.clone();
     let verify = |manifest: &[u8], window: &[u8], preflight: &Value| {
-        super::desktop_cpu_import::verify_pair(
+        verify_pair(
             [manifest, window, &cpu_bytes],
             &hex::encode(Sha256::digest(manifest)),
             preflight,
+            None,
             60,
         )
     };
     let exact = encode(&window, &window_bytes, &input_window)?;
     verify(&exact, &window_bytes, &preflight)?;
+    check_invocation(&preflight, &window, &cpu, invocation)?;
     let mut wrong_device = preflight.clone();
     wrong_device["device_sha256"] = json!("9".repeat(64));
     let mut changed_member = composite.clone();
@@ -178,5 +181,99 @@ pub(super) fn self_check() -> Result<()> {
             && encode(&window, &wire(&window)?, &input_window).is_err(),
         "Derived desktop CPU observation accepted an unobserved native window"
     );
+    Ok(())
+}
+
+fn check_invocation(preflight: &Value, window: &Value, cpu: &Value, id: Uuid) -> Result<()> {
+    let another_id = Uuid::parse_str("2ffd6cf9ae2e4b729d52b6cfa487c1d6")?;
+    let bind = |id: Uuid| -> Result<(Value, Value, Value)> {
+        let report = wire(&json!({
+            "schema_version": 2,
+            "invocation_id": id.simple().to_string(),
+            "measured": "same test observation",
+        }))?;
+        let receipt = wire(&json!({
+            "schema_version": 2,
+            "invocation_id": id.simple().to_string(),
+            "report": { "bytes": report.len(), "sha256": sha256(&report) },
+        }))?;
+        let mut origin = preflight.clone();
+        let mut window = window.clone();
+        let mut cpu = cpu.clone();
+        for (parent, leaf, digest) in [
+            (
+                "owner_receipt_sha256",
+                "owner_preflight_receipt_sha256",
+                sha256(&receipt),
+            ),
+            (
+                "owner_report_sha256",
+                "owner_preflight_report_sha256",
+                sha256(&report),
+            ),
+        ] {
+            origin[parent] = json!(digest);
+            origin[leaf] = origin[parent].clone();
+            window[leaf] = origin[parent].clone();
+            cpu[leaf] = origin[parent].clone();
+        }
+        Ok((origin, window, cpu))
+    };
+    let (origin, window, cpu) = bind(id)?;
+    let (another_origin, _, another_cpu) = bind(another_id)?;
+    let window_bytes = wire(&window)?;
+    let cpu_bytes = wire(&cpu)?;
+    let encode = |id, cpu: &Value, cpu_bytes: &[u8]| {
+        paired::encode(
+            id,
+            &origin,
+            Leaf {
+                original: &window,
+                bytes: &window_bytes,
+                input_sha256: &origin["supplemental_native_window_input_sha256"],
+            },
+            Leaf {
+                original: cpu,
+                bytes: cpu_bytes,
+                input_sha256: &origin["cpu_reference_input_sha256"],
+            },
+        )
+    };
+    let verify = |manifest: &[u8], cpu: &[u8]| {
+        verify_pair(
+            [manifest, &window_bytes, cpu],
+            &sha256(manifest),
+            &origin,
+            Some(id),
+            60,
+        )
+    };
+    let exact = encode(id, &cpu, &cpu_bytes)?;
+    verify(&exact, &cpu_bytes)?;
+    ensure!(
+        origin["owner_report_sha256"] != another_origin["owner_report_sha256"]
+            && origin["owner_receipt_sha256"] != another_origin["owner_receipt_sha256"]
+            && verify(&encode(another_id, &cpu, &cpu_bytes)?, &cpu_bytes).is_err()
+            && verify(&exact, &wire(&another_cpu)?).is_err(),
+        "The desktop import accepted a rebound invocation or a leaf from another run"
+    );
+    for (epoch, accepted) in [(999, false), (1061, true), (1720, true), (1721, false)] {
+        let mut timed_cpu = cpu.clone();
+        timed_cpu["recorded_epoch_seconds"] = json!(epoch);
+        let bytes = wire(&timed_cpu)?;
+        let manifest = encode(id, &timed_cpu, &bytes)?;
+        ensure!(
+            verify(&manifest, &bytes).is_ok() == accepted
+                && verify_pair(
+                    [&manifest, &window_bytes, &bytes],
+                    &sha256(&manifest),
+                    &origin,
+                    None,
+                    60,
+                )
+                .is_err(),
+            "The desktop CPU deadline did not respect its authenticated recording window"
+        );
+    }
     Ok(())
 }

@@ -5,7 +5,7 @@ use super::{
 use crate::process::{
     SessionCharge, SessionOutput, SessionPolicy, SessionResult, StdoutMode,
     media_session::{OwnedChild, error, owned_child::OutputReader},
-    wddm_probe::{OUTPUT_LIMIT, ProbeIdentity, ProbeObservation, decode_reply},
+    wddm_probe::{OUTPUT_LIMIT, ProbeIdentity, ProbeObservation, ProbeVersion, decode_reply},
 };
 use nw_domain::{Result, avc_export::NvidiaDeviceId};
 use std::{
@@ -249,5 +249,5 @@ async fn read_reply(
     if stderr_bytes != 0 || bytes.len() > OUTPUT_LIMIT {
         return Err(error("WDDM_PROBE_UNAVAILABLE", "Unexpected worker output"));
     }
-    Ok(decode_reply(&bytes, &identity)?.observation)
+    Ok(decode_reply(&bytes, &identity, ProbeVersion::Budget)?.observation)
 }

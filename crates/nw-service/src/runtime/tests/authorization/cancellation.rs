@@ -76,4 +76,38 @@ pub(super) async fn verify_legacy_cancel_receipt(
             .unwrap()
             .is_none()
     );
+
+    let unknown = "cancel-unknown-authority";
+    let revoked = "cancel-revoked-authority";
+    for id in [unknown, revoked] {
+        let job = Job {
+            id: id.into(),
+            state: JobState::Running,
+            ..existing.clone()
+        };
+        service.store.put(&format!("job/{id}"), &job).unwrap();
+    }
+    service
+        .store
+        .put(
+            &format!("job-auth/{unknown}"),
+            &json!({"principal":[],"profile":null}),
+        )
+        .unwrap();
+    let watched =
+        [unknown, revoked, publishing.id.as_str()].map(|id| (id, CancellationToken::new()));
+    {
+        let mut tokens = service.cancellations.lock().unwrap();
+        for (id, token) in &watched {
+            tokens.insert((*id).to_owned(), token.clone());
+        }
+    }
+    assert_eq!(service.cancel_revoked().unwrap_err().code, "STORAGE_ERROR");
+    assert!(!watched[0].1.is_cancelled());
+    assert!(watched[1].1.is_cancelled());
+    assert!(!watched[2].1.is_cancelled());
+    let mut tokens = service.cancellations.lock().unwrap();
+    for (id, _) in watched {
+        tokens.remove(id);
+    }
 }

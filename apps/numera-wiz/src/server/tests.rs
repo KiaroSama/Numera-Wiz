@@ -41,7 +41,12 @@ pub(super) async fn actual_http_checks_host_origin_bearer_and_profile() {
         pairing: Mutex::new(HashMap::new()),
     });
     let listener_stop = CancellationToken::new();
-    let routes = router(owner.clone(), port, false, listener_stop.clone());
+    let routes = router(
+        owner.clone(),
+        port,
+        listener_stop.clone(),
+        Some(Arc::new(SyncMutex::new(Instant::now()))),
+    );
     let task = tokio::spawn(async move {
         axum::serve(listener, routes).await.unwrap();
     });
@@ -317,4 +322,96 @@ pub(super) async fn actual_http_checks_host_origin_bearer_and_profile() {
     task.abort();
     private_credential_self_release_preserves_admission_and_survivors().await;
     native_one_shot_lifecycle_uses_real_private_routes().await;
+}
+
+#[cfg(feature = "desktop")]
+async fn native_credential_delivery_retains_the_selected_task(
+    owner: &Owner,
+    root: &std::path::Path,
+) {
+    use crate::{client::NativeClient, desktop::credentials::Delivery};
+    use sha2::{Digest, Sha256};
+
+    let count = || {
+        owner
+            .service
+            .store
+            .rows::<Value>("credential/", 10000)
+            .unwrap()
+            .len()
+    };
+    let original = count();
+    let native = NativeClient::for_test_owner(owner.record.clone(), None, false).unwrap();
+    let scoped =
+        NativeClient::for_test_owner(owner.record.clone(), Some("agent".into()), false).unwrap();
+    let output = root.join("desktop-token-fixture").join("token");
+    let delivery = Delivery::default();
+    let runtime = tokio::runtime::Handle::current();
+    let request =
+        || commands::Request::query("access.credentials.issue", json!({"profile":"agent"}));
+    for (client, path, code) in [
+        (native.clone(), None, "CANCELLED"),
+        (scoped, Some(output.clone()), "PERMISSION_DENIED"),
+    ] {
+        let (send, mut receive) = tokio::sync::oneshot::channel();
+        delivery.start(
+            &runtime,
+            client,
+            request(),
+            path,
+            Box::new(move |result| {
+                let _ = send.send(result);
+            }),
+        );
+        assert_eq!(
+            receive.try_recv().unwrap().unwrap().error.unwrap().code,
+            code
+        );
+        assert_eq!(count(), original);
+        assert!(!output.exists());
+    }
+
+    let (send, mut receive) = tokio::sync::oneshot::channel();
+    delivery.start(
+        &runtime,
+        native.clone(),
+        request(),
+        Some(output.clone()),
+        Box::new(move |result| {
+            let _ = send.send(result);
+        }),
+    );
+    tokio::time::timeout(Duration::from_secs(10), delivery.finish())
+        .await
+        .unwrap();
+    let response = receive.try_recv().unwrap().unwrap();
+    assert!(response.ok);
+    let metadata = response.result.unwrap();
+    let saved = nw_platform::security::read_private(&output, 256).unwrap();
+    assert_eq!(metadata["token_id"], hex::encode(Sha256::digest(&saved)));
+    assert!(metadata.get("bearer").is_none());
+    assert_eq!(count(), original + 1);
+
+    let (send, mut receive) = tokio::sync::oneshot::channel();
+    delivery.start(
+        &runtime,
+        native,
+        request(),
+        Some(output.clone()),
+        Box::new(move |result| {
+            let _ = send.send(result);
+        }),
+    );
+    tokio::time::timeout(Duration::from_secs(10), delivery.finish())
+        .await
+        .unwrap();
+    assert_eq!(
+        receive.try_recv().unwrap().unwrap().error.unwrap().code,
+        "OUTPUT_COLLISION"
+    );
+    assert_eq!(
+        nw_platform::security::read_private(&output, 256).unwrap(),
+        saved
+    );
+    assert_eq!(count(), original + 1);
 }

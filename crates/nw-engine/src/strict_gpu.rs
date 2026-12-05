@@ -2,7 +2,7 @@
 use super::{Engine, Observer, RemuxExecutor, admission, blocking, registered_object};
 use nw_domain::{
     DomainError, Result,
-    avc_export::{Encode, unavailable_gpu_route},
+    avc_export::{Encode, NvencProfile, unavailable_gpu_route},
     records::{Asset, FileIdentity, Plan},
 };
 use nw_platform::{
@@ -85,6 +85,11 @@ impl Engine {
     ) -> Result<(Option<FileIdentity>, String, Option<Vec<String>>)> {
         self.validate_plan(plan)?;
         nw_domain::projects::validate_id(job_id)?;
+        if plan.avc_export.as_ref().and_then(Encode::nvenc_profile)
+            != Some(NvencProfile::H264NvencCqp18)
+        {
+            return Err(unavailable_gpu_route());
+        }
         let device = plan
             .avc_export
             .as_ref()

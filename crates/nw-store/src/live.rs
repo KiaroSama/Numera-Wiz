@@ -114,6 +114,11 @@ impl DatabaseSlot {
         self.active.fetch_add(1, Ordering::AcqRel);
         Lease(self.active.clone())
     }
+    #[cfg(test)]
+    pub(super) fn active_transactions(&self) -> usize {
+        self.active.load(Ordering::Acquire)
+    }
+
     pub(super) fn begin_read(&self) -> std::result::Result<Read, TransactionError> {
         let state = self
             .database

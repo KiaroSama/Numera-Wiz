@@ -263,8 +263,10 @@ impl Service {
         let cancel = session.control.cancellation();
         self.pending.fetch_add(1, Ordering::AcqRel);
         let pending = Pending(self.pending.clone());
+        let owner = Arc::downgrade(self);
         tokio::spawn(async move {
-            let _owners = (slot, pending);
+            let owners = (slot, pending);
+            let mut demanded = false;
             let settled = settle_live_preview(session.deadline, &cancel, async {
                 let mut sink = Some(sink);
                 let outcome = async {
@@ -275,6 +277,7 @@ impl Service {
                             result.map_err(|_| DomainError::new("PREVIEW_STALLED", "Native preview streams were not attached"))?;
                         }
                     }
+                    demanded = true;
                     let staged =
                         stage_native_program(&engine, &session.inputs, &workspace, &cancel).await?;
                     let assets = session
@@ -309,6 +312,16 @@ impl Service {
             })
             .await;
             session.result.send_replace(Some(settled));
+            drop(owners);
+            if !demanded
+                && let Some(owner) = owner.upgrade()
+                && let Ok(mut active) = owner.native_preview.lock()
+                && active
+                    .as_ref()
+                    .is_some_and(|current| Arc::ptr_eq(current, &session))
+            {
+                let _ = active.take();
+            }
         });
         Ok(opened)
     }

@@ -11,6 +11,7 @@ use nw_domain::{
     DomainError, Result,
     access::{AccessProfile, ObjectAction, ObjectKind, ProfileMode, Publication},
     commands::{Request, Response},
+    execution::process_lifetime_uncertain,
     media::MediaPlanV2,
     media_execution::{self as domain, MediaJobState},
     media_v2_execution::{
@@ -349,7 +350,13 @@ impl Store {
                     | MediaJobState::Cancelling,
                     MediaJobState::Interrupted | MediaJobState::Failed | MediaJobState::Cancelled,
                 ) => failure.is_some(),
-                (MediaJobState::Publishing, MediaJobState::Interrupted) => failure.is_some(),
+                (MediaJobState::Publishing, MediaJobState::Publishing) => {
+                    failure.as_ref().is_some_and(process_lifetime_uncertain)
+                        && !job.error.as_ref().is_some_and(process_lifetime_uncertain)
+                }
+                (MediaJobState::Publishing, MediaJobState::Interrupted) => {
+                    failure.is_some() && !job.error.as_ref().is_some_and(process_lifetime_uncertain)
+                }
                 _ => false,
             };
             if !valid {
@@ -456,6 +463,7 @@ impl Store {
             let key = format!("publication/{id}/{}", domain::MEDIA_OUTPUT_ARTIFACT);
             let mut fence: Publication = read_required(&table, &key)?;
             if job.state != MediaJobState::Publishing
+                || job.error.as_ref().is_some_and(process_lifetime_uncertain)
                 || fence.published
                 || fence.verified != verification
                 || fence.output != authority.output

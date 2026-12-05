@@ -39,6 +39,15 @@ impl WizApp {
             }) {
                 return;
             }
+            if received.action == Action::CommandCredential {
+                self.waiting = false;
+                self.pending = None;
+                self.error = self
+                    .command_workspace
+                    .accept_credential_result(id, received.response)
+                    .err();
+                return;
+            }
             if received
                 .response
                 .as_ref()
@@ -186,6 +195,9 @@ impl WizApp {
                     }),
                 )?,
                 Action::CommandSchema => self.command_workspace.accept_schema(result)?,
+                Action::CommandCredential => {
+                    return Err("Credential delivery must use its private response".into());
+                }
                 Action::CommandOutput => {
                     let request = &completed
                         .as_ref()

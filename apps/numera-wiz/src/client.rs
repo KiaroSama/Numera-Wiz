@@ -24,6 +24,7 @@ use std::{
 use tokio::{io::AsyncReadExt, sync::Mutex};
 
 const OWNER_STARTUP_FRAME_LIMIT: usize = 512;
+pub(crate) const CREDENTIAL_RELEASE_ADMISSION_REFUSED: &str = "x-numera-release-admission-refused";
 
 // Only the owned __owner child's stdout carries this failure-only private frame.
 // These finite fields cannot carry error text or any owner/request identity.
@@ -677,59 +678,6 @@ impl NativeClient {
         }
         summary.elapsed_ms = started.elapsed().as_millis();
         summary
-    }
-    async fn release_candidate(
-        &self,
-        candidate: ScopedCredential,
-        deadline: tokio::time::Instant,
-    ) -> std::result::Result<(), &'static str> {
-        let remaining = deadline
-            .checked_duration_since(tokio::time::Instant::now())
-            .filter(|remaining| !remaining.is_zero())
-            .ok_or("deadline")?;
-        let mut response = self
-            .http
-            .post(format!(
-                "http://127.0.0.1:{}/internal/credential/release",
-                candidate.issuer.port
-            ))
-            .bearer_auth(&candidate.token)
-            .timeout(remaining)
-            .json(&serde_json::json!({}))
-            .send()
-            .await
-            .map_err(|error| {
-                if error.is_timeout() {
-                    "deadline"
-                } else {
-                    "transport"
-                }
-            })?;
-        if !response.status().is_success() {
-            return Err(if response.status() == reqwest::StatusCode::UNAUTHORIZED {
-                "authentication"
-            } else {
-                "denied"
-            });
-        }
-        let mut bytes = Vec::new();
-        while let Some(chunk) = response.chunk().await.map_err(|error| {
-            if error.is_timeout() {
-                "deadline"
-            } else {
-                "transport"
-            }
-        })? {
-            if bytes.len().saturating_add(chunk.len()) > 64 {
-                return Err("acknowledgement");
-            }
-            bytes.extend_from_slice(&chunk);
-        }
-        let value = nw_domain::commands::decode_json(&bytes).map_err(|_| "acknowledgement")?;
-        if value != serde_json::json!({"released":true}) {
-            return Err("acknowledgement");
-        }
-        Ok(())
     }
     pub async fn internal(
         &self,

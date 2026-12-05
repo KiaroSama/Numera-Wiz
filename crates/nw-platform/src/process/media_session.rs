@@ -5,7 +5,7 @@ mod held;
 mod owned_child;
 mod registry;
 pub use super::input_relay::{ByteInput, PumpReceipt, RelayInputId};
-use super::{RunOutput, input_relay::OwnedInputRelaySet};
+use super::{RunOutput, input_relay::OwnedInputRelaySet, launch_admission};
 use crate::files::{DirectoryStamp, SourceStamp};
 #[cfg(test)]
 pub(crate) use coordinator::direct_cases;
@@ -332,6 +332,7 @@ struct Shared {
     id: SessionId,
     policy: SessionPolicy,
     cancel: CancellationToken,
+    launch_admission: Option<launch_admission::OwnerLaunchAdmission>,
     registered: AtomicBool,
     retained: AtomicBool,
     input_threads: Arc<AtomicUsize>,
@@ -350,6 +351,7 @@ impl Shared {
             id,
             policy,
             cancel: cancel.child_token(),
+            launch_admission: launch_admission::current(),
             registered: AtomicBool::new(false),
             retained: AtomicBool::new(false),
             input_threads: Arc::new(AtomicUsize::new(0)),

@@ -1,8 +1,7 @@
 //! Retain the original reservation worker when its foreground wait ends.
 use super::{NvidiaReservation, NvidiaReservationRequest, uncertain};
 use nw_domain::Result;
-use sha2::{Digest, Sha256};
-use std::{io::ErrorKind, time::Duration};
+use std::time::Duration;
 use tokio::{runtime::Handle, task::JoinHandle};
 use tokio_util::sync::CancellationToken;
 
@@ -19,23 +18,7 @@ impl NvidiaReservation {
     }
 
     fn discard_unsubmitted(self) -> Result<()> {
-        self.recheck_marker()?;
-        let object = self.stamp.object_identity().map_err(uncertain)?;
-        let digest = hex::encode(Sha256::digest(&self.record));
-        self.directory.revalidate().map_err(uncertain)?;
-        crate::generation_restoration::remove_windows(&self.marker, &object, &digest)
-            .map_err(uncertain)?;
-        // Windows finishes deletion after the retained stamp also closes.
-        // The exclusive reservation guard stays live until we return.
-        drop(self.stamp);
-        self.directory.revalidate().map_err(uncertain)?;
-        match self.marker.symlink_metadata() {
-            Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
-            Err(error) => Err(uncertain(error)),
-            Ok(_) => Err(uncertain(
-                "NVIDIA reservation marker remains after disposal",
-            )),
-        }
+        self.remove_verified_marker().map(|_| ())
     }
 }
 

@@ -4,6 +4,7 @@ use nw_domain::{
     DomainError, Result,
     access::{AccessProfile, ExecutionAuthorization, ObjectAction, ObjectKind, Publication},
     commands::{Request, Response},
+    execution::process_lifetime_uncertain,
     media_execution::{
         self as domain, AcceptedMediaPayload, MediaArtifactState, MediaJobState, MediaJobV1,
         StoredJob,
@@ -615,6 +616,10 @@ impl Store {
                 decode(row.value())?
             };
             if current.state != MediaJobState::Publishing
+                || current
+                    .error
+                    .as_ref()
+                    .is_some_and(process_lifetime_uncertain)
                 || publication.identity != artifact
                 || publication.verified != verification
                 || publication.output != current.output.output

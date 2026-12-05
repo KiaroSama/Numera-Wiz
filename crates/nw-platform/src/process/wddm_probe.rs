@@ -5,11 +5,11 @@ pub use super::gpu_device::{NvidiaFreeMemory, observe_nvidia_free_memory};
 pub use super::media_session::{WddmCapture, WddmPreflightTarget};
 use nw_domain::execution::wddm_probe::encode_reply;
 pub use nw_domain::execution::wddm_probe::{
-    OUTPUT_LIMIT, ProbeIdentity, ProbeObservation, ProbeReply, ProbeStage, WORKER_MODE,
-    decode_reply,
+    BUDGET_ARGUMENT, OUTPUT_LIMIT, ProbeIdentity, ProbeObservation, ProbeReply, ProbeStage,
+    ProbeVersion, WORKER_MODE, decode_reply,
 };
 use nw_domain::{DomainError, Result, avc_export::NvidiaDeviceId};
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 
 fn invalid_arguments() -> DomainError {
     DomainError::new(
@@ -38,10 +38,17 @@ pub fn worker_frame(mut args: impl Iterator<Item = OsString>) -> Result<Vec<u8>>
     let creation_filetime: u64 = decimal(&value()?)?;
     let gpu_uuid = NvidiaDeviceId::parse(&value()?)?;
     let nonce = value()?;
-    if args.next().is_some() || handle == 0 {
+    let version = match args.next().as_deref() {
+        None => ProbeVersion::Usage,
+        Some(flag) if flag == OsStr::new(BUDGET_ARGUMENT) && args.next().is_none() => {
+            ProbeVersion::Budget
+        }
+        _ => return Err(invalid_arguments()),
+    };
+    if handle == 0 {
         return Err(invalid_arguments());
     }
     let identity = ProbeIdentity::new(creation_filetime, gpu_uuid, nonce)?;
-    let observation = windows::observe(handle, &identity);
-    encode_reply(identity, observation)
+    let observation = windows::observe(handle, &identity, version);
+    encode_reply(identity, observation, version)
 }

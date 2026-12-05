@@ -6,6 +6,9 @@ use nw_domain::commands::Request;
 #[cfg(feature = "desktop")]
 use std::path::PathBuf;
 
+#[cfg(feature = "desktop")]
+pub(crate) mod credentials;
+
 #[cfg(all(feature = "desktop", windows, target_arch = "x86_64"))]
 mod frame_observer;
 
@@ -18,10 +21,12 @@ pub(super) async fn run(client: NativeClient) -> Result<()> {
     let bootstrap_started = std::time::Instant::now();
     tracing::info!("Native desktop bootstrap started");
     client.attach().await?;
-    let port: std::sync::Arc<dyn nw_ui::CommandClient> = std::sync::Arc::new(NativeUiClient {
+    let native = std::sync::Arc::new(NativeUiClient {
         client: client.clone(),
         runtime: tokio::runtime::Handle::current(),
+        credential_delivery: credentials::Delivery::default(),
     });
+    let port: std::sync::Arc<dyn nw_ui::CommandClient> = native.clone();
     let session = uuid::Uuid::new_v4().simple().to_string();
     let lease = uuid::Uuid::new_v4().to_string();
     client.client_lease(&lease, false).await?;
@@ -82,6 +87,7 @@ pub(super) async fn run(client: NativeClient) -> Result<()> {
             Ok(Box::new(workspace))
         }),
     );
+    native.credential_delivery.finish().await;
     task.abort();
     let _ = client.client_lease(&lease, true).await;
     result.map_err(|e| anyhow::anyhow!("Desktop failed: {e}"))
@@ -91,6 +97,7 @@ pub(super) async fn run(client: NativeClient) -> Result<()> {
 struct NativeUiClient {
     client: NativeClient,
     runtime: tokio::runtime::Handle,
+    credential_delivery: credentials::Delivery,
 }
 #[cfg(feature = "desktop")]
 impl nw_ui::CommandClient for NativeUiClient {
@@ -257,7 +264,33 @@ impl nw_ui::CommandClient for NativeUiClient {
         cfg!(all(windows, target_arch = "x86_64")) && self.client.profile.is_none()
     }
 
+    fn supports_native_owner_access(&self) -> bool {
+        self.client.profile.is_none()
+    }
+
+    fn deliver_credential_file(&self, request: Request, reply: nw_ui::Reply) {
+        if !self.supports_native_owner_access()
+            || !crate::access::credential_file::is_issue(&request.command.id)
+        {
+            reply(Ok(credentials::denied(&request)));
+            return;
+        }
+        let mut dialog = rfd::FileDialog::new()
+            .set_title("Save private Numera Wiz credential")
+            .set_file_name("numera-wiz.token");
+        if let Ok(root) = nw_platform::security::private_directory(&self.client.root) {
+            dialog = dialog.set_directory(root);
+        }
+        let output = dialog.save_file();
+        self.credential_delivery
+            .start(&self.runtime, self.client.clone(), request, output, reply);
+    }
+
     fn send(&self, request: Request, reply: nw_ui::Reply) {
+        if crate::access::credential_file::is_issue(&request.command.id) {
+            reply(Ok(credentials::denied(&request)));
+            return;
+        }
         let client = self.client.clone();
         self.runtime.spawn(async move {
             let response = client

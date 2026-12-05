@@ -2,8 +2,8 @@
 
 use super::{policy, sha256};
 use crate::owner_case_inputs::{
-    self, CPU_CASE, GPU_REJECTION_CASE, GPU_REJECTION_INPUT, NVDEC_INPUTS, NVDEC_RECIPE_VERSION,
-    packaged_nvenc,
+    self, CPU_CASE, DESKTOP_CPU_CASE, DESKTOP_CPU_INPUT, GPU_REJECTION_CASE, GPU_REJECTION_INPUT,
+    NATIVE_FRAME_INPUT, NVDEC_INPUTS, NVDEC_RECIPE_VERSION, packaged_nvenc,
 };
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
@@ -60,7 +60,16 @@ pub(super) fn self_check() -> Result<()> {
         "The five-case compact plan must authenticate without an NVENC binding"
     );
     let expanded = owner_case_inputs::build_expanded_preparation(&candidate, &bundle, &corpus)?;
-    check_rows(&plan, &corpus, &expanded)?;
+    let previous = owner_case_inputs::build_nvenc_preparation(&candidate, &bundle, &corpus)?;
+    let previous_bytes = owner_case_inputs::encode(&previous)?;
+    bundle["owner_case_inputs_sha256"] = json!(sha256(&previous_bytes));
+    ensure!(
+        previous.get(DESKTOP_CPU_INPUT).is_none()
+            && owner_case_inputs::verify(&candidate, &bundle, &bytes, &previous_bytes)? == previous,
+        "The original eight-case preparation must remain reproducible"
+    );
+    let recipes = check_rows(&previous, &corpus, &expanded)?;
+    check_desktop_case(&candidate, &bundle, &bytes, &plan, &previous, recipes)?;
     let expanded_bytes = owner_case_inputs::encode(&expanded)?;
     bundle["owner_case_inputs_sha256"] = json!(sha256(&expanded_bytes));
     ensure!(
@@ -120,7 +129,11 @@ pub(super) fn self_check() -> Result<()> {
     Ok(())
 }
 
-fn check_rows(plan: &Value, corpus: &Value, expanded: &Value) -> Result<()> {
+fn check_rows(
+    plan: &Value,
+    corpus: &Value,
+    expanded: &Value,
+) -> Result<BTreeMap<&'static str, Value>> {
     let prepared = plan["product_plan_preparation"]["prepared_cases"]
         .as_array()
         .context("Expected prepared product rows")?;
@@ -234,6 +247,108 @@ fn check_rows(plan: &Value, corpus: &Value, expanded: &Value) -> Result<()> {
         plan["product_plan_preparation"]["identities"]["settings_sha256"]
             == sha256(&serde_json::to_vec(&recipes)?),
         "The preparation index must hash all eight recipes by product case ID"
+    );
+    Ok(recipes)
+}
+
+fn check_desktop_case(
+    candidate: &Value,
+    bundle: &Value,
+    corpus: &[u8],
+    plan: &Value,
+    previous: &Value,
+    mut recipes: BTreeMap<&'static str, Value>,
+) -> Result<()> {
+    let desktop = &plan[DESKTOP_CPU_INPUT];
+    let input = &desktop["input"];
+    let recipe = &input["recipe"];
+    let window = &plan["supplemental_native_window"];
+    let cpu = &plan["cpu_reference"];
+    let prepared = plan["product_plan_preparation"]["prepared_cases"]
+        .as_array()
+        .context("Expected prepared product rows")?;
+    let legacy_rows = previous["product_plan_preparation"]["prepared_cases"]
+        .as_array()
+        .context("Expected original prepared product rows")?;
+    let pending = plan["unresolved_product_input_ids"]
+        .as_array()
+        .context("Expected unresolved owner rows")?;
+    ensure!(
+        desktop["id"] == DESKTOP_CPU_CASE
+            && desktop["status"] == "owner_run_pending"
+            && desktop["input_sha256"] == sha256(&serde_json::to_vec(input)?)
+            && input["identities_sha256"]
+                == sha256(&serde_json::to_vec(&window["input"]["identities"])?)
+            && recipe["schema_version"] == 1
+            && recipe["owner_preflight_schema_version"] == 2
+            && recipe["distinct_private_owner_roots"] == true
+            && recipe["native_window"]["case_id"] == window["id"]
+            && recipe["native_window"]["input_sha256"] == window["input_sha256"]
+            && recipe["native_window"]["recipe_sha256"]
+                == sha256(&serde_json::to_vec(&window["input"]["recipe"])?)
+            && recipe["cpu_reference"]["case_id"] == CPU_CASE
+            && recipe["cpu_reference"]["input_sha256"] == cpu["input_sha256"]
+            && recipe["cpu_reference"]["recipe_sha256"]
+                == sha256(&serde_json::to_vec(&cpu["input"]["recipe"])?)
+            && window == &previous["supplemental_native_window"]
+            && cpu == &previous["cpu_reference"]
+            && plan["settings_sha256"] == previous["settings_sha256"]
+            && plan["release_qualified"] == false
+            && prepared.len() == 9
+            && prepared.starts_with(legacy_rows)
+            && pending.len() == 12
+            && pending.iter().all(|id| id != DESKTOP_CPU_CASE)
+            && prepared.last().is_some_and(|row| {
+                row["id"] == DESKTOP_CPU_CASE
+                    && row["surface"] == "native-gui"
+                    && row["backend"] == "software"
+                    && row["platform"] == "windows-x64"
+                    && row["scope"] == "packaged_application"
+                    && row["input_sha256"] == desktop["input_sha256"]
+            }),
+        "The desktop recipe must add one exact software case alongside the original eight inputs"
+    );
+    recipes.insert(DESKTOP_CPU_CASE, recipe.clone());
+    ensure!(
+        plan["product_plan_preparation"]["identities"]["settings_sha256"]
+            == sha256(&serde_json::to_vec(&recipes)?),
+        "The new preparation index must bind all exact product recipes"
+    );
+
+    let mut altered_bundle = bundle.clone();
+    let mut substituted = plan.clone();
+    let changed = &mut substituted[DESKTOP_CPU_INPUT];
+    changed["input"]["recipe"]["native_window"] = recipe["cpu_reference"].clone();
+    let altered_input = sha256(&serde_json::to_vec(&changed["input"])?);
+    changed["input_sha256"] = json!(altered_input);
+    recipes.insert(DESKTOP_CPU_CASE, changed["input"]["recipe"].clone());
+    substituted["product_plan_preparation"]["prepared_cases"][8]["input_sha256"] =
+        json!(altered_input);
+    substituted["product_plan_preparation"]["identities"]["settings_sha256"] =
+        json!(sha256(&serde_json::to_vec(&recipes)?));
+    let bytes = owner_case_inputs::encode(&substituted)?;
+    altered_bundle["owner_case_inputs_sha256"] = json!(sha256(&bytes));
+    ensure!(
+        owner_case_inputs::verify(candidate, &altered_bundle, corpus, &bytes).is_err(),
+        "A rewritten hash cannot authenticate the wrong desktop leaf"
+    );
+    let mut missing_frame = plan.clone();
+    missing_frame
+        .as_object_mut()
+        .context("Expected the current prepared input object")?
+        .remove(NATIVE_FRAME_INPUT);
+    let bytes = owner_case_inputs::encode(&missing_frame)?;
+    altered_bundle["owner_case_inputs_sha256"] = json!(sha256(&bytes));
+    ensure!(
+        owner_case_inputs::verify(candidate, &altered_bundle, corpus, &bytes).is_err(),
+        "The current prepared plan must retain its exact canonical sections"
+    );
+    let mut oversized = owner_case_inputs::encode(plan)?;
+    oversized.resize(owner_case_inputs::MAX_INPUT_BYTES + 1, b' ');
+    altered_bundle["owner_case_inputs_sha256"] = json!(sha256(&oversized));
+    ensure!(
+        owner_case_inputs::verify(candidate, &altered_bundle, corpus, &oversized).is_err(),
+        "The protected input verifier must reject over-limit bytes with a matching checksum"
     );
     Ok(())
 }

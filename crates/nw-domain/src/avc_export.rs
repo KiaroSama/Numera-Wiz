@@ -28,6 +28,22 @@ impl H264Profile {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HevcProfile {
+    Main,
+    Main10,
+}
+
+impl HevcProfile {
+    pub fn from_probe(value: &Value) -> Option<Self> {
+        match (value.as_str(), value.as_u64()) {
+            (Some("Main" | "1"), _) | (_, Some(1)) => Some(Self::Main),
+            (Some("Main 10" | "2"), _) | (_, Some(2)) => Some(Self::Main10),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct EncodeInput {
@@ -81,6 +97,16 @@ pub enum GpuStage {
 #[serde(rename_all = "snake_case")]
 pub enum NvencProfile {
     H264NvencCqp18,
+    HevcMainNvencCqp18,
+}
+
+impl NvencProfile {
+    pub fn codec(self) -> VideoCodec {
+        match self {
+            Self::H264NvencCqp18 => VideoCodec::H264,
+            Self::HevcMainNvencCqp18 => VideoCodec::Hevc,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -345,9 +371,16 @@ impl Encode {
         }
     }
 
-    fn validate_nvenc(&self, device: &NvidiaDeviceId) -> Result<()> {
+    pub fn nvenc_profile(&self) -> Option<NvencProfile> {
+        match &self.compute {
+            Some(ComputePolicy::GpuRequired { profile, .. }) => Some(*profile),
+            _ => None,
+        }
+    }
+
+    fn validate_nvenc(&self, device: &NvidiaDeviceId, profile: NvencProfile) -> Result<()> {
         device.validate()?;
-        if self.codec != VideoCodec::H264
+        if self.codec != profile.codec()
             || self.container != Container::Matroska
             || self.preset != Preset::Balanced
             || !matches!(self.audio, Audio::Drop {})
@@ -364,7 +397,10 @@ impl Encode {
         {
             return Err(DomainError::new(
                 "GPU_PROFILE_UNSUPPORTED",
-                "The NVIDIA profile requires H.264 Matroska, the balanced preset, no audio, and at most horizontal mirroring. Its quality is fixed at CQP 18.",
+                match profile {
+                    NvencProfile::H264NvencCqp18 => "The NVIDIA profile requires H.264 Matroska, the balanced preset, no audio, and at most horizontal mirroring. Its quality is fixed at CQP 18.",
+                    NvencProfile::HevcMainNvencCqp18 => "The NVIDIA profile requires HEVC Main 8-bit Matroska, the balanced preset, no audio, and at most horizontal mirroring. Its quality is fixed at CQP 18.",
+                },
             )
             .field("settings.compute.profile"));
         }
@@ -372,8 +408,11 @@ impl Encode {
     }
 
     pub fn validate(&self) -> Result<()> {
-        if let Some(device) = self.required_gpu() {
-            return self.validate_nvenc(device);
+        if let Some(ComputePolicy::GpuRequired {
+            device, profile, ..
+        }) = &self.compute
+        {
+            return self.validate_nvenc(device, *profile);
         }
         let mpeg4 = self.codec == VideoCodec::Mpeg4;
         match (self.crf, self.quantizer, self.bitrate) {

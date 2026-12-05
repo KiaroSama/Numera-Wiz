@@ -9,6 +9,21 @@ pub const TERMINATION_GRACE_SECONDS: u64 = 5;
 pub const COPY_BUFFER_BYTES: usize = 4 * 1024 * 1024;
 pub const PROGRESS_INTERVAL_MS: u64 = 200;
 
+/// An error that leaves the owned process lifetime unconfirmed.
+pub fn process_lifetime_uncertain(error: &DomainError) -> bool {
+    matches!(
+        error.code.as_str(),
+        "TREE_TERMINATION_UNCERTAIN"
+            | "PROCESS_WAIT_FAILED"
+            | "PROCESS_CAPTURE_FAILED"
+            | "PROCESS_LAUNCH_FAILED"
+            | "TREE_SETTLEMENT_UNCERTAIN"
+            | "SESSION_SETTLEMENT_UNCERTAIN"
+            | "GPU_RESERVATION_UNCERTAIN"
+            | "RELAY_SETTLEMENT_UNCERTAIN"
+    )
+}
+
 /// A recorded native Windows encode settlement after the same admitted Job's
 /// output drains and coordinator joined and the durable reservation was released.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

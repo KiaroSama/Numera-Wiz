@@ -191,6 +191,7 @@ async fn bootstrap_admit(
     let work = Work {
         active: owner.active.clone(),
         public: Some(owner.public_active.clone()),
+        public_mcp: None,
         _permit: permit,
     };
     let expires = tokio::time::Instant::now() + Duration::from_secs(10);

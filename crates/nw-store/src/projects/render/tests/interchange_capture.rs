@@ -3,6 +3,7 @@ use super::*;
 use nw_domain::{
     interchange::{CutTrack, OtioImportInput, OtioSource, export_otio, fcp7, fcpxml},
     media::{InterchangeGrid, capture_interchange_track, capture_mixed},
+    projects::source_clock::{Axis, RegisteredClock},
     time::TimeRange,
 };
 
@@ -17,10 +18,19 @@ fn frames(start: i64, end: i64) -> TimeRange {
     }
 }
 
-fn reduced_ntsc_round_trip(fixture: &mut Fixture<'_>) {
+fn reduced_ntsc_round_trip(
+    fixture: &mut Fixture<'_>,
+    source_in_frame: i64,
+    source_clock: Option<RegisteredClock>,
+) {
     let rate = Rational::new(35_000, 1001).unwrap();
     assert_eq!(rate, Rational::new(5000, 143).unwrap());
     let duration = Rational::new(2002, 35_000).unwrap();
+    let relative_start = Rational::new(source_in_frame * 1001, 35_000).unwrap();
+    let relative_end = relative_start.checked_add(duration).unwrap();
+    let origin = source_clock
+        .as_ref()
+        .map_or(Rational::ZERO, |clock| clock.asset_origin);
     let created = fixture.apply(
         ProjectEditIntent::Sequence(SequenceInput {
             name: "Reduced NTSC exchange".into(),
@@ -54,8 +64,8 @@ fn reduced_ntsc_round_trip(fixture: &mut Fixture<'_>) {
                     stream_index: 0,
                 },
                 source_range: SourceSpan {
-                    start: Rational::ZERO,
-                    end: duration,
+                    start: origin.checked_add(relative_start).unwrap(),
+                    end: origin.checked_add(relative_end).unwrap(),
                 },
                 sequence_start: Rational::ZERO,
                 source_clock: None,
@@ -69,7 +79,7 @@ fn reduced_ntsc_round_trip(fixture: &mut Fixture<'_>) {
                 media_kind: TrackKind::Video,
                 extent_verification: "pending".into(),
                 scene_range: None,
-                source_clock: None,
+                source_clock,
             },
         ),
         false,
@@ -97,6 +107,10 @@ fn reduced_ntsc_round_trip(fixture: &mut Fixture<'_>) {
             .document
             .contains("<rate><timebase>35</timebase><ntsc>TRUE</ntsc></rate>")
     );
+    assert!(exported.document.contains(&format!(
+        "<in>{source_in_frame}</in><out>{}</out>",
+        source_in_frame + 2
+    )));
     let imported = fcp7::import(OtioImportInput {
         sequence_id: sequence,
         track_id: track,
@@ -107,7 +121,13 @@ fn reduced_ntsc_round_trip(fixture: &mut Fixture<'_>) {
     .unwrap();
     assert_eq!(imported.range, range);
     assert_eq!(imported.cuts.len(), 1);
-    assert_eq!(imported.cuts[0].0.source_range.end, duration);
+    let cut = &imported.cuts[0].0;
+    assert_eq!(cut.source_range.start, relative_start);
+    assert_eq!(cut.source_range.end, relative_end);
+    assert!(matches!(
+        cut.source_clock,
+        Some(PlaceSourceClock::AssetRelative)
+    ));
 }
 
 fn final_cut_imports(sequence: &EntityId, track: &EntityId) {
@@ -338,10 +358,10 @@ fn final_cut_imports(sequence: &EntityId, track: &EntityId) {
         assert_eq!(second.sequence_start, Rational::new(1, 1).unwrap());
         assert_eq!(second.source_range.start, Rational::new(1, 1).unwrap());
         assert_eq!(second.source_range.end, Rational::new(2, 1).unwrap());
-        assert_eq!(
+        assert!(matches!(
             second.source_clock,
             Some(nw_domain::projects::PlaceSourceClock::AssetRelative)
-        );
+        ));
         assert!(matches!(
             &second.source,
             PlaceSource::Registered {
@@ -482,7 +502,20 @@ pub(super) fn cases() {
     let temporary = tempfile::tempdir().unwrap();
     let store = Store::open(temporary.path()).unwrap();
     let mut fixture = Fixture::new(&store);
-    reduced_ntsc_round_trip(&mut fixture);
+    reduced_ntsc_round_trip(&mut fixture, 0, None);
+    let origin = Rational::new(5, 1).unwrap();
+    reduced_ntsc_round_trip(
+        &mut fixture,
+        1,
+        Some(RegisteredClock {
+            version: 1,
+            axis: Axis::OriginalPts,
+            time_base: Rational::new(1, 35_000).unwrap(),
+            asset_origin: origin,
+            stream_start: origin,
+            stream_end: Some(Rational::new(6, 1).unwrap()),
+        }),
+    );
     let created = fixture.apply(
         ProjectEditIntent::Sequence(SequenceInput {
             name: "Fractional picture cuts".into(),

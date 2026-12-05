@@ -210,6 +210,7 @@ impl Service {
             heavy: Arc::new(Semaphore::new(1)),
             batch_preflights: Arc::new(Semaphore::new(2)),
             transfers: Arc::new(Semaphore::new(2)),
+            artifact_manifests: Semaphore::new(2),
             browser_segments: Mutex::new(HashMap::new()),
             program_monitors: Mutex::new(HashMap::new()),
             browser_captures: Arc::new(Semaphore::new(2)),
@@ -223,12 +224,13 @@ impl Service {
                 records_recovered: false,
             })),
             dispatcher_ready: std::sync::atomic::AtomicBool::new(false),
+            uploads_recovered: std::sync::atomic::AtomicBool::new(false),
             dispatch_recovery_generation: AtomicU64::new(0),
             dispatch_recovery_wake: Arc::new(Notify::new()),
             #[cfg(test)]
             dispatch_faults: AtomicU64::new(0),
-            execution_quarantined: std::sync::atomic::AtomicBool::new(false),
-            execution_admission: tokio::sync::Mutex::new(()),
+            execution_quarantined: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            execution_admission: Arc::new(tokio::sync::Mutex::new(())),
             cancellations: Mutex::new(HashMap::new()),
             media_settlements: Mutex::new(VecDeque::new()),
             events,
@@ -244,27 +246,23 @@ impl Service {
             || service.store.pending_media_maintenance()?
         {
             service.dispatcher_ready.store(true, Ordering::Release);
-            Self::start_dispatch_recovery(&service, false);
+            Self::start_dispatch_recovery(&service);
             return Ok(service);
         }
         if application_startup {
             service.initialize_application_media().await?;
         }
         if defer_dispatcher {
-            Self::start_dispatch_recovery(&service, false);
+            Self::start_dispatch_recovery(&service);
             return Ok(service);
         }
         let dispatcher_stage =
             startup::StageTiming::start(application_startup, "Recover durable dispatcher");
         service.dispatcher_ready.store(true, Ordering::Release);
         let starting = service.clone();
-        let (uploads_recovered, recovery) = tokio::task::spawn_blocking(move || {
-            let mut uploads_recovered = false;
-            let recovery = starting.resume_dispatcher(&mut uploads_recovered);
-            (uploads_recovered, recovery)
-        })
-        .await
-        .map_err(|error| DomainError::new("RECOVERY_FAILED", error.to_string()))?;
+        let recovery = tokio::task::spawn_blocking(move || starting.resume_dispatcher())
+            .await
+            .map_err(|error| DomainError::new("RECOVERY_FAILED", error.to_string()))?;
         let needs_scan = match recovery {
             Ok(queued) => queued,
             Err(error) if scheduler::recovery_retryable(&error) => {
@@ -273,7 +271,7 @@ impl Service {
             }
             Err(error) => return Err(error),
         };
-        Self::start_dispatch_recovery(&service, uploads_recovered);
+        Self::start_dispatch_recovery(&service);
         if needs_scan {
             service.request_dispatch_recovery();
         }

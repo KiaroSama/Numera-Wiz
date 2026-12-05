@@ -1,5 +1,6 @@
 //! Use the SDK's cross-process local memory query with a read-only inherited process.
-use super::{ProbeIdentity, ProbeObservation, ProbeStage};
+use super::{ProbeIdentity, ProbeObservation, ProbeStage, ProbeVersion};
+use nw_domain::execution::wddm_probe::ProcessLocalMemory;
 use std::{
     ffi::{OsString, c_char},
     os::windows::ffi::OsStringExt,
@@ -260,7 +261,7 @@ impl Adapter {
         unsafe_code,
         reason = "Query one physical adapter and its local usage for the inherited process without modifying video-memory state"
     )]
-    fn usage(&self, process: HANDLE) -> ProbeResult<u64> {
+    fn local_memory(&self, process: HANDLE) -> ProbeResult<ProcessLocalMemory> {
         let mut physical = D3DKMT_PHYSICAL_ADAPTER_COUNT::default();
         let mut topology = D3DKMT_QUERYADAPTERINFO {
             hAdapter: self.0,
@@ -287,7 +288,12 @@ impl Adapter {
         // Physical index zero is the only index of the verified unlinked adapter.
         let status = unsafe { D3DKMTQueryVideoMemoryInfo(&mut info) };
         checked_status(status, STATUS_SUCCESS, ProbeStage::LocalUsage)?;
-        Ok(info.CurrentUsage)
+        Ok(ProcessLocalMemory {
+            budget_bytes: info.Budget,
+            current_usage_bytes: info.CurrentUsage,
+            current_reservation_bytes: info.CurrentReservation,
+            available_for_reservation_bytes: info.AvailableForReservation,
+        })
     }
 
     #[expect(
@@ -301,24 +307,39 @@ impl Adapter {
     }
 }
 
-fn measure(process: HANDLE, identity: &ProbeIdentity) -> ProbeResult<ProbeObservation> {
+fn measure(
+    process: HANDLE,
+    identity: &ProbeIdentity,
+    version: ProbeVersion,
+) -> ProbeResult<ProbeObservation> {
     verify_process(process, identity.creation_filetime)?;
     let luid = reviewed_luid(identity)?;
     let adapter = Adapter::open(luid)?;
-    let result = adapter.usage(process);
+    let result = adapter.local_memory(process);
     adapter.close()?;
-    let current_usage_bytes = result?;
+    let memory = result?;
     verify_process(process, identity.creation_filetime)?;
-    Ok(ProbeObservation::Measured {
-        adapter_luid: hex::encode(luid),
-        current_usage_bytes,
+    let adapter_luid = hex::encode(luid);
+    Ok(match version {
+        ProbeVersion::Usage => ProbeObservation::Measured {
+            adapter_luid,
+            current_usage_bytes: memory.current_usage_bytes,
+        },
+        ProbeVersion::Budget => ProbeObservation::MeasuredBudget {
+            adapter_luid,
+            memory,
+        },
     })
 }
 
-pub(super) fn observe(handle: usize, identity: &ProbeIdentity) -> ProbeObservation {
+pub(super) fn observe(
+    handle: usize,
+    identity: &ProbeIdentity,
+    version: ProbeVersion,
+) -> ProbeObservation {
     // Borrow the inherited handle instead of adopting an arbitrary numeric
     // value. The parent accepts closure only after Windows reaps this worker.
-    measure(handle as HANDLE, identity).unwrap_or_else(|(stage, native_status)| {
+    measure(handle as HANDLE, identity, version).unwrap_or_else(|(stage, native_status)| {
         ProbeObservation::Failed {
             stage,
             native_status,

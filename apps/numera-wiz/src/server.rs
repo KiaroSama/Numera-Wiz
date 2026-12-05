@@ -67,13 +67,54 @@ fn failure(status: StatusCode, code: &str, message: &str) -> Response {
     )
         .into_response()
 }
+pub(crate) fn command_counts_as_activity(id: &str) -> bool {
+    !matches!(
+        id,
+        "batches.inspect"
+            | "batches.list"
+            | "commands.list"
+            | "commands.schema"
+            | "jobs.inspect"
+            | "jobs.list"
+    )
+}
+
+fn refresh_idle_clock(idle: &SyncMutex<Instant>, completed: Instant) {
+    let mut last = idle
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    *last = (*last).max(completed);
+}
+
+#[derive(Clone)]
+pub(crate) struct PublicMcpCompletion {
+    idle: Arc<SyncMutex<Instant>>,
+    deadline: tokio::time::Instant,
+    completed: Arc<std::sync::OnceLock<Instant>>,
+}
+
+impl PublicMcpCompletion {
+    pub(crate) fn record(&self) {
+        let completed = tokio::time::Instant::now();
+        if completed < self.deadline {
+            let _ = self.completed.set(completed.into_std());
+        }
+    }
+}
+
 struct Work {
     active: Arc<AtomicUsize>,
     public: Option<Arc<AtomicUsize>>,
+    public_mcp: Option<PublicMcpCompletion>,
     _permit: OwnedSemaphorePermit,
 }
 impl Drop for Work {
     fn drop(&mut self) {
+        if let Some(mcp) = &self.public_mcp
+            && let Some(completed) = mcp.completed.get()
+        {
+            refresh_idle_clock(&mcp.idle, *completed);
+        }
         self.active.fetch_sub(1, Ordering::AcqRel);
         if let Some(public) = &self.public {
             public.fetch_sub(1, Ordering::AcqRel);
@@ -210,7 +251,7 @@ pub async fn run_owner(
     tracing::info!(port,epoch=%owner.record.epoch,"Protected owner ready; credential omitted");
     axum::serve(
         listener,
-        router(owner.clone(), port, true, owner.stop.clone()),
+        router(owner.clone(), port, owner.stop.clone(), None),
     )
     .with_graceful_shutdown(owner.stop.clone().cancelled_owned())
     .await?;
@@ -260,6 +301,10 @@ pub async fn serve_browser(
         let endpoint = client
             .internal("internal/public", json!({"port":port}))
             .await?;
+        let listener_id = endpoint["listener_id"]
+            .as_str()
+            .and_then(|id| uuid::Uuid::parse_str(id).ok())
+            .context("Public listener identity missing")?;
         if let Some(token_file) = token_file {
             let issued = client
                 .internal(
@@ -278,7 +323,15 @@ pub async fn serve_browser(
         }
         tracing::info!(endpoint=%endpoint["endpoint"],"Scoped HTTP API/MCP ready; credential omitted");
         loop {
-            tokio::select! { _ = tokio::signal::ctrl_c() => break, _ = tokio::time::sleep(Duration::from_secs(15)) => { client.internal("internal/lease", json!({"id":lease,"public":true})).await?; } }
+            tokio::select! {
+                _ = tokio::signal::ctrl_c() => break,
+                _ = tokio::time::sleep(Duration::from_secs(15)) => {
+                    client.internal(
+                        "internal/lease",
+                        json!({"id":lease,"public":true,"listener_id":listener_id}),
+                    ).await?;
+                }
+            }
         }
         Ok(())
     }

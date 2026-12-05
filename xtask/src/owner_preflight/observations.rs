@@ -343,28 +343,6 @@ fn cpu_case(row: &Value, fixture: &Value) -> Result<Value> {
 }
 
 pub(super) fn validate_report(report: &Value, fixtures: &Value) -> Result<Value> {
-    fields(
-        report,
-        &[
-            "schema_version",
-            "scope",
-            "candidate_sha256",
-            "bundle_manifest_sha256",
-            "application_sha256",
-            "profile_sha256",
-            "harness_sha256",
-            "decode_fixtures_sha256",
-            "device",
-            "device_sha256",
-            "device_policy_sha256",
-            "recorded_epoch_seconds",
-            "elapsed_ms",
-            "ffmpeg",
-            "ffprobe",
-            "cases",
-            "native_cpu_compute",
-        ],
-    )?;
     validate_device(report)?;
     ensure!(
         size(report, "recorded_epoch_seconds")? > 0,

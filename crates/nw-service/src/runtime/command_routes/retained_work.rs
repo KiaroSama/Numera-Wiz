@@ -139,14 +139,17 @@ impl Service {
                     profile: context.profile.clone(),
                     revision: policy.as_ref().map_or(0, |profile| profile.revision),
                 };
-                let response = self.store.accept_batch_with_clock(
-                    &context.principal,
-                    &request,
-                    &current,
-                    &batch,
-                    &authorization,
-                    || self.clock.now(),
-                )?;
+                let response = {
+                    let _admission = self.legacy_execution_admission()?;
+                    self.store.accept_batch_with_clock(
+                        &context.principal,
+                        &request,
+                        &current,
+                        &batch,
+                        &authorization,
+                        || self.clock.now(),
+                    )?
+                };
                 // Retain the same acceptance guard through scheduling/reservation.
                 for member in &batch.members {
                     if let Some(id) = &member.job_id

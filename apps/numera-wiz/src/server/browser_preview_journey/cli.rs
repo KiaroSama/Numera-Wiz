@@ -20,7 +20,7 @@ pub(super) async fn verify_cli_preview_saves(
     let owner = fixture.owner.clone();
     let mut record = owner.record.clone();
     record.port = port;
-    let router = super::super::super::router(owner.clone(), port, true, owner.stop.child_token());
+    let router = super::super::super::router(owner.clone(), port, owner.stop.child_token(), None);
     let _server = tokio_util::task::AbortOnDropHandle::new(tokio::spawn(async move {
         axum::serve(listener, router).await.unwrap();
     }));

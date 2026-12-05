@@ -1,6 +1,7 @@
 //! Hosted checks of reviewed encode plans without GPU execution.
 use super::{Cli, accepted};
 use nw_domain::{
+    avc_export::{ComputePolicy, HevcProfile, NvencProfile, VideoCodec},
     commands::Request,
     records::{Job, JobState, Plan},
 };
@@ -142,11 +143,120 @@ pub(super) async fn strict_nvenc_plan(cli: &Cli, scope: &str, directory: &Path) 
         "INVALID_PLAN"
     );
     assert_eq!(
-        engine.execute(&plan, token).await.unwrap_err().code,
+        engine.execute(&plan, token.clone()).await.unwrap_err().code,
         "GPU_ROUTE_UNAVAILABLE"
     );
     assert!(!destination.exists());
+    hevc_main_review(&engine, &plan, directory, token).await;
     reopened_owner_retains_gpu_charge(directory, plan).await;
+}
+
+async fn hevc_main_review(
+    engine: &nw_engine::Engine,
+    h264: &Plan,
+    directory: &Path,
+    cancel: CancellationToken,
+) {
+    let mut settings = h264.avc_export.clone().unwrap();
+    let Some(ComputePolicy::GpuRequired { profile, .. }) = &mut settings.compute else {
+        panic!("The frozen H.264 plan must carry a required NVIDIA profile");
+    };
+    *profile = NvencProfile::HevcMainNvencCqp18;
+    assert_eq!(
+        settings.validate().unwrap_err().code,
+        "GPU_PROFILE_UNSUPPORTED"
+    );
+    settings.codec = VideoCodec::Hevc;
+    let wire = serde_json::to_value(&settings).unwrap();
+    assert_eq!(wire["codec"], "hevc");
+    assert_eq!(wire["compute"]["profile"], "hevc_main_nvenc_cqp18");
+    let destination = directory.join("required-hevc-main.mkv");
+    let plan = engine
+        .avc_plan_at(
+            h264.source.clone(),
+            &destination,
+            settings.clone(),
+            &h264.creator,
+            nw_platform::epoch_seconds(),
+        )
+        .unwrap();
+    let mut expected = h264.argv_template.clone();
+    for (flag, original, replacement) in [
+        ("-c:v", "h264_nvenc", "hevc_nvenc"),
+        ("-profile:v", "high", "main"),
+    ] {
+        let position = expected
+            .windows(2)
+            .position(|pair| pair == [flag, original])
+            .unwrap();
+        expected[position + 1] = replacement.into();
+    }
+    assert_eq!(plan.argv_template, expected);
+    for (flag, original, replacement) in [
+        ("-c:v", "hevc_nvenc", "libx265"),
+        ("-profile:v", "main", "main10"),
+    ] {
+        let mut tampered = plan.clone();
+        let position = tampered
+            .argv_template
+            .windows(2)
+            .position(|pair| pair == [flag, original])
+            .unwrap();
+        tampered.argv_template[position + 1] = replacement.into();
+        tampered.hash = nw_engine::plan_digest(&tampered).unwrap();
+        assert_eq!(
+            engine.validate_plan(&tampered).unwrap_err().code,
+            "INVALID_PLAN"
+        );
+    }
+    assert_eq!(
+        engine
+            .execute(&plan, cancel.clone())
+            .await
+            .unwrap_err()
+            .code,
+        "GPU_ROUTE_UNAVAILABLE"
+    );
+    assert!(!destination.exists());
+
+    // The qualified software component independently checks the HEVC Main verifier.
+    settings.compute = Some(ComputePolicy::CpuOnly {});
+    settings.crf = Some(18);
+    let control = directory.join("hevc-main-cpu-control.mkv");
+    let cpu = engine
+        .avc_plan_at(
+            h264.source.clone(),
+            &control,
+            settings,
+            &h264.creator,
+            nw_platform::epoch_seconds(),
+        )
+        .unwrap();
+    let (artifact, verification, _) = engine.execute(&cpu, cancel.clone()).await.unwrap();
+    assert!(artifact.is_some());
+    assert!(
+        verification.contains("Verified 6 original picture presentation times"),
+        "{verification}"
+    );
+    let probe = engine.probe(&control, cancel).await.unwrap();
+    let fact = &probe.stream_details[&0];
+    assert_eq!(probe.streams[0].codec, "hevc");
+    assert_eq!(
+        HevcProfile::from_probe(&fact["profile"]),
+        Some(HevcProfile::Main)
+    );
+    for (field, expected) in [
+        ("pix_fmt", "yuv420p"),
+        ("color_range", "tv"),
+        ("color_space", "bt709"),
+        ("color_transfer", "bt709"),
+        ("color_primaries", "bt709"),
+    ] {
+        assert_eq!(fact[field], expected, "{field}");
+    }
+    for main_10 in [json!("Main 10"), json!("2"), json!(2)] {
+        assert_eq!(HevcProfile::from_probe(&main_10), Some(HevcProfile::Main10));
+    }
 }
 
 async fn reopened_owner_retains_gpu_charge(directory: &Path, mut plan: Plan) {

@@ -13,7 +13,7 @@ mod cover_extract;
 mod mix_peak;
 pub(super) mod mixed;
 pub(super) use browser_segment::BrowserSegmentLease;
-use browser_segment::lock_media_mutation;
+pub(super) use browser_segment::lock_media_mutation;
 pub(super) mod native_preview;
 mod required_nvdec;
 mod timeline_preview;

@@ -10,6 +10,7 @@ use std::{
     io::{Read, Write},
     path::{Path, PathBuf},
 };
+use uuid::Uuid;
 
 mod cpu_reference;
 mod desktop_cpu_import;
@@ -18,6 +19,7 @@ mod lifecycle;
 mod nvdec_preparation;
 mod observations;
 mod packaged_nvdec;
+mod report_version;
 mod required_rejection;
 
 const MIB: u64 = 1024 * 1024;
@@ -152,7 +154,7 @@ fn one<'a>(rows: &'a Value, field: &str, name: &str) -> Result<&'a Value> {
     Ok(row)
 }
 
-fn exact_family(work: &Path, origin: &Origin) -> Result<(Value, Value)> {
+fn exact_family(work: &Path, origin: &Origin) -> Result<(Value, Value, Option<Uuid>)> {
     let bytes = read_file(&work.join("candidate/candidate-manifest.json"), MIB)?;
     let candidate_sha = sha256(&bytes);
     let candidate_root = work.join("bundle");
@@ -243,23 +245,12 @@ fn exact_family(work: &Path, origin: &Origin) -> Result<(Value, Value)> {
 
     let reports = work.join("receipt");
     let (receipt, _, receipt_sha) =
-        read_json(&reports.join("owner-preflight-receipt.json"), 16 * 1024)?;
-    let (report, bytes, report_sha) = read_json(&reports.join("owner-preflight.json"), 256 * 1024)?;
-    fields(
-        &receipt,
-        &[
-            "schema_version",
-            "scope",
-            "candidate_sha256",
-            "bundle_manifest_sha256",
-            "report",
-            "all_observed_cases_passed",
-        ],
-    )?;
+        report_version::read(&reports.join("owner-preflight-receipt.json"), 16 * 1024)?;
+    let (report, bytes, report_sha) =
+        report_version::read(&reports.join("owner-preflight.json"), 256 * 1024)?;
     fields(&receipt["report"], &["name", "bytes", "sha256"])?;
     ensure!(
         receipt_sha == origin.receipt_sha256
-            && receipt["schema_version"] == 1
             && receipt["scope"] == policy::SCOPE
             && receipt["candidate_sha256"] == candidate_sha
             && receipt["bundle_manifest_sha256"] == bundle_sha
@@ -268,9 +259,16 @@ fn exact_family(work: &Path, origin: &Origin) -> Result<(Value, Value)> {
             && receipt["report"]["sha256"] == report_sha,
         "The reviewed receipt or its report bytes differ"
     );
+    let invocation = report_version::matched_invocation(&receipt, &report)?;
     ensure!(
-        report["schema_version"] == 1
-            && report["scope"] == policy::SCOPE
+        case_inputs
+            .get(owner_case_inputs::DESKTOP_CPU_INPUT)
+            .is_none()
+            || invocation.is_some(),
+        "The prepared desktop baseline requires the matching v2 owner invocation"
+    );
+    ensure!(
+        report["scope"] == policy::SCOPE
             && report["candidate_sha256"] == candidate_sha
             && report["bundle_manifest_sha256"] == bundle_sha
             && report["application_sha256"] == target["application_sha256"]
@@ -322,7 +320,7 @@ fn exact_family(work: &Path, origin: &Origin) -> Result<(Value, Value)> {
         "application_gpu_pending": policy::GPU_PENDING,
         "release_qualified": false,
     });
-    Ok((observation, case_inputs))
+    Ok((observation, case_inputs, invocation))
 }
 
 pub(crate) fn import() -> Result<()> {
@@ -336,7 +334,7 @@ pub(crate) fn import() -> Result<()> {
         "Expected one owner preflight staging directory"
     );
     let origin = Origin::read()?;
-    let (observation, case_inputs) = exact_family(&work, &origin)?;
+    let (observation, case_inputs, invocation) = exact_family(&work, &origin)?;
     let lifecycle = lifecycle::optional_import(&work, &origin, &observation)?;
     let required_rejection = required_rejection::optional_import(&work, &origin, &observation)?;
     let cpu_reference =
@@ -346,6 +344,7 @@ pub(crate) fn import() -> Result<()> {
         &work,
         &origin,
         &observation,
+        invocation,
         required_rejection.as_ref(),
     )?;
     let output = work.join("result");
@@ -389,6 +388,7 @@ fn write_observation(path: &Path, observation: &Value) -> Result<()> {
 }
 
 pub(crate) fn self_check() -> Result<()> {
+    report_version::self_check()?;
     observations::self_check()?;
     cpu_reference::self_check()?;
     desktop_cpu_observation_cases::self_check()?;

@@ -1,5 +1,6 @@
 //! One fixed dispatcher consumes accepted durable work without one waiting task per job.
 use super::*;
+pub(super) use nw_domain::execution::process_lifetime_uncertain;
 use nw_domain::media_execution::{MediaJobState, StoredJob};
 use std::time::Duration;
 
@@ -21,7 +22,6 @@ pub(super) struct RetainedDispatcher {
 struct QueueRecovery {
     after: Option<String>,
     revisit: bool,
-    uploads_recovered: bool,
 }
 
 enum QueueStep {
@@ -45,20 +45,6 @@ const FAIL_PAGE: u64 = 2;
 #[cfg(test)]
 const FAIL_INSPECTION: u64 = 4;
 
-pub(super) fn process_lifetime_uncertain(error: &DomainError) -> bool {
-    matches!(
-        error.code.as_str(),
-        "TREE_TERMINATION_UNCERTAIN"
-            | "PROCESS_WAIT_FAILED"
-            | "PROCESS_CAPTURE_FAILED"
-            | "PROCESS_LAUNCH_FAILED"
-            | "TREE_SETTLEMENT_UNCERTAIN"
-            | "SESSION_SETTLEMENT_UNCERTAIN"
-            | "GPU_RESERVATION_UNCERTAIN"
-            | "RELAY_SETTLEMENT_UNCERTAIN"
-    )
-}
-
 fn media_failure_state(state: MediaJobState, error: &DomainError) -> MediaJobState {
     if process_lifetime_uncertain(error) {
         MediaJobState::Failed
@@ -70,13 +56,22 @@ fn media_failure_state(state: MediaJobState, error: &DomainError) -> MediaJobSta
 }
 
 pub(super) fn execution_quarantined_error() -> DomainError {
-    DomainError::new(
-        "RESOURCE_LIMIT",
-        "Execution capacity remains quarantined until owned-process reconciliation confirms termination",
-    )
+    nw_platform::process::owner_process_quarantined()
 }
 
 impl Service {
+    pub(super) async fn with_dispatch_launch_admission<T>(
+        &self,
+        future: impl std::future::Future<Output = T>,
+    ) -> T {
+        nw_platform::process::with_owner_launch_admission(
+            self.execution_admission.clone(),
+            self.execution_quarantined.clone(),
+            future,
+        )
+        .await
+    }
+
     pub(super) fn legacy_execution_admission(&self) -> Result<tokio::sync::MutexGuard<'_, ()>> {
         let gate = self.execution_admission.blocking_lock();
         if self.execution_quarantined.load(Ordering::Acquire) {
@@ -130,7 +125,7 @@ impl Service {
         );
     }
 
-    pub(super) fn start_dispatch_recovery(service: &Arc<Self>, mut uploads_recovered: bool) {
+    pub(super) fn start_dispatch_recovery(service: &Arc<Self>) {
         let weak = Arc::downgrade(service);
         let wake = service.dispatch_recovery_wake.clone();
         tokio::spawn(async move {
@@ -160,10 +155,7 @@ impl Service {
                 if generation & RECOVERY_ACTIVE == 0 {
                     continue;
                 }
-                let mut scan = QueueRecovery {
-                    uploads_recovered,
-                    ..QueueRecovery::default()
-                };
+                let mut scan = QueueRecovery::default();
                 let mut delay = RETRY_DELAY;
                 loop {
                     let Some(service) = weak.upgrade() else {
@@ -183,15 +175,11 @@ impl Service {
                     .await;
                     let step = match step {
                         Ok((progress, result)) => {
-                            uploads_recovered = progress.uploads_recovered;
                             scan = progress;
                             result
                         }
                         Err(error) => {
-                            scan = QueueRecovery {
-                                uploads_recovered,
-                                ..QueueRecovery::default()
-                            };
+                            scan = QueueRecovery::default();
                             Err(DomainError::new("WORKER_FAILED", error.to_string()))
                         }
                     };
@@ -218,10 +206,7 @@ impl Service {
     }
 
     /// Restore the retained receiver and report whether the queue needs scanning.
-    pub(super) fn resume_dispatcher(
-        self: &Arc<Self>,
-        uploads_recovered: &mut bool,
-    ) -> Result<bool> {
+    pub(super) fn resume_dispatcher(self: &Arc<Self>) -> Result<bool> {
         if !self.dispatcher_ready.load(Ordering::Acquire)
             || self.dispatcher.is_closed()
             || self.store.pending_migration()?.is_some()
@@ -247,10 +232,7 @@ impl Service {
         // to the fixed dispatcher. Caller cancellation cannot drop this ownership.
         let recovered = (|| {
             let _guard = self.mutation.lock().map_err(|_| lock_error())?;
-            if !*uploads_recovered {
-                self.recover_uploads()?;
-                *uploads_recovered = true;
-            }
+            self.recover_uploads()?;
             #[cfg(test)]
             self.dispatch_fault(FAIL_HANDOFF)?;
             self.recover()
@@ -274,7 +256,7 @@ impl Service {
     }
 
     fn reconcile_queue_page(self: &Arc<Self>, scan: &mut QueueRecovery) -> Result<QueueStep> {
-        if !self.resume_dispatcher(&mut scan.uploads_recovered)? {
+        if !self.resume_dispatcher()? {
             return Ok(QueueStep::Finished);
         }
         let _admission = self.ordinary_admission()?;
@@ -385,7 +367,12 @@ impl Service {
                     StoredJob::Legacy(job) => {
                         let required_nvidia = nvidia::required_device(&job.plan).is_some();
                         if service
-                            .run_legacy_scheduled(id, token, required_nvidia, pending)
+                            .with_dispatch_launch_admission(service.run_legacy_scheduled(
+                                id,
+                                token,
+                                required_nvidia,
+                                pending,
+                            ))
                             .await
                         {
                             permit.forget();
@@ -393,11 +380,15 @@ impl Service {
                         }
                     }
                     StoredJob::MediaV1(_) | StoredJob::MediaV2(_) => {
-                        let outcome = if mixed {
-                            service.run_mixed_job(&id, token).await
-                        } else {
-                            service.run_media_job(&id, token).await
-                        };
+                        let outcome = service
+                            .with_dispatch_launch_admission(async {
+                                if mixed {
+                                    service.run_mixed_job(&id, token).await
+                                } else {
+                                    service.run_media_job(&id, token).await
+                                }
+                            })
+                            .await;
                         let uncertain = outcome.as_ref().is_err_and(process_lifetime_uncertain);
                         if uncertain {
                             service.quarantine_execution_async().await;
@@ -624,6 +615,7 @@ async fn exercise_live_queue_recovery() {
         events.try_recv(),
         Err(broadcast::error::TryRecvError::Empty)
     ));
+    settlement::exercise_quarantined_joined_retry(&service, &live).await;
     recovery_cases::exercise_quarantined_cold_retry(&live, &queued).await;
 }
 

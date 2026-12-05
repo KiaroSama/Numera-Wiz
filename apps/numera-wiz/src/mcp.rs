@@ -318,6 +318,7 @@ impl ServerHandler for Bridge {
         canonical.project = metadata.project;
         canonical.replay_scope = metadata.replay_scope;
         canonical.idempotency_key = metadata.idempotency_key;
+        let substantive = crate::server::command_counts_as_activity(&canonical.command.id);
         let observation = matches!(
             canonical.command.id.as_str(),
             preview::OBSERVE_COMMAND | preview::FRAME_EXPORT_COMMAND
@@ -375,21 +376,34 @@ impl ServerHandler for Bridge {
         } else {
             self.execute(canonical, &context).await?
         };
-        if observation && response.ok {
-            return Ok(observation_result(response, &context)?.into());
-        }
-        let value = serde_json::to_value(&response)
-            .map_err(|_| ErrorData::internal_error("Response serialization failed", None))?;
-        let mut result = if response.ok {
-            CallToolResult::structured(value)
+        let ok = response.ok;
+        let result = if observation && ok {
+            observation_result(response, &context)?
         } else {
-            CallToolResult::structured_error(value)
+            let value = serde_json::to_value(&response)
+                .map_err(|_| ErrorData::internal_error("Response serialization failed", None))?;
+            let mut result = if ok {
+                CallToolResult::structured(value)
+            } else {
+                CallToolResult::structured_error(value)
+            };
+            result.content = vec![ContentBlock::text(if ok {
+                "Command completed. Typed result is in structuredContent."
+            } else {
+                "Command failed. Typed error is in structuredContent."
+            })];
+            result
         };
-        result.content = vec![ContentBlock::text(if response.ok {
-            "Command completed. Typed result is in structuredContent."
-        } else {
-            "Command failed. Typed error is in structuredContent."
-        })];
+        if ok
+            && substantive
+            && !context.ct.is_cancelled()
+            && let Some(activity) = context
+                .extensions
+                .get::<axum::http::request::Parts>()
+                .and_then(|parts| parts.extensions.get::<crate::server::PublicMcpCompletion>())
+        {
+            activity.record();
+        }
         Ok(result.into())
     }
 }

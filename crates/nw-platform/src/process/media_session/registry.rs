@@ -373,6 +373,7 @@ pub(super) fn foundation_cases() {
             id,
             policy: SessionPolicy::byte_fixture(),
             cancel: CancellationToken::new(),
+            launch_admission: None,
             registered: AtomicBool::new(false),
             retained: AtomicBool::new(false),
             input_threads: Arc::new(AtomicUsize::new(0)),

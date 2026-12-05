@@ -5,7 +5,7 @@ use super::{Handle, OwnedChild, Result, error, failure, last_code};
 #[cfg(feature = "wddm-preflight")]
 use super::{OutputReader, held};
 #[cfg(feature = "wddm-preflight")]
-use crate::process::wddm_probe::{ProbeIdentity, WORKER_MODE};
+use crate::process::wddm_probe::{BUDGET_ARGUMENT, ProbeIdentity, WORKER_MODE};
 #[cfg(test)]
 pub(super) use cases::arm_sentinel;
 #[cfg(test)]
@@ -39,6 +39,7 @@ impl OwnedChild {
             identity.creation_filetime.to_string(),
             identity.gpu_uuid.as_str().into(),
             identity.nonce.clone(),
+            BUDGET_ARGUMENT.into(),
         ];
         let (stdout, stderr) = self.launch_with_input(program, &args, None, Some(pin))?;
         Ok((identity, stdout, stderr))

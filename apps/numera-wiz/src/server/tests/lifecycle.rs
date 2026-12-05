@@ -8,6 +8,7 @@ struct LifecycleProbe {
     releases: AtomicUsize,
     reject_commands: AtomicUsize,
     acknowledgement: AtomicUsize,
+    release_admission: SyncMutex<Option<Arc<Semaphore>>>,
     stop: CancellationToken,
 }
 
@@ -28,7 +29,18 @@ async fn observe_lifecycle(
     if release {
         probe.releases.fetch_add(1, Ordering::AcqRel);
     }
+    let blocked = if release {
+        probe
+            .release_admission
+            .lock()
+            .unwrap()
+            .take()
+            .map(|slots| slots.try_acquire_many_owned(32).unwrap())
+    } else {
+        None
+    };
     let response = next.run(request).await;
+    drop(blocked);
     if command
         && probe
             .reject_commands
@@ -107,7 +119,7 @@ pub(super) async fn native_one_shot_lifecycle_uses_real_private_routes() {
     });
     let probe = Arc::new(LifecycleProbe::default());
     let listener_stop = CancellationToken::new();
-    let routes = router(owner.clone(), port, true, listener_stop.clone()).layer(
+    let routes = router(owner.clone(), port, listener_stop.clone(), None).layer(
         middleware::from_fn_with_state(probe.clone(), observe_lifecycle),
     );
     let task = tokio::spawn(async move {
@@ -225,6 +237,17 @@ pub(super) async fn native_one_shot_lifecycle_uses_real_private_routes() {
         assert_eq!(probe.bootstraps.load(Ordering::Acquire), bootstraps + 2);
         assert!(survivor.request(&query).await.unwrap().ok);
     }
+
+    let one_shot = new_client(true);
+    assert!(one_shot.request(&query).await.unwrap().ok);
+    let releases = probe.releases.load(Ordering::Acquire);
+    *probe.release_admission.lock().unwrap() = Some(owner.slots.clone());
+    let cleanup = one_shot.finish().await;
+    assert_eq!(cleanup.code, "complete");
+    assert_eq!((cleanup.attempted, cleanup.released), (1, 1));
+    assert_eq!(cleanup.remaining, Some(0));
+    assert_eq!(probe.releases.load(Ordering::Acquire), releases + 2);
+    assert!(survivor.request(&query).await.unwrap().ok);
 
     // Malformed acknowledgement preserves the original successful response.
     let one_shot = new_client(true);
@@ -353,6 +376,8 @@ pub(super) async fn native_one_shot_lifecycle_uses_real_private_routes() {
     assert_eq!(cleanup.remaining, Some(0));
     assert_eq!(probe.releases.load(Ordering::Acquire), releases + 1);
 
+    #[cfg(feature = "desktop")]
+    super::native_credential_delivery_retains_the_selected_task(&owner, &root).await;
     private_command_idle_grace(&owner, &body_client).await;
     probe.stop.cancel();
     owner.stop.cancel();
@@ -382,6 +407,15 @@ async fn private_command_idle_grace(owner: &Owner, client: &reqwest::Client) {
     );
     assert_eq!(
         request("/api/v1/session").send().await.unwrap().status(),
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        request("/api/v1/session")
+            .json(&json!({}))
+            .send()
+            .await
+            .unwrap()
+            .status(),
         StatusCode::OK
     );
     let commands = || request("/api/v1/commands");
@@ -464,8 +498,13 @@ pub(super) async fn private_credential_self_release_preserves_admission_and_surv
     });
     let private_stop = CancellationToken::new();
     let public_stop = CancellationToken::new();
-    let private_routes = router(owner.clone(), private_port, true, private_stop.clone());
-    let public_routes = router(owner.clone(), public_port, false, public_stop.clone());
+    let private_routes = router(owner.clone(), private_port, private_stop.clone(), None);
+    let public_routes = router(
+        owner.clone(),
+        public_port,
+        public_stop.clone(),
+        Some(Arc::new(SyncMutex::new(Instant::now()))),
+    );
     let private_task = tokio::spawn(async move {
         axum::serve(private_listener, private_routes).await.unwrap();
     });

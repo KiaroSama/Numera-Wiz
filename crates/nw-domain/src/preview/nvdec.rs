@@ -1,7 +1,7 @@
 //! Strict original first-frame playback through the selected NVIDIA device.
 use crate::{
     DomainError, Result,
-    avc_export::{H264Profile, NvidiaDeviceId},
+    avc_export::{H264Profile, HevcProfile, NvidiaDeviceId},
     mux::StreamKind,
     projects::{hash, validate_id},
     records::Asset,
@@ -126,13 +126,8 @@ impl Profile {
     pub fn accepts_probe_profile(self, value: &serde_json::Value) -> bool {
         match self {
             Self::H264Matroska => H264Profile::from_probe(value).is_some(),
-            // FFprobe can emit the codec profile number when profile names are omitted.
-            Self::HevcMainMatroska => {
-                matches!(value.as_str(), Some("Main" | "1")) || value.as_u64() == Some(1)
-            }
-            Self::HevcMain10Matroska => {
-                matches!(value.as_str(), Some("Main 10" | "2")) || value.as_u64() == Some(2)
-            }
+            Self::HevcMainMatroska => HevcProfile::from_probe(value) == Some(HevcProfile::Main),
+            Self::HevcMain10Matroska => HevcProfile::from_probe(value) == Some(HevcProfile::Main10),
             Self::Av1MainMatroska | Self::Av1Main10Matroska => {
                 matches!(value.as_str(), Some("Main" | "0")) || value.as_u64() == Some(0)
             }
