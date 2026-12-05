@@ -2,6 +2,7 @@
 use super::*;
 
 pub(super) fn exercise_restoration_overlay() {
+    crate::media_execution::restoration::exercise_media_v1_continuity();
     let f = fixture();
     f.store
         .put(
@@ -167,11 +168,13 @@ pub(super) fn exercise_restoration_overlay() {
     let slot = format!("publication/{}", job.id);
     let retained_slot = raw_rows(&f.store, &slot);
     assert_eq!(retained_slot.len(), 1);
+    let delegated = accept_delegated_batches(&f.store, 110);
     drop(f.store);
     crate::restorations::repair_owned_suffix(&f.lease).unwrap();
     let reopened = Store::open_selected(&f.lease).unwrap();
     assert_eq!(raw_rows(&reopened, "restoration-control/"), barrier);
     assert_eq!(raw_rows(&reopened, &slot), retained_slot);
+    delegated.verify(&reopened, 110);
     assert_eq!(
         reopened
             .replay(&f.principal, &submit, 110)
@@ -291,4 +294,193 @@ pub(super) fn exercise_restoration_overlay() {
         nw_platform::files::source_object(&source_file).unwrap(),
         source_object
     );
+}
+
+const SUBMITTER: &str = "delegated-batch-submitter";
+
+struct DelegatedBatches {
+    receipts: [(Request, Response); 2],
+    rows: Vec<(String, Vec<u8>)>,
+}
+
+fn accept_delegated_batches(store: &Store, now: u64) -> DelegatedBatches {
+    use nw_domain::{
+        access::{
+            AccessProfile, ExecutionAuthorization, ObjectAction, ObjectGrant, ObjectKind,
+            ProfileMode,
+        },
+        batches::FailurePolicy,
+    };
+
+    let (plan, mut batch, children) = crate::test_cases::batch_plan_fixture(store, 1, 1);
+    batch.creator = SUBMITTER.into();
+    let mut rejected_plan = plan.clone();
+    rejected_plan.id = "delegated-rejected-plan".into();
+    rejected_plan.failure_policy = FailurePolicy::ContinueWithRejected;
+    rejected_plan.items[0].plan = None;
+    rejected_plan.items[0].action = None;
+    rejected_plan.items[0].error = Some(nw_domain::DomainError::object_not_found());
+    rejected_plan.hash = rejected_plan.digest().unwrap();
+    store
+        .put("batch-plan/delegated-rejected-plan", &rejected_plan)
+        .unwrap();
+    let mut rejected_batch = batch.clone();
+    rejected_batch.id = "delegated-rejected-batch".into();
+    rejected_batch.plan_id = rejected_plan.id.clone();
+    rejected_batch.plan_hash = rejected_plan.hash.clone();
+    rejected_batch.members[0].job_id = None;
+
+    let mut profile = AccessProfile {
+        schema_version: 2,
+        id: "delegate".into(),
+        name: "delegate".into(),
+        principal: SUBMITTER.into(),
+        revision: 1,
+        enabled: true,
+        client_sessions: false,
+        mode: ProfileMode::Operate,
+        owned_object_access: true,
+        allowed_command_ids: ["batches.submit".into(), "jobs.submit".into()].into(),
+        object_grants: [&plan.id, &children[0].id, &rejected_plan.id]
+            .into_iter()
+            .map(|id| ObjectGrant {
+                kind: ObjectKind::Plan,
+                id: id.clone(),
+                actions: [ObjectAction::Read, ObjectAction::Submit].into(),
+            })
+            .collect(),
+        read_roots: vec![],
+        write_roots: vec![],
+    };
+    assert_ne!(plan.creator, profile.principal);
+    assert!(profile.allows_object(
+        ObjectKind::Plan,
+        &plan.id,
+        &plan.creator,
+        ObjectAction::Submit
+    ));
+    store.put("profile/delegate", &profile).unwrap();
+    let auth = ExecutionAuthorization {
+        principal: SUBMITTER.into(),
+        profile: Some(profile.id.clone()),
+        revision: profile.revision,
+    };
+    let scope = store.issue_scope(SUBMITTER, now).unwrap();
+    let receipts = [(&plan, &batch, 1), (&rejected_plan, &rejected_batch, 0)].map(
+        |(plan, batch, expected_jobs)| {
+            let mut request = Request::query(
+                "batches.submit",
+                serde_json::json!({"plan_id":plan.id,"plan_hash":plan.hash}),
+            );
+            request.replay_scope = Some(scope.clone());
+            request.idempotency_key = Some(batch.id.clone());
+            let response = store
+                .accept_batch_with_clock(SUBMITTER, &request, plan, batch, &auth, || Ok(now))
+                .unwrap();
+            assert_eq!(
+                response.result.as_ref().unwrap()["accepted_jobs"],
+                expected_jobs
+            );
+            assert!(response.receipt_id.is_some());
+            (request, response)
+        },
+    );
+    profile.revision = 2;
+    profile.object_grants.clear();
+    assert!(!profile.allows_object(
+        ObjectKind::Plan,
+        &plan.id,
+        &plan.creator,
+        ObjectAction::Submit
+    ));
+    store.put("profile/delegate", &profile).unwrap();
+
+    let mut rows = [
+        "batch/",
+        "batch-plan/",
+        "job/batch-job-0",
+        "job-auth/batch-job-0",
+        "profile/delegate",
+    ]
+    .into_iter()
+    .flat_map(|prefix| raw_rows(store, prefix))
+    .collect::<Vec<_>>();
+    for (request, _) in &receipts {
+        let key = store.replay_key(SUBMITTER, request, now).unwrap().0;
+        let receipt = raw_rows(store, &key);
+        assert_eq!(receipt.len(), 1);
+        rows.extend(receipt);
+    }
+    DelegatedBatches { receipts, rows }
+}
+
+impl DelegatedBatches {
+    fn verify(&self, store: &Store, now: u64) {
+        use nw_domain::{access::ExecutionAuthorization, batches::Batch, records::Job};
+
+        for (key, expected) in &self.rows {
+            let actual = raw_rows(store, key);
+            assert_eq!(actual.len(), 1);
+            assert_eq!(actual[0].1, *expected, "{key}");
+        }
+        for (request, expected) in &self.receipts {
+            let actual = store.replay(SUBMITTER, request, now).unwrap().unwrap();
+            assert_eq!(actual.receipt_id, expected.receipt_id);
+            assert_eq!(actual.result, expected.result);
+        }
+        assert_eq!(raw_rows(store, "job/batch-job-").len(), 1);
+        assert_eq!(raw_rows(store, "job-auth/batch-job-").len(), 1);
+        let child: Job = store.get("job/batch-job-0").unwrap().unwrap();
+        assert_eq!(child.creator, SUBMITTER);
+        assert_eq!(
+            child.plan.creation_audit.as_ref().unwrap().principal,
+            "alice"
+        );
+        let auth: ExecutionAuthorization = store.get("job-auth/batch-job-0").unwrap().unwrap();
+        assert_eq!(auth.principal, SUBMITTER);
+        assert_eq!(auth.profile.as_deref(), Some("delegate"));
+        assert_eq!(auth.revision, 1);
+
+        let batch_key = "batch/batch";
+        let batch = raw_rows(store, batch_key).pop().unwrap().1;
+        let write = store.db.begin_write().unwrap();
+        {
+            let mut table = write.open_table(RECORDS).unwrap();
+            let rejects = |table: &redb::Table<'_, &'static str, &'static [u8]>, raw: &[u8]| {
+                assert_eq!(
+                    crate::restoration_legacy::validate(table, batch_key, raw)
+                        .unwrap_err()
+                        .code,
+                    "RESTORATION_REFUSED"
+                );
+            };
+            let mut wrong_batch: Batch = decode(&batch).unwrap();
+            wrong_batch.members[0].job_id = None;
+            rejects(&table, &encode(&wrong_batch).unwrap());
+
+            let mut wrong_auth = auth.clone();
+            wrong_auth.principal = "alice".into();
+            table
+                .insert(
+                    "job-auth/batch-job-0",
+                    encode(&wrong_auth).unwrap().as_slice(),
+                )
+                .unwrap();
+            rejects(&table, &batch);
+            table
+                .insert("job-auth/batch-job-0", encode(&auth).unwrap().as_slice())
+                .unwrap();
+
+            let mut wrong_plan = child;
+            wrong_plan.plan.id = "another-child-plan".into();
+            wrong_plan.plan.hash = nw_domain::plans::digest(&wrong_plan.plan).unwrap();
+            let wrong_child = encode(&wrong_plan).unwrap();
+            crate::records::decode_job(&wrong_child).unwrap();
+            table
+                .insert("job/batch-job-0", wrong_child.as_slice())
+                .unwrap();
+            rejects(&table, &batch);
+        }
+        write.abort().unwrap();
+    }
 }

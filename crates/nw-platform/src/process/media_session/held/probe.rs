@@ -58,7 +58,7 @@ impl MediaProcessSession {
                 stdout,
                 inherit_base_environment: true,
                 #[cfg(test)]
-                fail_before_readers: false,
+                fixture: super::NativeFixture::default(),
                 wddm: Some((target, sender)),
             },
             policy,

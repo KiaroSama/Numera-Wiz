@@ -757,6 +757,7 @@ mod tests {
         });
         let layout = crate::avc_export::NvencFrameLayout::from_reviewed(&reviewed).unwrap();
         assert!(layout.matches(&reviewed));
+        crate::avc_export::exercise_h264_nvenc_readback();
         for (field, changed) in [
             ("width", json!(1280)),
             ("height", json!(720)),

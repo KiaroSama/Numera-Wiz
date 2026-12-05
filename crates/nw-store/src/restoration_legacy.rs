@@ -175,30 +175,29 @@ pub(crate) fn validate(
                 .map_err(storage)?
                 .ok_or_else(refused)?;
             let plan: nw_domain::batches::BatchPlan = decode(plan_row.value())?;
-            if plan.digest()? != value.plan_hash
-                || plan.creator != value.creator
-                || plan.items.len() != value.members.len()
-            {
-                return Err(refused());
-            }
-            let mut jobs = std::collections::BTreeSet::new();
-            for (index, member) in value.members.iter().enumerate() {
-                if member.index as usize != index {
+            value.validate(&plan).map_err(|_| refused())?;
+            for (member, item) in value.members.iter().zip(&plan.items) {
+                let Some(job_id) = &member.job_id else {
+                    continue;
+                };
+                let reference = item.plan.as_ref().ok_or_else(refused)?;
+                let row = table
+                    .get(format!("job/{job_id}").as_str())
+                    .map_err(storage)?
+                    .ok_or_else(refused)?;
+                let job = crate::records::decode_job(row.value())?;
+                let row = table
+                    .get(format!("job-auth/{job_id}").as_str())
+                    .map_err(storage)?
+                    .ok_or_else(refused)?;
+                let authorization: nw_domain::access::ExecutionAuthorization = decode(row.value())?;
+                if job.id != *job_id
+                    || job.creator != value.creator
+                    || authorization.principal != value.creator
+                    || job.plan.id != reference.id
+                    || job.plan.hash != reference.hash
+                {
                     return Err(refused());
-                }
-                if let Some(job_id) = &member.job_id {
-                    identifier(job_id)?;
-                    if !jobs.insert(job_id) {
-                        return Err(refused());
-                    }
-                    let row = table
-                        .get(format!("job/{job_id}").as_str())
-                        .map_err(storage)?
-                        .ok_or_else(refused)?;
-                    let job = crate::records::decode_job(row.value())?;
-                    if job.id != *job_id || job.creator != value.creator {
-                        return Err(refused());
-                    }
                 }
             }
         }

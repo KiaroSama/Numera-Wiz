@@ -320,7 +320,12 @@ async fn quarantine_refuses_fresh_legacy_preflight() {
         .run_mixed_job("unstarted-mixed", CancellationToken::new())
         .await
         .unwrap();
-    assert!(matches!(unstarted, media::mixed::MixedDispatch::Deferred));
+    assert!(matches!(unstarted, scheduler::MediaDispatch::Deferred));
+    let unstarted = service
+        .run_media_job("unstarted-media-v1", CancellationToken::new())
+        .await
+        .unwrap();
+    assert!(matches!(unstarted, scheduler::MediaDispatch::Deferred));
     assert!(service.store.list::<Job>("job/", 8).unwrap().is_empty());
     assert!(
         service

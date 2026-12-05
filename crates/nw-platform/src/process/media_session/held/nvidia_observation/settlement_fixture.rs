@@ -7,22 +7,43 @@ use windows_sys::Win32::{
     Storage::FileSystem::{DELETE, FILE_GENERIC_READ},
 };
 
-struct ProcessPermit(Option<OwnedSemaphorePermit>);
+struct ProcessPermit {
+    permit: Option<OwnedSemaphorePermit>,
+    uncertain: bool,
+    require_child: bool,
+    released: Arc<AtomicU64>,
+}
 
 impl SessionCharge for ProcessPermit {
     fn mark_uncertain(&mut self) {
-        self.0.take().unwrap().forget();
+        self.uncertain = true;
     }
 
-    fn release(self: Box<Self>, closed: &ClosedSession) {
-        assert!(closed.native_child_settled());
+    fn release(mut self: Box<Self>, closed: &ClosedSession) {
+        if self.require_child {
+            assert!(closed.native_child_settled());
+        } else {
+            assert!(!closed.child_spawned() && closed.namespace_cleaned());
+            assert!(closed.coordinator_joined());
+        }
+        self.uncertain = false;
+        self.released.store(closed.id().get(), Ordering::Release);
+    }
+}
+
+impl Drop for ProcessPermit {
+    fn drop(&mut self) {
+        if self.uncertain
+            && let Some(permit) = self.permit.take()
+        {
+            permit.forget();
+        }
     }
 }
 
 enum Proof {
     Complete,
     Incomplete,
-    Retained,
 }
 
 async fn fixture_child(
@@ -74,7 +95,6 @@ impl MediaProcessSession {
         for (name, proof) in [
             ("complete-query", Proof::Complete),
             ("incomplete-query", Proof::Incomplete),
-            ("retained-query", Proof::Retained),
         ] {
             let directory = crate::security::private_directory(&root.join(name)).unwrap();
             let reservation = acquire(&directory).unwrap();
@@ -95,20 +115,23 @@ impl MediaProcessSession {
                 Some(ERROR_SHARING_VIOLATION as i32)
             );
             let pool = Arc::new(Semaphore::new(1));
-            let permit = ProcessPermit(Some(pool.clone().try_acquire_owned().unwrap()));
+            let permit = ProcessPermit {
+                permit: Some(pool.clone().try_acquire_owned().unwrap()),
+                uncertain: false,
+                require_child: true,
+                released: Arc::default(),
+            };
             let mut closed = runtime.block_on(fixture_child(&binary, executable_sha256, cancel));
             assert_eq!(pool.available_permits(), 0);
             let complete = matches!(proof, Proof::Complete);
-            let retained = matches!(proof, Proof::Retained);
             let settlement = match proof {
                 Proof::Complete => Settlement::Closed(closed),
                 Proof::Incomplete => {
                     closed.facts.outputs_joined = false;
                     Settlement::Closed(closed)
                 }
-                Proof::Retained => Settlement::Retained(closed.id()),
             };
-            let outcome = runtime.block_on(abandon_before_run(
+            let outcome = runtime.block_on(abandon_before_run::<()>(
                 reservation,
                 Box::new(permit),
                 SessionPolicy::byte_fixture(),
@@ -120,21 +143,141 @@ impl MediaProcessSession {
                     settlement,
                 },
             ));
-            assert_eq!(
-                outcome.err().unwrap().code,
-                if retained {
-                    "SESSION_SETTLEMENT_UNCERTAIN"
-                } else {
-                    "GPU_RESERVATION_UNCERTAIN"
-                }
-            );
+            assert_eq!(outcome.unwrap_err().code, "GPU_RESERVATION_UNCERTAIN");
             assert_eq!(pool.available_permits(), usize::from(complete));
             assert_eq!(std::fs::read(&marker).unwrap(), original);
             drop(deny_delete);
             assert_eq!(
-                acquire(&directory).err().unwrap().code,
+                acquire(&directory).map(drop).unwrap_err().code,
                 "GPU_RESERVATION_UNCERTAIN"
             );
+        }
+        drop(runtime);
+        for (name, query) in [("retained-media", false), ("retained-query", true)] {
+            let directory = crate::security::private_directory(&root.join(name)).unwrap();
+            retained_case(
+                &binary,
+                executable_sha256,
+                &directory,
+                &acquire,
+                cancel,
+                query,
+            );
+        }
+    }
+}
+
+struct OpenOnDrop(Arc<NativeFixtureGate>);
+
+impl Drop for OpenOnDrop {
+    fn drop(&mut self) {
+        self.0.open.store(true, Ordering::Release);
+    }
+}
+
+fn retained_case(
+    binary: &Path,
+    executable_sha256: [u8; 32],
+    directory: &Path,
+    acquire: &impl Fn(&Path) -> Result<NvidiaReservation>,
+    cancel: &CancellationToken,
+    query: bool,
+) {
+    let reservation = acquire(directory).unwrap();
+    let marker = directory.join("nvidia-device-v1.active");
+    let original = std::fs::read(&marker).unwrap();
+    let gate = OpenOnDrop(Arc::default());
+    let pool = Arc::new(Semaphore::new(1));
+    let released = Arc::new(AtomicU64::new(0));
+    let charge = Box::new(ProcessPermit {
+        permit: Some(pool.clone().try_acquire_owned().unwrap()),
+        uncertain: false,
+        require_child: query,
+        released: released.clone(),
+    });
+    let mut preparation = native_preparation(
+        None,
+        SeekableInvocationSpec {
+            program: binary.to_owned(),
+            args: vec!["--list".into()],
+            executable_sha256,
+            profile_id: "nvidia-retained-session-fixture".into(),
+            compute: None,
+        },
+        StdoutMode::Capture { limit: 64 * 1024 },
+        false,
+    );
+    if query {
+        preparation.fixture.after_spawn = Some(gate.0.clone());
+    } else {
+        preparation.fixture.before_spawn = Some(gate.0.clone());
+    }
+    let policy = SessionPolicy::byte_fixture()
+        .with_stage_deadline(DeadlinePolicy::Finite { seconds: 1 })
+        .unwrap();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let failure = runtime.block_on(async {
+        if query {
+            MediaProcessSession::run_reserved_observation(
+                preparation,
+                policy,
+                reservation,
+                charge,
+                cancel.child_token(),
+                |_| panic!("The late query cannot advance to media"),
+            )
+            .await
+            .map(drop)
+            .expect_err("An unresolved actual query cannot succeed")
+        } else {
+            MediaProcessSession::run_nvidia_preparation(
+                preparation,
+                policy,
+                reservation,
+                charge,
+                cancel.child_token(),
+                None,
+            )
+            .await
+            .map(drop)
+            .expect_err("Unresolved actual media preparation cannot succeed")
+        }
+    });
+    assert_eq!(failure.code, "SESSION_SETTLEMENT_UNCERTAIN");
+    let session = gate.0.id.load(Ordering::Acquire);
+    assert_ne!(
+        session, 0,
+        "The expected coordinator phase was never reached"
+    );
+    assert_eq!(released.load(Ordering::Acquire), 0);
+    assert_eq!(pool.available_permits(), 0);
+    assert_eq!(std::fs::read(&marker).unwrap(), original);
+    assert_eq!(
+        acquire(directory).map(drop).unwrap_err().code,
+        "GPU_DEVICE_BUSY"
+    );
+    drop(runtime);
+    drop(gate);
+    let stop = Instant::now() + Duration::from_secs(5);
+    while (pool.available_permits() != 1 || marker.exists()) && Instant::now() < stop {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(released.load(Ordering::Acquire), session);
+    assert_eq!(pool.available_permits(), 1);
+    assert!(!marker.exists());
+    loop {
+        match acquire(directory) {
+            Ok(recovered) => {
+                drop(recovered);
+                break;
+            }
+            Err(error) if error.code == "GPU_DEVICE_BUSY" && Instant::now() < stop => {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            Err(error) => panic!("The original reservation did not release: {error}"),
         }
     }
 }

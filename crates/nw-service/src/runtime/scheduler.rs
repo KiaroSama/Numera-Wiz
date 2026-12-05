@@ -1,5 +1,4 @@
 //! One fixed dispatcher consumes accepted durable work without one waiting task per job.
-use super::media::mixed::MixedDispatch;
 use super::*;
 pub(super) use nw_domain::execution::process_lifetime_uncertain;
 use nw_domain::media_execution::{MediaJobState, StoredJob};
@@ -15,6 +14,11 @@ pub(super) use settlement::JoinedMediaSettlement;
 pub(super) const RETRY_DELAY: Duration = Duration::from_millis(50);
 const MAX_RETRY_DELAY: Duration = Duration::from_secs(1);
 const RECOVERY_ACTIVE: u64 = 1;
+
+pub(super) enum MediaDispatch {
+    Completed,
+    Deferred,
+}
 
 pub(super) struct RetainedDispatcher {
     pub(super) receiver: tokio::sync::mpsc::Receiver<String>,
@@ -88,7 +92,7 @@ impl Service {
         Ok(())
     }
 
-    pub(super) fn legacy_execution_admission(&self) -> Result<tokio::sync::MutexGuard<'_, ()>> {
+    pub(super) fn fresh_execution_admission(&self) -> Result<tokio::sync::MutexGuard<'_, ()>> {
         let gate = self.execution_admission.blocking_lock();
         self.require_fresh_execution()?;
         Ok(gate)
@@ -400,21 +404,18 @@ impl Service {
                                 if mixed {
                                     service.run_mixed_job(&id, token).await
                                 } else {
-                                    service
-                                        .run_media_job(&id, token)
-                                        .await
-                                        .map(|()| MixedDispatch::Completed)
+                                    service.run_media_job(&id, token).await
                                 }
                             })
                             .await;
                         let outcome = match outcome {
-                            Ok(MixedDispatch::Deferred) => {
+                            Ok(MediaDispatch::Deferred) => {
                                 if let Ok(mut tokens) = service.cancellations.lock() {
                                     tokens.remove(&id);
                                 }
                                 break;
                             }
-                            Ok(MixedDispatch::Completed) => Ok(()),
+                            Ok(MediaDispatch::Completed) => Ok(()),
                             Err(error) => Err(error),
                         };
                         let uncertain = outcome.as_ref().is_err_and(process_lifetime_uncertain);

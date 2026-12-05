@@ -222,26 +222,77 @@ async fn submit_media_after_restoration(cli: &Cli, scope: &str, finite: &FiniteT
     let file = cli.data.join("finite-media-after-mixed-restoration.json");
     let raw = serde_json::to_vec(&review["result"]).unwrap();
     std::fs::write(&file, &raw).unwrap();
-    let (accepted, code) = cli
-        .human(&[
-            "jobs",
-            "submit-media",
-            "--plan-file",
-            file.to_str().unwrap(),
-            "--replay-scope",
-            scope,
-            "--idempotency-key",
-            "media-v1-after-mixed-restore",
-            "--request-id",
-            "media-v1-after-mixed-restore",
-        ])
-        .await;
+    let submit = [
+        "jobs",
+        "submit-media",
+        "--plan-file",
+        file.to_str().unwrap(),
+        "--replay-scope",
+        scope,
+        "--idempotency-key",
+        "media-v1-after-mixed-restore",
+        "--request-id",
+        "media-v1-after-mixed-restore",
+    ];
+    let (accepted, code) = cli.human(&submit).await;
     assert_eq!(code, 0, "{}", accepted["error"]);
-    let job = cli
-        .completed(accepted["result"]["job_id"].as_str().unwrap())
-        .await;
+    let id = accepted["result"]["job_id"].as_str().unwrap();
+    let job = cli.completed(id).await;
     assert_eq!(job["state"], "succeeded", "{}", job["error"]);
     assert_eq!(job["payload_kind"], "media_job_v1");
     assert_eq!(job["payload_sha256"], nw_domain::projects::hash(&raw));
+    reopen_restored_publication(cli, &job, id).await;
+    let (replayed, code) = cli.human(&submit).await;
+    assert_eq!(code, 0, "{}", replayed["error"]);
+    assert_eq!(replayed["receipt_id"], accepted["receipt_id"]);
+    assert_eq!(replayed["result"], accepted["result"]);
     job
+}
+
+async fn reopen_restored_publication(cli: &Cli, job: &Value, id: &str) {
+    use nw_platform::{files, security};
+    use std::time::Duration;
+
+    let owner_file = cli.data.join("runtime/owner.json");
+    let owner_identity = || {
+        let raw = security::read_private(&owner_file, 16384).unwrap();
+        let owner: Value = serde_json::from_slice(&raw).unwrap();
+        (
+            owner["root_id"].as_str().unwrap().to_owned(),
+            owner["epoch"].as_str().unwrap().to_owned(),
+        )
+    };
+    let (root, epoch) = owner_identity();
+    tokio::time::timeout(Duration::from_secs(65), async {
+        loop {
+            match files::RootLock::acquire(&cli.data.join("state")) {
+                Ok(lease) => {
+                    drop(lease);
+                    break;
+                }
+                Err(error) => assert_eq!(error.code, "OWNER_BUSY", "{error:?}"),
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .expect("The first owner must release its root before the restart");
+
+    let reopened = cli.query("jobs.inspect", json!({"id":id})).await;
+    assert_eq!(&reopened, job);
+    let (reopened_root, reopened_epoch) = owner_identity();
+    assert_eq!(reopened_root, root);
+    assert_ne!(reopened_epoch, epoch);
+    let manifest = cli
+        .query(
+            "artifacts.manifest",
+            json!({"artifact_id":format!("media-{id}-output")}),
+        )
+        .await;
+    let path = cli.data.join("exports").join(format!("media-{id}.mkv"));
+    let actual = files::identity(&path, &tokio_util::sync::CancellationToken::new()).unwrap();
+    assert_eq!(manifest["sha256"], actual.sha256);
+    assert_eq!(manifest["encoded_byte_count"], actual.bytes);
+    assert_eq!(job["artifact"]["sha256"], actual.sha256);
+    assert_eq!(job["artifact"]["bytes"], actual.bytes);
 }

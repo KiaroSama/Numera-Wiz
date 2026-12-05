@@ -1,6 +1,8 @@
 //! Single authorized seekable input using the existing owned native coordinator.
 #[cfg(target_arch = "x86_64")]
 mod nvidia_observation;
+#[cfg(target_arch = "x86_64")]
+mod nvidia_settlement;
 #[cfg(all(target_arch = "x86_64", feature = "wddm-preflight"))]
 pub(super) mod probe;
 use super::*;
@@ -48,9 +50,35 @@ pub(super) struct Preparation {
     stdout: StdoutMode,
     inherit_base_environment: bool,
     #[cfg(all(test, target_arch = "x86_64"))]
-    fail_before_readers: bool,
+    fixture: NativeFixture,
     #[cfg(all(target_arch = "x86_64", feature = "wddm-preflight"))]
     wddm: Option<probe::Request>,
+}
+
+#[cfg(all(test, target_arch = "x86_64"))]
+#[derive(Default)]
+pub(super) struct NativeFixture {
+    pub(super) fail_before_readers: bool,
+    pub(super) before_spawn: Option<Arc<NativeFixtureGate>>,
+    pub(super) after_spawn: Option<Arc<NativeFixtureGate>>,
+}
+
+#[cfg(all(test, target_arch = "x86_64"))]
+#[derive(Default)]
+pub(super) struct NativeFixtureGate {
+    id: AtomicU64,
+    open: AtomicBool,
+}
+
+#[cfg(all(test, target_arch = "x86_64"))]
+pub(super) async fn wait_for_fixture(gate: Option<Arc<NativeFixtureGate>>, id: SessionId) {
+    if let Some(gate) = gate {
+        gate.id.store(id.get(), Ordering::Release);
+        let stop = Instant::now() + Duration::from_secs(8);
+        while !gate.open.load(Ordering::Acquire) && Instant::now() < stop {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
 }
 
 pub(super) struct Input {
@@ -173,22 +201,8 @@ impl MediaProcessSession {
         cancel: CancellationToken,
         inherit_base_environment: bool,
     ) -> SessionResult<Self> {
-        Self::spawn_prepared(
-            Preparation {
-                file: input,
-                invocation,
-                stdout,
-                inherit_base_environment,
-                #[cfg(all(test, target_arch = "x86_64"))]
-                fail_before_readers: false,
-                #[cfg(all(target_arch = "x86_64", feature = "wddm-preflight"))]
-                wddm: None,
-            },
-            policy,
-            charge,
-            cancel,
-        )
-        .await
+        let preparation = native_preparation(input, invocation, stdout, inherit_base_environment);
+        Self::spawn_prepared(preparation, policy, charge, cancel).await
     }
 
     async fn spawn_prepared(
@@ -197,15 +211,42 @@ impl MediaProcessSession {
         charge: Box<dyn SessionCharge>,
         cancel: CancellationToken,
     ) -> SessionResult<Self> {
-        let client = registry::admit(
-            super::Preparation::Seekable(preparation),
-            policy,
-            charge,
-            cancel,
-        )?;
+        let client = admit_native(preparation, policy, charge, cancel)?;
         client.phase(true).await?;
         Ok(Self { client })
     }
+}
+
+fn native_preparation(
+    file: Option<StandardInput>,
+    invocation: SeekableInvocationSpec,
+    stdout: StdoutMode,
+    inherit_base_environment: bool,
+) -> Preparation {
+    Preparation {
+        file,
+        invocation,
+        stdout,
+        inherit_base_environment,
+        #[cfg(all(test, target_arch = "x86_64"))]
+        fixture: NativeFixture::default(),
+        #[cfg(all(target_arch = "x86_64", feature = "wddm-preflight"))]
+        wddm: None,
+    }
+}
+
+fn admit_native(
+    preparation: Preparation,
+    policy: SessionPolicy,
+    charge: Box<dyn SessionCharge>,
+    cancel: CancellationToken,
+) -> SessionResult<Client> {
+    registry::admit(
+        super::Preparation::Seekable(preparation),
+        policy,
+        charge,
+        cancel,
+    )
 }
 
 #[cfg(target_arch = "x86_64")]
@@ -249,11 +290,13 @@ impl MediaProcessSession {
             )
             .await;
         }
-        if let Some(binding) = reservation.reviewed_binding()
-            && let Err(failure) = Self::observe_reserved_device(binding, cancel.child_token()).await
-        {
-            return abandon_before_run(reservation, charge, policy, failure).await;
-        }
+        let (reservation, charge) = match reservation.reviewed_binding().cloned() {
+            Some(binding) => {
+                Self::observe_reserved_device(&binding, reservation, charge, cancel.child_token())
+                    .await?
+            }
+            None => (reservation, charge),
+        };
         Self::run_nvidia_session(
             input,
             invocation,
@@ -277,25 +320,22 @@ impl MediaProcessSession {
         fixture: (CancellationToken, tokio::sync::oneshot::Sender<()>, bool),
     ) -> Result<ReservedNvidiaRun> {
         let (cancel, admitted, fail_before_readers) = fixture;
-        let session = Self::spawn_prepared(
-            Preparation {
-                file: Some(StandardInput::Frozen(Box::new(input))),
-                invocation,
-                stdout,
-                inherit_base_environment: true,
-                fail_before_readers,
-                #[cfg(feature = "wddm-preflight")]
-                wddm: None,
-            },
+        let mut preparation = native_preparation(
+            Some(StandardInput::Frozen(Box::new(input))),
+            invocation,
+            stdout,
+            true,
+        );
+        preparation.fixture.fail_before_readers = fail_before_readers;
+        Self::run_nvidia_preparation(
+            preparation,
             policy,
+            reservation,
             charge,
             cancel,
+            Some(admitted),
         )
-        .await;
-        if session.is_ok() {
-            let _ = admitted.send(());
-        }
-        Self::finish_nvidia_session(session, reservation, policy).await
+        .await
     }
 
     async fn run_nvidia_session(
@@ -308,20 +348,41 @@ impl MediaProcessSession {
         cancel: CancellationToken,
     ) -> Result<ReservedNvidiaRun> {
         let input = input.map(|source| StandardInput::Frozen(Box::new(source)));
-        let session =
-            Self::spawn_native(input, invocation, stdout, policy, charge, cancel, true).await;
-        Self::finish_nvidia_session(session, reservation, policy).await
+        Self::run_nvidia_preparation(
+            native_preparation(input, invocation, stdout, true),
+            policy,
+            reservation,
+            charge,
+            cancel,
+            #[cfg(test)]
+            None,
+        )
+        .await
     }
 
-    async fn finish_nvidia_session(
-        session: SessionResult<Self>,
-        reservation: crate::claims::NvidiaReservation,
+    async fn run_nvidia_preparation(
+        preparation: Preparation,
         policy: SessionPolicy,
+        reservation: crate::claims::NvidiaReservation,
+        charge: Box<dyn SessionCharge>,
+        cancel: CancellationToken,
+        #[cfg(test)] admitted_signal: Option<tokio::sync::oneshot::Sender<()>>,
     ) -> Result<ReservedNvidiaRun> {
-        let (admitted, outcome) = match session {
-            Ok(session) => (true, session.finish().await),
-            Err(failure) => (false, Err(failure)),
-        };
+        let nvidia_settlement::Settled {
+            custody,
+            admitted,
+            outcome,
+        } = nvidia_settlement::settle(
+            admit_native(preparation, policy, charge, cancel),
+            nvidia_settlement::Custody {
+                reservation,
+                query_charge: None,
+            },
+            #[cfg(test)]
+            admitted_signal,
+        )
+        .await?;
+        let reservation = custody.reservation;
         settle_nvidia_reservation(policy, move || {
             let (closed, output) = match outcome {
                 Ok(done) => {
@@ -406,12 +467,12 @@ impl MediaProcessSession {
 }
 
 #[cfg(target_arch = "x86_64")]
-async fn abandon_before_run(
+async fn abandon_before_run<T: Send + 'static>(
     reservation: crate::claims::NvidiaReservation,
     mut charge: Box<dyn SessionCharge>,
     policy: SessionPolicy,
     failure: SessionFailure,
-) -> Result<ReservedNvidiaRun> {
+) -> Result<T> {
     let Settlement::Closed(closed) = failure.settlement else {
         charge.mark_uncertain();
         // Keep the durable marker. Dropping the OS lock cannot allow another
@@ -421,23 +482,21 @@ async fn abandon_before_run(
             "The selected NVIDIA device query did not settle",
         ));
     };
+    if !nvidia_settlement::lifetime_proved(&closed) {
+        charge.mark_uncertain();
+        return Err(error(
+            "GPU_RESERVATION_UNCERTAIN",
+            "The selected NVIDIA device query lacks a complete native closure",
+        ));
+    }
     settle_nvidia_reservation(policy, move || {
         // A device query closure carries no application media evidence.
-        let settled = if closed.failed_before_output_dispatch() {
-            reservation.discard_failed_start(&closed)
+        charge.release(&closed);
+        if closed.failed_before_output_dispatch() {
+            reservation.discard_failed_start(&closed)?;
         } else {
-            reservation.release(&closed).map(drop)
-        };
-        if settled.is_ok()
-            || (!closed.child_spawned() && closed.namespace_cleaned())
-            || closed.failed_before_output_dispatch()
-            || closed.native_child_settled()
-        {
-            charge.release(&closed);
-        } else {
-            charge.mark_uncertain();
+            reservation.release(&closed).map(drop)?;
         }
-        settled?;
         Err(failure.cause)
     })
     .await
@@ -470,7 +529,7 @@ pub(super) async fn drive(
     #[cfg(all(target_arch = "x86_64", feature = "wddm-preflight"))]
     let wddm = preparation.wddm;
     #[cfg(all(test, target_arch = "x86_64"))]
-    let fail_before_readers = preparation.fail_before_readers;
+    let mut fixture = preparation.fixture;
     let Preparation {
         file,
         invocation,
@@ -478,6 +537,8 @@ pub(super) async fn drive(
         inherit_base_environment,
         ..
     } = preparation;
+    #[cfg(all(test, target_arch = "x86_64"))]
+    wait_for_fixture(fixture.before_spawn.take(), shared.id).await;
     if let Some(file) = &file
         && !file
             .file()
@@ -521,7 +582,7 @@ pub(super) async fn drive(
         stdout,
         SeekableInvocationSpec::STDOUT_LIMIT,
         #[cfg(all(test, target_arch = "x86_64"))]
-        fail_before_readers,
+        fixture,
     )
     .await
 }

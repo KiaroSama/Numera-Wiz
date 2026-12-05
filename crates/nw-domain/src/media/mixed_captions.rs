@@ -3,6 +3,8 @@ use super::*;
 use projects::captions::{CaptionTrack, Cue, parse_srt};
 use std::collections::BTreeSet;
 
+const FFMPEG_SUBRIP_LINE_BYTES: usize = 4095;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum CaptionMux {
@@ -58,6 +60,22 @@ impl MuxedCaptions {
     pub(super) fn validate(&self, range: TimeRange) -> Result<()> {
         let (start, end) = exact_range(range)?;
         let captions = parse_srt(&self.source_language, &self.document)?;
+        for line in captions.cues.iter().flat_map(|cue| cue.text.lines()) {
+            if line.len() > FFMPEG_SUBRIP_LINE_BYTES {
+                return Err(invalid(
+                    "Muxed SubRip cue lines may contain at most 4095 UTF-8 bytes",
+                ));
+            }
+            if subrip_clock_tail(line)
+                .and_then(|tail| tail.trim_start_matches([' ', '\t']).strip_prefix("-->"))
+                .and_then(subrip_clock_tail)
+                .is_some()
+            {
+                return Err(invalid(
+                    "Muxed SubRip text contains a line FFmpeg reads as a new cue timestamp",
+                ));
+            }
+        }
         let mut seen = BTreeSet::new();
         if captions
             .cues
@@ -83,6 +101,22 @@ impl MuxedCaptions {
         }
         Ok(())
     }
+}
+
+// The pinned FFmpeg SubRip demuxer accepts eight signed decimal fields.
+// Its scanf grammar skips horizontal space before numbers and accepts a suffix after the last one.
+fn subrip_clock_tail(line: &str) -> Option<&str> {
+    let line = decimal_tail(line)?.strip_prefix(':')?;
+    let line = decimal_tail(line)?.strip_prefix(':')?;
+    let line = decimal_tail(line)?.strip_prefix([',', '.'])?;
+    decimal_tail(line)
+}
+
+fn decimal_tail(line: &str) -> Option<&str> {
+    let line = line.trim_start_matches([' ', '\t']);
+    let digits = line.strip_prefix(['-', '+']).unwrap_or(line);
+    let width = digits.bytes().take_while(u8::is_ascii_digit).count();
+    (width > 0).then(|| &digits[width..])
 }
 
 fn exact_range(range: TimeRange) -> Result<(u64, u64)> {

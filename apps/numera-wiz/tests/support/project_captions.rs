@@ -6,6 +6,7 @@ use serde_json::json;
 mod edits;
 
 pub async fn verify(cli: &Cli, media: &fixture::Media, scope: &str) {
+    verify_mux_text_domain();
     let project = cli
         .mutation(
             scope,
@@ -305,6 +306,143 @@ pub async fn verify(cli: &Cli, media: &fixture::Media, scope: &str) {
     verify_matroska_captions(cli, media, project, sequence, scope).await;
     edits::verify(cli, project, sequence, scope, split_document).await;
     verify_editor_annotation_render(cli, project, sequence, scope).await;
+    verify_literal_text_survives_rejected_mux_review(cli, project, sequence, scope).await;
+}
+
+fn verify_mux_text_domain() {
+    use nw_domain::{
+        media::MuxedCaptions,
+        projects::captions::parse_srt,
+        time::{Rational, TimeRange},
+    };
+
+    let range = TimeRange {
+        start: Rational::ZERO,
+        end: Rational::new(1, 1).unwrap(),
+    };
+    let caption = |text: &str| format!("1\n00:00:00,000 --> 00:00:00,500\n{text}\n");
+    let full_line = format!("{}ژ", "a".repeat(4093));
+    for literal in [
+        "Clock: 00:00:00,200 --> 00:00:00,300",
+        "00:00:00,200 --> later",
+        "سلام\n2026 --> 2027\n字幕",
+        full_line.as_str(),
+    ] {
+        let document = caption(literal);
+        let track = parse_srt("fa-IR", &document).unwrap();
+        assert_eq!(
+            MuxedCaptions::from_track(&track, range).unwrap().document,
+            document
+        );
+    }
+    for timing in [
+        "00:00:00,200 --> 00:00:00,300",
+        "0:0:0.200-->0:0:0,300",
+        " \t+0:0:0,200\t-->+0:0:0.300 text after the timestamp",
+        "00:00:00,200 --> 00:00:00,300 X1:1 X2:2 Y1:3 Y2:4",
+    ] {
+        let document = caption(&format!("Before\n{timing}\nAfter"));
+        let track = parse_srt("fa-IR", &document).unwrap();
+        assert_eq!(track.document().unwrap(), document);
+        let error = MuxedCaptions::from_track(&track, range).unwrap_err();
+        assert_eq!(error.code, "INVALID_PLAN");
+        assert!(
+            error
+                .message
+                .contains("FFmpeg reads as a new cue timestamp")
+        );
+    }
+    let oversized = caption(&format!("{}ژ", "a".repeat(4094)));
+    let track = parse_srt("fa-IR", &oversized).unwrap();
+    assert_eq!(track.document().unwrap(), oversized);
+    let error = MuxedCaptions::from_track(&track, range).unwrap_err();
+    assert_eq!(error.code, "INVALID_PLAN");
+    assert!(error.message.contains("4095 UTF-8 bytes"));
+
+    let with_neighbor = oversized + "\n2\n00:00:00,500 --> 00:00:01,000\n字幕\n";
+    let track = parse_srt("fa-IR", &with_neighbor).unwrap();
+    let kept = TimeRange {
+        start: Rational::new(1, 2).unwrap(),
+        end: range.end,
+    };
+    assert_eq!(
+        MuxedCaptions::from_track(&track, kept).unwrap().document,
+        caption("字幕")
+    );
+}
+
+async fn verify_literal_text_survives_rejected_mux_review(
+    cli: &Cli,
+    project: &str,
+    sequence: &str,
+    scope: &str,
+) {
+    use nw_domain::commands::{ProjectRef, Request};
+
+    let document = "1\n00:00:00,250 --> 00:00:00,750\nسلام\n00:00:00,200 --> 00:00:00,300\n字幕\n";
+    let mut save = Request::query(
+        nw_domain::projects::captions::UPDATE,
+        json!({"sequence_id":sequence,"language":"fa-IR","document":document}),
+    );
+    save.project = Some(ProjectRef {
+        id: project.into(),
+        expected_revision: Some("16".into()),
+    });
+    save.replay_scope = Some(scope.into());
+    save.idempotency_key = Some("caption-literal-timestamp-text".into());
+    let saved = cli.raw(&save).await;
+    assert_eq!(saved["ok"], true, "{saved}");
+    assert_eq!(saved["result"]["revision"], "17");
+    let (rejected, exit) = cli
+        .human(&[
+            "timeline",
+            "render",
+            "--mixed",
+            "--mux-captions",
+            "--project",
+            project,
+            "--sequence",
+            sequence,
+            "--revision",
+            "17",
+            "--start",
+            "1/4",
+            "--end",
+            "1",
+        ])
+        .await;
+    assert_ne!(exit, 0, "{rejected}");
+    assert_eq!(rejected["error"]["code"], "INVALID_PLAN");
+    assert!(
+        rejected["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("FFmpeg reads as a new cue timestamp")
+    );
+    assert!(rejected["receipt_id"].is_null() && rejected["result"].is_null());
+
+    let mut export = vec![
+        "timeline",
+        "export-captions",
+        "--project",
+        project,
+        "--sequence",
+        sequence,
+        "--revision",
+        "17",
+    ];
+    let (sidecar, exit) = cli.human(&export).await;
+    assert_eq!(exit, 0, "{sidecar}");
+    assert_eq!(sidecar["result"]["document"], document);
+    export.extend(["--format", "vtt"]);
+    let (webvtt, exit) = cli.human(&export).await;
+    assert_eq!(exit, 0, "{webvtt}");
+    assert!(
+        webvtt["result"]["document"]
+            .as_str()
+            .unwrap()
+            .contains("00:00:00,200 --&gt; 00:00:00,300")
+    );
 }
 
 async fn verify_editor_annotation_render(cli: &Cli, project: &str, sequence: &str, scope: &str) {

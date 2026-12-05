@@ -1,10 +1,11 @@
 //! Media acceptance captures current authority; execution consumes only the accepted snapshot.
-use super::*;
+use super::{scheduler::MediaDispatch, *};
 use nw_domain::media_execution::{
     self as domain, AcceptedMediaPayload, MediaArtifact, MediaArtifactState, MediaExecutionEvent,
     MediaExecutionFact, MediaInvocation, MediaJobKind, MediaJobState, MediaJobV1, MediaOutputClaim,
     MediaResourceReservation, MediaStage, StoredJob,
 };
+use std::ops::ControlFlow;
 
 fn publication_unconfirmed(message: &str) -> DomainError {
     DomainError::new("PUBLICATION_UNCONFIRMED", message)
@@ -168,8 +169,10 @@ impl Service {
             self.store
                 .require_media_space(&parent, domain::exact(&resources.scratch_bytes)?)?;
             let engine = self.engine()?;
-            let tools = tokio::runtime::Handle::current()
-                .block_on(engine.qualify_media_compiler(cancellation.clone()))?;
+            let tools =
+                tokio::runtime::Handle::current().block_on(self.with_dispatch_launch_admission(
+                    engine.qualify_media_compiler(cancellation.clone()),
+                ))?;
             if tools != plan.payload.tools {
                 return Err(DomainError::new(
                     "COMPONENT_CHANGED",
@@ -257,14 +260,17 @@ impl Service {
             profile: context.profile,
             revision: policy.as_ref().map_or(0, |profile| profile.revision),
         };
-        let response = self.store.accept_media_with_clock(
-            &context.principal,
-            &request,
-            &job,
-            &accepted,
-            &authorization,
-            || self.clock.now(),
-        )?;
+        let response = {
+            let _admission = self.fresh_execution_admission()?;
+            self.store.accept_media_with_clock(
+                &context.principal,
+                &request,
+                &job,
+                &accepted,
+                &authorization,
+                || self.clock.now(),
+            )?
+        };
         if let Err(error) = self.schedule(id) {
             tracing::error!(code=%error.code, "Media acceptance is durable; restart resumes its immutable queued payload");
         }
@@ -311,24 +317,37 @@ impl Service {
         self: &Arc<Self>,
         id: &str,
         token: CancellationToken,
-    ) -> Result<()> {
+    ) -> Result<MediaDispatch> {
         let service = self.clone();
         let job_id = id.to_owned();
-        let started = tokio::task::spawn_blocking(move || {
+        let started = tokio::task::spawn_blocking(move || -> Result<_> {
             let _guard = service.mutation.lock().map_err(|_| lock_error())?;
-            let StoredJob::MediaV1(job) = service.store.inspect_execution(&job_id)? else {
-                return Err(DomainError::new("INVALID_RECORD", "Expected media job"));
-            };
-            if job.state.terminal() {
-                return Ok(None);
+            if service.require_fresh_execution().is_err() {
+                return Ok(ControlFlow::Break(MediaDispatch::Deferred));
             }
-            service.validate_media_job_paths(&job)?;
-            service.store.require_media_space(
-                Path::new(&job.output.output)
-                    .parent()
-                    .expect("validated parent"),
-                domain::exact(&job.resources.scratch_bytes)?,
-            )?;
+            let prepared = (|| {
+                let StoredJob::MediaV1(job) = service.store.inspect_execution(&job_id)? else {
+                    return Err(DomainError::new("INVALID_RECORD", "Expected media job"));
+                };
+                if job.state.terminal() {
+                    return Ok(None);
+                }
+                service.validate_media_job_paths(&job)?;
+                service.store.require_media_space(
+                    Path::new(&job.output.output)
+                        .parent()
+                        .expect("validated parent"),
+                    domain::exact(&job.resources.scratch_bytes)?,
+                )?;
+                let payload = service.store.accepted_media_payload(&job_id)?;
+                Ok(Some(payload.plan()?))
+            })();
+            let Ok(_admission) = service.fresh_execution_admission() else {
+                return Ok(ControlFlow::Break(MediaDispatch::Deferred));
+            };
+            let Some(plan) = prepared? else {
+                return Ok(ControlFlow::Break(MediaDispatch::Completed));
+            };
             let job = service.store.update_media_job(&job_id, |job| {
                 if job.state != MediaJobState::Queued {
                     return Err(DomainError::new(
@@ -340,13 +359,13 @@ impl Service {
                 job.stages[0].state = MediaJobState::Preparing;
                 Ok(())
             })?;
-            let payload = service.store.accepted_media_payload(&job_id)?;
-            Ok(Some((job, payload.plan()?)))
+            Ok(ControlFlow::Continue((job, plan)))
         })
         .await
         .map_err(|error| DomainError::new("WORKER_FAILED", error.to_string()))??;
-        let Some((job, plan)) = started else {
-            return Ok(());
+        let (job, plan) = match started {
+            ControlFlow::Continue(work) => work,
+            ControlFlow::Break(outcome) => return Ok(outcome),
         };
         let weak = Arc::downgrade(self);
         let observer: nw_engine::MediaObserver = Arc::new(move |event| {
@@ -371,7 +390,7 @@ impl Service {
                 observer,
             })
             .await
-            .map(|_| ())
+            .map(|_| MediaDispatch::Completed)
     }
 
     fn media_execution_event(&self, event: MediaExecutionEvent) -> Result<()> {

@@ -235,7 +235,7 @@ runs:
               | if length == 1 then .[0] else error("missing successful protected Windows bundle job") end
             ')
           window=$(protected_upload_window "$job" 'Retain the prebuilt preflight bundle')
-          bundle_sha=$(protected_upload_digest "$bundle_id" numera-owner-hardware-preflight "$window")
+          bundle_sha=$(protected_upload_digest "$BUNDLE_RUN_ID" "$bundle_id" numera-owner-hardware-preflight "$window")
           test "$bundle_sha" = "$expected_sha" || fail 'The protected bundle SHA-256 changed.'
           printf '%s\n' "$job"
         }
@@ -248,7 +248,7 @@ runs:
           [[ "$fixture_id" =~ ^[1-9][0-9]{0,19}$ && "$fixture_id" != "$bundle_id" ]] ||
             fail 'The lifecycle fixture artifact identity is invalid.'
           window=$(protected_upload_window "$job" 'Retain the separately bounded CPU-prepared contender fixture')
-          fixture_sha=$(protected_upload_digest "$fixture_id" numera-owner-application-fixtures "$window")
+          fixture_sha=$(protected_upload_digest "$BUNDLE_RUN_ID" "$fixture_id" numera-owner-application-fixtures "$window")
           printf 'lifecycle_fixture_artifact=%s\nlifecycle_fixture_sha256=%s\nlifecycle_bundle_job_id=%s\n' \
             "$fixture_id" "$fixture_sha" "$job_id" >> "$GITHUB_OUTPUT"
         }
@@ -262,9 +262,10 @@ runs:
         }
 
         protected_upload_digest() {
-          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$1" |
-            jq -er --arg id "$1" --arg name "$2" --argjson window "$3" --arg source "$GITHUB_SHA" \
-              --arg run "$BUNDLE_RUN_ID" '
+          local run=$1 id=$2 name=$3 window=$4
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$id" |
+            jq -er --arg id "$id" --arg name "$name" --argjson window "$window" --arg source "$GITHUB_SHA" \
+              --arg run "$run" '
                 select((.id | tostring) == $id and .name == $name and .expired == false
                   and .created_at >= $window.started_at and .created_at <= $window.completed_at
                   and .workflow_run.head_sha == $source and .workflow_run.head_branch == "main"
@@ -301,6 +302,51 @@ runs:
             numera-candidate-package-smoke 131072)
           [[ "$id" =~ ^[1-9][0-9]{0,19}$ ]] || fail 'The candidate package proof identifier is invalid.'
           printf 'package_smoke_artifact=%s\n' "$id" >> "$GITHUB_OUTPUT"
+        }
+
+        select_package_intake() {
+          local work=$1 run=$CANDIDATE_RUN_ID manifest=$CANDIDATE_MANIFEST_ARTIFACT smoke attempt job
+          local manifest_window smoke_window manifest_sha smoke_sha
+          require_owner_main
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$GITHUB_EVENT_NAME" = workflow_dispatch
+          test "$GITHUB_WORKFLOW_REF" = "$GITHUB_REPOSITORY/.github/workflows/candidate.yml@refs/heads/main"
+          [[ "$manifest" =~ ^[1-9][0-9]{0,19}$ ]]
+          smoke=$(select_artifact "$run" .github/workflows/initial-release.yml numera-candidate-package-smoke 131072)
+          [[ "$smoke" =~ ^[1-9][0-9]{0,19}$ && "$manifest" != "$smoke" ]]
+          attempt=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run" |
+            jq -er --arg run "$run" --arg source "$GITHUB_SHA" --arg repo "$GITHUB_REPOSITORY" '
+              select((.id | tostring) == $run and .status == "completed" and .conclusion == "success"
+                and .event == "workflow_dispatch" and .path == ".github/workflows/initial-release.yml"
+                and .head_sha == $source and .head_branch == "main"
+                and .repository.full_name == $repo and .head_repository.full_name == $repo)
+              | .run_attempt | numbers
+            ')
+          [[ "$attempt" =~ ^[1-9][0-9]{0,9}$ ]]
+          job=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run/attempts/$attempt/jobs?per_page=100" |
+            jq -ec --arg run "$run" --arg source "$GITHUB_SHA" --argjson attempt "$attempt" '
+              def succeeded($step):
+                [.steps[] | select(.name == $step and .status == "completed" and .conclusion == "success")] | length == 1;
+              [.jobs[] | select(.name == "candidate" and .status == "completed" and .conclusion == "success"
+                and (.id | tostring | test("^[1-9][0-9]{0,19}$"))
+                and (.run_id | tostring) == $run and .run_attempt == $attempt and .head_sha == $source
+                and (.labels | index("ubuntu-24.04"))
+                and succeeded("Record immutable candidate identity")
+                and succeeded("Verify source-bound packaged CPU observations"))]
+              | if length == 1 then .[0] else error("Missing successful initial release package producer") end
+            ')
+          manifest_window=$(protected_upload_window "$job" 'Retain the small candidate manifest for the owner bundle')
+          smoke_window=$(protected_upload_window "$job" 'Retain partial packaged CPU observations')
+          manifest_sha=$(protected_upload_digest "$run" "$manifest" numera-release-candidate-manifest "$manifest_window")
+          smoke_sha=$(protected_upload_digest "$run" "$smoke" numera-candidate-package-smoke "$smoke_window")
+          mkdir -- "$work"
+          jq -n --arg source "$GITHUB_SHA" --arg run "$run" --argjson attempt "$attempt" --argjson job "$job" \
+            --arg manifest "$manifest" --arg manifest_sha "$manifest_sha" --arg smoke "$smoke" --arg smoke_sha "$smoke_sha" '
+              {source_sha:$source, run_id:$run, attempt:$attempt, job_id:($job.id|tostring),
+               manifest:{id:$manifest, archive_sha256:$manifest_sha},
+               package_smoke:{id:$smoke, archive_sha256:$smoke_sha}}
+            ' > "$work/trusted-release.json"
+          printf 'manifest_artifact=%s\npackage_smoke_artifact=%s\n' "$manifest" "$smoke" >> "$GITHUB_OUTPUT"
         }
 
         read_blob() {
@@ -606,6 +652,7 @@ runs:
           select-preflight) select_preflight ;;
           select-preflight-import) select_preflight_import ;;
           select-client-package) select_client_package ;;
+          select-package-intake) select_package_intake "$2" ;;
           fetch-preflight-receipt) fetch_preflight_receipt "$2" ;;
           unpack-lifecycle-fixture) unpack_lifecycle_fixture "$2" ;;
           import) import_evidence "$2" ;;

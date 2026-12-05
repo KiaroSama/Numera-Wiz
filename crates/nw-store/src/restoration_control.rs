@@ -1,11 +1,18 @@
 //! The restoration delta and irreversible B fact share one existing-file transaction.
 use crate::{
     RECORDS, Receipt, decode, encode,
+    media_execution::restoration as media_v1,
     media_generations::{Enablement, guard},
     records::record_quota,
     storage,
 };
-use nw_domain::{DomainError, Result, maintenance::media_lifecycle::*};
+use nw_domain::{
+    DomainError, Result,
+    maintenance::{
+        media_lifecycle::*, media_v2::exact_capabilities, promotion::MEDIA_V1_CAPABILITIES,
+    },
+    media_execution::StoredJobKind,
+};
 use redb::{ReadableDatabase, ReadableTable};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -425,6 +432,8 @@ pub(crate) fn validate_continuity(
         ));
     }
     let adopted = current_guard.validate()? > original_revision;
+    let source_media_v1 = operation.mixed_media
+        && exact_capabilities(&operation.source_capabilities, MEDIA_V1_CAPABILITIES);
     let barrier_key = format!("restoration-control/{}", record.id);
     let journal_key = format!("generation-restoration/{}", record.id);
     equal(current, &barrier_key, &encode(barrier)?)?;
@@ -469,6 +478,18 @@ pub(crate) fn validate_continuity(
         match bytes(current, key)? {
             Some(actual) if actual == old.value() => {}
             Some(actual) if adopted || key.starts_with("credential/") => {
+                if source_media_v1
+                    && let Some(id) = key.strip_prefix("job/")
+                    && media_v1::validate_job_transition(
+                        preimage,
+                        current,
+                        id,
+                        old.value(),
+                        &actual,
+                    )?
+                {
+                    continue;
+                }
                 crate::restoration_legacy::validate_transition(
                     preimage,
                     current,
@@ -476,7 +497,11 @@ pub(crate) fn validate_continuity(
                     old.value(),
                     &actual,
                 )?;
-                validate_changed_business(current, key, &actual, operation.mixed_media)?;
+                validate_changed_business(current, key, &actual, source_media_v1)?;
+            }
+            None if source_media_v1 && adopted && key.starts_with("job-queue/") => {
+                let id = &key["job-queue/".len()..];
+                media_v1::validate_queue_removal(preimage, current, id)?;
             }
             None if adopted || key.starts_with("credential/") => {
                 crate::restoration_legacy::validate_removed(preimage, current, key, old.value())?;
@@ -516,7 +541,7 @@ pub(crate) fn validate_continuity(
         } else if key.starts_with("scope-rate/") {
             rate(None, value.value())?;
         } else if adopted || key.starts_with("credential/") {
-            validate_changed_business(current, key, value.value(), operation.mixed_media)?;
+            validate_changed_business(current, key, value.value(), source_media_v1)?;
         } else {
             return Err(invalid(
                 "Unexplained post-exposure row with unchanged source guard",
@@ -568,10 +593,10 @@ fn validate_changed_business(
                 && nw_domain::media_execution::stored_job_kind(raw)?
                     != nw_domain::media_execution::StoredJobKind::Legacy =>
         {
-            crate::media_execution::validate_restored_media_v1_job(table, id)?;
+            media_v1::validate_job(table, id)?;
         }
         "job-payload" | "job-queue" if source_media_v1 => {
-            crate::media_execution::validate_restored_media_v1_job(table, id)?;
+            media_v1::validate_job(table, id)?;
         }
         "job" => {
             let job = crate::records::decode_job(raw)?;
@@ -607,6 +632,17 @@ fn validate_changed_business(
                 }
                 Row::Fenced(publication) => publication,
             };
+            if source_media_v1 {
+                match media_v1::retained_job_kind(table, &publication.job_id)? {
+                    StoredJobKind::MediaV1 => {
+                        return media_v1::validate_publication(table, key, &publication);
+                    }
+                    StoredJobKind::Legacy => {}
+                    StoredJobKind::MediaV2 => {
+                        return Err(invalid("MediaV2 publication is outside the restored floor"));
+                    }
+                }
+            }
             if key != format!("publication/{}", publication.job_id)
                 || publication.identity.path != publication.output
             {

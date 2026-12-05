@@ -119,6 +119,19 @@ mod tests {
         response
     }
 
+    async fn observe_lease_conflict(
+        State(conflict): State<Arc<tokio::sync::Notify>>,
+        request: Request,
+        next: Next,
+    ) -> Response {
+        let lease = request.uri().path() == "/internal/lease";
+        let response = next.run(request).await;
+        if lease && response.status() == StatusCode::CONFLICT {
+            conflict.notify_one();
+        }
+        response
+    }
+
     async fn launcher_token_failures(
         owner: &Owner,
         fault: &SyncMutex<Option<LauncherReplyFault>>,
@@ -305,9 +318,16 @@ mod tests {
         )
         .unwrap();
         let issuance_fault = Arc::new(SyncMutex::new(None));
-        let private_routes = router(owner.clone(), private_port, owner.stop.clone(), None).layer(
-            middleware::from_fn_with_state(issuance_fault.clone(), fault_after_issuance),
-        );
+        let lease_conflict = Arc::new(tokio::sync::Notify::new());
+        let private_routes = router(owner.clone(), private_port, owner.stop.clone(), None)
+            .layer(middleware::from_fn_with_state(
+                issuance_fault.clone(),
+                fault_after_issuance,
+            ))
+            .layer(middleware::from_fn_with_state(
+                lease_conflict.clone(),
+                observe_lease_conflict,
+            ));
         let task = tokio::spawn(async move {
             axum::serve(private, private_routes).await.unwrap();
         });
@@ -358,6 +378,31 @@ mod tests {
         tokio::time::timeout(Duration::from_secs(5), reap(&owner))
             .await
             .expect("The idle monitor must not wait for a busy public listener lock");
+        let busy = renewal(listener_id).send().await.unwrap();
+        assert_eq!(busy.status(), StatusCode::CONFLICT);
+        assert_eq!(
+            busy.json::<Value>().await.unwrap()["error"]["code"],
+            PUBLIC_LISTENER_BUSY
+        );
+        lease_conflict.notified().await;
+        let launcher_client =
+            crate::client::NativeClient::for_test_owner(owner.record.clone(), None, false).unwrap();
+        let (stop_renewal, shutdown) = tokio::sync::oneshot::channel();
+        let launcher_id = launcher.to_string();
+        let heartbeat_id = launcher_id.clone();
+        let renewal_task = tokio::spawn(async move {
+            maintain_public_launcher_lease(
+                &launcher_client,
+                &heartbeat_id,
+                listener_id,
+                tokio::time::Instant::now(),
+                shutdown,
+            )
+            .await
+        });
+        tokio::time::timeout(Duration::from_secs(5), lease_conflict.notified())
+            .await
+            .expect("The real launcher must attempt renewal during contention");
         let health = client
             .get(format!("http://127.0.0.1:{private_port}/health"))
             .bearer_auth(&owner.record.bearer)
@@ -365,7 +410,32 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(health.status(), StatusCode::OK);
+        assert_eq!(
+            health.json::<Value>().await.unwrap()["epoch"],
+            owner.record.epoch
+        );
+        assert!(owner.leases.lock().await.is_empty());
         drop(held_public);
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !owner.leases.lock().await.contains_key(&launcher_id) {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("The launcher must recover with the same live generation");
+        stop_renewal.send(()).unwrap();
+        tokio::time::timeout(Duration::from_secs(5), renewal_task)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        let released = request("internal/lease")
+            .json(&json!({"id":launcher,"release":true}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(released.status(), StatusCode::OK);
+        assert!(owner.leases.lock().await.is_empty());
         let existing = publish().send().await.unwrap();
         assert_eq!(existing.status(), StatusCode::OK);
         let endpoint = existing.json::<Value>().await.unwrap();

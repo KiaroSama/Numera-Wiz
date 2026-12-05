@@ -246,7 +246,7 @@ async fn drive(shared: &Arc<Shared>, state: &mut CoordinatorState) -> Result<()>
         command.1,
         256 * 1024,
         #[cfg(all(test, windows, target_arch = "x86_64"))]
-        false,
+        held::NativeFixture::default(),
     )
     .await
 }
@@ -257,7 +257,7 @@ pub(super) async fn drive_invocation(
     invocation: PreparedInvocation,
     stdout: StdoutMode,
     stream_limit: u64,
-    #[cfg(all(test, windows, target_arch = "x86_64"))] fail_before_readers: bool,
+    #[cfg(all(test, windows, target_arch = "x86_64"))] fixture: held::NativeFixture,
 ) -> Result<()> {
     match &stdout {
         StdoutMode::Capture { limit } if *limit > 256 * 1024 => {
@@ -301,7 +301,7 @@ pub(super) async fn drive_invocation(
         .ok_or_else(|| error("SESSION_STATE_FAILED", "The retained executable is missing"))?
         .revalidate()?;
     #[cfg(all(test, windows, target_arch = "x86_64"))]
-    if fail_before_readers {
+    if fixture.fail_before_readers {
         return Err(error(
             "FIXTURE_PRE_READER_FAILURE",
             "Injected setup failure before reader dispatch",
@@ -327,6 +327,8 @@ pub(super) async fn drive_invocation(
         relays.start()?;
     }
     lock(&shared.mailbox).spawned = true;
+    #[cfg(all(test, windows, target_arch = "x86_64"))]
+    held::wait_for_fixture(fixture.after_spawn, shared.id).await;
     let started = Instant::now();
     loop {
         observe_tasks(shared, state).await;

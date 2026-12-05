@@ -1,6 +1,123 @@
 //! Exercise the durable settlement record across a real owner restart.
 use super::*;
-use nw_domain::{execution::NativeNvidiaClosure, records::StagingIntent};
+use nw_domain::{
+    avc_export::ComputePolicy,
+    execution::{DeadlinePolicy, NativeNvidiaClosure},
+    records::StagingIntent,
+};
+
+fn check_admission(service: &Service, owner: &Context, plan: &Plan) {
+    let scoped = service.profile_context("preflight").unwrap();
+    assert_eq!(
+        service
+            .guard_nvidia_submission(&scoped, plan)
+            .unwrap_err()
+            .code,
+        "PERMISSION_DENIED"
+    );
+    for compute in [ComputePolicy::Auto {}, ComputePolicy::CpuOnly {}] {
+        let mut ordinary = plan.clone();
+        let settings = ordinary.avc_export.as_mut().unwrap();
+        settings.compute = Some(compute);
+        settings.crf = Some(18);
+        ordinary.nvidia_binding = None;
+        service.guard_nvidia_submission(&scoped, &ordinary).unwrap();
+    }
+    if !cfg!(all(windows, target_arch = "x86_64")) {
+        assert_eq!(
+            service
+                .guard_nvidia_submission(owner, plan)
+                .unwrap_err()
+                .code,
+            "GPU_ROUTE_UNAVAILABLE"
+        );
+        return;
+    }
+    service.guard_nvidia_submission(owner, plan).unwrap();
+    let refused = |change: fn(&mut Plan), code| {
+        let mut altered = plan.clone();
+        change(&mut altered);
+        altered.hash = nw_engine::plan_digest(&altered).unwrap_or_else(|_| plan.hash.clone());
+        assert_eq!(
+            service
+                .guard_nvidia_submission(owner, &altered)
+                .unwrap_err()
+                .code,
+            code
+        );
+    };
+    refused(|plan| plan.nvidia_binding = None, "GPU_ROUTE_UNAVAILABLE");
+    refused(|plan| plan.schema_version = 1, "INVALID_PLAN");
+    refused(
+        |plan| plan.creator = "another-principal".into(),
+        "INVALID_PLAN",
+    );
+    refused(
+        |plan| plan.required_rights.as_mut().unwrap().data_root = "other-owner".into(),
+        "INVALID_PLAN",
+    );
+    refused(
+        |plan| {
+            plan.source.source_object = None;
+            plan.required_rights.as_mut().unwrap().source_read.object = None;
+        },
+        "INVALID_PLAN",
+    );
+    refused(
+        |plan| {
+            plan.required_rights
+                .as_mut()
+                .unwrap()
+                .output_create
+                .parent_object = None
+        },
+        "INVALID_PLAN",
+    );
+    refused(
+        |plan| {
+            plan.execution_limits
+                .get_or_insert_with(Default::default)
+                .probe = DeadlinePolicy::Disabled;
+        },
+        "VALIDATION_ERROR",
+    );
+    refused(
+        |plan| {
+            plan.execution_limits
+                .get_or_insert_with(Default::default)
+                .operation = DeadlinePolicy::Disabled;
+        },
+        "VALIDATION_ERROR",
+    );
+    refused(
+        |plan| {
+            let settings = plan.avc_export.as_mut().unwrap();
+            if let Some(ComputePolicy::GpuRequired { profile, .. }) = &mut settings.compute {
+                *profile = NvencProfile::HevcMainNvencCqp18;
+            }
+        },
+        "GPU_ROUTE_UNAVAILABLE",
+    );
+    refused(
+        |plan| plan.ffmpeg.sha256 = "b".repeat(64),
+        "COMPONENT_CHANGED",
+    );
+    refused(
+        |plan| {
+            plan.nvidia_binding.as_mut().unwrap().device =
+                NvidiaDeviceId::parse("GPU-174da9ba-1922-dc19-0997-122f7926f184").unwrap();
+        },
+        "GPU_ROUTE_UNAVAILABLE",
+    );
+    let mut changed = plan.clone();
+    changed.nvidia_binding.as_mut().unwrap().memory_mib += 1;
+    assert_eq!(
+        nw_domain::plans::decode(value(&changed).unwrap())
+            .unwrap_err()
+            .code,
+        "INVALID_PLAN"
+    );
+}
 
 async fn restart_after(mutate: fn(&mut Job), expected_state: JobState) {
     restart_from(JobState::Running, mutate, expected_state).await;
@@ -53,13 +170,7 @@ async fn restart_from(phase: JobState, mutate: fn(&mut Job), expected_state: Job
     plan.nvidia_binding = Some(binding);
     plan.hash = nw_engine::plan_digest(&plan).unwrap();
     engine.validate_plan(&plan).unwrap();
-    assert_eq!(
-        service
-            .guard_nvidia_submission(&owner, &plan)
-            .unwrap_err()
-            .code,
-        "GPU_ROUTE_UNAVAILABLE"
-    );
+    check_admission(&service, &owner, &plan);
 
     let id = Uuid::new_v4().to_string();
     let directory = Path::new(&plan.output)
@@ -80,7 +191,7 @@ async fn restart_from(phase: JobState, mutate: fn(&mut Job), expected_state: Job
     prepared.last_mut().unwrap().clone_from(&staging.payload);
     let digest = plan.hash.clone();
     let key = named("job", &id).unwrap();
-    // Seed the retained Running phase as the intentionally closed route cannot submit work.
+    // Seed the retained phase without launching the physical encoder.
     service
         .store
         .put(

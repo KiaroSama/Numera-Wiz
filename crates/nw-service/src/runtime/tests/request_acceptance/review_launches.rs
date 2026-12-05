@@ -70,11 +70,10 @@ async fn join_review() {
     let error = launch()
         .await
         .unwrap()
-        .err()
-        .expect("join reached the native launcher");
+        .expect_err("join reached the native launcher");
     assert_eq!(error.code, "PROCESS_LAUNCH_FAILED", "{error:?}");
     service.quarantine_execution_async().await;
-    let refused = launch().await.unwrap().err().expect("join launch refused");
+    let refused = launch().await.unwrap().expect_err("join launch refused");
     assert_quarantined(refused);
     assert_eq!(
         service.store.list::<Plan>("plan/", 16).unwrap().len(),

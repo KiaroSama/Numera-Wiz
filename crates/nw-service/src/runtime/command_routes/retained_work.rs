@@ -157,7 +157,7 @@ impl Service {
                     revision: policy.as_ref().map_or(0, |profile| profile.revision),
                 };
                 let response = {
-                    let _admission = self.legacy_execution_admission()?;
+                    let _admission = self.fresh_execution_admission()?;
                     self.store.accept_batch_with_clock(
                         &context.principal,
                         &request,
@@ -409,7 +409,7 @@ impl Service {
                     revision: policy.as_ref().map_or(0, |profile| profile.revision),
                 };
                 let response = {
-                    let _admission = self.legacy_execution_admission()?;
+                    let _admission = self.fresh_execution_admission()?;
                     self.store.accept_legacy_job_with_clock(
                         &request,
                         &job,

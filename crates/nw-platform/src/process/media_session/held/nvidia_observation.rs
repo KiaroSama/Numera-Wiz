@@ -19,10 +19,62 @@ const MAX_EXECUTABLE_BYTES: u64 = 16 * 1024 * 1024;
 struct QueryCharge;
 
 impl SessionCharge for QueryCharge {
-    // A reserved caller retains its own charge. Unreserved observation reports
-    // uncertain native settlement to the service without an encode ticket.
+    // The native slot owns the observation. A reserved phase additionally
+    // keeps its application charge with the same admitted client.
     fn mark_uncertain(&mut self) {}
     fn release(self: Box<Self>, _: &ClosedSession) {}
+}
+
+type ReservationCharge = (crate::claims::NvidiaReservation, Box<dyn SessionCharge>);
+
+async fn prepare_query(
+    args: [String; 3],
+    cancel: &CancellationToken,
+) -> SessionResult<(Preparation, SessionPolicy)> {
+    let invocation = checked_invocation(args, cancel)
+        .await
+        .map_err(before_launch)?;
+    let policy = SessionPolicy::byte_fixture()
+        .with_stage_deadline(DeadlinePolicy::Finite { seconds: 8 })
+        .map_err(before_launch)?;
+    let preparation = native_preparation(
+        None,
+        invocation,
+        StdoutMode::Capture {
+            limit: OUTPUT_LIMIT,
+        },
+        false,
+    );
+    Ok((preparation, policy))
+}
+
+fn observation_output(
+    outcome: SessionResult<SessionOutput>,
+) -> SessionResult<(Vec<u8>, ClosedSession)> {
+    let result = outcome.map_err(|mut failure| {
+        if failure.cause.code == "PROCESS_FAILED" {
+            failure.cause = unavailable();
+        }
+        failure
+    })?;
+    let closed = result.closed;
+    if !closed.native_child_settled() {
+        // The slot is already joined. These facts cannot be repaired by
+        // looking for a live retained session with the same numeric ID.
+        return Err(SessionFailure {
+            cause: uncertain(),
+            settlement: Settlement::Closed(closed),
+        });
+    }
+    Ok((result.output.stdout, closed))
+}
+
+fn reviewed_failure(mut failure: SessionFailure) -> SessionFailure {
+    if failure.cause.code == "COMPUTE_UNAVAILABLE" {
+        failure.cause =
+            error("GPU_ROUTE_UNAVAILABLE", &failure.cause.message).field("settings.compute.device");
+    }
+    failure
 }
 
 pub(super) fn before_launch(cause: DomainError) -> SessionFailure {
@@ -126,27 +178,71 @@ impl MediaProcessSession {
 
     pub(super) async fn observe_reserved_device(
         expected: &NvidiaBinding,
+        reservation: crate::claims::NvidiaReservation,
+        charge: Box<dyn SessionCharge>,
         cancel: CancellationToken,
-    ) -> SessionResult<()> {
-        let (actual, closed) = Self::observe_device(expected.device.as_str(), cancel)
-            .await
-            .map_err(|mut failure| {
-                if failure.cause.code == "COMPUTE_UNAVAILABLE" {
-                    failure.cause = error("GPU_ROUTE_UNAVAILABLE", &failure.cause.message)
-                        .field("settings.compute.device");
-                }
-                failure
-            })?;
-        if actual.driver != expected.driver || actual.memory_mib != expected.memory_mib {
-            return Err(SessionFailure {
-                cause: error(
+    ) -> Result<ReservationCharge> {
+        let args = device_arguments(expected.device.as_str());
+        let (preparation, policy) = match prepare_query(args, &cancel).await {
+            Ok(prepared) => prepared,
+            Err(failure) => {
+                return abandon_before_run(
+                    reservation,
+                    charge,
+                    SessionPolicy::byte_fixture(),
+                    reviewed_failure(failure),
+                )
+                .await;
+            }
+        };
+        Self::run_reserved_observation(preparation, policy, reservation, charge, cancel, |stdout| {
+            let actual = parse_observation(expected.device.as_str(), stdout)?;
+            if actual.driver != expected.driver || actual.memory_mib != expected.memory_mib {
+                return Err(error(
                     "GPU_DEVICE_CHANGED",
                     "The NVIDIA device or driver changed. Review the export again.",
-                ),
+                ));
+            }
+            Ok(())
+        })
+        .await
+    }
+
+    async fn run_reserved_observation(
+        preparation: Preparation,
+        policy: SessionPolicy,
+        reservation: crate::claims::NvidiaReservation,
+        charge: Box<dyn SessionCharge>,
+        cancel: CancellationToken,
+        verify: impl FnOnce(&[u8]) -> Result<()>,
+    ) -> Result<ReservationCharge> {
+        let settled = nvidia_settlement::settle(
+            admit_native(preparation, policy, Box::new(QueryCharge), cancel),
+            nvidia_settlement::Custody {
+                reservation,
+                query_charge: Some(charge),
+            },
+            #[cfg(test)]
+            None,
+        )
+        .await?;
+        let nvidia_settlement::Custody {
+            reservation,
+            query_charge,
+        } = settled.custody;
+        let charge = query_charge.expect("reserved query retains its application charge");
+        let verified = observation_output(settled.outcome).and_then(|(stdout, closed)| {
+            verify(&stdout).map_err(|cause| SessionFailure {
+                cause,
                 settlement: Settlement::Closed(closed),
-            });
+            })
+        });
+        match verified {
+            Ok(()) => Ok((reservation, charge)),
+            Err(failure) => {
+                abandon_before_run(reservation, charge, policy, reviewed_failure(failure)).await
+            }
         }
-        Ok(())
     }
 
     async fn observe_device(
@@ -167,38 +263,10 @@ impl MediaProcessSession {
         args: [String; 3],
         cancel: CancellationToken,
     ) -> SessionResult<(Vec<u8>, ClosedSession)> {
-        let invocation = checked_invocation(args, &cancel)
-            .await
-            .map_err(before_launch)?;
-        let policy = SessionPolicy::byte_fixture()
-            .with_stage_deadline(DeadlinePolicy::Finite { seconds: 8 })
-            .map_err(before_launch)?;
-        let session = Self::spawn_native(
-            None,
-            invocation,
-            StdoutMode::Capture {
-                limit: OUTPUT_LIMIT,
-            },
-            policy,
-            Box::new(QueryCharge),
-            cancel,
-            false,
-        )
-        .await?;
-        let result = session.finish().await.map_err(|mut failure| {
-            if failure.cause.code == "PROCESS_FAILED" {
-                failure.cause = unavailable();
-            }
-            failure
-        })?;
-        let closed = result.closed;
-        if !closed.native_child_settled() {
-            return Err(SessionFailure {
-                cause: uncertain(),
-                settlement: Settlement::Retained(closed.id()),
-            });
-        }
-        Ok((result.output.stdout, closed))
+        let (preparation, policy) = prepare_query(args, &cancel).await?;
+        let session =
+            Self::spawn_prepared(preparation, policy, Box::new(QueryCharge), cancel).await?;
+        observation_output(session.finish().await)
     }
 
     #[cfg(test)]

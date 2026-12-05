@@ -153,7 +153,7 @@ fn request(scope: String) -> Request {
     }
 }
 // Synthetic queue facts exercise storage only; these are never media/runtime evidence.
-fn batch_fixture(
+pub(crate) fn batch_plan_fixture(
     store: &Store,
     count: usize,
     persist: usize,
@@ -161,8 +161,6 @@ fn batch_fixture(
     nw_domain::batches::BatchPlan,
     nw_domain::batches::Batch,
     Vec<Plan>,
-    Request,
-    nw_domain::access::ExecutionAuthorization,
 ) {
     use nw_domain::batches::*;
     let mut children = Vec::new();
@@ -238,6 +236,20 @@ fn batch_fixture(
             })
             .collect(),
     };
+    (plan, batch, children)
+}
+fn batch_fixture(
+    store: &Store,
+    count: usize,
+    persist: usize,
+) -> (
+    nw_domain::batches::BatchPlan,
+    nw_domain::batches::Batch,
+    Vec<Plan>,
+    Request,
+    nw_domain::access::ExecutionAuthorization,
+) {
+    let (plan, batch, children) = batch_plan_fixture(store, count, persist);
     let mut request = Request::query(
         "batches.submit",
         serde_json::json!({"plan_id":plan.id,"plan_hash":plan.hash}),

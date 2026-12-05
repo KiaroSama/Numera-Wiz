@@ -423,17 +423,26 @@ async fn lease(
         );
     };
     let id = id.to_string();
+    if input.listener_id.is_some()
+        && (purpose.0 || context.profile.is_some() || !input.public || input.release)
+    {
+        return failure(
+            StatusCode::BAD_REQUEST,
+            "VALIDATION_ERROR",
+            "A listener identity requires a native public launcher renewal",
+        );
+    }
     let mut leases = owner.leases.lock().await;
-    if let Some(listener_id) = input.listener_id {
-        if purpose.0 || context.profile.is_some() || !input.public || input.release {
+    // Keep the generation guard through the lease update. A credential
+    // worker can hold the public lock while private admission needs leases.
+    let _listener = if let Some(listener_id) = input.listener_id {
+        let Ok(listener) = owner.public.try_lock() else {
             return failure(
-                StatusCode::BAD_REQUEST,
-                "VALIDATION_ERROR",
-                "A listener identity requires a native public launcher renewal",
+                StatusCode::CONFLICT,
+                PUBLIC_LISTENER_BUSY,
+                "The public listener is busy. Retry the same launcher renewal.",
             );
-        }
-        // The idle monitor holds the lease lock before it retires a listener.
-        let listener = owner.public.lock().await;
+        };
         if !listener
             .as_ref()
             .is_some_and(|listener| listener.id == listener_id && !listener.stop.is_cancelled())
@@ -444,7 +453,10 @@ async fn lease(
                 "The public listener ended. Restart the launcher to issue a fresh credential.",
             );
         }
-    }
+        Some(listener)
+    } else {
+        None
+    };
     leases.retain(|_, lease| lease.expires > Instant::now());
     if let Some(lease) = leases.get(&id)
         && lease.principal != context.principal

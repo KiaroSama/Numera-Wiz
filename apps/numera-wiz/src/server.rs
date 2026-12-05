@@ -1,6 +1,8 @@
 //! One owner process serves private IPC and the explicitly enabled public listener.
 const LOG_TARGET: &str = module_path!();
 const PUBLIC_LISTENER_CONFLICT: &str = "PUBLIC_LISTENER_CONFLICT";
+const PUBLIC_LISTENER_BUSY: &str = "PUBLIC_LISTENER_BUSY";
+const PUBLIC_LAUNCHER_HEARTBEAT: Duration = Duration::from_secs(15);
 const PUBLIC_LISTENER_CONFLICT_PREFIX: &str = "A public listener is active at http://127.0.0.1:";
 const PUBLIC_LISTENER_CONFLICT_SUFFIX: &str = ". Close its sessions before changing the port";
 use crate::client::{OwnerRecord, registry_fingerprint};
@@ -256,6 +258,50 @@ pub(crate) fn public_listener_conflict_endpoint(error: &nw_domain::DomainError) 
     Some(format!("http://127.0.0.1:{port}"))
 }
 
+async fn maintain_public_launcher_lease(
+    client: &crate::client::NativeClient,
+    lease: &str,
+    listener_id: uuid::Uuid,
+    mut next_heartbeat: tokio::time::Instant,
+    shutdown: impl std::future::Future,
+) -> Result<()> {
+    let heartbeat = json!({"id":lease,"public":true,"listener_id":listener_id});
+    let mut retry_until = None;
+    tokio::pin!(shutdown);
+    loop {
+        tokio::select! {
+            biased;
+            _ = &mut shutdown => return Ok(()),
+            _ = tokio::time::sleep_until(next_heartbeat) => {}
+        }
+        let started = tokio::time::Instant::now();
+        if retry_until.is_some_and(|expires| started >= expires) {
+            return Err(nw_domain::DomainError::new(
+                PUBLIC_LISTENER_BUSY,
+                "Public listener renewal did not settle within its retry window",
+            )
+            .into());
+        }
+        // Settle a sent renewal before the launcher releases its lease.
+        match client.internal("internal/lease", heartbeat.clone()).await {
+            Ok(_) => {
+                retry_until = None;
+                next_heartbeat = tokio::time::Instant::now() + PUBLIC_LAUNCHER_HEARTBEAT;
+            }
+            Err(error)
+                if error
+                    .downcast_ref::<nw_domain::DomainError>()
+                    .is_some_and(|error| error.code == PUBLIC_LISTENER_BUSY) =>
+            {
+                let expires = *retry_until.get_or_insert(started + Duration::from_secs(60));
+                next_heartbeat =
+                    (tokio::time::Instant::now() + Duration::from_millis(250)).min(expires);
+            }
+            Err(error) => return Err(error),
+        }
+    }
+}
+
 pub async fn serve_browser(
     client: crate::client::NativeClient,
     port: u16,
@@ -298,18 +344,14 @@ pub async fn serve_browser(
             browser::launch(paired["url"].as_str().context("Pairing URL missing")?).await?;
         }
         tracing::info!(endpoint=%endpoint["endpoint"],"Scoped HTTP API/MCP ready; credential omitted");
-        loop {
-            tokio::select! {
-                _ = tokio::signal::ctrl_c() => break,
-                _ = tokio::time::sleep(Duration::from_secs(15)) => {
-                    client.internal(
-                        "internal/lease",
-                        json!({"id":lease,"public":true,"listener_id":listener_id}),
-                    ).await?;
-                }
-            }
-        }
-        Ok(())
+        maintain_public_launcher_lease(
+            &client,
+            &lease,
+            listener_id,
+            tokio::time::Instant::now() + PUBLIC_LAUNCHER_HEARTBEAT,
+            tokio::signal::ctrl_c(),
+        )
+        .await
     }
     .await;
     client.release_public_launcher_lease(&lease).await;

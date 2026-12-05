@@ -1,0 +1,286 @@
+name: Validate protected package intake
+description: Bind bounded package smoke observations to their exact candidate and producer jobs
+inputs:
+  directory:
+    description: Runner-owned staging directory for the selected evidence
+    required: true
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        PACKAGE_INTAKE_DIRECTORY: ${{ inputs.directory }}
+      run: |
+        set -euo pipefail
+        umask 077
+        python3 - <<'PY'
+        import hashlib
+        import io
+        import json
+        import os
+        import re
+        import stat
+        import subprocess
+        import zipfile
+        from pathlib import Path
+
+        REPOSITORY = 'KiaroSama/Numera-Wiz'
+        CI_WORKFLOW = '.github/workflows/ci.yml'
+        SCENARIO = 'docs/research-pack/research_v7/acceptance-scenario-index.csv'
+        SCENARIO_SHA = 'a9c2df8b041f1c774b7ff502fe0be8d3ea11fafea68b148e50422466dfe4d632'
+        FIXTURE = 'examples/quickstart/clip.mkv'
+        TARGETS = {
+            'linux-x64': (
+                'x86_64-unknown-linux-gnu', 'media', 'ubuntu-24.04',
+                'Build and exercise the Linux app with embedded CPU media',
+                'Retain the Linux app with corresponding sources',
+            ),
+            'linux-arm64': (
+                'aarch64-unknown-linux-gnu', 'arm64 (ubuntu-24.04-arm)', 'ubuntu-24.04-arm',
+                'Build the offline Linux ARM64 package and run its first export',
+                'Retain the Linux ARM64 package with corresponding sources',
+            ),
+            'windows-x64': (
+                'x86_64-pc-windows-msvc', 'checks (windows-2025)', 'windows-2025',
+                'Build the Windows CPU component, embed it and verify first launch',
+                'Retain the portable Windows executable with corresponding sources',
+            ),
+            'windows-arm64': (
+                'aarch64-pc-windows-msvc', 'arm64 (windows-11-arm)', 'windows-11-arm',
+                'Build the offline Windows ARM64 package and run its first export',
+                'Retain the Windows ARM64 package with corresponding sources',
+            ),
+        }
+        SCOPES = ('packaged_cpu_capability_round_trip', 'packaged_cli_h264_quickstart', 'packaged_distribution_inputs')
+
+        def require(condition, message):
+            if not condition:
+                raise SystemExit(message)
+
+        def unique_fields(pairs):
+            fields = dict(pairs)
+            require(len(fields) == len(pairs), 'Evidence JSON repeats a field')
+            return fields
+
+        def document(data):
+            value = json.loads(data, object_pairs_hook=unique_fields)
+            require(isinstance(value, dict), 'Expected an evidence JSON object')
+            return value
+
+        def read_bytes(path, limit):
+            require(path.is_file() and not path.is_symlink(), 'Expected a regular evidence file')
+            with path.open('rb') as stream:
+                data = stream.read(limit + 1)
+            require(0 < len(data) <= limit, 'Evidence file exceeds its byte limit')
+            return data
+
+        def sha(data):
+            return hashlib.sha256(data).hexdigest()
+
+        def digest(value):
+            return isinstance(value, str) and re.fullmatch(r'[0-9a-f]{64}', value) and value != '0' * 64
+
+        def numeric_id(value):
+            return isinstance(value, str) and re.fullmatch(r'[1-9][0-9]{0,19}', value)
+
+        def file_id(value):
+            return type(value['bytes']) is int and value['bytes'] > 0 and digest(value['sha256'])
+
+        def identity(data):
+            return {'bytes': len(data), 'sha256': sha(data)}
+
+        def archive_member(directory, trust, name, limit):
+            require(directory.is_dir() and not directory.is_symlink(), 'Invalid archive staging directory')
+            archives = list(directory.iterdir())
+            require(len(archives) == 1, 'Expected exactly one evidence archive')
+            data = read_bytes(archives[0], limit)
+            require(digest(trust['archive_sha256']) and sha(data) == trust['archive_sha256'],
+                    'Evidence archive digest differs from its GitHub identity')
+            with zipfile.ZipFile(io.BytesIO(data)) as archive:
+                members = archive.infolist()
+                require(len(members) == 1, 'Evidence archive must contain exactly one member')
+                entry = members[0]
+                mode = stat.S_IFMT(entry.external_attr >> 16)
+                require(entry.orig_filename == name and not entry.is_dir() and mode in (0, stat.S_IFREG)
+                        and not (entry.external_attr & 0x10) and 0 < entry.file_size <= limit,
+                        'Evidence archive member has an unexpected path, type or size')
+                with archive.open(entry) as stream:
+                    payload = stream.read(limit + 1)
+                require(len(payload) == entry.file_size, 'Evidence archive member size differs from its header')
+            return payload
+
+        def api(suffix):
+            command = ['gh', 'api', f'repos/{REPOSITORY}/actions/{suffix}']
+            data = subprocess.check_output(command, timeout=30)
+            require(0 < len(data) <= 1024 * 1024, 'GitHub producer metadata exceeds its byte limit')
+            return document(data)
+
+        def succeeded(record):
+            return record['status'] == 'completed' and record['conclusion'] == 'success'
+
+        def timestamp(value):
+            require(isinstance(value, str) and re.fullmatch(r'\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z', value),
+                    'GitHub producer timestamp is invalid')
+            return value
+
+        def successful_step(job, name):
+            matches = [step for step in job['steps'] if step['name'] == name]
+            require(len(matches) == 1 and succeeded(matches[0]), f'Missing successful producer step: {name}')
+            step = matches[0]
+            start, end = timestamp(step['started_at']), timestamp(step['completed_at'])
+            require(start <= end, 'GitHub producer step timestamps are inconsistent')
+            return start, end
+
+        def bind_ci_artifact(platform, provenance, jobs, source, run, attempt, started):
+            _, job_name, runner, build_step, upload_step = TARGETS[platform]
+            matches = [job for job in jobs if job['name'] == job_name]
+            require(len(matches) == 1, f'Missing unique {platform} package producer')
+            job = matches[0]
+            job_id = str(job['id'])
+            require(numeric_id(job_id) and str(job['run_id']) == run and job['run_attempt'] == attempt
+                    and job['head_sha'] == source and runner in job['labels'] and succeeded(job),
+                    f'Package producer does not match the {platform} candidate attempt')
+            build_start, build_end = successful_step(job, build_step)
+            upload_start, upload_end = successful_step(job, upload_step)
+            require(started <= build_start <= build_end <= upload_start, 'Package producer is outside its ordered attempt')
+            artifact_id = provenance['id']
+            require(numeric_id(artifact_id), 'Invalid package artifact ID')
+            artifact = api(f'artifacts/{artifact_id}')
+            origin = f'https://github.com/{REPOSITORY}/actions/runs/{run}'
+            details = artifact['workflow_run']
+            artifact_digest = artifact['digest']
+            require(str(artifact['id']) == artifact_id and artifact['name'] == f'numera-wiz-portable-{platform}'
+                    and artifact['expired'] is False and upload_start <= timestamp(artifact['created_at']) <= upload_end
+                    and isinstance(artifact_digest, str) and artifact_digest.startswith('sha256:')
+                    and digest(artifact_digest.removeprefix('sha256:')) and type(artifact['size_in_bytes']) is int
+                    and artifact['size_in_bytes'] > 0 and str(details['id']) == run
+                    and details['head_branch'] == 'main' and details['head_sha'] == source,
+                    f'Artifact does not match the exact {platform} package upload')
+            require(provenance == {'id': artifact_id, 'url': f'{origin}/artifacts/{artifact_id}',
+                                   'digest': artifact_digest, 'bytes': artifact['size_in_bytes']},
+                    f'Retained {platform} package provenance differs from GitHub')
+            return {'id': job_id, 'url': f'{origin}/job/{job_id}', 'package_step': build_step, 'upload_step': upload_step}
+
+        def check_notices(notices, windows):
+            names = (
+                ('notices/Numera-Wiz.LICENSE.txt', 'notices/THIRD-PARTY-NOTICES.md', 'notices/FFmpeg.GPLv3.txt')
+                if windows else ('LICENSE', 'THIRD-PARTY-NOTICES.md', 'notices/COPYING.FFmpeg.GPLv3')
+            )
+            sources = ('LICENSE', 'THIRD-PARTY-NOTICES.md', 'docs/vendor/ffmpeg/n9.0.2/COPYING.GPLv3')
+            expected = [{'path': name, **identity(read_bytes(Path(source), 1024 * 1024))}
+                        for name, source in zip(names, sources, strict=True)]
+            require(notices == expected, 'Packaged notice identities differ from the exact source')
+
+        def check_target(row, platform, assets, release_tag):
+            windows = platform.startswith('windows-')
+            prefix = f'numera-wiz-{release_tag[1:]}-{platform}'
+            archive = prefix + ('.zip' if windows else '.tar.gz')
+            distribution = row['distribution_inputs']
+            require(row['target'] == TARGETS[platform][0] and row['surface'] == 'cli'
+                    and row['candidate_package'] == assets[archive]
+                    and row['verification_receipt'] == assets[prefix + '-verification.json']
+                    and distribution['corresponding_source'] == assets[prefix + '-ffmpeg-source.tar'],
+                    f'Package evidence differs from the {platform} candidate assets')
+            helpers, export = row['media_helpers'], row['export']
+            require(file_id(row['executable']) and set(helpers) == {'ffmpeg', 'ffprobe'}
+                    and all(file_id(helper) for helper in helpers.values())
+                    and row['cpu_round_trip'] == 'exercised' and export['job_state'] == 'succeeded'
+                    and digest(export['plan_hash']) and file_id(export['output']),
+                    f'Incomplete {platform} packaged CLI smoke observation')
+            check_notices(distribution['notices'], windows)
+
+        def run():
+            env = os.environ
+            source = env['GITHUB_SHA']
+            require(env['GITHUB_REPOSITORY'] == REPOSITORY and env['GITHUB_REF'] == 'refs/heads/main'
+                    and env['GITHUB_EVENT_NAME'] == 'workflow_dispatch'
+                    and env['GITHUB_WORKFLOW_REF'] == f'{REPOSITORY}/.github/workflows/candidate.yml@refs/heads/main'
+                    and subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True).strip() == source,
+                    'Expected the exact protected candidate workflow')
+            work = Path(env['PACKAGE_INTAKE_DIRECTORY'])
+            trusted = document(read_bytes(work / 'trusted-release.json', 8192))
+            producer_run = trusted['run_id']
+            require(numeric_id(producer_run) and producer_run == env['CANDIDATE_RUN_ID']
+                    and trusted['source_sha'] == source and numeric_id(trusted['job_id'])
+                    and type(trusted['attempt']) is int and trusted['attempt'] > 0
+                    and all(numeric_id(trusted[key]['id']) for key in ('manifest', 'package_smoke'))
+                    and trusted['manifest']['id'] != trusted['package_smoke']['id'],
+                    'Selected initial release artifacts differ from the candidate request')
+            candidate_bytes = archive_member(work / 'manifest', trusted['manifest'], 'candidate-manifest.json', 1048576)
+            smoke_bytes = archive_member(work / 'smoke', trusted['package_smoke'], 'candidate-package-smoke.json', 131072)
+            candidate_sha = sha(candidate_bytes)
+            candidate, smoke = document(candidate_bytes), document(smoke_bytes)
+            run_id, attempt = candidate['rust_ci_run_id'], candidate['rust_ci_attempt']
+            tag = candidate['release_tag']
+            require(candidate['schema_version'] == smoke['schema_version'] == 1
+                    and candidate['source_sha'] == smoke['source_sha'] == source and candidate['signing'] == 'unsigned'
+                    and numeric_id(run_id) and type(attempt) is int and 0 < attempt <= 9999999999
+                    and isinstance(tag, str) and re.fullmatch(r'v[0-9]+\.[0-9]+\.[0-9]+', tag)
+                    and smoke['candidate_sha256'] == candidate_sha and smoke['rust_ci_run_id'] == run_id
+                    and smoke['rust_ci_attempt'] == attempt and smoke['release_qualified'] is False,
+                    'Package smoke report does not identify this exact unpublished candidate')
+            assets = {row['name']: row for row in candidate['assets']}
+            expected = {'SHA256SUMS.txt'}
+            for platform in TARGETS:
+                prefix = f'numera-wiz-{tag[1:]}-{platform}'
+                extension = '.zip' if platform.startswith('windows-') else '.tar.gz'
+                expected.update((prefix + extension, prefix + '-verification.json', prefix + '-ffmpeg-source.tar'))
+            require(len(candidate['assets']) == len(assets) and set(assets) == expected
+                    and all(file_id(value) for value in assets.values()), 'Invalid candidate asset inventory')
+            require(sha(read_bytes(Path(SCENARIO), 1048576)) == SCENARIO_SHA
+                    and smoke['source_contract'] == {'obligation': 'scenario:D6-J01', 'source': SCENARIO,
+                                                     'sha256': SCENARIO_SHA, 'status': 'unresolved'}
+                    and smoke['input'] == {'fixture': FIXTURE, **identity(read_bytes(Path(FIXTURE), 1048576))},
+                    'Package smoke report differs from the pinned partial source contract or fixture')
+            rows = {row['platform']: row for row in smoke['observations']}
+            require(len(smoke['observations']) == len(rows) and set(rows) == set(TARGETS)
+                    and len({row['source_ci_artifact']['id'] for row in rows.values()}) == len(TARGETS),
+                    'Expected exactly one distinct package observation per native target')
+            repairs = [row for row in rows.values() if 'embedded_helper_repair' in row]
+            require(all(row['platform'] == 'linux-x64'
+                        and row['embedded_helper_repair']['status'] in ('observed', 'not_recorded') for row in repairs),
+                    'Unexpected packaged helper repair scope')
+            measured = list(SCOPES)
+            if repairs and repairs[0]['embedded_helper_repair']['status'] == 'observed':
+                measured.append('packaged_linux_x64_embedded_ffprobe_repair')
+            require(smoke['measured_scope'] == measured, 'Package smoke scope differs from the verified observations')
+            owner = candidate['owner_target']
+            require(owner['platform'] == 'windows-x64' and digest(owner['profile_sha256'])
+                    and owner['application_sha256'] == rows['windows-x64']['executable']['sha256'],
+                    'The Windows x64 proof does not identify the candidate owner executable')
+
+            attempt_path = f'runs/{run_id}/attempts/{attempt}'
+            ci = api(attempt_path)
+            require(str(ci['id']) == run_id and ci['run_attempt'] == attempt and succeeded(ci) and ci['event'] == 'push'
+                    and ci['head_branch'] == 'main' and ci['head_sha'] == source and ci['path'] == CI_WORKFLOW
+                    and ci['repository']['full_name'] == ci['head_repository']['full_name'] == REPOSITORY,
+                    'The candidate package CI attempt is not the exact successful main push')
+            started = timestamp(ci['run_started_at'])
+            jobs = api(f'{attempt_path}/jobs?per_page=100')
+            require(jobs['total_count'] == len(jobs['jobs']) <= 100, 'Incomplete package producer job inventory')
+            platforms = {}
+            for platform, row in rows.items():
+                check_target(row, platform, assets, tag)
+                producer = bind_ci_artifact(platform, row['source_ci_artifact'], jobs['jobs'],
+                                            source, run_id, attempt, started)
+                platforms[platform] = {**row, 'source_ci_job': producer}
+            origin = f'https://github.com/{REPOSITORY}/actions/runs/{producer_run}'
+            result = {
+                'schema_version': 1, 'scope': 'protected_partial_package_intake', 'release_qualified': False,
+                'source_sha': source, 'candidate_sha256': candidate_sha,
+                'producer': {
+                    'run_id': producer_run, 'attempt': trusted['attempt'], 'job_id': trusted['job_id'],
+                    'job_url': f"{origin}/job/{trusted['job_id']}",
+                    'manifest': {**trusted['manifest'], 'member_sha256': candidate_sha},
+                    'package_smoke': {**trusted['package_smoke'], 'member_sha256': sha(smoke_bytes)},
+                },
+                'rust_ci_run_id': run_id, 'rust_ci_attempt': attempt,
+                'source_contract': smoke['source_contract'], 'fixture': smoke['input'],
+                'measured_scope': measured, 'platforms': platforms,
+            }
+            with (work / 'protected-package-intake.json').open('x', encoding='utf-8', newline='\n') as stream:
+                json.dump(result, stream, indent=2, sort_keys=True)
+                stream.write('\n')
+
+        run()
+        PY

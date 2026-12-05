@@ -1,5 +1,7 @@
 //! Encode a reviewed SDR source using a typed offline encoder profile.
 mod nvenc;
+#[cfg(test)]
+pub(super) use nvenc::exercise_h264_nvenc_readback;
 pub(super) use nvenc::{MAX_NVENC_DECODE_PIXELS, NvencFrameLayout};
 
 use crate::output_profile::OutputProfile;

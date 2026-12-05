@@ -27,6 +27,12 @@ FFprobe, export plan, and retrieved output. The Linux x64 row reports
 `not_recorded` when the verification receipt predates the repair check.
 The full `D6-J01` journey remains unresolved.
 
+The protected candidate job retains `numera-protected-package-intake`. It
+authenticates the manifest and package-smoke archives from the same successful
+initial-release producer job. The report links each of the four observations
+to its original CI attempt, named package and upload steps, and artifact
+digest. It records the observed scope and keeps `D6-J01` unresolved.
+
 The candidate run retains `numera-client-track-lanes` after the exact Chrome
 and packaged Linux X11 jobs pass. It checks five acknowledged edit and undo
 observations, the captured timeline geometry before and after both undos,

@@ -3,7 +3,7 @@ use super::{Raster, append_output_clock, lower_remux, picture_filter, raster, st
 use crate::output_profile::OutputProfile;
 use nw_domain::{
     DomainError, Result,
-    avc_export::{Encode, HevcProfile, NvencProfile, unavailable_gpu_route},
+    avc_export::{Encode, H264Profile, HevcProfile, NvencProfile, unavailable_gpu_route},
     preview::nvdec::Profile as NvdecProfile,
     records::Plan,
     time::Rational,
@@ -35,6 +35,10 @@ pub(super) fn review_reason(profile: NvencProfile) -> String {
 
 pub(super) fn verify_output_profile(profile: Option<NvencProfile>, facts: &Value) -> Result<()> {
     let (matches, name) = match profile {
+        Some(NvencProfile::H264NvencCqp18) => (
+            H264Profile::from_probe(&facts["profile"]) == Some(H264Profile::High),
+            "H.264 High",
+        ),
         Some(NvencProfile::HevcMainNvencCqp18) => (
             HevcProfile::from_probe(&facts["profile"]) == Some(HevcProfile::Main),
             "HEVC Main",
@@ -51,7 +55,7 @@ pub(super) fn verify_output_profile(profile: Option<NvencProfile>, facts: &Value
             av1_picture_matches(NvdecProfile::Av1Main10Matroska, "yuv420p10le", facts),
             "AV1 Main 10-bit",
         ),
-        _ => return Ok(()),
+        None => return Ok(()),
     };
     if !matches {
         return Err(DomainError::new(
@@ -60,6 +64,21 @@ pub(super) fn verify_output_profile(profile: Option<NvencProfile>, facts: &Value
         ));
     }
     Ok(())
+}
+
+#[cfg(test)]
+pub(crate) fn exercise_h264_nvenc_readback() {
+    let profile = Some(NvencProfile::H264NvencCqp18);
+    for tag in ["High", "100"] {
+        assert!(verify_output_profile(profile, &serde_json::json!({"profile":tag})).is_ok());
+    }
+    assert!(verify_output_profile(profile, &serde_json::json!({"profile":100})).is_ok());
+    for tag in ["Main", "Constrained Baseline", "High 10", "unknown"] {
+        let result = verify_output_profile(profile, &serde_json::json!({"profile":tag}));
+        assert_eq!(result.unwrap_err().code, "VERIFICATION_FAILED");
+    }
+    assert!(verify_output_profile(profile, &serde_json::json!({})).is_err());
+    assert!(verify_output_profile(None, &serde_json::json!({})).is_ok());
 }
 
 fn av1_picture_matches(profile: NvdecProfile, planar: &str, facts: &Value) -> bool {

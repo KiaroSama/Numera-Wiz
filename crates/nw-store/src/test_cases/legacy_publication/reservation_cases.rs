@@ -77,13 +77,6 @@ fn reserve_and_fence_at_both_limits() {
         admit(&store, &job, &request, 102).unwrap().receipt_id,
         accepted.receipt_id
     );
-    let preimage = store.db.begin_read().unwrap();
-    let before = preimage.open_table(RECORDS).unwrap();
-    let old = before.get(key.as_str()).unwrap().unwrap();
-    assert!(matches!(
-        crate::records::legacy_reservation::decode_row(old.value()).unwrap(),
-        crate::records::legacy_reservation::Row::Reserved(_)
-    ));
     store
         .transition_job(&job.id, JobState::Queued, JobState::Running)
         .unwrap();
@@ -92,14 +85,29 @@ fn reserve_and_fence_at_both_limits() {
         .unwrap();
     fill_journal_prefix(&store, 4095);
     fill_global_to(&store, 49000);
+    let preimage = store.db.begin_read().unwrap();
+    let before = preimage.open_table(RECORDS).unwrap();
+    let old = before.get(key.as_str()).unwrap().unwrap();
+    assert!(matches!(
+        crate::records::legacy_reservation::decode_row(old.value()).unwrap(),
+        crate::records::legacy_reservation::Row::Reserved(_)
+    ));
+    let saturated_rows = before.len().unwrap();
+    assert_eq!(saturated_rows, 49000);
+    let cancel_key = format!("cancel/{}", job.id);
+    let pending_cancel = before.get(cancel_key.as_str()).unwrap().unwrap();
+    crate::records::legacy_cancel::validate_changed(&before, &cancel_key, pending_cancel.value())
+        .unwrap();
     let mut expected = publication(&job);
     store.publication_fence(&expected).unwrap();
-    assert!(
-        store
-            .get::<Value>(&format!("cancel/{}", job.id))
-            .unwrap()
-            .is_none()
-    );
+    let fenced_rows = {
+        let read = store.db.begin_read().unwrap();
+        let fenced = read.open_table(RECORDS).unwrap();
+        assert!(fenced.get(cancel_key.as_str()).unwrap().is_none());
+        let rows = fenced.len().unwrap();
+        assert_eq!(rows, saturated_rows - 1);
+        rows
+    };
     let mut too_late = Request::query("jobs.cancel", serde_json::json!({"id":job.id}));
     too_late.replay_scope = request.replay_scope.clone();
     too_late.idempotency_key = Some("published-cancel-cutoff".into());
@@ -123,7 +131,15 @@ fn reserve_and_fence_at_both_limits() {
     let after = current.open_table(RECORDS).unwrap();
     let new = after.get(key.as_str()).unwrap().unwrap();
     assert_eq!(new.value(), encode(&expected).unwrap());
-    assert_eq!(after.len().unwrap(), 49000);
+    assert_eq!(after.len().unwrap(), fenced_rows);
+    assert!(after.get(cancel_key.as_str()).unwrap().is_none());
+    crate::restoration_legacy::validate_removed(
+        &before,
+        &after,
+        &cancel_key,
+        pending_cancel.value(),
+    )
+    .unwrap();
     assert_eq!(
         after
             .get("publication/capacity-fixture-4094")

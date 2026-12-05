@@ -1,6 +1,8 @@
 //! Revalidate the authoritative project and original-file bindings for mixed work.
 use super::*;
-use crate::runtime::{media_jobs::defer_publication_recovery, projects::HeldSource};
+use crate::runtime::{
+    media_jobs::defer_publication_recovery, projects::HeldSource, scheduler::MediaDispatch,
+};
 use nw_domain::{
     media::{
         BoundSource, CapturedOccurrence, MediaPlanV2, MixedCapture, MixedReview, MixedTools,
@@ -27,11 +29,6 @@ struct MixedRun {
     originals: Vec<(Asset, files::SourceStamp, u64)>,
     workspace: files::DirectoryStamp,
     max_output_bytes: u64,
-}
-
-pub(in crate::runtime) enum MixedDispatch {
-    Completed,
-    Deferred,
 }
 
 fn capture_captions(
@@ -376,17 +373,20 @@ impl Service {
         inputs.revalidate(self, &context)?;
         self.path(&context, &output, true)?;
         parent.require_object(&authority.output_parent)?;
-        let response = self.store.accept_mixed_with_clock(
-            &context.principal,
-            &request,
-            nw_store::MixedAcceptance {
-                job: &job,
-                payload: &payload,
-                originals: &originals,
-                authority: &authority,
-            },
-            || self.clock.now(),
-        )?;
+        let response = {
+            let _admission = self.fresh_execution_admission()?;
+            self.store.accept_mixed_with_clock(
+                &context.principal,
+                &request,
+                nw_store::MixedAcceptance {
+                    job: &job,
+                    payload: &payload,
+                    originals: &originals,
+                    authority: &authority,
+                },
+                || self.clock.now(),
+            )?
+        };
         if let Err(error) = self.schedule(job.id) {
             tracing::error!(code=%error.code, "Accepted mixed media awaits durable dispatcher recovery");
         }
@@ -483,7 +483,7 @@ impl Service {
         self: &Arc<Self>,
         id: &str,
         cancel: CancellationToken,
-    ) -> Result<MixedDispatch> {
+    ) -> Result<MediaDispatch> {
         let started = std::time::Instant::now();
         let service = self.clone();
         let job_id = id.to_owned();
@@ -496,7 +496,7 @@ impl Service {
             .await
             .map_err(|error| DomainError::new("PROCESS_WAIT_FAILED", error.to_string()))??
         else {
-            return Ok(MixedDispatch::Deferred);
+            return Ok(MediaDispatch::Deferred);
         };
         let build_cancel = cancel.clone();
         let build = tokio::task::spawn_blocking(move || {
@@ -614,7 +614,7 @@ impl Service {
                 observer,
             })
             .await?;
-        Ok(MixedDispatch::Completed)
+        Ok(MediaDispatch::Completed)
     }
 
     pub(in crate::runtime) fn mixed_job_view(&self, job: &MediaJobV2) -> Value {

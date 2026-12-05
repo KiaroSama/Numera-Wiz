@@ -1,6 +1,6 @@
 //! Local-owner review and restart boundaries for required NVIDIA routes.
 use super::*;
-use nw_domain::avc_export::{Encode, EncodeInput, NvidiaBinding, NvidiaDeviceId};
+use nw_domain::avc_export::{Encode, EncodeInput, NvencProfile, NvidiaBinding, NvidiaDeviceId};
 
 #[cfg(test)]
 mod recovery_cases;
@@ -228,11 +228,10 @@ impl Service {
             None
         };
         let mut review = self.plan_review(context, &plan)?;
-        if plan.nvidia_binding.is_some() {
-            review
-                .resolution
-                .warnings
-                .push(unavailable_submission().message);
+        if plan.nvidia_binding.is_some()
+            && let Err(refusal) = self.guard_nvidia_submission(context, &plan)
+        {
+            review.resolution.warnings.push(refusal.message);
         }
         let response = Response::success(request_id, value(&review)?).bounded();
         if response.ok {
@@ -268,9 +267,46 @@ impl Service {
     }
 
     pub(super) fn guard_nvidia_submission(&self, context: &Context, plan: &Plan) -> Result<()> {
-        if required_device(plan).is_some() {
-            self.require_nvidia_owner(context)?;
+        let Some(device) = required_device(plan) else {
+            return Ok(());
+        };
+        self.require_nvidia_owner(context)?;
+        if !cfg!(all(windows, target_arch = "x86_64"))
+            || plan.avc_export.as_ref().and_then(Encode::nvenc_profile)
+                != Some(NvencProfile::H264NvencCqp18)
+        {
             return Err(unavailable_submission());
+        }
+        let rights = nw_domain::plans::validate_requirements(plan)?;
+        if plan.creator != context.principal
+            || rights.data_root != self.store.root_id()
+            || rights.source_read.object.is_none()
+            || rights.output_create.parent_object.is_none()
+        {
+            return Err(DomainError::new(
+                "INVALID_PLAN",
+                "The required NVIDIA job needs its reviewed owner root and native file identities",
+            ));
+        }
+        if let Some(limits) = &plan.execution_limits {
+            limits.validate()?;
+            if limits.has_disabled() {
+                return Err(DomainError::new(
+                    "VALIDATION_ERROR",
+                    "The required NVIDIA job needs finite probe and operation deadlines",
+                ));
+            }
+        }
+        plan.nvidia_binding
+            .as_ref()
+            .ok_or_else(unavailable_submission)?
+            .validate_for(device)?;
+        let engine = self.engine()?;
+        if plan.ffmpeg != engine.ffmpeg || plan.ffprobe != engine.ffprobe {
+            return Err(DomainError::new(
+                "COMPONENT_CHANGED",
+                "Execution engine does not match the reviewed component identities",
+            ));
         }
         Ok(())
     }
