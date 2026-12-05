@@ -82,7 +82,7 @@ impl OutputProfile {
             }
         }
         if self == Self::AvcMp4 {
-            return crate::avc_export::admit(source, outcome);
+            return crate::avc_export::admit(source, outcome, "yuv420p");
         }
         if self == Self::IsoMp4Cover {
             return crate::cover_add::mp4::admit(source, outcome);

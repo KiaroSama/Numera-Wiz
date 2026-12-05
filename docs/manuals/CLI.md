@@ -1282,6 +1282,22 @@ second. Choose `quantizer` from 1 to 31 for MPEG-4 quality mode. For folder
 jobs, place `codec` next to `container` and provide `crf` or `quantizer` as
 appropriate.
 
+For an owner NVIDIA review of AV1 Main 8-bit, use a progressive SDR AV1 Main
+Matroska source with limited-range BT.709 and a new `.mkv` destination. Set
+`"codec":"av1"`, `"container":"matroska"`, `"preset":"balanced"`, and
+`"audio":{"kind":"drop"}`. Omit `crf`, `quantizer`, and `bitrate`. Under
+`compute`, use `"mode":"gpu_required"`, the full NVIDIA GPU UUID in `device`,
+`"stages":["encode"]`, and
+`"profile":{"av1_main_nvenc_cqp":{"qindex":N}}`. Replace `N` with the desired
+AV1 integer from 0 through 255. The desktop AV1 Main 8-bit panel asks for the
+same value. The local owner can review this plan when the selected device is
+available. Submission remains disabled pending physical qualification.
+
+For native AV1 Main 10-bit, choose the desktop 10-bit profile or use
+`"profile":{"av1_main10_nvenc_cqp":{"qindex":N}}` with the same other settings.
+Choose its qindex explicitly. The 10-bit review requires a native AV1 Main
+10-bit Matroska source and preserves its 10-bit layout and timestamps.
+
 For an average bitrate, supply `"bitrate":{"average_kbps":2000,"mode":"quality_vbr"}`
 in `settings` and omit `crf`. `quality_vbr` uses twice the average as the peak
 and four times the average as the buffer. `strict_size` caps the peak at the

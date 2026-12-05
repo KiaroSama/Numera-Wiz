@@ -97,8 +97,37 @@ pub(super) fn commands_from_projects_review_and_retry_canonical_requests() {
     app.receive(&ctx);
     assert!(app.projects.active && app.request_idle());
 
-    app.open_commands(&ctx);
     let probe = commands::descriptor("media.probe").unwrap();
+    for read in ["commands.list", "commands.schema"] {
+        app.open_commands(&ctx);
+        if read == "commands.schema" {
+            port.complete(
+                "commands.list",
+                json!({"commands": [probe.catalog_entry()]}),
+            );
+            app.receive(&ctx);
+            app.select_command(probe.id.clone(), &ctx);
+        }
+        assert!(!app.can_close_commands());
+        let (failed, reply) = port.take(read);
+        reply(Err("Owner connection unavailable".into()));
+        app.receive(&ctx);
+        assert!(app.can_close_commands());
+
+        app.retry_pending(&ctx);
+        let (retried, reply) = port.take(read);
+        assert_eq!(
+            serde_json::to_vec(&retried).unwrap(),
+            serde_json::to_vec(&failed).unwrap(),
+        );
+        assert!(!app.can_close_commands());
+        reply(Err("Owner connection still unavailable".into()));
+        app.receive(&ctx);
+        app.close_commands(&ctx);
+        assert!(!app.command_workspace.open && app.projects.active);
+        assert!(app.request_idle() && app.error.is_none() && port.is_empty());
+    }
+    app.open_commands(&ctx);
     let bin = commands::descriptor("bins.add").unwrap();
     let active = commands::active_registry();
     let entries: Vec<_> = active.iter().map(Descriptor::catalog_entry).collect();
@@ -181,8 +210,19 @@ pub(super) fn commands_from_projects_review_and_retry_canonical_requests() {
 
     app.submit_command(&ctx);
     let scope = format!("c2NvcGU.{}", "A".repeat(43));
-    let scope_request = port.complete("access.replay_scope.create", json!({"replay_scope": scope}));
+    let (scope_request, reply) = port.take("access.replay_scope.create");
     assert!(scope_request.project.is_none() && scope_request.idempotency_key.is_none());
+    reply(Err("Write scope acknowledgement unavailable".into()));
+    app.receive(&ctx);
+    assert!(!app.can_close_commands());
+    app.close_commands(&ctx);
+    assert!(app.command_workspace.open && app.deferred.is_some());
+    app.retry_pending(&ctx);
+    let scope_retry = port.complete("access.replay_scope.create", json!({"replay_scope": scope}));
+    assert_eq!(
+        serde_json::to_vec(&scope_retry).unwrap(),
+        serde_json::to_vec(&scope_request).unwrap(),
+    );
     app.command_workspace.revision = "42".into();
     app.receive(&ctx);
     let (first, reply) = port.take("bins.add");
@@ -193,7 +233,9 @@ pub(super) fn commands_from_projects_review_and_retry_canonical_requests() {
     let first_wire = serde_json::to_vec(&first).unwrap();
     reply(Err("Connection lost after sending the request".into()));
     app.receive(&ctx);
-    assert!(!app.request_idle());
+    assert!(!app.can_close_commands() && !app.request_idle());
+    app.close_commands(&ctx);
+    assert!(app.command_workspace.open);
 
     app.retry_pending(&ctx);
     let (retry, reply) = port.take("bins.add");
@@ -241,10 +283,8 @@ fn native_owner_protected_actions() {
         "access.tokens.issue",
         "access.replay_scope.create",
     ];
-    let rows: Vec<_> = ids
-        .iter()
-        .map(|id| commands::descriptor(id).unwrap().catalog_entry())
-        .collect();
+    let descriptors = ids.map(|id| commands::descriptor(id).unwrap());
+    let rows: Vec<_> = descriptors.iter().map(Descriptor::catalog_entry).collect();
     port.complete("commands.list", json!({"commands":rows}));
     app.receive(&ctx);
     assert_eq!(app.command_workspace.catalog.len(), ids.len());
@@ -268,6 +308,7 @@ fn native_owner_protected_actions() {
             "Review cannot open delivery or issue a credential"
         );
         app.submit_command(&ctx);
+        assert!(!app.can_close_commands());
         assert!(port.request.lock().unwrap().is_none());
         let (request, reply) = port.credential.lock().unwrap().take().unwrap();
         assert_eq!(request.command.id, id);

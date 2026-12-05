@@ -1,5 +1,6 @@
 //! Native adapters reconnect to the selected owner without lending owner authority to an agent.
 const LOG_TARGET: &str = module_path!();
+mod credential_issuance;
 mod download;
 #[cfg(feature = "desktop")]
 mod native_audio;
@@ -446,11 +447,7 @@ impl NativeClient {
             root,
             components,
             profile,
-            http: reqwest::Client::builder()
-                .no_proxy()
-                .redirect(reqwest::redirect::Policy::none())
-                .timeout(Duration::from_secs(130))
-                .build()?,
+            http: credential_issuance::owner_http_builder().build()?,
             cached: Arc::new(Mutex::new(None)),
             #[cfg(feature = "desktop")]
             native_picture_attachment: Arc::new(Mutex::new(())),

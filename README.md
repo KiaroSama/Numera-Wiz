@@ -248,6 +248,8 @@ browser tests and packaged first export. Match the package verification
 manifest to the release commit before comparing results. The
 [completion ledger](docs/development/completion.json) records evidence per
 requirement and identifies work still pending.
+The performance guide records package measurements and native reference targets.
+[Performance and measurements](docs/performance.md)
 
 ## Releases and tags
 

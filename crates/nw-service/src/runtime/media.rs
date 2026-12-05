@@ -515,8 +515,11 @@ impl Service {
             ));
         }
         let engine = self.engine()?;
-        let tools = tokio::runtime::Handle::current()
-            .block_on(engine.qualify_media_compiler(cancel.clone()))?;
+        #[cfg(test)]
+        self.preflight_started();
+        let tools = tokio::runtime::Handle::current().block_on(
+            self.with_dispatch_launch_admission(engine.qualify_media_compiler(cancel.clone())),
+        )?;
         let build =
             files::identity(&std::env::current_exe().map_err(files::io_error)?, cancel)?.sha256;
         let review_id = Uuid::new_v4().to_string();

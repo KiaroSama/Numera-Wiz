@@ -63,14 +63,14 @@ pixel fidelity bounds. The owner harness and protected importer both verify
 the prepared inputs before relying on the resulting receipt. The runtime
 command plan has a separate digest.
 
-The same document records `product_plan_preparation` for the CPU reference,
-the required-GPU refusal and five packaged first-frame NVDEC recipes. The
-NVDEC inputs bind the prepared source fixture, reviewed graph and strict
-decode profiles for H.264 8-bit, HEVC Main 8-bit, HEVC Main 10 and AV1 Main
-at 8 and 10 bits. The input document stores an individual recipe digest
-for each NVDEC case and hashes all seven full recipes by case ID. The 14
-pending inputs include complete desktop startup. These digests identify
-the expected inputs before the owner run.
+The current bundle records nine prepared inputs under `product_plan_preparation`.
+They cover desktop startup with a CPU baseline, a standalone CPU reference,
+required-GPU refusal, five first-frame NVDEC routes, and the fixed H.264 NVENC
+encode. The NVDEC inputs bind the source fixture, reviewed graph and strict
+decode settings for H.264 8-bit, HEVC Main 8-bit, HEVC Main 10 and AV1 Main at
+8 and 10 bits. Each prepared case starts in `owner_run_pending`. The manifest
+hashes the reviewed recipes by case ID and lists the 12 remaining inputs under
+`unresolved_product_input_ids`.
 
 The protected Windows x64 candidate job also runs this CPU-only reference on
 the verified package and prepared H.264 fixture. It retains
@@ -80,12 +80,12 @@ elapsed time and private owner Job closure. The hosted result covers one
 Windows x64 CLI case on GitHub's runner. Owner device qualification and the
 release gate require their own evidence.
 
-The same file pins inputs for a supplementary owned native window and Job
-closure observation. New bundles also carry a separate recipe for one renderer
-readback from the same owned launch. The local readback report records
-dimensions and a buffer digest after Job closure. The complete desktop
-startup and CPU baseline remains among the open product cases. The inputs
-carry no passed cases or release qualification.
+The desktop baseline recipe binds the native window and CPU reference to
+the exact packaged candidate. It pins both input and recipe digests and requires
+distinct private owner roots and the version 2 preflight. A separate renderer
+readback recipe records dimensions and a buffer digest after the owned launch
+closes. The complete desktop startup and CPU result still requires the protected
+owner run and report import.
 
 On the Windows x64 owner PC, use the single verified download-and-run command.
 [Owner GPU preflight in PowerShell](owner-hardware-invocation.md)

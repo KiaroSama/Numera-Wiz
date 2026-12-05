@@ -572,6 +572,24 @@ pub(super) fn folder_batch_review_and_submit() {
     app.receive(&ctx);
     app.run_reviewed_batch(&ctx);
     assert!(port.empty());
+    let wire = serde_json::to_vec(&submit).unwrap();
+    for (result, receipt) in [
+        (json!({"accepted_jobs":1}), Some("fixture-receipt")),
+        (json!({"batch_id":"folder-batch"}), None),
+        (json!({"batch_id":""}), Some("fixture-receipt")),
+    ] {
+        app.retry_pending(&ctx);
+        let (request, reply) = port.pop();
+        assert_eq!(serde_json::to_vec(&request).unwrap(), wire);
+        let mut incomplete = Response::success(&request.request_id, result);
+        incomplete.receipt_id = receipt.map(str::to_owned);
+        reply(Ok(incomplete));
+        app.receive(&ctx);
+        assert!(!app.request_idle());
+        assert!(app.status.contains("Batch acceptance is unconfirmed"));
+        app.run_reviewed_batch(&ctx);
+        assert!(port.empty(), "Only the captured submission can be retried");
+    }
     app.retry_pending(&ctx);
     let retried = port.accept(json!({"batch_id":"folder-batch"}));
     assert_eq!(

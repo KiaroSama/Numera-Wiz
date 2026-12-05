@@ -7,6 +7,7 @@ struct LifecycleProbe {
     commands: AtomicUsize,
     releases: AtomicUsize,
     reject_commands: AtomicUsize,
+    discard_command_reply: AtomicUsize,
     acknowledgement: AtomicUsize,
     release_admission: SyncMutex<Option<Arc<Semaphore>>>,
     stop: CancellationToken,
@@ -41,6 +42,13 @@ async fn observe_lifecycle(
     };
     let response = next.run(request).await;
     drop(blocked);
+    if command && probe.discard_command_reply.swap(0, Ordering::AcqRel) == 1 {
+        return failure(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "TRANSPORT_ERROR",
+            "Fixture discarded the completed command response",
+        );
+    }
     if command
         && probe
             .reject_commands
@@ -378,6 +386,13 @@ pub(super) async fn native_one_shot_lifecycle_uses_real_private_routes() {
 
     #[cfg(feature = "desktop")]
     super::native_credential_delivery_retains_the_selected_task(&owner, &root).await;
+    super::lost_credential_reply_is_never_reissued(
+        &owner,
+        &root,
+        &probe.commands,
+        &probe.discard_command_reply,
+    )
+    .await;
     private_command_idle_grace(&owner, &body_client).await;
     probe.stop.cancel();
     owner.stop.cancel();

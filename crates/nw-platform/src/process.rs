@@ -726,6 +726,8 @@ fn child_environment(command: &mut Command, compute: Option<&ComputeEnvironment>
 
 #[cfg(test)]
 pub(crate) fn compute_environment_cases() {
+    #[cfg(windows)]
+    launch_admission::cancelled_inheritance_wait_case();
     const GPU: &str = "GPU-174da9ba-1922-dc19-0997-122f7926f184";
     gpu_device::observation_cases(GPU);
     #[cfg(all(windows, target_arch = "x86_64"))]

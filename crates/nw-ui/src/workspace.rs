@@ -267,7 +267,7 @@ impl eframe::App for WizApp {
                     ui.strong("Commands");
                     if ui
                         .add_enabled(
-                            self.request_idle() && !self.command_workspace.saving(),
+                            self.can_close_commands(),
                             egui::Button::new("Return to workspace"),
                         )
                         .clicked()

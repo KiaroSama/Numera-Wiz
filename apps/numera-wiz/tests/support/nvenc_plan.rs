@@ -1,4 +1,7 @@
 //! Hosted checks of reviewed encode plans without GPU execution.
+#[path = "nvenc_plan/av1.rs"]
+mod av1;
+
 use super::{Cli, accepted};
 use nw_domain::{
     avc_export::{ComputePolicy, HevcProfile, NvencProfile, VideoCodec},
@@ -147,7 +150,16 @@ pub(super) async fn strict_nvenc_plan(cli: &Cli, scope: &str, directory: &Path) 
         "GPU_ROUTE_UNAVAILABLE"
     );
     assert!(!destination.exists());
-    hevc_main_review(&engine, &plan, directory, token).await;
+    hevc_main_review(&engine, &plan, directory, token.clone()).await;
+    av1::review(cli, scope, &engine, &plan, directory, token.clone()).await;
+    hevc_main10_review(
+        &engine,
+        &cli.components.join("ffmpeg"),
+        &plan,
+        directory,
+        token,
+    )
+    .await;
     reopened_owner_retains_gpu_charge(directory, plan).await;
 }
 
@@ -257,6 +269,227 @@ async fn hevc_main_review(
     for main_10 in [json!("Main 10"), json!("2"), json!(2)] {
         assert_eq!(HevcProfile::from_probe(&main_10), Some(HevcProfile::Main10));
     }
+}
+
+fn native_ten_bit_samples() -> Vec<u8> {
+    let mut bytes = Vec::with_capacity(256 * 256 * 3 * 6);
+    for frame in 0..6 {
+        for (size, base, x_scale, y_scale, frame_scale, modulus) in [
+            (256u16, 64, 3, 2, 17, 877),
+            (128, 192, 1, 2, 7, 640),
+            (128, 224, 2, 1, 11, 576),
+        ] {
+            for y in 0..size {
+                for x in 0..size {
+                    let sample = base + (x * x_scale + y * y_scale + frame * frame_scale) % modulus;
+                    bytes.extend_from_slice(&sample.to_le_bytes());
+                }
+            }
+        }
+    }
+    bytes
+}
+
+async fn hevc_main10_review(
+    engine: &nw_engine::Engine,
+    ffmpeg: &Path,
+    h264: &Plan,
+    directory: &Path,
+    cancel: CancellationToken,
+) {
+    let authored = directory.join("native-main10.yuv");
+    let encoded = directory.join("native-main10.mkv");
+    let samples = native_ten_bit_samples();
+    std::fs::write(&authored, &samples).unwrap();
+    let generate = [
+        "-v",
+        "error",
+        "-xerror",
+        "-filter_threads",
+        "1",
+        "-f",
+        "rawvideo",
+        "-pixel_format",
+        "yuv420p10le",
+        "-video_size",
+        "256x256",
+        "-framerate",
+        "25",
+        "-i",
+        authored.to_str().unwrap(),
+        "-an",
+        "-frames:v",
+        "6",
+        "-c:v",
+        "libx265",
+        "-profile:v",
+        "main10",
+        "-preset",
+        "ultrafast",
+        "-threads:v",
+        "1",
+        "-pix_fmt",
+        "yuv420p10le",
+        "-vf",
+        "setsar=1/1,setparams=range=limited:color_primaries=bt709:color_trc=bt709:colorspace=bt709",
+        "-color_range",
+        "tv",
+        "-colorspace",
+        "bt709",
+        "-color_trc",
+        "bt709",
+        "-color_primaries",
+        "bt709",
+        "-x265-params",
+        "lossless=1:pools=none:frame-threads=1:bframes=0:colorprim=bt709:transfer=bt709:colormatrix=bt709:range=limited",
+        "-fps_mode:v",
+        "passthrough",
+        "-enc_time_base:v",
+        "1/1000",
+        "-f",
+        "matroska",
+        encoded.to_str().unwrap(),
+    ]
+    .map(str::to_owned);
+    nw_platform::process::run(
+        ffmpeg,
+        &generate,
+        Duration::from_secs(30),
+        4096,
+        cancel.clone(),
+    )
+    .await
+    .unwrap();
+    assert!(std::fs::metadata(&encoded).unwrap().len() < 1024 * 1024);
+    for (filter, exact) in [
+        ("null", true),
+        ("format=p010le,format=yuv420p10le", true),
+        ("format=yuv420p,format=yuv420p10le", false),
+    ] {
+        let args = [
+            "-v",
+            "error",
+            "-xerror",
+            "-filter_threads",
+            "1",
+            "-hwaccel",
+            "none",
+            "-c:v",
+            "hevc",
+            "-i",
+            encoded.to_str().unwrap(),
+            "-map",
+            "0:v:0",
+            "-an",
+            "-vf",
+            filter,
+            "-frames:v",
+            "6",
+            "-fps_mode",
+            "passthrough",
+            "-pix_fmt",
+            "yuv420p10le",
+            "-threads",
+            "1",
+            "-c:v",
+            "rawvideo",
+            "-f",
+            "rawvideo",
+            "pipe:1",
+        ]
+        .map(str::to_owned);
+        let decoded = nw_platform::process::run(
+            ffmpeg,
+            &args,
+            Duration::from_secs(15),
+            samples.len() + 1,
+            cancel.clone(),
+        )
+        .await
+        .unwrap()
+        .stdout;
+        assert_eq!(decoded.len(), samples.len());
+        assert_eq!(
+            decoded == samples,
+            exact,
+            "Native precision check for {filter}"
+        );
+    }
+
+    let asset = engine
+        .register(encoded, "owner".into(), cancel.clone())
+        .await
+        .unwrap();
+    let mut settings = h264.avc_export.clone().unwrap();
+    settings.codec = VideoCodec::Hevc;
+    let Some(ComputePolicy::GpuRequired { profile, .. }) = &mut settings.compute else {
+        panic!("The frozen H.264 plan must carry a required NVIDIA profile");
+    };
+    *profile = NvencProfile::HevcMain10NvencCqp18;
+    assert_eq!(
+        serde_json::to_value(&settings).unwrap()["compute"]["profile"],
+        "hevc_main10_nvenc_cqp18"
+    );
+    let destination = directory.join("required-hevc-main10.mkv");
+    let review = |asset| {
+        engine.avc_plan_at(
+            asset,
+            &destination,
+            settings.clone(),
+            &h264.creator,
+            nw_platform::epoch_seconds(),
+        )
+    };
+    assert_eq!(
+        review(h264.source.clone()).unwrap_err().code,
+        "AVC_EXPORT_UNQUALIFIED"
+    );
+    let mut wrong_profile = asset.clone();
+    wrong_profile.probe.stream_details.get_mut(&0).unwrap()["profile"] = json!("Main");
+    assert_eq!(
+        review(wrong_profile).unwrap_err().code,
+        "GPU_PROFILE_UNSUPPORTED"
+    );
+    let plan = review(asset).unwrap();
+    for pair in [
+        ["-c:0", "hevc"],
+        ["-c:v", "hevc_nvenc"],
+        ["-profile:v", "main10"],
+        ["-pix_fmt", "cuda"],
+        ["-enc_time_base:v", "1/1000"],
+        [
+            "-filter:v",
+            "hflip,setsar=1/1:max=65535,format=p010le,hwupload",
+        ],
+    ] {
+        assert!(
+            plan.argv_template.windows(2).any(|args| args == pair),
+            "{pair:?}"
+        );
+    }
+    for (flag, before, after) in [
+        ("-profile:v", "main10", "main"),
+        ("-filter:v", "format=p010le", "format=nv12"),
+    ] {
+        let mut tampered = plan.clone();
+        let position = tampered
+            .argv_template
+            .windows(2)
+            .position(|pair| pair[0] == flag && pair[1].contains(before))
+            .unwrap();
+        let argument = &mut tampered.argv_template[position + 1];
+        *argument = argument.replace(before, after);
+        tampered.hash = nw_engine::plan_digest(&tampered).unwrap();
+        assert_eq!(
+            engine.validate_plan(&tampered).unwrap_err().code,
+            "INVALID_PLAN"
+        );
+    }
+    assert_eq!(
+        engine.execute(&plan, cancel).await.unwrap_err().code,
+        "GPU_ROUTE_UNAVAILABLE"
+    );
+    assert!(!destination.exists());
 }
 
 async fn reopened_owner_retains_gpu_charge(directory: &Path, mut plan: Plan) {

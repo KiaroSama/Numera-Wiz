@@ -248,28 +248,35 @@ async fn authenticate(State(auth): State<Auth>, mut request: Request, next: Next
         && request.method() == axum::http::Method::POST
     {
         let completion = PublicMcpCompletion {
-            idle: idle.clone(),
+            owner: auth.owner.clone(),
+            listener_idle: idle.clone(),
             deadline: expires,
             completed: Arc::new(std::sync::OnceLock::new()),
         };
         request.extensions_mut().insert(completion.clone());
         work.public_mcp = Some(completion);
     }
-    let idle = auth
-        .public_idle
-        .as_deref()
-        .unwrap_or(&auth.owner.idle_since);
-    bounded_response(next.run(request), expires, work, Some(idle)).await
+    bounded_response(
+        next.run(request),
+        expires,
+        work,
+        &auth.owner.idle_since,
+        auth.public_idle.as_deref(),
+    )
+    .await
 }
 
 async fn bounded_response(
     handler: impl std::future::Future<Output = Response>,
     expires: tokio::time::Instant,
     work: Work,
-    idle: Option<&SyncMutex<Instant>>,
+    owner_idle: &SyncMutex<Instant>,
+    listener_idle: Option<&SyncMutex<Instant>>,
 ) -> Response {
-    let response = match tokio::time::timeout_at(expires, handler).await {
-        Ok(response) if tokio::time::Instant::now() < expires => response,
+    let response = tokio::time::timeout_at(expires, handler).await;
+    let completed = tokio::time::Instant::now();
+    let response = match response {
+        Ok(response) if completed < expires => response,
         Ok(_) | Err(_) => {
             return failure(
                 StatusCode::REQUEST_TIMEOUT,
@@ -279,10 +286,8 @@ async fn bounded_response(
         }
     };
     let (mut parts, body) = response.into_parts();
-    if parts.extensions.remove::<CommandCompleted>().is_some()
-        && let Some(idle) = idle
-    {
-        refresh_idle_clock(idle, Instant::now());
+    if parts.extensions.remove::<CommandCompleted>().is_some() {
+        refresh_idle_clocks(owner_idle, listener_idle, completed.into_std());
     }
     Response::from_parts(
         parts,
@@ -309,9 +314,12 @@ pub(super) async fn handler_timeout_keeps_its_json_body() {
         }
     };
     let expires = tokio::time::Instant::now();
+    let expired_anchor = Instant::now() - Duration::from_secs(16);
+    let owner_idle = SyncMutex::new(expired_anchor);
+    let listener_idle = SyncMutex::new(expired_anchor);
     let timeout = tokio::time::timeout(
         Duration::from_secs(2),
-        bounded_response(std::future::pending(), expires, work(), None),
+        bounded_response(std::future::pending(), expires, work(), &owner_idle, None),
     )
     .await
     .unwrap();
@@ -326,15 +334,14 @@ pub(super) async fn handler_timeout_keeps_its_json_body() {
         json!({"error":{"code":"REQUEST_TIMEOUT","message":"Bounded request deadline exceeded"}})
     );
 
-    let expired_anchor = Instant::now() - Duration::from_secs(16);
-    let idle = SyncMutex::new(expired_anchor);
     let mut reply = "Handler response".into_response();
     reply.extensions_mut().insert(CommandCompleted);
     let handler = std::future::ready(reply);
-    let late = bounded_response(handler, expires, work(), Some(&idle)).await;
+    let late = bounded_response(handler, expires, work(), &owner_idle, Some(&listener_idle)).await;
     assert_eq!(late.status(), StatusCode::REQUEST_TIMEOUT);
     assert_eq!(active.load(Ordering::Acquire), 0);
-    assert_eq!(*idle.lock().unwrap(), expired_anchor);
+    assert_eq!(*owner_idle.lock().unwrap(), expired_anchor);
+    assert_eq!(*listener_idle.lock().unwrap(), expired_anchor);
     let payload = axum::body::to_bytes(late.into_body(), 512).await.unwrap();
     assert_eq!(
         serde_json::from_slice::<Value>(&payload).unwrap(),

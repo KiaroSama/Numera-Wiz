@@ -94,18 +94,24 @@ impl UploadWriter {
             .await
             .map_err(files::io_error)?;
         self.file.take();
-        let service = self.service.clone();
-        let upload = self.upload.clone();
-        let sealed = tokio::task::spawn_blocking(move || service.seal_upload(&upload, &digest))
-            .await
-            .map_err(|_| DomainError::new("WORKER_FAILED", "Upload seal worker failed"))??;
-        self.upload = sealed;
-        self.completed = true;
-        Ok(UploadTicket {
-            upload_id: self.upload.id.clone(),
-            expected_bytes: self.upload.expected.to_string(),
-            expires_at: self.upload.expires.to_string(),
+        // The blocking worker keeps writer custody even if the requester stops waiting.
+        tokio::task::spawn_blocking(move || {
+            self.upload = self.service.seal_upload(&self.upload, &digest)?;
+            self.completed = true;
+            if let Err(error) = std::fs::remove_file(&self.upload.staging)
+                && error.kind() != std::io::ErrorKind::NotFound
+            {
+                tracing::warn!(upload_id = %self.upload.id, kind = ?error.kind(),
+                    "Committed upload staging cleanup remains pending");
+            }
+            Ok(UploadTicket {
+                upload_id: self.upload.id.clone(),
+                expected_bytes: self.upload.expected.to_string(),
+                expires_at: self.upload.expires.to_string(),
+            })
         })
+        .await
+        .map_err(|_| DomainError::new("WORKER_FAILED", "Upload seal worker failed"))?
     }
 }
 impl Service {
@@ -284,7 +290,6 @@ impl Service {
         ready.phase = "ready".into();
         ready.sealed = Some(identity);
         self.store.put(&named("upload", &ready.id)?, &ready)?;
-        std::fs::remove_file(&ready.staging).map_err(files::io_error)?;
         Ok(ready)
     }
     pub(super) fn managed_read(&self, context: &Context, path: &Path) -> Result<()> {
@@ -368,6 +373,122 @@ impl Service {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Duration;
+
+    async fn finish_keeps_the_ready_upload(
+        service: &Arc<Service>,
+        browser: &Context,
+        detach: bool,
+    ) {
+        let bytes: &[u8] = if detach {
+            b"detached upload seal"
+        } else {
+            b"committed upload cleanup"
+        };
+        let digest = hex::encode(Sha256::digest(bytes));
+        let ticket = service
+            .create_upload(
+                browser,
+                UploadInput {
+                    display_name: "upload-custody.mkv".into(),
+                    bytes: bytes.len().to_string(),
+                    sha256: Some(digest.clone()),
+                },
+            )
+            .unwrap();
+        let mut writer = service.begin_upload(browser, &ticket.upload_id).unwrap();
+        let staging = PathBuf::from(&writer.upload.staging);
+        let managed = service.root.join("assets").join(format!("{digest}.mkv"));
+        writer.write(bytes).await.unwrap();
+
+        let (held, holding) = tokio::sync::oneshot::channel();
+        let (unblock, blocked) = std::sync::mpsc::channel();
+        let blocker = service.clone();
+        let store_writer = tokio::task::spawn_blocking(move || {
+            blocker
+                .store
+                .issue_scope_with_clock("upload-seal-fixture", || {
+                    held.send(()).unwrap();
+                    blocked.recv_timeout(Duration::from_secs(20)).unwrap();
+                    blocker.clock.now()
+                })
+        });
+        tokio::time::timeout(Duration::from_secs(8), holding)
+            .await
+            .unwrap()
+            .unwrap();
+        let mut finish = Box::pin(writer.finish());
+        let link_ready = tokio::time::timeout(Duration::from_secs(8), async {
+            while !managed.is_file() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        });
+        tokio::select! {
+            _ = &mut finish => panic!("The upload finished before the real store writer released"),
+            observed = link_ready => observed.unwrap(),
+        }
+        let key = named("upload", &ticket.upload_id).unwrap();
+        assert_eq!(
+            service.store.get::<Upload>(&key).unwrap().unwrap().phase,
+            "receiving"
+        );
+        assert_eq!(std::fs::read(&managed).unwrap().as_slice(), bytes);
+
+        if detach {
+            let mut dropped = tokio::task::spawn_blocking(move || drop(finish));
+            let during_commit = tokio::time::timeout(Duration::from_secs(3), &mut dropped).await;
+            // Release before asserting so a failing implementation cannot strand the writer.
+            unblock.send(()).unwrap();
+            tokio::time::timeout(Duration::from_secs(8), store_writer)
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap();
+            if during_commit.is_err() {
+                tokio::time::timeout(Duration::from_secs(8), dropped)
+                    .await
+                    .unwrap()
+                    .unwrap();
+            }
+            assert!(
+                matches!(during_commit, Ok(Ok(()))),
+                "The caller retained writer custody"
+            );
+            tokio::time::timeout(Duration::from_secs(8), async {
+                while staging.exists()
+                    || service.store.get::<Upload>(&key).unwrap().unwrap().phase != "ready"
+                {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .unwrap();
+        } else {
+            // The linked object is already intact. Occupy only the old staging name.
+            std::fs::remove_file(&staging).unwrap();
+            std::fs::create_dir(&staging).unwrap();
+            unblock.send(()).unwrap();
+            tokio::time::timeout(Duration::from_secs(8), store_writer)
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap();
+            let confirmed = tokio::time::timeout(Duration::from_secs(8), finish)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(confirmed.upload_id, ticket.upload_id);
+            assert!(staging.is_dir());
+            assert_eq!(
+                service.store.get::<Upload>(&key).unwrap().unwrap().staging,
+                files::path_text(&staging).unwrap()
+            );
+            std::fs::remove_dir(&staging).unwrap();
+        }
+        let (retained, _) = service.resolve_upload(browser, &ticket.upload_id).unwrap();
+        assert_eq!(std::fs::read(retained).unwrap().as_slice(), bytes);
+    }
+
     #[tokio::test]
     async fn streamed_intake_is_principal_scoped_and_only_exact_bytes_become_ready() {
         let root = tempfile::tempdir().unwrap();
@@ -440,6 +561,8 @@ mod tests {
         assert!(service.managed_read(&browser, &path).is_ok());
         assert!(service.managed_read(&agent, &path).is_err());
         assert!(service.begin_upload(&browser, &ticket.upload_id).is_err());
+        finish_keeps_the_ready_upload(&service, &browser, true).await;
+        finish_keeps_the_ready_upload(&service, &browser, false).await;
         let truncated = service.create_upload(&browser, input.clone()).unwrap();
         let mut writer = service
             .begin_upload(&browser, &truncated.upload_id)

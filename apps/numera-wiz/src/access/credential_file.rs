@@ -1,4 +1,4 @@
-//! Shared CLI/stdio credential delivery. Secret bytes never enter printed results.
+//! Shared private credential delivery. Secret bytes never enter printed results.
 use crate::client::NativeClient;
 use anyhow::{Context as _, Result};
 use nw_domain::{
@@ -63,7 +63,7 @@ pub(crate) async fn deliver(
     }
     // After the issuance request starts, retain its result through publication
     // or compensation; dropping it on cancellation could strand an issued secret.
-    let mut issued = client.request(request).await?;
+    let mut issued = client.issue_credential_once(request).await?;
     if !issued.ok {
         return Ok(issued);
     }
@@ -75,24 +75,10 @@ pub(crate) async fn deliver(
         .as_str()
         .filter(|value| !value.is_empty() && value.len() <= 256)
         .context("Issued credential omitted its bounded value")?;
-    let token_id = hex::encode(Sha256::digest(bearer.as_bytes()));
-    if let Err(error) = nw_platform::security::write_private(out, bearer.as_bytes(), false) {
-        let revoked =
-            super::durable(client, "access.tokens.revoke", json!({"token_id":token_id})).await;
-        let revoked = revoked.as_ref().is_ok_and(|response| response.ok);
-        tracing::error!(token_id, revoked, code=%error.code, "Credential file delivery failed; no bearer was printed");
-        return Ok(Response::error(
-            &request.request_id,
-            DomainError::new(
-                "CREDENTIAL_DELIVERY_FAILED",
-                if revoked {
-                    "Token file publication failed; the issued token was revoked"
-                } else {
-                    "Token file publication failed; issued-token revocation could not be confirmed"
-                },
-            ),
-        ));
-    }
+    let token_id = match publish(client, out, bearer).await {
+        Ok(token_id) => token_id,
+        Err(error) => return Ok(Response::error(&request.request_id, error)),
+    };
     let mut metadata = Map::new();
     for name in ["principal", "profile", "expires_at", "expires_in_seconds"] {
         if let Some(value) = result.get(name) {
@@ -103,4 +89,32 @@ pub(crate) async fn deliver(
     metadata.insert("file".into(), json!(file));
     issued.result = Some(Value::Object(metadata));
     Ok(issued)
+}
+
+pub(crate) async fn publish(
+    client: &NativeClient,
+    out: &Path,
+    bearer: &str,
+) -> std::result::Result<String, DomainError> {
+    let token_id = hex::encode(Sha256::digest(bearer.as_bytes()));
+    if let Err(error) = nw_platform::security::write_private(out, bearer.as_bytes(), false) {
+        let revoked = super::durable(client, "access.tokens.revoke", json!({"token_id":token_id}))
+            .await
+            .is_ok_and(|response| {
+                response.ok
+                    && response.result.is_some_and(|result| {
+                        result["token_id"] == token_id && result["revoked"] == true
+                    })
+            });
+        tracing::error!(token_id, revoked, code=%error.code, "Credential file delivery failed; no bearer was printed");
+        return Err(DomainError::new(
+            "CREDENTIAL_DELIVERY_FAILED",
+            if revoked {
+                "Token file publication failed; the issued token was revoked"
+            } else {
+                "Token file publication failed; issued-token revocation could not be confirmed"
+            },
+        ));
+    }
+    Ok(token_id)
 }

@@ -1,5 +1,30 @@
 //! Run and revoke accepted single-media jobs.
 use super::*;
+use nw_domain::media_execution::StoredJob;
+
+#[cfg(test)]
+pub(super) const FAIL_LEGACY_START_READ: u64 = 16;
+
+enum LegacyStartFailure {
+    ReadUnavailable(DomainError),
+    Rejected(DomainError),
+}
+
+impl LegacyStartFailure {
+    fn from_read(error: DomainError) -> Self {
+        if error.code == "STORAGE_ERROR" {
+            Self::ReadUnavailable(error)
+        } else {
+            Self::Rejected(error)
+        }
+    }
+}
+
+impl From<DomainError> for LegacyStartFailure {
+    fn from(error: DomainError) -> Self {
+        Self::Rejected(error)
+    }
+}
 
 impl Service {
     pub(super) fn schedule(self: &Arc<Self>, id: String) -> Result<()> {
@@ -23,6 +48,68 @@ impl Service {
         }
         Ok(())
     }
+    fn start_legacy_job(&self, id: &str) -> std::result::Result<Option<Job>, LegacyStartFailure> {
+        let _guard = self.mutation.lock().map_err(|_| lock_error())?;
+        #[cfg(test)]
+        self.dispatch_fault(FAIL_LEGACY_START_READ)
+            .map_err(LegacyStartFailure::from_read)?;
+        let StoredJob::Legacy(job) = self
+            .store
+            .inspect_execution(id)
+            .map_err(LegacyStartFailure::from_read)?
+        else {
+            return Err(DomainError::new("INVALID_RECORD", "Expected a legacy job").into());
+        };
+        if job.state.terminal() {
+            return Ok(None);
+        }
+        self.store.execution_allowed(id)?;
+        self.validate_job_paths(&job)?;
+        Ok(Some(self.store.transition_job(
+            id,
+            JobState::Queued,
+            JobState::Running,
+        )?))
+    }
+
+    async fn start_legacy_with_read_retry(
+        self: &Arc<Self>,
+        id: &str,
+        token: &CancellationToken,
+    ) -> Result<Option<Job>> {
+        let mut retry_read = true;
+        loop {
+            let start = self.clone();
+            let job_id = id.to_owned();
+            let attempt = tokio::task::spawn_blocking(move || start.start_legacy_job(&job_id))
+                .await
+                .map_err(|error| DomainError::new("WORKER_FAILED", error.to_string()))?;
+            match attempt {
+                Ok(started) => return Ok(started),
+                Err(LegacyStartFailure::ReadUnavailable(error))
+                    if retry_read && !self.execution_quarantined.load(Ordering::Acquire) =>
+                {
+                    retry_read = false;
+                    tracing::warn!(code=%error.code, job_id=%id, "Legacy job read unavailable before start");
+                    tokio::select! {
+                        biased;
+                        () = token.cancelled() => return Err(error),
+                        () = tokio::time::sleep(scheduler::RETRY_DELAY) => {}
+                    }
+                    if token.is_cancelled() || self.execution_quarantined.load(Ordering::Acquire) {
+                        return Err(error);
+                    }
+                }
+                Err(
+                    LegacyStartFailure::ReadUnavailable(error)
+                    | LegacyStartFailure::Rejected(error),
+                ) => {
+                    return Err(error);
+                }
+            }
+        }
+    }
+
     pub(super) async fn run_legacy_scheduled(
         self: &Arc<Self>,
         id: String,
@@ -31,24 +118,8 @@ impl Service {
         pending: Pending,
     ) -> bool {
         let service = self.clone();
-        let start = service.clone();
-        let job_id = id.clone();
-        let started = tokio::task::spawn_blocking(move || {
-            let _guard = start.mutation.lock().map_err(|_| lock_error())?;
-            let job = start.store.inspect_job(&job_id)?;
-            if job.state.terminal() {
-                return Ok(None);
-            }
-            start.store.execution_allowed(&job_id)?;
-            start.validate_job_paths(&job)?;
-            start
-                .store
-                .transition_job(&job_id, JobState::Queued, JobState::Running)
-                .map(Some)
-        })
-        .await;
-        let outcome = match started {
-            Ok(Ok(Some(job))) => {
+        let outcome = match self.start_legacy_with_read_retry(&id, &token).await {
+            Ok(Some(job)) => {
                 let observer_service = service.clone();
                 let observer_id = id.clone();
                 let observer: Observer = Arc::new(move |event| {
@@ -84,9 +155,8 @@ impl Service {
                     Err(error) => Err(error),
                 }
             }
-            Ok(Ok(None)) => Ok(()),
-            Ok(Err(error)) => Err(error),
-            Err(error) => Err(DomainError::new("WORKER_FAILED", error.to_string())),
+            Ok(None) => Ok(()),
+            Err(error) => Err(error),
         };
         let uncertain = required_nvidia
             && outcome

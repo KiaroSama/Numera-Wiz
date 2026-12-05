@@ -30,6 +30,7 @@ enum Exit {
     Complete,
     Cancel,
     Fail,
+    BeforeReaders,
 }
 
 impl Exit {
@@ -40,7 +41,7 @@ impl Exit {
             "--nocapture",
             "--skip",
             match self {
-                Self::Complete => "numera-owned-completion-fixture-child",
+                Self::Complete | Self::BeforeReaders => "numera-owned-completion-fixture-child",
                 Self::Cancel => "numera-owned-cancellation-fixture-child",
                 Self::Fail => "numera-owned-failure-fixture-child",
             },
@@ -113,6 +114,7 @@ pub(crate) fn run_cancellation_fixture_child() -> bool {
 struct FixtureCharge {
     released: oneshot::Sender<bool>,
     uncertain: bool,
+    before_readers: bool,
 }
 
 impl SessionCharge for FixtureCharge {
@@ -121,10 +123,18 @@ impl SessionCharge for FixtureCharge {
     }
 
     fn release(self: Box<Self>, closed: &ClosedSession) {
+        let output_state = if self.before_readers {
+            closed.failed_before_output_dispatch()
+                && !closed.outputs_joined()
+                && closed.stdout_bytes() == 0
+                && closed.diagnostic_bytes() == 0
+        } else {
+            closed.outputs_joined() && !closed.failed_before_output_dispatch()
+        };
         let verified = !self.uncertain
             && closed.child_spawned()
             && closed.child_reaped()
-            && closed.outputs_joined()
+            && output_state
             && closed.namespace_cleaned()
             && closed.coordinator_joined();
         let _ = self.released.send(verified);
@@ -210,6 +220,7 @@ fn run_fixture(
     ));
     assert!(reservation.matches_decode_graph(&invocation.args));
 
+    let before_readers = mode == Exit::BeforeReaders;
     let owned_cancel = cancel.child_token();
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -230,8 +241,12 @@ fn run_fixture(
                 .with_stage_deadline(nw_domain::execution::DeadlinePolicy::Finite { seconds: 15 })
                 .unwrap(),
             reservation,
-            Box::new(FixtureCharge { released: release, uncertain: false }),
-            (owned_cancel.clone(), admit),
+            Box::new(FixtureCharge {
+                released: release,
+                uncertain: false,
+                before_readers,
+            }),
+            (owned_cancel.clone(), admit, before_readers),
         );
         tokio::pin!(process);
         let start = tokio::time::timeout(Duration::from_secs(10), async {
@@ -239,6 +254,11 @@ fn run_fixture(
             child_ready.await
         });
         let settled = match mode {
+            Exit::BeforeReaders => {
+                let settled = process.await.expect("Native setup failure must settle the marker");
+                assert!(matches!(start.await, Ok(Err(_))), "The output readers must not start");
+                settled
+            }
             Exit::Complete => {
                 let settled = process.await.expect("The owned fixture must settle after exit");
                 assert!(matches!(start.await, Ok(Ok(()))), "Completed child lacked native admission or held-stdin proof: {:?}", settled.output);
@@ -263,7 +283,7 @@ fn run_fixture(
                 process.await.expect("The owned fixture must settle after the controlled stop")
             }
         };
-        assert_eq!(released.try_recv().ok(), Some(true), "The native Job and both outputs must have joined before release");
+        assert_eq!(released.try_recv().ok(), Some(true), "The native Job and expected output state must be confirmed before release");
         settled
     });
     if mode == Exit::Fail {
@@ -297,17 +317,18 @@ pub(super) fn exercise_active_cancellation(
 
 pub(super) fn exercise_settled_failure(
     temporary: &tempfile::TempDir,
-    request: NvidiaReservationRequest,
+    request: impl Fn() -> NvidiaReservationRequest,
     mut successor: NvidiaReservationRequest,
     cancel: &CancellationToken,
 ) {
-    let NvidiaReservationRequest::Encode(identity) = &request else {
+    let first_request = request();
+    let NvidiaReservationRequest::Encode(identity) = &first_request else {
         panic!("The failure fixture requires its held encode claim");
     };
     let (job, plan) = (identity.job_id.clone(), identity.plan_sha256.clone());
     let path = security::private_directory(&temporary.path().join("failed-closure"))
         .expect("Create the private native failure fixture directory");
-    let failed = run_fixture(&path, request, Exit::Fail, cancel);
+    let failed = run_fixture(&path, first_request, Exit::Fail, cancel);
     let error = failed
         .output
         .expect_err("A nonzero native exit must remain a failed encode");
@@ -321,6 +342,13 @@ pub(super) fn exercise_settled_failure(
     assert_eq!(closure.active_processes, 0);
     assert!(closure.outputs_joined && closure.coordinator_joined && closure.reservation_released);
     assert!(!closure.native_cancellation);
+
+    let before_readers = run_fixture(&path, request(), Exit::BeforeReaders, cancel);
+    assert_eq!(
+        before_readers.output.expect_err("Setup must fail").code,
+        "FIXTURE_PRE_READER_FAILURE"
+    );
+    assert!(before_readers.closure.is_none() && before_readers.decode_closure.is_none());
 
     let NvidiaReservationRequest::Encode(identity) = &mut successor else {
         panic!("The successor fixture requires its own encode claim");

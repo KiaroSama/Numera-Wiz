@@ -429,6 +429,7 @@ impl WizApp {
             Action::BatchSubmit => {
                 let id = result["batch_id"]
                     .as_str()
+                    .filter(|id| !id.trim().is_empty())
                     .ok_or("Accepted batch identity missing")?
                     .to_owned();
                 self.status = format!(

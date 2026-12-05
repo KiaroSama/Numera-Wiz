@@ -175,6 +175,8 @@ struct ClosedFacts {
     child_spawned: bool,
     child_reaped: bool,
     outputs_joined: bool,
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    failed_before_output_dispatch: bool,
     namespace_cleaned: bool,
     coordinator_joined: bool,
     stdout_bytes: u64,
@@ -192,6 +194,8 @@ impl ClosedSession {
                 child_spawned: false,
                 child_reaped: false,
                 outputs_joined: false,
+                #[cfg(all(windows, target_arch = "x86_64"))]
+                failed_before_output_dispatch: false,
                 namespace_cleaned: true,
                 coordinator_joined: false,
                 stdout_bytes: 0,
@@ -213,6 +217,15 @@ impl ClosedSession {
     }
     pub fn outputs_joined(&self) -> bool {
         self.facts.outputs_joined
+    }
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    pub(crate) fn failed_before_output_dispatch(&self) -> bool {
+        self.facts.failed_before_output_dispatch
+            && self.child_spawned()
+            && self.child_reaped()
+            && !self.outputs_joined()
+            && self.namespace_cleaned()
+            && self.coordinator_joined()
     }
     pub fn namespace_cleaned(&self) -> bool {
         self.facts.namespace_cleaned

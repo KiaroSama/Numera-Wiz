@@ -415,3 +415,48 @@ async fn native_credential_delivery_retains_the_selected_task(
     );
     assert_eq!(count(), original + 1);
 }
+
+async fn lost_credential_reply_is_never_reissued(
+    owner: &Owner,
+    root: &std::path::Path,
+    command_attempts: &AtomicUsize,
+    discard_reply: &AtomicUsize,
+) {
+    let credentials = || {
+        owner
+            .service
+            .store
+            .rows::<Value>("credential/", 10000)
+            .unwrap()
+            .len()
+    };
+    let before = credentials();
+    let attempts = command_attempts.load(Ordering::Acquire);
+    let native =
+        crate::client::NativeClient::for_test_owner(owner.record.clone(), None, false).unwrap();
+    let request = commands::Request::query("access.credentials.issue", json!({"profile":"agent"}));
+    let output = root.join("lost-credential-fixture").join("token");
+    discard_reply.store(1, Ordering::Release);
+    let result = tokio::time::timeout(
+        Duration::from_secs(10),
+        crate::access::credential_file::deliver(
+            &native,
+            &request,
+            &output,
+            &CancellationToken::new(),
+        ),
+    )
+    .await
+    .unwrap();
+    let Err(error) = result else {
+        panic!("A discarded credential response cannot authorize file delivery");
+    };
+    assert_eq!(
+        error.downcast_ref::<nw_domain::DomainError>().unwrap().code,
+        "TRANSPORT_ERROR"
+    );
+    assert_eq!(discard_reply.load(Ordering::Acquire), 0);
+    assert_eq!(command_attempts.load(Ordering::Acquire), attempts + 1);
+    assert_eq!(credentials(), before + 1);
+    assert!(!output.exists());
+}

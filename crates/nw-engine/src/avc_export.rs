@@ -7,8 +7,8 @@ use crate::{Engine, Result, lower_remux, plan_digest};
 use nw_domain::{
     DomainError,
     avc_export::{
-        Audio, ComputePolicy, Container, Detail, Encode, PictureLook, Preset, RateMode,
-        ResizeAspect, Rotation, Strength, VideoCodec,
+        Audio, ComputePolicy, Container, Detail, Encode, NvencProfile, PictureLook, Preset,
+        RateMode, ResizeAspect, Rotation, Strength, VideoCodec,
     },
     mux::{CleanAction, CleanResolution, Stream, StreamKind, StreamOutcome},
     records::{Asset, MediaProbe, Plan},
@@ -156,6 +156,17 @@ fn raster(facts: &serde_json::Value) -> Result<Raster> {
     })
 }
 
+fn fit_has_picture(raster: Raster, width: u32, height: u32) -> bool {
+    let sar = raster.sar.numerator() as f64 / raster.sar.denominator() as f64;
+    let display_width = raster.width as f64 * sar;
+    // FFmpeg truncates these operands separately before rounding to the nearest
+    // two-pixel unit. Each rounded axis is positive at a half-unit or higher.
+    let adjusted_width = display_width as u64;
+    let adjusted_width_twice = (display_width * 2.0) as u64;
+    u64::from(height) * adjusted_width >= raster.height
+        && 2 * u64::from(width) * raster.height >= adjusted_width_twice
+}
+
 fn picture_filter(facts: &serde_json::Value, settings: &Encode) -> Result<(Raster, Vec<String>)> {
     let mut output = raster(facts)?;
     let Some(picture) = settings.picture else {
@@ -197,6 +208,13 @@ fn picture_filter(facts: &serde_json::Value, settings: &Encode) -> Result<(Raste
         filters.push("vflip".into());
     }
     if let Some(resize) = picture.resize {
+        if resize.aspect == ResizeAspect::Fit
+            && !fit_has_picture(output, resize.width, resize.height)
+        {
+            return Err(unavailable(
+                "Fit with padding requires at least two fitted pixels on each axis",
+            ));
+        }
         let width = i64::from(resize.width);
         let height = i64::from(resize.height);
         output.sar = match resize.aspect {
@@ -323,7 +341,7 @@ fn resolution(streams: &[Stream], settings: &Encode) -> Result<CleanResolution> 
     Ok(resolved)
 }
 
-pub(super) fn admit(source: &Asset, resolved: &CleanResolution) -> Result<()> {
+pub(super) fn admit(source: &Asset, resolved: &CleanResolution, pixel_format: &str) -> Result<()> {
     if !matches!(
         crate::admission::frozen_demuxer(&source.probe.format)?,
         "matroska" | "mov"
@@ -348,7 +366,7 @@ pub(super) fn admit(source: &Asset, resolved: &CleanResolution) -> Result<()> {
             .is_some_and(|value| (2..=max).contains(&value) && value.is_multiple_of(2))
     };
     let clock = crate::preservation::stream_clock(&source.probe, picture.index)?;
-    if details["pix_fmt"] != "yuv420p"
+    if details["pix_fmt"] != pixel_format
         || clock.numerator() != 1
         || clock.denominator() > i64::from(i32::MAX)
         || !even("width", 4096)
@@ -363,9 +381,9 @@ pub(super) fn admit(source: &Asset, resolved: &CleanResolution) -> Result<()> {
             .as_str()
             .is_some_and(|tag| !matches!(tag, "unknown" | "bt709" | "iec61966-2-1" | "smpte170m"))
     {
-        return Err(unavailable(
-            "Use a progressive yuv420p SDR picture through 4096×2160 on an exact representable stream clock",
-        ));
+        return Err(unavailable(&format!(
+            "Use a progressive {pixel_format} SDR picture through 4096×2160 on an exact representable stream clock"
+        )));
     }
     if let Some(track) = resolved.streams.get(1) {
         audio_format(&source.probe, track.index)?;
@@ -546,7 +564,10 @@ pub(super) fn invocation(plan: &Plan, output_profile: OutputProfile) -> Result<V
             "The AVC output container or selected source stream map changed",
         ));
     }
-    admit(&plan.source, &plan.resolution)?;
+    let pixel_format = settings
+        .nvenc_profile()
+        .map_or("yuv420p", NvencProfile::source_pixel_format);
+    admit(&plan.source, &plan.resolution, pixel_format)?;
     let clock = crate::preservation::stream_clock(&plan.source.probe, settings.video_stream)?;
     if settings.codec == VideoCodec::Mpeg4 && clock.denominator() > i64::from(u16::MAX) {
         return Err(unavailable(

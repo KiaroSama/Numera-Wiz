@@ -47,6 +47,8 @@ pub(super) struct Preparation {
     invocation: SeekableInvocationSpec,
     stdout: StdoutMode,
     inherit_base_environment: bool,
+    #[cfg(all(test, target_arch = "x86_64"))]
+    fail_before_readers: bool,
     #[cfg(all(target_arch = "x86_64", feature = "wddm-preflight"))]
     wddm: Option<probe::Request>,
 }
@@ -177,6 +179,8 @@ impl MediaProcessSession {
                 invocation,
                 stdout,
                 inherit_base_environment,
+                #[cfg(all(test, target_arch = "x86_64"))]
+                fail_before_readers: false,
                 #[cfg(all(target_arch = "x86_64", feature = "wddm-preflight"))]
                 wddm: None,
             },
@@ -270,17 +274,22 @@ impl MediaProcessSession {
         policy: SessionPolicy,
         reservation: crate::claims::NvidiaReservation,
         charge: Box<dyn SessionCharge>,
-        fixture: (CancellationToken, tokio::sync::oneshot::Sender<()>),
+        fixture: (CancellationToken, tokio::sync::oneshot::Sender<()>, bool),
     ) -> Result<ReservedNvidiaRun> {
-        let (cancel, admitted) = fixture;
-        let session = Self::spawn_native(
-            Some(StandardInput::Frozen(Box::new(input))),
-            invocation,
-            stdout,
+        let (cancel, admitted, fail_before_readers) = fixture;
+        let session = Self::spawn_prepared(
+            Preparation {
+                file: Some(StandardInput::Frozen(Box::new(input))),
+                invocation,
+                stdout,
+                inherit_base_environment: true,
+                fail_before_readers,
+                #[cfg(feature = "wddm-preflight")]
+                wddm: None,
+            },
             policy,
             charge,
             cancel,
-            true,
         )
         .await;
         if session.is_ok() {
@@ -325,6 +334,14 @@ impl MediaProcessSession {
                     (done.closed, Ok(done.output))
                 }
                 Err(failure) => match failure.settlement {
+                    Settlement::Closed(closed) if closed.failed_before_output_dispatch() => {
+                        reservation.discard_failed_start(&closed)?;
+                        return Ok(ReservedNvidiaRun {
+                            output: Err(failure.cause),
+                            closure: None,
+                            decode_closure: None,
+                        });
+                    }
                     Settlement::Closed(closed) => (closed, Err(failure.cause)),
                     Settlement::Retained(_) => {
                         return Err(error(
@@ -442,6 +459,8 @@ pub(super) async fn drive(
 ) -> Result<()> {
     #[cfg(all(target_arch = "x86_64", feature = "wddm-preflight"))]
     let wddm = preparation.wddm;
+    #[cfg(all(test, target_arch = "x86_64"))]
+    let fail_before_readers = preparation.fail_before_readers;
     let Preparation {
         file,
         invocation,
@@ -491,6 +510,8 @@ pub(super) async fn drive(
         invocation,
         stdout,
         SeekableInvocationSpec::STDOUT_LIMIT,
+        #[cfg(all(test, target_arch = "x86_64"))]
+        fail_before_readers,
     )
     .await
 }

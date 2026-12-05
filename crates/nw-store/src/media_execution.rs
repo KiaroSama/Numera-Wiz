@@ -13,6 +13,7 @@ use nw_domain::{
 };
 use redb::ReadableTable;
 use serde_json::json;
+use std::path::Path;
 
 type Records<'a> = redb::Table<'a, &'static str, &'static [u8]>;
 #[derive(serde::Deserialize)]
@@ -650,6 +651,15 @@ impl Store {
     }
 }
 
+pub(crate) fn valid_publication_proof_path(proof: &Path, staging: &Path) -> bool {
+    proof.parent() == Some(staging)
+        && proof
+            .file_name()
+            .and_then(|name| name.to_str())
+            .and_then(|name| name.strip_prefix(".numera-proof-"))
+            .is_some_and(|id| uuid::Uuid::parse_str(id).is_ok())
+}
+
 /// Dispatch inside the existing publication transaction, before the legacy decoder.
 pub(crate) fn publication_fence(
     table: &mut Records<'_>,
@@ -674,18 +684,13 @@ pub(crate) fn publication_fence(
     let staged = job.owned_staging.as_ref().ok_or_else(|| {
         DomainError::new("VERIFICATION_REQUIRED", "Media staging intent is missing")
     })?;
-    let proof = std::path::Path::new(&publication.proof);
+    let proof = Path::new(&publication.proof);
     if publication.published
         || publication.read_purpose_version != 1
         || publication.output != job.output.output
         || publication.identity.path != job.output.output
         || staged.job_id != job.id
-        || proof.parent() != Some(std::path::Path::new(&staged.directory))
-        || !proof
-            .file_name()
-            .and_then(|n| n.to_str())
-            .and_then(|n| n.strip_prefix(".numera-proof-"))
-            .is_some_and(|n| uuid::Uuid::parse_str(n).is_ok())
+        || !valid_publication_proof_path(proof, Path::new(&staged.directory))
         || domain::exact(&publication.identity.bytes)?
             > domain::exact(&job.resources.maximum_output_bytes)?
         || publication.verified.is_empty()

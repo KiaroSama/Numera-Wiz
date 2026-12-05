@@ -245,6 +245,8 @@ pub(super) fn reconcile() -> Result<usize> {
                 child_spawned: done.child_spawned,
                 child_reaped: done.child_reaped,
                 outputs_joined: done.outputs_joined,
+                #[cfg(all(windows, target_arch = "x86_64"))]
+                failed_before_output_dispatch: done.failed_before_output_dispatch,
                 namespace_cleaned: done.namespace_cleaned,
                 coordinator_joined: true,
                 stdout_bytes: shared.stdout_bytes.load(Ordering::Acquire),
@@ -263,10 +265,19 @@ pub(super) fn reconcile() -> Result<usize> {
         } else {
             match done.output {
                 Ok(output) => Ok(SessionOutput { output, closed }),
-                Err(cause) => Err(SessionFailure {
-                    cause,
-                    settlement: Settlement::Closed(closed),
-                }),
+                Err(mut cause) => {
+                    if cause.code == "PROCESS_LAUNCH_FAILED"
+                        && closed.coordinator_joined()
+                        && closed.namespace_cleaned()
+                        && !closed.child_spawned()
+                    {
+                        cause.code = "PROCESS_NOT_STARTED".into();
+                    }
+                    Err(SessionFailure {
+                        cause,
+                        settlement: Settlement::Closed(closed),
+                    })
+                }
             }
         };
         lock(&shared.mailbox).finished = Some(result);
@@ -425,6 +436,8 @@ pub(super) fn foundation_cases() {
                     child_spawned: false,
                     child_reaped: false,
                     outputs_joined: false,
+                    #[cfg(all(windows, target_arch = "x86_64"))]
+                    failed_before_output_dispatch: false,
                     namespace_cleaned: true,
                 }
             })
@@ -610,6 +623,8 @@ fn callback_cases() {
                             child_spawned: false,
                             child_reaped: false,
                             outputs_joined: false,
+                            #[cfg(all(windows, target_arch = "x86_64"))]
+                            failed_before_output_dispatch: false,
                             namespace_cleaned: true,
                         }
                     })

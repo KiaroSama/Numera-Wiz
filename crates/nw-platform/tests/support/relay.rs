@@ -226,6 +226,68 @@ impl AsyncChunkSink for Panicking {
     }
 }
 
+struct PanicOnFinishDrop(Option<tokio::sync::oneshot::Sender<()>>);
+impl AsyncChunkSink for PanicOnFinishDrop {
+    fn write<'a>(&'a mut self, _bytes: &'a [u8]) -> SinkFuture<'a> {
+        Box::pin(async { Ok(()) })
+    }
+
+    fn finish(&mut self) -> SinkFuture<'_> {
+        if let Some(ready) = self.0.take() {
+            let _ = ready.send(());
+        }
+        Box::pin(std::future::pending())
+    }
+}
+
+impl Drop for PanicOnFinishDrop {
+    fn drop(&mut self) {
+        assert!(
+            self.0.is_some(),
+            "fixture sink panicked during deadline cleanup"
+        );
+    }
+}
+
+async fn settles_panicking_output_after_deadline(program: &Path) {
+    let root = tempfile::tempdir().unwrap();
+    let path = std::fs::canonicalize(root.path()).unwrap();
+    let policy = SessionPolicy::byte_fixture()
+        .with_stage_deadline(nw_domain::execution::DeadlinePolicy::Finite { seconds: 3 })
+        .unwrap();
+    let (prepared, charge) = prepare_with_policy(&path, CancellationToken::new(), policy).await;
+    let (ready, finishing) = tokio::sync::oneshot::channel();
+    let session = MediaProcessSession::spawn(
+        prepared,
+        invocation(program, "relay-two-input"),
+        StdoutMode::Binary {
+            sink: Box::new(PanicOnFinishDrop(Some(ready))),
+            byte_limit: 4096,
+        },
+    )
+    .await
+    .unwrap_or_else(|failure| panic!("spawn: {}", failure.cause));
+    tokio::time::timeout(Duration::from_secs(3), finishing)
+        .await
+        .expect("Sink begins its finish before the stage deadline")
+        .unwrap();
+    let failure = match tokio::time::timeout(Duration::from_secs(7), session.finish())
+        .await
+        .expect("Panicked output task settles after the deadline")
+    {
+        Ok(_) => panic!("Panicking deadline cleanup unexpectedly succeeded"),
+        Err(failure) => failure,
+    };
+    assert_eq!(failure.cause.code, "PROCESS_TIMEOUT");
+    let Settlement::Closed(closed) = failure.settlement else {
+        panic!("Panicking output must leave native ownership settled");
+    };
+    assert!(closed.child_reaped() && closed.outputs_joined());
+    assert!(closed.coordinator_joined() && closed.namespace_cleaned());
+    settle(charge).await;
+    clean();
+}
+
 pub(super) async fn sinks(program: &Path) {
     clean();
     for pending in [false, true] {
@@ -380,20 +442,45 @@ pub(super) async fn lifecycle(program: &Path) {
     assert_eq!(failure.cause.code, "SESSION_COORDINATOR_PANIC");
     settle(charge).await;
     clean();
+    settles_panicking_output_after_deadline(program).await;
     pending_transport(program).await;
 }
 
 pub(super) async fn failures(program: &Path) {
     clean();
     changed_sources(program).await;
-    for missing in [true, false] {
+    enum Case {
+        Missing,
+        Exits,
+        #[cfg(unix)]
+        Unlaunchable,
+    }
+
+    for case in [
+        Case::Missing,
+        Case::Exits,
+        #[cfg(unix)]
+        Case::Unlaunchable,
+    ] {
         let root = tempfile::tempdir().unwrap();
         let path = std::fs::canonicalize(root.path()).unwrap();
         let (prepared, charge) = prepared(&path, CancellationToken::new()).await;
         let mut spec = invocation(program, "relay-early-exit");
-        if missing {
-            spec.program = program.with_file_name("missing-owned-relay-fixture");
-        }
+        let expected = match case {
+            Case::Missing => {
+                spec.program = path.join("missing-owned-relay-fixture");
+                "PROCESS_NOT_STARTED"
+            }
+            Case::Exits => "PROCESS_FAILED",
+            #[cfg(unix)]
+            Case::Unlaunchable => {
+                let bytes = b"regular input cannot execute as a program";
+                spec.program = path.join("unlaunchable-owned-relay-fixture");
+                std::fs::write(&spec.program, bytes).unwrap();
+                spec.executable_sha256 = Sha256::digest(bytes).into();
+                "PROCESS_NOT_STARTED"
+            }
+        };
         let result =
             match MediaProcessSession::spawn(prepared, spec, StdoutMode::Capture { limit: 4096 })
                 .await
@@ -405,14 +492,15 @@ pub(super) async fn failures(program: &Path) {
             Ok(_) => panic!("failed fixture succeeded"),
             Err(failure) => failure,
         };
-        assert_eq!(
-            failure.cause.code,
-            if missing {
-                "PROCESS_LAUNCH_FAILED"
-            } else {
-                "PROCESS_FAILED"
-            }
-        );
+        assert_eq!(failure.cause.code, expected);
+        if expected == "PROCESS_NOT_STARTED" {
+            let Settlement::Closed(closed) = failure.settlement else {
+                panic!("An unstarted owned invocation must prove closure");
+            };
+            assert!(!closed.child_spawned());
+            assert!(closed.coordinator_joined());
+            assert!(closed.namespace_cleaned());
+        }
         settle(charge).await;
         clean();
     }

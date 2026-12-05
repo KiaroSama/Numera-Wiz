@@ -57,6 +57,8 @@ impl MediaProcessSession {
                 invocation,
                 stdout,
                 inherit_base_environment: true,
+                #[cfg(test)]
+                fail_before_readers: false,
                 wddm: Some((target, sender)),
             },
             policy,

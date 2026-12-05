@@ -367,9 +367,14 @@ impl WizApp {
                         self.report_page = 0;
                     }
                 }
+                Action::BatchSubmit => {
+                    if receipt.as_deref().is_none_or(|id| id.trim().is_empty()) {
+                        return Err("Batch acceptance is missing its receipt".into());
+                    }
+                    self.receive_batch(received.action, result)?;
+                }
                 Action::BatchOutput(_, _)
                 | Action::BatchPlan(_)
-                | Action::BatchSubmit
                 | Action::BatchInspect
                 | Action::BatchCancel
                 | Action::BatchHistory => {
@@ -529,12 +534,16 @@ impl WizApp {
                 self.status="Mutation acknowledgement is incomplete. Retry the exact captured intent before navigating.".into();
             } else if matches!(
                 received.action,
-                Action::CommandOutput | Action::AssetPresets | Action::Submit
+                Action::CommandOutput | Action::AssetPresets | Action::Submit | Action::BatchSubmit
             ) && completed
                 .as_ref()
                 .is_some_and(|pending| pending.request.idempotency_key.is_some())
             {
                 self.pending = completed;
+                if received.action == Action::BatchSubmit {
+                    self.status =
+                        "Batch acceptance is unconfirmed. Retry the captured request.".into();
+                }
             }
             return;
         }

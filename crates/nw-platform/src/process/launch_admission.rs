@@ -1,5 +1,5 @@
 //! Order actual child launch against the dispatching owner's quarantine.
-use super::{ProcessInput, child_environment, with_process_launch};
+use super::{ProcessInput, child_environment};
 use nw_domain::{DomainError, Result};
 #[cfg(windows)]
 use process_wrap::tokio::JobObject;
@@ -76,6 +76,26 @@ pub(super) async fn acquire<'a>(
     Ok(gate)
 }
 
+fn cancelled_before_launch() -> DomainError {
+    DomainError::new("CANCELLED", "Media stage cancelled before process launch")
+}
+
+fn launch_failure(error: std::io::Error) -> DomainError {
+    DomainError::new("PROCESS_LAUNCH_FAILED", error.to_string())
+}
+
+fn spawn_after_inheritance_admission<T>(
+    cancel: &CancellationToken,
+    spawn: impl FnOnce() -> std::io::Result<T>,
+) -> Result<T> {
+    #[cfg(windows)]
+    let _inheritance = super::acquire_launch_guard().map_err(launch_failure)?;
+    if cancel.is_cancelled() {
+        return Err(cancelled_before_launch());
+    }
+    spawn().map_err(launch_failure)
+}
+
 pub(super) async fn spawn_owned(
     program: &Path,
     args: &[String],
@@ -99,17 +119,37 @@ pub(super) async fn spawn_owned(
         .kill_on_drop(true);
     child_environment(&mut command, input.compute);
     let admission = current();
-    let launch = acquire(admission.as_ref(), cancel, || {
-        DomainError::new("CANCELLED", "Media stage cancelled before process launch")
-    })
-    .await?;
+    let launch = acquire(admission.as_ref(), cancel, cancelled_before_launch).await?;
     let mut owned = CommandWrap::from(command);
     #[cfg(unix)]
     owned.wrap(ProcessGroup::leader());
     #[cfg(windows)]
     owned.wrap(JobObject);
     owned.wrap(KillOnDrop);
-    let result = with_process_launch(|| owned.spawn());
+    let result = spawn_after_inheritance_admission(cancel, || owned.spawn());
     drop(launch);
-    result.map_err(|e| DomainError::new("PROCESS_LAUNCH_FAILED", e.to_string()))
+    result
+}
+
+#[cfg(all(test, windows))]
+pub(super) fn cancelled_inheritance_wait_case() {
+    let inheritance = super::acquire_launch_guard().unwrap();
+    let cancel = CancellationToken::new();
+    let waiter = cancel.child_token();
+    let (started, ready) = std::sync::mpsc::channel();
+    let launch = std::thread::spawn(move || {
+        assert!(!waiter.is_cancelled());
+        started.send(()).unwrap();
+        spawn_after_inheritance_admission(&waiter, || {
+            Err::<(), _>(std::io::Error::other(
+                "Cancelled launch reached its spawn callback",
+            ))
+        })
+    });
+    ready
+        .recv_timeout(std::time::Duration::from_secs(1))
+        .unwrap();
+    cancel.cancel();
+    drop(inheritance);
+    assert_eq!(launch.join().unwrap().unwrap_err().code, "CANCELLED");
 }

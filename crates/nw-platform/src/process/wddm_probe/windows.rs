@@ -191,32 +191,40 @@ fn reviewed_luid(identity: &ProbeIdentity) -> ProbeResult<[u8; 8]> {
         0,
         ProbeStage::CudaDeviceCount,
     )?;
-    if count != 1 {
+    const MAX_CUDA_DEVICES: i32 = 64;
+    if !(1..=MAX_CUDA_DEVICES).contains(&count) {
         return Err((ProbeStage::CudaDeviceCount, None));
     }
-    let mut device = 0;
-    // SAFETY: ordinal zero is in range after confirming exactly one device.
-    checked_status(
-        unsafe { get_device(&mut device, 0) },
-        0,
-        ProbeStage::CudaDeviceIdentity,
-    )?;
-    let mut uuid = CuUuid { bytes: [0; 16] };
-    // SAFETY: the UUID buffer has the fixed 16-byte CUDA ABI layout.
-    checked_status(
-        unsafe { get_uuid(&mut uuid, device) },
-        0,
-        ProbeStage::CudaDeviceIdentity,
-    )?;
-    let encoded = hex::encode(uuid.bytes.map(|byte| byte as u8));
     let expected = identity
         .gpu_uuid
         .as_str()
         .strip_prefix("GPU-")
+        .and_then(|uuid| uuid::Uuid::parse_str(uuid).ok())
         .ok_or((ProbeStage::CudaDeviceIdentity, None))?;
-    if encoded != expected.replace('-', "") {
-        return Err((ProbeStage::CudaDeviceIdentity, None));
+    let mut selected = None;
+    for ordinal in 0..count {
+        let mut device = 0;
+        // SAFETY: this ordinal is within the checked count reported by CUDA.
+        checked_status(
+            unsafe { get_device(&mut device, ordinal) },
+            0,
+            ProbeStage::CudaDeviceIdentity,
+        )?;
+        let mut uuid = CuUuid { bytes: [0; 16] };
+        // SAFETY: the returned device handle and the 16-byte UUID buffer match the driver ABI.
+        checked_status(
+            unsafe { get_uuid(&mut uuid, device) },
+            0,
+            ProbeStage::CudaDeviceIdentity,
+        )?;
+        if uuid.bytes.map(|byte| byte as u8) != *expected.as_bytes() {
+            continue;
+        }
+        if selected.replace(device).is_some() {
+            return Err((ProbeStage::CudaDeviceIdentity, None));
+        }
     }
+    let device = selected.ok_or((ProbeStage::CudaDeviceIdentity, None))?;
 
     let mut luid = [0u8; 8];
     let mut node_mask = 0;

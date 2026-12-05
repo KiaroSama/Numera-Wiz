@@ -264,6 +264,8 @@ impl Service {
         self.pending.fetch_add(1, Ordering::AcqRel);
         let pending = Pending(self.pending.clone());
         let owner = Arc::downgrade(self);
+        let launch_gate = self.execution_admission.clone();
+        let quarantined = self.execution_quarantined.clone();
         tokio::spawn(async move {
             let owners = (slot, pending);
             let mut demanded = false;
@@ -278,32 +280,39 @@ impl Service {
                         }
                     }
                     demanded = true;
-                    let staged =
-                        stage_native_program(&engine, &session.inputs, &workspace, &cancel).await?;
-                    let assets = session
-                        .inputs
-                        .originals
-                        .values()
-                        .map(|held| &held.asset)
-                        .collect::<Vec<_>>();
-                    engine
-                        .stream_native_program(
-                            &capture,
-                            &session.inputs.bindings,
-                            &assets,
-                            staged,
-                            NativePreviewOutput {
-                                profile,
-                                sink: sink.take().expect("Claimed native stdout sink"),
-                                limits: MixedProcessLimits {
-                                    workspace: &workspace,
-                                    max_bytes: nw_platform::process::MAX_VERIFIED_STREAM_BYTES,
-                                    deadline: RENDER_LIMIT,
-                                    cancel: cancel.clone(),
-                                },
-                            },
-                        )
-                        .await
+                    nw_platform::process::with_owner_launch_admission(
+                        launch_gate,
+                        quarantined,
+                        async {
+                            let staged =
+                                stage_native_program(&engine, &session.inputs, &workspace, &cancel).await?;
+                            let assets = session
+                                .inputs
+                                .originals
+                                .values()
+                                .map(|held| &held.asset)
+                                .collect::<Vec<_>>();
+                            engine
+                                .stream_native_program(
+                                    &capture,
+                                    &session.inputs.bindings,
+                                    &assets,
+                                    staged,
+                                    NativePreviewOutput {
+                                        profile,
+                                        sink: sink.take().expect("Claimed native stdout sink"),
+                                        limits: MixedProcessLimits {
+                                            workspace: &workspace,
+                                            max_bytes: nw_platform::process::MAX_VERIFIED_STREAM_BYTES,
+                                            deadline: RENDER_LIMIT,
+                                            cancel: cancel.clone(),
+                                        },
+                                    },
+                                )
+                                .await
+                        },
+                    )
+                    .await
                 }
                 .await;
                 drop(sink);
@@ -556,4 +565,151 @@ pub(in crate::runtime) async fn exercise_live_preview_deadline() {
     .await;
     assert_eq!(result.unwrap_err().code, "CANCELLED");
     assert!(settled);
+    exercise_quarantined_native_preview_launch().await;
+}
+
+#[cfg(test)]
+async fn exercise_quarantined_native_preview_launch() {
+    use nw_domain::commands::ProjectRef;
+
+    async fn mutate(
+        service: &Arc<Service>,
+        owner: &Context,
+        scope: &str,
+        mut request: Request,
+    ) -> Value {
+        request.replay_scope = Some(scope.into());
+        request.idempotency_key = Some(Uuid::new_v4().to_string());
+        let response = service.dispatch(owner.clone(), request).await;
+        assert!(response.ok, "{response:?}");
+        response.result.unwrap()
+    }
+
+    let (_root, service, _, _, _) = crate::runtime::tests::preflight_fixture().await;
+    let owner = service.owner();
+    let scope = service
+        .store
+        .issue_scope(&owner.principal, service.clock.now().unwrap())
+        .unwrap();
+    let created = mutate(
+        &service,
+        &owner,
+        &scope,
+        Request::query(
+            "projects.create",
+            json!({"name":"Native preview launch fence"}),
+        ),
+    )
+    .await;
+    let project = created["project_id"].as_str().unwrap();
+    let revision = |value: &Value| ProjectRef {
+        id: project.into(),
+        expected_revision: Some(value["revision"].as_str().unwrap().into()),
+    };
+    let mut sequence = Request::query(
+        "sequences.create",
+        json!({
+            "name":"Solid preview",
+            "settings":{"width":64,"height":48,"frame_rate":{"num":"4","den":"1"},"sample_rate":48000,"audio_layout":"stereo"},
+            "tracks":[{"kind":"video","name":"Picture"}]
+        }),
+    );
+    sequence.project = Some(revision(&created));
+    let sequence = mutate(&service, &owner, &scope, sequence).await;
+    let sequence_id = sequence["created"]["sequence_id"].as_str().unwrap();
+    let range = json!({"start":{"num":"0","den":"1"},"end":{"num":"1","den":"1"}});
+    let mut clip = Request::query(
+        "clips.place",
+        json!({
+            "sequence_id":sequence_id,
+            "track_id":sequence["created"]["tracks"][0]["id"],
+            "source":{"kind":"solid_color","rgba":[0,0,0,1],"duration":{"num":"1","den":"1"}},
+            "source_range":range,
+            "sequence_start":{"num":"0","den":"1"},
+            "collision":"reject"
+        }),
+    );
+    clip.project = Some(revision(&sequence));
+    let placed = mutate(&service, &owner, &scope, clip).await;
+    let input = serde_json::from_value(json!({
+        "project_id":project,"sequence_id":sequence_id,"revision":placed["revision"],
+        "range":range,"width":64,"height":48,"audio":false
+    }))
+    .unwrap();
+    let mut review = Request::query(
+        "timeline.render",
+        json!({
+            "sequence_id":sequence_id,"revision":placed["revision"],"range":range,
+            "output":{"container":"matroska","video_codec":"ffv1","audio_codec":"pcm_s16le",
+                "audio":"silence","destination":{"kind":"download"}}
+        }),
+    );
+    review.project = Some(revision(&placed));
+    let review_id = review.request_id.clone();
+    let (entered, ready) = tokio::sync::oneshot::channel();
+    let (resume, waiting) = std::sync::mpsc::channel();
+    let preflight = Mutex::new(Some((entered, waiting)));
+    *service.preflight_hook.lock().unwrap() = Some(Arc::new(move || {
+        let (entered, waiting) = preflight.lock().unwrap().take().unwrap();
+        entered.send(()).unwrap();
+        waiting.recv_timeout(Duration::from_secs(10)).unwrap();
+    }));
+    let review_worker = service.clone();
+    let reviewer = owner.clone();
+    let review = tokio::spawn(async move { review_worker.dispatch(reviewer, review).await });
+    tokio::time::timeout(Duration::from_secs(5), ready)
+        .await
+        .expect("Timeline review reached compiler observation")
+        .unwrap();
+
+    let budget = service.engine().unwrap().media_process_capacity();
+    let opened = service
+        .open_native_preview(owner.clone(), input, CancellationToken::new())
+        .await
+        .unwrap();
+    let id = opened.picture.session_id.as_str();
+    let session = service.native_preview_session(&owner, id).unwrap();
+    let mut report = session.result.subscribe();
+    service.quarantine_execution_async().await;
+    resume.send(()).unwrap();
+    let mut transfer = service
+        .claim_native_preview(owner.clone(), id, NativePreviewTrack::Picture)
+        .unwrap();
+    let refusal = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if let Some(result) = report.borrow_and_update().clone() {
+                break result.unwrap_err();
+            }
+            report.changed().await.unwrap();
+        }
+    })
+    .await
+    .unwrap();
+    let expected = nw_platform::process::owner_process_quarantined();
+    assert_eq!(refusal.code, expected.code);
+    assert_eq!(refusal.message, expected.message);
+    let reviewed = tokio::time::timeout(Duration::from_secs(5), review)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(reviewed.request_id, review_id);
+    assert!(!reviewed.ok && reviewed.result.is_none() && reviewed.receipt_id.is_none());
+    let error = reviewed.error.unwrap();
+    assert_eq!(error.code, expected.code);
+    assert_eq!(error.message, expected.message);
+    assert!(matches!(
+        transfer.receiver.try_recv(),
+        Err(mpsc::error::TryRecvError::Disconnected)
+    ));
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while service.pending.load(Ordering::Acquire) != 1 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(service.native_preview_slot.available_permits(), 1);
+    assert_eq!(service.engine().unwrap().media_process_capacity(), budget);
+    assert!(service.heavy.is_closed());
+    service.close_native_preview(&owner, id).unwrap();
 }

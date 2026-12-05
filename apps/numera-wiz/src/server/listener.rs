@@ -82,6 +82,106 @@ mod tests {
     use super::*;
     use tokio::io::AsyncWriteExt;
 
+    const EXISTING_TOKEN_FILE: &[u8] = b"existing private file";
+
+    async fn insert_token_file_after_issuance(
+        State(destination): State<Arc<SyncMutex<Option<PathBuf>>>>,
+        request: Request,
+        next: Next,
+    ) -> Response {
+        let issues_token = request.uri().path() == "/internal/credential";
+        let response = next.run(request).await;
+        let path = if issues_token && response.status().is_success() {
+            destination.lock().unwrap().take()
+        } else {
+            None
+        };
+        if let Some(path) = path {
+            nw_platform::security::write_private(&path, EXISTING_TOKEN_FILE, false).unwrap();
+        }
+        response
+    }
+
+    async fn launcher_token_collision(
+        owner: &Owner,
+        destination: &SyncMutex<Option<PathBuf>>,
+        public_port: u16,
+        root: &std::path::Path,
+        original_bearer: &str,
+    ) {
+        let origin = format!("http://127.0.0.1:{public_port}");
+        let path = root.join("launcher collision").join("access.token");
+        let read_credentials = || {
+            owner
+                .service
+                .store
+                .rows::<Value>("credential/", 10000)
+                .unwrap()
+        };
+        let original = read_credentials();
+        let launch = async || {
+            let client =
+                crate::client::NativeClient::for_test_owner(owner.record.clone(), None, false)
+                    .unwrap();
+            tokio::time::timeout(
+                Duration::from_secs(10),
+                crate::server::serve(client, public_port, path.clone(), "browser".into()),
+            )
+            .await
+            .unwrap()
+            .unwrap_err()
+            .downcast::<nw_domain::DomainError>()
+            .unwrap()
+        };
+
+        // The fixture inserts the file only after the actual owner issues the bearer.
+        *destination.lock().unwrap() = Some(path.clone());
+        let error = launch().await;
+        assert_eq!(error.code, "CREDENTIAL_DELIVERY_FAILED");
+        assert_eq!(
+            error.message,
+            "Token file publication failed; the issued token was revoked"
+        );
+        assert_eq!(
+            nw_platform::security::read_private(&path, 128).unwrap(),
+            EXISTING_TOKEN_FILE
+        );
+        assert!(destination.lock().unwrap().is_none());
+        let after = read_credentials();
+        assert_eq!(after.len(), original.len() + 1);
+        let (_, added) = after
+            .iter()
+            .find(|(id, _)| original.iter().all(|(previous, _)| previous != id))
+            .unwrap();
+        assert_eq!(added["origin"], origin);
+        assert_eq!(added["revoked"], true);
+        assert!(
+            owner
+                .service
+                .authenticate_at(original_bearer, Some(&origin), false)
+                .is_ok()
+        );
+        assert!(
+            owner
+                .leases
+                .lock()
+                .await
+                .values()
+                .all(|lease| !lease.public)
+        );
+
+        assert_eq!(launch().await.code, "OUTPUT_COLLISION");
+        assert_eq!(read_credentials(), after);
+        assert!(
+            owner
+                .leases
+                .lock()
+                .await
+                .values()
+                .all(|lease| !lease.public)
+        );
+    }
+
     async fn reap(owner: &Owner) {
         let leases = owner.leases.lock().await;
         owner.reap_public(&leases).await.unwrap();
@@ -130,7 +230,10 @@ mod tests {
             slots: Arc::new(Semaphore::new(32)),
             pairing: Mutex::new(HashMap::new()),
         });
-        let private_routes = router(owner.clone(), private_port, owner.stop.clone(), None);
+        let collision = Arc::new(SyncMutex::new(None));
+        let private_routes = router(owner.clone(), private_port, owner.stop.clone(), None).layer(
+            middleware::from_fn_with_state(collision.clone(), insert_token_file_after_issuance),
+        );
         let task = tokio::spawn(async move {
             axum::serve(private, private_routes).await.unwrap();
         });
@@ -183,25 +286,16 @@ mod tests {
         assert_eq!(endpoint["endpoint"], origin);
         assert_eq!(endpoint["listener_id"], listener_id.to_string());
 
-        let private_lease = request("internal/lease")
-            .json(&json!({"id":editor}))
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(private_lease.status(), StatusCode::OK);
-        assert!(
-            private_lease.json::<Value>().await.unwrap()["ok"]
-                .as_bool()
-                .unwrap()
-        );
         let issued = issue().send().await.unwrap();
         assert_eq!(issued.status(), StatusCode::OK);
         let issued = issued.json::<Value>().await.unwrap();
         let old = issued["bearer"].as_str().unwrap();
         assert!(service.authenticate_at(old, Some(&origin), true).is_ok());
+        launcher_token_collision(&owner, &collision, public_port, root.path(), old).await;
 
         let expired = Instant::now() - Duration::from_secs(16);
         *clock.lock().unwrap() = expired;
+        *owner.idle_since.lock().unwrap() = expired;
         let call = |id| {
             client
                 .post(format!("{origin}/api/v1/commands"))
@@ -217,9 +311,10 @@ mod tests {
             assert_eq!(response.status(), StatusCode::OK);
             assert_eq!(response.json::<commands::Response>().await.unwrap().ok, ok);
             assert_eq!(*clock.lock().unwrap(), expired);
+            assert_eq!(*owner.idle_since.lock().unwrap(), expired);
         }
 
-        // Hold a genuine HTTP body before the handler. The only lease is private.
+        // An admitted public body protects its listener without a lease.
         wait_for_public_work(&owner, 0).await;
         let mut held = tokio::net::TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, public_port))
             .await
@@ -235,16 +330,23 @@ mod tests {
         wait_for_public_work(&owner, 0).await;
 
         *clock.lock().unwrap() = expired;
+        assert!(owner.leases.lock().await.is_empty());
+        assert!(owner.idle_grace_elapsed(Instant::now(), false));
         let edit = call("projects.list").send().await.unwrap();
         assert_eq!(edit.status(), StatusCode::OK);
         assert!(edit.json::<commands::Response>().await.unwrap().ok);
         wait_for_public_work(&owner, 0).await;
-        assert!(*clock.lock().unwrap() > expired);
+        let completed = *clock.lock().unwrap();
+        assert!(completed > expired);
+        assert_eq!(*owner.idle_since.lock().unwrap(), completed);
+        assert!(!owner.idle_grace_elapsed(completed + Duration::from_millis(14_999), false));
+        assert!(owner.idle_grace_elapsed(completed + Duration::from_secs(15), false));
         reap(&owner).await;
         assert!(!stop.is_cancelled());
 
         for (id, renews) in [("jobs.list", false), ("projects.list", true)] {
             *clock.lock().unwrap() = expired;
+            *owner.idle_since.lock().unwrap() = expired;
             let response = client
                 .post(format!("{origin}/mcp"))
                 .bearer_auth(old)
@@ -271,9 +373,34 @@ mod tests {
                 .unwrap();
             assert_eq!(reply["result"]["structuredContent"]["ok"], true);
             wait_for_public_work(&owner, 0).await;
-            assert_eq!(*clock.lock().unwrap() > expired, renews);
+            let completed = *clock.lock().unwrap();
+            assert_eq!(completed > expired, renews);
+            assert_eq!(*owner.idle_since.lock().unwrap(), completed);
         }
 
+        *clock.lock().unwrap() = expired;
+        *owner.idle_since.lock().unwrap() = expired;
+        let private_edit = request("api/v1/commands")
+            .json(&commands::Request::query("projects.list", json!({})))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(private_edit.status(), StatusCode::OK);
+        assert!(private_edit.json::<commands::Response>().await.unwrap().ok);
+        assert!(*owner.idle_since.lock().unwrap() > expired);
+        assert_eq!(*clock.lock().unwrap(), expired);
+
+        let private_lease = request("internal/lease")
+            .json(&json!({"id":editor}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(private_lease.status(), StatusCode::OK);
+        assert!(
+            private_lease.json::<Value>().await.unwrap()["ok"]
+                .as_bool()
+                .unwrap()
+        );
         *clock.lock().unwrap() = expired;
         let lease = renewal(listener_id).send().await.unwrap();
         assert_eq!(lease.status(), StatusCode::OK);

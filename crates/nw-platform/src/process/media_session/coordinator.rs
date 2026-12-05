@@ -16,6 +16,8 @@ pub(super) struct CoordinatorState {
     err: Option<(Vec<u8>, u64)>,
     exit: Option<std::process::ExitStatus>,
     spawned: bool,
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    output_dispatch_started: bool,
     stdout_started: bool,
     stderr_started: bool,
 }
@@ -25,6 +27,8 @@ pub(super) struct CoordinatorDone {
     pub(super) child_spawned: bool,
     pub(super) child_reaped: bool,
     pub(super) outputs_joined: bool,
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    pub(super) failed_before_output_dispatch: bool,
     pub(super) namespace_cleaned: bool,
 }
 
@@ -46,6 +50,8 @@ pub(super) fn coordinator(shared: Arc<Shared>) -> CoordinatorDone {
         err: None,
         exit: None,
         spawned: false,
+        #[cfg(all(windows, target_arch = "x86_64"))]
+        output_dispatch_started: false,
         stdout_started: false,
         stderr_started: false,
     });
@@ -62,6 +68,8 @@ pub(super) fn coordinator(shared: Arc<Shared>) -> CoordinatorDone {
                 child_spawned: false,
                 child_reaped: false,
                 outputs_joined: false,
+                #[cfg(all(windows, target_arch = "x86_64"))]
+                failed_before_output_dispatch: false,
                 namespace_cleaned: true,
             };
         }
@@ -115,6 +123,14 @@ pub(super) fn coordinator(shared: Arc<Shared>) -> CoordinatorDone {
             })
         }
     };
+    // Native settlement has already proved the exact child, Job, pipes and namespace.
+    // This fact can authorize marker cleanup but supplies no reader-join receipt.
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    let failed_before_output_dispatch = output.is_err()
+        && state.held.is_some()
+        && state.spawned
+        && state.exit.is_some()
+        && !state.output_dispatch_started;
     let done = CoordinatorDone {
         output,
         pumps,
@@ -124,6 +140,8 @@ pub(super) fn coordinator(shared: Arc<Shared>) -> CoordinatorDone {
             && state.stderr_started
             && state.stdout.is_none()
             && state.stderr.is_none(),
+        #[cfg(all(windows, target_arch = "x86_64"))]
+        failed_before_output_dispatch,
         namespace_cleaned: true,
     };
     drop(state);
@@ -221,7 +239,16 @@ async fn drive(shared: &Arc<Shared>, state: &mut CoordinatorState) -> Result<()>
         .as_mut()
         .ok_or_else(|| error("SESSION_STATE_FAILED", "Relay owner missing"))?;
     let invocation = PreparedInvocation::new(command.0, &relays.endpoints()?, shared)?;
-    drive_invocation(shared, state, invocation, command.1, 256 * 1024).await
+    drive_invocation(
+        shared,
+        state,
+        invocation,
+        command.1,
+        256 * 1024,
+        #[cfg(all(test, windows, target_arch = "x86_64"))]
+        false,
+    )
+    .await
 }
 
 pub(super) async fn drive_invocation(
@@ -230,6 +257,7 @@ pub(super) async fn drive_invocation(
     invocation: PreparedInvocation,
     stdout: StdoutMode,
     stream_limit: u64,
+    #[cfg(all(test, windows, target_arch = "x86_64"))] fail_before_readers: bool,
 ) -> Result<()> {
     match &stdout {
         StdoutMode::Capture { limit } if *limit > 256 * 1024 => {
@@ -272,6 +300,18 @@ pub(super) async fn drive_invocation(
         .as_ref()
         .ok_or_else(|| error("SESSION_STATE_FAILED", "The retained executable is missing"))?
         .revalidate()?;
+    #[cfg(all(test, windows, target_arch = "x86_64"))]
+    if fail_before_readers {
+        return Err(error(
+            "FIXTURE_PRE_READER_FAILURE",
+            "Injected setup failure before reader dispatch",
+        ));
+    }
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    {
+        // Latch before any reader can move into a task, even if scheduling unwinds.
+        state.output_dispatch_started = true;
+    }
     let out_shared = shared.clone();
     state.stdout = Some(tokio::spawn(async move {
         let result = output(stdout_reader, stdout, &out_shared).await;
@@ -471,9 +511,10 @@ async fn observe_tasks(shared: &Shared, state: &mut CoordinatorState) {
             match join.await {
                 Ok(Ok(result)) => *output = Some(result),
                 Ok(Err(cause)) => shared.fail(cause),
-                Err(problem) if problem.is_panic() => {
-                    std::panic::resume_unwind(problem.into_panic())
-                }
+                Err(problem) if problem.is_panic() => shared.fail(error(
+                    "SESSION_COORDINATOR_PANIC",
+                    "Owned output task panicked",
+                )),
                 Err(_) => shared.fail(error(
                     "SESSION_OUTPUT_FAILED",
                     "Output task was unexpectedly cancelled",
@@ -511,9 +552,10 @@ async fn settle(shared: &Shared, state: &mut CoordinatorState) {
                     if let Some(join) = task.take() {
                         join.abort();
                         match join.await {
-                            Err(problem) if problem.is_panic() => {
-                                std::panic::resume_unwind(problem.into_panic())
-                            }
+                            Err(problem) if problem.is_panic() => shared.fail(error(
+                                "SESSION_COORDINATOR_PANIC",
+                                "Owned output task panicked",
+                            )),
                             Ok(Err(cause)) => shared.fail(cause),
                             Err(problem) if !problem.is_cancelled() => {
                                 shared.fail(error("SESSION_OUTPUT_FAILED", &problem.to_string()))

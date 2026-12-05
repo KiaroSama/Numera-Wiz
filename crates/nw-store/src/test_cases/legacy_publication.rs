@@ -5,6 +5,14 @@ pub(crate) fn additive_policy_revisions_preserve_accepted_work_but_revocation_bl
  {
     use nw_domain::access::{AccessProfile, ExecutionAuthorization, Publication};
     let root = tempfile::tempdir().unwrap();
+    let staging = root.path().join("staging");
+    let proof = format!(".numera-proof-{}", uuid::Uuid::new_v4());
+    let valid = crate::media_execution::valid_publication_proof_path;
+    assert!(valid(&staging.join(&proof), &staging));
+    assert!(!valid(&staging.join("payload.mkv"), &staging));
+    assert!(!valid(&staging.join(".numera-proof-payload"), &staging));
+    assert!(!valid(&root.path().join(&proof), &staging));
+
     let store = Store::open(root.path()).unwrap();
     let path = root.path().to_str().unwrap().to_owned();
     let mut job = job();

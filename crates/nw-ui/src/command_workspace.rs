@@ -284,13 +284,32 @@ impl WizApp {
         }
     }
 
+    pub(super) fn can_close_commands(&self) -> bool {
+        self.command_workspace.open
+            && !self.command_workspace.saving()
+            && !self.waiting
+            && self.deferred.is_none()
+            && self.pending.as_ref().is_none_or(|pending| {
+                let request = &pending.request;
+                matches!(
+                    (pending.action, request.command.id.as_str()),
+                    (Action::CommandCatalog, "commands.list")
+                        | (Action::CommandSchema, "commands.schema")
+                ) && request.idempotency_key.is_none()
+                    && request.replay_scope.is_none()
+            })
+    }
+
     pub(super) fn close_commands(&mut self, ctx: &egui::Context) {
-        if !self.request_idle() || self.command_workspace.saving() {
+        if !self.can_close_commands() {
             return;
         }
+        let discarded_read = self.pending.take().is_some();
         self.command_workspace = CommandWorkspace::default();
         self.error = None;
-        if self.projects.active {
+        if discarded_read {
+            self.status.clear();
+        } else if self.projects.active {
             self.refresh_project_catalog_if_open(ctx);
         } else {
             self.refresh_assets(ctx);

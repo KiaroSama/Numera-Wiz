@@ -2,7 +2,8 @@
 use crate::{
     Store, decode, encode,
     media_execution::{
-        MediaFloor, require_media_floor, reserve_queue_room, validate_queue_identity,
+        MediaFloor, require_media_floor, reserve_queue_room, valid_publication_proof_path,
+        validate_queue_identity,
     },
     records::record_quota,
     storage,
@@ -423,7 +424,10 @@ impl Store {
                 || publication.read_purpose_version != 1
                 || publication.output != authority.output
                 || publication.identity.path != authority.output
-                || Path::new(&publication.proof).parent() != Some(Path::new(&staged.directory))
+                || !valid_publication_proof_path(
+                    Path::new(&publication.proof),
+                    Path::new(&staged.directory),
+                )
                 || domain::exact(&publication.identity.bytes)? == 0
                 || publication.verified.is_empty()
             {

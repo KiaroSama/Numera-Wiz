@@ -94,17 +94,44 @@ pub enum GpuStage {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum NvencProfile {
     H264NvencCqp18,
     HevcMainNvencCqp18,
+    HevcMain10NvencCqp18,
+    Av1MainNvencCqp {
+        #[schemars(range(min = 0, max = 255))]
+        qindex: u8,
+    },
+    Av1Main10NvencCqp {
+        #[schemars(range(min = 0, max = 255))]
+        qindex: u8,
+    },
 }
 
 impl NvencProfile {
     pub fn codec(self) -> VideoCodec {
         match self {
             Self::H264NvencCqp18 => VideoCodec::H264,
-            Self::HevcMainNvencCqp18 => VideoCodec::Hevc,
+            Self::HevcMainNvencCqp18 | Self::HevcMain10NvencCqp18 => VideoCodec::Hevc,
+            Self::Av1MainNvencCqp { .. } | Self::Av1Main10NvencCqp { .. } => VideoCodec::Av1,
+        }
+    }
+
+    pub fn source_codec(self) -> &'static str {
+        match self {
+            Self::H264NvencCqp18 | Self::HevcMainNvencCqp18 => "h264",
+            Self::HevcMain10NvencCqp18 => "hevc",
+            Self::Av1MainNvencCqp { .. } | Self::Av1Main10NvencCqp { .. } => "av1",
+        }
+    }
+
+    pub fn source_pixel_format(self) -> &'static str {
+        match self {
+            Self::H264NvencCqp18 | Self::HevcMainNvencCqp18 | Self::Av1MainNvencCqp { .. } => {
+                "yuv420p"
+            }
+            Self::HevcMain10NvencCqp18 | Self::Av1Main10NvencCqp { .. } => "yuv420p10le",
         }
     }
 }
@@ -400,6 +427,9 @@ impl Encode {
                 match profile {
                     NvencProfile::H264NvencCqp18 => "The NVIDIA profile requires H.264 Matroska, the balanced preset, no audio, and at most horizontal mirroring. Its quality is fixed at CQP 18.",
                     NvencProfile::HevcMainNvencCqp18 => "The NVIDIA profile requires HEVC Main 8-bit Matroska, the balanced preset, no audio, and at most horizontal mirroring. Its quality is fixed at CQP 18.",
+                    NvencProfile::HevcMain10NvencCqp18 => "The NVIDIA profile requires HEVC Main 10 Matroska, the balanced preset, no audio, and at most horizontal mirroring. Its quality is fixed at CQP 18.",
+                    NvencProfile::Av1MainNvencCqp { .. } => "The NVIDIA profile requires AV1 Main 8-bit Matroska, the balanced preset, no audio, at most horizontal mirroring, and an explicit AV1 qindex.",
+                    NvencProfile::Av1Main10NvencCqp { .. } => "The NVIDIA profile requires AV1 Main 10-bit Matroska, the balanced preset, no audio, at most horizontal mirroring, and an explicit AV1 qindex.",
                 },
             )
             .field("settings.compute.profile"));

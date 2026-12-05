@@ -79,16 +79,23 @@ pub(crate) fn command_counts_as_activity(id: &str) -> bool {
     )
 }
 
-fn refresh_idle_clock(idle: &SyncMutex<Instant>, completed: Instant) {
-    let mut last = idle
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    *last = (*last).max(completed);
+fn refresh_idle_clocks(
+    owner: &SyncMutex<Instant>,
+    listener: Option<&SyncMutex<Instant>>,
+    completed: Instant,
+) {
+    for idle in std::iter::once(owner).chain(listener) {
+        let mut last = idle
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *last = (*last).max(completed);
+    }
 }
 
 #[derive(Clone)]
 pub(crate) struct PublicMcpCompletion {
-    idle: Arc<SyncMutex<Instant>>,
+    owner: Arc<Owner>,
+    listener_idle: Arc<SyncMutex<Instant>>,
     deadline: tokio::time::Instant,
     completed: Arc<std::sync::OnceLock<Instant>>,
 }
@@ -113,7 +120,11 @@ impl Drop for Work {
         if let Some(mcp) = &self.public_mcp
             && let Some(completed) = mcp.completed.get()
         {
-            refresh_idle_clock(&mcp.idle, *completed);
+            refresh_idle_clocks(
+                &mcp.owner.idle_since,
+                Some(mcp.listener_idle.as_ref()),
+                *completed,
+            );
         }
         self.active.fetch_sub(1, Ordering::AcqRel);
         if let Some(public) = &self.public {
@@ -306,6 +317,13 @@ pub async fn serve_browser(
             .and_then(|id| uuid::Uuid::parse_str(id).ok())
             .context("Public listener identity missing")?;
         if let Some(token_file) = token_file {
+            if token_file.try_exists()? {
+                return Err(nw_domain::DomainError::new(
+                    "OUTPUT_COLLISION",
+                    "Credential issuance requires a new token file",
+                )
+                .into());
+            }
             let issued = client
                 .internal(
                     "internal/credential",
@@ -313,7 +331,7 @@ pub async fn serve_browser(
                 )
                 .await?;
             let token = issued["bearer"].as_str().context("Scoped bearer missing")?;
-            nw_platform::security::write_private(&token_file, token.as_bytes(), false)?;
+            crate::access::credential_file::publish(&client, &token_file, token).await?;
         }
         if open_browser {
             let paired = client

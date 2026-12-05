@@ -9,7 +9,7 @@ mod recovery_cases;
 mod settlement;
 pub(super) use settlement::JoinedMediaSettlement;
 
-const RETRY_DELAY: Duration = Duration::from_millis(50);
+pub(super) const RETRY_DELAY: Duration = Duration::from_millis(50);
 const MAX_RETRY_DELAY: Duration = Duration::from_secs(1);
 const RECOVERY_ACTIVE: u64 = 1;
 
@@ -298,7 +298,7 @@ impl Service {
     }
 
     #[cfg(test)]
-    fn dispatch_fault(&self, flag: u64) -> Result<()> {
+    pub(super) fn dispatch_fault(&self, flag: u64) -> Result<()> {
         if self.dispatch_faults.fetch_and(!flag, Ordering::AcqRel) & flag != 0 {
             return Err(DomainError::new(
                 "STORAGE_ERROR",
@@ -560,7 +560,10 @@ async fn exercise_live_queue_recovery() {
         // This fixture lacks execution authorization, so retry reaches dispatch but
         // stops at the existing authority check before launching a process.
         service.dispatch_faults.store(
-            FAIL_PAGE | FAIL_INSPECTION | settlement::FAIL_LEGACY_SETTLEMENT,
+            FAIL_PAGE
+                | FAIL_INSPECTION
+                | super::legacy_jobs::FAIL_LEGACY_START_READ
+                | settlement::FAIL_LEGACY_SETTLEMENT,
             Ordering::Release,
         );
         // Cross a page boundary and keep the publisher under its original owner.

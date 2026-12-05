@@ -17,6 +17,61 @@ fn video_milliseconds(stream: &Value, rows: &[Value]) -> Vec<i64> {
         .collect()
 }
 
+async fn review_fit_boundaries(cli: &Cli, directory: &Path, asset: &Value) {
+    let output = directory.join("avc-fit-boundary.mkv");
+    let mut settings = json!({
+        "video_stream":0,"container":"matroska","crf":18,"preset":"balanced","audio":{"kind":"drop"},
+        "picture":{
+            "crop":{"width":240,"height":120,"x":40,"y":30},
+            "resize":{"width":2,"height":2,"aspect":"fit"}
+        }
+    });
+    for (rotation, width, error) in [
+        ("none", 2, "AVC_EXPORT_UNQUALIFIED"),
+        ("clockwise", 2, "AVC_EXPORT_UNQUALIFIED"),
+        ("none", 3, "VALIDATION_ERROR"),
+    ] {
+        settings["picture"]["rotation"] = json!(rotation);
+        settings["picture"]["resize"]["width"] = json!(width);
+        let input = json!({"asset_id":asset,"output":output,"settings":settings});
+        let denied = cli
+            .raw(&nw_domain::commands::Request::query("media.encode", input))
+            .await;
+        assert_eq!(denied["error"]["code"], error, "{denied}");
+        if error == "AVC_EXPORT_UNQUALIFIED" {
+            assert!(
+                denied["error"]["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains("Fit with padding")
+            );
+        }
+        assert!(!output.exists());
+    }
+
+    // SAR 4:3 projects the 120x80 crop to exactly 2:1. The rounded short side
+    // remains two pixels even though its unrounded fit is one pixel.
+    settings["picture"]["crop"]["width"] = json!(120);
+    settings["picture"]["crop"]["height"] = json!(80);
+    settings["picture"]["resize"]["width"] = json!(2);
+    let plan = cli
+        .query(
+            "media.encode",
+            json!({"asset_id":asset,"output":output,"settings":settings}),
+        )
+        .await;
+    assert!(
+        plan["argv_template"].as_array().unwrap().iter().any(|value| {
+            value.as_str().is_some_and(|arg| {
+                arg.contains("scale=2:2:force_original_aspect_ratio=decrease:force_divisible_by=2:reset_sar=1")
+                    && arg.contains("pad=2:2:(ow-iw)/2:(oh-ih)/2")
+            })
+        }),
+        "{plan}"
+    );
+    assert!(!output.exists());
+}
+
 pub(super) async fn cpu_avc_export(parent: &Path) -> Value {
     let components = std::path::PathBuf::from(
         std::env::var_os("NW_CAPTION_COMPONENTS")
@@ -82,6 +137,7 @@ pub(super) async fn cpu_avc_export(parent: &Path) -> Value {
     .await;
     let original_probe = fixture::probe(&components, &path).await;
     assert_eq!(original_probe["streams"][0]["color_range"], "tv");
+    review_fit_boundaries(&cli, &directory, &original["id"]).await;
     let mut results = Vec::new();
     for (label, container, extension, transform) in [
         ("mp4", "mp4", "mp4", false),

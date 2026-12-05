@@ -24,7 +24,9 @@ pub(super) struct AvcUi {
     preset: Preset,
     picture_transform: Option<PictureTransform>,
     compute: ComputeChoice,
-    nvidia_profile: NvencProfile,
+    nvidia_profile: NvidiaProfileChoice,
+    av1_qindex: String,
+    av1_main10_qindex: String,
     nvidia_uuid: String,
     nvidia_mirror: bool,
 }
@@ -34,6 +36,13 @@ enum ComputeChoice {
     Auto,
     CpuOnly,
     RequireNvidia,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum NvidiaProfileChoice {
+    Fixed(NvencProfile),
+    Av1Main,
+    Av1Main10,
 }
 
 impl Default for AvcUi {
@@ -50,7 +59,9 @@ impl Default for AvcUi {
             preset: Preset::Balanced,
             picture_transform: None,
             compute: ComputeChoice::Auto,
-            nvidia_profile: NvencProfile::H264NvencCqp18,
+            nvidia_profile: NvidiaProfileChoice::Fixed(NvencProfile::H264NvencCqp18),
+            av1_qindex: String::new(),
+            av1_main10_qindex: String::new(),
             nvidia_uuid: String::new(),
             nvidia_mirror: false,
         }
@@ -92,7 +103,7 @@ impl WizApp {
         let idle = self.request_idle();
         let mut changed = false;
         let mut review = false;
-        let mut selected_device = None;
+        let mut selected_nvidia = None;
         ui.collapsing("Encode video", |ui| {
             ui.add_enabled_ui(idle, |ui| {
                 ui.horizontal_wrapped(|ui| {
@@ -141,17 +152,53 @@ impl WizApp {
                         }
                     });
                 if nvidia {
+                    use NvidiaProfileChoice::{Av1Main, Av1Main10, Fixed};
                     ui.horizontal_wrapped(|ui| {
                         for (profile, label) in [
-                            (NvencProfile::H264NvencCqp18, "H.264"),
-                            (NvencProfile::HevcMainNvencCqp18, "HEVC Main 8-bit"),
+                            (Fixed(NvencProfile::H264NvencCqp18), "H.264"),
+                            (Fixed(NvencProfile::HevcMainNvencCqp18), "HEVC Main 8-bit"),
+                            (Fixed(NvencProfile::HevcMain10NvencCqp18), "HEVC Main 10-bit"),
+                            (Av1Main, "AV1 Main 8-bit"),
+                            (Av1Main10, "AV1 Main 10-bit"),
                         ] {
                             changed |= ui
                                 .radio_value(&mut self.avc_export.nvidia_profile, profile, label)
                                 .changed();
                         }
                     });
-                    ui.label("Matroska · CQP 18 · No audio");
+                    let profile = match self.avc_export.nvidia_profile {
+                        Fixed(profile) => {
+                            ui.label("Matroska · CQP 18 · No audio");
+                            Some(profile)
+                        }
+                        Av1Main | Av1Main10 => {
+                            let main10 = self.avc_export.nvidia_profile == Av1Main10;
+                            let input = if main10 {
+                                &mut self.avc_export.av1_main10_qindex
+                            } else {
+                                &mut self.avc_export.av1_qindex
+                            };
+                            ui.label("Matroska · No audio");
+                            ui.horizontal_wrapped(|ui| {
+                                let label = ui.label("AV1 qindex (0–255)");
+                                let field = ui.add(
+                                    egui::TextEdit::singleline(input).desired_width(64.0),
+                                );
+                                changed |= field.labelled_by(label.id).changed();
+                            });
+                            let qindex = input.parse::<u8>().ok();
+                            if qindex.is_none() && !input.is_empty() {
+                                ui.small("Enter a whole number from 0 through 255.");
+                            }
+                            qindex.map(|qindex| {
+                                if main10 {
+                                    NvencProfile::Av1Main10NvencCqp { qindex }
+                                } else {
+                                    NvencProfile::Av1MainNvencCqp { qindex }
+                                }
+                            })
+                        }
+                    };
                     ui.horizontal_wrapped(|ui| {
                         let label = ui.label("NVIDIA GPU UUID");
                         let field = ui.add(
@@ -163,14 +210,22 @@ impl WizApp {
                     changed |= ui
                         .checkbox(&mut self.avc_export.nvidia_mirror, "Mirror horizontally")
                         .changed();
-                    selected_device = NvidiaDeviceId::parse(&self.avc_export.nvidia_uuid).ok();
-                    ui.small("Select an SDR H.264 source and a new .mkv destination.");
+                    selected_nvidia = NvidiaDeviceId::parse(&self.avc_export.nvidia_uuid).ok().zip(profile);
+                    ui.small(match self.avc_export.nvidia_profile {
+                        Fixed(NvencProfile::HevcMain10NvencCqp18) =>
+                            "Select an SDR HEVC Main 10 Matroska source and a new .mkv destination.",
+                        Fixed(_) => "Select an SDR H.264 source and a new .mkv destination.",
+                        Av1Main => "Select an SDR AV1 Main 8-bit Matroska source and a new .mkv destination.",
+                        Av1Main10 =>
+                            "Select a native 10-bit SDR AV1 Main Matroska source and a new .mkv destination.",
+                    });
                     review = ui
                         .add_enabled(
-                            selected_device.is_some()
+                            selected_nvidia.is_some()
                                 && container == Some(Container::Matroska)
                                 && pictures.iter().any(|picture| {
-                                    picture.index == *chosen && picture.codec == "h264"
+                                    picture.index == *chosen
+                                        && profile.is_some_and(|profile| picture.codec == profile.source_codec())
                                 }),
                             egui::Button::new("Review video export"),
                         )
@@ -336,8 +391,7 @@ impl WizApp {
                     ComputeChoice::RequireNvidia => None,
                 },
             };
-            if let Some(device) = selected_device {
-                let profile = self.avc_export.nvidia_profile;
+            if let Some((device, profile)) = selected_nvidia {
                 settings = Encode {
                     codec: profile.codec(),
                     crf: None,
@@ -434,8 +488,8 @@ fn picture_controls(
     }
     if let Some(resize) = &mut picture.resize {
         ui.horizontal_wrapped(|ui| {
-            changed |= dimension(ui, "Width", &mut resize.width, 2..=4096);
-            changed |= dimension(ui, "Height", &mut resize.height, 2..=2160);
+            changed |= resize_dimension(ui, "Width", &mut resize.width, 4096);
+            changed |= resize_dimension(ui, "Height", &mut resize.height, 2160);
             changed |= ui
                 .radio_value(
                     &mut resize.aspect,
@@ -551,6 +605,25 @@ fn adjustment(
         };
     }
     changed
+}
+
+fn resize_dimension(ui: &mut egui::Ui, label: &str, value: &mut u32, maximum: u32) -> bool {
+    let label = ui.label(label);
+    let control = egui::DragValue::from_get_set(|number| {
+        if let Some(number) = number.filter(|number| number.is_finite()) {
+            let units = (number / 2.0).round().clamp(1.0, f64::from(maximum / 2));
+            *value = 2 * units as u32;
+        }
+        f64::from(*value)
+    })
+    .range(2..=maximum)
+    .speed(2.0)
+    .max_decimals(0)
+    .custom_parser(|text| {
+        let pixels = text.trim().parse::<u32>().ok()?;
+        pixels.is_multiple_of(2).then_some(f64::from(pixels))
+    });
+    ui.add(control).labelled_by(label.id).changed()
 }
 
 fn dimension(

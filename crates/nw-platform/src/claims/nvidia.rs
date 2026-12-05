@@ -377,6 +377,15 @@ impl NvidiaReservation {
         })
     }
 
+    /// Remove the same reservation after a proven native failure before reader dispatch.
+    pub(crate) fn discard_failed_start(self, closed: &ClosedSession) -> Result<()> {
+        if !closed.failed_before_output_dispatch() {
+            return Err(uncertain("The native NVIDIA start failure did not settle"));
+        }
+        self.remove_verified_marker()?;
+        Ok(())
+    }
+
     fn remove_verified_marker(self) -> Result<Scope> {
         self.recheck_marker()?;
         let object = self.stamp.object_identity().map_err(uncertain)?;
@@ -522,6 +531,24 @@ pub(crate) fn reservation_cases(device: &str) {
         "GPU_RESERVATION_UNCERTAIN"
     );
     assert_eq!(fs::read(marker).unwrap(), record);
+    let path = security::private_directory(&temp.path().join("changed-marker")).unwrap();
+    let changed = NvidiaReservation::acquire_in_directory(identity(root_a), &token, &path).unwrap();
+    let marker = changed.marker.clone();
+    let replacement = b"changed reservation fixture";
+    fs::write(&marker, replacement).unwrap();
+    let refused = changed
+        .remove_verified_marker()
+        .err()
+        .expect("Refuse a changed marker");
+    assert_eq!(refused.code, "GPU_RESERVATION_UNCERTAIN");
+    assert_eq!(fs::read(&marker).unwrap().as_slice(), &replacement[..]);
+    assert_eq!(
+        NvidiaReservation::acquire_in_directory(identity(root_b), &token, &path)
+            .err()
+            .unwrap()
+            .code,
+        "GPU_RESERVATION_UNCERTAIN"
+    );
     let path = security::private_directory(&temp.path().join("probe")).unwrap();
     let claim = NvidiaReservation::acquire_in_directory(probe(), &token, &path).unwrap();
     let profile = NvidiaCapabilityEncoder::H264.profile();
@@ -582,7 +609,7 @@ pub(crate) fn reservation_cases(device: &str) {
     exercise_rejected_invocation(&temp, device, || identity(root_b), &token);
     exercise_native_closure(&temp, identity(root_b), &token);
     exercise_active_cancellation(&temp, identity(root_b), &token);
-    exercise_settled_failure(&temp, identity(root_b), identity(root_a), &token);
+    exercise_settled_failure(&temp, || identity(root_b), identity(root_a), &token);
     exercise_decode_lifecycle(&temp, decode(h264), &token);
     preparation::exercise_abandoned_acquisition(&temp, probe, &token);
 }

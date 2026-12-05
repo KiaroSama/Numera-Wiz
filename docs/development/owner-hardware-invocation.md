@@ -49,7 +49,7 @@ That route also uses P010LE.
     $BundleManifestSha256 -cnotmatch $sha256Pattern -or
     $CandidateRunId -cnotmatch '^[1-9][0-9]{0,19}$' -or
     $BundleRunId -cnotmatch '^[1-9][0-9]{0,19}$') {
-    throw 'Enter the exact candidate commit, run IDs and protected bundle SHA-256.'
+    throw 'Enter the candidate commit, run IDs and bundle SHA-256.'
   }
   $architecture = [Runtime.InteropServices.Architecture]::X64
   if (!$IsWindows -or $PSVersionTable.PSVersion.Major -lt 7 -or
@@ -75,7 +75,7 @@ That route also uses P010LE.
   function Assert-Digest([string] $File, [string] $Digest) {
     if ($Digest -cnotmatch $sha256Pattern -or
       (Get-Sha256 $File) -cne $Digest) {
-      throw 'A downloaded file failed SHA-256 verification.'
+      throw 'Downloaded file SHA-256 mismatch.'
     }
   }
 
@@ -83,7 +83,7 @@ That route also uses P010LE.
     $item = Get-Item -LiteralPath $File
     if ($item -isnot [IO.FileInfo] -or $item.Length -le 0 -or $item.Length -gt $Limit -or
       ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
-      throw 'A JSON evidence file is redirected or outside its byte limit.'
+      throw 'Redirected or out-of-bounds JSON evidence file.'
     }
     Get-Content -LiteralPath $File -Raw -Encoding utf8 | ConvertFrom-Json
   }
@@ -95,13 +95,13 @@ That route also uses P010LE.
       $run.event -cne 'workflow_dispatch' -or $run.path -cne ".github/workflows/$Workflow" -or
       $run.repository.full_name -cne $repo -or $run.head_repository.full_name -cne $repo -or
       $run.status -cne 'completed' -or $run.conclusion -cne 'success') {
-      throw 'The selected run is not the successful workflow for this exact source.'
+      throw 'Workflow run or candidate source mismatch.'
     }
     $attempt = Get-Json "repos/$repo/actions/runs/$RunId/attempts/$($run.run_attempt)"
     if ([string]$attempt.id -cne $RunId -or $attempt.run_attempt -ne $run.run_attempt -or
       $attempt.head_sha -cne $SourceCommit -or $attempt.status -cne 'completed' -or
       $attempt.conclusion -cne 'success' -or !$attempt.run_started_at) {
-      throw 'The selected workflow attempt is not a verified successful run.'
+      throw 'Workflow attempt failed verification.'
     }
     $list = Get-Json "repos/$repo/actions/runs/$RunId/artifacts" @('-X', 'GET', '-f', "name=$Name", '-f', 'per_page=100')
     $artifacts = @($list.artifacts | Where-Object {
@@ -112,7 +112,7 @@ That route also uses P010LE.
       $_.size_in_bytes -gt 0 -and $_.size_in_bytes -le $Limit -and
       $_.digest -cmatch '^sha256:[0-9a-f]{64}$'
     })
-    if ($artifacts.Count -ne 1) { throw 'The verified run does not have one matching artifact.' }
+    if ($artifacts.Count -ne 1) { throw 'Expected one matching artifact.' }
     $artifact = $artifacts[0]
     if ([string]$artifact.id -cnotmatch '^[1-9][0-9]{0,19}$') { throw 'Invalid archive artifact ID.' }
     $destination = Join-Path $root "$Name.zip"
@@ -126,7 +126,7 @@ That route also uses P010LE.
       Remove-Variable token
     }
     if ((Get-Item -LiteralPath $destination).Length -ne $artifact.size_in_bytes) {
-      throw 'A downloaded artifact has the wrong byte count.'
+      throw 'Downloaded artifact byte count mismatch.'
     }
     $archiveDigest = $artifact.digest.Substring(7)
     Assert-Digest $destination $archiveDigest
@@ -139,7 +139,7 @@ That route also uses P010LE.
   }
 
   function Expand-PinnedArchive([string] $Archive, [string] $Destination, [long] $Limit) {
-    if (Test-Path -LiteralPath $Destination) { throw 'The extraction directory already exists.' }
+    if (Test-Path -LiteralPath $Destination) { throw 'Extraction directory already exists.' }
     [IO.Directory]::CreateDirectory($Destination) | Out-Null
     $prefix = [IO.Path]::GetFullPath($Destination) + [IO.Path]::DirectorySeparatorChar
     $names = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
@@ -168,10 +168,10 @@ That route also uses P010LE.
         }
         $path = [IO.Path]::GetFullPath([IO.Path]::Combine($Destination, $name))
         if (!$path.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase) -or !$names.Add($path)) {
-          throw 'Archive path escapes the destination or aliases another path.'
+          throw 'Archive path escapes or aliases the destination.'
         }
         if ($directory) {
-          if ($entry.Length -ne 0) { throw 'Archive directory unexpectedly contains bytes.' }
+          if ($entry.Length -ne 0) { throw 'Archive directory contains data.' }
           [IO.Directory]::CreateDirectory($path) | Out-Null
           continue
         }
@@ -207,11 +207,11 @@ That route also uses P010LE.
     $bundleInfo.candidate_run_id -cne $CandidateRunId -or $bundleInfo.bundle_run_id -cne $BundleRunId -or
     $bundleInfo.bundle_run_attempt -ne $bundleArchive.RunAttempt -or
     $bundleInfo.scope -cne 'owner_nvenc_nvdec_preflight') {
-    throw 'The preflight bundle does not belong to the selected source and attempt.'
+    throw 'Preflight bundle source or attempt mismatch.'
   }
   $manifestArchive = Get-Archive $CandidateRunId 'initial-release.yml' 'numera-release-candidate-manifest' 1MB
   if ($manifestArchive.ArtifactId -cne $bundleInfo.candidate_manifest_artifact_id) {
-    throw 'The preflight bundle refers to a different candidate manifest artifact.'
+    throw 'Candidate manifest artifact mismatch.'
   }
   $manifestFolder = Join-Path $root 'candidate'
   Expand-PinnedArchive $manifestArchive.Path $manifestFolder 1MB
@@ -221,7 +221,7 @@ That route also uses P010LE.
   Assert-Digest (Join-Path $bundle 'candidate-manifest.json') $bundleInfo.candidate_sha256
   if ($candidate.schema_version -ne 1 -or $candidate.source_sha -cne $SourceCommit -or
     $candidate.owner_target.platform -cne 'windows-x64') {
-    throw 'The candidate manifest does not match the selected source and platform.'
+    throw 'Candidate manifest source or platform mismatch.'
   }
   $harness = Join-Path $bundle 'numera-qualify.exe'
   Assert-Digest $harness $bundleInfo.harness_sha256
@@ -233,7 +233,7 @@ That route also uses P010LE.
     $contenderArchive = Get-Archive $BundleRunId 'candidate.yml' 'numera-owner-application-fixtures' 64MB
     if ($contenderArchive.RunAttempt -ne $bundleArchive.RunAttempt -or
       $contenderArchive.ArtifactId -ceq $bundleArchive.ArtifactId) {
-      throw 'The prepared contender fixture does not belong to this bundle attempt.'
+      throw 'Contender fixture bundle attempt mismatch.'
     }
     $contenderRoot = Join-Path $root 'application-fixtures'
     Expand-PinnedArchive $contenderArchive.Path $contenderRoot 64MB
@@ -254,20 +254,20 @@ That route also uses P010LE.
       $contender.clock.packet_count -ne 4800 -or $contender.clock.first_pts -ne 0 -or
       $contender.clock.last_pts -ne 199958 -or $contender.clock.time_base -cne '1/1000' -or
       @(Get-ChildItem -LiteralPath $contenderRoot -Force).Count -ne 2) {
-      throw 'The prepared contender fixture differs from this candidate or its fixed input scope.'
+      throw 'Contender fixture candidate or input scope mismatch.'
     }
     $contenderPath = Join-Path $contenderRoot 'application-contender-h264-720p.mkv'
     if ((Get-Item -LiteralPath $contenderPath).Length -ne $contender.encoded.bytes) {
-      throw 'The prepared contender fixture has the wrong byte count.'
+      throw 'Contender fixture byte count mismatch.'
     }
     Assert-Digest $contenderPath $contender.encoded.sha256
   }
 
   $windows = @($candidate.assets | Where-Object { $_.name -cmatch '^numera-wiz-[0-9]+\.[0-9]+\.[0-9]+-windows-x64\.zip$' })
-  if ($windows.Count -ne 1) { throw 'The candidate has no unique Windows x64 ZIP.' }
+  if ($windows.Count -ne 1) { throw 'Expected one Windows x64 ZIP.' }
   $osArchive = Get-Archive $CandidateRunId 'initial-release.yml' 'numera-release-owner-payload' 2GB
   if ($osArchive.RunAttempt -ne $manifestArchive.RunAttempt) {
-    throw 'The candidate manifest and Windows package came from different workflow attempts.'
+    throw 'Candidate manifest and Windows package attempt mismatch.'
   }
   $payload = Join-Path $root 'payload'
   Expand-PinnedArchive $osArchive.Path $payload 2GB
@@ -292,7 +292,7 @@ That route also uses P010LE.
     $receipt.bundle_manifest_sha256 -cne $BundleManifestSha256 -or
     $receipt.candidate_sha256 -cne $bundleInfo.candidate_sha256 -or
     $receipt.report.name -cne 'owner-preflight.json' -or $receipt.all_observed_cases_passed -isnot [bool]) {
-    throw 'The generated receipt does not match the verified candidate.'
+    throw 'Owner receipt candidate mismatch.'
   }
   $report = Join-Path $receipts 'owner-preflight.json'
   $reportInfo = Read-BoundedJson $report 256KB
@@ -306,7 +306,7 @@ That route also uses P010LE.
       ($receipt.invocation_id -isnot [string] -or $reportInfo.invocation_id -isnot [string] -or
         $receipt.invocation_id -cnotmatch $invocationPattern -or
         $reportInfo.invocation_id -cne $receipt.invocation_id))) {
-    throw 'The owner report and receipt versions or invocations differ.'
+    throw 'Owner report and receipt version or invocation mismatch.'
   }
   if ((Get-Item -LiteralPath $report).Length -ne $receipt.report.bytes -or
     $reportInfo.scope -cne 'owner_nvenc_nvdec_preflight' -or
@@ -321,7 +321,7 @@ That route also uses P010LE.
     $reportInfo.device.driver -cnotmatch '^[0-9.]{1,32}$' -or
     $reportInfo.ffmpeg.sha256 -cnotmatch $sha256Pattern -or
     $reportInfo.ffprobe.sha256 -cnotmatch $sha256Pattern) {
-    throw 'The owner report differs from the verified candidate or its receipt.'
+    throw 'Owner report candidate or receipt mismatch.'
   }
   $corpusSha = $reportInfo.decode_fixtures_sha256
   $policySha = $reportInfo.device_policy_sha256
@@ -331,7 +331,7 @@ That route also uses P010LE.
   if ($null -ne $contenderInfo -and
     ($contenderInfo.fixture.ffmpeg_sha256 -cne $ffmpegSha -or
      $contenderInfo.fixture.ffprobe_sha256 -cne $ffprobeSha)) {
-    throw 'The prepared contender fixture uses different packaged media components.'
+    throw 'Contender fixture media component mismatch.'
   }
   $nvencPath = Join-Path $receipts 'owner-application-nvenc-observation.json'
   $nvenc = Read-BoundedJson $nvencPath 32KB
@@ -350,7 +350,7 @@ That route also uses P010LE.
     $nvenc.ffprobe_sha256 -cne $ffprobeSha -or
     $nvenc.qualifies_release -isnot [bool] -or $nvenc.qualifies_release -or
     $nvenc.observation.status -cnotin @($passStatus, $failStatus, 'not_run', 'unavailable_on_this_device')) {
-    throw 'The application observation does not match the verified candidate.'
+    throw 'Application observation candidate mismatch.'
   }
   $receiptDigest = (Get-Sha256 $receiptPath)
   function Test-ObservationIdentity($Document, $Identity, [string] $Scope, [string] $Case) {
@@ -373,19 +373,19 @@ That route also uses P010LE.
     $lifecycle.ffmpeg_sha256 -cne $ffmpegSha -or
     $lifecycle.ffprobe_sha256 -cne $ffprobeSha -or
     $lifecycle.observation.status -cnotin @($passStatus, $failStatus, 'not_run')) {
-    throw 'The packaged lifecycle observation does not match the verified candidate.'
+    throw 'Lifecycle observation candidate mismatch.'
   }
   if ($lifecycle.observation.status -eq $passStatus -or $lifecycle.contender_sha256) {
     if (!$contenderInfo -or
       $lifecycle.contender_manifest_sha256 -cne $bundleInfo.application_fixtures_sha256 -or
       $lifecycle.contender_sha256 -cne $contenderInfo.fixture.encoded.sha256) {
-      throw 'The lifecycle observation does not match the prepared contender fixture.'
+      throw 'Lifecycle observation contender fixture mismatch.'
     }
   }
   $cpuPath = Join-Path $receipts 'owner-application-cpu-reference-observation.json'
   $cpuReport = Read-BoundedJson $cpuPath 16KB
   if (!(Test-ObservationIdentity $cpuReport $cpuReport 'packaged_windows_x64_cpu_reference_observation' 'application_cpu_only_reference')) {
-    throw 'The CPU-only reference does not match the verified candidate.'
+    throw 'CPU reference candidate mismatch.'
   }
   $cpu = $cpuReport.observation
   if ($cpu.status -ceq $passStatus) {
@@ -393,7 +393,7 @@ That route also uses P010LE.
       $cpu.ffmpeg_sha256 -cne $ffmpegSha -or $cpu.ffprobe_sha256 -cne $ffprobeSha -or
       $cpu.observed_hardware_media_arguments -isnot [bool] -or $cpu.observed_hardware_media_arguments -or
       $cpu.owner_job_closure.coordinator_joined -isnot [bool] -or !$cpu.owner_job_closure.coordinator_joined) {
-      throw 'The CPU-only reference lacks the verified software route or owned closure.'
+      throw 'CPU reference lacks software routing or owned closure.'
     }
   } elseif ($cpu.status -cne $failStatus -or $cpu.reason -cne 'CPU-only reference or native owner closure failed') {
     throw 'The CPU-only reference outcome is unknown.'
@@ -401,7 +401,7 @@ That route also uses P010LE.
   $windowPath = Join-Path $receipts 'owner-application-native-window-observation.json'
   $windowReport = Read-BoundedJson $windowPath 16KB
   if (!(Test-ObservationIdentity $windowReport $windowReport 'packaged_windows_x64_native_window_observation' 'application_windows_x64_native_window_startup_owned_closure')) {
-    throw 'The native window observation does not match the verified candidate.'
+    throw 'Native window observation candidate mismatch.'
   }
   $window = $windowReport.observation
   if ($window.status -ceq $passStatus) {
@@ -416,7 +416,7 @@ That route also uses P010LE.
       $window.startup_ms -isnot [long] -or $window.startup_ms -lt 100 -or $window.startup_ms -gt 30000 -or
       $window.closure_ms -isnot [long] -or $window.closure_ms -lt 0 -or $window.closure_ms -gt 5000 -or
       $window.closure_method -cne 'private_windows_job') {
-      throw 'The native window observation lacks startup readiness or bounded owned closure evidence.'
+      throw 'Native window startup or owned closure unverified.'
     }
   } elseif ($window.status -ceq 'not_run') {
     if ($window.reason -cnotin @('no_active_interactive_desktop', 'interactive_desktop_became_unavailable',
@@ -450,7 +450,7 @@ That route also uses P010LE.
         $renderReport.window_case_input_sha256 -cne $windowReport.case_input_sha256 -or
         $renderReport.window_case_input_sha256 -cne $renderInput.input.window_case_input_sha256 -or
         $renderReport.window_observation_sha256 -cne $windowDigest) {
-        throw 'The renderer readback differs from the verified candidate, recipe or window observation.'
+        throw 'Renderer readback candidate, recipe or window mismatch.'
       }
       $frame = $renderReport.observation
       $frameStatus = $frame.status
@@ -464,7 +464,7 @@ That route also uses P010LE.
           $frame.window_and_readback_observed_ms -isnot [long] -or
           $frame.window_and_readback_observed_ms -lt $window.startup_ms -or
           $frame.window_and_readback_observed_ms -gt [Math]::Min(30000, $window.startup_ms + 2000)) {
-          throw 'The renderer readback lacks the verified buffer bounds or owned window closure.'
+          throw 'Renderer buffer bounds or owned window closure unverified.'
         }
       } elseif ($frameStatus -cne 'not_run' -or
         ($window.status -ceq $passStatus -and $frame.reason -cne 'bounded_owned_readback_unavailable') -or
@@ -499,7 +499,7 @@ That route also uses P010LE.
   if ($null -ne $av1Main10Input) {
     if ($av1Main10Input.status -cne 'owner_run_pending' -or
       $av1Main10Input.input_sha256 -cnotmatch $sha256Pattern) {
-      throw 'The candidate AV1 Main 10 preparation does not match the input contract.'
+      throw 'AV1 Main 10 input contract mismatch.'
     }
     $decodeProfiles += (New-DecodeProfile 'av1_10bit' 'av1_main_10bit' 'av1_nvdec_main_10bit_matroska' 'cuda_p010le' 10 '-av1-main10')
   }
@@ -512,7 +512,7 @@ That route also uses P010LE.
     $decodeCase = @($reportInfo.cases | Where-Object { $_.id -ceq $selected.Fixture })
     if ($decodeVerify.Count -ne 1 -or $decodeFixture.Count -ne 1 -or $decodeCase.Count -ne 1 -or
       $fixtures.candidate_sha256 -cne $receipt.candidate_sha256) {
-      throw 'The packaged decode source evidence is missing or ambiguous.'
+      throw 'Missing or ambiguous decode source evidence.'
     }
     $caseJson = $decodeCase[0] | ConvertTo-Json -Compress -Depth 16
     $sha256 = [Security.Cryptography.SHA256]::Create()
@@ -533,12 +533,12 @@ That route also uses P010LE.
       $nvdecReport.component_decode_case_id -cne $decodeCase[0].id -or
       $nvdecReport.component_decode_case_sha256 -cne $caseDigest -or
       $nvdec.status -cnotin @($passStatus, $failStatus, 'not_run')) {
-      throw 'The packaged decode observation does not match the verified candidate.'
+      throw 'Decode observation candidate mismatch.'
     }
     if ($nvdec.status -ceq $passStatus -and ($decodeCase[0].status -cne $passStatus -or
       $decodeCase[0].bit_depth -ne $selected.Depth -or $nvdec.gpu.profile -cne $selected.Profile -or
       $nvdec.gpu.decoded_surface -cne $selected.Surface)) {
-      throw 'The packaged decode observation has no matching component pass, profile or surface.'
+      throw 'Decode component pass, profile or surface mismatch.'
     }
     if ($nvdec.status -ceq 'not_run' -and
       $nvdec.reason -cnotin @('Packaged NVDEC execution remains gated', 'Independent component decode did not pass')) {
