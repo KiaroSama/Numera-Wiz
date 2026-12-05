@@ -423,6 +423,7 @@ fn native_visible_range_ignores_the_playhead_form() {
         .prepare_raw_native_picture(&group, SELECT_SEQUENCE, true)
         .unwrap();
     assert_eq!(request.range, group.view.range);
+    assert_eq!((request.width, request.height), (320, 180));
     assert!(requested_time.is_none());
     assert!(
         app.prepare_raw_native_picture(&group, SELECT_SEQUENCE, false)
@@ -445,7 +446,10 @@ fn native_visible_range_ignores_the_playhead_form() {
 
 pub(super) fn targeted_edit_point_keys() {
     #[cfg(not(target_arch = "wasm32"))]
-    native_visible_range_ignores_the_playhead_form();
+    {
+        native_visible_range_ignores_the_playhead_form();
+        super::program_hd::previews();
+    }
     verify_source_relink_controller();
     retained_shortcuts_follow_current_capture();
     marker_shortcuts_select_the_platform_chord();

@@ -51,7 +51,10 @@ impl Drop for CancelOnDrop {
         self.0.cancel();
     }
 }
+const TRANSFER_ID: &str = "x-numera-transfer-id";
+
 struct ArtifactBody {
+    id: uuid::Uuid,
     transfer: Option<ArtifactTransfer>,
     pending: Option<tokio::task::JoinHandle<(ArtifactTransfer, nw_domain::Result<Vec<u8>>)>>,
     authority: DownloadAuthority,
@@ -129,6 +132,17 @@ impl http_body::Body for ArtifactBody {
             }
             Ok((_, Err(error))) => {
                 state.finished = true;
+                if matches!(
+                    error.code.as_str(),
+                    "AUTHENTICATION_REQUIRED" | "OBJECT_NOT_FOUND" | "PERMISSION_DENIED"
+                ) {
+                    tracing::info!(
+                        target: "numera_wiz::server::artifact_delivery",
+                        transfer_id = %state.id,
+                        code = %error.code,
+                        "Artifact HTTP body authority refused"
+                    );
+                }
                 Poll::Ready(Some(Err(body_error(error))))
             }
             Err(_) => {
@@ -370,7 +384,9 @@ pub(super) async fn receive(
         Err(_) => return unsatisfiable_range(total),
     };
     let etag = format!("\"{}\"", transfer.sha256());
+    let transfer_id = uuid::Uuid::new_v4();
     let mut response = Response::new(axum::body::Body::new(ArtifactBody {
+        id: transfer_id,
         transfer: Some(transfer),
         pending: None,
         authority,
@@ -385,6 +401,13 @@ pub(super) async fn receive(
         StatusCode::OK
     };
     let headers = response.headers_mut();
+    headers.insert(
+        TRANSFER_ID,
+        transfer_id
+            .to_string()
+            .parse()
+            .expect("UUID is an HTTP header value"),
+    );
     for (name, value) in [
         (header::CONTENT_TYPE, "application/octet-stream".to_owned()),
         (header::CACHE_CONTROL, "no-store".into()),

@@ -226,7 +226,29 @@ impl WizApp {
             && !self.projects.stale
             && self.projects.group.is_some()
     }
+    #[cfg(any(target_arch = "wasm32", test))]
+    pub(crate) fn obsolete_program_response(&self, action: Action) -> bool {
+        matches!(
+            action,
+            Action::Project(ProjectAction {
+                phase: Phase::ProgramSegment(generation),
+                ..
+            }) if generation != self.projects.program_generation
+        )
+    }
     pub(crate) fn stop_project_playback(&mut self) {
+        self.projects.program_generation = self.projects.program_generation.wrapping_add(1).max(1);
+        #[cfg(any(target_arch = "wasm32", test))]
+        if !self.waiting
+            && self
+                .pending
+                .as_ref()
+                .is_some_and(|pending| self.obsolete_program_response(pending.action))
+        {
+            self.pending = None;
+            self.error = None;
+            self.status = "Program preview request closed.".into();
+        }
         #[cfg(not(target_arch = "wasm32"))]
         {
             self.projects.native_picture = None;
@@ -389,11 +411,11 @@ impl WizApp {
         Ok(true)
     }
     pub(crate) fn project_request_failed(&mut self, action: Action) {
-        #[cfg(target_arch = "wasm32")]
+        #[cfg(any(target_arch = "wasm32", test))]
         if matches!(
             action,
             Action::Project(ProjectAction {
-                phase: Phase::ProgramSegment,
+                phase: Phase::ProgramSegment(_),
                 ..
             })
         ) {

@@ -449,6 +449,9 @@ pub enum Timeline {
         /// Select continuous playback for the requested range.
         #[arg(long)]
         continuous: bool,
+        /// Select compact (default) or hd720p (up to two seconds at up to 30 fps).
+        #[arg(long)]
+        resolution: Option<nw_domain::preview::ProgramPreviewResolution>,
         /// Save the verified preview to a new client file.
         #[arg(long, value_name = "MP4")]
         out: Option<PathBuf>,

@@ -62,6 +62,15 @@ fn reviewed_short_window(plan: &MediaPlanV2, asset: &Asset) -> Result<Option<Win
 }
 
 impl Engine {
+    /// Check whether the reviewed plan may use a short carrier. The retained
+    /// source and its decoded coverage still determine the actual stage.
+    pub fn mixed_export_may_stage_window(plan: &MediaPlanV2, asset: &Asset) -> Result<bool> {
+        Ok(
+            admission::frozen_demuxer(&asset.probe.format).is_ok_and(|format| format == "mov")
+                && reviewed_short_window(plan, asset)?.is_some(),
+        )
+    }
+
     /// Stage physical input for an exact reviewed mixed export. A supported
     /// short picture carrier is private to that export and its workspace.
     pub async fn stage_mixed_export_original(
@@ -71,6 +80,21 @@ impl Engine {
         plan: &MediaPlanV2,
         limits: MixedProcessLimits<'_>,
     ) -> Result<StagedMixedInput> {
+        let max_bytes = limits.max_bytes;
+        self.stage_mixed_export_original_with_budget(asset, source, plan, limits, |_| Ok(max_bytes))
+            .await
+    }
+
+    /// Choose the stage byte limit after observation and before opening an
+    /// output. `None` requires the established whole-source limit, including fallback.
+    pub async fn stage_mixed_export_original_with_budget(
+        &self,
+        asset: &Asset,
+        source: SourceStamp,
+        plan: &MediaPlanV2,
+        limits: MixedProcessLimits<'_>,
+        admit: impl FnOnce(Option<usize>) -> Result<u64> + Send,
+    ) -> Result<StagedMixedInput> {
         let streams = plan
             .payload
             .sources
@@ -79,7 +103,7 @@ impl Engine {
             .cloned()
             .collect::<Vec<_>>();
         let scope = reviewed_short_window(plan, asset)?;
-        self.stage_mixed_input(asset, source, &streams, limits, scope)
+        self.stage_mixed_input(asset, source, &streams, limits, scope, admit)
             .await
     }
 
@@ -92,7 +116,8 @@ impl Engine {
         streams: &[BoundSource],
         limits: MixedProcessLimits<'_>,
     ) -> Result<StagedMixedInput> {
-        self.stage_mixed_input(asset, source, streams, limits, None)
+        let max_bytes = limits.max_bytes;
+        self.stage_mixed_input(asset, source, streams, limits, None, |_| Ok(max_bytes))
             .await
     }
 
@@ -103,6 +128,7 @@ impl Engine {
         streams: &[BoundSource],
         limits: MixedProcessLimits<'_>,
         scope: Option<WindowScope>,
+        admit: impl FnOnce(Option<usize>) -> Result<u64> + Send,
     ) -> Result<StagedMixedInput> {
         let MixedProcessLimits {
             workspace,
@@ -190,6 +216,16 @@ impl Engine {
         }
         let window = scope.filter(|_| observed.is_some());
         workspace.revalidate()?;
+        let admitted_bytes = admit(observed.as_ref().map(|window| window.frames))?;
+        if admitted_bytes == 0
+            || admitted_bytes > max_bytes
+            || (window.is_none() && admitted_bytes != max_bytes)
+        {
+            return Err(DomainError::new(
+                "RESOURCE_LIMIT",
+                "Mixed stage budget does not match its admitted source scope",
+            ));
+        }
         let stage = tempfile::Builder::new()
             .prefix(".numera-owned-mixed-input-")
             .suffix(".nut")
@@ -270,7 +306,7 @@ impl Engine {
             args.extend(["-output_ts_offset".into(), seconds.to_string()]);
         }
         args.extend(["-f", "nut", "-fs"].map(String::from));
-        args.extend([max_bytes.to_string(), path]);
+        args.extend([admitted_bytes.to_string(), path]);
         identities(self, cancel.clone()).await?;
         let (ticket, deadline) = self
             .process_budget
@@ -303,12 +339,12 @@ impl Engine {
                 stage.path(),
                 file.try_clone().map_err(files::io_error)?,
             )?;
-            if output.byte_len()? == 0 || output.byte_len()? >= max_bytes {
+            if output.byte_len()? == 0 || output.byte_len()? >= admitted_bytes {
                 return Err(invalid(
                     "Staged mixed input is empty or reached its reserved limit",
                 ));
             }
-            let identity = output.identity_with_limit(&cancel, max_bytes)?;
+            let identity = output.identity_with_limit(&cancel, admitted_bytes)?;
             Ok(StagedMixedInput {
                 stage,
                 original: source,

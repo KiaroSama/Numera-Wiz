@@ -85,6 +85,10 @@ pub(super) async fn save_response(
 pub(super) mod tests {
     use super::*;
     use clap::Parser;
+    use nw_domain::{
+        preview::{ProgramPreviewResolution, ProgramSegmentInput},
+        time::Rational,
+    };
 
     pub(in crate::human) fn verify_preview_destinations() {
         let id = "10000000-0000-4000-8000-000000000001";
@@ -138,5 +142,41 @@ pub(super) mod tests {
             assert_eq!(save.command.id, id);
             assert_eq!(save.structural_digest(), prepare_only.structural_digest());
         }
+        for base in [&program[..], &continuous[..]] {
+            let default = super::super::prepare(command(base)).unwrap();
+            assert!(default.params.get("resolution").is_none());
+
+            let compact = command(&[base, &["--resolution", "compact"]].concat());
+            let compact = super::super::prepare(compact).unwrap();
+            assert_eq!(default.params, compact.params);
+            assert_eq!(default.structural_digest(), compact.structural_digest());
+
+            let hd = command(&[base, &["--resolution", "hd720p"]].concat());
+            let hd = super::super::prepare(hd).unwrap();
+            assert_eq!(hd.command.id, default.command.id);
+            assert_eq!(hd.params["resolution"], "hd720p");
+            assert_ne!(default.structural_digest(), hd.structural_digest());
+
+            let selected: ProgramSegmentInput = serde_json::from_value(hd.params).unwrap();
+            assert_eq!(selected.resolution, ProgramPreviewResolution::Hd720p);
+            assert_eq!(selected.resolution.dimensions(), (1280, 720));
+            let rate = Rational::new(30, 1).unwrap();
+            selected
+                .resolution
+                .validate_program_preview(selected.range, rate)
+                .unwrap();
+            assert_eq!(
+                selected
+                    .resolution
+                    .validate_program_preview(selected.range, Rational::new(31, 1).unwrap())
+                    .unwrap_err()
+                    .code,
+                "RESOURCE_LIMIT"
+            );
+        }
+        assert!(
+            crate::Args::try_parse_from([&program[..], &["--resolution", "1080p"]].concat())
+                .is_err()
+        );
     }
 }

@@ -191,6 +191,7 @@ impl Service {
         input: ProgramPlaybackRequest,
         listener: CancellationToken,
     ) -> Result<BrowserProgramTransfer> {
+        let resolution = input.selection.resolution;
         let service = Arc::clone(self);
         let cancellation = listener.child_token();
         let startup = cancellation.clone().drop_guard();
@@ -227,7 +228,7 @@ impl Service {
         .await
         .map_err(|_| DomainError::new("WORKER_FAILED", "Program playback preparation failed"))??;
         let (permit, authority, capture, originals, workspace, engine) = prepared;
-        let (sink, receive) = nw_engine::browser_mp4_stream();
+        let (sink, receive) = nw_engine::browser_mp4_stream(resolution);
         let cancel = cancellation.clone();
         let launch_admission = self.owner_launch_admission();
         let worker = tokio::spawn(launch_admission.scope(async move {
@@ -243,7 +244,7 @@ impl Service {
             .await?;
             engine
                 .stream_browser_program(
-                    &capture,
+                    (&capture, resolution),
                     &originals.bindings,
                     &assets,
                     staged,
@@ -364,7 +365,7 @@ impl Service {
             .await?;
             engine
                 .browser_program_segment(
-                    &capture,
+                    (&capture, selection.resolution),
                     &originals.bindings,
                     &assets,
                     staged,
@@ -437,12 +438,16 @@ impl Service {
         selection: &ProgramSegmentInput,
     ) -> Result<MixedCapture> {
         let read = self.read_project(context, project, ObjectAction::Read)?;
-        capture_mixed(
+        let capture = capture_mixed(
             &read,
             &selection.sequence_id,
             selection.revision,
             selection.range,
-        )
+        )?;
+        selection
+            .resolution
+            .validate_program_preview(capture.range, capture.settings.frame_rate)?;
+        Ok(capture)
     }
 
     /// The caller holds the mutation guard through checked delivery.

@@ -161,8 +161,13 @@ pub(super) fn picture_clock_requests(
         };
         let start_off_grid = needs_measurement(window.range.start)?;
         let end_off_grid = needs_measurement(window.range.end)?;
+        // An integral media tick need not start a decoded picture. Only the
+        // registered stream start can trim directly without measuring coverage.
+        let starts_inside_stream =
+            stream.asset_origin.checked_add(window.range.start)? != stream.stream_start;
         let required = start_off_grid
             || end_off_grid
+            || starts_inside_stream
             || picture_speed_clock(stream.time_base, clip.rate).is_none();
         let key = (input, ordinal);
         let nominal = reported_rate(asset, stream, "r_frame_rate");

@@ -314,8 +314,11 @@ impl WizApp {
             Phase::GifExport => return self.accept_project_gif_export(request, result),
             Phase::ScopeStatistics => return self.accept_signal_statistics(request, result),
             #[cfg(target_arch = "wasm32")]
-            Phase::ProgramSegment => {
+            Phase::ProgramSegment(generation) => {
                 use nw_domain::preview::{ProgramSegment, ProgramSegmentInput};
+                if generation != self.projects.program_generation {
+                    return Ok(());
+                }
                 let expected: ProgramSegmentInput = serde_json::from_value(request.params.clone())
                     .map_err(|error| error.to_string())?;
                 let segment: ProgramSegment =
@@ -326,6 +329,7 @@ impl WizApp {
                     .as_ref()
                     .ok_or("No displayed project for playback")?;
                 if segment.selection != expected
+                    || expected.resolution != self.projects.forms.program_resolution
                     || segment.project_id.as_str() != group.key.project
                     || group.view.sequence.as_deref()
                         != Some(segment.selection.sequence_id.as_str())
@@ -337,8 +341,11 @@ impl WizApp {
                             .into(),
                     );
                 }
-                self.client
-                    .open_browser_playback(segment.playback, "Timeline preview");
+                self.client.open_browser_playback(
+                    segment.playback,
+                    "Timeline preview",
+                    Some(expected.resolution),
+                );
                 return Ok(());
             }
             Phase::PackagePlan => return self.accept_collection_preview(result, request, receipt),

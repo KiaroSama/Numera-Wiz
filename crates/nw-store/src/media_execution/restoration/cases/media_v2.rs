@@ -366,6 +366,37 @@ pub(super) fn exercise_cancel_capacity() {
         files::source_object(&proof).unwrap()
     );
 
+    let fenced = store.inspect_mixed_execution(&id).unwrap().job;
+    let wait = store
+        .advance_mixed_job(
+            &id,
+            MediaJobState::Publishing,
+            Some(DomainError::new(
+                "PROCESS_WAIT_FAILED",
+                "New native child wait did not finish",
+            )),
+        )
+        .unwrap();
+    assert!(wait.has_uncertain_process_lifetime());
+    let saved = store.inspect_mixed_execution(&id).unwrap().job;
+    let error = saved.error.as_ref().unwrap();
+    assert_eq!(error.code, "TREE_SETTLEMENT_UNCERTAIN");
+    assert_eq!(error.message, "New native child wait did not finish");
+    assert_eq!(
+        store
+            .complete_mixed_publication(&id, observed.clone(), &publication.verified)
+            .unwrap_err()
+            .code,
+        "PERMISSION_DENIED"
+    );
+    let after: Publication = store
+        .get(&format!("publication/{id}/output"))
+        .unwrap()
+        .unwrap();
+    assert!(!after.published && saved.artifact.is_none());
+    assert_eq!(std::fs::read(&proof).unwrap().as_slice(), media_bytes);
+    store.put(&format!("job/{id}"), &fenced).unwrap();
+
     let mut historical = store
         .advance_mixed_job(
             &id,

@@ -346,6 +346,14 @@ fn program_save_keeps_the_selected_range() {
     drop(nw_domain::download::SaveSession(control));
     reply(Ok("program-preview.mp4".into()));
     app.projects.program_save.receive();
+    app.set_program_resolution(nw_domain::preview::ProgramPreviewResolution::Hd720p);
+    app.start_project_program_save(&ctx);
+    let (high, control, reply) = port.program_saves.lock().unwrap().pop().unwrap();
+    assert_eq!(high.params["resolution"], "hd720p");
+    assert_eq!(high.params["range"], request.params["range"]);
+    drop(nw_domain::download::SaveSession(control));
+    reply(Ok("program-preview-720p.mp4".into()));
+    app.projects.program_save.receive();
     app.mark_project_command_stale(PROJECT);
     app.start_project_program_save(&ctx);
     assert!(app.projects.stale && port.program_saves.lock().unwrap().is_empty());

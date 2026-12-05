@@ -4,6 +4,8 @@ mod cleanup_workflows;
 mod clip_selection_requests;
 mod editor_parity;
 mod lane_gestures;
+#[cfg(not(target_arch = "wasm32"))]
+mod program_hd;
 mod project_capture;
 mod selection_recovery;
 mod source_controls;
@@ -18,12 +20,22 @@ const PROJECT: &str = "10000000-0000-4000-8000-000000000001";
 const BIN: &str = "10000000-0000-4000-8000-000000000002";
 const TICKET: &str = "10000000-0000-4000-8000-000000000003";
 
+#[cfg(not(target_arch = "wasm32"))]
+type NativeProgramCall = (
+    Request,
+    nw_domain::time::Rational,
+    bool,
+    crate::NativePictureMailbox,
+);
+
 type ProgramSaveCall = (Request, Arc<SaveControl>, DocumentReply);
 type SourceSaveCall = (Request, String, Arc<SaveControl>, DocumentReply);
 
 #[derive(Default)]
 struct MockJsonClient {
     requests: Mutex<VecDeque<(Request, Reply)>>,
+    #[cfg(not(target_arch = "wasm32"))]
+    native_programs: Mutex<Vec<NativeProgramCall>>,
     program_saves: Mutex<Vec<ProgramSaveCall>>,
     source_saves: Mutex<Vec<SourceSaveCall>>,
     intake: Mutex<Option<Reply>>,
@@ -55,6 +67,20 @@ impl CommandClient for MockJsonClient {
             .lock()
             .unwrap()
             .push((request, source_sha256, control, reply));
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    fn play_retained_program(
+        &self,
+        request: Request,
+        rate: nw_domain::time::Rational,
+        audio: bool,
+        mailbox: crate::NativePictureMailbox,
+        _: egui::Context,
+    ) {
+        self.native_programs
+            .lock()
+            .unwrap()
+            .push((request, rate, audio, mailbox));
     }
     fn save_program_preview(
         &self,

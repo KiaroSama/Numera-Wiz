@@ -1,6 +1,6 @@
 //! Check cancellation at the authorized delivery boundary and each capture cap.
 use super::*;
-use nw_domain::access::ObjectGrant;
+use nw_domain::{access::ObjectGrant, preview::ProgramPreviewResolution};
 use std::task::{Context as PollContext, Waker};
 
 pub(in crate::runtime) async fn browser_delivery_cases(
@@ -247,6 +247,37 @@ async fn program_delivery_grants(
     let manifest = service
         .browser_playback_manifest(&context, project, selection.clone())
         .unwrap();
+    assert!(manifest.request.selection.resolution.is_compact());
+    let mut hd_selection = selection.clone();
+    hd_selection.resolution = ProgramPreviewResolution::Hd720p;
+    let hd_manifest = service
+        .browser_playback_manifest(&context, project, hd_selection.clone())
+        .unwrap();
+    assert_eq!(hd_manifest.request.selection, hd_selection);
+    hd_selection.range.end = hd_selection
+        .range
+        .start
+        .checked_add(Rational::new(3, 1).unwrap())
+        .unwrap();
+    assert_eq!(
+        service
+            .browser_playback_manifest(&context, project, hd_selection.clone())
+            .err()
+            .unwrap()
+            .code,
+        "RESOURCE_LIMIT"
+    );
+    let overlong = ProgramPlaybackRequest {
+        project_id: hd_manifest.request.project_id,
+        selection: hd_selection,
+    };
+    let refused = tokio::time::timeout(
+        Duration::from_secs(2),
+        service.open_browser_program(context.clone(), overlong, CancellationToken::new()),
+    )
+    .await
+    .unwrap();
+    assert_eq!(refused.err().unwrap().code, "RESOURCE_LIMIT");
     assert_eq!(
         service
             .prepare_browser_program_segment(

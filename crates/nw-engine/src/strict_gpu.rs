@@ -119,7 +119,7 @@ impl Engine {
         self.execute_validated(
             plan,
             cancel,
-            job_id,
+            Some(job_id),
             observer,
             RemuxExecutor::Nvidia(AuthorizedProcess {
                 reservation: NvidiaReservationIdentity {

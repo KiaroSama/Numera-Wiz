@@ -10,7 +10,10 @@ use nw_platform::files;
 use std::path::Path;
 use tokio_util::sync::CancellationToken;
 
-use crate::output_profile::OutputProfile;
+use crate::{
+    matroska_encoder::MAX_ENCODER_TAG_BYTES, muxing::apply_matroska_encoder,
+    output_profile::OutputProfile,
+};
 
 pub(super) const SCOPE: &str = "Selected PCM tracks receive independently measured linear two-pass loudness, verified output loudness and peak, sample counts and original starts. Other retained streams keep exact packets, timing, codec parameters and tags.";
 
@@ -160,6 +163,28 @@ fn output_position(plan: &Plan, stream_index: u32) -> Result<usize> {
 }
 
 pub(super) fn invocation(plan: &Plan, profile: OutputProfile) -> Result<Vec<String>> {
+    let args = normalization_arguments(plan, profile, true)?;
+    Ok(apply_matroska_encoder(
+        args,
+        &plan.source,
+        &plan.resolution,
+        profile,
+    ))
+}
+
+pub(super) fn rebuild_invocation(plan: &Plan, profile: OutputProfile) -> Result<Vec<String>> {
+    let legacy = normalization_arguments(plan, profile, false)?;
+    if plan.argv_template == legacy {
+        return Ok(legacy);
+    }
+    invocation(plan, profile)
+}
+
+fn normalization_arguments(
+    plan: &Plan,
+    profile: OutputProfile,
+    preserve_encoder: bool,
+) -> Result<Vec<String>> {
     if profile != OutputProfile::Matroska
         || crate::admission::frozen_demuxer(&plan.source.probe.format)? != "matroska"
         || plan.resolution.action != CleanAction::Remux
@@ -185,6 +210,21 @@ pub(super) fn invocation(plan: &Plan, profile: OutputProfile) -> Result<Vec<Stri
             format!("-filter:{position}"),
             graph,
         ]);
+        if preserve_encoder {
+            let encoder = plan.resolution.streams[position].tags.get("encoder");
+            if encoder.is_some_and(|value| {
+                value.is_empty() || value.len() > MAX_ENCODER_TAG_BYTES || value.contains('\0')
+            }) {
+                return Err(unavailable(
+                    "The selected PCM stream encoder tag cannot be retained",
+                ));
+            }
+            // FFmpeg generates a new stream encoder field during PCM encoding.
+            audio.extend([
+                format!("-metadata:s:{position}"),
+                format!("encoder={}", encoder.map_or("", String::as_str)),
+            ]);
+        }
     }
     args.splice(output..output, audio);
     Ok(args)

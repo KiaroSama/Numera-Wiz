@@ -49,6 +49,15 @@ select_job() {
     ' <<< "$jobs"
 }
 
+browser_archive_name() {
+    local name=$1
+    if [[ "$attempt" == 1 ]]; then
+        printf '%s' "$name"
+    else
+        printf '%s-%s' "$name" "$attempt"
+    fi
+}
+
 select_fixture() {
     local producer=$1 name=$2 job=$3 upload=$4 limit=${5:-131072}
     local window from until
@@ -92,7 +101,7 @@ case "$scope" in
         engine_job=$(select_job media 'Execute actual media preservation regressions' "$engine_upload")
         owner_job=$(select_job browser "Boot real shared UI in the runner's Chrome" "$owner_upload")
         first=$(select_fixture media-engine numera-hosted-engine-fixtures "$engine_job" "$engine_upload")
-        second=$(select_fixture direct-owner numera-hosted-owner-fixtures "$owner_job" "$owner_upload")
+        second=$(select_fixture direct-owner "$(browser_archive_name numera-hosted-owner-fixtures)" "$owner_job" "$owner_upload")
         first_output=engine_id
         second_output=owner_id
         ;;
@@ -101,7 +110,7 @@ case "$scope" in
         native_upload='Retain packaged native track lane results'
         browser_job=$(select_job browser "Boot real shared UI in the runner's Chrome" "$browser_upload")
         native_job=$(select_job native-ui 'Exercise the native journey on the packaged executable' "$native_upload")
-        first=$(select_fixture browser-gui numera-track-lanes-browser "$browser_job" "$browser_upload" 8388608)
+        first=$(select_fixture browser-gui "$(browser_archive_name numera-track-lanes-browser)" "$browser_job" "$browser_upload" 8388608)
         second=$(select_fixture native-gui numera-track-lanes-native "$native_job" "$native_upload" 8388608)
         first_output=browser_id
         second_output=native_id

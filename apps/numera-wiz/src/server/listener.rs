@@ -200,9 +200,14 @@ mod tests {
                 "browser".into(),
                 true,
                 async {
-                    assert!(owner.leases.lock().await.values().any(|lease| {
-                        lease.public && lease.launcher_phase == Some(LauncherPhase::Ready)
-                    }));
+                    loop {
+                        if owner.leases.lock().await.values().any(|lease| {
+                            lease.public && lease.launcher_phase == Some(LauncherPhase::Ready)
+                        }) {
+                            break;
+                        }
+                        tokio::time::sleep(Duration::from_millis(10)).await;
+                    }
                     assert!(!refuse.load(Ordering::Acquire));
                     let bytes = nw_platform::security::read_private(&target, 128).unwrap();
                     let bearer = std::str::from_utf8(&bytes).unwrap();

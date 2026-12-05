@@ -51,6 +51,12 @@ jobs:
     environment: owner-qualification
     runs-on: ubuntu-24.04
     timeout-minutes: 8
+    outputs:
+      archive_attempt: ${{ github.run_attempt }}
+      required_id: ${{ steps.capability-required.outputs.artifact-id }}
+      required_digest: ${{ steps.capability-required.outputs.artifact-digest }}
+      observed_id: ${{ steps.capability-observed.outputs.artifact-id }}
+      observed_digest: ${{ steps.capability-observed.outputs.artifact-digest }}
     steps:
       - name: Check out the exact candidate source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -134,6 +140,7 @@ jobs:
           directory: ${{ runner.temp }}/numera-protected-package-intake
 
       - name: Retain the verified hosted capability cases
+        id: capability-observed
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: numera-protected-capability-cases
@@ -142,6 +149,7 @@ jobs:
           retention-days: 30
 
       - name: Retain the required hosted capability cases
+        id: capability-required
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: numera-protected-required-capability-cases
@@ -371,6 +379,10 @@ jobs:
     needs: identify
     runs-on: ubuntu-24.04
     timeout-minutes: 15
+    outputs:
+      archive_attempt: ${{ github.run_attempt }}
+      scope_id: ${{ steps.scope.outputs.artifact-id }}
+      scope_digest: ${{ steps.scope.outputs.artifact-digest }}
     steps:
       - name: Check out the exact candidate source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -385,6 +397,7 @@ jobs:
           cargo run --locked -p xtask -- release-source-obligations
 
       - name: Retain required source coverage for qualification
+        id: scope
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: numera-release-source-obligations
@@ -555,6 +568,10 @@ jobs:
     needs: identify
     runs-on: ubuntu-24.04
     timeout-minutes: 8
+    outputs:
+      archive_attempt: ${{ github.run_attempt }}
+      cases_id: ${{ steps.transfer-cases.outputs.artifact-id }}
+      cases_digest: ${{ steps.transfer-cases.outputs.artifact-digest }}
     steps:
       - name: Check out the exact candidate source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -599,6 +616,7 @@ jobs:
           if-no-files-found: error
           retention-days: 30
       - name: Retain partial artifact transfer case inputs
+        id: transfer-cases
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: numera-hosted-artifact-transfer-cases
@@ -709,5 +727,30 @@ jobs:
         with:
           name: numera-hosted-command-discovery
           path: ${{ runner.temp }}/numera-command-discovery/observed-command-discovery.json
+          if-no-files-found: error
+          retention-days: 30
+
+  partial-case-assembly:
+    needs: [identify, source-obligations, protected-package-intake, hosted-artifact-transfer]
+    if: ${{ !cancelled() && needs.identify.result == 'success' && needs.source-obligations.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - name: Check out the exact candidate source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Assemble available typed case pairs
+        uses: ./.github/actions/partial-qualification-assembly
+        with:
+          directory: ${{ runner.temp }}/numera-partial-case-assembly
+          candidate-run-id: ${{ inputs.candidate_run_id }}
+          producer-context: ${{ toJSON(needs) }}
+      - name: Retain the partial case assembly
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: numera-candidate-partial-case-assembly
+          path: ${{ runner.temp }}/numera-partial-case-assembly/partial-candidate-case-assembly.json
           if-no-files-found: error
           retention-days: 30

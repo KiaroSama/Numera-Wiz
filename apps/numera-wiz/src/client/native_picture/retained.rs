@@ -24,12 +24,16 @@ impl NativeClient {
         ctx: &eframe::egui::Context,
     ) -> Result<()> {
         let selection: ProgramSegmentInput = commands::parse(capture.params.clone())?;
+        selection
+            .resolution
+            .validate_program_preview(selection.range, frame_rate)?;
+        let (width, height) = selection.resolution.dimensions();
         let profile = NativePreviewProfile {
-            generation: 1,
+            generation: mailbox.generation(),
             range: selection.range,
             frame_rate,
-            width: 320,
-            height: 180,
+            width,
+            height,
             audio,
         };
         let control = Arc::new(SaveControl::default());
@@ -170,8 +174,8 @@ async fn present(
                 return Ok::<_, anyhow::Error>(());
             }
             ensure!(
-                mailbox.display_allowed(),
-                "Program playback authority expired"
+                frame.generation == mailbox.generation() && mailbox.display_allowed(),
+                "Program playback generation or authority changed"
             );
             mailbox.publish(NativePictureFrame {
                 width: profile.width as usize,

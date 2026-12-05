@@ -5,7 +5,7 @@ use crate::{Engine, admission, blocking, preservation};
 use nw_domain::{
     DomainError, Result,
     mux::StreamKind,
-    preview::{MAX_SOURCE_SEGMENT_BYTES, MAX_SOURCE_SEGMENT_FRAGMENTS},
+    preview::{MAX_SOURCE_SEGMENT_BYTES, MAX_SOURCE_SEGMENT_FRAGMENTS, ProgramPreviewResolution},
     records::Asset,
 };
 use nw_platform::{files::SourceStamp, process};
@@ -149,7 +149,11 @@ fn child(mut siblings: &[u8], kind: [u8; 4]) -> Result<&[u8]> {
     selected.ok_or_else(|| invalid("Missing preview MP4 box"))
 }
 
-fn codec_list(mut movie: &[u8], sound_expected: bool) -> Result<String> {
+fn codec_list(
+    mut movie: &[u8],
+    sound_expected: bool,
+    expected_raster: Option<(u32, u32)>,
+) -> Result<String> {
     let mut video = None;
     let mut audio = false;
     while let Some(node) = take_box(&mut movie)? {
@@ -176,6 +180,15 @@ fn codec_list(mut movie: &[u8], sound_expected: bool) -> Result<String> {
                     .payload
                     .get(78..)
                     .ok_or_else(|| invalid("Incomplete AVC sample entry"))?;
+                if let Some(expected) = expected_raster {
+                    let width = u16::from_be_bytes([sample.payload[24], sample.payload[25]]);
+                    let height = u16::from_be_bytes([sample.payload[26], sample.payload[27]]);
+                    if (u32::from(width), u32::from(height)) != expected {
+                        return Err(invalid(
+                            "Program MP4 raster differs from the selected preview",
+                        ));
+                    }
+                }
                 let avc = child(extensions, *b"avcC")?;
                 let config = avc
                     .first_chunk::<7>()
@@ -207,12 +220,13 @@ fn verify_initialization(
     file: &BoxRef<'_>,
     movie: &BoxRef<'_>,
     sound_expected: bool,
+    expected_raster: Option<(u32, u32)>,
 ) -> Result<String> {
     if file.kind != *b"ftyp" || file.payload.len() < 8 || movie.kind != *b"moov" {
         return Err(invalid("Preview MP4 initialization requires ftyp and moov"));
     }
     child(movie.payload, *b"mvex")?;
-    codec_list(movie.payload, sound_expected)
+    codec_list(movie.payload, sound_expected, expected_raster)
 }
 
 fn verify_fragment(fragment: &BoxRef<'_>, media: &BoxRef<'_>, ordinal: u32) -> Result<()> {
@@ -235,6 +249,21 @@ fn verify_fragment(fragment: &BoxRef<'_>, media: &BoxRef<'_>, ordinal: u32) -> R
 
 impl BrowserSegment {
     pub fn verify(bytes: Vec<u8>, sound_expected: bool) -> Result<Self> {
+        Self::verify_with_raster(bytes, sound_expected, None)
+    }
+
+    pub(super) fn verify_program(
+        bytes: Vec<u8>,
+        resolution: ProgramPreviewResolution,
+    ) -> Result<Self> {
+        Self::verify_with_raster(bytes, true, Some(resolution.dimensions()))
+    }
+
+    fn verify_with_raster(
+        bytes: Vec<u8>,
+        sound_expected: bool,
+        expected_raster: Option<(u32, u32)>,
+    ) -> Result<Self> {
         if bytes.len() > MAX_SOURCE_SEGMENT_BYTES {
             return Err(DomainError::new(
                 "RESOURCE_LIMIT",
@@ -248,7 +277,7 @@ impl BrowserSegment {
         if initialization.len() > MAX_INIT_BYTES {
             return Err(invalid("Preview MP4 initialization exceeds 64 KiB"));
         }
-        let mime_type = verify_initialization(&file, &movie, sound_expected)?;
+        let mime_type = verify_initialization(&file, &movie, sound_expected, expected_raster)?;
         let mut fragments = Vec::new();
         while !remaining.is_empty() {
             let start = bytes.len() - remaining.len();

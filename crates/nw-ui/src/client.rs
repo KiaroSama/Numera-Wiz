@@ -19,6 +19,7 @@ pub trait CommandClient: Send + Sync {
         &self,
         segment: nw_domain::preview::SegmentPlayback,
         label: &'static str,
+        program_resolution: Option<nw_domain::preview::ProgramPreviewResolution>,
     );
     #[cfg(target_arch = "wasm32")]
     fn open_browser_program(&self, request: nw_domain::preview::ProgramPlaybackRequest);

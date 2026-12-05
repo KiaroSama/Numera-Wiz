@@ -1,7 +1,68 @@
 //! Show the program monitor and retained preview controls.
 use super::*;
+use nw_domain::{
+    preview::{ProgramPreviewResolution, ProgramSegmentInput},
+    projects::{EntityId, Revision},
+};
 
 impl WizApp {
+    pub(in crate::projects) fn prepare_program_selection(
+        &self,
+        group: &Group,
+        sequence: &str,
+        range: TimeRange,
+    ) -> Result<ProgramSegmentInput, String> {
+        let rate = group
+            .sequence
+            .as_ref()
+            .ok_or("Select a sequence")?
+            .settings
+            .frame_rate;
+        let resolution = self.projects.forms.program_resolution;
+        resolution
+            .validate_program_preview(range, rate)
+            .map_err(|error| error.message)?;
+        Ok(ProgramSegmentInput {
+            sequence_id: EntityId::parse(sequence).map_err(|error| error.message)?,
+            revision: Revision::parse(&group.key.revision).map_err(|error| error.message)?,
+            range,
+            resolution,
+        })
+    }
+
+    pub(in crate::projects) fn set_program_resolution(
+        &mut self,
+        resolution: ProgramPreviewResolution,
+    ) {
+        if self.projects.forms.program_resolution != resolution {
+            self.stop_project_playback();
+            self.projects.forms.program_resolution = resolution;
+        }
+    }
+
+    fn program_resolution_control(&mut self, ui: &mut egui::Ui) {
+        let label = |value| match value {
+            ProgramPreviewResolution::Compact => "Compact (320 × 180)",
+            ProgramPreviewResolution::Hd720p => "720p (1280 × 720)",
+        };
+        let mut resolution = self.projects.forms.program_resolution;
+        egui::ComboBox::from_id_salt("program-preview-resolution")
+            .selected_text(label(resolution))
+            .show_ui(ui, |ui| {
+                for profile in [
+                    ProgramPreviewResolution::Compact,
+                    ProgramPreviewResolution::Hd720p,
+                ] {
+                    ui.selectable_value(&mut resolution, profile, label(profile));
+                }
+            })
+            .response
+            .on_hover_text(
+                "Program preview resolution. 720p supports up to two seconds at up to 30 fps.",
+            );
+        self.set_program_resolution(resolution);
+    }
+
     #[cfg(not(target_arch = "wasm32"))]
     pub(in crate::projects) fn prepare_raw_native_picture(
         &self,
@@ -17,7 +78,7 @@ impl WizApp {
     > {
         use nw_domain::{
             preview::{native_wire::OpenRequest, program_window},
-            projects::{EntityId, ProjectId, Revision},
+            projects::ProjectId,
         };
 
         let settings = &group.sequence.as_ref().ok_or("Select a sequence")?.settings;
@@ -41,19 +102,74 @@ impl WizApp {
                 .map_err(|error| error.message)?;
             (range, Some(start))
         };
+        let selection = self.prepare_program_selection(group, sequence, range)?;
+        let (width, height) = selection.resolution.dimensions();
         Ok((
             OpenRequest {
                 project_id: ProjectId::parse(group.key.project.clone())
                     .map_err(|error| error.message)?,
-                sequence_id: EntityId::parse(sequence).map_err(|error| error.message)?,
-                revision: Revision::parse(&group.key.revision).map_err(|error| error.message)?,
+                sequence_id: selection.sequence_id,
+                revision: selection.revision,
                 range,
-                width: 320,
-                height: 180,
+                width,
+                height,
                 audio,
             },
             start,
         ))
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(in crate::projects) fn start_retained_native_picture(
+        &mut self,
+        group: &Group,
+        sequence: &str,
+        ctx: &egui::Context,
+    ) {
+        let Some(settings) = group.sequence.as_ref().map(|sequence| &sequence.settings) else {
+            return;
+        };
+        let audio = self.projects.forms.native_preview_sound;
+        let frame_rate = settings.frame_rate;
+        if let Err(error) = nw_domain::preview::program_delivery::validate_native_monitor_timing(
+            group.view.range,
+            frame_rate,
+        ) {
+            self.error = Some(error.message);
+            return;
+        }
+        let project = ProjectRef {
+            id: group.key.project.clone(),
+            expected_revision: None,
+        };
+        let selection = match self.prepare_program_selection(group, sequence, group.view.range) {
+            Ok(selection) => selection,
+            Err(problem) => {
+                self.error = Some(problem);
+                return;
+            }
+        };
+        let (width, height) = selection.resolution.dimensions();
+        let Some(capture) = self.new_request(
+            nw_domain::preview::PROGRAM_PLAYBACK_COMMAND,
+            json!(selection),
+            Some(project),
+        ) else {
+            return;
+        };
+        self.stop_project_playback();
+        let mailbox = crate::NativePictureMailbox::for_generation(self.projects.program_generation);
+        mailbox.set_display_deadline(std::time::Instant::now());
+        self.client
+            .play_retained_program(capture, frame_rate, audio, mailbox.clone(), ctx.clone());
+        self.projects.preview_frame = None;
+        self.projects.native_picture = Some(NativePictureView {
+            mailbox,
+            requested_time: None,
+            dimensions: (width as usize, height as usize),
+            picture: None,
+            active: true,
+        });
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -88,58 +204,24 @@ impl WizApp {
             .add_enabled(idle && !playing, egui::Button::new("Play visible range"))
             .clicked();
         if playing && ui.button("Stop playback").clicked() {
-            self.projects.native_picture = None;
+            self.stop_project_playback();
         } else if visible && retained {
-            let Some(settings) = group.sequence.as_ref().map(|sequence| &sequence.settings) else {
-                return;
-            };
-            let audio = self.projects.forms.native_preview_sound;
-            let frame_rate = settings.frame_rate;
-            if let Err(error) = nw_domain::preview::program_delivery::validate_native_monitor_timing(
-                group.view.range,
-                frame_rate,
-            ) {
-                self.error = Some(error.message);
-                return;
-            }
-            let project = ProjectRef {
-                id: group.key.project.clone(),
-                expected_revision: None,
-            };
-            let params = json!({"sequence_id":sequence,"revision":group.key.revision,"range":group.view.range});
-            let Some(capture) = self.new_request(
-                nw_domain::preview::PROGRAM_PLAYBACK_COMMAND,
-                params,
-                Some(project),
-            ) else {
-                return;
-            };
-            let mailbox = crate::NativePictureMailbox::default();
-            mailbox.set_display_deadline(std::time::Instant::now());
-            self.client.play_retained_program(
-                capture,
-                frame_rate,
-                audio,
-                mailbox.clone(),
-                ui.ctx().clone(),
-            );
-            self.projects.preview_frame = None;
-            self.projects.native_picture = Some(NativePictureView {
-                mailbox,
-                requested_time: None,
-                picture: None,
-                active: true,
-            });
+            self.start_retained_native_picture(group, sequence, ui.ctx());
         } else if short || visible {
             match self.prepare_raw_native_picture(group, sequence, visible) {
                 Ok((request, requested_time)) => {
-                    let mailbox = crate::NativePictureMailbox::default();
+                    self.stop_project_playback();
+                    let dimensions = (request.width as usize, request.height as usize);
+                    let mailbox = crate::NativePictureMailbox::for_generation(
+                        self.projects.program_generation,
+                    );
                     self.client
                         .play_native_picture(request, mailbox.clone(), ui.ctx().clone());
                     self.projects.preview_frame = None;
                     self.projects.native_picture = Some(NativePictureView {
                         mailbox,
                         requested_time,
+                        dimensions,
                         picture: None,
                         active: true,
                     });
@@ -153,6 +235,16 @@ impl WizApp {
             }
             let (frame, outcome) = view.mailbox.take();
             if let Some(frame) = frame {
+                if (frame.width, frame.height) != view.dimensions
+                    || frame.rgba.len() != frame.width * frame.height * 4
+                {
+                    view.mailbox.cancel();
+                    view.picture = None;
+                    view.active = false;
+                    self.error =
+                        Some("Decoded Program picture differs from its selected raster".into());
+                    return;
+                }
                 let rgba = egui::ColorImage::from_rgba_unmultiplied(
                     [frame.width, frame.height],
                     &frame.rgba,
@@ -175,8 +267,12 @@ impl WizApp {
             }
             if let Some((at, texture)) = &view.picture {
                 ui.small(format!("Sequence time {} s", exact(*at)));
+                let [decoded_width, decoded_height] = texture.size();
                 let width = ui.available_width().clamp(1.0, 640.0);
-                ui.image((texture.id(), egui::vec2(width, width * 180.0 / 320.0)));
+                ui.image((
+                    texture.id(),
+                    egui::vec2(width, width * decoded_height as f32 / decoded_width as f32),
+                ));
             } else if view.active {
                 ui.small("Preparing picture...");
             }
@@ -190,8 +286,16 @@ impl WizApp {
         ui.collapsing("Timeline frame", |ui| {
             let idle = self.request_idle() && !self.projects.stale && !self.projects.source_form;
             ui.add_enabled_ui(idle, |ui| {
-                let at = &mut self.projects.forms.preview_at;
-                rational(ui, "Sequence time (seconds)", at);
+                let before = self.projects.forms.preview_at.value().ok();
+                rational(
+                    ui,
+                    "Sequence time (seconds)",
+                    &mut self.projects.forms.preview_at,
+                );
+                if self.projects.forms.preview_at.value().ok() != before {
+                    self.stop_project_playback();
+                }
+                let at = &self.projects.forms.preview_at;
                 let mut request = None;
                 ui.horizontal_wrapped(|ui| {
                     if ui.button("Decode timeline frame").clicked() {
@@ -211,11 +315,8 @@ impl WizApp {
                 });
                 match request {
                     Some(Ok(time)) => {
-                        #[cfg(not(target_arch = "wasm32"))]
-                        {
-                            self.projects.native_picture = None;
-                        }
-                        *at = ExactForm::new(
+                        self.stop_project_playback();
+                        self.projects.forms.preview_at = ExactForm::new(
                             &time.numerator().to_string(),
                             &time.denominator().to_string(),
                         );
@@ -235,25 +336,41 @@ impl WizApp {
                     None => {}
                 }
             });
+            if group.sequence.is_some() && !self.projects.source_form {
+                self.program_resolution_control(ui);
+            }
             #[cfg(not(target_arch = "wasm32"))]
             self.native_picture(ui, group, sequence, idle);
             #[cfg(target_arch = "wasm32")]
             if let Some(settings) = group.sequence.as_ref().map(|sequence| &sequence.settings)
                 && crate::web::source_segment::supported()
-                && ui.add_enabled(idle, egui::Button::new("Prepare timeline playback")).clicked()
+                && ui
+                    .add_enabled(idle, egui::Button::new("Prepare timeline playback"))
+                    .clicked()
             {
                 let window = self.projects.forms.preview_at.value().and_then(|start| {
-                    nw_domain::preview::program_window(start, settings.frame_rate, settings.sample_rate)
-                        .map_err(|error| error.message)
+                    nw_domain::preview::program_window(
+                        start,
+                        settings.frame_rate,
+                        settings.sample_rate,
+                    )
+                    .map_err(|error| error.message)
                 });
-                match window {
-                    Ok(range) => {
-                        self.client.close_browser_playback();
+                let selection =
+                    window.and_then(|range| self.prepare_program_selection(group, sequence, range));
+                match selection {
+                    Ok(selection) => {
+                        self.stop_project_playback();
                         self.query_with_project(
                             nw_domain::preview::PROGRAM_SEGMENT_COMMAND,
-                            json!({"sequence_id":sequence,"revision":group.key.revision,"range":range}),
-                            Some(ProjectRef { id: group.key.project.clone(), expected_revision: None }),
-                            self.project_action(Phase::ProgramSegment),
+                            json!(selection),
+                            Some(ProjectRef {
+                                id: group.key.project.clone(),
+                                expected_revision: None,
+                            }),
+                            self.project_action(Phase::ProgramSegment(
+                                self.projects.program_generation,
+                            )),
                             ui.ctx(),
                         );
                     }
@@ -262,15 +379,30 @@ impl WizApp {
             }
             #[cfg(target_arch = "wasm32")]
             if crate::web::source_segment::supported()
-                && ui.add_enabled(idle && group.sequence.is_some(), egui::Button::new("Play visible range")).clicked()
+                && ui
+                    .add_enabled(
+                        idle && group.sequence.is_some(),
+                        egui::Button::new("Play visible range"),
+                    )
+                    .clicked()
             {
-                let input = nw_domain::commands::parse::<nw_domain::preview::ProgramPlaybackRequest>(json!({
-                    "project_id":group.key.project,
-                    "selection":{"sequence_id":sequence,"revision":group.key.revision,"range":group.view.range},
-                }));
+                use nw_domain::{preview::ProgramPlaybackRequest, projects::ProjectId};
+                let input = self
+                    .prepare_program_selection(group, sequence, group.view.range)
+                    .and_then(|selection| {
+                        let project_id = ProjectId::parse(group.key.project.clone())
+                            .map_err(|error| error.message)?;
+                        Ok(ProgramPlaybackRequest {
+                            project_id,
+                            selection,
+                        })
+                    });
                 match input {
-                    Ok(input) => self.client.open_browser_program(input),
-                    Err(error) => self.error = Some(error.message),
+                    Ok(input) => {
+                        self.stop_project_playback();
+                        self.client.open_browser_program(input);
+                    }
+                    Err(error) => self.error = Some(error),
                 }
             }
             self.program_save_panel(ui, group, idle);

@@ -358,15 +358,15 @@ pub async fn serve_browser(
     profile: String,
     open_browser: bool,
 ) -> Result<()> {
-    serve_browser_until(
-        client,
-        port,
-        token_file,
-        profile,
-        open_browser,
-        tokio::signal::ctrl_c(),
-    )
-    .await
+    let shutdown = tokio::signal::ctrl_c();
+    tokio::pin!(shutdown);
+    // Register the handler before a caller can observe the public credential.
+    tokio::select! {
+        biased;
+        signal = &mut shutdown => return signal.map_err(Into::into),
+        _ = std::future::ready(()) => {}
+    }
+    serve_browser_until(client, port, token_file, profile, open_browser, shutdown).await
 }
 
 async fn serve_browser_until(
@@ -383,6 +383,7 @@ async fn serve_browser_until(
         );
     }
     let lease = uuid::Uuid::new_v4().to_string();
+    tokio::pin!(shutdown);
     let result = async {
         client
             .internal("internal/lease", json!({"id":lease,"public":true}))
@@ -432,15 +433,19 @@ async fn serve_browser_until(
             }
         }
         let handoff_deadline = (tokio::time::Instant::now() + PUBLIC_LAUNCHER_RETRY).min(setup_deadline);
-        if let Err(error) = settle_public_launcher_phase(
-            &client,
-            &lease,
-            listener_id,
-            LauncherPhase::Ready,
-            handoff_deadline,
-        )
-        .await
-        {
+        let ready = tokio::select! {
+            biased;
+            // A late Ready can only update an existing lease. It cannot undo release.
+            _ = &mut shutdown => return Ok(()),
+            ready = settle_public_launcher_phase(
+                &client,
+                &lease,
+                listener_id,
+                LauncherPhase::Ready,
+                handoff_deadline,
+            ) => ready,
+        };
+        if let Err(error) = ready {
             if token_file.is_some() {
                 tracing::warn!("The token file was written, but the scoped HTTP listener could not be confirmed ready.");
             }

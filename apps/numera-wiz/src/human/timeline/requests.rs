@@ -491,6 +491,7 @@ impl Timeline {
                 start,
                 end,
                 continuous,
+                resolution,
                 ..
             } => {
                 model::validate_id(&project)?;
@@ -501,6 +502,7 @@ impl Timeline {
                         start: crate::human::projects::rational(&start)?,
                         end: crate::human::projects::rational(&end)?,
                     },
+                    resolution: resolution.unwrap_or_default(),
                 };
                 input.range.validate()?;
                 let id = if continuous {

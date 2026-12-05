@@ -219,6 +219,17 @@ pub(super) async fn check_copy_and_remux(
         .unwrap();
     assert!(output_option > last_input);
     let mut historical = plan.clone();
+    let staged_encoder = historical.argv_template.len() - 9;
+    if historical.argv_template[staged_encoder..].starts_with(&[
+        "-fflags".into(),
+        "+bitexact".into(),
+        "-write_crc32".into(),
+        "0".into(),
+    ]) {
+        historical
+            .argv_template
+            .drain(staged_encoder..staged_encoder + 6);
+    }
     let global = historical
         .argv_template
         .iter()

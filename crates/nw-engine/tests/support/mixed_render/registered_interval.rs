@@ -406,10 +406,11 @@ async fn exercise_windowed_export(
     assert_eq!(expected.len(), 25 * frame_bytes);
     // The equal-rate start lies on the original stream timebase, but not on
     // a frame boundary. That case still needs the interval verifier.
-    for (rate, capture_origin, tail) in [
-        (48, Rational::new(599, 10).unwrap(), false),
-        (24, Rational::new(736_051, 12_288).unwrap(), false),
-        (24, Rational::new(89, 1).unwrap(), true),
+    for (rate, capture_origin, tail, full_stage) in [
+        (48, Rational::new(599, 10).unwrap(), false, false),
+        (24, Rational::new(736_051, 12_288).unwrap(), false, false),
+        (24, Rational::new(736_051, 12_288).unwrap(), false, true),
+        (24, Rational::new(89, 1).unwrap(), true, false),
     ] {
         let duration = Rational::new(1, 1).unwrap();
         let mut capture = previous.payload.capture.clone();
@@ -451,32 +452,93 @@ async fn exercise_windowed_export(
             deadline: TEST_DEADLINE,
             cancel: token.clone(),
         };
-        let stage = engine
-            .stage_mixed_export_original(
-                &asset,
-                SourceStamp::capture_resolved(&source_path(&source).unwrap()).unwrap(),
-                &plan,
-                limits(if tail { 16 * 1024 * 1024 } else { 512 * 1024 }),
-            )
-            .await
-            .unwrap();
-        let mut different = plan.clone();
-        different.id = id().as_str().to_owned();
-        let mismatch = engine
-            .verify_mixed_candidate(
-                &different,
-                &[&asset],
-                std::slice::from_ref(&stage),
-                limits(16 * 1024 * 1024),
-            )
-            .await;
+        let original = || SourceStamp::capture_resolved(&source_path(&source).unwrap()).unwrap();
+        assert!(Engine::mixed_export_may_stage_window(&plan, &asset).unwrap());
         if tail {
-            // The last covering picture has no successor. The same valid
-            // alternate review works with the resulting full-stage input.
-            assert_eq!(mismatch.unwrap().proof().video_frames, 24);
-            continue;
+            let stage_count = || {
+                let mut count = 0;
+                directory
+                    .for_each_entry(|path| {
+                        if path
+                            .file_name()
+                            .and_then(|name| name.to_str())
+                            .is_some_and(|name| name.starts_with(".numera-owned-mixed-input-"))
+                        {
+                            count += 1;
+                        }
+                        Ok(())
+                    })
+                    .unwrap();
+                count
+            };
+            let before = stage_count();
+            let denied = engine
+                .stage_mixed_export_original_with_budget(
+                    &asset,
+                    original(),
+                    &plan,
+                    limits(16 * 1024 * 1024),
+                    |frames| {
+                        assert_eq!(frames, None);
+                        Err(nw_domain::DomainError::new(
+                            "SCRATCH_EXHAUSTED",
+                            "The full fixture reservation was refused",
+                        ))
+                    },
+                )
+                .await
+                .err()
+                .expect("Whole-source fallback must obtain fresh admission");
+            assert_eq!(denied.code, "SCRATCH_EXHAUSTED");
+            assert_eq!(stage_count(), before);
         }
-        assert!(mismatch.is_err_and(|error| error.code == "INVALID_PLAN"));
+        let stage = if full_stage {
+            engine
+                .stage_mixed_original(
+                    &asset,
+                    original(),
+                    &plan.payload.sources,
+                    limits(16 * 1024 * 1024),
+                )
+                .await
+        } else if tail {
+            engine
+                .stage_mixed_export_original(&asset, original(), &plan, limits(16 * 1024 * 1024))
+                .await
+        } else {
+            engine
+                .stage_mixed_export_original_with_budget(
+                    &asset,
+                    original(),
+                    &plan,
+                    limits(16 * 1024 * 1024),
+                    |frames| {
+                        assert!((1..=256).contains(&frames.unwrap()));
+                        Ok(512 * 1024)
+                    },
+                )
+                .await
+        }
+        .unwrap();
+        if !full_stage {
+            let mut different = plan.clone();
+            different.id = id().as_str().to_owned();
+            let mismatch = engine
+                .verify_mixed_candidate(
+                    &different,
+                    &[&asset],
+                    std::slice::from_ref(&stage),
+                    limits(16 * 1024 * 1024),
+                )
+                .await;
+            if tail {
+                // The last covering picture has no successor. The same valid
+                // alternate review works with the resulting full-stage input.
+                assert_eq!(mismatch.unwrap().proof().video_frames, 24);
+                continue;
+            }
+            assert!(mismatch.is_err_and(|error| error.code == "INVALID_PLAN"));
+        }
 
         let candidate = engine
             .verify_mixed_candidate(

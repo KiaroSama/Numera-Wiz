@@ -334,14 +334,14 @@ pub(super) async fn run(
             json!({})
         );
         assert_eq!(manifest["suggested_name"], format!("http-{ordinal}.mkv"));
+        assert_eq!(manifest["sha256"], job["artifact"]["sha256"]);
         let resource = http
             .read_resource(rmcp::model::ReadResourceRequestParams::new(
                 manifest["manifest_uri"].as_str().unwrap(),
             ))
             .await
             .unwrap();
-        let resource = serde_json::to_value(resource).unwrap();
-        assert_eq!(resource["contents"][0]["mimeType"], "application/json");
+        assert_artifact_resource(resource, &manifest);
         let chunk = call!(
             http,
             "artifacts.read_chunk",
@@ -550,6 +550,10 @@ pub(super) async fn run(
             .await
             .unwrap();
         assert_eq!(response.status(), reqwest::StatusCode::PARTIAL_CONTENT);
+        assert_eq!(
+            response.headers()[reqwest::header::CONTENT_RANGE],
+            format!("bytes {start}-{}/{}", end - 1, fixture_bytes.len())
+        );
         assert_eq!(
             response.bytes().await.unwrap().as_ref(),
             &fixture_bytes[start..end]

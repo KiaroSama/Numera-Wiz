@@ -1,7 +1,9 @@
 //! Revalidate the authoritative project and original-file bindings for mixed work.
 use super::*;
 use crate::runtime::{
-    media_jobs::defer_publication_recovery, projects::HeldSource, scheduler::MediaDispatch,
+    media_jobs::{create_admitted_mixed_workspace, defer_publication_recovery},
+    projects::HeldSource,
+    scheduler::MediaDispatch,
 };
 use nw_domain::{
     media::{
@@ -26,7 +28,7 @@ use std::{
 mod stage_budget;
 #[cfg(test)]
 pub(in crate::runtime) use stage_budget::exercise_mixed_pcm_budget;
-use stage_budget::mixed_input_bytes;
+use stage_budget::{admit_mixed_window, mixed_input_bytes};
 
 pub(in crate::runtime) struct MixedInputs {
     pub originals: BTreeMap<String, HeldSource>,
@@ -35,7 +37,7 @@ pub(in crate::runtime) struct MixedInputs {
 
 struct MixedRun {
     accepted: nw_store::MixedExecution,
-    originals: Vec<(Asset, files::SourceStamp, u64)>,
+    originals: Vec<(Asset, files::SourceStamp, u64, bool)>,
     max_output_bytes: u64,
 }
 
@@ -285,6 +287,9 @@ impl Service {
                     "Mixed review differs from the actual runtime capture",
                 ));
             }
+            for held in inputs.originals.values() {
+                mixed_input_bytes(&held.asset, &plan.payload.sources)?;
+            }
             let id = Uuid::new_v4().to_string();
             let directory = nw_platform::security::private_directory(&self.root.join("exports"))?;
             let parent = files::DirectoryStamp::capture_resolved(&directory)?;
@@ -475,13 +480,12 @@ impl Service {
             })?;
             stamp.require_object(&original.native_object)?;
             let limit = mixed_input_bytes(&asset, &accepted.plan.payload.sources)?;
-            disk = disk.checked_add(limit).ok_or_else(|| {
-                DomainError::new(
-                    "RESOURCE_LIMIT",
-                    "Mixed scratch reservation exceeds its integer range",
-                )
-            })?;
-            originals.insert(asset.id.clone(), (asset, stamp, limit));
+            let may_window =
+                nw_engine::Engine::mixed_export_may_stage_window(&accepted.plan, &asset)?;
+            if !may_window {
+                disk = stage_budget::mixed_space_bytes(disk, limit)?;
+            }
+            originals.insert(asset.id.clone(), (asset, stamp, limit, may_window));
         }
         self.store.require_media_space(parent, disk)?;
         Ok((
@@ -529,14 +533,31 @@ impl Service {
                 .advance_mixed_job(id, MediaJobState::Preparing, None)?;
             ready
         };
-        let scratch = destination
-            .path()
-            .join(format!(".numera-job-{}", Uuid::new_v4()));
-        self.store.journal_mixed_workspace(id, &scratch)?;
-        let path = nw_platform::security::private_directory(&scratch)?;
-        destination.revalidate()?;
-        let workspace = files::DirectoryStamp::capture_resolved(&path)?;
-        Ok(ControlFlow::Continue((run, workspace)))
+        Ok(ControlFlow::Continue((run, destination)))
+    }
+
+    async fn start_mixed_run(
+        self: &Arc<Self>,
+        id: &str,
+        destination: files::DirectoryStamp,
+    ) -> Result<files::DirectoryStamp> {
+        let service = self.clone();
+        let job_id = id.to_owned();
+        tokio::task::spawn_blocking(move || {
+            let _guard = service.mutation.lock().map_err(|_| lock_error())?;
+            let scratch = destination
+                .path()
+                .join(format!(".numera-job-{}", Uuid::new_v4()));
+            create_admitted_mixed_workspace(&destination, &scratch, || {
+                service.store.journal_mixed_workspace(&job_id, &scratch)?;
+                service
+                    .store
+                    .advance_mixed_job(&job_id, MediaJobState::Running, None)?;
+                Ok(())
+            })
+        })
+        .await
+        .map_err(|error| DomainError::new("WORKER_FAILED", error.to_string()))?
     }
 
     async fn advance_mixed_run(self: &Arc<Self>, id: &str, state: MediaJobState) -> Result<()> {
@@ -570,12 +591,13 @@ impl Service {
                 originals,
                 max_output_bytes,
             },
-            workspace,
+            destination,
         ) = match preparation {
             ControlFlow::Continue(run) => run,
             ControlFlow::Break(outcome) => return Ok(outcome),
         };
         let engine = self.engine()?;
+        let workspace = self.start_mixed_run(id, destination).await?;
         let render_limit = Duration::from_secs(u64::from(execution::MEDIA_RENDER_TIMEOUT_SECONDS));
         let limits = |max_bytes| {
             let deadline = render_limit
@@ -594,15 +616,33 @@ impl Service {
                 cancel: cancel.clone(),
             })
         };
-        self.advance_mixed_run(id, MediaJobState::Running).await?;
         let mut staged = Vec::new();
         let mut assets = Vec::new();
-        for (asset, stamp, limit) in originals {
-            staged.push(
+        for (asset, stamp, limit, may_window) in originals {
+            let stage = if may_window {
+                engine
+                    .stage_mixed_export_original_with_budget(
+                        &asset,
+                        stamp,
+                        &accepted.plan,
+                        limits(limit)?,
+                        |frames| {
+                            admit_mixed_window(
+                                &self.store,
+                                workspace.path(),
+                                max_output_bytes,
+                                limit,
+                                frames,
+                            )
+                        },
+                    )
+                    .await?
+            } else {
                 engine
                     .stage_mixed_export_original(&asset, stamp, &accepted.plan, limits(limit)?)
-                    .await?,
-            );
+                    .await?
+            };
+            staged.push(stage);
             assets.push(asset);
         }
         let borrowed = assets.iter().collect::<Vec<_>>();
@@ -702,7 +742,7 @@ impl Service {
         if job.has_uncertain_process_lifetime() {
             self.quarantine_execution();
         } else if job.state == MediaJobState::Publishing {
-            self.reconcile_mixed_job(job)?;
+            self.retain_cold_mixed_publication(&job.id, self.reconcile_mixed_job(job))?;
         } else if !job.state.terminal() && job.state != MediaJobState::Queued {
             // Current cancellation can finish from Preparing without writing
             // Cancelling. Older rows in Cancelling have no launch witness.

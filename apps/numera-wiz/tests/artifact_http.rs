@@ -22,6 +22,25 @@ use tokio_util::sync::CancellationToken;
 mod evidence;
 use evidence::RetainLogs;
 
+#[path = "artifact_http/transfer_barrier.rs"]
+mod transfer_barrier;
+use transfer_barrier::TransferBarrier;
+
+const WAIT_FOR_CLIENT: &str = r#"
+import os
+import subprocess
+import sys
+
+child = subprocess.Popen(sys.argv[2:], stdin=subprocess.DEVNULL)
+pid, status, usage = os.wait4(child.pid, 0)
+if pid != child.pid or usage.ru_maxrss <= 0:
+    raise SystemExit(125)
+child.returncode = os.waitstatus_to_exitcode(status)
+with open(sys.argv[1], "x", encoding="ascii") as measurement:
+    measurement.write(f"{usage.ru_maxrss}\n")
+raise SystemExit(child.returncode if child.returncode >= 0 else 128 - child.returncode)
+"#;
+
 async fn owner_pid(root: &Path) -> u64 {
     let record: Value = serde_json::from_slice(
         &nw_platform::security::read_private(&root.join("runtime/owner.json"), 16384).unwrap(),
@@ -93,7 +112,17 @@ async fn incomplete_after_revocation(
     mut response: reqwest::Response,
     first: usize,
     total: u64,
+    root: &Path,
+    expected_code: &str,
 ) -> u64 {
+    let transfer = response.headers()["x-numera-transfer-id"]
+        .to_str()
+        .unwrap()
+        .to_owned();
+    assert_eq!(
+        uuid::Uuid::parse_str(&transfer).unwrap().to_string(),
+        transfer
+    );
     let mut delivered = first as u64;
     let mut interrupted = false;
     tokio::time::timeout(Duration::from_secs(20), async {
@@ -103,7 +132,11 @@ async fn incomplete_after_revocation(
                     delivered += bytes.len() as u64;
                 }
                 Ok(None) => break,
-                Err(_) => {
+                Err(error) => {
+                    assert!(
+                        !error.is_timeout(),
+                        "Client timeout is not a revocation result"
+                    );
                     interrupted = true;
                     break;
                 }
@@ -116,7 +149,27 @@ async fn incomplete_after_revocation(
         interrupted && delivered < total,
         "Revocation must end the body before its advertised complete length; already delivered bytes remain delivered"
     );
-    delivered
+    let log = root.join("logs/owner.jsonl");
+    let started = Instant::now();
+    loop {
+        let data = nw_platform::security::read_private(&log, 2 * 1024 * 1024 + 1024).unwrap();
+        let matching = data.split(|byte| *byte == b'\n').any(|line| {
+            serde_json::from_slice::<Value>(line).is_ok_and(|record| {
+                record["target"] == "numera_wiz::server::artifact_delivery"
+                    && record["fields"]["message"] == "Artifact HTTP body authority refused"
+                    && record["fields"]["transfer_id"].as_str() == Some(transfer.as_str())
+                    && record["fields"]["code"].as_str() == Some(expected_code)
+            })
+        });
+        if matching {
+            return delivered;
+        }
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "Interrupted transfer lacks its exact owner authority diagnostic"
+        );
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
 }
 #[tokio::test]
 #[ignore = "Hosted real media owner and authenticated large HTTP transfer"]
@@ -243,8 +296,22 @@ async fn journey() {
     // A fresh CLI adapter with only this job's read grant saves through its private
     // authenticated byte route; it has no general read/write root permission.
     let client_output = media.directory.path().join("large-client-copy.mkv");
-    let mut saving = cli
-        .command()
+    let final_usage = media.directory.path().join("client-final-usage.txt");
+    let cli_command = cli.command();
+    let admitted = cli_command.as_std();
+    let started = Instant::now();
+    let saving = tokio::process::Command::new("/usr/bin/timeout")
+        .args([
+            "--kill-after=3s",
+            "95s",
+            "/usr/bin/python3",
+            "-B",
+            "-c",
+            WAIT_FOR_CLIENT,
+        ])
+        .arg(&final_usage)
+        .arg(admitted.get_program())
+        .args(admitted.get_args())
         .args([
             "--access-profile",
             "download-reader",
@@ -263,32 +330,16 @@ async fn journey() {
         .kill_on_drop(true)
         .spawn()
         .unwrap();
-    let client_pid = saving.id().unwrap() as u64;
-    let mut client_copy_peak_kib = 0u64;
-    let started = Instant::now();
-    loop {
-        if let Ok(status) = std::fs::read_to_string(format!("/proc/{client_pid}/status"))
-            && let Some(high) = status.lines().find_map(|line| {
-                line.strip_prefix("VmHWM:")?
-                    .split_whitespace()
-                    .next()?
-                    .parse::<u64>()
-                    .ok()
-            })
-        {
-            client_copy_peak_kib = client_copy_peak_kib.max(high);
-        }
-        if saving.try_wait().unwrap().is_some() {
-            break;
-        }
-        assert!(
-            started.elapsed() < Duration::from_secs(100),
-            "Actual bounded client copy did not finish"
-        );
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
+    let saved = tokio::time::timeout(Duration::from_secs(100), saving.wait_with_output())
+        .await
+        .expect("Actual bounded client copy did not finish")
+        .unwrap();
     let client_copy_elapsed_ms = started.elapsed().as_millis().to_string();
-    let saved = saving.wait_with_output().await.unwrap();
+    let client_copy_peak_kib: u64 = std::fs::read_to_string(final_usage)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
     assert!(
         saved.status.success(),
         "Actual scoped client artifact save failed"
@@ -321,7 +372,7 @@ async fn journey() {
         "schema_version":1, "status":"full_client_copy_passed",
         "source":std::env::var("NW_SOURCE_SHA").or_else(|_| std::env::var("GITHUB_SHA")).ok(), "artifact_id":artifact_id,
         "bytes":client_identity.bytes, "sha256":client_identity.sha256,
-        "client_peak_kib":client_copy_peak_kib,"selected_client_ceiling_kib":131072,
+        "client_peak_kib":client_copy_peak_kib,"client_peak_measurement":"linux_wait4_ru_maxrss_kib","selected_client_ceiling_kib":131072,
         "elapsed_ms":client_copy_elapsed_ms,
         "profile":"job read only; no general filesystem roots",
         "not_qualified":["later cancellation/revocation assertions", "other platforms/packages", "aggregate R20"]
@@ -333,6 +384,7 @@ async fn journey() {
     .unwrap();
     println!("NW_CLIENT_COPY_REPORT:{client_checkpoint}");
     let cancelled_output = media.directory.path().join("cancelled-client-copy.mkv");
+    let barrier = TransferBarrier::start(&cli.data, &artifact_id).await;
     let mut cancelling = cli
         .command()
         .args([
@@ -371,7 +423,7 @@ async fn journey() {
             .filter_map(Result::ok)
             .filter_map(|entry| entry.metadata().ok())
             .any(|meta| meta.is_file() && meta.len() > 0 && meta.len() < total);
-        if partial {
+        if partial && barrier.is_holding() {
             break;
         }
         assert!(
@@ -424,6 +476,7 @@ async fn journey() {
         .unwrap();
     assert!(!cancelled.status.success());
     let cancelled_receipt: Value = serde_json::from_slice(&cancelled.stdout).unwrap();
+    barrier.stop();
     assert_eq!(cancelled_receipt["error"]["code"], "CANCELLED");
     assert!(!cancelled_output.exists());
     assert!(
@@ -535,7 +588,8 @@ async fn journey() {
         .await["ok"],
         true
     );
-    let job_revoked_bytes = incomplete_after_revocation(interrupted, first, total).await;
+    let job_revoked_bytes =
+        incomplete_after_revocation(interrupted, first, total, &cli.data, "OBJECT_NOT_FOUND").await;
     cleaned_index(&workspace, &output).await;
     assert_eq!(
         client
@@ -597,7 +651,14 @@ async fn journey() {
         ])
         .await;
     assert_eq!(status, 0, "{revoked}");
-    let credential_revoked_bytes = incomplete_after_revocation(interrupted, first, total).await;
+    let credential_revoked_bytes = incomplete_after_revocation(
+        interrupted,
+        first,
+        total,
+        &cli.data,
+        "AUTHENTICATION_REQUIRED",
+    )
+    .await;
     cleaned_index(&workspace, &output).await;
     assert_eq!(
         client

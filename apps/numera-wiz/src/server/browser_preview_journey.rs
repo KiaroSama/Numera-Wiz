@@ -3,6 +3,8 @@
 mod cli;
 #[path = "browser_preview_journey/fractional.rs"]
 mod fractional;
+#[path = "browser_preview_journey/hd.rs"]
+mod hd;
 #[path = "../../../../test-support/hosted_fixture_receipt.rs"]
 mod hosted_fixture_receipt;
 #[path = "browser_preview_journey/native_decode.rs"]
@@ -54,7 +56,7 @@ function waiting(video, name, start) {
         const image = canvas.getContext('2d', {willReadFrequently: true});
         image.drawImage(video, 0, 0);
         finish({ok: true, duration: video.duration, at: video.currentTime,
-            pixel: Array.from(image.getImageData(160, 90, 1, 1).data)});
+            width: video.videoWidth, height: video.videoHeight, pixel: Array.from(image.getImageData(160, 90, 1, 1).data)});
     } finally {
         video.removeAttribute('src');
         video.load();
@@ -661,6 +663,15 @@ pub(super) async fn run(client: &reqwest::Client, base: &str, route: &str, evide
     )
     .unwrap();
     straight_alpha::verify(client, &fixture, bearer, &program, evidence).await;
+    hd::verify(
+        client,
+        (base, route),
+        &fixture,
+        (&browser, &scope, bearer),
+        Path::new(&components),
+        evidence,
+    )
+    .await;
 }
 
 struct ProgramFixture {

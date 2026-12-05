@@ -82,6 +82,12 @@ impl WizApp {
             }) {
                 return;
             }
+            #[cfg(any(target_arch = "wasm32", test))]
+            if self.obsolete_program_response(received.action) {
+                self.waiting = false;
+                self.pending = None;
+                return;
+            }
             if received.action == Action::CommandCredential {
                 self.waiting = false;
                 self.pending = None;

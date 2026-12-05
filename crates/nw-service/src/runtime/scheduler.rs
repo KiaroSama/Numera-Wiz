@@ -364,9 +364,23 @@ fn exercise_confirmed_publication_deferred_write(service: &Service) {
         &service.root.join("publication recovery fixture"),
     )
     .unwrap();
+    let workspace = directory.join(format!(".numera-job-{id}"));
+    let destination = files::DirectoryStamp::capture_resolved(&directory).unwrap();
+    let cancelled =
+        super::media_jobs::create_admitted_mixed_workspace(&destination, &workspace, || {
+            Err(DomainError::new("CANCELLED", "No render was admitted"))
+        })
+        .err()
+        .unwrap();
+    assert_eq!(cancelled.code, "CANCELLED");
+    assert!(!workspace.exists());
     let staging =
-        nw_platform::security::private_directory(&directory.join(format!(".numera-job-{id}")))
-            .unwrap();
+        super::media_jobs::create_admitted_mixed_workspace(&destination, &workspace, || {
+            assert!(!workspace.exists());
+            Ok(())
+        })
+        .unwrap();
+    let staging = staging.path();
     let proof = staging.join(format!(".numera-proof-{id}"));
     let output = directory.join("output.mkv");
     let parent = files::DirectoryStamp::capture_resolved(&directory)
@@ -396,6 +410,7 @@ fn exercise_confirmed_publication_deferred_write(service: &Service) {
         .unwrap_err();
     assert_eq!(unknown.code, "PUBLICATION_BUSY");
     assert!(unknown.retryable);
+    settlement::exercise_cold_publication_admission(service, &id, unknown);
     drop(claim);
 
     let error = service
@@ -661,6 +676,22 @@ pub(super) async fn exercise_uncertain_cancellation() {
         .record_mixed_publication(|_| Ok(()))
         .await
         .unwrap();
+    {
+        let guard = service.mutation.lock().unwrap();
+        let failed = super::media_jobs::publication_bookkeeping("V1 bookkeeping failed", || {
+            panic!("Injected V1 bookkeeping unwind")
+        })
+        .unwrap_err();
+        assert_eq!(failed.code, "WORKER_FAILED");
+        assert!(!process_lifetime_uncertain(&failed));
+        let returned = super::media_jobs::publication_bookkeeping("V1 bookkeeping failed", || {
+            Err(DomainError::new("STORAGE_ERROR", "Retained V1 store error"))
+        })
+        .unwrap_err();
+        assert_eq!(returned.code, "STORAGE_ERROR");
+        drop(guard);
+        assert!(service.mutation.lock().is_ok());
+    }
     exercise_confirmed_publication_deferred_write(&service);
     super::media::exercise_mixed_pcm_budget();
     settlement::exercise_joined_retry_custody(&service).await;

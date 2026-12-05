@@ -17,8 +17,15 @@ impl CommandClient for BrowserClient {
         &self,
         segment: nw_domain::preview::SegmentPlayback,
         label: &'static str,
+        program_resolution: Option<nw_domain::preview::ProgramPreviewResolution>,
     ) {
-        source_segment::open(&self.origin, &self.bearer, segment, label);
+        source_segment::open(
+            &self.origin,
+            &self.bearer,
+            segment,
+            label,
+            program_resolution,
+        );
     }
 
     fn open_browser_program(&self, request: nw_domain::preview::ProgramPlaybackRequest) {

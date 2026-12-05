@@ -41,6 +41,20 @@ async fn launch_token(child: &mut Child, delivery: &Path) -> Result<String> {
                         && credential.bytes().all(|byte| byte.is_ascii_hexdigit()),
                     "Launcher credential format was invalid"
                 );
+                let pid = child
+                    .id()
+                    .context("The public launcher no longer has a PID")?;
+                let status = std::fs::read_to_string(format!("/proc/{pid}/status"))?;
+                let caught = status
+                    .lines()
+                    .find_map(|line| line.strip_prefix("SigCgt:"))
+                    .context("Missing the launcher caught-signal mask")?;
+                let caught = u64::from_str_radix(caught.trim(), 16)?;
+                // Linux uses bit 1 for SIGINT, signal number 2.
+                ensure!(
+                    caught & 0b10 != 0,
+                    "The public launcher has no SIGINT handler"
+                );
                 return Ok(credential);
             }
             tokio::time::sleep(Duration::from_millis(50)).await;
@@ -76,7 +90,7 @@ async fn stop(child: &mut Child) -> Result<()> {
     let status = tokio::time::timeout(Duration::from_secs(8), child.wait()).await??;
     ensure!(
         status.success(),
-        "The public launcher did not close gracefully"
+        "The public launcher did not close gracefully: {status}"
     );
     Ok(())
 }

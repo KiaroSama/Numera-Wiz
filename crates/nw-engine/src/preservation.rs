@@ -49,6 +49,15 @@ struct StreamDigest {
 }
 
 impl StreamDigest {
+    fn same_normalized_pcm_extent(&self, other: &Self) -> bool {
+        self.bytes > 0
+            && self.bytes == other.bytes
+            && self
+                .first
+                .zip(other.first)
+                .is_some_and(|(original, output)| original.0 == output.0)
+    }
+
     fn same_complete_presentation(&self, other: &Self) -> bool {
         !self.missing_presentation
             && !other.missing_presentation
@@ -638,11 +647,9 @@ pub(super) async fn verify(
                 .iter()
                 .any(|track| track.request.stream_index == stream.index)
         {
-            let samples_match = left.zip(right).is_some_and(|(left, right)| {
-                left.bytes > 0
-                    && left.bytes == right.bytes
-                    && left.first.map(|v| v.0) == right.first.map(|v| v.0)
-            });
+            let samples_match = left
+                .zip(right)
+                .is_some_and(|(left, right)| left.same_normalized_pcm_extent(right));
             if !samples_match {
                 return Err(invalid(
                     "Normalized PCM sample count or start differs from the original",
@@ -739,6 +746,19 @@ mod tests {
 
     #[test]
     fn packet_clock_comparison_uses_exact_rationals() {
+        let mut source = StreamDigest {
+            bytes: 4,
+            ..Default::default()
+        };
+        let mut output = StreamDigest {
+            bytes: 4,
+            ..Default::default()
+        };
+        assert!(!source.same_normalized_pcm_extent(&output));
+        source.first = Some((Rational::ZERO, false));
+        assert!(!source.same_normalized_pcm_extent(&output));
+        output.first = Some((Rational::ZERO, true));
+        assert!(source.same_normalized_pcm_extent(&output));
         assert_eq!(
             timestamp(&json!(9000), Rational::new(1, 90000).unwrap()).unwrap(),
             timestamp(&json!(100), Rational::new(1, 1000).unwrap()).unwrap()

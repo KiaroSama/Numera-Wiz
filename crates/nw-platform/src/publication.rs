@@ -74,6 +74,39 @@ impl RetainedStaging {
         std::fs::remove_file(&self.path).map_err(io_error)?;
         Ok(())
     }
+    /// Remove the exact payload of a settled failure and its empty reviewed workspace.
+    pub fn remove_failed_workspace(
+        self,
+        parent: &DirectoryStamp,
+        workspace: DirectoryStamp,
+    ) -> Result<()> {
+        let path = workspace.path().to_owned();
+        let name = filename(&path)?;
+        if path.parent() != Some(parent.path()) || self.directory.path() != path {
+            return Err(DomainError::new(
+                "TARGET_CHANGED",
+                "Failed staging is outside its original output parent",
+            ));
+        }
+        parent.revalidate()?;
+        self.directory
+            .require_object(&workspace.object_identity()?)?;
+        self.remove_owned_name()?;
+        workspace.revalidate()?;
+        parent.revalidate()?;
+        // Windows denies removal while our directory handle remains open.
+        drop(workspace);
+        #[cfg(unix)]
+        {
+            rustix::fs::unlinkat(parent.held_file(), name, rustix::fs::AtFlags::REMOVEDIR)
+                .map_err(io_error)
+        }
+        #[cfg(not(unix))]
+        {
+            std::fs::remove_dir(parent.path().join(name)).map_err(io_error)
+        }
+    }
+
     fn revalidate(&self) -> Result<()> {
         self.directory.revalidate()?;
         if native_object(&self.file)? != self.object
@@ -277,6 +310,30 @@ mod tests {
             "OUTPUT_COLLISION"
         );
         assert!(directory.is_dir());
+        for extra_entry in [false, true] {
+            let failed = root.join(format!("failed-standalone-{extra_entry}"));
+            std::fs::create_dir(&failed).unwrap();
+            let workspace = DirectoryStamp::capture_resolved(&failed).unwrap();
+            let payload = retained(&failed);
+            let payload_path = payload.path().to_owned();
+            let unrelated = failed.join("unrelated");
+            if extra_entry {
+                std::fs::write(&unrelated, b"not an owned staging payload").unwrap();
+                assert!(payload.remove_failed_workspace(&parent, workspace).is_err());
+                assert_eq!(
+                    std::fs::read(unrelated).unwrap(),
+                    b"not an owned staging payload"
+                );
+            } else {
+                payload.remove_failed_workspace(&parent, workspace).unwrap();
+                assert!(!failed.exists());
+            }
+            assert!(!payload_path.exists());
+            assert_eq!(
+                std::fs::read(&output).unwrap(),
+                b"independently verified bytes"
+            );
+        }
         crate::generation_restoration::exercise_restoration_primitives();
         #[cfg(any(target_os = "linux", windows))]
         reviewed::tests::exercise_reviewed_replacement();

@@ -1,4 +1,4 @@
-//! Exact canonical encoder tags for the marked generic Matroska staging route.
+//! Exact canonical encoder tags for reviewed Matroska staging.
 use crate::{admission, muxing::expected_container_tags, output_profile::OutputProfile};
 use nw_domain::{
     DomainError, Result,
@@ -16,7 +16,7 @@ use tokio_util::sync::CancellationToken;
 const PLACEHOLDER: &str = "nwencod";
 const WIRE_PLACEHOLDER: &[u8; 7] = b"NWENCOD";
 const ENCODER: &[u8; 7] = b"ENCODER";
-const MAX_VALUE: usize = 4096;
+pub(super) const MAX_ENCODER_TAG_BYTES: usize = 4096;
 const MAX_TAG_BYTES: u64 = 16 * 1024 * 1024;
 const MAX_ELEMENTS: u32 = 65_536;
 
@@ -33,25 +33,15 @@ impl Recipe {
         {
             return None;
         }
-        let value = resolution
-            .chapter_import
-            .as_ref()
-            .and_then(|import| import.global_tags.get("encoder"))
-            .or_else(|| {
-                resolution
-                    .preservation
-                    .global_tags
-                    .then(|| source.probe.global_tags.get("encoder"))
-                    .flatten()
-            })?;
+        let tags = expected_container_tags(source, resolution);
+        let value = tags.get("encoder")?;
         if value.is_empty()
-            || value.len() > MAX_VALUE
+            || value.len() > MAX_ENCODER_TAG_BYTES
             || value.contains('\0')
-            || standard_writer(value)
+            || value == "Lavf"
         {
             return None;
         }
-        let tags = expected_container_tags(source, resolution);
         if tags.keys().any(|key| {
             key.eq_ignore_ascii_case(PLACEHOLDER)
                 || key
@@ -115,17 +105,6 @@ impl Recipe {
         }
         Ok(after)
     }
-}
-
-fn standard_writer(value: &str) -> bool {
-    let Some(version) = value.strip_prefix("Lavf") else {
-        return false;
-    };
-    version.is_empty()
-        || (version.split('.').count() == 3
-            && version
-                .split('.')
-                .all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit())))
 }
 
 fn invalid() -> DomainError {

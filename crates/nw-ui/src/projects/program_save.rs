@@ -38,8 +38,18 @@ impl WizApp {
             id: group.key.project.clone(),
             expected_revision: None,
         };
-        let params = json!({"sequence_id":group.view.sequence,"revision":group.key.revision,"range":group.view.range});
-        let Some(request) = self.new_request(PROGRAM_PLAYBACK_COMMAND, params, Some(project))
+        let Some(sequence) = group.view.sequence.as_deref() else {
+            return;
+        };
+        let selection = match self.prepare_program_selection(group, sequence, group.view.range) {
+            Ok(selection) => selection,
+            Err(problem) => {
+                self.error = Some(problem);
+                return;
+            }
+        };
+        let Some(request) =
+            self.new_request(PROGRAM_PLAYBACK_COMMAND, json!(selection), Some(project))
         else {
             return;
         };

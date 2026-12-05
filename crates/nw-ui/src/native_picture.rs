@@ -27,20 +27,39 @@ impl Slot {
     }
 }
 
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub struct NativePictureMailbox {
+    generation: u64,
     slot: Arc<Mutex<Slot>>,
     cancelled: Arc<AtomicBool>,
 }
 
+impl Default for NativePictureMailbox {
+    fn default() -> Self {
+        Self::for_generation(1)
+    }
+}
+
 impl NativePictureMailbox {
+    pub(super) fn for_generation(generation: u64) -> Self {
+        Self {
+            generation,
+            slot: Arc::default(),
+            cancelled: Arc::default(),
+        }
+    }
+
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+
     pub fn publish(&self, frame: NativePictureFrame) {
         if !self.cancelled() {
             let mut slot = self
                 .slot
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if slot.display_allowed() {
+            if !self.cancelled() && slot.display_allowed() {
                 slot.frame = Some(frame);
             }
         }
@@ -76,7 +95,10 @@ impl NativePictureMailbox {
             .slot
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let frame = slot.frame.take().filter(|_| slot.display_allowed());
+        let frame = slot
+            .frame
+            .take()
+            .filter(|_| !self.cancelled() && slot.display_allowed());
         (frame, slot.outcome.take())
     }
 
@@ -86,5 +108,9 @@ impl NativePictureMailbox {
 
     pub(super) fn cancel(&self) {
         self.cancelled.store(true, Ordering::Release);
+        self.slot
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .frame = None;
     }
 }

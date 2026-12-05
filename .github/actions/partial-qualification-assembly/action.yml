@@ -1,0 +1,421 @@
+name: Assemble authenticated partial candidate cases
+description: Join retained typed case pairs and report outstanding release evidence
+inputs:
+  directory:
+    description: Runner-owned bounded staging directory
+    required: true
+  candidate-run-id:
+    description: Successful unpublished candidate build run selected by the existing workflow
+    required: true
+  producer-context:
+    description: Dependency results and immutable upload identities from the candidate workflow
+    required: true
+runs:
+  using: composite
+  steps:
+    - id: inputs
+      shell: bash
+      env:
+        ASSEMBLY_DIRECTORY: ${{ inputs.directory }}
+        CANDIDATE_RUN_ID: ${{ inputs.candidate-run-id }}
+        PRODUCER_CONTEXT: ${{ inputs.producer-context }}
+      run: |
+        set -euo pipefail
+        umask 077
+        entrypoint=$(mktemp "$RUNNER_TEMP/numera-qualification-XXXXXXXX")
+        trap 'rm -f -- "$entrypoint"' EXIT
+        cat > "$entrypoint" <<'ASSEMBLY_PY'
+        """Join exact candidate fragments while keeping release eligibility unresolved."""
+
+        import hashlib
+        import io
+        import json
+        import os
+        from pathlib import Path
+        import re
+        import stat
+        import subprocess
+        import sys
+        import zipfile
+
+        REPOSITORY = "KiaroSama/Numera-Wiz"
+        WORKFLOW = f"{REPOSITORY}/.github/workflows/candidate.yml@refs/heads/main"
+        RUN_ORIGIN = f"https://github.com/{REPOSITORY}/actions/runs"
+        CASE_AXES = ("subject_id", "variant", "platform", "browser", "backend", "surface", "suite", "fixture")
+        SOURCE_FILES = {
+            "handoff/12-annex-a-complete-ffmwiz-behavior.md",
+            "research_v7/donor-effects-coverage-v7.csv",
+            "research_v7/donor-commands-coverage-v7.csv",
+            "research_v7/muxcls-coverage.csv",
+            "research_v7/acceptance-scenario-index.csv",
+        }
+        CAPABILITY = (
+            "protected_partial_capability_requirements",
+            "protected_partial_capability_cases",
+            "F14",
+            "hosted-owner-capability-cache-v1",
+        )
+        TRANSFER = (
+            "partial_hosted_artifact_transfer_requirements",
+            "partial_hosted_artifact_transfer_observations",
+            "artifacts.bounded_http_development",
+            "hosted-artifact-transfer-v1",
+        )
+        UNAVAILABLE = {"failure", "skipped", "cancelled"}
+
+
+        def require(condition, message):
+            if not condition:
+                raise SystemExit(message)
+
+
+        def matches(pattern, value):
+            return isinstance(value, str) and re.fullmatch(pattern, value) is not None
+
+
+        def numeric(value):
+            require(matches(r"[1-9][0-9]{0,19}", value), "Invalid artifact or workflow numeric identity")
+            return value
+
+
+        def digest(value):
+            require(matches(r"[a-f0-9]{64}", value) and value != "0" * 64, "Invalid evidence SHA-256")
+            return value
+
+
+        def text(value):
+            return isinstance(value, str) and 0 < len(value) <= 512 and value.strip() == value and value.isprintable()
+
+
+        def sha(data):
+            return hashlib.sha256(data).hexdigest()
+
+
+        def read_bounded(path, limit):
+            require(path.is_file() and not path.is_symlink(), "Expected a regular candidate evidence file")
+            with path.open("rb") as stream:
+                data = stream.read(limit + 1)
+            require(0 < len(data) <= limit, "Candidate evidence file exceeds its size limit")
+            return data
+
+
+        def decode(data):
+            def unique(pairs):
+                result = dict(pairs)
+                require(len(result) == len(pairs), "Candidate evidence repeats a JSON key")
+                return result
+
+            def nonfinite(_):
+                raise SystemExit("Candidate evidence contains a nonfinite number")
+
+            result = json.loads(data.decode("utf-8"), object_pairs_hook=unique, parse_constant=nonfinite)
+            require(type(result) is dict, "Expected a candidate evidence object")
+            return result
+
+
+        def archive_members(directory, limits, expected_digest=None):
+            require(directory.is_dir() and not directory.is_symlink(), "Expected a raw candidate evidence directory")
+            paths = list(directory.iterdir())
+            require(len(paths) == 1, "Expected one raw candidate evidence archive")
+            data = read_bounded(paths[0], sum(limits.values()) + 4096)
+            actual = sha(data)
+            require(expected_digest is None or actual == expected_digest, "Candidate evidence ZIP digest changed")
+            with zipfile.ZipFile(io.BytesIO(data)) as archive:
+                entries = archive.infolist()
+                require(len(entries) == len(limits) and {entry.orig_filename for entry in entries} == set(limits),
+                        "Unexpected or repeated candidate archive member")
+                members = {}
+                for entry in entries:
+                    limit = limits[entry.orig_filename]
+                    require(not entry.is_dir() and stat.S_IFMT(entry.external_attr >> 16) in (0, stat.S_IFREG)
+                            and not (entry.external_attr & 0x10) and not (entry.flag_bits & 1)
+                            and 0 < entry.file_size <= limit, "Unsafe or oversized candidate archive member")
+                    with archive.open(entry) as stream:
+                        member = stream.read(limit + 1)
+                    require(len(member) == entry.file_size, "Candidate member length differs from its header")
+                    members[entry.orig_filename] = member
+            return actual, members
+
+
+        def producer_inputs(producers, workflow_attempt):
+            require(producers["identify"]["result"] == "success", "Candidate identification did not succeed")
+            manifest_id = numeric(producers["identify"]["outputs"]["manifest_artifact"])
+            require(producers["source-obligations"]["result"] == "success", "Source obligation producer did not succeed")
+            archives = {}
+            statuses = {}
+            for job, outputs in (
+                ("source-obligations", (("scope", "source_scope"),)),
+                ("protected-package-intake", (("required", "capability_required"), ("observed", "capability_observed"))),
+                ("hosted-artifact-transfer", (("cases", "transfer_cases"),)),
+            ):
+                result = producers[job]["result"]
+                require(result == "success" or result in UNAVAILABLE, "Invalid candidate producer status")
+                statuses[job] = result
+                if result != "success":
+                    continue
+                fields = producers[job]["outputs"]
+                attempt = int(numeric(fields["archive_attempt"]))
+                require(attempt <= workflow_attempt, "The upload claims a future producer attempt")
+                for prefix, role in outputs:
+                    archives[role] = {
+                        "artifact_id": numeric(fields[f"{prefix}_id"]),
+                        "archive_sha256": digest(fields[f"{prefix}_digest"].removeprefix("sha256:")),
+                        "producer_job": job,
+                        "producer_attempt": attempt,
+                    }
+            ids = [manifest_id, *(entry["artifact_id"] for entry in archives.values())]
+            require(len(ids) == len(set(ids)), "A candidate archive was assigned multiple producer roles")
+            return manifest_id, archives, statuses
+
+
+        def source_index(data, repo):
+            inventory = decode(data)
+            require(inventory["schema_version"] == 1 and inventory["revision"] == "7.0"
+                    and set(inventory["source_sha256"]) == SOURCE_FILES, "Unexpected pinned source inventory")
+            for relative, expected in inventory["source_sha256"].items():
+                source = repo / "docs/research-pack" / relative
+                require(sha(read_bounded(source, 8 * 1024 * 1024)) == digest(expected),
+                        "The candidate source does not match its pinned source inventory")
+            rows = inventory["obligations"]
+            by_id = {row["id"]: row for row in rows}
+            require(len(rows) == len(by_id) == 1861 and all(map(text, by_id)),
+                    "The source inventory is incomplete or repeats an obligation")
+            return by_id
+
+
+        def pair_cases(required, observed, scope, candidate, source, run, obligations):
+            expected_scope, actual_scope, subject, suite = scope
+            for document, label in ((required, expected_scope), (observed, actual_scope)):
+                require(document["schema_version"] == 1 and document["scope"] == label
+                        and document["release_qualified"] is False and document["candidate_sha256"] == candidate
+                        and document["source_sha"] == source and type(document["cases"]) is list
+                        and len(document["cases"]) == 2,
+                        "The typed fragments do not name this exact partial candidate section")
+
+            def indexed(rows):
+                result = {}
+                for row in rows:
+                    key = row["key"]
+                    axes = tuple(key[field] for field in CASE_AXES)
+                    require(set(key) == set(CASE_AXES) | {"input_sha256"} and all(map(text, axes))
+                            and key["subject_id"] == subject and key["suite"] == suite
+                            and key["platform"] == "linux-x64" and key["browser"] == "none" and axes not in result,
+                            "Unexpected or repeated typed case identity")
+                    identity = row["input_identity"]
+                    require(isinstance(identity, dict) and identity["source_sha"] == source
+                            and identity["candidate_sha256"] == candidate, "Typed input belongs to a different candidate")
+                    encoded = json.dumps(identity, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("utf-8")
+                    require(sha(encoded) == digest(key["input_sha256"]), "Typed case input hash changed")
+                    result[axes] = row
+                return result
+
+            requirements, observations = indexed(required["cases"]), indexed(observed["cases"])
+            require(requirements.keys() == observations.keys(), "Required and observed typed cases differ")
+            claims = set()
+            pairs = []
+            custody = set()
+            origin = re.escape(f"{RUN_ORIGIN}/{run}")
+            for axes in sorted(requirements):
+                left, right = requirements[axes], observations[axes]
+                key = left["key"]
+                require(key == right["key"] and left["input_identity"] == right["input_identity"]
+                        and left["required_outcome"] == right["status"] == right["outcome"] == "pass"
+                        and "unavailability" not in left and "unavailability" not in right
+                        and text(right["runner_version"]) and digest(right["artifact_sha256"])
+                        and matches(origin + r"/job/[1-9][0-9]{0,19}", right["ci_run_url"])
+                        and matches(origin + r"/artifacts/[1-9][0-9]{0,19}", right["evidence_location"])
+                        and type(right["assertions"]) is list and 0 < len(right["assertions"]) <= 16
+                        and all(map(text, right["assertions"])), "Typed case pairing or retained CI evidence changed")
+                custody.add((right["artifact_sha256"], right["ci_run_url"], right["evidence_location"]))
+                if scope == CAPABILITY:
+                    producer = observed["producer"]
+                    require(producer["producer"] == "owner-capability-cache" and (
+                        digest(producer["artifact_sha256"]),
+                        f"{RUN_ORIGIN}/{run}/job/{numeric(producer['job_id'])}",
+                        f"{RUN_ORIGIN}/{run}/artifacts/{numeric(producer['artifact_id'])}",
+                    ) in custody, "Protected typed case does not match its raw producer")
+                    variant = key["variant"]
+                    claim = f"A:{variant}"
+                    require(variant in {"F14-C", "F14-D"} and key["surface"] == "cli"
+                            and left["source_obligations"] == right["source_obligations"] == [claim]
+                            and claim in obligations and subject in obligations[claim]["eligible_subject_ids"]
+                            and obligations[claim]["canonical_variant"] == variant,
+                            "Protected typed case has a wrong source route")
+                    claims.add(claim)
+                else:
+                    require(key["surface"] in {"cli", "application-http-bytes"}
+                            and "source_obligations" not in left and "source_obligations" not in right,
+                            "The bounded transfer fragment claims an unrelated source obligation")
+                pairs.append({"requirement": left, "observation": right})
+            require(len(custody) == 1, "Typed cases identify different retained producer artifacts")
+            require(claims == {"A:F14-C", "A:F14-D"} if scope == CAPABILITY
+                    else {entry["requirement"]["key"]["surface"] for entry in pairs} == {"cli", "application-http-bytes"},
+                    "The known partial section omits a required case identity")
+            return pairs, claims
+
+
+        def assemble(work, repo, source, workflow_run, workflow_attempt, candidate_run, manifest_id, archives, statuses):
+            candidate_zip, manifest = archive_members(work / "candidate", {"candidate-manifest.json": 131072})
+            raw = manifest["candidate-manifest.json"]
+            candidate = sha(raw)
+            manifest = decode(raw)
+            run = numeric(manifest["rust_ci_run_id"])
+            attempt = manifest["rust_ci_attempt"]
+            require(manifest["schema_version"] == 1 and manifest["source_sha"] == source
+                    and type(attempt) is int and 0 < attempt <= 9999999999, "Invalid exact candidate manifest")
+
+            def read(role, members):
+                item = archives[role]
+                _, contents = archive_members(work / role, members, item["archive_sha256"])
+                provenance[role] = {**item, "workflow_run_id": workflow_run,
+                                    "members_sha256": {name: sha(data) for name, data in contents.items()}}
+                return contents
+
+            provenance = {}
+            scope_name = "required-evidence-source-scope.json"
+            scope_bytes = read("source_scope", {scope_name: 1048576})[scope_name]
+            obligations = source_index(scope_bytes, repo)
+            sections = {}
+            claims = set()
+            if "capability_required" in archives:
+                first, second = "required-capability-cases.json", "observed-capability-cases.json"
+                left = decode(read("capability_required", {first: 131072})[first])
+                right = decode(read("capability_observed", {second: 131072})[second])
+                require(right["producer"]["run_id"] == run and right["producer"]["attempt"] == attempt,
+                        "Protected capability observations belong to a different Rust CI attempt")
+                sections["protected_capability"], claims = pair_cases(
+                    left, right, CAPABILITY, candidate, source, run, obligations,
+                )
+            if "transfer_cases" in archives:
+                first, second = "required-artifact-transfer-cases.json", "observed-artifact-transfer-cases.json"
+                transfer = read("transfer_cases", {first: 131072, second: 131072})
+                sections["bounded_artifact_transfer"], _ = pair_cases(
+                    decode(transfer[first]), decode(transfer[second]), TRANSFER, candidate, source, run, obligations,
+                )
+            return {
+                "schema_version": 1, "scope": "partial_candidate_case_assembly",
+                "source_sha": source, "candidate_sha256": candidate,
+                "candidate_build": {"run_id": candidate_run, "manifest_artifact_id": manifest_id,
+                                    "manifest_archive_sha256": candidate_zip, "rust_ci_run_id": run, "rust_ci_attempt": attempt},
+                "candidate_workflow": {"run_id": workflow_run, "attempt": workflow_attempt},
+                "producer_status": statuses, "retained_archives": provenance, "typed_case_pairs": sections,
+                "source_inventory": {"sha256": sha(scope_bytes), "obligations": len(obligations),
+                                     "typed_claim_ids_present": sorted(claims),
+                                     "without_typed_claim": sorted(obligations.keys() - claims),
+                                     "resolved_for_release": 0},
+                "release_qualified": False, "promotion_eligible": False,
+                "incomplete_evidence": ["complete_source_case_coverage", "complete_tracked_subject_results",
+                                        "approved_owner_case_plan", "physical_owner_qualification_report"],
+            }
+
+
+        def main():
+            mode, work = sys.argv[1:]
+            work = Path(work)
+            env = os.environ
+            source = env["GITHUB_SHA"]
+            require(all(env.get(key) == value for key, value in {
+                "GITHUB_ACTIONS": "true", "GITHUB_REPOSITORY": REPOSITORY, "GITHUB_REF": "refs/heads/main",
+                "GITHUB_EVENT_NAME": "workflow_dispatch", "GITHUB_WORKFLOW_REF": WORKFLOW,
+            }.items()) and matches(r"[a-f0-9]{40}", source) and source != "0" * 40,
+                    "Expected the trusted main candidate workflow")
+            require(subprocess.check_output(["git", "rev-parse", "HEAD"], text=True, timeout=10).strip() == source,
+                    "Candidate assembly checkout differs from the exact source")
+            workflow_run = numeric(env["GITHUB_RUN_ID"])
+            workflow_attempt = int(numeric(env["GITHUB_RUN_ATTEMPT"]))
+            candidate_run = numeric(env["CANDIDATE_RUN_ID"])
+            require(workflow_run != candidate_run, "Candidate build and qualification workflow must be distinct")
+            raw = env["PRODUCER_CONTEXT"].encode("utf-8")
+            require(0 < len(raw) <= 32768, "Candidate producer context exceeds its size limit")
+            manifest_id, archives, statuses = producer_inputs(decode(raw), workflow_attempt)
+            os.umask(0o077)
+            if mode == "prepare":
+                work.mkdir(mode=0o700)
+                with Path(env["GITHUB_OUTPUT"]).open("a", encoding="utf-8", newline="\n") as output:
+                    output.write(f"candidate={manifest_id}\n")
+                    for role, item in archives.items():
+                        output.write(f"{role}={item['artifact_id']}\n")
+            elif mode == "assemble":
+                result = assemble(work, Path.cwd(), source, workflow_run, workflow_attempt, candidate_run,
+                                  manifest_id, archives, statuses)
+                with (work / "partial-candidate-case-assembly.json").open("x", encoding="utf-8", newline="\n") as output:
+                    json.dump(result, output, indent=2, sort_keys=True, allow_nan=False)
+                    output.write("\n")
+                count = len(result["source_inventory"]["without_typed_claim"])
+                with Path(env["GITHUB_STEP_SUMMARY"]).open("a", encoding="utf-8", newline="\n") as summary:
+                    summary.write(f"Source obligations without a typed claim in this assembly: {count}.\n\n")
+                    summary.write("Complete source coverage and the physical owner qualification are still required.\n")
+            else:
+                raise SystemExit("Invalid partial candidate assembly operation")
+
+
+        if __name__ == "__main__":
+            main()
+        ASSEMBLY_PY
+        checksum=$(sha256sum < "$entrypoint")
+        python3 -B "$entrypoint" prepare "$ASSEMBLY_DIRECTORY"
+        printf 'entrypoint=%s\nentrypoint_sha256=%s\n' "$entrypoint" "${checksum%% *}" >> "$GITHUB_OUTPUT"
+        trap - EXIT
+    - name: Retrieve the already selected candidate manifest archive
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        artifact-ids: ${{ steps.inputs.outputs.candidate }}
+        github-token: ${{ github.token }}
+        run-id: ${{ inputs.candidate-run-id }}
+        path: ${{ inputs.directory }}/candidate
+        skip-decompress: true
+        digest-mismatch: error
+    - name: Retrieve the raw source obligation archive
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        artifact-ids: ${{ steps.inputs.outputs.source_scope }}
+        path: ${{ inputs.directory }}/source_scope
+        skip-decompress: true
+        digest-mismatch: error
+    - name: Retrieve the raw protected capability requirements
+      if: steps.inputs.outputs.capability_required != ''
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        artifact-ids: ${{ steps.inputs.outputs.capability_required }}
+        path: ${{ inputs.directory }}/capability_required
+        skip-decompress: true
+        digest-mismatch: error
+    - name: Retrieve the raw protected capability observations
+      if: steps.inputs.outputs.capability_observed != ''
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        artifact-ids: ${{ steps.inputs.outputs.capability_observed }}
+        path: ${{ inputs.directory }}/capability_observed
+        skip-decompress: true
+        digest-mismatch: error
+    - name: Retrieve the raw typed artifact transfer pair
+      if: steps.inputs.outputs.transfer_cases != ''
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        artifact-ids: ${{ steps.inputs.outputs.transfer_cases }}
+        path: ${{ inputs.directory }}/transfer_cases
+        skip-decompress: true
+        digest-mismatch: error
+    - name: Authenticate the raw sections and assemble the partial result
+      shell: bash
+      env:
+        ASSEMBLY_DIRECTORY: ${{ inputs.directory }}
+        CANDIDATE_RUN_ID: ${{ inputs.candidate-run-id }}
+        PRODUCER_CONTEXT: ${{ inputs.producer-context }}
+        ASSEMBLY_ENTRYPOINT: ${{ steps.inputs.outputs.entrypoint }}
+        ASSEMBLY_ENTRYPOINT_SHA256: ${{ steps.inputs.outputs.entrypoint_sha256 }}
+      run: |
+        set -euo pipefail
+        if [[ "${ASSEMBLY_ENTRYPOINT%/*}" != "$RUNNER_TEMP" ||
+              "${ASSEMBLY_ENTRYPOINT##*/}" != numera-qualification-???????? ||
+              ! -f "$ASSEMBLY_ENTRYPOINT" || -L "$ASSEMBLY_ENTRYPOINT" ]]; then
+          printf '%s\n' 'Missing the private qualification entrypoint' >&2
+          exit 1
+        fi
+        trap 'rm -f -- "$ASSEMBLY_ENTRYPOINT"' EXIT
+        checksum=$(sha256sum < "$ASSEMBLY_ENTRYPOINT")
+        if [[ "${checksum%% *}" != "$ASSEMBLY_ENTRYPOINT_SHA256" ]]; then
+          printf '%s\n' 'The private qualification entrypoint digest changed' >&2
+          exit 1
+        fi
+        python3 -B "$ASSEMBLY_ENTRYPOINT" assemble "$ASSEMBLY_DIRECTORY"

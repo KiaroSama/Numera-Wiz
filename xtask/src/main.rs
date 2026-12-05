@@ -83,9 +83,11 @@ fn run() -> Result<()> {
         "build-standard-windows-arm64-profile" => windows_component::arm64::build(root),
         "help" => {
             println!(
-                "xtask verify-research | schemas | release-gate | release-source-obligations | release-candidate-coverage | collect-hosted-fixture-receipts | build-fixture-profile | build-web | package-development | prepare-project-compatibility | record-ci-evidence | ci-linux-dependencies <desktop|browser|native> | capture-linux-toolchain [--self-check] | build-standard-linux-profile"
+                "xtask verify-research | schemas | release-gate | release-source-obligations | build-fixture-profile | build-web | package-development | prepare-project-compatibility | record-ci-evidence | ci-linux-dependencies <desktop|browser|native> | capture-linux-toolchain [--self-check] | build-standard-linux-profile"
             );
             println!("xtask release-qualification-ledger <evidence-directory>");
+            println!("xtask release-candidate-coverage <staging-directory>");
+            println!("xtask collect-hosted-fixture-receipts <staging-directory>");
             #[cfg(all(windows, target_arch = "x86_64"))]
             println!("xtask build-standard-windows-profile");
             #[cfg(all(windows, target_arch = "aarch64"))]

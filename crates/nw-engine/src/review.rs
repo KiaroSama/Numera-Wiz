@@ -428,7 +428,7 @@ impl Engine {
             } else if plan.packet_cut.is_some() {
                 packet_cut::invocation(plan, profile)?
             } else if !plan.audio_normalization.is_empty() {
-                audio_normalization::invocation(plan, profile)?
+                audio_normalization::rebuild_invocation(plan, profile)?
             } else {
                 rebuild_generic_remux(plan, profile)?
             };

@@ -32,6 +32,7 @@ use nw_domain::{
         MixedTools, OccurrenceSource, compile_mixed_graph,
     },
     mux::StreamKind,
+    preview::ProgramPreviewResolution,
     projects,
     records::{Asset, FileIdentity, NativeObjectIdentity},
     time::Rational,
@@ -512,12 +513,18 @@ fn browser_program_invocation(
     staged: &[StagedMixedInput],
     mut script: String,
     continuous_samples: Option<u64>,
+    resolution: ProgramPreviewResolution,
 ) -> Result<(tempfile::NamedTempFile, Vec<String>)> {
-    script.push_str(concat!(
-        ";\n[outv]scale=320:180:force_original_aspect_ratio=decrease:force_divisible_by=2:",
-        "flags=lanczos:out_color_matrix=bt709:in_range=full:out_range=limited,format=yuv420p,",
-        "pad=320:180:(ow-iw)/2:(oh-ih)/2:black,setsar=1,",
-        "setparams=range=limited:color_primaries=bt709:color_trc=bt709:colorspace=bt709[viewv]",
+    let (width, height) = resolution.dimensions();
+    script.push_str(&format!(
+        concat!(
+            ";\n[outv]scale={width}:{height}:force_original_aspect_ratio=decrease:force_divisible_by=2:",
+            "flags=lanczos:out_color_matrix=bt709:in_range=full:out_range=limited,format=yuv420p,",
+            "pad={width}:{height}:(ow-iw)/2:(oh-ih)/2:black,setsar=1,",
+            "setparams=range=limited:color_primaries=bt709:color_trc=bt709:colorspace=bt709[viewv]",
+        ),
+        width = width,
+        height = height,
     ));
     let audio = if let Some(samples) = continuous_samples {
         let sample_rate = nw_domain::preview::program_delivery::PROGRAM_AUDIO_RATE;

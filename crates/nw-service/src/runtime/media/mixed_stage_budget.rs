@@ -1,9 +1,42 @@
-//! Budget the selected PCM bytes before creating a whole-source stage.
+//! Budget mixed input before opening a whole-source or short stage.
 use super::*;
-use nw_domain::media::declared_relative_stream_window;
+use nw_domain::media::{MIXED_FFV1_ALLOCATION_BYTES, declared_relative_stream_window};
+
+const CONTAINER_RESERVE: u64 = 32 * 1024 * 1024;
+
+pub(super) fn mixed_space_bytes(output: u64, stage: u64) -> Result<u64> {
+    output.checked_add(stage).ok_or_else(|| {
+        DomainError::new(
+            "RESOURCE_LIMIT",
+            "Mixed scratch reservation exceeds its integer range",
+        )
+    })
+}
+
+fn mixed_window_input_bytes(frames: usize, full_cap: u64) -> Result<u64> {
+    let bytes = u64::try_from(frames)
+        .ok()
+        .filter(|frames| *frames != 0)
+        .and_then(|frames| frames.checked_mul(MIXED_FFV1_ALLOCATION_BYTES))
+        .ok_or_else(|| DomainError::new("RESOURCE_LIMIT", "Mixed stage picture budget overflow"))?;
+    Ok(mixed_space_bytes(bytes, CONTAINER_RESERVE)?.min(full_cap))
+}
+
+pub(super) fn admit_mixed_window(
+    store: &nw_store::Store,
+    workspace: &Path,
+    output_cap: u64,
+    full_cap: u64,
+    frames: Option<usize>,
+) -> Result<u64> {
+    let stage_cap = frames.map_or(Ok(full_cap), |frames| {
+        mixed_window_input_bytes(frames, full_cap)
+    })?;
+    store.require_media_space(workspace, mixed_space_bytes(output_cap, stage_cap)?)?;
+    Ok(stage_cap)
+}
 
 pub(super) fn mixed_input_bytes(asset: &Asset, sources: &[BoundSource]) -> Result<u64> {
-    const CONTAINER_RESERVE: u64 = 32 * 1024 * 1024;
     let baseline = execution::exact(&asset.identity.bytes)?
         .saturating_mul(24)
         .saturating_add(CONTAINER_RESERVE);
@@ -31,10 +64,14 @@ pub(super) fn mixed_input_bytes(asset: &Asset, sources: &[BoundSource]) -> Resul
             .map(|window| window.end.checked_sub(window.start))
             .transpose()?
             .or(asset.probe.container_duration);
-        let Some(duration) = duration.filter(|value| *value > nw_domain::time::Rational::ZERO)
-        else {
-            continue;
-        };
+        let duration = duration
+            .filter(|value| *value > nw_domain::time::Rational::ZERO)
+            .ok_or_else(|| {
+                DomainError::new(
+                    "UNSUPPORTED_SOURCE_CLOCK",
+                    "Whole-source audio staging requires a known positive duration",
+                )
+            })?;
         let numerator = i128::from(duration.numerator()) * i128::from(rate);
         let denominator = i128::from(duration.denominator());
         let samples = (numerator + denominator - 1) / denominator;
@@ -58,6 +95,24 @@ pub(super) fn mixed_input_bytes(asset: &Asset, sources: &[BoundSource]) -> Resul
 #[cfg(test)]
 pub(in crate::runtime) fn exercise_mixed_pcm_budget() {
     exercise_original_capture_retry();
+    assert_eq!(
+        mixed_window_input_bytes(27, execution::MAX_OUTPUT_BYTES).unwrap(),
+        27 * MIXED_FFV1_ALLOCATION_BYTES + CONTAINER_RESERVE
+    );
+    assert_eq!(
+        mixed_window_input_bytes(27, CONTAINER_RESERVE).unwrap(),
+        CONTAINER_RESERVE
+    );
+    assert_eq!(
+        mixed_window_input_bytes(0, CONTAINER_RESERVE)
+            .unwrap_err()
+            .code,
+        "RESOURCE_LIMIT"
+    );
+    assert_eq!(
+        mixed_space_bytes(u64::MAX, 1).unwrap_err().code,
+        "RESOURCE_LIMIT"
+    );
     let rate = 48_000;
     let duration = nw_domain::time::Rational::new(1200, 1).unwrap();
     let mut asset = Asset {
@@ -99,8 +154,8 @@ pub(in crate::runtime) fn exercise_mixed_pcm_budget() {
     );
     asset.probe.container_duration = None;
     assert_eq!(
-        mixed_input_bytes(&asset, &[source]).unwrap(),
-        1024 * 1024 * 24 + 32 * 1024 * 1024
+        mixed_input_bytes(&asset, &[source]).unwrap_err().code,
+        "UNSUPPORTED_SOURCE_CLOCK"
     );
 }
 

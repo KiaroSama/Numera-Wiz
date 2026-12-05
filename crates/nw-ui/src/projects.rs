@@ -134,8 +134,8 @@ pub(super) enum Phase {
     RelinkReview,
     ScopeImage,
     ScopeStatistics,
-    #[cfg(target_arch = "wasm32")]
-    ProgramSegment,
+    #[cfg(any(target_arch = "wasm32", test))]
+    ProgramSegment(u64),
     EdlExport,
     TrackExport(TrackExchange),
     ExportReview,
@@ -328,6 +328,7 @@ impl ClipSelection {
 struct NativePictureView {
     mailbox: crate::NativePictureMailbox,
     requested_time: Option<Rational>,
+    dimensions: (usize, usize),
     picture: Option<(Rational, egui::TextureHandle)>,
     active: bool,
 }
@@ -375,6 +376,7 @@ pub(super) struct ProjectsUi {
     timeline_key_scope: bool,
     pub(super) shortcuts: shortcuts::ProjectShortcuts,
     preview_frame: Option<(Rational, egui::TextureHandle)>,
+    program_generation: u64,
     frame_export: frame_export::FrameExport,
     gif_export: gif_export::GifExport,
     scope_generation: u32,

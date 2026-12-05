@@ -6,12 +6,14 @@ impl Engine {
     /// by the browser's bounded SDR display and stereo audition filters.
     pub async fn browser_program_segment(
         &self,
-        capture: &MixedCapture,
+        program: (&MixedCapture, ProgramPreviewResolution),
         sources: &[BoundSource],
         assets: &[&Asset],
         staged: Vec<StagedMixedInput>,
         limits: MixedProcessLimits<'_>,
     ) -> Result<BrowserSegment> {
+        let (capture, resolution) = program;
+        resolution.validate_program_preview(capture.range, capture.settings.frame_rate)?;
         let MixedProcessLimits {
             workspace,
             max_bytes,
@@ -66,7 +68,8 @@ impl Engine {
         } = compose_filtergraph(capture, &graph, sources, assets, &clocks)?;
         self.verify_mixed_extents(&staged, audio_extents, remaining, &cancel)
             .await?;
-        let (sidecar, args) = browser_program_invocation(workspace, &staged, script, None)?;
+        let (sidecar, args) =
+            browser_program_invocation(workspace, &staged, script, None, resolution)?;
         workspace.revalidate()?;
         identities(self, cancel.clone()).await?;
         let ticket = self.process_budget.acquire(&cancel).await?;
@@ -94,19 +97,21 @@ impl Engine {
         validate_staged_inputs(sources, assets, &staged, &cancel).await?;
         workspace.revalidate()?;
         identities(self, cancel.clone()).await?;
-        BrowserSegment::verify(output.stdout, true)
+        BrowserSegment::verify_program(output.stdout, resolution)
     }
 
     /// Produce an uninterrupted encoded picture and sound stream on one media clock.
     pub async fn stream_browser_program(
         &self,
-        capture: &MixedCapture,
+        program: (&MixedCapture, ProgramPreviewResolution),
         sources: &[BoundSource],
         assets: &[&Asset],
         staged: Vec<StagedMixedInput>,
         sink: Box<dyn AsyncChunkSink>,
         limits: MixedProcessLimits<'_>,
     ) -> Result<()> {
+        let (capture, resolution) = program;
+        resolution.validate_program_preview(capture.range, capture.settings.frame_rate)?;
         let MixedProcessLimits {
             workspace,
             max_bytes,
@@ -160,8 +165,13 @@ impl Engine {
         self.verify_mixed_extents(&staged, audio_extents, remaining, &cancel)
             .await?;
         let samples = nw_domain::preview::program_delivery::program_audio_boundary(capture.range)?;
-        let (sidecar, args) =
-            browser_program_invocation(workspace, &staged, script, Some(samples.sample_frames))?;
+        let (sidecar, args) = browser_program_invocation(
+            workspace,
+            &staged,
+            script,
+            Some(samples.sample_frames),
+            resolution,
+        )?;
         workspace.revalidate()?;
         identities(self, cancel.clone()).await?;
         let ticket = self.process_budget.acquire(&cancel).await?;

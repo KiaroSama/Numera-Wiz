@@ -3,6 +3,7 @@ use super::nut::{Format, NutReader};
 use nw_domain::{
     DomainError, Result,
     preview::{
+        ProgramPreviewResolution,
         native_wire::{Format as WireFormat, Header},
         program_delivery::{PROGRAM_AUDIO_RATE, program_audio_boundary},
     },
@@ -23,6 +24,8 @@ use tokio_util::sync::CancellationToken;
 
 const STDOUT_CHUNKS: usize = 2;
 const VIDEO_SLOTS: usize = 4;
+const HD_VIDEO_SLOTS: usize = 3;
+const VIDEO_QUEUE_BYTES: usize = 16 * 1024 * 1024;
 const AUDIO_SLOTS: usize = 16;
 const STALL_LIMIT: Duration = Duration::from_millis(750);
 const AUDIO_FRAME_BYTES: usize = 2 * 4;
@@ -219,7 +222,21 @@ impl NativePreviewPipe {
             Handle::try_current().map_err(|_| reject("Native preview needs the media runtime"))?;
         let cancel = parent.child_token();
         let (sender, receiver) = mpsc::channel(STDOUT_CHUNKS);
-        let (video_tx, video) = mpsc::channel(VIDEO_SLOTS);
+        let slots =
+            if (profile.width, profile.height) == ProgramPreviewResolution::Hd720p.dimensions() {
+                HD_VIDEO_SLOTS
+            } else {
+                VIDEO_SLOTS
+            };
+        if picture_bytes
+            .checked_mul(slots)
+            .is_none_or(|bytes| bytes > VIDEO_QUEUE_BYTES)
+        {
+            return Err(reject(
+                "Native preview picture queue exceeds its byte budget",
+            ));
+        }
+        let (video_tx, video) = mpsc::channel(slots);
         let (audio_tx, audio) = mpsc::channel(AUDIO_SLOTS);
         let (position, clock) = watch::channel(profile.range.start);
         let reader = ChunkReader {

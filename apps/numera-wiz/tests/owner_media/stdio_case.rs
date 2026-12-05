@@ -1,6 +1,7 @@
 //! Exercise both official stdio handshakes, scoped artifacts, and explicit delegation.
 use super::*;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
+use sha2::{Digest, Sha256};
 
 use super::observation_case::*;
 
@@ -153,12 +154,26 @@ pub(super) async fn run(
             .as_str()
             .unwrap()
             .to_owned();
-    let operator_asset = call!(
-        stdio,
-        "assets.register",
-        json!({"path":media.source}),
-        json!({"replay_scope":operator_scope,"idempotency_key":"register-stdio"})
-    );
+    let asset_registration = json!({
+        "params": {"path": media.source},
+        "context": {"replay_scope": operator_scope, "idempotency_key": "register-stdio"}
+    })
+    .as_object()
+    .unwrap()
+    .clone();
+    let registered = stdio
+        .call_tool(
+            CallToolRequestParams::new("assets.register")
+                .with_arguments(asset_registration.clone()),
+        )
+        .await
+        .unwrap();
+    let registered = serde_json::to_value(registered).unwrap();
+    let registration = &registered["structuredContent"];
+    assert_eq!(registration["ok"], true, "{registered}");
+    let receipt_id = registration["receipt_id"].as_str().unwrap();
+    assert!(!receipt_id.is_empty());
+    let operator_asset = registration["result"].clone();
     assert_eq!(
         call!(
             stdio,
@@ -349,16 +364,13 @@ pub(super) async fn run(
         ))
         .await
         .unwrap();
-    let resource = serde_json::to_value(resource).unwrap();
-    assert_eq!(resource["contents"][0]["mimeType"], "application/json");
-    let contents: Value =
-        serde_json::from_str(resource["contents"][0]["text"].as_str().unwrap()).unwrap();
-    assert_eq!(contents["sha256"], job["artifact"]["sha256"]);
-    assert_eq!(contents["suggested_name"], "stdio-remux.mkv");
+    assert_artifact_resource(resource, &stdio_manifest);
+    assert_eq!(stdio_manifest["sha256"], job["artifact"]["sha256"]);
+    assert_eq!(stdio_manifest["suggested_name"], "stdio-remux.mkv");
     let chunk = call!(
         stdio,
         "artifacts.read_chunk",
-        json!({"artifact_id":stdio_artifact_id,"expected_sha256":contents["sha256"],"offset":"131067","length":31}),
+        json!({"artifact_id":stdio_artifact_id,"expected_sha256":stdio_manifest["sha256"],"offset":"131067","length":31}),
         json!({})
     );
     assert_eq!(
@@ -628,16 +640,23 @@ pub(super) async fn run(
         "Only the explicit read grant survives withdrawal of inherited creator access"
     );
     assert_eq!(visible["items"][0]["id"], id);
-    let replay = stdio.call_tool(CallToolRequestParams::new("assets.register").with_arguments(json!({"params":{"path":media.source},"context":{"replay_scope":operator_scope,"idempotency_key":"register-stdio"}}).as_object().unwrap().clone())).await.unwrap();
+    let replay = stdio
+        .call_tool(CallToolRequestParams::new("assets.register").with_arguments(asset_registration))
+        .await
+        .unwrap();
     let replay = serde_json::to_value(replay).unwrap();
+    let replay = &replay["structuredContent"];
+    assert_eq!(replay["ok"], false);
+    assert_eq!(replay["error"]["code"], "RECEIPT_RESULT_RESTRICTED");
+    assert_eq!(replay["receipt_id"], receipt_id);
+    let result_digest = hex::encode(Sha256::digest(serde_json::to_vec(&operator_asset).unwrap()));
     assert_eq!(
-        replay["structuredContent"]["error"]["code"],
-        "RECEIPT_RESULT_RESTRICTED"
-    );
-    assert!(
-        replay["structuredContent"]["result"]
-            .get("identity")
-            .is_none()
+        replay["result"],
+        json!({
+            "receipt_id": receipt_id,
+            "completion_state": "completed",
+            "result_digest": result_digest
+        })
     );
     let mut restored = profile.clone();
     restored["expected_revision"] = json!(3);
@@ -670,11 +689,7 @@ pub(super) async fn run(
         ))
         .await
         .unwrap();
-    let modern_manifest = serde_json::to_value(modern_manifest).unwrap();
-    assert_eq!(
-        modern_manifest["contents"][0]["mimeType"],
-        "application/json"
-    );
+    assert_artifact_resource(modern_manifest, &stdio_manifest);
     let modern_chunk = call!(
         modern_stdio,
         "artifacts.read_chunk",

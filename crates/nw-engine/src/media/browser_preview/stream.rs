@@ -1,7 +1,10 @@
 use super::{
     MAX_FRAGMENT_HEADERS, MAX_INIT_BYTES, invalid, take_box, verify_fragment, verify_initialization,
 };
-use nw_domain::{DomainError, Result, preview::MAX_SOURCE_SEGMENT_BYTES};
+use nw_domain::{
+    DomainError, Result,
+    preview::{MAX_SOURCE_SEGMENT_BYTES, ProgramPreviewResolution},
+};
 use nw_platform::process::{AsyncChunkSink, SinkFuture};
 use tokio::sync::mpsc;
 
@@ -15,16 +18,20 @@ struct BrowserMp4Sink {
     leading: Option<Vec<u8>>,
     ordinal: u32,
     initialized: bool,
+    resolution: ProgramPreviewResolution,
     sender: mpsc::Sender<BrowserMp4Part>,
 }
 
-pub fn browser_mp4_stream() -> (Box<dyn AsyncChunkSink>, mpsc::Receiver<BrowserMp4Part>) {
+pub fn browser_mp4_stream(
+    resolution: ProgramPreviewResolution,
+) -> (Box<dyn AsyncChunkSink>, mpsc::Receiver<BrowserMp4Part>) {
     let (sender, receiver) = mpsc::channel(2);
     let producer = BrowserMp4Sink {
         buffered: Vec::new(),
         leading: None,
         ordinal: 0,
         initialized: false,
+        resolution,
         sender,
     };
     (Box::new(producer), receiver)
@@ -92,7 +99,8 @@ impl BrowserMp4Sink {
             if prefix.len() + bytes.len() > MAX_INIT_BYTES {
                 return Err(invalid("Program MP4 initialization exceeds its size bound"));
             }
-            let mime_type = verify_initialization(&left, &right, true)?;
+            let mime_type =
+                verify_initialization(&left, &right, true, Some(self.resolution.dimensions()))?;
             self.initialized = true;
             prefix.extend_from_slice(&bytes);
             BrowserMp4Part::Initialization {

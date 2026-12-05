@@ -436,6 +436,61 @@ pub struct SourceSegment {
     pub requested_range: crate::time::TimeRange,
 }
 
+/// The raster produced for a finite program preview and decoded for presentation.
+#[derive(Debug, Default, Clone, Copy, Deserialize, Eq, PartialEq, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ProgramPreviewResolution {
+    #[default]
+    Compact,
+    #[serde(rename = "hd720p")]
+    Hd720p,
+}
+
+impl ProgramPreviewResolution {
+    pub fn is_compact(&self) -> bool {
+        *self == Self::Compact
+    }
+
+    pub fn dimensions(self) -> (u32, u32) {
+        match self {
+            Self::Compact => (320, 180),
+            Self::Hd720p => (1280, 720),
+        }
+    }
+
+    pub fn validate_program_preview(self, range: TimeRange, frame_rate: Rational) -> Result<()> {
+        if self.is_compact() {
+            return Ok(());
+        }
+        range.validate()?;
+        if range.end.checked_sub(range.start)? > Rational::new(2, 1)?
+            || frame_rate <= Rational::ZERO
+            || frame_rate > Rational::new(30, 1)?
+        {
+            return Err(DomainError::new(
+                "RESOURCE_LIMIT",
+                "720p program preview requires at most two seconds at up to 30 fps",
+            ));
+        }
+        Ok(())
+    }
+}
+
+impl std::str::FromStr for ProgramPreviewResolution {
+    type Err = DomainError;
+
+    fn from_str(value: &str) -> Result<Self> {
+        match value {
+            "compact" => Ok(Self::Compact),
+            "hd720p" => Ok(Self::Hd720p),
+            _ => Err(DomainError::new(
+                "VALIDATION_ERROR",
+                "Program preview resolution must be compact or hd720p",
+            )),
+        }
+    }
+}
+
 /// Capture a finite interval shared by the browser preview and export graph.
 #[derive(Debug, Clone, Deserialize, Eq, PartialEq, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -443,6 +498,8 @@ pub struct ProgramSegmentInput {
     pub sequence_id: EntityId,
     pub revision: Revision,
     pub range: TimeRange,
+    #[serde(default, skip_serializing_if = "ProgramPreviewResolution::is_compact")]
+    pub resolution: ProgramPreviewResolution,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]

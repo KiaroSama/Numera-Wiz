@@ -25,6 +25,27 @@ pub(super) fn defer_publication_recovery(mut error: DomainError) -> DomainError 
     error
 }
 
+pub(super) fn publication_bookkeeping(
+    failure_message: &'static str,
+    record: impl FnOnce() -> Result<()>,
+) -> Result<()> {
+    // The caller retains the owner guard outside the unwind boundary.
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(record))
+        .map_err(|_| DomainError::new("WORKER_FAILED", failure_message))?
+}
+
+pub(super) fn create_admitted_mixed_workspace(
+    destination: &files::DirectoryStamp,
+    scratch: &Path,
+    admit: impl FnOnce() -> Result<()>,
+) -> Result<files::DirectoryStamp> {
+    destination.revalidate()?;
+    admit()?;
+    let path = nw_platform::security::private_directory(scratch)?;
+    destination.revalidate()?;
+    files::DirectoryStamp::capture_resolved(&path)
+}
+
 fn publication_parent(path: &Path) -> Result<files::DirectoryStamp> {
     let parent = path
         .parent()
@@ -451,8 +472,11 @@ impl Service {
                         "Publication used another stage",
                     ));
                 }
-                self.store
-                    .media_published(&current.id, identity, verification)?;
+                publication_bookkeeping("Media publication bookkeeping did not complete", || {
+                    self.store
+                        .media_published(&current.id, identity, verification)
+                        .map(|_| ())
+                })?;
             }
             fact => {
                 let accepted = self.store.accepted_media_payload(&current.id)?.plan()?;
@@ -566,21 +590,13 @@ impl Service {
         self: Arc<Self>,
         record: impl FnOnce(&Self) -> Result<()> + Send + 'static,
     ) -> Result<()> {
-        let failed = || {
-            DomainError::new(
-                "WORKER_FAILED",
-                "Mixed publication bookkeeping did not complete",
-            )
-        };
+        const FAILURE: &str = "Mixed publication bookkeeping did not complete";
         tokio::task::spawn_blocking(move || {
             let _guard = self.mutation.lock().map_err(|_| lock_error())?;
-            // An unwind must release the database transaction without poisoning
-            // the owner guard used to reconcile the durable publication.
-            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| record(&self)))
-                .map_err(|_| failed())?
+            publication_bookkeeping(FAILURE, || record(&self))
         })
         .await
-        .map_err(|_| failed())?
+        .map_err(|_| DomainError::new("WORKER_FAILED", FAILURE))?
     }
 
     /// Confirm the retained output before invoking completion under the destination claim.

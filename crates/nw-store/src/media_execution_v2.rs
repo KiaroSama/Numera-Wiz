@@ -316,7 +316,7 @@ impl Store {
         &self,
         id: &str,
         next: MediaJobState,
-        failure: Option<DomainError>,
+        mut failure: Option<DomainError>,
     ) -> Result<MediaJobV2> {
         let write = self.db.begin_write().map_err(storage)?;
         let job = {
@@ -361,6 +361,13 @@ impl Store {
                     "STALE_JOB_STATE",
                     "Mixed job cannot enter the requested lifecycle stage",
                 ));
+            }
+            if next == MediaJobState::Publishing
+                && let Some(error) = failure.as_mut()
+                && error.code == "PROCESS_WAIT_FAILED"
+            {
+                // The old Publishing code denotes a failed bookkeeping join.
+                error.code = "TREE_SETTLEMENT_UNCERTAIN".into();
             }
             job.error = failure;
             save_state(&mut table, &mut job, next)?;

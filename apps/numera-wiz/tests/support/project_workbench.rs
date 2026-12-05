@@ -319,9 +319,7 @@ async fn select_track<D: Driver>(
     reads: usize,
     evidence: &str,
 ) {
-    driver.screenshot(evidence).await;
-    let (x, y) =
-        track_input::target(&driver.screenshot_path(evidence), current_row, next_row).await;
+    let (x, y) = track_input::target(driver, evidence, current_row, next_row).await;
     driver.mark().await;
     driver.click(x, y).await;
     driver.observed("projects.list").await;

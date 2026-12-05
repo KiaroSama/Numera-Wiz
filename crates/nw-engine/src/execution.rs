@@ -12,10 +12,14 @@ use super::{
 };
 use nw_domain::{
     DomainError, Result,
+    execution::process_lifetime_uncertain,
     mux::CleanAction,
     records::{FileIdentity, Plan},
 };
-use nw_platform::files::{self, io_error};
+use nw_platform::{
+    files::{self, io_error},
+    publication::RetainedStaging,
+};
 use std::{collections::BTreeMap, io::Seek, path::Path, sync::Arc};
 use tokio_util::sync::CancellationToken;
 
@@ -31,19 +35,25 @@ impl Engine {
                 "Review a fresh plan before accepting execution",
             ));
         }
-        self.execute_observed(
-            plan,
-            cancel,
-            "untracked",
-            Arc::new(|_| Box::pin(async { Ok(()) })),
-        )
-        .await
+        self.execute_software(plan, cancel, None, Arc::new(|_| Box::pin(async { Ok(()) })))
+            .await
     }
     pub async fn execute_observed(
         &self,
         plan: &Plan,
         cancel: CancellationToken,
         job_id: &str,
+        observer: Observer,
+    ) -> Result<(Option<FileIdentity>, String, Option<Vec<String>>)> {
+        self.execute_software(plan, cancel, Some(job_id), observer)
+            .await
+    }
+
+    async fn execute_software(
+        &self,
+        plan: &Plan,
+        cancel: CancellationToken,
+        job_id: Option<&str>,
         observer: Observer,
     ) -> Result<(Option<FileIdentity>, String, Option<Vec<String>>)> {
         self.validate_plan(plan)?;
@@ -63,7 +73,7 @@ impl Engine {
         &self,
         plan: &Plan,
         cancel: CancellationToken,
-        job_id: &str,
+        job_id: Option<&str>,
         observer: Observer,
         executor: RemuxExecutor,
     ) -> Result<(Option<FileIdentity>, String, Option<Vec<String>>)> {
@@ -83,11 +93,11 @@ impl Engine {
         })
         .await?;
         output_parent.revalidate()?;
-        if nw_domain::plans::validate_requirements(plan)?
+        let reviewed_replacement = nw_domain::plans::validate_requirements(plan)?
             .output_create
             .reviewed_replacement
-            .is_some()
-        {
+            .is_some();
+        if reviewed_replacement {
             let reviewed_plan = plan.clone();
             let target_cancellation = cancel.clone();
             blocking(move || crate::revalidate_plan_output(&reviewed_plan, &target_cancellation))
@@ -102,6 +112,7 @@ impl Engine {
                 None,
             )),
             CleanAction::CopyUnchanged => {
+                let job_id = job_id.unwrap_or("untracked");
                 let staging = prepare_staging(plan, job_id, &observer).await?;
                 observer(ExecutionEvent::Prepared(vec![
                     "rust:verified-byte-copy".into(),
@@ -142,9 +153,12 @@ impl Engine {
                     &observer,
                 )
                 .await?;
-                let verification =
+                let verification = if reviewed_replacement {
+                    "Full byte SHA-256 and length verified before reviewed replacement publication"
+                } else {
                     "Full byte SHA-256 and length verified before no-replace publication"
-                        .to_owned();
+                }
+                .to_owned();
                 let artifact = publish(
                     VerifiedStaging {
                         file: staging,
@@ -167,10 +181,12 @@ impl Engine {
         &self,
         plan: &Plan,
         cancel: CancellationToken,
-        job_id: &str,
+        job_id: Option<&str>,
         observer: Observer,
         executor: RemuxExecutor,
     ) -> Result<(Option<FileIdentity>, String, Option<Vec<String>>)> {
+        let standalone = job_id.is_none();
+        let job_id = job_id.unwrap_or("untracked");
         let source = plan.source.identity.clone();
         let token = cancel.clone();
         let frozen_demuxer = admission::frozen_demuxer(&plan.source.probe.format)?;
@@ -219,6 +235,12 @@ impl Engine {
         })
         .await?;
         let staging = prepare_staging(plan, job_id, &observer).await?;
+        let standalone_workspace = if standalone {
+            let directory = staging.path().parent().expect("Owned staging directory");
+            Some(files::DirectoryStamp::capture_resolved(directory)?)
+        } else {
+            None
+        };
         #[cfg(all(windows, target_arch = "x86_64"))]
         let mut staging = staging;
         let staging_name = files::path_text(staging.path())?;
@@ -345,6 +367,22 @@ impl Engine {
                 )
                 .await;
                 if let Err(error) = ticket.finish(process) {
+                    if let Some(workspace) =
+                        standalone_workspace.filter(|_| !process_lifetime_uncertain(&error))
+                    {
+                        drop((additions, join, caption, sidecar, cover));
+                        let destination = output_parent_stamp(plan);
+                        let cleanup = blocking(move || {
+                            let destination = destination?;
+                            RetainedStaging::new(staging)?
+                                .remove_failed_workspace(&destination, workspace)
+                        })
+                        .await;
+                        if let Err(cleanup) = cleanup {
+                            tracing::warn!(target: "nw_engine", code=%cleanup.code, "Could not remove failed standalone staging");
+                        }
+                        return Err(error);
+                    }
                     match staging.keep() {
                         Ok((_, retained)) => {
                             tracing::warn!(target: "nw_engine", staging=%retained.display(),"Owned staging retained after process failure; no output was published");

@@ -1,6 +1,9 @@
 //! Bounded FFmpeg progress parsing. The selected muxer's counters are observations.
 use crate::{ExecutionEvent, Observer};
-use nw_domain::{DomainError, Result, execution::RemuxProgress};
+use nw_domain::{
+    DomainError, Result,
+    execution::{RemuxProgress, process_lifetime_uncertain},
+};
 use std::{
     collections::BTreeSet,
     future::Future,
@@ -263,7 +266,7 @@ where
                 if let Err(error) = publish(&parser, observer, &mut last, &mut emitted).await {
                     owned_cancel.cancel();
                     let drained = (&mut process).await;
-                    if let Err(termination) = drained && matches!(termination.code.as_str(), "TREE_TERMINATION_UNCERTAIN" | "SESSION_SETTLEMENT_UNCERTAIN" | "GPU_RESERVATION_UNCERTAIN") {
+                    if let Err(termination) = drained && process_lifetime_uncertain(&termination) {
                         return Err(termination);
                     }
                     return Err(error);

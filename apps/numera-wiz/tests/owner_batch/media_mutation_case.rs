@@ -563,6 +563,8 @@ pub(super) async fn run(
         "ffv1",
         "-c:a",
         "pcm_s16le",
+        "-write_crc32",
+        "0",
         "-f",
         "matroska",
     ]
@@ -578,6 +580,24 @@ pub(super) async fn run(
     )
     .await
     .unwrap();
+    // Author an earlier writer version in this CRC-free Matroska fixture.
+    let mut source_bytes = std::fs::read(&normalize_source).unwrap();
+    let expected_encoder = "Lavf61.7.100";
+    for id in [
+        b"\x4d\x80\x8cLavf63.1.102".as_slice(),
+        b"\x45\xa3\x87ENCODER\x44\x87\x8cLavf63.1.102",
+    ] {
+        let mut hits = source_bytes
+            .windows(id.len())
+            .enumerate()
+            .filter(|(_, value)| *value == id);
+        let (start, _) = hits.next().unwrap();
+        assert!(hits.next().is_none());
+        let end = start + id.len();
+        source_bytes[end - expected_encoder.len()..end]
+            .copy_from_slice(expected_encoder.as_bytes());
+    }
+    std::fs::write(&normalize_source, source_bytes).unwrap();
     let audio = call!(
         stdio,
         "assets.register",
@@ -621,6 +641,15 @@ pub(super) async fn run(
     );
     cli.completed(normalized_job["job_id"].as_str().unwrap())
         .await;
+    let normalized_probe = fixture::probe(&media.bin, &normalize_output).await;
+    let global_writer = normalized_probe["format"]["tags"]
+        .as_object()
+        .unwrap()
+        .iter()
+        .find(|(key, _)| key.eq_ignore_ascii_case("encoder"))
+        .unwrap()
+        .1;
+    assert_eq!(global_writer.as_str(), Some(expected_encoder));
     let input_packets = packets(&media.bin, &normalize_source).await;
     let output_packets = packets(&media.bin, &normalize_output).await;
     assert_eq!(input_packets[&0], output_packets[&0]);

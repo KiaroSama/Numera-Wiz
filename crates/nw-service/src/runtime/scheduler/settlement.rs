@@ -28,6 +28,21 @@ fn retryable(error: &DomainError) -> bool {
         )
 }
 
+fn retain_settlement(
+    entries: &mut VecDeque<Arc<JoinedMediaSettlement>>,
+    id: &str,
+    entry: impl FnOnce() -> Arc<JoinedMediaSettlement>,
+) -> bool {
+    if entries.iter().any(|pending| pending.id == id) {
+        return true;
+    }
+    if entries.len() >= MAX_QUEUE {
+        return false;
+    }
+    entries.push_back(entry());
+    true
+}
+
 impl JoinedMediaSettlement {
     fn failure(&self) -> DomainError {
         self.failure.clone().unwrap_or_else(|| {
@@ -53,6 +68,35 @@ impl Service {
         self.media_settlements
             .lock()
             .is_ok_and(|entries| !entries.is_empty())
+    }
+
+    pub(in crate::runtime) fn retain_cold_mixed_publication(
+        &self,
+        id: &str,
+        recovery: Result<()>,
+    ) -> Result<()> {
+        let error = match recovery {
+            Err(error) if retryable(&error) && !process_lifetime_uncertain(&error) => error,
+            result => return result,
+        };
+        let mut entries = self.media_settlements.lock().map_err(|_| lock_error())?;
+        if !retain_settlement(&mut entries, id, || {
+            self.pending.fetch_add(1, Ordering::AcqRel);
+            Arc::new(JoinedMediaSettlement {
+                id: id.to_owned(),
+                kind: JoinedKind::MediaV2,
+                failure: None,
+                uncertain: false,
+                _pending: Pending(self.pending.clone()),
+            })
+        }) {
+            return Err(DomainError::new(
+                "OWNER_BUSY",
+                "Cold mixed publication retry queue is full",
+            ));
+        }
+        tracing::warn!(code=%error.code, job_id=%id, "Cold mixed publication remains in settlement");
+        Ok(())
     }
 
     fn settle_joined(&self, entry: &JoinedMediaSettlement) -> Result<()> {
@@ -186,16 +230,10 @@ impl Service {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let retained = retry
-                && self.media_settlements.lock().is_ok_and(|mut entries| {
-                    if entries.iter().any(|pending| pending.id == id) {
-                        return true;
-                    }
-                    if entries.len() >= MAX_QUEUE {
-                        return false;
-                    }
-                    entries.push_back(entry.clone());
-                    true
-                });
+                && self
+                    .media_settlements
+                    .lock()
+                    .is_ok_and(|mut entries| retain_settlement(&mut entries, id, || entry.clone()));
             if retry && !retained {
                 // The dispatcher keeps the same joined result, token and
                 // Pending guard when the bounded retry queue cannot take them.
@@ -314,6 +352,40 @@ impl Service {
         }
         let _ = self.events.send(entry.id.clone());
     }
+}
+
+#[cfg(test)]
+pub(super) fn exercise_cold_publication_admission(service: &Service, id: &str, busy: DomainError) {
+    let _admission = service.maintenance.write().unwrap();
+    let initial = service.pending.load(Ordering::Acquire);
+    let untouched = DomainError::new("TREE_SETTLEMENT_UNCERTAIN", "Unsettled fixture child");
+    assert_eq!(
+        service
+            .retain_cold_mixed_publication(id, Err(untouched))
+            .unwrap_err()
+            .code,
+        "TREE_SETTLEMENT_UNCERTAIN"
+    );
+    assert!(!service.has_joined_media_settlement(id).unwrap());
+    for error in [
+        busy,
+        DomainError::new("FILESYSTEM_ERROR", "Unconfirmed proof permissions"),
+    ] {
+        service
+            .retain_cold_mixed_publication(id, Err(error))
+            .unwrap();
+    }
+    assert!(service.has_joined_media_settlement(id).unwrap());
+    assert!(service.require_fresh_execution().is_ok());
+    assert!(!service.heavy.is_closed());
+    assert_eq!(service.pending.load(Ordering::Acquire), initial + 1);
+    let mut entries = service.media_settlements.lock().unwrap();
+    let matching = entries.iter().find(|entry| entry.id == id).unwrap();
+    assert!(matches!(matching.kind, JoinedKind::MediaV2));
+    assert!(!matching.uncertain && matching.failure.is_none());
+    assert_eq!(entries.iter().filter(|entry| entry.id == id).count(), 1);
+    entries.retain(|entry| entry.id != id);
+    assert_eq!(service.pending.load(Ordering::Acquire), initial);
 }
 
 #[cfg(test)]

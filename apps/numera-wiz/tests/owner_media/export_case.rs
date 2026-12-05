@@ -357,6 +357,16 @@ pub(super) async fn run(
         );
         let tracks = report["tracks"].as_array().unwrap();
         assert_eq!(tracks.len(), 3);
+        for track in tracks {
+            let digest = track["decoded_pcm_sha256"].as_str().unwrap();
+            assert!(
+                digest.len() == 64
+                    && digest
+                        .bytes()
+                        .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)),
+                "Invalid decoded PCM SHA-256: {digest}"
+            );
+        }
         assert_eq!(
             tracks[0]["decoded_pcm_sha256"],
             tracks[2]["decoded_pcm_sha256"]

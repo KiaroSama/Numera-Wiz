@@ -50,3 +50,23 @@ receipt. The source was `4db81a61634d0f24db4d705354df173afd63e67c`.
 The recorded Ubuntu 24.04 x64 base defines the verified Linux CPU environment.
 Full distribution, installer signing and owner hardware qualification remain
 release gates.
+
+## Frozen metadata retention
+
+The captured report and raw evidence for the frozen snapshot originally live in
+GitHub Actions run 44397749268. Their current GitHub retention ends on
+February 16, 2027 at 21:05 UTC. Before expiry, an authenticated repository owner
+can export the original immutable ZIPs to a new private directory.
+
+```bash
+bash ci/qualification/frozen-snapshot-mirror.bash export components/linux-toolchain-package-lock.json /path/to/new/private-snapshot-backup
+```
+
+Preserve both resulting ZIPs with their names and bytes intact in durable
+owner-controlled storage. To enable the fallback, set the repository Actions
+variable `NW_FROZEN_SNAPSHOT_MIRROR_URL` to a read-only HTTPS directory from
+which the runner can fetch those two ZIPs without storage credentials. CI uses
+that mirror only after the existing live snapshot interruption check succeeds.
+Both ZIP digests and the report's original source and locked signer must match
+before CI reuses the report. Without a configured mirror CI uses the original
+GitHub artifacts while they are retained.

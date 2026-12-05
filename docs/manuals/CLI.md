@@ -337,6 +337,11 @@ delivered bytes against the staged file before publishing the new MP4. Ctrl+C
 can stop the copy before publication. The scoped profile needs both
 `previews.program_playback` and `previews.program_segment`.
 
+Add `--resolution hd720p` to either program preview command for 1280 × 720
+output. HD preview accepts an aligned range of up to two seconds at up to
+30 fps. Omit the flag or use `--resolution compact` for the 320 × 180
+preview.
+
 `timeline export-edl` writes a non-drop picture cut list and returns its reel
 map. `timeline import-edl` takes a UTF-8 file and optional JSON reel map, then
 applies the cuts as one edit on the selected picture track. The import requires

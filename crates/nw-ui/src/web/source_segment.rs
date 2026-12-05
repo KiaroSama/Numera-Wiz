@@ -3,7 +3,7 @@ use super::{Deadline, js_error};
 use js_sys::{Promise, Reflect, Uint8Array};
 use nw_domain::preview::{
     MAX_PROGRAM_PLAYBACK_BYTES, MAX_SOURCE_SEGMENT_BYTES, MAX_SOURCE_SEGMENT_FRAGMENTS,
-    ProgramPlaybackRequest, SegmentBytes, SegmentPlayback,
+    ProgramPlaybackRequest, ProgramPreviewResolution, SegmentBytes, SegmentPlayback,
     program_delivery::{PROGRAM_PATH, mp4_mime},
 };
 use std::{cell::RefCell, rc::Rc};
@@ -51,6 +51,7 @@ struct Playback {
     object_url: String,
     _close: Listener,
     _visibility: Listener,
+    _resize: Option<Listener>,
 }
 
 impl Drop for Playback {
@@ -70,7 +71,7 @@ struct Session {
 }
 
 enum PreviewRequest {
-    Segment(SegmentPlayback),
+    Segment(SegmentPlayback, Option<ProgramPreviewResolution>),
     Program(ProgramPlaybackRequest),
 }
 
@@ -325,7 +326,7 @@ async fn stream_program(
     video: &HtmlVideoElement,
     buffer: &SourceBuffer,
     signal: &AbortSignal,
-    ready: impl FnOnce(),
+    ready: impl FnOnce() -> Result<(), JsValue>,
 ) -> Result<(), JsValue> {
     let mut received = 0u64;
     let mut ready = Some(ready);
@@ -366,8 +367,43 @@ async fn stream_program(
         if video.ready_state() >= 2
             && let Some(ready) = ready.take()
         {
-            ready();
+            ready()?;
         }
+    }
+    Ok(())
+}
+
+fn show_program_raster(
+    video: &HtmlVideoElement,
+    expected: (u32, u32),
+    signal: &AbortSignal,
+) -> Result<(), JsValue> {
+    if signal.aborted() || (video.video_width(), video.video_height()) != expected {
+        return Err(JsValue::from_str(
+            "Browser decoded a different Program raster",
+        ));
+    }
+    video.set_hidden(false);
+    Ok(())
+}
+
+async fn wait_for_program_raster(
+    video: &HtmlVideoElement,
+    expected: Option<(u32, u32)>,
+    signal: &AbortSignal,
+) -> Result<(), JsValue> {
+    if let Some(expected) = expected {
+        if video.ready_state() < 1 {
+            transition(
+                video.unchecked_ref(),
+                "loadedmetadata",
+                "error",
+                signal,
+                || Ok(()),
+            )
+            .await?;
+        }
+        show_program_raster(video, expected, signal)?;
     }
     Ok(())
 }
@@ -393,15 +429,25 @@ async fn play(
     if document.hidden() || !is_active(&id) {
         return Err(JsValue::from_str("Browser preview was closed"));
     }
+    let expected = match &source {
+        PreviewRequest::Segment(_, resolution) => {
+            resolution.map(ProgramPreviewResolution::dimensions)
+        }
+        PreviewRequest::Program(request) => Some(request.selection.resolution.dimensions()),
+    };
     let panel = document.create_element("section")?;
     panel.set_attribute("aria-label", label)?;
     panel.set_attribute("style", "position:fixed;right:20px;bottom:20px;z-index:1000;background:#202020;color:#eee;padding:12px;border:1px solid #555;max-width:calc(100vw - 40px)")?;
     let video: HtmlVideoElement = document.create_element("video")?.dyn_into()?;
-    video.set_attribute(
-        "style",
-        "display:block;width:320px;max-width:100%;background:#000",
-    )?;
+    // Keep Program video hidden by the browser until its actual raster is known.
+    let style = match expected {
+        Some((1280, 720)) => "width:min(720px,calc(100vw - 88px));max-width:100%;background:#000",
+        Some(_) => "width:320px;max-width:100%;background:#000",
+        None => "display:block;width:320px;max-width:100%;background:#000",
+    };
+    video.set_attribute("style", style)?;
     video.set_attribute("playsinline", "")?;
+    video.set_hidden(expected.is_some());
     video.set_controls(true);
     panel.append_child(&video)?;
     let close_button = document.create_element("button")?;
@@ -440,6 +486,19 @@ async fn play(
             }
         })?
     };
+    let resize = expected
+        .map(|expected| {
+            let id = id.clone();
+            let picture = video.clone();
+            Listener::new(video.unchecked_ref(), "resize", move |_| {
+                if !picture.hidden() && (picture.video_width(), picture.video_height()) != expected
+                {
+                    picture.set_hidden(true);
+                    defer_close(id.clone());
+                }
+            })
+        })
+        .transpose()?;
     let object_url = Url::create_object_url_with_source(&media)?;
     let playback = Playback {
         video: video.clone(),
@@ -447,13 +506,19 @@ async fn play(
         object_url,
         _close: close_listener,
         _visibility: visibility,
+        _resize: resize,
     };
     document
         .body()
         .ok_or_else(|| JsValue::from_str("Browser body is unavailable"))?
         .append_child(&panel)?;
     let (mime, delivery) = match source {
-        PreviewRequest::Segment(manifest) => {
+        PreviewRequest::Segment(manifest, program) => {
+            if program.is_some() && !mp4_mime(&manifest.mime_type, true) {
+                return Err(JsValue::from_str(
+                    "The owner did not return the admitted Program MIME",
+                ));
+            }
             if !(1..=MAX_SOURCE_SEGMENT_FRAGMENTS).contains(&manifest.fragments.len()) {
                 return Err(JsValue::from_str("Invalid MP4 fragment count"));
             }
@@ -493,24 +558,29 @@ async fn play(
                 &JsValue::from_f64(duration),
             )?;
             stream_program(reader, &video, &buffer, &signal, || {
+                if let Some(expected) = expected {
+                    show_program_raster(&video, expected, &signal)?;
+                }
                 deadline.complete();
                 status.remove();
+                Ok(())
             })
             .await?;
             media.end_of_stream()?;
+            wait_for_program_raster(&video, expected, &signal).await?;
             deadline.complete();
             status.remove();
             return Ok(playback);
         }
     };
-    let mut expected = 0;
+    let mut byte_offset = 0;
     for SegmentBytes { offset, length } in
         std::iter::once(manifest.initialization).chain(manifest.fragments)
     {
         let end = offset
             .checked_add(length)
             .ok_or_else(|| JsValue::from_str("Invalid MP4 unit bounds"))?;
-        if offset != expected || length == 0 {
+        if offset != byte_offset || length == 0 {
             return Err(JsValue::from_str("Invalid MP4 unit order"));
         }
         let part = bytes
@@ -524,19 +594,31 @@ async fn play(
             || buffer.append_buffer_with_u8_array(part),
         )
         .await?;
-        expected = end;
+        byte_offset = end;
     }
-    if expected != manifest.bytes {
+    if byte_offset != manifest.bytes {
         return Err(JsValue::from_str("MP4 units leave unaccounted bytes"));
     }
     media.end_of_stream()?;
+    wait_for_program_raster(&video, expected, &signal).await?;
     status.remove();
     deadline.complete();
     Ok(playback)
 }
 
-pub(super) fn open(origin: &str, bearer: &str, manifest: SegmentPlayback, label: &'static str) {
-    start(origin, bearer, PreviewRequest::Segment(manifest), label);
+pub(super) fn open(
+    origin: &str,
+    bearer: &str,
+    manifest: SegmentPlayback,
+    label: &'static str,
+    program_resolution: Option<ProgramPreviewResolution>,
+) {
+    start(
+        origin,
+        bearer,
+        PreviewRequest::Segment(manifest, program_resolution),
+        label,
+    );
 }
 
 pub(super) fn open_program(origin: &str, bearer: &str, request: ProgramPlaybackRequest) {

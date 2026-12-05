@@ -82,7 +82,7 @@ impl Engine {
         )
         .await;
         let probe = ticket.finish(probe)?;
-        validate_profile(&probe.stdout)?;
+        validate_profile(&probe.stdout, profile)?;
         input.rewind().map_err(io_error)?;
 
         let args = decode_args(profile, samples);
@@ -116,7 +116,7 @@ fn invalid_profile() -> DomainError {
     )
 }
 
-fn validate_profile(bytes: &[u8]) -> Result<()> {
+fn validate_profile(bytes: &[u8], profile: NativePreviewProfile) -> Result<()> {
     let value: Value = serde_json::from_slice(bytes).map_err(|_| invalid_profile())?;
     let rows = value["streams"].as_array().ok_or_else(invalid_profile)?;
     let [picture, sound] = rows.as_slice() else {
@@ -126,8 +126,8 @@ fn validate_profile(bytes: &[u8]) -> Result<()> {
         || picture["codec_type"] != "video"
         || picture["codec_name"] != "h264"
         || picture["pix_fmt"] != "yuv420p"
-        || picture["width"] != 320
-        || picture["height"] != 180
+        || picture["width"] != profile.width
+        || picture["height"] != profile.height
         || sound["index"] != 1
         || sound["codec_type"] != "audio"
         || sound["codec_name"] != "aac"
@@ -140,6 +140,11 @@ fn validate_profile(bytes: &[u8]) -> Result<()> {
 }
 
 fn decode_args(profile: NativePreviewProfile, samples: u64) -> Vec<String> {
+    let max_pixels = if profile.width * profile.height > 131_072 {
+        "1048576"
+    } else {
+        "131072"
+    };
     let mut args = [
         "-hide_banner",
         "-nostdin",
@@ -149,7 +154,7 @@ fn decode_args(profile: NativePreviewProfile, samples: u64) -> Vec<String> {
         "-threads",
         "1",
         "-max_pixels",
-        "131072",
+        max_pixels,
     ]
     .into_iter()
     .chain(INPUT_OPTIONS.iter().copied())
@@ -157,7 +162,7 @@ fn decode_args(profile: NativePreviewProfile, samples: u64) -> Vec<String> {
     .collect::<Vec<_>>();
     args.extend([
         "-map".into(), "0:v:0".into(),
-        "-vf".into(), format!("setpts=PTS-STARTPTS,scale={}:{}:flags=lanczos:in_color_matrix=bt709:in_range=limited:out_range=full,format=rgba", profile.width, profile.height),
+        "-vf".into(), "setpts=PTS-STARTPTS,scale=iw:ih:flags=lanczos:in_color_matrix=bt709:in_range=limited:out_range=full,format=rgba".into(),
     ]);
     args.extend(
         [

@@ -201,13 +201,13 @@ jobs:
       - name: Retain direct owner fixture assertions
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: numera-hosted-owner-fixtures
+          name: ${{ github.run_attempt == '1' && 'numera-hosted-owner-fixtures' || format('numera-hosted-owner-fixtures-{0}', github.run_attempt) }}
           path: ${{ runner.temp }}/numera-hosted-owner-fixtures/receipt.json
           if-no-files-found: error
       - name: Retain Chrome track lane results
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: numera-track-lanes-browser
+          name: ${{ github.run_attempt == '1' && 'numera-track-lanes-browser' || format('numera-track-lanes-browser-{0}', github.run_attempt) }}
           path: |
             target/browser-evidence/browser-project-track-lanes.json
             target/browser-evidence/browser-project-multitrack-before-drag.png
@@ -239,7 +239,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: browser-boot-evidence-linux-chrome
+          name: ${{ github.run_attempt == '1' && 'browser-boot-evidence-linux-chrome' || format('browser-boot-evidence-linux-chrome-{0}', github.run_attempt) }}
           path: target/browser-evidence/
           if-no-files-found: error
   native-ui:
@@ -613,6 +613,7 @@ jobs:
         if: ${{ !cancelled() && steps.linux-toolchain-capture.outcome == 'failure' }}
         env:
           GH_TOKEN: ${{ github.token }}
+          NW_FROZEN_SNAPSHOT_MIRROR_URL: ${{ vars.NW_FROZEN_SNAPSHOT_MIRROR_URL }}
         shell: bash
         run: |
           set -euo pipefail
@@ -821,14 +822,19 @@ jobs:
           capture=$(jq -er '.source.report_artifact_id | numbers' "$lock")
           commit=$(jq -er '.source.commit | strings' "$lock")
           digest=$(jq -er '.source.raw_archive_sha256 | strings' "$lock")
+          if [[ -n "$NW_FROZEN_SNAPSHOT_MIRROR_URL" ]]; then
+            bash ci/qualification/frozen-snapshot-mirror.bash mirror "$lock"               "$capture_dir/report/reviewed-snapshot" "$NW_FROZEN_SNAPSHOT_MIRROR_URL"
+            printf '%s\n' 'archive_route=verified-mirror' >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$archive" |
             jq -e --arg sha "$commit" --arg digest "sha256:$digest" --arg run "$run" '
               .name == "linux-toolchain-capture-raw" and .expired == false and .digest == $digest
               and .workflow_run.head_sha == $sha and (.workflow_run.id | tostring) == $run
             ' >/dev/null
-          printf 'run_id=%s\nartifact_id=%s\n' "$run" "$capture" >> "$GITHUB_OUTPUT"
+          printf 'run_id=%s\nartifact_id=%s\narchive_route=original-github-artifact\n' "$run" "$capture" >> "$GITHUB_OUTPUT"
       - name: Download the exact reviewed capture report for the frozen Ubuntu snapshot
-        if: ${{ !cancelled() && steps.linux-frozen-reference.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.linux-frozen-reference.outcome == 'success' && steps.linux-frozen-reference.outputs.archive_route == 'original-github-artifact' }}
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           artifact-ids: ${{ steps.linux-frozen-reference.outputs.artifact_id }}
@@ -839,6 +845,8 @@ jobs:
       - name: Verify the reviewed snapshot reference and retain its provenance
         if: ${{ !cancelled() && steps.linux-frozen-reference.outcome == 'success' }}
         shell: bash
+        env:
+          NW_FROZEN_SNAPSHOT_ARCHIVE_ROUTE: ${{ steps.linux-frozen-reference.outputs.archive_route }}
         run: |
           set -euo pipefail
           lock=components/linux-toolchain-package-lock.json
@@ -859,9 +867,9 @@ jobs:
             and all(.metadata_capture.releases[]; .signature_verified == true)
             and (.metadata_capture.indices | length) == 16
           ' "$report" >/dev/null
-          jq -n --arg current "$NW_SOURCE_SHA" --slurpfile locks "$lock" '
+          jq -n --arg current "$NW_SOURCE_SHA" --arg archive_route "$NW_FROZEN_SNAPSHOT_ARCHIVE_ROUTE" --slurpfile locks "$lock" '
             {scope:"same frozen Ubuntu snapshot; live transport interrupted",
-             current_source:$current, snapshot:$locks[0].snapshot, original_capture:$locks[0].source}
+             current_source:$current, snapshot:$locks[0].snapshot, original_capture:$locks[0].source, archive_route:$archive_route}
           ' > "$dir/reference-provenance.json"
           printf '%s\n' 'Reused reviewed frozen metadata after a snapshot transport failure. The current failed live capture and pinned prior evidence are both retained.' >> "$GITHUB_STEP_SUMMARY"
       - name: Save the bounded Linux metadata report and digest manifests
