@@ -1,5 +1,74 @@
 //! Navigate captured projects and reconcile view and page transitions.
 use super::*;
+use nw_domain::projects::authorization::{
+    AvailabilityState, BlockReason, ProjectAuthorization, RequestGate,
+};
+
+const RECOVERY_SUMMARY_CHANGED: &str =
+    "Captured summary changed while reconciling the unavailable selection";
+
+fn writer_unavailable(summary: &Value) -> Option<bool> {
+    let unavailable = match summary["writer_status"].as_str()? {
+        "this_owner" | "available" => false,
+        "other_owner_read_only" | "writer_lease_unavailable_read_only" => true,
+        _ => return None,
+    };
+    let unsupported = match summary["compatibility"].as_str()? {
+        "supported" => false,
+        "read_only_unsupported" => true,
+        _ => return None,
+    };
+    (summary["read_only"].as_bool()? == (unavailable || unsupported)).then_some(unavailable)
+}
+
+impl Group {
+    pub(super) fn refresh_recovery_summary(
+        &mut self,
+        summary: Value,
+        bytes: usize,
+    ) -> Result<(), String> {
+        if summary == self.summary {
+            return Ok(());
+        }
+        let old_writer = writer_unavailable(&self.summary).ok_or(RECOVERY_SUMMARY_CHANGED)?;
+        let new_writer = writer_unavailable(&summary).ok_or(RECOVERY_SUMMARY_CHANGED)?;
+        let mut expected =
+            ProjectAuthorization::from_observation(self.summary.get("authorization"))
+                .ok_or(RECOVERY_SUMMARY_CHANGED)?;
+        let observed = ProjectAuthorization::from_observation(summary.get("authorization"))
+            .ok_or(RECOVERY_SUMMARY_CHANGED)?;
+        for action in &mut expected.actions {
+            let checks_writer = action.unchecked_gates.contains(&RequestGate::WriterLease);
+            let reason = BlockReason::WriterObservedUnavailable;
+            if action.reasons.contains(&reason) != (checks_writer && old_writer) {
+                return Err(RECOVERY_SUMMARY_CHANGED.into());
+            }
+            action.reasons.retain(|existing| *existing != reason);
+            if checks_writer && new_writer {
+                action.reasons.push(reason);
+            }
+            action.state = AvailabilityState::for_reasons(&action.reasons);
+        }
+        if expected != observed {
+            return Err(RECOVERY_SUMMARY_CHANGED.into());
+        }
+        let mut retained = self.summary.clone();
+        for field in ["writer_status", "read_only", "authorization"] {
+            retained[field] = summary[field].clone();
+        }
+        if retained != summary {
+            return Err(RECOVERY_SUMMARY_CHANGED.into());
+        }
+        self.bytes = self
+            .bytes
+            .checked_sub(result_bytes(&self.summary)?)
+            .and_then(|size| size.checked_add(bytes))
+            .filter(|total| *total <= GROUP_BYTES)
+            .ok_or("Captured group exceeds its two MiB cache bound")?;
+        self.summary = summary;
+        Ok(())
+    }
+}
 
 impl WizApp {
     pub(crate) fn schedule_projects(&mut self, ctx: &egui::Context) {
@@ -291,8 +360,13 @@ impl WizApp {
         if matches!(action.phase, Phase::Sequence | Phase::Track) {
             group.view.track = None;
             group.track = None;
-            group.viewport = Page::empty();
-            group.page_bytes[2] = 0;
+            let captured_lanes =
+                action.phase == Phase::Track && group.view.show_lanes && group.page_bytes[2] != 0;
+            if !captured_lanes {
+                group.viewport = Page::empty();
+                group.viewport.accuracy = "lower_bound".into();
+                group.page_bytes[2] = 0;
+            }
         }
         group.view.clip = None;
         group.clip = None;
@@ -300,8 +374,8 @@ impl WizApp {
         group.clip_name = None;
         group.clip_label = None;
         group.source = None;
-        // Cleared payloads leave a conservative byte upper bound. The only new
-        // read must equal the retained summary, so it adds no cached payload.
+        // Cleared payloads leave a conservative byte bound. The follow-up summary
+        // can refresh only the writer observation for this captured ticket.
         self.projects.restoration = Some((action.generation, restoration));
         self.project_query(
             Phase::RevalidateSelection,
@@ -446,10 +520,13 @@ impl WizApp {
         {
             self.projects.clip_selection = None;
         }
+        let read_only = group.summary["read_only"] == true;
         self.projects.group = Some(Arc::new(group));
         self.projects.stale = false;
         self.projects.terminal_failure = false;
-        self.status = if unavailable {
+        self.status = if unavailable && read_only {
+            "Selected entity is unavailable in this captured view. The project is read-only. Explicitly Refresh to recheck the selection."
+        } else if unavailable {
             "Selected entity is unavailable in this captured view. History is ready; explicit Refresh or history actions can recheck the same selection."
         } else {
             "Captured project view ready. Changes are applied only after the owner's projected result."

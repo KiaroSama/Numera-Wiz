@@ -45,8 +45,8 @@ fn fixture() -> (Value, Value, Vec<Value>, Value) {
             "subject_id": "R19", "subject_kind": "requirement", "status": "qualified",
             "evidence": [{
                 "artifact_sha256": artifact, "ci_run_url": RUN,
-                "asserted_domain": "inline chapter file save",
-                "observed_outcome": "actual file and canonical digest matched",
+                "asserted_domain": "chapter-inline-document",
+                "observed_outcome": "pass",
             }],
         }],
     });
@@ -187,6 +187,7 @@ fn permitted_unavailability_requires_an_exact_boundary_assertion() -> Result<()>
     results["cases"][0]["outcome"] = json!("documented_unavailable");
     results["cases"][0]["unavailability"] = disposition;
     ledger["records"][0]["status"] = json!("unavailable");
+    ledger["records"][0]["evidence"][0]["observed_outcome"] = json!("documented_unavailable");
     ensure!(
         validate_documents(&required, &results, &tracked, &ledger).is_err(),
         "Qualification runtime cannot create a source permission"
@@ -194,6 +195,12 @@ fn permitted_unavailability_requires_an_exact_boundary_assertion() -> Result<()>
     tracked[0]["permitted_unavailability"] = json!([required["cases"][0]["unavailability"]]);
     validate_documents(&required, &results, &tracked, &ledger)
         .context("A passing documented boundary assertion must qualify")?;
+    let mut wrong_status = ledger.clone();
+    wrong_status["records"][0]["status"] = json!("qualified");
+    ensure!(
+        validate_documents(&required, &results, &tracked, &wrong_status).is_err(),
+        "An exact documented refusal cannot qualify an implemented action"
+    );
     let derived = super::ledger::derive(&required, &results, &tracked)?;
     ensure!(
         derived["records"][0]["status"] == "unavailable",
@@ -229,6 +236,30 @@ fn permitted_unavailability_requires_an_exact_boundary_assertion() -> Result<()>
 
 fn duplicate_empty_and_unrecorded_evidence_are_rejected() -> Result<()> {
     let (required, results, tracked, ledger) = fixture();
+    for (field, wrong) in [
+        ("asserted_domain", "different-chapter-scenario"),
+        ("observed_outcome", "documented_unavailable"),
+    ] {
+        let mut mislabeled = ledger.clone();
+        mislabeled["records"][0]["evidence"][0][field] = json!(wrong);
+        ensure!(
+            validate_documents(&required, &results, &tracked, &mislabeled).is_err(),
+            "An exact artifact and run cannot excuse a different {field}"
+        );
+    }
+    for variant in ["chapter-inline-document", "different-chapter-scenario"] {
+        let mut extra = ledger.clone();
+        let mut proof = extra["records"][0]["evidence"][0].clone();
+        proof["asserted_domain"] = json!(variant);
+        extra["records"][0]["evidence"]
+            .as_array_mut()
+            .unwrap()
+            .push(proof);
+        ensure!(
+            validate_documents(&required, &results, &tracked, &extra).is_err(),
+            "Redundant and unrelated proof tuples do not belong in the ledger"
+        );
+    }
     let mut duplicate = results.clone();
     cases_mut(&mut duplicate)?.push(results["cases"][0].clone());
     ensure!(

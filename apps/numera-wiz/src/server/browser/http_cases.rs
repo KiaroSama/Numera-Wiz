@@ -127,6 +127,37 @@ pub(super) async fn embedded_namespace_pairing_and_leases_enforce_the_actual_htt
             .status(),
         StatusCode::FORBIDDEN
     );
+
+    fixture.observed_reports.lock().await.projects = true;
+    let commands = format!("{}/api/v1/commands", fixture.endpoint);
+    let mut trim = nw_domain::commands::Request::query("clips.trim", json!({}));
+    let mut rejected = Vec::new();
+    for ordinal in 0..9 {
+        trim.request_id = format!("observer-rejected-trim-{ordinal}");
+        let response = client
+            .post(&commands)
+            .bearer_auth(bearer)
+            .timeout(Duration::from_secs(5))
+            .json(&trim)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let reply: Value = response.json().await.unwrap();
+        assert_eq!(reply["request_id"], trim.request_id);
+        assert_eq!(reply["ok"], false);
+        assert_eq!(reply["error"]["code"], "VALIDATION_ERROR");
+        assert!(reply["receipt_id"].is_null());
+        rejected.push(reply);
+    }
+    let reports = fixture.observed_reports.lock().await;
+    assert_eq!(reports.len(), 8);
+    assert!(reports.project_overflow);
+    let unexpected = reports
+        .unclaimed_project_mutation()
+        .expect("The fixture must detect a rejected edit outside its scenario");
+    assert_eq!(unexpected.command_id, "clips.trim");
+    assert_eq!(unexpected.response, rejected[0]);
 }
 pub(super) async fn old_pairing_proof_cannot_reactivate_when_the_same_origin_reopens() {
     let fixture = fixture().await;

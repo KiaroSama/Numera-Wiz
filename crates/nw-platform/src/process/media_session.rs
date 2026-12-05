@@ -24,7 +24,8 @@ use nw_domain::{DomainError, Result};
 use owned_child::OwnedChild;
 #[cfg(all(windows, target_arch = "x86_64"))]
 pub use owned_child::{
-    NativeFrameProbe, NativeFrameReadback, NativeWindowObservation, observe_native_window,
+    NativeFrameProbe, NativeFrameReadback, NativeReadyOwnerJob, NativeWindowObservation,
+    observe_native_window,
 };
 use sha2::{Digest, Sha256};
 use std::{

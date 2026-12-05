@@ -63,26 +63,27 @@ impl Draft {
 
 impl WizApp {
     pub(super) fn project_marker_csv_panel(&mut self, ui: &mut egui::Ui, group: &Group) {
-        let Some(sequence) = group.view.sequence.as_deref() else {
+        if group.view.sequence.is_none() {
             return;
-        };
+        }
         self.projects.marker_csv.poll_save();
         ui.collapsing("Export sequence markers as CSV", |ui| {
             let idle = self.project_ready();
-            if ui.add_enabled(idle, egui::Button::new("Load marker IDs")).clicked() {
-                self.query_with_project(
-                    "sequences.inspect",
-                    json!({"sequence_id":sequence,"revision":group.key.revision,"projection":"marker_page","limit":32,"cursor":null}),
-                    Some(ProjectRef { id: group.key.project.clone(), expected_revision: None }),
-                    self.project_action(Phase::Markers), ui.ctx(),
-                );
+            if ui
+                .add_enabled(idle, egui::Button::new("Load marker IDs"))
+                .clicked()
+            {
+                self.query_project_markers(group, None, ui.ctx());
             }
             if let Some(page) = &self.projects.marker_page {
                 ui.menu_button("Add a marker ID from this page", |ui| {
                     for marker in &page.items {
                         if ui.button(&marker.name).clicked() {
                             let selection = &mut self.projects.marker_csv.marker_ids;
-                            if !selection.split(|c: char| c == ',' || c.is_whitespace()).any(|id| id == marker.id.as_str()) {
+                            if !selection
+                                .split(|c: char| c == ',' || c.is_whitespace())
+                                .any(|id| id == marker.id.as_str())
+                            {
                                 if !selection.is_empty() {
                                     selection.push(' ');
                                 }
@@ -94,29 +95,55 @@ impl WizApp {
                 });
             }
             ui.label("Marker IDs (blank includes all markers)");
-            ui.add(egui::TextEdit::multiline(&mut self.projects.marker_csv.marker_ids)
-                .char_limit(model::MAX_MARKERS * 37).desired_rows(2));
+            ui.add(
+                egui::TextEdit::multiline(&mut self.projects.marker_csv.marker_ids)
+                    .char_limit(model::MAX_MARKERS * 37)
+                    .desired_rows(2),
+            );
             let input = self.projects.marker_csv.request(group);
-            if let Err(message) = &input { ui.small(message); }
-            if ui.add_enabled(idle && input.is_ok(), egui::Button::new("Prepare marker CSV")).clicked()
+            if let Err(message) = &input {
+                ui.small(message);
+            }
+            if ui
+                .add_enabled(
+                    idle && input.is_ok(),
+                    egui::Button::new("Prepare marker CSV"),
+                )
+                .clicked()
                 && let Ok(input) = &input
             {
                 self.submit_project_marker_csv(group, input, ui.ctx());
             }
             let state = &mut self.projects.marker_csv;
-            if let Some(prepared) = &state.prepared && input.as_ref().ok() == Some(&prepared.input) && !self.projects.stale {
+            if let Some(prepared) = &state.prepared
+                && input.as_ref().ok() == Some(&prepared.input)
+                && !self.projects.stale
+            {
                 ui.label(format!("{} markers ready to save", prepared.count));
-                if ui.add_enabled(state.pending.is_none(), egui::Button::new("Save marker CSV…")).clicked() {
+                if ui
+                    .add_enabled(
+                        state.pending.is_none(),
+                        egui::Button::new("Save marker CSV…"),
+                    )
+                    .clicked()
+                {
                     let pending = Arc::new(Mutex::new(None));
                     state.pending = Some(pending.clone());
                     let repaint = ui.ctx().clone();
-                    self.client.save_inline_document(prepared.document.clone(), Box::new(move |result| {
-                        if let Ok(mut slot) = pending.lock() { *slot = Some(result); }
-                        repaint.request_repaint();
-                    }));
+                    self.client.save_inline_document(
+                        prepared.document.clone(),
+                        Box::new(move |result| {
+                            if let Ok(mut slot) = pending.lock() {
+                                *slot = Some(result);
+                            }
+                            repaint.request_repaint();
+                        }),
+                    );
                 }
             }
-            if let Some(notice) = &state.notice { ui.small(notice); }
+            if let Some(notice) = &state.notice {
+                ui.small(notice);
+            }
         });
     }
 

@@ -5,9 +5,10 @@ database and share one service across CLI, MCP and the shared native/browser
 workspace. Human controls provide authorized catalog discovery, project and
 sequence creation, solid-color and registered-source placement, move/split/lift,
 bounded clip selection, Link/Unlink, Undo/Redo, explicit stale-view Refresh and
-catalog reopen. Link and Unlink passed hosted native and Chrome input
-journeys at the review checkpoint. Portable project files, full checkpoints,
-continuous playback, general export and the complete editor remain required work.
+catalog reopen. The desktop and browser can play a selected continuous range.
+Link and Unlink passed hosted native and Chrome input journeys at the review
+checkpoint. Portable project files, full checkpoints and general export remain
+in development.
 
 ## Commands and identity
 
@@ -680,13 +681,13 @@ revision and source permissions.
 `timeline preview-segment --continuous` and MCP `previews.program_playback`
 return the request for a selected project revision. An authenticated
 `POST /api/v1/previews/program` returns the AVC/AAC fragmented MP4 stream.
-Grant `previews.program_segment` to the paired reader and
-`previews.program_playback` to clients that request the stream description.
+Grant `previews.program_playback` to the paired client for the request and
+stream. `previews.program_segment` governs the separate short-window preview.
 In the CLI, add `--out program-preview.mp4` to consume that stream and save a
 verified new file for the same exact revision and range. In the desktop and
 browser workspaces, choose **Timeline frame → Save visible-range preview…**
-for the same file. The save requires both playback permissions and verifies the
-written bytes. Choose a new destination on desktop. The browser requires a
+for the same file. The save verifies the written bytes. Choose a new
+destination on desktop. The browser requires a
 File System Access save picker and asks for consent before replacing a file.
 
 **Play visible range** accepts up to ten minutes at 60 fps or less in both
@@ -694,8 +695,8 @@ workspaces. Choose endpoints on the sequence’s frame and sample grids. The
 picture keeps the exact range and sound plays the complete 48 kHz stereo
 samples that fit within it. This also works on fractional frame rates when
 the range starts or ends between ticks on the playback audio clock.
-The portable release includes its desktop decoder. Development builds can
-select one with `--components-dir`. **Play timeline window** uses the separate local-owner
+Portable desktop packages include the decoder. Development builds can select
+one with `--components-dir`. **Play timeline window** uses the separate local-owner
 monitor for immediate short-range playback.
 
 ## Export a CMX 3600 cut list
@@ -1318,7 +1319,8 @@ Playback uses 320 × 180 limited-range BT.709 AVC and stereo 48 kHz AAC when the
 browser supports that MediaSource profile. The original material and export
 settings stay attached to the project. This short-window route accepts up to
 four registered originals, a 1920 × 1080 sequence and 60 frames per second.
-Continuous playback and native audio playback remain in development.
+For a longer selection, use [Play a continuous range](#play-a-continuous-range).
+Native audio playback still requires device qualification.
 
 The typed CLI returns the browser playback manifest.
 
@@ -1482,6 +1484,13 @@ Use `numera-wiz markers place` with `--project`, `--sequence`,
 takes the owning sequence and exact marker ID. The `marker_page` projection of
 `sequences.inspect` lists markers in frame order, then by ID. The CLI and MCP
 use the same project authority and replay rules.
+
+**Load markers** opens a separate page even when the selected clip fills the
+main project view. In the CLI, use `sequences inspect --projection marker_page
+--marker-snapshot` with the project, sequence and exact revision. In MCP, pass
+`marker_snapshot: true` and the revision to `sequences.inspect`. For the next
+page, repeat the query with its returned cursor. If the project changed before
+the first page opened, refresh to its current revision and try again.
 
 Pass `--kind cue` and an optional `--comment` to place a cue from the CLI, or
 send `kind: "cue"` and `comment` to `markers.place` from MCP. Marker updates

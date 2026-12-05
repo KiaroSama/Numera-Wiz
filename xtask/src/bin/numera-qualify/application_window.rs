@@ -32,8 +32,9 @@ pub(super) fn observe(
             startup_ms,
             closure_ms,
             readback,
-        }) => Observed {
-            window: json!({
+            ready_owner_job,
+        }) => {
+            let mut window = json!({
                 "status":"supported_and_passed",
                 "same_owned_visible_top_level_window_twice":true,
                 "initial_owner_command":"assets.list",
@@ -44,17 +45,29 @@ pub(super) fn observe(
                 "closure_method":"private_windows_job",
                 "graceful_shutdown_exercised":false,
                 "startup_ms":startup_ms,"closure_ms":closure_ms,
-            }),
-            renderer: match readback {
-                Some(frame) => json!({
-                    "status":"observed",
-                    "readback":"egui_glow_root_viewport_rgba",
-                    "width":frame.width,"height":frame.height,"rgba_sha256":frame.rgba_sha256,
-                    "window_and_readback_observed_ms":frame.observed_ms,
-                }),
-                None => json!({"status":"not_run","reason":"bounded_owned_readback_unavailable"}),
-            },
-        },
+            });
+            if let Some(job) = ready_owner_job {
+                window["ready_owner_job"] = json!({
+                    "active_processes_in_ready_window":job.active_processes,
+                    "total_processes_through_closure":job.total_processes,
+                    "observed_ms":job.observed_ms,
+                });
+            }
+            Observed {
+                window,
+                renderer: match readback {
+                    Some(frame) => json!({
+                        "status":"observed",
+                        "readback":"egui_glow_root_viewport_rgba",
+                        "width":frame.width,"height":frame.height,"rgba_sha256":frame.rgba_sha256,
+                        "window_and_readback_observed_ms":frame.observed_ms,
+                    }),
+                    None => {
+                        json!({"status":"not_run","reason":"bounded_owned_readback_unavailable"})
+                    }
+                },
+            }
+        }
         Ok(NativeWindowObservation::NoInteractiveDesktop) => {
             unavailable(json!({"status":"not_run","reason":"no_active_interactive_desktop"}))
         }

@@ -360,7 +360,23 @@ pub fn import(input: OtioImportInput) -> Result<ImportedOtio> {
             Some(offset) => offset.checked_sub(origin)?,
             None => cursor,
         };
-        let length = time(required_attr(clip, "duration")?)?;
+        let asset = if clip.name == "asset-clip" {
+            Some(
+                resource_ids
+                    .get(required_attr(clip, "ref")?)
+                    .copied()
+                    .filter(|asset| asset.name == "asset")
+                    .ok_or_else(|| invalid("FCPXML clip refers to an undeclared asset"))?,
+            )
+        } else {
+            None
+        };
+        let duration_owner = if attr(clip, "duration").is_some() {
+            clip
+        } else {
+            asset.unwrap_or(clip)
+        };
+        let length = time(required_attr(duration_owner, "duration")?)?;
         let end = start.checked_add(length)?;
         if start < cursor || length <= Rational::ZERO || duration.is_some_and(|limit| end > limit) {
             return Err(unsupported(
@@ -368,18 +384,14 @@ pub fn import(input: OtioImportInput) -> Result<ImportedOtio> {
             ));
         }
         cursor = end;
-        if clip.name == "gap" {
+        let Some(asset) = asset else {
             continue;
-        }
+        };
         if cuts.len() == MAX_CUTS {
             return Err(crate::projects::limit(
                 "FCPXML exceeds the atomic edit limit",
             ));
         }
-        let asset = resource_ids
-            .get(required_attr(clip, "ref")?)
-            .filter(|asset| asset.name == "asset")
-            .ok_or_else(|| invalid("FCPXML clip refers to an undeclared asset"))?;
         let this_kind = clip_kind(asset, clip)?;
         if kind
             .replace(this_kind)

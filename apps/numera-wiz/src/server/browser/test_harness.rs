@@ -35,18 +35,22 @@ pub(super) struct ObservedState {
 }
 
 impl ObservedState {
+    pub(super) fn unclaimed_project_mutation(&self) -> Option<&ObservedReport> {
+        self.iter()
+            .find(|response| project_journey::project_mutation(&response.command_id))
+    }
+
     pub(super) fn assert_project_evidence_complete(&self) {
         assert!(
             !self.project_overflow,
             "Project observer responses exceeded the original eight slots"
         );
-        assert!(
-            !self.iter().any(|response| matches!(
-                response.command_id.as_str(),
-                nw_domain::projects::clip_participation::COMMAND | "history.undo" | "history.redo"
-            )),
-            "A second completion followed the observed browser edit"
-        );
+        if let Some(response) = self.unclaimed_project_mutation() {
+            panic!(
+                "The browser fixture did not consume a {} completion",
+                response.command_id
+            );
+        }
     }
 }
 

@@ -209,7 +209,7 @@ async fn authenticate(State(auth): State<Auth>, mut request: Request, next: Next
             .path()
             .starts_with("/internal/native-previews/")
     {
-        155
+        nw_domain::preview::native_wire::LIVE_STREAM_TIMEOUT.as_secs()
     } else if request.uri().path() == "/api/v1/previews/program" {
         nw_domain::preview::PROGRAM_PLAYBACK_MAX_SECONDS as u64 + 65
     } else {

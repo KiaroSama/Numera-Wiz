@@ -82,6 +82,9 @@ pub struct SequenceInspectInput {
     pub projection: String,
     #[serde(default)]
     pub revision: Option<Revision>,
+    /// Capture marker pages separately at an explicit project revision.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub marker_snapshot: bool,
     #[serde(default)]
     pub replace_snapshot: Option<String>,
     #[serde(default = "limit_default")]

@@ -81,7 +81,12 @@ impl BrowserProgramTransfer {
                 "A program capture can authorize only one monitor",
             ));
         }
-        let SegmentAuthority::Program { selection, .. } = &self.authority else {
+        let SegmentAuthority::Program {
+            delivery: ProgramDelivery::Playback,
+            selection,
+            ..
+        } = &self.authority
+        else {
             return Err(DomainError::object_not_found());
         };
         let length = selection.range.end.checked_sub(selection.range.start)?;
@@ -166,7 +171,7 @@ impl Service {
                 .ok_or_else(DomainError::object_not_found)?
         };
         let _guard = self.mutation.lock().map_err(|_| lock_error())?;
-        let checked = self.recheck_program_segment(context, &authority);
+        let checked = self.recheck_program_capture(context, &authority);
         let mut leases = self.program_monitors.lock().map_err(|_| lock_error())?;
         if checked.is_err() {
             leases.remove(&id);

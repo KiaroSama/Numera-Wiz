@@ -204,6 +204,7 @@ pub(super) async fn verify(cli: &Cli, media: &fixture::Media, scope: &str) -> (S
     std::fs::write(&text, ffmetadata).unwrap();
     remux(media, &prepared, &text, &remuxed).await;
     let observed = observe(media, &remuxed).await;
+    assert_eq!(observed["chapters"].as_array().unwrap().len(), 1);
     assert_eq!(observed["chapters"][0]["start"], 125_000_000);
     assert_eq!(observed["chapters"][0]["end"], 875_000_000);
     assert_eq!(observed["chapters"][0]["tags"]["title"], title);
@@ -615,7 +616,7 @@ pub(super) async fn verify_metadata(cli: &Cli, media: &fixture::Media, scope: &s
 
 async fn verify_authored_global_duration(cli: &Cli, media: &fixture::Media, scope: &str) {
     let directory = media.directory.path();
-    let source = directory.join("authored-global-duration.mka");
+    let source = directory.join("authored-global-duration.mkv");
     let tag_value = "Authored duration for review";
     let ffmpeg = [
         "-v",
@@ -623,9 +624,9 @@ async fn verify_authored_global_duration(cli: &Cli, media: &fixture::Media, scop
         "-f",
         "lavfi",
         "-i",
-        "sine=frequency=440:sample_rate=48000:duration=0.25",
-        "-c:a",
-        "pcm_s16le",
+        "testsrc2=size=64x48:rate=8:duration=0.25",
+        "-c:v",
+        "ffv1",
         "-metadata",
         &format!("XURATION={tag_value}"),
         "-write_crc32",
@@ -669,7 +670,7 @@ async fn verify_authored_global_duration(cli: &Cli, media: &fixture::Media, scop
         .await;
     assert_eq!(registered["ok"], true, "{registered}");
     let asset = &registered["result"]["id"];
-    let rejected_path = directory.join("preserving-global-duration.mka");
+    let rejected_path = directory.join("preserving-global-duration.mkv");
     let rejected = cli.raw(&nw_domain::commands::Request::query("metadata.patch", json!({
         "asset_id":asset,"output":rejected_path,"patch":{"target":{"scope":"global"},"set":{"title":"Metadata edit"}}
     }))).await;
@@ -685,7 +686,7 @@ async fn verify_authored_global_duration(cli: &Cli, media: &fixture::Media, scop
     );
     assert!(!rejected_path.exists());
 
-    let exact_path = directory.join("exact-global-duration.mka");
+    let exact_path = directory.join("exact-global-duration.mkv");
     let mut intent = nw_domain::mux::CleanIntent::preserving_all();
     let exact = cli
         .query(
@@ -698,7 +699,7 @@ async fn verify_authored_global_duration(cli: &Cli, media: &fixture::Media, scop
     assert_eq!(std::fs::read(&exact_path).unwrap(), bytes);
 
     intent.preservation.global_tags = false;
-    let stripped_path = directory.join("stripped-global-duration.mka");
+    let stripped_path = directory.join("stripped-global-duration.mkv");
     let stripped = cli
         .query(
             "streams.clean",

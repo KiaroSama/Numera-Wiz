@@ -403,6 +403,7 @@ mod tests {
 
     #[tokio::test]
     async fn reviewed_native_rights_revalidate_current_roots_without_rehashing_audit() {
+        super::media::native_preview::exercise_live_preview_deadline().await;
         authorization::reviewed_native_rights_revalidate_current_roots_without_rehashing_audit()
             .await;
     }

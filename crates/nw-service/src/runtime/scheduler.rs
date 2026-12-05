@@ -27,6 +27,20 @@ fn media_failure_state(state: MediaJobState, error: &DomainError) -> MediaJobSta
 }
 
 impl Service {
+    fn finish_mixed_dispatch(&self, id: &str, settle: impl FnOnce() -> Result<()>) -> Result<()> {
+        let _guard = self.mutation.lock().map_err(|_| lock_error())?;
+        let settlement = settle();
+        let cancellation_cleanup = self
+            .cancellations
+            .lock()
+            .map(|mut cancellations| {
+                let _ = cancellations.remove(id);
+            })
+            .map_err(|_| lock_error());
+        let _ = self.events.send(id.to_owned());
+        settlement.and(cancellation_cleanup)
+    }
+
     pub(super) fn quarantine_execution(&self) {
         if !self.execution_quarantined.swap(true, Ordering::AcqRel) {
             // Keep one job-wide reservation after the ordinary Pending guard is
@@ -171,29 +185,24 @@ impl Service {
                         }
                         let finish = service.clone();
                         let finished = tokio::task::spawn_blocking(move || {
-                            let _guard = finish.mutation.lock().map_err(|_| lock_error())?;
-                            let job = finish.store.inspect_mixed_execution(&id)?.job;
-                            if job.state == MediaJobState::Publishing && !uncertain {
-                                finish.reconcile_mixed_job(&job)?;
-                            } else if !job.state.terminal()
-                                && job.state != MediaJobState::Publishing
-                            {
-                                let error = outcome.err().unwrap_or_else(|| {
-                                    DomainError::new(
-                                        "VERIFICATION_REQUIRED",
-                                        "Mixed renderer finished without a verified publication",
-                                    )
-                                });
-                                let state = media_failure_state(job.state, &error);
-                                finish.store.advance_mixed_job(&id, state, Some(error))?;
-                            }
-                            finish
-                                .cancellations
-                                .lock()
-                                .map_err(|_| lock_error())?
-                                .remove(&id);
-                            let _ = finish.events.send(id);
-                            Ok::<_, DomainError>(())
+                            finish.finish_mixed_dispatch(&id, || {
+                                let job = finish.store.inspect_mixed_execution(&id)?.job;
+                                if job.state == MediaJobState::Publishing && !uncertain {
+                                    finish.reconcile_mixed_job(&job)?;
+                                } else if !job.state.terminal()
+                                    && job.state != MediaJobState::Publishing
+                                {
+                                    let error = outcome.err().unwrap_or_else(|| {
+                                        DomainError::new(
+                                            "VERIFICATION_REQUIRED",
+                                            "Mixed renderer finished without a verified publication",
+                                        )
+                                    });
+                                    let state = media_failure_state(job.state, &error);
+                                    finish.store.advance_mixed_job(&id, state, Some(error))?;
+                                }
+                                Ok(())
+                            })
                         })
                         .await;
                         if let Ok(Err(error)) = finished {
@@ -219,6 +228,91 @@ impl Service {
             }
         });
     }
+}
+
+#[cfg(test)]
+fn exercise_confirmed_publication_deferred_write(service: &Service) {
+    use nw_platform::claims::{Destination, DestinationClaims};
+
+    let id = Uuid::new_v4().to_string();
+    let directory = nw_platform::security::private_directory(
+        &service.root.join("publication recovery fixture"),
+    )
+    .unwrap();
+    let staging =
+        nw_platform::security::private_directory(&directory.join(format!(".numera-job-{id}")))
+            .unwrap();
+    let proof = staging.join(format!(".numera-proof-{id}"));
+    let output = directory.join("output.mkv");
+    let parent = files::DirectoryStamp::capture_resolved(&directory)
+        .unwrap()
+        .object_identity()
+        .unwrap();
+    let bytes = b"verified mixed output bytes";
+    std::fs::write(&proof, bytes).unwrap();
+    std::fs::hard_link(&proof, &output).unwrap();
+    let fence = Publication {
+        read_purpose_version: 1,
+        job_id: id.clone(),
+        proof: files::path_text(&proof).unwrap(),
+        output: files::path_text(&output).unwrap(),
+        identity: files::identity(&output, &CancellationToken::new()).unwrap(),
+        verified: "retained mixed output proof".into(),
+        published: false,
+    };
+    let key = format!("publication/{id}/output");
+    service.store.put(&key, &fence).unwrap();
+    assert!(
+        service
+            .cancellations
+            .lock()
+            .unwrap()
+            .insert(id.clone(), CancellationToken::new())
+            .is_none()
+    );
+    let mut events = service.events.subscribe();
+    let error = service
+        .finish_mixed_dispatch(&id, || {
+            service.confirmed_media_publication(
+                &id,
+                &fence.output,
+                &parent,
+                |actual, verified| {
+                    assert_eq!(actual, fence.identity);
+                    assert_eq!(verified, fence.verified);
+                    let contender = Destination::reviewed(&output, &parent).unwrap();
+                    let blocked = DestinationClaims::try_acquire(vec![contender])
+                        .err()
+                        .unwrap();
+                    assert_eq!(blocked.code, "PUBLICATION_BUSY");
+                    Err(DomainError::new("STORAGE_ERROR", "Completion write failed"))
+                },
+            )?
+        })
+        .unwrap_err();
+    assert_eq!(error.code, "STORAGE_ERROR");
+    assert!(!service.cancellations.lock().unwrap().contains_key(&id));
+    assert_eq!(events.try_recv().unwrap(), id);
+    let retained: Publication = service.store.get(&key).unwrap().unwrap();
+    assert!(!retained.published);
+    assert_eq!(retained.identity, fence.identity);
+    service
+        .confirmed_media_publication(&id, &fence.output, &parent, |actual, _| {
+            assert_eq!(actual, fence.identity);
+            Ok(())
+        })
+        .unwrap()
+        .unwrap();
+
+    std::fs::remove_file(&proof).unwrap();
+    std::fs::write(&proof, bytes).unwrap();
+    let error = service
+        .confirmed_media_publication(&id, &fence.output, &parent, |_, _| {
+            panic!("An unrelated proof must not reach the completion write")
+        })
+        .unwrap_err();
+    assert_eq!(error.code, "PUBLICATION_UNCONFIRMED");
+    assert_eq!(std::fs::read(output).unwrap().as_slice(), bytes);
 }
 
 #[cfg(test)]
@@ -253,6 +347,7 @@ pub(super) async fn exercise_uncertain_cancellation() {
     let service = Service::open(temporary.path().to_owned(), None)
         .await
         .unwrap();
+    exercise_confirmed_publication_deferred_write(&service);
     let scope = service
         .store
         .issue_scope(&service.owner().principal, service.clock.now().unwrap())

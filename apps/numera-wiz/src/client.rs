@@ -755,5 +755,7 @@ mod binding_tests {
     fn reconnect_keeps_root_and_principal_anchors_after_cache_eviction() {
         super::owner_binding_cases::reconnect_keeps_root_and_principal_anchors_after_cache_eviction(
         );
+        #[cfg(feature = "desktop")]
+        super::native_picture::verify_live_stream_request_timeouts();
     }
 }

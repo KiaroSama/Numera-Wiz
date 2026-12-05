@@ -270,6 +270,94 @@ fn marker_page_keeps_the_displayed_capture() {
     assert!(app.project_ready() && port.empty());
 }
 
+fn marker_side_lease_checks_policy_and_retires() {
+    use nw_domain::projects::authorization::{PROJECT_TARGET_COMMANDS, RequestGate, requirements};
+
+    const MARKERS: &str = "80000000-0000-4000-8000-000000000057";
+    let (mut app, port, ctx) = group_selection_ready(2);
+    assert_eq!(app.projects.handles[0].bindings.len(), BINDINGS);
+    let authorization = |revision: &str| {
+        let actions: Vec<_> = PROJECT_TARGET_COMMANDS
+            .into_iter()
+            .map(|command| {
+                let gates: Vec<_> = requirements(command)
+                    .unwrap()
+                    .request_gates
+                    .into_iter()
+                    .filter(|gate| *gate != RequestGate::ProjectRights)
+                    .collect();
+                json!({"command_id":command,"state":"requires_request_validation","reasons":[],"unchecked_gates":gates})
+            })
+            .collect();
+        let right = json!({"state":"requires_request_validation","reasons":[]});
+        json!({"schema_version":1,"policy_revision":revision,"observed_project_revision":"1",
+            "current_read":right,"current_edit":right,"actions":actions})
+    };
+    Arc::make_mut(app.projects.group.as_mut().unwrap()).summary["authorization"] =
+        authorization("1");
+    let group = app.projects.group.clone().unwrap();
+    let complete = |app: &mut WizApp,
+                    cursor: Option<&str>,
+                    ticket: &str,
+                    policy: &str,
+                    name: &str,
+                    next: Option<&str>| {
+        app.query_project_markers(&group, cursor.map(str::to_owned), &ctx);
+        let request = port.complete(projection(
+            ticket,
+            "1",
+            "marker_page",
+            json!({"items":[{"id":"70000000-0000-4000-8000-000000000057","name":name,
+                "at":Rational::ZERO,"length":Rational::ZERO,"color":"blue"}],
+                "next_cursor":next,"total_count":1,"count_accuracy":"exact",
+                "authorization":authorization(policy)}),
+        ));
+        assert_eq!(request.params["marker_snapshot"], true);
+        assert_eq!(request.params["revision"], "1");
+        assert_eq!(request.params["cursor"], json!(cursor));
+        app.receive(&ctx);
+    };
+    complete(&mut app, None, MARKERS, "1", "First", Some("next-marker"));
+    complete(
+        &mut app,
+        Some("next-marker"),
+        RELOAD_TICKET,
+        "1",
+        "Wrong ticket",
+        None,
+    );
+    complete(
+        &mut app,
+        Some("next-marker"),
+        MARKERS,
+        "2",
+        "Wrong policy",
+        None,
+    );
+    assert_eq!(
+        app.projects.marker_page.as_ref().unwrap().items[0].name,
+        "First"
+    );
+    complete(&mut app, Some("next-marker"), MARKERS, "1", "Next", None);
+    assert_eq!(
+        app.projects.marker_page.as_ref().unwrap().items[0].name,
+        "Next"
+    );
+    assert_eq!(
+        app.projects.group.as_ref().unwrap().key.snapshot,
+        SELECT_TICKET
+    );
+    assert_eq!(app.projects.handles[0].bindings.len(), BINDINGS);
+    app.project_navigate(Navigation::Catalog, &ctx);
+    for ticket in [SELECT_TICKET, MARKERS, RELOAD_TICKET] {
+        let request = port.complete(catalog());
+        assert_eq!(request.params["replace_snapshot"], ticket);
+        app.receive(&ctx);
+    }
+    assert!(app.projects.handles.is_empty() && app.projects.marker_page.is_none());
+    assert!(port.empty());
+}
+
 fn gap_navigation_seeks_only_on_a_current_capture() {
     use nw_domain::projects::gap_navigation::{COMMAND, Direction};
     let (mut app, port, ctx) = group_selection_ready(2);
@@ -363,6 +451,7 @@ pub(super) fn targeted_edit_point_keys() {
     marker_shortcuts_select_the_platform_chord();
     marker_navigation_uses_the_current_playhead();
     marker_page_keeps_the_displayed_capture();
+    marker_side_lease_checks_policy_and_retires();
     gap_navigation_seeks_only_on_a_current_capture();
     gap_shortcuts::use_the_current_sequence();
     let (mut app, port, ctx) = group_selection_ready(2);

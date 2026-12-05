@@ -459,26 +459,7 @@ impl WizApp {
             Phase::GapNavigation => {
                 return self.accept_project_gap_navigation(request, result, receipt);
             }
-            Phase::Markers => {
-                let group = self
-                    .projects
-                    .group
-                    .as_ref()
-                    .ok_or("No displayed sequence for markers")?;
-                verify(group, request, &result)?;
-                let page: SnapshotPage<MarkerSummary> =
-                    serde_json::from_value(result).map_err(|error| error.to_string())?;
-                if page.projection != "marker_page"
-                    || group.view.sequence.as_deref() != request.params["sequence_id"].as_str()
-                    || page.items.len() > 32
-                {
-                    return Err(
-                        "Marker page does not match the displayed sequence and revision".into(),
-                    );
-                }
-                self.projects.marker_page = Some(Page::parse(page)?);
-                return Ok(());
-            }
+            Phase::Markers => return self.accept_project_markers(request, result),
             Phase::ThroughEdits => {
                 return self.accept_project_through_edits(result, request, receipt);
             }
@@ -605,13 +586,7 @@ impl WizApp {
             .ok_or("Missing staged captured summary")?;
         verify(group, request, &result)?;
         if action.phase == Phase::RevalidateSelection {
-            // The identical summary binding must still resolve to this immutable
-            // ticket, revision and content under current owner authorization.
-            if result != group.summary {
-                return Err(
-                    "Captured summary changed while reconciling the unavailable selection".into(),
-                );
-            }
+            group.refresh_recovery_summary(result, bytes)?;
             return self.publish_project();
         }
         group.bytes = group

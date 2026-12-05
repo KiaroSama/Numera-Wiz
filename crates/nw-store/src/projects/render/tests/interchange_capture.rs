@@ -17,6 +17,99 @@ fn frames(start: i64, end: i64) -> TimeRange {
     }
 }
 
+fn reduced_ntsc_round_trip(fixture: &mut Fixture<'_>) {
+    let rate = Rational::new(35_000, 1001).unwrap();
+    assert_eq!(rate, Rational::new(5000, 143).unwrap());
+    let duration = Rational::new(2002, 35_000).unwrap();
+    let created = fixture.apply(
+        ProjectEditIntent::Sequence(SequenceInput {
+            name: "Reduced NTSC exchange".into(),
+            settings: SequenceSettings {
+                width: 64,
+                height: 48,
+                frame_rate: rate,
+                sample_rate: 48_000,
+                audio_layout: "stereo".into(),
+                composition: None,
+            },
+            tracks: vec![TrackInput {
+                kind: TrackKind::Video,
+                name: "Picture".into(),
+            }],
+        }),
+        false,
+    );
+    let sequence: EntityId =
+        serde_json::from_value(created["created"]["sequence_id"].clone()).unwrap();
+    let track: EntityId =
+        serde_json::from_value(created["created"]["tracks"][0]["id"].clone()).unwrap();
+    let asset_id = Uuid::new_v4().to_string();
+    fixture.apply(
+        ProjectEditIntent::Place(
+            Box::new(PlaceInput {
+                sequence_id: sequence.clone(),
+                track_id: track.clone(),
+                source: PlaceSource::Registered {
+                    asset_id: asset_id.clone(),
+                    stream_index: 0,
+                },
+                source_range: SourceSpan {
+                    start: Rational::ZERO,
+                    end: duration,
+                },
+                sequence_start: Rational::ZERO,
+                source_clock: None,
+                collision: "reject".into(),
+            }),
+            SourceBinding::Registered {
+                asset_id,
+                content_sha256: "ab".repeat(32),
+                probe_sha256: "cd".repeat(32),
+                stream_index: 0,
+                media_kind: TrackKind::Video,
+                extent_verification: "pending".into(),
+                scene_range: None,
+                source_clock: None,
+            },
+        ),
+        false,
+    );
+    let read = fixture
+        .store
+        .project_read(fixture.project.as_str())
+        .unwrap();
+    let range = TimeRange {
+        start: Rational::ZERO,
+        end: duration,
+    };
+    let capture = capture_interchange_track(
+        &read,
+        &sequence,
+        read.header().revision,
+        range,
+        &track,
+        InterchangeGrid::SelectedPicture,
+    )
+    .unwrap();
+    let exported = fcp7::export(&capture, &track).unwrap();
+    assert!(
+        exported
+            .document
+            .contains("<rate><timebase>35</timebase><ntsc>TRUE</ntsc></rate>")
+    );
+    let imported = fcp7::import(OtioImportInput {
+        sequence_id: sequence,
+        track_id: track,
+        start: None,
+        document: exported.document,
+        sources: exported.sources,
+    })
+    .unwrap();
+    assert_eq!(imported.range, range);
+    assert_eq!(imported.cuts.len(), 1);
+    assert_eq!(imported.cuts[0].0.source_range.end, duration);
+}
+
 fn final_cut_imports(sequence: &EntityId, track: &EntityId) {
     let target_url = "file://localhost/fixture.mov";
     let input = |document| OtioImportInput {
@@ -31,15 +124,22 @@ fn final_cut_imports(sequence: &EntityId, track: &EntityId) {
             content_sha256: "0".repeat(64),
         }],
     };
-    let fcpxml_cut = |flags: &str, component: &str| {
+    let fcpxml_story = |asset_attrs: &str, duration: &str, story: &str| {
         fcpxml::import(input(format!(
             r#"<fcpxml version="1.10"><resources>
-            <asset id="media" duration="2s"{flags}>
+            <asset id="media"{asset_attrs}>
                 <media-rep kind="original-media" src="{target_url}"/>
-            </asset></resources><project><sequence duration="1s"><spine>
-                <asset-clip ref="media" duration="1s"{component}/>
-            </spine></sequence></project></fcpxml>"#,
+            </asset></resources><project><sequence duration="{duration}">
+                <spine>{story}</spine>
+            </sequence></project></fcpxml>"#,
         )))
+    };
+    let fcpxml_cut = |flags: &str, component: &str| {
+        fcpxml_story(
+            &format!(r#" duration="2s"{flags}"#),
+            "1s",
+            &format!(r#"<asset-clip ref="media" duration="1s"{component}/>"#),
+        )
     };
     for (flags, component, kind) in [
         ("", r#" srcEnable="video""#, TrackKind::Video),
@@ -50,6 +150,7 @@ fn final_cut_imports(sequence: &EntityId, track: &EntityId) {
         let cut = fcpxml_cut(flags, component).unwrap();
         assert_eq!(cut.kind, kind);
         assert_eq!(cut.cuts.len(), 1);
+        assert_eq!(cut.cuts[0].0.source_range.end, Rational::new(1, 1).unwrap());
     }
     for (flags, component, code) in [
         (
@@ -76,6 +177,39 @@ fn final_cut_imports(sequence: &EntityId, track: &EntityId) {
     ] {
         assert_eq!(fcpxml_cut(flags, component).err().unwrap().code, code);
     }
+    let asset = r#" start="3s" duration="2s" hasVideo="1""#;
+    let implied = r#"<asset-clip ref="media"/>"#;
+    let cut = fcpxml_story(asset, "2s", implied).unwrap();
+    assert_eq!(cut.cuts.len(), 1);
+    assert_eq!(cut.cuts[0].0.source_range.start, Rational::ZERO);
+    assert_eq!(cut.cuts[0].0.source_range.end, Rational::new(2, 1).unwrap());
+    for (attrs, duration, story, code) in [
+        (r#" hasVideo="1""#, "2s", implied, "FCPXML_INVALID"),
+        (asset, "1s", implied, "FCPXML_UNREPRESENTABLE"),
+        (
+            asset,
+            "2s",
+            r#"<asset-clip ref="media" start="4s"/>"#,
+            "FCPXML_INVALID",
+        ),
+        (
+            asset,
+            "2s",
+            r#"<asset-clip ref="media" duration=""/>"#,
+            "FCPXML_INVALID",
+        ),
+        (
+            asset,
+            "2s",
+            r#"<gap/><asset-clip ref="media" duration="1s"/>"#,
+            "FCPXML_INVALID",
+        ),
+    ] {
+        assert_eq!(
+            fcpxml_story(attrs, duration, story).err().unwrap().code,
+            code
+        );
+    }
 
     let xmeml_cut = |file: &str, offset: &str, clip_rate: &str, source_in, source_out| {
         fcp7::import(input(format!(
@@ -100,8 +234,12 @@ fn final_cut_imports(sequence: &EntityId, track: &EntityId) {
         assert_eq!(second.source_range.start, Rational::new(1, 1).unwrap());
         assert_eq!(second.source_range.end, Rational::new(2, 1).unwrap());
     };
-    for offset in ["", "<subframeoffset>0</subframeoffset>"] {
-        assert_second_cut(xmeml_cut(reference, offset, "", 48, 96).unwrap());
+    for metadata in [
+        "",
+        "<subframeoffset>0</subframeoffset>",
+        "<stillframe>FALSE</stillframe><stillframeoffset>0</stillframeoffset>",
+    ] {
+        assert_second_cut(xmeml_cut(reference, metadata, "", 48, 96).unwrap());
     }
     assert_second_cut(
         xmeml_cut(
@@ -138,6 +276,23 @@ fn final_cut_imports(sequence: &EntityId, track: &EntityId) {
             code
         );
     }
+    for (metadata, code) in [
+        ("<stillframe>TRUE</stillframe>", "FCP7_UNREPRESENTABLE"),
+        (
+            "<stillframeoffset>1</stillframeoffset>",
+            "FCP7_UNREPRESENTABLE",
+        ),
+        ("<stillframe>invalid</stillframe>", "FCP7_INVALID"),
+        ("<stillframeoffset>0.5</stillframeoffset>", "FCP7_INVALID"),
+    ] {
+        assert_eq!(
+            xmeml_cut(reference, metadata, "", 48, 96)
+                .err()
+                .unwrap()
+                .code,
+            code
+        );
+    }
     for file in [
         r#"<file id="source"><rate><timebase>24</timebase></rate></file>"#,
         r#"<file id="source"><pathurl>file://localhost/conflict.mov</pathurl></file>"#,
@@ -152,6 +307,7 @@ pub(super) fn cases() {
     let temporary = tempfile::tempdir().unwrap();
     let store = Store::open(temporary.path()).unwrap();
     let mut fixture = Fixture::new(&store);
+    reduced_ntsc_round_trip(&mut fixture);
     let created = fixture.apply(
         ProjectEditIntent::Sequence(SequenceInput {
             name: "Fractional picture cuts".into(),
@@ -292,10 +448,11 @@ pub(super) fn cases() {
         let items = document["tracks"]["children"][0]["children"]
             .as_array()
             .unwrap();
-        assert_eq!(
-            items[0]["source_range"]["duration"]["value"].as_i64(),
-            Some(1)
-        );
+        let duration = &items[0]["source_range"]["duration"];
+        assert_eq!(duration["value"].as_i64(), Some(1));
+        let emitted_rate = duration["rate"].as_f64().unwrap();
+        let expected_rate = 30_000.0 / 1_001.0;
+        assert!((emitted_rate - expected_rate).abs() <= expected_rate * f64::EPSILON);
         assert_eq!(
             items
                 .iter()

@@ -9,12 +9,14 @@ pub(super) fn project_family_result_schemas_are_published_and_self_contained() {
 
     fn resolve<'a>(root: &'a Value, mut node: &'a Value) -> &'a Value {
         for _ in 0..64 {
-            let Some(reference) = node.get("$ref").and_then(Value::as_str) else {
+            let Some(reference) = node.get("$ref") else {
                 return node;
             };
-            node = root
-                .pointer(&reference[1..])
+            let pointer = reference
+                .as_str()
+                .and_then(|reference| reference.strip_prefix('#'))
                 .expect("local schema reference");
+            node = root.pointer(pointer).expect("schema reference target");
         }
         panic!("Result schema reference cycle");
     }

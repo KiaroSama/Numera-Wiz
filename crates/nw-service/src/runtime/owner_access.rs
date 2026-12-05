@@ -121,7 +121,24 @@ impl Service {
         creator: &str,
         action: ObjectAction,
     ) -> Result<()> {
-        if let Some(profile) = self.policy(context)?
+        Self::require_object_action(
+            context,
+            self.policy(context)?.as_ref(),
+            kind,
+            id,
+            creator,
+            action,
+        )
+    }
+    pub(super) fn require_object_action(
+        context: &Context,
+        policy: Option<&AccessProfile>,
+        kind: ObjectKind,
+        id: &str,
+        creator: &str,
+        action: ObjectAction,
+    ) -> Result<()> {
+        if let Some(profile) = policy
             && !profile.allows_object(kind, id, creator, action)
         {
             tracing::warn!(target: crate::runtime::LOG_TARGET, principal=%context.principal, object_id=id, creator, kind=?kind, action=?action, policy_revision=profile.revision, "Object action denied under current policy");

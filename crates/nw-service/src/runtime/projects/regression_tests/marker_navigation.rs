@@ -119,4 +119,157 @@ pub(super) async fn cases() {
     }
     assert_eq!(revision_now(), revision);
     assert_eq!(fixture.history_hash(), before);
+    exercise_marker_snapshot_tickets(&fixture, &sequence, revision).await;
+}
+
+async fn exercise_marker_snapshot_tickets(
+    fixture: &Fixture,
+    sequence: &EntityId,
+    revision: Revision,
+) {
+    let dispatch = |request: Request| {
+        let request_id = request.request_id.clone();
+        fixture
+            .service
+            .dispatch_sync(fixture.context.clone(), request, CancellationToken::new())
+            .unwrap_or_else(|error| Response::error(&request_id, error))
+    };
+    let inspect = |params| {
+        let mut request = Request::query("sequences.inspect", params);
+        request.project = Some(ProjectRef {
+            id: fixture.project.to_string(),
+            expected_revision: None,
+        });
+        dispatch(request)
+    };
+    let page = |projection: &str, revision: Revision, limit: usize, cursor: Option<&str>| {
+        json!({
+            "projection":projection, "sequence_id":sequence, "revision":revision,
+            "limit":limit, "cursor":cursor,
+        })
+    };
+    let marker_page = |revision: Revision, limit: usize, cursor: Option<&str>| {
+        let mut params = page("marker_page", revision, limit, cursor);
+        params["marker_snapshot"] = json!(true);
+        params
+    };
+    let view = |response: Response| {
+        assert!(response.ok, "{response:?}");
+        assert!(response.receipt_id.is_none());
+        response.result.unwrap()
+    };
+    let rejected = |response: Response, code: &str| {
+        assert!(!response.ok, "{response:?}");
+        assert!(response.receipt_id.is_none());
+        assert_eq!(response.error.unwrap().code, code);
+    };
+    let retire = |id: &Value| {
+        let catalog = view(dispatch(Request::query(
+            "projects.list",
+            json!({"limit":64,"replace_snapshot":id}),
+        )));
+        assert!(catalog["next_cursor"].is_null());
+    };
+
+    let ordinary = view(inspect(page("track_page", revision, 1, None)));
+    for limit in 2..=8 {
+        let bound = view(inspect(page("track_page", revision, limit, None)));
+        assert_eq!(bound["snapshot_id"], ordinary["snapshot_id"]);
+    }
+    rejected(
+        inspect(page("track_page", revision, 9, None)),
+        "RESOURCE_LIMIT",
+    );
+    rejected(
+        inspect(page("marker_page", revision, 1, None)),
+        "RESOURCE_LIMIT",
+    );
+    for (field, value) in [
+        ("revision", Value::Null),
+        ("projection", json!("track_page")),
+    ] {
+        let mut invalid = marker_page(revision, 1, None);
+        invalid[field] = value;
+        rejected(inspect(invalid), "VALIDATION_ERROR");
+    }
+
+    let first = view(inspect(marker_page(revision, 1, None)));
+    let second = view(inspect(marker_page(revision, 2, None)));
+    let third = view(inspect(marker_page(revision, 3, None)));
+    assert_ne!(first["snapshot_id"], ordinary["snapshot_id"]);
+    assert_ne!(second["snapshot_id"], ordinary["snapshot_id"]);
+    assert_ne!(third["snapshot_id"], ordinary["snapshot_id"]);
+    assert_ne!(first["snapshot_id"], second["snapshot_id"]);
+    assert_ne!(first["snapshot_id"], third["snapshot_id"]);
+    assert_ne!(second["snapshot_id"], third["snapshot_id"]);
+    rejected(inspect(marker_page(revision, 4, None)), "RESOURCE_LIMIT");
+    let repeated = view(inspect(marker_page(revision, 1, None)));
+    assert_eq!(repeated, first);
+    let cursor = first["next_cursor"].as_str().unwrap();
+    let retained = view(inspect(marker_page(revision, 1, Some(cursor))));
+    assert_eq!(retained["snapshot_id"], first["snapshot_id"]);
+    rejected(
+        inspect(marker_page(revision, 2, Some(cursor))),
+        "SNAPSHOT_EXPIRED",
+    );
+    rejected(
+        inspect(page("marker_page", revision, 1, Some(cursor))),
+        "SNAPSHOT_EXPIRED",
+    );
+    let changed_cursor = format!("{cursor}x");
+    rejected(
+        inspect(marker_page(revision, 1, Some(&changed_cursor))),
+        "SNAPSHOT_EXPIRED",
+    );
+
+    let third_cursor = third["next_cursor"].as_str().unwrap();
+    retire(&third["snapshot_id"]);
+    rejected(
+        inspect(marker_page(revision, 3, Some(third_cursor))),
+        "SNAPSHOT_EXPIRED",
+    );
+    let placed = fixture
+        .accept(fixture.request(
+            "markers.place",
+            "latest-marker-snapshot",
+            json!({
+                "sequence_id":sequence,"name":"New earliest marker","color":"blue",
+                "at":Rational::ZERO,"length":Rational::ZERO,
+            }),
+        ))
+        .await;
+    let current = Revision(revision.0 + 1);
+    assert_eq!(placed["revision"], json!(current));
+    rejected(
+        inspect(marker_page(revision, 1, None)),
+        "REVISION_NOT_RETAINED",
+    );
+    rejected(
+        inspect(marker_page(current, 1, Some(cursor))),
+        "SNAPSHOT_EXPIRED",
+    );
+    let mut expected = retained;
+    expected["authorization"]["observed_project_revision"] = json!(current);
+    assert_eq!(
+        view(inspect(marker_page(revision, 1, Some(cursor)))),
+        expected
+    );
+    let latest = view(inspect(marker_page(current, 1, None)));
+    assert_ne!(latest["snapshot_id"], first["snapshot_id"]);
+    assert_eq!(latest["project_revision"], json!(current));
+    assert_eq!(latest["items"][0]["id"], placed["created"]["marker_id"]);
+
+    retire(&first["snapshot_id"]);
+    rejected(
+        inspect(marker_page(revision, 1, Some(cursor))),
+        "SNAPSHOT_EXPIRED",
+    );
+    let ordinary_cursor = ordinary["next_cursor"].as_str().unwrap();
+    let continued = view(inspect(page(
+        "track_page",
+        revision,
+        1,
+        Some(ordinary_cursor),
+    )));
+    assert_eq!(continued["snapshot_id"], ordinary["snapshot_id"]);
 }

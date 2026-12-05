@@ -45,23 +45,11 @@ pub fn project_commands() -> &'static [&'static str] {
     &PROJECT_COMMANDS
 }
 pub fn project_mutation(command: &str) -> bool {
-    matches!(
-        command,
-        "projects.create"
-            | "sequences.create"
-            | "clips.place"
-            | "clips.move"
-            | "clips.split"
-            | nw_domain::projects::add_edit::COMMAND
-            | "clips.remove"
-            | "clips.link"
-            | "clips.unlink"
-            | nw_domain::projects::clip_participation::COMMAND
-            | "history.undo"
-            | "history.redo"
-            | "timeline.remove_gap"
-            | nw_domain::projects::track_remove::COMMAND
-    )
+    use nw_domain::projects::authorization::{ProjectAction, requirements};
+
+    command == "projects.create"
+        || requirements(command)
+            .is_some_and(|authorization| authorization.project_action == Some(ProjectAction::Edit))
 }
 #[derive(Clone, Copy)]
 pub enum Key {
@@ -760,7 +748,13 @@ pub async fn run<D: Driver>(driver: &mut D, name: &str) {
     driver.mark().await;
     driver.click(358, 13).await;
     assert_eq!(driver.observed("projects.list").await.code, "OK");
-    catalog_open(driver, &graph.project, name, "reopened-catalog").await;
+    catalog_open(
+        driver,
+        &graph.project,
+        name,
+        "catalog-after-frontend-reopen",
+    )
+    .await;
     clip_at(
         &entity(driver, &graph, &graph.left).await,
         left_start + 3,

@@ -473,13 +473,15 @@ impl Service {
         Ok(())
     }
 
+    /// Confirm the retained output before invoking completion under the destination claim.
+    /// The callback's result stays separate from errors that prevented confirmation.
     pub(super) fn confirmed_media_publication(
         &self,
         id: &str,
         output: &str,
         object: &nw_domain::records::NativeObjectIdentity,
         finish: impl FnOnce(nw_domain::records::FileIdentity, String) -> Result<()>,
-    ) -> Result<()> {
+    ) -> Result<Result<()>> {
         let path = Path::new(output);
         let parent = files::DirectoryStamp::capture_resolved(
             path.parent()
@@ -508,19 +510,21 @@ impl Service {
         }
         claims.revalidate()?;
         parent.revalidate()?;
-        finish(actual, publication.verified)
+        Ok(finish(actual, publication.verified))
     }
 
     pub(super) fn reconcile_media(&self, job: &MediaJobV1) -> Result<()> {
-        let confirmed = self.confirmed_media_publication(
-            &job.id,
-            &job.output.output,
-            &job.output.parent,
-            |actual, verification| {
-                self.store.media_published(&job.id, actual, verification)?;
-                Ok(())
-            },
-        );
+        let confirmed = self
+            .confirmed_media_publication(
+                &job.id,
+                &job.output.output,
+                &job.output.parent,
+                |actual, verification| {
+                    self.store.media_published(&job.id, actual, verification)?;
+                    Ok(())
+                },
+            )
+            .flatten();
         if let Err(error) = confirmed {
             self.store.update_media_job(&job.id, |job| {
                 job.state = MediaJobState::Interrupted;

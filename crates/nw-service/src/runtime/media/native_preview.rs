@@ -2,20 +2,28 @@
 use super::{mixed::MixedInputs, *};
 use nw_domain::{
     media::{MixedCapture, OccurrenceSource, capture_mixed},
-    preview::native_wire::{ClockUpdate, Descriptor, Format, OpenRequest, Opened},
+    preview::native_wire::{
+        ClockUpdate, Descriptor, Format, LIVE_STREAM_TIMEOUT, OpenRequest, Opened,
+    },
     projects::EntityId,
 };
 use nw_engine::{
     MixedProcessLimits, NativePreviewControl, NativePreviewOutput, NativePreviewPacket,
     NativePreviewPipe, NativePreviewProfile,
 };
-use std::collections::BTreeSet;
+use std::{collections::BTreeSet, future::Future};
 use tokio::sync::{Notify, mpsc, watch};
 
 const MAX_ORIGINALS: usize = 4;
-const STAGE_LIMIT: u64 = 128 * 1024 * 1024;
-const START_LIMIT: Duration = Duration::from_secs(16);
-const LIVE_LIMIT: Duration = Duration::from_secs(145);
+const MAX_STAGE_BYTES: u64 = 128 * 1024 * 1024;
+const DEMAND_LIMIT: Duration = Duration::from_secs(5);
+const STAGING_LIMIT: Duration = Duration::from_secs(16);
+const RENDER_LIMIT: Duration = Duration::from_secs(126);
+const SETTLEMENT_ALLOWANCE: Duration = Duration::from_secs(5);
+const LIVE_LIMIT: Duration = DEMAND_LIMIT
+    .saturating_add(STAGING_LIMIT)
+    .saturating_add(RENDER_LIMIT)
+    .saturating_add(SETTLEMENT_ALLOWANCE);
 
 #[derive(Clone, Copy)]
 pub enum NativePreviewTrack {
@@ -44,13 +52,36 @@ pub(in crate::runtime) struct Session {
 
 impl Session {
     fn check(&self) -> Result<()> {
-        if Instant::now() >= self.deadline || self.control.cancellation().is_cancelled() {
-            return Err(DomainError::new(
-                "CANCELLED",
-                "Native preview generation ended",
-            ));
+        check_live_deadline(self.deadline, &self.control.cancellation())
+    }
+}
+
+fn preview_ended() -> DomainError {
+    DomainError::new("CANCELLED", "Native preview generation ended")
+}
+
+fn check_live_deadline(deadline: Instant, cancel: &CancellationToken) -> Result<()> {
+    if Instant::now() >= deadline || cancel.is_cancelled() {
+        return Err(preview_ended());
+    }
+    Ok(())
+}
+
+async fn settle_live_preview(
+    deadline: Instant,
+    cancel: &CancellationToken,
+    work: impl Future<Output = Result<()>>,
+) -> Result<()> {
+    let mut work = std::pin::pin!(work);
+    tokio::select! {
+        biased;
+        () = tokio::time::sleep_until(deadline.into()) => {
+            cancel.cancel();
+            // Wait for the media process and parser to release their resources.
+            let _ = work.await;
+            Err(preview_ended())
         }
-        Ok(())
+        result = &mut work => result,
     }
 }
 
@@ -116,12 +147,28 @@ impl Service {
     }
 
     fn check_native_preview(&self, context: &Context, session: &Session) -> Result<()> {
-        session.check()?;
+        self.check_native_preview_authority(
+            context,
+            &session.opened.picture,
+            &session.inputs,
+            &session.control.cancellation(),
+            session.deadline,
+        )
+    }
+
+    fn check_native_preview_authority(
+        &self,
+        context: &Context,
+        picture: &Descriptor,
+        inputs: &MixedInputs,
+        cancel: &CancellationToken,
+        deadline: Instant,
+    ) -> Result<()> {
+        let within_deadline = || check_live_deadline(deadline, cancel);
+        within_deadline()?;
         self.native_preview_owner(context)?;
-        let cancel = session.control.cancellation();
-        let _gate = lock_media_mutation(&self.mutation, &cancel, || session.check())?;
-        session.check()?;
-        let picture = &session.opened.picture;
+        let _gate = lock_media_mutation(&self.mutation, cancel, within_deadline)?;
+        within_deadline()?;
         let project =
             self.read_project(context, picture.project_id.as_str(), ObjectAction::Read)?;
         if project.header().revision != picture.revision {
@@ -131,7 +178,8 @@ impl Service {
             ));
         }
         drop(project);
-        session.inputs.revalidate(self, context)
+        inputs.revalidate(self, context)?;
+        within_deadline()
     }
 
     async fn check_native_preview_on_worker(
@@ -180,15 +228,26 @@ impl Service {
             })?
             + 1;
         let service = self.clone();
-        let source_context = context.clone();
-        let source_cancel = listener.clone();
-        let (capture, inputs, workspace) = tokio::task::spawn_blocking(move || {
-            service.capture_native_program(&source_context, &input, &source_cancel)
-        })
-        .await
-        .map_err(|_| DomainError::new("WORKER_FAILED", "Native preview preparation failed"))??;
-        let NativeSetup { profile, opened } =
-            native_setup(&capture, generation, width, height, audio)?;
+        let source_cancel = listener.child_token();
+        let _cancel_preparation = source_cancel.clone().drop_guard();
+        let (capture, inputs, workspace, NativeSetup { profile, opened }) =
+            tokio::task::spawn_blocking(move || {
+                let (capture, inputs, workspace) =
+                    service.capture_native_program(&context, &input, &source_cancel)?;
+                let setup = native_setup(&capture, generation, width, height, audio)?;
+                service.check_native_preview_authority(
+                    &context,
+                    &setup.opened.picture,
+                    &inputs,
+                    &source_cancel,
+                    Instant::now() + LIVE_STREAM_TIMEOUT,
+                )?;
+                Ok::<_, DomainError>((capture, inputs, workspace, setup))
+            })
+            .await
+            .map_err(|_| {
+                DomainError::new("WORKER_FAILED", "Native preview preparation failed")
+            })??;
         let (mut pipe, sink) = NativePreviewPipe::start(profile, &listener)?;
         let [video, audio] = pipe.take_receivers();
         let session = Arc::new(Session {
@@ -200,42 +259,56 @@ impl Service {
             demand: Notify::new(),
             result: watch::channel(None).0,
         });
-        self.check_native_preview_on_worker(&context, &session)
-            .await?;
         *self.native_preview.lock().map_err(|_| lock_error())? = Some(session.clone());
         let cancel = session.control.cancellation();
         self.pending.fetch_add(1, Ordering::AcqRel);
         let pending = Pending(self.pending.clone());
         tokio::spawn(async move {
             let _owners = (slot, pending);
-            let mut sink = Some(sink);
-            let outcome = async {
-                tokio::select! {
-                    biased;
-                    _ = cancel.cancelled() => return Err(DomainError::new("CANCELLED", "Native preview closed before demand")),
-                    result = tokio::time::timeout(Duration::from_secs(5), session.demand.notified()) => {
-                        result.map_err(|_| DomainError::new("PREVIEW_STALLED", "Native preview streams were not attached"))?;
+            let settled = settle_live_preview(session.deadline, &cancel, async {
+                let mut sink = Some(sink);
+                let outcome = async {
+                    tokio::select! {
+                        biased;
+                        _ = cancel.cancelled() => return Err(DomainError::new("CANCELLED", "Native preview closed before demand")),
+                        result = tokio::time::timeout(DEMAND_LIMIT, session.demand.notified()) => {
+                            result.map_err(|_| DomainError::new("PREVIEW_STALLED", "Native preview streams were not attached"))?;
+                        }
                     }
+                    let staged =
+                        stage_native_program(&engine, &session.inputs, &workspace, &cancel).await?;
+                    let assets = session
+                        .inputs
+                        .originals
+                        .values()
+                        .map(|held| &held.asset)
+                        .collect::<Vec<_>>();
+                    engine
+                        .stream_native_program(
+                            &capture,
+                            &session.inputs.bindings,
+                            &assets,
+                            staged,
+                            NativePreviewOutput {
+                                profile,
+                                sink: sink.take().expect("Claimed native stdout sink"),
+                                limits: MixedProcessLimits {
+                                    workspace: &workspace,
+                                    max_bytes: nw_platform::process::MAX_VERIFIED_STREAM_BYTES,
+                                    deadline: RENDER_LIMIT,
+                                    cancel: cancel.clone(),
+                                },
+                            },
+                        )
+                        .await
                 }
-                let staged = stage_native_program(&engine, &session.inputs, &workspace, &cancel).await?;
-                let assets = session.inputs.originals.values().map(|held| &held.asset).collect::<Vec<_>>();
-                engine.stream_native_program(
-                    &capture, &session.inputs.bindings, &assets, staged,
-                    NativePreviewOutput {
-                        profile,
-                        sink: sink.take().expect("Claimed native stdout sink"),
-                        limits: MixedProcessLimits {
-                            workspace: &workspace,
-                            max_bytes: nw_platform::process::MAX_VERIFIED_STREAM_BYTES,
-                            deadline: Duration::from_secs(126),
-                            cancel: cancel.clone(),
-                        },
-                    },
-                ).await
-            }.await;
-            drop(sink);
-            let parsed = pipe.settled().await.map(|_| ());
-            session.result.send_replace(Some(outcome.and(parsed)));
+                .await;
+                drop(sink);
+                let parsed = pipe.settled().await.map(|_| ());
+                outcome.and(parsed)
+            })
+            .await;
+            session.result.send_replace(Some(settled));
         });
         Ok(opened)
     }
@@ -271,7 +344,7 @@ impl Service {
             &self.root.join("runtime").join("native-program"),
         )?;
         self.store
-            .require_media_space(&path, STAGE_LIMIT * assets.len() as u64)?;
+            .require_media_space(&path, MAX_STAGE_BYTES * assets.len() as u64)?;
         let workspace = files::DirectoryStamp::capture_resolved(&path)?;
         let originals = self.bind_mixed_inputs(context, clips(), cancel)?;
         Ok((capture, originals, workspace))
@@ -412,7 +485,7 @@ async fn stage_native_program(
     let start = Instant::now();
     let mut staged = Vec::with_capacity(inputs.originals.len());
     for held in inputs.originals.values() {
-        let deadline = START_LIMIT
+        let deadline = STAGING_LIMIT
             .checked_sub(start.elapsed())
             .filter(|left| !left.is_zero())
             .ok_or_else(|| {
@@ -439,7 +512,7 @@ async fn stage_native_program(
                     &streams,
                     MixedProcessLimits {
                         workspace,
-                        max_bytes: STAGE_LIMIT,
+                        max_bytes: MAX_STAGE_BYTES,
                         deadline,
                         cancel: cancel.clone(),
                     },
@@ -448,4 +521,26 @@ async fn stage_native_program(
         );
     }
     Ok(staged)
+}
+
+#[cfg(test)]
+pub(in crate::runtime) async fn exercise_live_preview_deadline() {
+    let attach = Duration::from_millis(4_900);
+    let stage = Duration::from_millis(15_900);
+    let render = Duration::from_millis(5_800 + 119_750);
+    assert!(attach < DEMAND_LIMIT && stage < STAGING_LIMIT && render < RENDER_LIMIT);
+    assert!(attach + stage + render < LIVE_LIMIT);
+    assert!(DEMAND_LIMIT + STAGING_LIMIT + RENDER_LIMIT < LIVE_LIMIT);
+    assert!(LIVE_LIMIT < LIVE_STREAM_TIMEOUT);
+
+    let cancel = CancellationToken::new();
+    let mut settled = false;
+    let result = settle_live_preview(Instant::now(), &cancel, async {
+        cancel.cancelled().await;
+        settled = true;
+        Ok(())
+    })
+    .await;
+    assert_eq!(result.unwrap_err().code, "CANCELLED");
+    assert!(settled);
 }

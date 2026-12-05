@@ -19,6 +19,7 @@ mod import_place;
 mod lanes;
 mod marker_csv;
 mod marker_navigation;
+mod marker_page;
 mod mix_peak;
 mod navigation;
 mod notes;
@@ -389,6 +390,7 @@ pub(super) struct ProjectsUi {
     package_preview: Option<nw_domain::projects::package_plan::Preview>,
     mix_peak: mix_peak::Draft,
     marker_page: Option<Page<MarkerSummary>>,
+    marker_page_snapshot: Option<String>,
     subsequence: subsequence::Draft,
     marker_csv: marker_csv::Draft,
     marker_edit: Option<nw_domain::projects::EntityId>,
@@ -446,6 +448,7 @@ impl ProjectsUi {
         self.source_patch = source_patch::Draft::default();
         self.import_place = import_place::Draft::default();
         self.marker_page = None;
+        self.marker_page_snapshot = None;
         self.subsequence = subsequence::Draft::default();
         self.marker_csv = marker_csv::Draft::default();
         self.clear_marker_edit();
@@ -561,6 +564,14 @@ fn result_bytes(value: &Value) -> Result<usize, String> {
     Ok(bytes)
 }
 fn verify(group: &Group, request: &Request, result: &Value) -> Result<(), String> {
+    verify_snapshot(group, request, result, &group.key.snapshot)
+}
+fn verify_snapshot(
+    group: &Group,
+    request: &Request,
+    result: &Value,
+    snapshot: &str,
+) -> Result<(), String> {
     let expected_projection = if request.command.id == asset_query::COMMAND {
         json!(asset_query::PROJECTION)
     } else {
@@ -570,7 +581,7 @@ fn verify(group: &Group, request: &Request, result: &Value) -> Result<(), String
         != Some(group.key.project.as_str())
         || request.params["revision"] != group.key.revision
         || result["project_revision"] != group.key.revision
-        || result["snapshot_id"] != group.key.snapshot
+        || result["snapshot_id"] != snapshot
         || result["projection"] != expected_projection
         || result["schema_version"] != 1
     {

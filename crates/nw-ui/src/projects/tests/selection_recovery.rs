@@ -309,6 +309,7 @@ fn missing_sequence_stage() -> (WizApp, Arc<MockJsonClient>, egui::Context) {
 
 pub(super) fn selection_recovery_rejects_other_failures() {
     selected_track_and_clip_recovery();
+    writer_turnover_preserves_lane_capture();
     for code in [
         "PERMISSION_DENIED",
         "SNAPSHOT_EXPIRED",
@@ -473,6 +474,7 @@ fn selected_track_and_clip_recovery() {
     assert!(app.project_ready() && port.empty());
     assert!(group.sequence.is_some() && group.view.sequence.as_deref() == Some(SELECT_SEQUENCE));
     assert!(group.view.track.is_none() && group.track.is_none() && group.view.clip.is_none());
+    assert_eq!(group.viewport.accuracy, "lower_bound");
     assert!(app.projects.forms.place(group, None, None).is_err());
     assert_eq!(app.projects.handles[0].bindings.len(), bindings);
     let mut replacement = group.view.clone();
@@ -609,6 +611,153 @@ fn selected_track_and_clip_recovery() {
         app.pending.is_none() && port.empty(),
         "A source failure is not proof that the selected clip is absent"
     );
+}
+
+fn writer_summary(status: &str, edit: bool) -> Value {
+    use nw_domain::projects::authorization::{
+        ActionAvailability, AvailabilityState, BlockReason, CurrentRight, PROJECT_TARGET_COMMANDS,
+        ProjectAction, ProjectAuthorization, RequestGate, requirements,
+    };
+
+    let read_only = status.ends_with("read_only");
+    let mut summary = selected_summary(RELOAD_TICKET, "2", &[SELECT_SEQUENCE], true);
+    summary["writer_status"] = json!(status);
+    summary["read_only"] = json!(read_only);
+    summary["authorization"] = json!(ProjectAuthorization {
+        schema_version: 1,
+        policy_revision: "1".into(),
+        observed_project_revision: "2".into(),
+        current_read: CurrentRight::observed(true, BlockReason::ProjectReadNotGranted),
+        current_edit: CurrentRight::observed(edit, BlockReason::ProjectEditNotGranted),
+        actions: PROJECT_TARGET_COMMANDS
+            .into_iter()
+            .map(|command| {
+                let requirement = requirements(command).unwrap();
+                let mut reasons = Vec::new();
+                if requirement.project_action == Some(ProjectAction::Edit) {
+                    if !edit {
+                        reasons.push(BlockReason::ProjectEditNotGranted);
+                    }
+                    if read_only {
+                        reasons.push(BlockReason::WriterObservedUnavailable);
+                    }
+                }
+                ActionAvailability {
+                    command_id: command.into(),
+                    state: AvailabilityState::for_reasons(&reasons),
+                    reasons,
+                    unchecked_gates: requirement
+                        .request_gates
+                        .into_iter()
+                        .filter(|gate| *gate != RequestGate::ProjectRights)
+                        .collect(),
+                }
+            })
+            .collect(),
+    });
+    summary
+}
+
+fn missing_lane_track_stage(status: &str) -> (WizApp, Arc<MockJsonClient>, egui::Context) {
+    let (mut app, port, ctx) = selected_sequence_created();
+    let mut view = app.projects.group.as_ref().unwrap().view.clone();
+    view.show_lanes = true;
+    view.revision = None;
+    app.project_navigate(Navigation::Open(Box::new(view)), &ctx);
+    port.complete(catalog());
+    app.receive(&ctx);
+    let initial = port.complete(writer_summary(status, true));
+    app.receive(&ctx);
+    port.complete(projection(RELOAD_TICKET, "2", "bin_page", json!({"items":[{"id":SELECT_SEQUENCE,"kind":"sequence","name":"Fixture sequence"}],"next_cursor":null,"total_count":1,"count_accuracy":"exact"})));
+    app.receive(&ctx);
+    let settings = app.projects.forms.sequence().unwrap()["settings"].clone();
+    port.complete(projection(RELOAD_TICKET, "2", "entity", json!({"entity":{"id":SELECT_SEQUENCE,"kind":"sequence","settings":settings,"track_count":1,"locked":false}})));
+    app.receive(&ctx);
+    port.complete(projection(RELOAD_TICKET, "2", "track_page", json!({"items":[{"id":GROUP_OTHER_TRACK,"kind":"video","name":"Surviving video","order":0,"clip_count":1}],"next_cursor":null,"total_count":1,"count_accuracy":"exact"})));
+    app.receive(&ctx);
+    let mut viewport = selected_page(RELOAD_TICKET, "2", 0, 1, None);
+    viewport["items"][0]["track_id"] = json!(GROUP_OTHER_TRACK);
+    let request = port.complete(viewport);
+    assert_eq!(request.params["track_ids"], json!([GROUP_OTHER_TRACK]));
+    app.receive(&ctx);
+    let bindings = app.projects.handles[0].bindings.len();
+    let missing = selected_failure(&mut app, &port, &ctx, "OBJECT_NOT_FOUND");
+    assert_eq!(missing.params["entity_id"], SELECT_TRACK);
+    let recovery = &app.pending.as_ref().unwrap().request;
+    assert_eq!(recovery.command.id, initial.command.id);
+    let mut expected = initial.params;
+    expected["revision"] = json!("2");
+    assert_eq!(recovery.params, expected);
+    assert_eq!(app.projects.handles[0].bindings.len(), bindings);
+    assert_eq!(app.projects.group.as_ref().unwrap().key.revision, "1");
+    (app, port, ctx)
+}
+
+fn writer_turnover_preserves_lane_capture() {
+    for (before, after) in [
+        ("available", "other_owner_read_only"),
+        ("writer_lease_unavailable_read_only", "this_owner"),
+    ] {
+        let (mut app, port, ctx) = missing_lane_track_stage(before);
+        let bindings = app.projects.handles[0].bindings.len();
+        let summary = writer_summary(after, true);
+        let staged = app
+            .projects
+            .staging
+            .as_ref()
+            .unwrap()
+            .group
+            .as_ref()
+            .unwrap();
+        let bytes =
+            staged.bytes - result_bytes(&staged.summary).unwrap() + result_bytes(&summary).unwrap();
+        port.complete(summary.clone());
+        app.receive(&ctx);
+        let group = app.projects.group.as_ref().unwrap();
+        assert!(app.project_ready() && port.empty());
+        assert_eq!(group.summary, summary);
+        assert_eq!(group.bytes, bytes);
+        assert_eq!(
+            app.status.contains("read-only"),
+            after.ends_with("read_only")
+        );
+        assert_eq!(group.key.snapshot, RELOAD_TICKET);
+        assert!(group.view.track.is_none() && group.track.is_none());
+        assert!(group.view.clip.is_none());
+        assert!(group.view.show_lanes);
+        assert_eq!(group.viewport.accuracy, "exact");
+        assert_eq!(group.viewport.total, 1);
+        assert_eq!(group.viewport.items[0].track_id.as_str(), GROUP_OTHER_TRACK);
+        assert_eq!(group.viewport.items[0].id.as_str(), selected_clip_id(0));
+        assert_eq!(app.projects.handles[0].bindings.len(), bindings);
+    }
+
+    for changed in [
+        "policy",
+        "rights",
+        "bad status",
+        "read-only",
+        "writer blocker",
+    ] {
+        let (mut app, port, ctx) = missing_lane_track_stage("available");
+        let mut summary = writer_summary("other_owner_read_only", changed != "rights");
+        match changed {
+            "policy" => summary["authorization"]["policy_revision"] = json!("2"),
+            "rights" => {}
+            "bad status" => summary["writer_status"] = json!("unknown"),
+            "read-only" => summary["read_only"] = json!(false),
+            "writer blocker" => {
+                summary["authorization"] =
+                    writer_summary("available", true)["authorization"].clone()
+            }
+            _ => unreachable!(),
+        }
+        port.complete(summary);
+        app.receive(&ctx);
+        assert!(app.projects.stale && app.projects.staging.is_none());
+        assert_eq!(app.projects.group.as_ref().unwrap().key.revision, "1");
+        assert!(app.pending.is_none() && port.empty(), "{changed}");
+    }
 }
 
 // These controller cases use captured projections and the same handlers as the

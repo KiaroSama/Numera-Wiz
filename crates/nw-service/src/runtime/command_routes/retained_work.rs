@@ -11,6 +11,7 @@ impl Service {
             request,
             cancellation,
             guard,
+            policy,
             now,
             params,
             ..
@@ -213,49 +214,12 @@ impl Service {
             }
             "plans.inspect" => {
                 let input: IdInput = commands::parse(params)?;
-                let raw: Value = self
-                    .store
-                    .get(&named("plan", &input.id)?)?
-                    .ok_or_else(DomainError::object_not_found)?;
-                self.object_action(
+                return self.inspect_plan(
                     &context,
-                    ObjectKind::Plan,
+                    &request.request_id,
                     &input.id,
-                    raw.get("creator")
-                        .and_then(Value::as_str)
-                        .or_else(|| {
-                            (raw["payload_kind"] == "media_v2")
-                                .then(|| raw["payload"]["principal"].as_str())
-                                .flatten()
-                        })
-                        .unwrap_or_default(),
-                    ObjectAction::Read,
-                )?;
-                if raw.get("envelope_version").is_some() || raw.get("payload_kind").is_some() {
-                    let plan = nw_domain::media_execution::decode_reviewed_media_plan(
-                        &serde_json::to_string(&raw)
-                            .map_err(|error| DomainError::new("INVALID_PLAN", error.to_string()))?,
-                    )?;
-                    let (id, project, response) = match &plan {
-                        nw_domain::media_execution::ReviewedMediaPlan::V1(plan) => (
-                            &plan.id,
-                            &plan.payload.capture.project_id,
-                            value(plan.as_ref())?,
-                        ),
-                        nw_domain::media_execution::ReviewedMediaPlan::V2(plan) => (
-                            &plan.id,
-                            &plan.payload.capture.project_id,
-                            value(plan.as_ref())?,
-                        ),
-                    };
-                    if id != &input.id {
-                        return Err(DomainError::new("INVALID_PLAN", "Media plan key differs"));
-                    }
-                    self.read_project(&context, project.as_str(), ObjectAction::Read)?;
-                    return Ok(Response::success(&request.request_id, response).bounded());
-                }
-                let plan = self.read_plan(&context, &input.id, ObjectAction::Read)?;
-                value(&self.plan_review(&context, &plan)?)?
+                    policy.as_ref(),
+                );
             }
             "jobs.submit" => {
                 if params.get("media_plan_json").is_some() {

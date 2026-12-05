@@ -26,8 +26,18 @@ use tokio_util::sync::CancellationToken;
 #[path = "application_nvenc/precursor.rs"]
 mod precursor;
 
-pub(super) use packaged_nvenc::{CASE, PROFILE, reviewed_profile};
+pub(super) use packaged_nvenc::{CASE, PROFILE};
 pub(super) const SCOPE: &str = "packaged_application_nvenc_observation";
+
+pub(super) fn reviewed_profile(argv: &[String]) -> bool {
+    packaged_nvenc::REQUIRED_ARGUMENTS
+        .iter()
+        .all(|&pair| argv.windows(2).any(|args| args == pair))
+        && argv.iter().any(|arg| arg == packaged_nvenc::REQUIRED_FLAG)
+        && argv
+            .iter()
+            .all(|arg| arg != packaged_nvenc::EXCLUDED_ENCODER)
+}
 
 pub(super) fn record(output: &Path, mut report: Value, product_case: Option<Value>) -> Result<()> {
     if let Some(product_case) = product_case {

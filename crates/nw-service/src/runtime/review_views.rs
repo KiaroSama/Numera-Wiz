@@ -1,8 +1,8 @@
 //! Owner-approved plan and job review fields and retained receipt visibility.
-use super::{Context, Service, named};
+use super::{Context, Service, named, value};
 use nw_domain::{
     DomainError, Result,
-    access::{ObjectAction, ObjectKind},
+    access::{AccessProfile, ObjectAction, ObjectKind},
     commands::{self, Request, Response},
     records::{Asset, Job, Plan},
 };
@@ -10,30 +10,121 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::path::Path;
 
+fn decode_legacy_plan(raw: Value, id: &str) -> Result<Plan> {
+    let plan = nw_domain::plans::decode(raw)?;
+    if plan.id != id {
+        return Err(DomainError::new(
+            "INVALID_PLAN",
+            "Stored plan identity does not match its key",
+        ));
+    }
+    Ok(plan)
+}
+
 impl Service {
+    fn read_plan_document(&self, id: &str) -> Result<Value> {
+        self.store
+            .get(&named("plan", id)?)?
+            .ok_or_else(DomainError::object_not_found)
+    }
+
     pub(super) fn read_plan(
         &self,
         context: &Context,
         id: &str,
         action: ObjectAction,
     ) -> Result<Plan> {
-        let raw: Value = self
-            .store
-            .get(&named("plan", id)?)?
-            .ok_or_else(DomainError::object_not_found)?;
+        let raw = self.read_plan_document(id)?;
         let creator = raw
             .get("creator")
             .and_then(Value::as_str)
             .ok_or_else(DomainError::object_not_found)?;
         self.object_action(context, ObjectKind::Plan, id, creator, action)?;
-        let plan = nw_domain::plans::decode(raw)?;
-        if plan.id != id {
-            return Err(DomainError::new(
-                "INVALID_PLAN",
-                "Stored plan identity does not match its key",
-            ));
+        decode_legacy_plan(raw, id)
+    }
+    pub(super) fn inspect_plan(
+        &self,
+        context: &Context,
+        request_id: &str,
+        id: &str,
+        policy: Option<&AccessProfile>,
+    ) -> Result<Response> {
+        let response = self
+            .retained_plan_view(context, id, policy)
+            .map(|result| Response::success(request_id, result).bounded());
+        #[cfg(test)]
+        if response.as_ref().is_ok_and(|reply| reply.ok) {
+            self.preflight_started();
         }
-        Ok(plan)
+        let current = self.policy(context)?;
+        if current
+            .as_ref()
+            .map(|profile| (&profile.id, profile.revision))
+            != policy.map(|profile| (&profile.id, profile.revision))
+        {
+            return Err(DomainError {
+                retryable: true,
+                ..DomainError::new(
+                    "POLICY_CHANGED",
+                    "Access changed while inspecting the plan; retry under current policy",
+                )
+            });
+        }
+        response
+    }
+    fn retained_plan_view(
+        &self,
+        context: &Context,
+        id: &str,
+        policy: Option<&AccessProfile>,
+    ) -> Result<Value> {
+        let raw = self.read_plan_document(id)?;
+        let media = raw.get("envelope_version").is_some() || raw.get("payload_kind").is_some();
+        let creator = raw.get("creator").and_then(Value::as_str);
+        let creator = if media {
+            creator
+                .or_else(|| {
+                    (raw["payload_kind"] == "media_v2")
+                        .then(|| raw["payload"]["principal"].as_str())
+                        .flatten()
+                })
+                .unwrap_or_default()
+        } else {
+            creator.ok_or_else(DomainError::object_not_found)?
+        };
+        Self::require_object_action(
+            context,
+            policy,
+            ObjectKind::Plan,
+            id,
+            creator,
+            ObjectAction::Read,
+        )?;
+        if !media {
+            return value(&self.plan_review(context, &decode_legacy_plan(raw, id)?)?);
+        }
+        use nw_domain::media_execution::{ReviewedMediaPlan, decode_reviewed_media_plan};
+        let plan = decode_reviewed_media_plan(
+            &serde_json::to_string(&raw)
+                .map_err(|error| DomainError::new("INVALID_PLAN", error.to_string()))?,
+        )?;
+        let (stored_id, project, view) = match &plan {
+            ReviewedMediaPlan::V1(plan) => (
+                &plan.id,
+                &plan.payload.capture.project_id,
+                value(plan.as_ref())?,
+            ),
+            ReviewedMediaPlan::V2(plan) => (
+                &plan.id,
+                &plan.payload.capture.project_id,
+                value(plan.as_ref())?,
+            ),
+        };
+        if stored_id.as_str() != id {
+            return Err(DomainError::new("INVALID_PLAN", "Media plan key differs"));
+        }
+        self.read_project(context, project.as_str(), ObjectAction::Read)?;
+        Ok(view)
     }
     pub(super) fn plan_review(
         &self,

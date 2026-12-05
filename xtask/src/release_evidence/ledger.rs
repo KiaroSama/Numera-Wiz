@@ -1,6 +1,7 @@
 //! Derive a complete qualification ledger from independently validated case observations.
 use super::{
-    cases, digest, field, read_document_with_limit, run_url, tracked_index, validate_documents,
+    EvidenceKey, cases, digest, field, observed_proof, read_document_with_limit, tracked_index,
+    validate_documents,
 };
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
@@ -13,8 +14,6 @@ use std::{
 const MAX_HOSTED_MEMBER_BYTES: u64 = 8 * 1024 * 1024;
 const WORKFLOW_REF: &str = "KiaroSama/Numera-Wiz/.github/workflows/candidate.yml@refs/heads/main";
 
-type EvidenceKey<'a> = (&'a str, &'a str, &'a str, &'a str);
-
 #[derive(Default)]
 struct ObservedSubject<'a> {
     working: bool,
@@ -26,15 +25,10 @@ pub(super) fn derive(required: &Value, observed: &Value, tracked: &[Value]) -> R
     let tracked_subjects = tracked_index(tracked)?;
     let mut subjects = BTreeMap::<&str, ObservedSubject<'_>>::new();
     for ([subject, variant, ..], observation) in cases(observed)? {
-        let outcome = field(observation.row, "outcome")?;
+        let proof = observed_proof(variant, observation.row)?;
         let record = subjects.entry(subject).or_default();
-        record.working |= outcome == "pass";
-        record.evidence.insert((
-            digest(observation.row, "artifact_sha256")?,
-            run_url(observation.row)?,
-            variant,
-            outcome,
-        ));
+        record.working |= proof.3 == "pass";
+        record.evidence.insert(proof);
     }
 
     let records = subjects

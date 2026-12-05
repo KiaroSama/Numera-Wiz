@@ -10,9 +10,9 @@ pub(crate) const CASE: &str = "application_nvenc_h264_8bit";
 pub(crate) const INPUT: &str = "packaged_h264_nvenc_input";
 pub(crate) const PROFILE: &str = "h264_nvenc_cqp18";
 const FIXTURE_ID: &str = "h264_8bit";
-const REQUIRED_FLAG: &str = "-xerror";
-const EXCLUDED_ENCODER: &str = "libx264";
-const REQUIRED_ARGUMENTS: &[[&str; 2]] = &[
+pub(crate) const REQUIRED_FLAG: &str = "-xerror";
+pub(crate) const EXCLUDED_ENCODER: &str = "libx264";
+pub(crate) const REQUIRED_ARGUMENTS: &[[&str; 2]] = &[
     ["-init_hw_device", "cuda=qualified:0"],
     ["-filter_hw_device", "qualified"],
     ["-filter_buffered_frames", "8"],
@@ -49,15 +49,6 @@ pub(crate) fn settings(device: Option<&str>) -> Value {
         settings["compute"]["device"] = json!(device);
     }
     settings
-}
-
-#[cfg(all(windows, target_arch = "x86_64"))]
-pub(crate) fn reviewed_profile(argv: &[String]) -> bool {
-    REQUIRED_ARGUMENTS
-        .iter()
-        .all(|&pair| argv.windows(2).any(|args| args == pair))
-        && argv.iter().any(|arg| arg == REQUIRED_FLAG)
-        && argv.iter().all(|arg| arg != EXCLUDED_ENCODER)
 }
 
 pub(crate) fn recipe() -> Value {

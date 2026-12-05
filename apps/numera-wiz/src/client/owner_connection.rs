@@ -134,6 +134,14 @@ impl NativeClient {
                 command.creation_flags(0x00000008 | 0x00000200);
                 let mut child = nw_platform::process::with_process_launch(|| command.spawn())
                     .context("Cannot start the protected owner")?;
+                #[cfg(all(feature = "desktop", windows, target_arch = "x86_64"))]
+                if let Some(pid) = child.id()
+                    && let Ok(Some(probe)) =
+                        nw_platform::process::NativeFrameProbe::open(&self.root)
+                    && probe.record_owner_spawn(pid).is_err()
+                {
+                    tracing::debug!(target: crate::client::LOG_TARGET, "Native owner spawn observation unavailable");
+                }
                 let stdout = child.stdout.take();
                 tracing::info!(target: crate::client::LOG_TARGET, process_id = child.id(), "Protected owner child spawned");
                 let send_failure = send_failure.clone();

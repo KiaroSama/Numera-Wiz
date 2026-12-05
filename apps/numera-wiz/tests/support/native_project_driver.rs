@@ -393,7 +393,7 @@ impl project_workbench::Driver for NativeProjects<'_> {
         }
         input(&["windowsize", self.window, "1440", "861"]).await;
         input(&["windowactivate", "--sync", self.window]).await;
-        self.observed("jobs.list").await;
+        assert_eq!(self.observed("jobs.list").await.code, "OK");
         let after = self.owner();
         assert_eq!(after["root_id"], before["root_id"]);
         assert_eq!(after["canonical_root"], before["canonical_root"]);

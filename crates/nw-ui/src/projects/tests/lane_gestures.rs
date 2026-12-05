@@ -1,6 +1,6 @@
 //! Snap pointer gestures before dispatching exact canonical editor intents.
 use super::*;
-use crate::projects::lanes::{drag_delta, snap_patched_drop, snap_time};
+use crate::projects::lanes::{drag_delta, rail_fraction, snap_patched_drop, snap_time};
 use nw_domain::projects::PlacePatchedInput;
 
 pub(super) fn cases() {
@@ -16,6 +16,14 @@ pub(super) fn cases() {
     assert_eq!(
         drag_delta(range, frames, -0.251).unwrap(),
         Rational::new(-1, 1).unwrap()
+    );
+    let original_rail = egui::Rect::from_min_size(egui::pos2(100.0, 0.0), egui::vec2(300.0, 30.0));
+    let resized_rail = egui::Rect::from_min_size(egui::pos2(65.0, 0.0), egui::vec2(510.0, 30.0));
+    let pressed = rail_fraction(original_rail, 250.0);
+    let released = rail_fraction(resized_rail, 320.0);
+    assert_eq!(
+        drag_delta(range, frames, released - pressed).unwrap(),
+        Rational::ZERO
     );
     assert!(snap_time(range, frames, -0.01).is_err());
     assert!(snap_time(range, frames, 1.0).is_err());
@@ -60,6 +68,37 @@ pub(super) fn cases() {
     assert_eq!(snap_patched_drop(&lanes, &patched, 0.135).unwrap(), common);
     patched.patches[1].source_range.end = Rational::new(1, 1001).unwrap();
     assert!(snap_patched_drop(&lanes, &patched, 0.135).is_err());
+    let settings = &mut lanes.sequence.as_mut().unwrap().settings;
+    settings.frame_rate = Rational::new(60_000, 1001).unwrap();
+    settings.sample_rate = 44_100;
+    lanes.view.range.end = Rational::new(4, 1).unwrap();
+    let wider_common = Rational::new(1001, 300).unwrap();
+    patched.patches[0].source_range.end = wider_common;
+    patched.patches[1].source_range.end = wider_common;
+    assert_eq!(
+        snap_patched_drop(&lanes, &patched, 0.5).unwrap(),
+        wider_common
+    );
+    patched.patches[1].offset = Rational::new(1, 88_200).unwrap();
+    assert_eq!(
+        snap_patched_drop(&lanes, &patched, 0.5).unwrap(),
+        Rational::new(1001, 600).unwrap()
+    );
+    patched.patches[1].offset = Rational::ZERO;
+    lanes.view.range.end = Rational::new(400_000_000_000_037, 100_000_000_000_009).unwrap();
+    assert_eq!(
+        snap_patched_drop(&lanes, &patched, 0.0125).unwrap(),
+        Rational::ZERO
+    );
+    lanes.sequence.as_mut().unwrap().settings.frame_rate =
+        Rational::new(10_000_000_000_000_001, 10_000_000_000_000_000).unwrap();
+    patched.patches[0].source_range.end =
+        Rational::new(10_000_000_000_000_000, 10_000_000_000_000_001).unwrap();
+    patched.patches[1].source_range.end = Rational::new(1, 44_100).unwrap();
+    assert_eq!(
+        snap_patched_drop(&lanes, &patched, 0.0125).unwrap(),
+        Rational::ZERO
+    );
     app.toggle_project_lanes(&ctx);
     let (mut request, reply) = port.pop();
     assert_eq!(request.command.id, "projects.list");

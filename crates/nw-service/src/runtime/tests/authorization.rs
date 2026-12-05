@@ -2,6 +2,8 @@
 use super::super::*;
 use super::{mutate, preflight_fixture};
 
+mod plan_inspect;
+
 pub(super) async fn selection_report_requires_current_asset_and_path_rights_and_rejects_mixed_disclosure()
  {
     let (_root, service, context, request, _) = preflight_fixture().await;
@@ -445,6 +447,7 @@ pub(super) async fn delegated_metadata_read_hides_native_paths_and_does_not_gran
     assert!(!observed.to_string().contains(&identity.path));
 
     policy.owned_object_access = true;
+    policy.write_roots = vec![files::path_text(&secondary_dir).unwrap()];
     for (read_source_root, own_source, read_secondary_root) in [
         (false, false, false),
         (true, false, false),
@@ -547,6 +550,7 @@ pub(super) async fn delegated_metadata_read_hides_native_paths_and_does_not_gran
         after_move.result.unwrap()["media_join"],
         json!([{"position":0,"asset_id":plan.source.id,"duration":duration,"offset":Rational::ZERO}])
     );
+    plan_inspect::reject_changed_policy(&service, &reader, &plan.id, &mut policy).await;
 
     let submit = service
         .dispatch(

@@ -10,10 +10,10 @@ pub(in crate::runtime) use delivery_cases::browser_delivery_cases;
 use nw_domain::{
     media::{MixedCapture, OccurrenceSource, capture_mixed},
     preview::{
-        MAX_PROGRAM_PLAYBACK_BYTES, MAX_SOURCE_SEGMENT_BYTES, PROGRAM_PLAYBACK_MAX_SECONDS,
-        PROGRAM_SEGMENT_COMMAND, ProgramPlaybackManifest, ProgramPlaybackRequest, ProgramSegment,
-        ProgramSegmentInput, SOURCE_SEGMENT_SECONDS, SegmentBytes, SegmentPlayback, SourceSegment,
-        SourceSegmentInput,
+        MAX_PROGRAM_PLAYBACK_BYTES, MAX_SOURCE_SEGMENT_BYTES, PROGRAM_PLAYBACK_COMMAND,
+        PROGRAM_PLAYBACK_MAX_SECONDS, PROGRAM_SEGMENT_COMMAND, ProgramPlaybackManifest,
+        ProgramPlaybackRequest, ProgramSegment, ProgramSegmentInput, SOURCE_SEGMENT_SECONDS,
+        SegmentBytes, SegmentPlayback, SourceSegment, SourceSegmentInput,
     },
     time::{Rational, TimeRange},
 };
@@ -69,12 +69,16 @@ impl BrowserProgramTransfer {
         let context = self.context.clone();
         let authority = self.authority.clone();
         let cancel = self.cancel.clone();
-        tokio::task::spawn_blocking(move || {
+        let recheck = tokio::task::spawn_blocking(move || {
             let _publication = lock_media_mutation(&service.mutation, &cancel, || Ok(()))?;
-            service.recheck_program_segment(&context, &authority)
-        })
-        .await
-        .map_err(|_| {
+            service.recheck_program_capture(&context, &authority)
+        });
+        let authorized = tokio::select! {
+            biased;
+            _ = self.cancel.cancelled() => return Err(DomainError::new("CANCELLED", "Program playback stopped")),
+            result = recheck => result,
+        };
+        authorized.map_err(|_| {
             DomainError::new(
                 "WORKER_FAILED",
                 "Program playback authorization worker failed",
@@ -120,11 +124,27 @@ enum SegmentAuthority {
         stamp: Arc<files::SourceStamp>,
     },
     Program {
+        delivery: ProgramDelivery,
         project: String,
         selection: ProgramSegmentInput,
         capture_sha256: String,
         originals: Arc<super::mixed::MixedInputs>,
     },
+}
+
+#[derive(Clone, Copy)]
+enum ProgramDelivery {
+    Segment,
+    Playback,
+}
+
+impl ProgramDelivery {
+    fn command(self) -> &'static str {
+        match self {
+            Self::Segment => PROGRAM_SEGMENT_COMMAND,
+            Self::Playback => PROGRAM_PLAYBACK_COMMAND,
+        }
+    }
 }
 
 impl BrowserSegmentLease {
@@ -152,7 +172,7 @@ impl Service {
         selection: ProgramSegmentInput,
     ) -> Result<ProgramPlaybackManifest> {
         check_playback_range(selection.range)?;
-        self.check_browser_program_permission(context)?;
+        self.check_browser_program_permission(context, ProgramDelivery::Playback)?;
         let capture = self.browser_program_capture(context, project, &selection)?;
         program_source_count(&capture)?;
         Ok(ProgramPlaybackManifest {
@@ -177,7 +197,8 @@ impl Service {
         let preparation_cancel = cancellation.clone();
         let preparation_context = context.clone();
         let prepared = tokio::task::spawn_blocking(move || {
-            service.check_browser_program_permission(&preparation_context)?;
+            let delivery = ProgramDelivery::Playback;
+            service.check_browser_program_permission(&preparation_context, delivery)?;
             let permit = service.browser_capture_permit()?;
             let project = input.project_id.as_str();
             let selection = input.selection;
@@ -190,6 +211,7 @@ impl Service {
                 &preparation_cancel,
             )?;
             let authority = SegmentAuthority::Program {
+                delivery,
                 project: project.to_owned(),
                 selection,
                 capture_sha256: capture_fingerprint(&capture)?,
@@ -198,7 +220,7 @@ impl Service {
             let engine = service.engine()?.clone();
             let _publication =
                 lock_media_mutation(&service.mutation, &preparation_cancel, || Ok(()))?;
-            service.recheck_program_segment(&preparation_context, &authority)?;
+            service.recheck_program_capture(&preparation_context, &authority)?;
             Ok::<_, DomainError>((permit, authority, capture, originals, workspace, engine))
         })
         .await
@@ -312,6 +334,8 @@ impl Service {
         cancel: CancellationToken,
     ) -> Result<ProgramSegment> {
         let started = Instant::now();
+        let delivery = ProgramDelivery::Segment;
+        self.check_browser_program_permission(context, delivery)?;
         let _capacity = self.browser_capture_slot(context)?;
         selection.range.validate()?;
         if selection.range.end.checked_sub(selection.range.start)?
@@ -352,6 +376,7 @@ impl Service {
                 .await
         })?;
         let authority = SegmentAuthority::Program {
+            delivery,
             project: project.into(),
             selection: selection.clone(),
             capture_sha256: capture_sha256.clone(),
@@ -366,7 +391,7 @@ impl Service {
                 "Program preview was cancelled before delivery",
             ));
         }
-        self.recheck_program_segment(context, &authority)?;
+        self.recheck_program_capture(context, &authority)?;
         let playback = self.retain_browser_segment(context, segment, authority)?;
         Ok(ProgramSegment {
             project_id: capture.project_id,
@@ -419,12 +444,13 @@ impl Service {
     }
 
     /// The caller holds the mutation guard through checked delivery.
-    fn recheck_program_segment(
+    fn recheck_program_capture(
         &self,
         context: &Context,
         authority: &SegmentAuthority,
     ) -> Result<()> {
         let SegmentAuthority::Program {
+            delivery,
             project,
             selection,
             capture_sha256,
@@ -433,7 +459,7 @@ impl Service {
         else {
             return Err(DomainError::object_not_found());
         };
-        self.check_browser_program_permission(context)?;
+        self.check_browser_program_permission(context, *delivery)?;
         let current = self.browser_program_capture(context, project, selection)?;
         if capture_fingerprint(&current)? != *capture_sha256 {
             return Err(DomainError::new(
@@ -444,7 +470,11 @@ impl Service {
         originals.revalidate(self, context)
     }
 
-    fn check_browser_program_permission(&self, context: &Context) -> Result<()> {
+    fn check_browser_program_permission(
+        &self,
+        context: &Context,
+        delivery: ProgramDelivery,
+    ) -> Result<()> {
         if self.execution_quarantined.load(Ordering::Acquire) {
             return Err(DomainError::new(
                 "RESOURCE_LIMIT",
@@ -454,7 +484,7 @@ impl Service {
         if self
             .policy(context)?
             .as_ref()
-            .is_some_and(|policy| !policy.allows_command(PROGRAM_SEGMENT_COMMAND))
+            .is_some_and(|policy| !policy.allows_command(delivery.command()))
         {
             return Err(DomainError::new(
                 "PERMISSION_DENIED",
@@ -543,7 +573,7 @@ impl Service {
             }
             SegmentAuthority::Program { .. } => {
                 let _delivery = self.mutation.lock().map_err(|_| lock_error())?;
-                self.recheck_program_segment(context, &authority)?;
+                self.recheck_program_capture(context, &authority)?;
             }
         }
         Ok(segment)

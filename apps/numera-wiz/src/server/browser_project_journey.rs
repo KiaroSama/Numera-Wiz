@@ -9,7 +9,7 @@ use nw_domain::{
 };
 use serde_json::{Value, json};
 use sha2::Digest as _;
-pub(super) use shared::REVIEW_CLEANUP_BUTTON;
+pub(super) use shared::{REVIEW_CLEANUP_BUTTON, project_mutation};
 use std::{
     path::Path,
     time::{Duration, Instant},
@@ -17,13 +17,12 @@ use std::{
 
 pub(super) fn project_command(command: &str) -> bool {
     shared::project_commands().contains(&command)
+        || project_mutation(command)
         || matches!(
             command,
             nw_domain::projects::gap_navigation::COMMAND
-                | nw_domain::projects::add_edit::COMMAND
                 | nw_domain::projects::frame_match::COMMAND
                 | "media.preview_frame"
-                | "timeline.remove_gap"
         )
 }
 pub(super) async fn run(

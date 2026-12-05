@@ -3,9 +3,15 @@ use super::{
     Cli, FiniteTimeline, Request, edit, json, markers::sequence_markers,
     mixed::accepted_mixed_timeline, motion::verify_slipped_registered_picture, native_preview,
 };
+use std::{path::Path, time::Duration};
+use tokio_util::sync::CancellationToken;
 
 #[path = "monitor/long_still.rs"]
 mod long_still;
+
+const TOOL_DEADLINE: Duration = Duration::from_secs(10);
+const TOOL_STDERR_BYTES: usize = 4096;
+const FIXTURE_RGBA_BYTES: usize = 64 * 48 * 4;
 
 pub async fn registered_timeline_frame(
     cli: &Cli,
@@ -172,29 +178,14 @@ pub async fn registered_timeline_frame(
     assert_eq!(metadata["encoded_sha256"], nw_domain::projects::hash(&png));
     let sample = media.directory.path().join("timeline-observed-frame.png");
     std::fs::write(&sample, png).unwrap();
-    let pixels = tokio::process::Command::new(media.bin.join("ffmpeg"))
-        .args(["-v", "error", "-f", "png_pipe", "-i"])
-        .arg(&sample)
-        .args([
-            "-frames:v",
-            "1",
-            "-c:v",
-            "rawvideo",
-            "-pix_fmt",
-            "rgba",
-            "-f",
-            "rawvideo",
-            "pipe:1",
-        ])
-        .output()
-        .await
-        .unwrap();
-    assert!(
-        pixels.status.success(),
-        "{}",
-        String::from_utf8_lossy(&pixels.stderr)
-    );
-    assert_eq!(STANDARD.encode(pixels.stdout), frame["rgba_base64"]);
+    let pixels = decoded_picture(
+        &media.bin.join("ffmpeg"),
+        &sample,
+        Some("png_pipe"),
+        nw_domain::preview::RGBA_BYTES,
+    )
+    .await;
+    assert_eq!(STANDARD.encode(pixels), frame["rgba_base64"]);
     let exported_path = media.directory.path().join("sequence-poster.png");
     let (exported, status) = cli
         .human(&[
@@ -488,9 +479,11 @@ async fn verify_cadence_resampled_frame(
     );
     assert!(result["result"]["metadata"]["timeline"]["original_source_pts"].is_null());
     let tool = media.bin.join("ffmpeg");
-    let actual = decoded_picture(&tool, &poster).await;
-    assert_eq!(actual.len(), 64 * 48 * 4);
-    assert_eq!(actual, decoded_picture(&tool, original).await);
+    let actual = decoded_picture(&tool, &poster, None, FIXTURE_RGBA_BYTES).await;
+    assert_eq!(
+        actual,
+        decoded_picture(&tool, original, None, FIXTURE_RGBA_BYTES).await
+    );
 }
 
 async fn verify_quantized_legacy_frame(cli: &Cli, scope: &str, media: &super::fixture::Media) {
@@ -501,55 +494,65 @@ async fn verify_quantized_legacy_frame(cli: &Cli, scope: &str, media: &super::fi
         .collect();
     std::fs::write(&raw, authored).unwrap();
     let ffmpeg = media.bin.join("ffmpeg");
-    let output = tokio::process::Command::new(&ffmpeg)
-        .args([
-            "-hide_banner",
-            "-nostdin",
-            "-v",
-            "error",
-            "-f",
-            "rawvideo",
-            "-pixel_format",
-            "bgra",
-            "-video_size",
-            "64x48",
-            "-framerate",
-            "24",
-            "-i",
-        ])
-        .arg(&raw)
-        .args([
-            "-c:v",
-            "ffv1",
-            "-pix_fmt",
-            "bgra",
-            "-threads:v",
-            "1",
-            "-f",
-            "matroska",
-        ])
-        .arg(&original)
-        .output()
-        .await
-        .unwrap();
-    assert!(output.status.success(), "{:?}", output.stderr);
-    let timing = tokio::process::Command::new(media.bin.join("ffprobe"))
-        .args([
-            "-v",
-            "error",
-            "-select_streams",
-            "v:0",
-            "-show_frames",
-            "-show_entries",
-            "frame=pts",
-            "-of",
-            "csv=p=0",
-        ])
-        .arg(&original)
-        .output()
-        .await
-        .unwrap();
-    assert!(timing.status.success(), "{:?}", timing.stderr);
+    let args = [
+        "-hide_banner",
+        "-nostdin",
+        "-v",
+        "error",
+        "-f",
+        "rawvideo",
+        "-pixel_format",
+        "bgra",
+        "-video_size",
+        "64x48",
+        "-framerate",
+        "24",
+        "-i",
+        raw.to_str().unwrap(),
+        "-c:v",
+        "ffv1",
+        "-pix_fmt",
+        "bgra",
+        "-threads:v",
+        "1",
+        "-f",
+        "matroska",
+        original.to_str().unwrap(),
+    ]
+    .map(String::from);
+    nw_platform::process::run_with_output_limits(
+        &ffmpeg,
+        &args,
+        TOOL_DEADLINE,
+        0,
+        TOOL_STDERR_BYTES,
+        CancellationToken::new(),
+    )
+    .await
+    .unwrap();
+    let args = [
+        "-v",
+        "error",
+        "-select_streams",
+        "v:0",
+        "-show_frames",
+        "-show_entries",
+        "frame=pts",
+        "-of",
+        "csv=p=0",
+        original.to_str().unwrap(),
+    ]
+    .map(String::from);
+    let timing = nw_platform::process::run_with_output_limits(
+        &media.bin.join("ffprobe"),
+        &args,
+        TOOL_DEADLINE,
+        1024,
+        TOOL_STDERR_BYTES,
+        CancellationToken::new(),
+    )
+    .await
+    .unwrap();
     let pts: Vec<i64> = std::str::from_utf8(&timing.stdout)
         .unwrap()
         .lines()
@@ -631,15 +634,26 @@ async fn verify_quantized_legacy_frame(cli: &Cli, scope: &str, media: &super::fi
         result["result"]["metadata"]["timeline"]["mapped_source_pts"],
         zero
     );
-    let pixels = decoded_picture(&ffmpeg, &poster).await;
+    let pixels = decoded_picture(&ffmpeg, &poster, None, FIXTURE_RGBA_BYTES).await;
     assert_eq!(pixels, [0x99, 0x55, 0x22, 255].repeat(64 * 48));
 }
 
-async fn decoded_picture(ffmpeg: &std::path::Path, input: &std::path::Path) -> Vec<u8> {
-    let output = tokio::process::Command::new(ffmpeg)
-        .args(["-hide_banner", "-nostdin", "-v", "error", "-i"])
-        .arg(input)
-        .args([
+async fn decoded_picture(
+    ffmpeg: &Path,
+    input: &Path,
+    input_format: Option<&str>,
+    expected_bytes: usize,
+) -> Vec<u8> {
+    let mut args = ["-hide_banner", "-nostdin", "-v", "error"]
+        .map(String::from)
+        .to_vec();
+    if let Some(format) = input_format {
+        args.extend(["-f", format].map(String::from));
+    }
+    args.extend(
+        [
+            "-i",
+            input.to_str().unwrap(),
             "-map",
             "0:v:0",
             "-frames:v",
@@ -651,14 +665,19 @@ async fn decoded_picture(ffmpeg: &std::path::Path, input: &std::path::Path) -> V
             "-f",
             "rawvideo",
             "pipe:1",
-        ])
-        .output()
-        .await
-        .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
+        ]
+        .map(String::from),
     );
+    let output = nw_platform::process::run_with_output_limits(
+        ffmpeg,
+        &args,
+        TOOL_DEADLINE,
+        expected_bytes,
+        TOOL_STDERR_BYTES,
+        CancellationToken::new(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(output.stdout.len(), expected_bytes);
     output.stdout
 }

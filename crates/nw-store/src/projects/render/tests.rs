@@ -19,10 +19,9 @@ use std::{
     collections::{BTreeMap, VecDeque},
 };
 use uuid::Uuid;
-
 #[path = "tests/interchange_capture.rs"]
 mod interchange_capture;
-
+mod still_cadence;
 fn id() -> EntityId {
     EntityId::parse(Uuid::new_v4().to_string()).unwrap()
 }
@@ -797,4 +796,5 @@ pub(super) fn run() {
     raw_reference_extensions();
     mixed_track_capture_preserves_original_clocks_and_rows();
     interchange_capture::cases();
+    still_cadence::cases();
 }

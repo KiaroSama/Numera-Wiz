@@ -15,8 +15,8 @@ pub use media_session::{
 };
 #[cfg(all(windows, target_arch = "x86_64"))]
 pub use media_session::{
-    NativeFrameProbe, NativeFrameReadback, NativeWindowObservation, ReservedNvidiaRun,
-    observe_native_window,
+    NativeFrameProbe, NativeFrameReadback, NativeReadyOwnerJob, NativeWindowObservation,
+    ReservedNvidiaRun, observe_native_window,
 };
 #[cfg(test)]
 pub(crate) static RELAY_CASE_GATE: std::sync::Mutex<()> = std::sync::Mutex::new(());

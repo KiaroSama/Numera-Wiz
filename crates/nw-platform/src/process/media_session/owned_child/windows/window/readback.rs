@@ -9,6 +9,7 @@ use std::{io::Read, path::Path};
 
 const REQUEST: &str = "native-renderer-readback-request";
 const RESPONSE: &str = "native-renderer-readback-response.txt";
+const OWNER_SPAWN: &str = "native-owner-spawn-response.txt";
 const RECORD_LIMIT: u64 = 1024;
 
 /// Metadata for one verified root viewport readback.
@@ -31,6 +32,13 @@ fn lower_hex(value: &str, length: usize) -> bool {
             .bytes()
             .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
         && value.bytes().any(|byte| byte != b'0')
+}
+
+fn decimal(value: &str) -> Option<u32> {
+    value
+        .parse::<u32>()
+        .ok()
+        .filter(|number| number.to_string() == value)
 }
 
 fn denied() -> nw_domain::DomainError {
@@ -88,6 +96,23 @@ impl NativeFrameProbe {
             && width * height <= 8_388_608
     }
 
+    pub fn record_owner_spawn(&self, owner_pid: u32) -> Result<()> {
+        let desktop_pid = std::process::id();
+        if owner_pid == 0
+            || owner_pid == desktop_pid
+            || read(&self.root, REQUEST, 32)?.as_deref() != Some(self.nonce.as_bytes())
+        {
+            return Err(denied());
+        }
+        let record = format!("1\n{}\n{desktop_pid}\n{owner_pid}\n", self.nonce);
+        write_private(
+            &self.root.path().join(OWNER_SPAWN),
+            record.as_bytes(),
+            false,
+        )?;
+        self.root.revalidate()
+    }
+
     pub fn record(&self, width: u32, height: u32, rgba_sha256: [u8; 32]) -> Result<()> {
         if !Self::valid_dimensions(width, height)
             || rgba_sha256 == [0; 32]
@@ -107,6 +132,31 @@ impl NativeFrameProbe {
     }
 }
 
+pub(super) fn observed_owner_spawn(
+    root: &DirectoryStamp,
+    nonce: &str,
+    desktop_pid: u32,
+) -> Result<Option<u32>> {
+    let Some(bytes) = read(root, OWNER_SPAWN, RECORD_LIMIT)? else {
+        return Ok(None);
+    };
+    let text = std::str::from_utf8(&bytes).map_err(|_| denied())?;
+    let mut rows = text.split_terminator('\n');
+    if !text.ends_with('\n')
+        || rows.next() != Some("1")
+        || rows.next() != Some(nonce)
+        || desktop_pid == 0
+        || rows.next().and_then(decimal) != Some(desktop_pid)
+    {
+        return Err(denied());
+    }
+    let owner_pid = rows.next().and_then(decimal).ok_or_else(denied)?;
+    if owner_pid == 0 || owner_pid == desktop_pid || rows.next().is_some() {
+        return Err(denied());
+    }
+    Ok(Some(owner_pid))
+}
+
 pub(super) fn observe(
     root: &DirectoryStamp,
     nonce: &str,
@@ -123,12 +173,6 @@ pub(super) fn observe(
         .collect::<Vec<_>>();
     let ["1", actual_nonce, actual_pid, width, height, digest] = rows.as_slice() else {
         return Err(denied());
-    };
-    let decimal = |value: &str| {
-        value
-            .parse::<u32>()
-            .ok()
-            .filter(|number| number.to_string() == value)
     };
     let width = decimal(width).ok_or_else(denied)?;
     let height = decimal(height).ok_or_else(denied)?;
@@ -150,6 +194,7 @@ pub(super) fn observe(
 
 #[cfg(test)]
 pub(in crate::process::media_session) fn readback_cases() {
+    super::readiness::owner_identity_cases();
     let temporary = tempfile::tempdir().expect("Create qualification test root");
     let path = crate::security::private_directory(&temporary.path().join("readback"))
         .expect("Protect qualification test root");
@@ -161,6 +206,24 @@ pub(in crate::process::media_session) fn readback_cases() {
         root: DirectoryStamp::capture_resolved(&path).expect("Hold application qualification root"),
         nonce: nonce.clone(),
     };
+    assert_eq!(
+        observed_owner_spawn(&root, &nonce, process_id).unwrap(),
+        None
+    );
+    assert!(probe.record_owner_spawn(0).is_err());
+    assert!(probe.record_owner_spawn(process_id).is_err());
+    let owner_pid = if process_id == 1 { 2 } else { 1 };
+    probe.record_owner_spawn(owner_pid).unwrap();
+    assert!(probe.record_owner_spawn(owner_pid).is_err());
+    assert!(observed_owner_spawn(&root, &"0".repeat(32), process_id).is_err());
+    assert!(observed_owner_spawn(&root, &nonce, owner_pid).is_err());
+    assert_eq!(
+        observed_owner_spawn(&root, &nonce, process_id).unwrap(),
+        Some(owner_pid)
+    );
+    let malformed = format!("1\n{nonce}\n{process_id}\n{owner_pid}\n0\n");
+    write_private(&path.join(OWNER_SPAWN), malformed.as_bytes(), true).unwrap();
+    assert!(observed_owner_spawn(&root, &nonce, process_id).is_err());
     assert!(probe.record(640, 480, [0; 32]).is_err());
     assert!(probe.record(4096, 4096, [3; 32]).is_err());
     probe

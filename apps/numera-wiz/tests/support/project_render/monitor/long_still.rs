@@ -160,7 +160,7 @@ pub(super) async fn verify(cli: &Cli, scope: &str, media: &super::super::fixture
     // An 8 fps tick at 9/8 duplicates source frame four. Treating the
     // disabled upper clip as a cut would restart cadence at 5/8.
     assert_eq!(
-        super::decoded_picture(&tool, &poster).await,
+        super::decoded_picture(&tool, &poster, None, PIXELS * 4).await,
         [4, 0x55, 0x22, 255].repeat(PIXELS),
     );
 }

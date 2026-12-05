@@ -2,8 +2,10 @@
 use super::{EntityId, ProjectId, Rational, Revision, TimeRange};
 use crate::{DomainError, Result, projects::grid_tick};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use std::time::Duration;
 
 pub const MAX_HEADER_BYTES: usize = 8 * 1024;
+pub const LIVE_STREAM_TIMEOUT: Duration = Duration::from_secs(155);
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]

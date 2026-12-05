@@ -108,14 +108,15 @@ fn at(ticks: i64, rate: Rational) -> Result<Rational> {
 }
 
 fn rate_xml(rate: Rational) -> Result<String> {
-    let (base, ntsc) = match rate.denominator() {
-        1 => (rate.numerator(), "FALSE"),
-        1001 if rate.numerator() % 1000 == 0 => (rate.numerator() / 1000, "TRUE"),
-        _ => {
-            return Err(unsupported(
-                "xmeml requires an integer or 1000/1001 frame rate",
-            ));
-        }
+    let (base, ntsc) = if rate.denominator() == 1 {
+        (rate.numerator(), "FALSE")
+    } else {
+        let nominal = rate
+            .checked_mul(Rational::new(1001, 1000)?)
+            .ok()
+            .filter(|scaled| scaled.denominator() == 1)
+            .ok_or_else(|| unsupported("xmeml requires an integer or 1000/1001 frame rate"))?;
+        (nominal.numerator(), "TRUE")
     };
     if !(1..=120).contains(&base) {
         return Err(unsupported(
@@ -346,6 +347,19 @@ pub fn import(input: OtioImportInput) -> Result<ImportedOtio> {
                 .map_err(|_| invalid("xmeml subframeoffset must be an integer"))?;
             if offset != 0 {
                 return Err(unsupported("xmeml cannot preserve a subframe offset"));
+            }
+        }
+        match child(item, "stillframe")?.map(text).transpose()? {
+            None | Some("FALSE") => {}
+            Some("TRUE") => return Err(unsupported("xmeml cannot preserve a still frame")),
+            Some(_) => return Err(invalid("xmeml stillframe must be TRUE or FALSE")),
+        }
+        if let Some(offset) = child(item, "stillframeoffset")? {
+            let offset = text(offset)?
+                .parse::<i64>()
+                .map_err(|_| invalid("xmeml stillframeoffset must be an integer"))?;
+            if offset != 0 {
+                return Err(unsupported("xmeml cannot preserve a freeze-frame offset"));
             }
         }
         if cuts.len() == MAX_CUTS {

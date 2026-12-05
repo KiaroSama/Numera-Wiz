@@ -285,6 +285,9 @@ pub enum Sequences {
         sequence: String,
         #[arg(long, default_value = "entity", value_parser = ["entity", "track_page", "marker_page", "viewport"])]
         projection: String,
+        /// Open a separate marker page snapshot. Requires marker_page and --revision.
+        #[arg(long)]
+        marker_snapshot: bool,
         #[arg(long = "track")]
         tracks: Vec<String>,
         #[arg(long, requires = "end")]
@@ -367,6 +370,7 @@ impl Sequences {
                 context,
                 sequence,
                 projection,
+                marker_snapshot,
                 tracks,
                 start,
                 end,
@@ -380,11 +384,12 @@ impl Sequences {
                     (None, None) => None,
                     _ => return Err(model::invalid("Viewport requires both start and end").into()),
                 };
-                read_request(
-                    context,
-                    "sequences.inspect",
-                    json!({"sequence_id":sequence,"projection":projection,"track_ids":tracks,"range":range,"limit":limit,"cursor":cursor}),
-                )
+                let mut params = json!({"sequence_id":sequence,"projection":projection,
+                    "track_ids":tracks,"range":range,"limit":limit,"cursor":cursor});
+                if marker_snapshot {
+                    params["marker_snapshot"] = json!(true);
+                }
+                read_request(context, "sequences.inspect", params)
             }
         }
     }

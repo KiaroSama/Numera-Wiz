@@ -73,6 +73,9 @@ fn inspect(schema: &mut Value, sequence: bool) {
             {"properties":{"projection":{"const":"marker_page"},"track_ids":{"maxItems":0},"range":{"type":"null"}}},
             {"required":["track_ids","range"],"properties":{"projection":{"const":"viewport"},"track_ids":{"minItems":1},"range":{"not":{"type":"null"}}}}
         ]);
+        schema["if"] =
+            json!({"required":["marker_snapshot"],"properties":{"marker_snapshot":{"const":true}}});
+        schema["then"] = json!({"required":["revision"],"properties":{"projection":{"const":"marker_page"},"revision":{"type":"string"}}});
     } else {
         enumeration(schema, "projection", &["summary", "entity", "bin_page"]);
         enumeration(schema, "sort", &["label"]);

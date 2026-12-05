@@ -41,17 +41,8 @@ impl WizApp {
                         }
                     });
             }
-            let browse = |app: &mut Self, cursor: Option<String>, ctx: &egui::Context| {
-                app.query_with_project(
-                    "sequences.inspect",
-                    json!({"sequence_id":sequence,"revision":group.key.revision,"projection":"marker_page","limit":32,"cursor":cursor}),
-                    Some(ProjectRef { id: group.key.project.clone(), expected_revision: None }),
-                    app.project_action(Phase::Markers),
-                    ctx,
-                );
-            };
             if ui.add_enabled(idle, egui::Button::new("Load markers")).clicked() {
-                browse(self, None, ui.ctx());
+                self.query_project_markers(group, None, ui.ctx());
             }
             let mut remove = None;
             let mut chosen = None;
@@ -101,7 +92,7 @@ impl WizApp {
                 }.into();
             }
             if next.is_some() {
-                browse(self, next, ui.ctx());
+                self.query_project_markers(group, next, ui.ctx());
             }
             ui.add_enabled_ui(idle, |ui| {
                 ui.label("Marker name");

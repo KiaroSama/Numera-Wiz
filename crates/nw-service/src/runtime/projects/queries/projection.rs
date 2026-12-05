@@ -16,6 +16,7 @@ pub(super) struct Query {
     pub(super) revision: Option<Revision>,
     pub(super) replacement: Option<String>,
     pub(super) cursor: Option<String>,
+    pub(super) marker_snapshot: bool,
     limit: usize,
     entity: Option<EntityId>,
     include_adjacent: bool,
@@ -53,6 +54,7 @@ impl Query {
                 revision: input.revision,
                 replacement: input.replace_snapshot,
                 cursor: input.cursor,
+                marker_snapshot: false,
                 limit: input.limit,
                 entity: None,
                 include_adjacent: false,
@@ -101,6 +103,7 @@ impl Query {
                 revision: input.revision,
                 replacement: input.replace_snapshot,
                 cursor: input.cursor,
+                marker_snapshot: false,
                 limit: input.limit,
                 entity: input.entity_id,
                 include_adjacent: input.include_adjacent,
@@ -116,6 +119,13 @@ impl Query {
             }
         } else {
             let input: SequenceInspectInput = commands::parse(request.params.clone())?;
+            if input.marker_snapshot
+                && (input.projection != "marker_page" || input.revision.is_none())
+            {
+                return Err(domain::invalid(
+                    "A marker snapshot requires marker_page and an explicit revision",
+                ));
+            }
             match input.projection.as_str() {
                 "entity"
                     if input.track_ids.is_empty()
@@ -146,6 +156,7 @@ impl Query {
                 revision: input.revision,
                 replacement: input.replace_snapshot,
                 cursor: input.cursor,
+                marker_snapshot: input.marker_snapshot,
                 limit: input.limit,
                 entity: None,
                 include_adjacent: false,
@@ -173,6 +184,9 @@ impl Query {
             ));
         }
         let mut binding = json!({"command":request.command.id,"projection":query.projection,"limit":query.limit,"entity":query.entity,"bin":query.bin,"sequence":query.sequence,"tracks":query.tracks,"range":query.range,"sort":"label_or_track_order_exact_grid"});
+        if query.marker_snapshot {
+            binding["marker_snapshot"] = json!(true);
+        }
         // This option enriches a cursor-free entity in the same captured snapshot.
         // It adds no distinct pagination or authorization binding.
         if let Some(name) = &query.bin_query {

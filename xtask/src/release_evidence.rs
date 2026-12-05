@@ -31,6 +31,7 @@ const CASE_FIELDS: [&str; 8] = [
 ];
 
 type CaseKey<'a> = [&'a str; CASE_FIELDS.len()];
+type EvidenceKey<'a> = (&'a str, &'a str, &'a str, &'a str);
 
 struct Case<'a> {
     input_sha256: &'a str,
@@ -39,8 +40,7 @@ struct Case<'a> {
 
 struct Completion<'a> {
     unavailable: bool,
-    // Keep the artifact and run paired, even if each value appears by itself.
-    evidence: BTreeSet<(&'a str, &'a str)>,
+    evidence: BTreeSet<EvidenceKey<'a>>,
 }
 
 pub(crate) fn self_check() -> Result<()> {
@@ -128,6 +128,15 @@ fn run_url(object: &Value) -> Result<&str> {
     Ok(url)
 }
 
+fn observed_proof<'a>(variant: &'a str, row: &'a Value) -> Result<EvidenceKey<'a>> {
+    Ok((
+        digest(row, "artifact_sha256")?,
+        run_url(row)?,
+        variant,
+        field(row, "outcome")?,
+    ))
+}
+
 fn cases(document: &Value) -> Result<BTreeMap<CaseKey<'_>, Case<'_>>> {
     ensure!(
         document["schema_version"].as_u64() == Some(1),
@@ -203,17 +212,25 @@ fn completion_index<'a>(
             "unavailable" => true,
             _ => bail!("Completion record is pending: {subject}"),
         };
-        let evidence = row["evidence"]
+        let entries = row["evidence"]
             .as_array()
             .filter(|entries| !entries.is_empty())
-            .with_context(|| format!("Completion record has no actual evidence: {subject}"))?
+            .with_context(|| format!("Completion record has no actual evidence: {subject}"))?;
+        let evidence = entries
             .iter()
             .map(|entry| {
-                field(entry, "asserted_domain")?;
-                field(entry, "observed_outcome")?;
-                Ok((digest(entry, "artifact_sha256")?, run_url(entry)?))
+                Ok((
+                    digest(entry, "artifact_sha256")?,
+                    run_url(entry)?,
+                    field(entry, "asserted_domain")?,
+                    field(entry, "observed_outcome")?,
+                ))
             })
             .collect::<Result<BTreeSet<_>>>()?;
+        ensure!(
+            evidence.len() == entries.len(),
+            "Completion record repeats the same case evidence: {subject}"
+        );
         ensure!(
             index
                 .insert(
@@ -304,7 +321,7 @@ fn validate_documents(
     let completion = completion_index(&tracked, qualification)?;
     let required = cases(required)?;
     let mut observed = cases(observed)?;
-    let mut covered_subjects = BTreeSet::new();
+    let mut used_evidence = BTreeMap::<&str, BTreeSet<EvidenceKey<'_>>>::new();
     for (key, expected) in required {
         let subject = key[0];
         let recorded = completion
@@ -326,10 +343,10 @@ fn validate_documents(
         let policy = tracked[subject];
         verify_outcome(expected.row, actual.row, policy, recorded.unavailable)
             .with_context(|| format!("Unqualified release evidence case: {}", key.join("/")))?;
-        let pair = (digest(actual.row, "artifact_sha256")?, run_url(actual.row)?);
+        let proof = observed_proof(key[1], actual.row)?;
         ensure!(
-            recorded.evidence.contains(&pair),
-            "Release evidence artifact and run are absent from the completion record: {subject}"
+            recorded.evidence.contains(&proof),
+            "The exact observed case proof is absent from the completion record: {subject}"
         );
         field(actual.row, "runner_version")?;
         field(actual.row, "evidence_location")?;
@@ -345,16 +362,24 @@ fn validate_documents(
             "Release evidence requires retained assertions: {}",
             key.join("/")
         );
-        covered_subjects.insert(subject);
+        used_evidence.entry(subject).or_default().insert(proof);
     }
     ensure!(
         observed.is_empty(),
         "Unexpected observed release evidence case"
     );
-    for subject in completion.keys() {
+    for (subject, recorded) in completion {
+        let used = used_evidence.get(subject).with_context(|| {
+            format!("Completion record is absent from required release evidence: {subject}")
+        })?;
         ensure!(
-            covered_subjects.contains(subject),
-            "Completion record is absent from required release evidence: {subject}"
+            used == &recorded.evidence,
+            "Completion record contains evidence outside the verified required cases: {subject}"
+        );
+        let working = used.iter().any(|&(_, _, _, outcome)| outcome == "pass");
+        ensure!(
+            recorded.unavailable != working,
+            "Completion status differs from the verified outcomes: {subject}"
         );
     }
     Ok(())

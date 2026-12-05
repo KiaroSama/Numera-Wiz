@@ -611,11 +611,11 @@ impl Service {
                 Ok(())
             },
         );
-        if let Err(error) = confirmed {
+        confirmed.unwrap_or_else(|error| {
             self.store
                 .advance_mixed_job(&job.id, MediaJobState::Interrupted, Some(error))?;
-        }
-        Ok(())
+            Ok(())
+        })
     }
 
     pub(in crate::runtime) fn recover_mixed_job(&self, job: &MediaJobV2) -> Result<()> {

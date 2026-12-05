@@ -281,10 +281,7 @@ impl NativeClient {
         track: &'static str,
         expected: &Descriptor,
     ) -> Result<NativeBody> {
-        let response = self
-            .http
-            .get(format!("{session}/{track}"))
-            .bearer_auth(bearer)
+        let response = live_stream_request(&self.http, session, bearer, track)
             .send()
             .await?
             .error_for_status()?;
@@ -414,6 +411,34 @@ async fn wait_for_time(
         }
     }
     Ok(())
+}
+
+fn live_stream_request(
+    client: &reqwest::Client,
+    session: &str,
+    bearer: &str,
+    track: &str,
+) -> reqwest::RequestBuilder {
+    client
+        .get(format!("{session}/{track}"))
+        .bearer_auth(bearer)
+        .timeout(native_wire::LIVE_STREAM_TIMEOUT)
+}
+
+#[cfg(test)]
+pub(super) fn verify_live_stream_request_timeouts() {
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(130))
+        .build()
+        .unwrap();
+    let session = "http://127.0.0.1/internal/native-previews/session";
+    for track in ["picture", "sound"] {
+        let request = live_stream_request(&client, session, "test", track)
+            .build()
+            .unwrap();
+        assert_eq!(request.url().as_str(), format!("{session}/{track}"));
+        assert_eq!(request.timeout(), Some(&Duration::from_secs(155)));
+    }
 }
 
 fn delay(time: Rational) -> Result<Duration> {

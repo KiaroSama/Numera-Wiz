@@ -255,7 +255,12 @@ pub(super) async fn linked_edits() {
             different.move_request(2, 1, "incoming-edge-without-group"),
         )
         .await;
-    assert_eq!(incoming["changed_ids"].as_array().unwrap().len(), 2);
+    let mut changed: [EntityId; 2] =
+        serde_json::from_value(incoming["changed_ids"].clone()).unwrap();
+    let mut expected = [different.clips[0].clone(), different.clips[2].clone()];
+    changed.sort_unstable();
+    expected.sort_unstable();
+    assert_eq!(changed, expected);
     different.reject_unchanged(different.request("clips.split","linked-non-interior",json!({"clip_id":different.clips[0],"at_sequence":{"num":"1","den":"1"},"link_policy":"expand"})),"VALIDATION_ERROR").await;
     let input = |head, tail| json!({"clip_ids":[right_ids[0]],"head":head,"tail":tail,"link_policy":"expand"});
     let quarter = nw_domain::time::Rational::new(1, 4).unwrap();

@@ -55,6 +55,13 @@ const CLOSURE_LIMIT: Duration = Duration::from_secs(5);
 const SAMPLE_INTERVAL: Duration = Duration::from_millis(100);
 const READBACK_WAIT: Duration = Duration::from_secs(2);
 
+/// Counts for the corroborated desktop and owner while the window is ready.
+pub struct NativeReadyOwnerJob {
+    pub active_processes: u32,
+    pub total_processes: u32,
+    pub observed_ms: u64,
+}
+
 /// Kept separate from normal process, media, and release qualification.
 pub enum NativeWindowObservation {
     NoInteractiveDesktop,
@@ -66,6 +73,7 @@ pub enum NativeWindowObservation {
         startup_ms: u64,
         closure_ms: u64,
         readback: Option<NativeFrameReadback>,
+        ready_owner_job: Option<NativeReadyOwnerJob>,
     },
 }
 
@@ -77,6 +85,7 @@ enum Startup {
     Window {
         startup_ms: u64,
         readback: Option<NativeFrameReadback>,
+        ready_owner_job: Option<NativeReadyOwnerJob>,
     },
 }
 
@@ -366,9 +375,9 @@ impl GuiJob {
 
     #[expect(
         unsafe_code,
-        reason = "Read the active process count from the original private Job"
+        reason = "Read the active and cumulative process counts from the original private Job"
     )]
-    fn active_processes(&self) -> Result<u32> {
+    fn accounting(&self) -> Result<JOBOBJECT_BASIC_ACCOUNTING_INFORMATION> {
         let mut accounting = JOBOBJECT_BASIC_ACCOUNTING_INFORMATION::default();
         let mut returned = 0;
         // SAFETY: typed writable structure and length remain live for the call.
@@ -385,28 +394,31 @@ impl GuiJob {
         {
             return Err(failure("GUI Job accounting", last_code()));
         }
-        Ok(accounting.ActiveProcesses)
+        Ok(accounting)
     }
 
     #[expect(
         unsafe_code,
         reason = "Terminate only the retained private Job and observe it empty"
     )]
-    fn close(&self) -> Result<u64> {
+    fn close(&self) -> Result<(u64, u32)> {
         let started = Instant::now();
         // SAFETY: this qualification owns the unnamed Job and its only children.
-        if self.active_processes()? != 0
+        if self.accounting()?.ActiveProcesses != 0
             && unsafe { TerminateJobObject(self.job.as_raw_handle(), 1) } == 0
-            && self.active_processes()? != 0
+            && self.accounting()?.ActiveProcesses != 0
         {
             return Err(failure("GUI Job termination", last_code()));
         }
         while started.elapsed() < CLOSURE_LIMIT {
-            if self.primary_exited()?
-                && self.active_processes()? == 0
-                && self.owned_visible_window().is_none()
-            {
-                return Ok(started.elapsed().as_millis() as u64);
+            if self.primary_exited()? {
+                let accounting = self.accounting()?;
+                if accounting.ActiveProcesses == 0 && self.owned_visible_window().is_none() {
+                    return Ok((
+                        started.elapsed().as_millis() as u64,
+                        accounting.TotalProcesses,
+                    ));
+                }
             }
             thread::sleep(SAMPLE_INTERVAL);
         }
@@ -451,9 +463,13 @@ impl GuiJob {
                     let readback = readback_nonce.and_then(|nonce| {
                         self.readback(session, root, window, nonce, started, ready)
                     });
+                    let ready_owner_job = readback_nonce.and_then(|nonce| {
+                        self.ready_owner_job(session, root, window, nonce, started)
+                    });
                     return Ok(Startup::Window {
                         startup_ms,
                         readback,
+                        ready_owner_job,
                     });
                 }
             }
@@ -464,6 +480,43 @@ impl GuiJob {
             Startup::NoInitialOwnerCommand
         } else {
             Startup::TimedOut
+        })
+    }
+    fn ready_owner_job(
+        &self,
+        session: u32,
+        root: &DirectoryStamp,
+        window: HWND,
+        nonce: &str,
+        started: Instant,
+    ) -> Option<NativeReadyOwnerJob> {
+        let ready_pair = || {
+            if started.elapsed() >= STARTUP_LIMIT
+                || !active_desktop(session)
+                || process_session(self.process_id) != Some(session)
+                || self.primary_exited().ok()?
+                || self.owned_visible_window() != Some(window)
+            {
+                return None;
+            }
+            self.accounting()
+                .ok()
+                .filter(|job| job.ActiveProcesses == 2 && job.TotalProcesses == 2)
+        };
+        ready_pair()?;
+        // The GUI launched this exact child in its non-breakaway Job.
+        let owner = readback::observed_owner_spawn(root, nonce, self.process_id).ok()??;
+        if process_session(owner) != Some(session)
+            || !readiness::observed_owner_command(root, self.process_id, owner).ok()?
+        {
+            return None;
+        }
+        let accounting = ready_pair()?;
+        let elapsed = started.elapsed();
+        (elapsed < STARTUP_LIMIT).then_some(NativeReadyOwnerJob {
+            active_processes: accounting.ActiveProcesses,
+            total_processes: accounting.TotalProcesses,
+            observed_ms: elapsed.as_millis() as u64,
         })
     }
     fn readback(
@@ -545,15 +598,18 @@ pub fn observe_native_window(
         child.resume(session)?;
         child.startup(session, &root, nonce.as_deref())
     })();
-    let closure_ms = child.close()?;
+    let (closure_ms, closed_job_total) = child.close()?;
     Ok(match observation? {
         Startup::Window {
             startup_ms,
             readback,
+            ready_owner_job,
         } => NativeWindowObservation::WindowAndJobClosed {
             startup_ms,
             closure_ms,
             readback,
+            ready_owner_job: ready_owner_job
+                .filter(|ready| ready.total_processes == closed_job_total),
         },
         Startup::DesktopDisconnected => NativeWindowObservation::DesktopBecameUnavailable,
         Startup::TimedOut => NativeWindowObservation::NoOwnedWindow,

@@ -42,7 +42,7 @@ enum LaneEdit {
         track: String,
         kind: TrackKind,
         ids: Vec<String>,
-        pointer_start: f32,
+        start_fraction: f64,
     },
 }
 
@@ -64,11 +64,16 @@ fn width_in_seconds(range: TimeRange) -> Result<f64, String> {
         .map_err(|error| error.message)
 }
 
-fn snap_to_grid(time: f64, rate: Rational) -> Result<Rational, String> {
+fn pointer_ticks(time: f64, rate: Rational) -> Result<f64, String> {
     let ticks = time * seconds(rate);
     if rate <= Rational::ZERO || !ticks.is_finite() || ticks.abs() > 9_007_199_254_740_991.0 {
         return Err("Choose a shorter visible range for exact pointer edits.".into());
     }
+    Ok(ticks)
+}
+
+fn snap_to_grid(time: f64, rate: Rational) -> Result<Rational, String> {
+    let ticks = pointer_ticks(time, rate)?;
     Rational::new(ticks.round() as i64, 1)
         .and_then(|tick| tick.checked_mul(Rational::new(rate.denominator(), rate.numerator())?))
         .map_err(|error| error.message)
@@ -98,6 +103,150 @@ pub(super) fn drag_delta(
     fraction: f64,
 ) -> Result<Rational, String> {
     snap_to_grid(fraction * width_in_seconds(range)?, rate)
+}
+
+pub(super) fn rail_fraction(rail: egui::Rect, x: f32) -> f64 {
+    (f64::from(x) - f64::from(rail.left())) / f64::from(rail.width())
+}
+
+const NO_COMMON_GRID: &str = "Choose an exact position that aligns all patched tracks.";
+
+// The rate ratio is reduced, so its numerator has an inverse modulo its denominator.
+fn inverse_modulo(value: i128, modulus: i128) -> i128 {
+    let (mut a, mut b) = (modulus, value.rem_euclid(modulus));
+    let (mut previous, mut current) = (0, 1);
+    while b != 0 {
+        let quotient = a / b;
+        (a, b) = (b, a % b);
+        (previous, current) = (current, previous - quotient * current);
+    }
+    previous.rem_euclid(modulus)
+}
+
+fn wide_gcd(mut a: u128, mut b: u128) -> u128 {
+    while b != 0 {
+        (a, b) = (b, a % b);
+    }
+    a
+}
+
+fn multiply_modulo(a: u128, b: u128, modulus: u128) -> u128 {
+    let (mut a, mut b) = (a % modulus, b % modulus);
+    if let Some(product) = a.checked_mul(b) {
+        return product % modulus;
+    }
+    let mut result = 0;
+    while b != 0 {
+        if b & 1 != 0 {
+            result = (result + a) % modulus;
+        }
+        a = (a + a) % modulus;
+        b >>= 1;
+    }
+    result
+}
+
+fn translated_residue(
+    offset: Rational,
+    anchor: Rational,
+    rate: Rational,
+    modulus: u128,
+) -> Option<u128> {
+    let delta = i128::from(offset.numerator()) * i128::from(anchor.denominator())
+        - i128::from(anchor.numerator()) * i128::from(offset.denominator());
+    let mut numerators = [delta.unsigned_abs(), rate.numerator() as u128, modulus];
+    for denominator in [
+        offset.denominator() as u128,
+        anchor.denominator() as u128,
+        rate.denominator() as u128,
+    ] {
+        let mut reduced = denominator;
+        for numerator in &mut numerators {
+            let factor = wide_gcd(*numerator, reduced);
+            *numerator /= factor;
+            reduced /= factor;
+        }
+        if reduced != 1 {
+            return None;
+        }
+    }
+    let magnitude = numerators
+        .into_iter()
+        .fold(1, |product, part| multiply_modulo(product, part, modulus));
+    Some(if delta < 0 {
+        magnitude
+    } else {
+        (modulus - magnitude) % modulus
+    })
+}
+
+fn snap_common_grid(
+    windows: &[(Rational, Rational, Rational)],
+    range: TimeRange,
+    requested: f64,
+) -> Result<Rational, String> {
+    let (anchor_rate, anchor, _) = windows
+        .iter()
+        .min_by_key(|(rate, _, _)| *rate)
+        .copied()
+        .ok_or("Patch a source before dragging")?;
+    let tick = Rational::new(anchor_rate.denominator(), anchor_rate.numerator())
+        .map_err(|error| error.message)?;
+    let (mut residue, mut period) = (0u128, 1u128);
+
+    // In anchor ticks n, each endpoint must satisfy n * (p / q) + shift in Z.
+    // All tracks in a sequence use one of its two frame or sample rates.
+    for &(rate, start, end) in windows {
+        if rate <= Rational::ZERO {
+            return Err(NO_COMMON_GRID.into());
+        }
+        let numerator = rate.numerator() as u128 * tick.numerator() as u128;
+        let denominator = rate.denominator() as u128 * tick.denominator() as u128;
+        let common = wide_gcd(numerator, denominator);
+        let (p, q) = (numerator / common, denominator / common);
+        let inverse = inverse_modulo(p as i128, q as i128) as u128;
+        for offset in [start, end] {
+            let shift = translated_residue(offset, anchor, rate, q).ok_or(NO_COMMON_GRID)?;
+            if q > 1 {
+                let required = multiply_modulo(shift, inverse, q);
+                if period != 1 && (period != q || residue != required) {
+                    return Err(NO_COMMON_GRID.into());
+                }
+                (residue, period) = (required, q);
+            }
+        }
+    }
+
+    let pointer = pointer_ticks(requested + seconds(anchor), anchor_rate)?;
+    let nearest = ((pointer - residue as f64) / period as f64).round() as i128;
+    // The pointer lies in the view. Only the neighboring common points can
+    // compete with the rounded point when it falls outside the half-open view.
+    [nearest, nearest - 1, nearest + 1]
+        .into_iter()
+        .filter_map(|index| {
+            let frame = index
+                .checked_mul(period as i128)?
+                .checked_add(residue as i128)?;
+            let frame = i64::try_from(frame).ok()?;
+            let at = Rational::new(frame, 1)
+                .and_then(|ticks| ticks.checked_mul(tick))
+                .and_then(|time| time.checked_sub(anchor))
+                .ok()?;
+            let admitted = range.contains(at)
+                && windows.iter().all(|(rate, start, end)| {
+                    [start, end].into_iter().all(|offset| {
+                        at.checked_add(*offset)
+                            .and_then(|time| grid_tick(time, *rate))
+                            .is_ok()
+                    })
+                });
+            admitted.then_some((at, (pointer - frame as f64).abs()))
+        })
+        .min_by(|(a, distance_a), (b, distance_b)| {
+            distance_a.total_cmp(distance_b).then_with(|| b.cmp(a))
+        })
+        .map(|(at, _)| at)
+        .ok_or_else(|| NO_COMMON_GRID.into())
 }
 
 pub(super) fn snap_patched_drop(
@@ -146,46 +295,9 @@ pub(super) fn snap_patched_drop(
             windows.push((rate(id)?, Rational::ZERO, max_end));
         }
     }
-    let (anchor_rate, anchor, _) = windows
-        .iter()
-        .min_by_key(|(rate, _, _)| *rate)
-        .copied()
-        .ok_or("Patch a source before dragging")?;
     let requested =
         seconds(group.view.range.start) + fraction * width_in_seconds(group.view.range)?;
-    let anchor_position = requested + seconds(anchor);
-    let center = snap_to_grid(anchor_position, anchor_rate)?;
-    let tick = Rational::new(anchor_rate.denominator(), anchor_rate.numerator())
-        .map_err(|error| error.message)?;
-    let admitted = |at: Rational| {
-        at >= group.view.range.start
-            && at < group.view.range.end
-            && windows.iter().all(|(rate, start, end)| {
-                [start, end].into_iter().all(|offset| {
-                    at.checked_add(*offset)
-                        .and_then(|time| grid_tick(time, *rate))
-                        .is_ok()
-                })
-            })
-    };
-    // Try the nearest common grid, then the bounded neighboring ticks.
-    let preferred_side = if anchor_position < seconds(center) {
-        -1
-    } else {
-        1
-    };
-    for distance in 0..=64 {
-        for signed in [distance * preferred_side, -distance * preferred_side] {
-            let at = Rational::new(signed, 1)
-                .and_then(|distance| center.checked_add(distance.checked_mul(tick)?))
-                .and_then(|at| at.checked_sub(anchor))
-                .map_err(|error| error.message)?;
-            if admitted(at) {
-                return Ok(at);
-            }
-        }
-    }
-    Err("Choose an exact position that aligns all patched tracks.".into())
+    snap_common_grid(&windows, group.view.range, requested)
 }
 
 impl LaneDrag {
@@ -235,10 +347,10 @@ impl LaneDrag {
                 Rational::new(i64::from(settings.sample_rate), 1).map_err(|error| error.message)?
             }
         };
-        let width = f64::from(rail.width());
+        let fraction = rail_fraction(rail, x);
         match &self.edit {
             LaneEdit::Source(source) => {
-                let at = snap_time(group.view.range, rate, f64::from(x - rail.left()) / width)?;
+                let at = snap_time(group.view.range, rate, fraction)?;
                 let mut params = json!({"sequence_id":self.sequence,"track_id":track.id,
                     "source":source.source,"source_range":source.range,"sequence_start":at,"collision":"reject"});
                 if let Some(clock) = source.clock {
@@ -248,22 +360,17 @@ impl LaneDrag {
             }
             LaneEdit::SourcePatch(input) => {
                 let mut input = input.clone();
-                input.sequence_start =
-                    snap_patched_drop(group, &input, f64::from(x - rail.left()) / width)?;
+                input.sequence_start = snap_patched_drop(group, &input, fraction)?;
                 let params = serde_json::to_value(input).map_err(|error| error.to_string())?;
                 Ok(("clips.place_patched", params))
             }
             LaneEdit::Move {
                 track: origin,
                 ids,
-                pointer_start,
+                start_fraction,
                 ..
             } => {
-                let delta = drag_delta(
-                    group.view.range,
-                    rate,
-                    f64::from(x - *pointer_start) / width,
-                )?;
+                let delta = drag_delta(group.view.range, rate, fraction - *start_fraction)?;
                 let mut params = json!({"clip_ids":ids,"delta":delta,"collision":"reject","link_policy":"expand"});
                 if origin != track.id.as_str() {
                     params["target_track_id"] = json!(track.id);
@@ -661,7 +768,7 @@ impl WizApp {
                     track: clip.track_id.to_string(),
                     kind: track.kind,
                     ids,
-                    pointer_start: press.x,
+                    start_fraction: rail_fraction(rail, press.x),
                 },
             ) {
                 egui::DragAndDrop::set_payload(ui.ctx(), drag);

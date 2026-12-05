@@ -29,6 +29,7 @@ pub(super) struct ProjectTicket {
     policy_revision: u64,
     project_id: String,
     project_revision: Revision,
+    marker_snapshot: bool,
     read: ProjectReadSnapshot,
     created: Instant,
     expires_at: String,
@@ -142,6 +143,7 @@ impl Service {
                 || ticket.profile != context.profile
                 || ticket.policy_revision != policy_revision
                 || ticket.project_id != reference.id
+                || ticket.marker_snapshot != query.marker_snapshot
                 || parts[1] != binding
                 || captured.params != query.binding
                 || ticket.mac(&payload) != parts[4]
@@ -199,16 +201,23 @@ impl Service {
             preset,
             bytes,
         };
+        let desired = query.revision.unwrap_or(current.header().revision);
+        if query.marker_snapshot && desired != current.header().revision {
+            return Err(DomainError::new(
+                "REVISION_NOT_RETAINED",
+                "Refresh the project before opening its marker snapshot",
+            ));
+        }
         if let Some(id) = &query.replacement
             && cache.projects.get(id).is_some_and(|ticket| {
                 ticket.principal == context.principal
                     && ticket.profile == context.profile
                     && ticket.project_id == reference.id
+                    && (!query.marker_snapshot || ticket.marker_snapshot)
             })
         {
             cache.projects.remove(id);
         }
-        let desired = query.revision.unwrap_or(current.header().revision);
         let existing = cache
             .projects
             .iter()
@@ -218,6 +227,8 @@ impl Service {
                     && ticket.policy_revision == policy_revision
                     && ticket.project_id == reference.id
                     && ticket.project_revision == desired
+                    && ticket.marker_snapshot == query.marker_snapshot
+                    && (!query.marker_snapshot || ticket.query_bindings.contains_key(&binding))
             })
             .map(|(id, _)| id.clone());
         if let Some(id) = existing {
@@ -280,6 +291,7 @@ impl Service {
             policy_revision,
             project_id: reference.id.clone(),
             project_revision: desired,
+            marker_snapshot: query.marker_snapshot,
             read: current,
             created: Instant::now(),
             expires_at: self

@@ -647,6 +647,12 @@ on your PC. This measures the application's rendered buffer before display
 swap. Physical presentation, warm startup, memory usage and complete owner
 qualification still require separate evidence.
 
+The native window receipt can also include `ready_owner_job` for this
+protected launch. It binds the owner spawned by the desktop to the initial
+request and records two active processes during the ready-window check and
+two total processes through Job closure. Process IDs stay in the private
+launch root.
+
 The command prints the status, local path and SHA-256 for the prepared
 H.264 8-bit, HEVC Main 8-bit, HEVC Main 10, and AV1 Main 8-bit and 10-bit
 observations. A passing first-frame observation requires the matching

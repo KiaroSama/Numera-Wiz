@@ -9,7 +9,8 @@ pub(super) use unix::OwnedChild;
 pub(super) use windows::OwnedChild;
 #[cfg(all(windows, target_arch = "x86_64"))]
 pub use windows::window::{
-    NativeFrameProbe, NativeFrameReadback, NativeWindowObservation, observe_native_window,
+    NativeFrameProbe, NativeFrameReadback, NativeReadyOwnerJob, NativeWindowObservation,
+    observe_native_window,
 };
 #[cfg(all(test, windows, target_arch = "x86_64"))]
 pub(super) use windows::{custody_cases, window::readback_cases};

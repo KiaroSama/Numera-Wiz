@@ -4,15 +4,29 @@ use crate::{
     process::media_session::error,
 };
 use nw_domain::{Result, commands::decode_json};
+use serde_json::Value;
 use std::io::Read;
 
 const MAX_STARTUP_LOG_BYTES: u64 = 128 * 1024;
 
 pub(super) fn initial_owner_command(root: &DirectoryStamp, desktop_pid: u32) -> Result<bool> {
+    Ok(read_startup_log(root)?
+        .is_some_and(|bytes| completed_assets_lists(&bytes, desktop_pid).next().is_some()))
+}
+
+pub(super) fn observed_owner_command(
+    root: &DirectoryStamp,
+    desktop_pid: u32,
+    owner_pid: u32,
+) -> Result<bool> {
+    Ok(read_startup_log(root)?.is_some_and(|bytes| same_owner(&bytes, desktop_pid, owner_pid)))
+}
+
+fn read_startup_log(root: &DirectoryStamp) -> Result<Option<Vec<u8>>> {
     root.revalidate()?;
     let path = root.path().join("logs").join("owner.jsonl");
     if !path.try_exists().map_err(io_error)? {
-        return Ok(false);
+        return Ok(None);
     }
     let file = open_regular_read(&path)?;
     let mut bytes = Vec::new();
@@ -26,22 +40,23 @@ pub(super) fn initial_owner_command(root: &DirectoryStamp, desktop_pid: u32) -> 
             "Desktop startup owner log exceeds its observation budget",
         ));
     }
-    Ok(completed_assets_list(&bytes, desktop_pid))
+    Ok(Some(bytes))
 }
 
-fn completed_assets_list(bytes: &[u8], desktop_pid: u32) -> bool {
+fn completed_assets_lists(bytes: &[u8], desktop_pid: u32) -> impl Iterator<Item = Value> + '_ {
     let mut records = bytes
         .split_inclusive(|byte| *byte == b'\n')
         .filter(|record| record.ends_with(b"\n"));
-    let Some(header) = records.next().and_then(|record| decode_json(record).ok()) else {
-        return false;
-    };
-    if header["kind"] != "numera_log_header" || header["schema_version"] != 1 {
-        return false;
-    }
+    let has_header = records
+        .next()
+        .and_then(|record| decode_json(record).ok())
+        .is_some_and(|header| {
+            header["kind"] == "numera_log_header" && header["schema_version"] == 1
+        });
     records
+        .take_while(move |_| has_header)
         .filter_map(|record| decode_json(record).ok())
-        .any(|record| {
+        .filter(move |record| {
             let fields = &record["fields"];
             record["target"] == "nw_service::runtime"
                 && record["root_id"].as_str().is_some_and(|id| !id.is_empty())
@@ -57,4 +72,44 @@ fn completed_assets_list(bytes: &[u8], desktop_pid: u32) -> bool {
                 && fields["code"] == "OK"
                 && fields["receipt_id"] == ""
         })
+}
+
+fn same_owner(bytes: &[u8], desktop_pid: u32, owner_pid: u32) -> bool {
+    let mut records = completed_assets_lists(bytes, desktop_pid);
+    let Some(first) = records.next() else {
+        return false;
+    };
+    let owner_pid = Some(u64::from(owner_pid));
+    first["process_id"].as_u64() == owner_pid
+        && records.all(|record| {
+            record["process_id"].as_u64() == owner_pid
+                && record["root_id"] == first["root_id"]
+                && record["owner_epoch"] == first["owner_epoch"]
+        })
+}
+
+#[cfg(test)]
+pub(super) fn owner_identity_cases() {
+    let record = |pid, epoch| {
+        serde_json::json!({
+            "target":"nw_service::runtime","root_id":"root","owner_epoch":epoch,"process_id":pid,
+            "fields":{"message":"command.completed","command":"assets.list","ok":true,"code":"OK","receipt_id":""}
+        })
+    };
+    let header = r#"{"kind":"numera_log_header","schema_version":1}"#;
+    let initial = record(12, "owner");
+    let bytes = format!("{header}\n{initial}\n{initial}\n");
+    assert!(same_owner(bytes.as_bytes(), 11, 12));
+    assert!(!same_owner(bytes.as_bytes(), 11, 13));
+    for conflicting in [record(13, "owner"), record(12, "different")] {
+        let changed = format!("{bytes}{conflicting}\n");
+        assert!(!same_owner(changed.as_bytes(), 11, 12));
+        assert!(
+            completed_assets_lists(changed.as_bytes(), 11)
+                .next()
+                .is_some()
+        );
+    }
+    let partial = format!("{header}\n{initial}");
+    assert!(!same_owner(partial.as_bytes(), 11, 12));
 }

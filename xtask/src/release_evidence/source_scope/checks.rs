@@ -201,8 +201,12 @@ fn effect_ledger_policy(root: &Path, scope: &Scope) -> Result<()> {
     let observed = json!({"schema_version":1,"candidate_sha256":candidate,"cases":rows});
     let ledger = json!({"schema_version":1,"candidate_sha256":candidate,"records":[{
         "subject_id":SUBJECT,"subject_kind":"capability","status":"qualified",
-        "evidence":[{"artifact_sha256":artifact,"ci_run_url":run,"asserted_domain":"synthetic effect",
-            "observed_outcome":"synthetic outcome"}]
+        "evidence":[
+            {"artifact_sha256":artifact,"ci_run_url":run,"asserted_domain":SUBJECT,
+                "observed_outcome":"documented_unavailable"},
+            {"artifact_sha256":artifact,"ci_run_url":run,"asserted_domain":"nw.audio.cleanup.dereverb/supported",
+                "observed_outcome":"pass"}
+        ]
     }]});
     let validate = super::super::validate_documents;
     validate(&required, &observed, &tracked, &ledger)?;

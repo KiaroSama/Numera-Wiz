@@ -270,7 +270,10 @@ four JSON documents at the archive root.
   validated the report, and its `evidence_location` points to the exact
   report commit and file on GitHub.
 - `qualification-ledger.json` joins actual observed run IDs and evidence
-  digests to the tracked product acceptance records.
+  digests to the tracked product acceptance records. Each entry keeps a
+  required case's exact variant in `asserted_domain` and its observed
+  outcome in `observed_outcome`. The ledger keeps each distinct tuple once.
+  `unavailable` means the subject's cases observed only permitted refusals.
 - `owner-qualification-plan.json` describes the case IDs and inputs fixed
   by candidate qualification. Its `identities` object contains
   `application_sha256`, `profile_sha256`, `harness_sha256`,
