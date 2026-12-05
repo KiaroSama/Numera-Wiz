@@ -1,5 +1,5 @@
 //! Clip command-line flags and their clap parsers.
-use super::{WriteContext, channel_arithmetic, channel_matrix};
+use super::{WriteContext, channel_arithmetic, channel_matrix, curves};
 use clap::Subcommand;
 use nw_domain::projects as model;
 use std::path::PathBuf;
@@ -195,6 +195,10 @@ pub enum Clips {
         #[arg(long = "enable-key")]
         enable_keys: Vec<String>,
     },
+    /// Add PCHIP curves for the master and individual RGB channels.
+    AddCurves(curves::Add),
+    /// Replace a committed RGB Curves effect and optionally move it.
+    UpdateCurves(curves::Update),
     /// Map sRGB luminance to selected black and white colors.
     AddTint {
         #[command(flatten)]

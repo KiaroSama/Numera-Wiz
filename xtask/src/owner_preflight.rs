@@ -395,7 +395,72 @@ pub(crate) fn self_check() -> Result<()> {
     packaged_nvdec::self_check()?;
     required_rejection::self_check()?;
     nvdec_preparation::self_check()?;
+    check_native_nvidia_closure()?;
     check_case_inputs()
+}
+
+fn check_native_nvidia_closure() -> Result<()> {
+    use nw_domain::execution::NativeNvidiaClosure;
+
+    let job = "18f99147-4ad7-4655-a850-8184172c0338";
+    let plan = "a".repeat(64);
+    let closed = NativeNvidiaClosure {
+        job_id: job.into(),
+        plan_sha256: plan.clone(),
+        active_processes: 0,
+        outputs_joined: true,
+        coordinator_joined: true,
+        reservation_released: true,
+        native_cancellation: false,
+    };
+    let cancelled = NativeNvidiaClosure {
+        native_cancellation: true,
+        ..closed.clone()
+    };
+    ensure!(
+        policy::require_native_nvidia_closure(Some(&closed), job, &plan, false)? == &closed
+            && policy::require_native_nvidia_closure(Some(&cancelled), job, &plan, true)?
+                == &cancelled,
+        "Matching successful and cancelled native Job closures must be accepted"
+    );
+    let reject = |reason: &str,
+                  closure: Option<&NativeNvidiaClosure>,
+                  expected_cancellation|
+     -> Result<()> {
+        let error =
+            policy::require_native_nvidia_closure(closure, job, &plan, expected_cancellation)
+                .err()
+                .with_context(|| format!("Accepted native Job closure with {reason}"))?;
+        ensure!(
+            error.code == "GPU_RESERVATION_UNCERTAIN",
+            "The native Job closure with {reason} must be refused as uncertain"
+        );
+        Ok(())
+    };
+    reject("missing receipt", None, false)?;
+    let invalid: [(&str, fn(&mut NativeNvidiaClosure)); 7] = [
+        ("wrong job", |proof| {
+            proof.job_id = "baace98f-383d-41e5-a4c9-3e53a36a44c2".into();
+        }),
+        ("wrong plan", |proof| proof.plan_sha256 = "b".repeat(64)),
+        ("active process", |proof| proof.active_processes = 1),
+        ("unjoined outputs", |proof| proof.outputs_joined = false),
+        ("unjoined coordinator", |proof| {
+            proof.coordinator_joined = false
+        }),
+        ("held reservation", |proof| {
+            proof.reservation_released = false
+        }),
+        ("wrong cancellation disposition", |proof| {
+            proof.native_cancellation = true
+        }),
+    ];
+    for (reason, change) in invalid {
+        let mut altered = closed.clone();
+        change(&mut altered);
+        reject(reason, Some(&altered), false)?;
+    }
+    reject("uncancelled lifecycle", Some(&closed), true)
 }
 
 fn check_case_inputs() -> Result<()> {

@@ -2382,6 +2382,7 @@ dependencies = [
  "eframe",
  "js-sys",
  "nw-domain",
+ "serde",
  "serde_json",
  "wasm-bindgen",
  "wasm-bindgen-futures",

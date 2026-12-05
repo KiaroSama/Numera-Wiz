@@ -2,6 +2,7 @@
 mod arithmetic;
 mod box_blur;
 mod channel_matrix;
+mod curves;
 mod minimax;
 mod monochrome;
 
@@ -40,6 +41,7 @@ fn filter_name(effect: &PictureEffect) -> &'static str {
         | PictureEffect::Levels { .. }
         | PictureEffect::Posterize { .. }
         | PictureEffect::Arithmetic { .. } => RGB_LUT_FILTER,
+        PictureEffect::Curves { .. } => curves::FILTER,
         PictureEffect::Minimax { settings, .. } => minimax::stages(settings.operation).0,
         PictureEffect::BoxBlur { .. } => "boxblur",
         PictureEffect::FlipHorizontal { .. } => "hflip",
@@ -210,6 +212,7 @@ pub(super) fn filters(
                 overflow: ArithmeticOverflow::Clip,
                 ..
             } => Some(arithmetic::options(operation, *operands_rgb)),
+            PictureEffect::Curves { settings, .. } => curves::options(settings),
             _ => rgb_lut(&item.effect).map(|(components, expression)| {
                 components
                     .iter()
@@ -218,7 +221,7 @@ pub(super) fn filters(
                     .join(":")
             }),
         };
-        if name == RGB_LUT_FILTER && options.is_none() {
+        if matches!(name, RGB_LUT_FILTER | curves::FILTER) && options.is_none() {
             continue;
         }
         let mut schedule = BTreeMap::from([(0, item.effect.enabled_at(start)), (frames, false)]);

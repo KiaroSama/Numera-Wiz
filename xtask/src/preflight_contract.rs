@@ -1,7 +1,9 @@
 //! Candidate-owned policy for the fixed, completion-neutral hardware preflight.
 
 use anyhow::{Context, Result, ensure};
-use nw_domain::{avc_export::NvidiaBinding, preview::nvdec};
+use nw_domain::{
+    DomainError, avc_export::NvidiaBinding, execution::NativeNvidiaClosure, preview::nvdec,
+};
 use serde_json::{Value, json};
 
 pub(crate) const SCOPE: &str = "owner_nvenc_nvdec_preflight";
@@ -81,6 +83,34 @@ pub(crate) const PACKAGED_NVDEC_CASES: [PackagedNvdecCase; 5] = [
         graph_sha256: "c58898e49be29878692b1726c4f3e955e6311bd9a4dc242f010bde45ec0bd2b1",
     },
 ];
+
+pub(crate) fn require_native_nvidia_closure<'a>(
+    closure: Option<&'a NativeNvidiaClosure>,
+    job_id: &str,
+    plan_sha256: &str,
+    native_cancellation: bool,
+) -> nw_domain::Result<&'a NativeNvidiaClosure> {
+    let proof = closure.ok_or_else(|| {
+        DomainError::new(
+            "GPU_RESERVATION_UNCERTAIN",
+            "No same-session native NVIDIA closure receipt",
+        )
+    })?;
+    if proof.job_id != job_id
+        || proof.plan_sha256 != plan_sha256
+        || proof.active_processes != 0
+        || !proof.outputs_joined
+        || !proof.coordinator_joined
+        || !proof.reservation_released
+        || proof.native_cancellation != native_cancellation
+    {
+        return Err(DomainError::new(
+            "GPU_RESERVATION_UNCERTAIN",
+            "The retained native NVIDIA closure differs from its accepted job",
+        ));
+    }
+    Ok(proof)
+}
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct NvencOutputBuffers {

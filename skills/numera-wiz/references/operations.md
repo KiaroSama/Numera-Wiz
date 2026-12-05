@@ -127,6 +127,14 @@ artifact. Read the current schema for the exact tagged-variant fields.
   The hosted Linux CPU test covers a horizontal maximum on red, source-clock
   holds, and matching sequence still and render pixels. Packaged qualification
   for desktop, browser, CLI, and MCP is pending.
+- To grade an opaque RGB8 clip, choose **Add RGB curves** in **Picture effects**
+  or inspect `effects.add` and `effects.update` for `nw.video.color.curves`.
+  Supply the Master, Red, Green and Blue point arrays for `pchip`. Use 2–16
+  ordered `input_code` and `output_code` byte pairs per channel, with input
+  endpoints at 0 and 255. Master applies after the color channels. The CLI
+  accepts `clips add-curves --red 0:0,128:165,255:255` with the ordinary write
+  context. On `clips update-curves`, pass the existing effect ID and all
+  intended curve flags, bypass and hold keys. Omitted channels use identity.
 - To review a program audio peak, open **Mix peak review** or query
   `audio.mix_peak_normalize.plan` for an exact range of up to two seconds
   on an admitted 48 kHz stereo sequence. Review the measured peak,

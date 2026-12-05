@@ -393,6 +393,11 @@ with `--name browser` and the inspected revision. Add `timeline.navigate_gap`
 to `allowed_command_ids` and retain every other field and grant in the
 replacement document, including `client_sessions`.
 
+## RGB curves
+
+Use the [RGB Curves guide](CURVES.md#edit-a-clip) to grade an opaque RGB clip
+with exact point controls in the native or browser Inspector.
+
 ## Paste selected picture effects
 
 Select a video clip and open **Timeline clipboard** in its details. Choose

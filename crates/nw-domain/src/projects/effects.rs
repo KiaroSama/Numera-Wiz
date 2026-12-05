@@ -7,10 +7,15 @@ use std::collections::BTreeSet;
 
 mod arithmetic;
 mod channel_matrix;
+mod curves;
 mod luma_range;
 mod minimax;
 pub use arithmetic::{ArithmeticOperation, ArithmeticOverflow, CHANNEL_ARITHMETIC_CAPABILITY};
 pub use channel_matrix::{ChannelMixSettings, MAX_CHANNEL_MIX_BASIS_POINTS};
+pub use curves::{
+    CURVES_CAPABILITY, CurveInterpolation, CurvePoint, CurvesSettings, MAX_CURVE_POINTS,
+    MIN_CURVE_POINTS,
+};
 pub use luma_range::{LUMA_RANGE_CAPABILITY, LumaRangeSettings, MAX_LUMA_SOFTNESS_BASIS_POINTS};
 pub use minimax::{
     MAX_MINIMAX_RADIUS_PIXELS, MINIMAX_CAPABILITY, MinimaxDirection, MinimaxOperation,
@@ -285,6 +290,15 @@ pub enum PictureEffect {
         #[schemars(length(max = 16))]
         enable_keys: Vec<EnableKeyframe>,
     },
+    #[serde(rename = "nw.video.color.curves")]
+    Curves {
+        signal_domain: SignalDomain,
+        settings: CurvesSettings,
+        bypass: bool,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        #[schemars(length(max = 16))]
+        enable_keys: Vec<EnableKeyframe>,
+    },
     #[serde(rename = "nw.video.color.two_color_tint")]
     TwoColorTint {
         settings: SrgbTintSettings,
@@ -376,6 +390,7 @@ impl PictureEffect {
             Self::Posterize { .. } => "nw.video.color.posterize",
             Self::Gamma { .. } => "nw.video.color.gamma",
             Self::Levels { .. } => "nw.video.color.levels",
+            Self::Curves { .. } => CURVES_CAPABILITY,
             Self::TwoColorTint { .. } => "nw.video.color.two_color_tint",
             Self::ChannelMix { .. } => "nw.video.color.channel_matrix",
             Self::Arithmetic { .. } => CHANNEL_ARITHMETIC_CAPABILITY,
@@ -398,6 +413,7 @@ impl PictureEffect {
             | Self::Posterize { bypass, .. }
             | Self::Gamma { bypass, .. }
             | Self::Levels { bypass, .. }
+            | Self::Curves { bypass, .. }
             | Self::TwoColorTint { bypass, .. }
             | Self::ChannelMix { bypass, .. }
             | Self::Arithmetic { bypass, .. }
@@ -420,6 +436,7 @@ impl PictureEffect {
             | Self::Posterize { enable_keys, .. }
             | Self::Gamma { enable_keys, .. }
             | Self::Levels { enable_keys, .. }
+            | Self::Curves { enable_keys, .. }
             | Self::TwoColorTint { enable_keys, .. }
             | Self::ChannelMix { enable_keys, .. }
             | Self::Arithmetic { enable_keys, .. }
@@ -438,6 +455,7 @@ impl PictureEffect {
             Self::Transform { placement, .. } => placement.validate()?,
             Self::CropMask { margins, .. } => margins.validate()?,
             Self::ChannelMix { settings, .. } => settings.validate()?,
+            Self::Curves { settings, .. } => settings.validate()?,
             Self::LumaRange { settings, .. } => settings.validate()?,
             Self::Minimax { settings, .. } => settings.validate()?,
             Self::Posterize { levels, .. } if *levels < MIN_POSTERIZE_LEVELS => {

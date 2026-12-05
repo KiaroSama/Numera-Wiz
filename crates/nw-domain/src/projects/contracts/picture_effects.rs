@@ -2,13 +2,14 @@
 use super::{Map, Value, array, boolean, enumeration, extend, object, reference};
 use crate::projects::{
     effects::{
-        ArithmeticOperation, ArithmeticOverflow, CHANNEL_ARITHMETIC_CAPABILITY,
+        ArithmeticOperation, ArithmeticOverflow, CHANNEL_ARITHMETIC_CAPABILITY, CURVES_CAPABILITY,
         LUMA_RANGE_CAPABILITY, MAX_BRIGHTNESS_STEPS, MAX_CHANNEL_MIX_BASIS_POINTS,
-        MAX_CONTRAST_BASIS_POINTS, MAX_CROP_BASIS_POINTS, MAX_EFFECTS, MAX_ENABLE_KEYS,
-        MAX_GAMMA_EXPONENT_TENTHS, MAX_LEVELS_GAMMA_HUNDREDTHS, MAX_LUMA_SOFTNESS_BASIS_POINTS,
-        MAX_MINIMAX_RADIUS_PIXELS, MAX_POSITION_BASIS_POINTS, MAX_TINT_AMOUNT_BASIS_POINTS,
-        MIN_GAMMA_EXPONENT_TENTHS, MIN_LEVELS_GAMMA_HUNDREDTHS, MIN_POSTERIZE_LEVELS,
-        MINIMAX_CAPABILITY, MinimaxDirection, MinimaxOperation,
+        MAX_CONTRAST_BASIS_POINTS, MAX_CROP_BASIS_POINTS, MAX_CURVE_POINTS, MAX_EFFECTS,
+        MAX_ENABLE_KEYS, MAX_GAMMA_EXPONENT_TENTHS, MAX_LEVELS_GAMMA_HUNDREDTHS,
+        MAX_LUMA_SOFTNESS_BASIS_POINTS, MAX_MINIMAX_RADIUS_PIXELS, MAX_POSITION_BASIS_POINTS,
+        MAX_TINT_AMOUNT_BASIS_POINTS, MIN_CURVE_POINTS, MIN_GAMMA_EXPONENT_TENTHS,
+        MIN_LEVELS_GAMMA_HUNDREDTHS, MIN_POSTERIZE_LEVELS, MINIMAX_CAPABILITY, MinimaxDirection,
+        MinimaxOperation,
     },
     transitions,
 };
@@ -36,6 +37,10 @@ pub(super) fn definitions(defs: &mut Map<String, Value>) {
     };
     let byte = json!({"type":"integer","minimum":0,"maximum":u8::MAX});
     let rgb = json!({"type":"array","minItems":3,"maxItems":3,"items":byte.clone()});
+    let curve = json!({
+        "type":"array","minItems":MIN_CURVE_POINTS,"maxItems":MAX_CURVE_POINTS,
+        "items":object([("input_code",byte.clone()),("output_code",byte.clone())]),
+    });
     let mix_row = json!({"type":"array","minItems":4,"maxItems":4,
         "items":{"type":"integer","minimum":-MAX_CHANNEL_MIX_BASIS_POINTS,"maximum":MAX_CHANNEL_MIX_BASIS_POINTS}});
     defs.insert("ClipPictureEffect".into(), json!({"oneOf":[
@@ -77,6 +82,16 @@ pub(super) fn definitions(defs: &mut Map<String, Value>) {
                 ("output_black",byte.clone()),
                 ("output_white",byte),
                 ("gamma_hundredths",json!({"type":"integer","minimum":MIN_LEVELS_GAMMA_HUNDREDTHS,"maximum":MAX_LEVELS_GAMMA_HUNDREDTHS})),
+            ])),
+        ]),
+        variant(CURVES_CAPABILITY, vec![
+            ("signal_domain",json!({"const":"rgb8"})),
+            ("settings", object([
+                ("interpolation",json!({"const":"pchip"})),
+                ("master",curve.clone()),
+                ("red",curve.clone()),
+                ("green",curve.clone()),
+                ("blue",curve),
             ])),
         ]),
         variant("nw.video.color.two_color_tint", vec![

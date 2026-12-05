@@ -32,6 +32,8 @@ pub(crate) mod anamorphic;
 mod channel_arithmetic;
 #[path = "mixed_render/channel_matrix.rs"]
 mod channel_matrix;
+#[path = "mixed_render/curves.rs"]
+mod curves;
 #[path = "mixed_render/gain.rs"]
 mod gain;
 #[path = "mixed_render/gamma.rs"]
@@ -443,6 +445,7 @@ pub(crate) async fn exercise(engine: &Engine, media: &fixture::Media, token: &Ca
     levels::exercise(engine, &picture_fixture, limits()).await;
     tint::exercise(engine, &picture_fixture, limits()).await;
     channel_matrix::exercise(engine, &picture_fixture, limits()).await;
+    curves::exercise(engine, &picture_fixture, limits()).await;
     channel_arithmetic::exercise(engine, &picture_fixture, &limits).await;
     straight_alpha::exercise(engine, &picture_fixture, &limits).await;
 

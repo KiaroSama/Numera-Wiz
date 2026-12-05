@@ -1,6 +1,7 @@
 //! Assertions behind the frozen human CLI contract test.
 use super::case_helpers::*;
 use super::*;
+mod curves;
 
 pub(super) fn durable_cli_retry_keeps_identity_and_never_allocates_a_fresh_scope() {
     viewport::exercise_command_line();
@@ -10,6 +11,7 @@ pub(super) fn durable_cli_retry_keeps_identity_and_never_allocates_a_fresh_scope
     verify_asset_query_cli();
     verify_relink_cli();
     verify_picture_attribute_cli();
+    curves::exercise();
     let make = || {
         Command::Jobs(Jobs::Submit {
             plan: "reviewed-plan".into(),

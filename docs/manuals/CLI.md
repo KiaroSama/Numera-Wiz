@@ -53,6 +53,7 @@ its earlier credentials. Owner and client requests have finite timeouts and limi
 The following commands use the same canonical owner port, access profile,
 strict schemas and typed JSON responses as request/MCP. Run any command with
 `--help` for its options. Output is JSON. See [channel arithmetic commands](MCP.md#channel-arithmetic).
+See the [RGB Curves commands](CURVES.md#use-the-cli) for exact color maps.
 
 To transfer selected effects, save one `clips copy` result as a JSON file and
 inspect the source clip's effect IDs. Run `clips paste-picture-effects` with

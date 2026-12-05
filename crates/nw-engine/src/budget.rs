@@ -164,6 +164,15 @@ mod tests {
         )))
         .unwrap_err();
         assert_eq!(budget.status(), (2, 2, 0));
+        let inheritance_wait = budget.acquire(&token).await.unwrap();
+        let error = inheritance_wait
+            .finish::<()>(Err(DomainError::new(
+                "PROCESS_TIMEOUT",
+                "Inheritance admission expired before spawn",
+            )))
+            .unwrap_err();
+        assert_eq!(error.code, "PROCESS_TIMEOUT");
+        assert_eq!(budget.status(), (2, 2, 0));
         let _relay_guard = RELAY_CASE_GATE.lock().await;
         transferred_relay_charge(false).await;
         rejected_relay_charge().await;

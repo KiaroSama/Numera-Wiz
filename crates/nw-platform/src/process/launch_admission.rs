@@ -86,10 +86,20 @@ fn launch_failure(error: std::io::Error) -> DomainError {
 
 fn spawn_after_inheritance_admission<T>(
     cancel: &CancellationToken,
+    #[cfg(windows)] acquire_inheritance: impl FnOnce() -> std::io::Result<
+        std::sync::MutexGuard<'static, ()>,
+    >,
     spawn: impl FnOnce() -> std::io::Result<T>,
 ) -> Result<T> {
     #[cfg(windows)]
-    let _inheritance = super::acquire_launch_guard().map_err(launch_failure)?;
+    let _inheritance = acquire_inheritance().map_err(|error| {
+        if error.kind() == std::io::ErrorKind::TimedOut {
+            // Expiring this wait cannot leave a child behind.
+            DomainError::new("PROCESS_TIMEOUT", error.to_string())
+        } else {
+            launch_failure(error)
+        }
+    })?;
     if cancel.is_cancelled() {
         return Err(cancelled_before_launch());
     }
@@ -126,7 +136,12 @@ pub(super) async fn spawn_owned(
     #[cfg(windows)]
     owned.wrap(JobObject);
     owned.wrap(KillOnDrop);
-    let result = spawn_after_inheritance_admission(cancel, || owned.spawn());
+    let result = spawn_after_inheritance_admission(
+        cancel,
+        #[cfg(windows)]
+        super::acquire_launch_guard,
+        || owned.spawn(),
+    );
     drop(launch);
     result
 }
@@ -140,7 +155,7 @@ pub(super) fn cancelled_inheritance_wait_case() {
     let launch = std::thread::spawn(move || {
         assert!(!waiter.is_cancelled());
         started.send(()).unwrap();
-        spawn_after_inheritance_admission(&waiter, || {
+        spawn_after_inheritance_admission(&waiter, super::acquire_launch_guard, || {
             Err::<(), _>(std::io::Error::other(
                 "Cancelled launch reached its spawn callback",
             ))
@@ -152,4 +167,26 @@ pub(super) fn cancelled_inheritance_wait_case() {
     cancel.cancel();
     drop(inheritance);
     assert_eq!(launch.join().unwrap().unwrap_err().code, "CANCELLED");
+
+    let cancel = CancellationToken::new();
+    let message = "The launch wait expired";
+    for (kind, expected_code) in [
+        (std::io::ErrorKind::TimedOut, "PROCESS_TIMEOUT"),
+        (std::io::ErrorKind::Other, "PROCESS_LAUNCH_FAILED"),
+    ] {
+        let blocked = spawn_after_inheritance_admission::<()>(
+            &cancel,
+            || Err(std::io::Error::new(kind, message)),
+            || panic!("Inheritance guard failure reached the spawn callback"),
+        )
+        .unwrap_err();
+        assert_eq!(blocked.code, expected_code);
+        assert_eq!(blocked.message, message);
+    }
+    let failed = spawn_after_inheritance_admission(&cancel, super::acquire_launch_guard, || {
+        Err::<(), _>(std::io::Error::new(std::io::ErrorKind::TimedOut, message))
+    })
+    .unwrap_err();
+    assert_eq!(failed.code, "PROCESS_LAUNCH_FAILED");
+    assert_eq!(failed.message, message);
 }

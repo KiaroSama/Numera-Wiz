@@ -1,6 +1,6 @@
 ---
 name: numera-wiz
-description: Inspect media, edit timelines, review audio peaks, prepare media reports and subtitles, and save verified Numera Wiz output.
+description: Inspect media, edit timelines, grade clips with RGB curves, review audio peaks, prepare reports and subtitles, and save verified Numera Wiz output.
 license: GPL-3.0-or-later
 compatibility: Requires a Numera Wiz executable on the same machine. MCP use requires a client that can launch local stdio servers or connect to a configured local HTTP bridge.
 metadata:
@@ -59,6 +59,10 @@ Open **Clip contribution** in **Selected detail** and choose **Enable**,
 **Disable**, or **Toggle each**. Linked companions follow the edit. Toggle
 flips each clip's own state. Use the current captured revision and recheck
 the selection after an accepted edit or Undo.
+
+For an RGB grade, open **Picture effects** and choose **Add RGB curves**.
+Use the exact same four curves and project revision with the CLI or MCP.
+See [operation routes](references/operations.md#common-registered-media-queries).
 
 ## Run a registered command in the editor
 

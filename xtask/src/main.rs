@@ -322,7 +322,7 @@ fn build_fixture_profile(root: &Path) -> Result<()> {
         "--enable-bsf=pcm_rechunk",
         "--enable-parser=png,mjpeg,gif",
         "--enable-indev=lavfi",
-        "--enable-filter=testsrc2,sine,anull,null,aformat,format,aresample,scale,pad,setsar,select,color,trim,reverse,loop,setpts,settb,concat,anullsrc,atrim,asettb,asetpts,setparams,adelay,amix,fps,astats,loudnorm,volume,split,psnr,ssim,showinfo,sidedata,metadata,scdet,lutrgb,hflip,vflip,histogram,waveform,vectorscope,signalstats,geq,drawbox,palettegen,paletteuse,erosion,dilation",
+        "--enable-filter=testsrc2,sine,anull,null,aformat,format,aresample,scale,pad,setsar,select,color,trim,reverse,loop,setpts,settb,concat,anullsrc,atrim,asettb,asetpts,setparams,adelay,amix,fps,astats,loudnorm,volume,split,psnr,ssim,showinfo,sidedata,metadata,scdet,lutrgb,curves,hflip,vflip,histogram,waveform,vectorscope,signalstats,geq,drawbox,palettegen,paletteuse,erosion,dilation",
         "--enable-swscale",
         "--enable-swresample",
     ];

@@ -1,5 +1,6 @@
 //! Persist intent before receiving bytes, then seal a verified managed object.
 use super::*;
+mod quota;
 use nw_domain::ingest::{UploadInput, UploadTicket};
 use tokio::io::AsyncWriteExt;
 const FILE_LIMIT: u64 = 1024 * 1024 * 1024;
@@ -155,47 +156,43 @@ impl Service {
         let now = self.clock.now()?;
         let mut active = 0;
         let mut count = 0;
-        let mut reserved = 0u64;
+        let mut promises = std::collections::BTreeMap::new();
+        let assets = nw_platform::security::private_directory(&self.root.join("assets"))?;
+        let staging = nw_platform::security::private_directory(&self.root.join("ingest"))?;
         for (key, upload) in self.store.rows::<Upload>("upload/", 10000)? {
-            if upload.expires <= now {
-                let _ = std::fs::remove_file(&upload.staging);
+            if upload.expires <= now && upload.phase != "receiving" {
+                // Remaining disk entries are accounted independently. Expiring
+                // a row is not authority to remove its current staging name.
                 self.store.remove(&key)?;
                 continue;
             }
             count += 1;
-            if ["reserved", "receiving"].contains(&upload.phase.as_str()) {
+            if matches!(upload.phase.as_str(), "reserved" | "receiving") {
                 active += 1;
-                reserved = reserved.saturating_add(upload.expected);
+                let id = Uuid::parse_str(&upload.id).map_err(|_| {
+                    DomainError::new("INVALID_RECORD", "Active upload has an invalid staging ID")
+                })?;
+                let path = staging.join(format!("{id}.part"));
+                if path != Path::new(&upload.staging)
+                    || promises.insert(path, upload.expected).is_some()
+                {
+                    return Err(DomainError::new(
+                        "INVALID_RECORD",
+                        "Active upload has an invalid or repeated staging path",
+                    ));
+                }
             }
         }
-        let assets = nw_platform::security::private_directory(&self.root.join("assets"))?;
-        for (index, entry) in std::fs::read_dir(&assets)
-            .map_err(files::io_error)?
-            .enumerate()
+        if active >= 8
+            || count >= 128
+            || quota::charged_bytes(&assets, &staging, &promises)?.saturating_add(expected)
+                > ROOT_LIMIT
         {
-            if index >= 4096 {
-                return Err(DomainError::new(
-                    "RESOURCE_LIMIT",
-                    "Managed object count quota reached",
-                ));
-            }
-            let entry = entry.map_err(files::io_error)?;
-            let metadata = entry.metadata().map_err(files::io_error)?;
-            if !metadata.is_file() {
-                return Err(DomainError::new(
-                    "PATH_DENIED",
-                    "Unexpected managed object entry",
-                ));
-            }
-            reserved = reserved.saturating_add(metadata.len());
-        }
-        if active >= 8 || count >= 128 || reserved.saturating_add(expected) > ROOT_LIMIT {
             return Err(DomainError::new(
                 "RESOURCE_LIMIT",
                 "Intake count or 4 GiB managed storage quota reached",
             ));
         }
-        let staging = nw_platform::security::private_directory(&self.root.join("ingest"))?;
         let id = Uuid::new_v4().to_string();
         let upload = Upload {
             id: id.clone(),
@@ -561,6 +558,7 @@ mod tests {
         assert!(service.managed_read(&browser, &path).is_ok());
         assert!(service.managed_read(&agent, &path).is_err());
         assert!(service.begin_upload(&browser, &ticket.upload_id).is_err());
+        quota::exercise_intake_quota(&service, &browser, &ticket, &input, &path).await;
         finish_keeps_the_ready_upload(&service, &browser, true).await;
         finish_keeps_the_ready_upload(&service, &browser, false).await;
         let truncated = service.create_upload(&browser, input.clone()).unwrap();

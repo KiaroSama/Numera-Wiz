@@ -284,18 +284,14 @@ async fn bounded_response(
     }
     Response::from_parts(
         parts,
-        axum::body::Body::new(ActiveBody {
-            deadline: Box::pin(tokio::time::sleep_until(expires)),
-            finished: false,
-            body: Box::pin(body),
-            _work: work,
-        }),
+        axum::body::Body::new(ActiveBody::new(body, expires, work)),
     )
 }
 
 #[cfg(test)]
 pub(super) async fn handler_timeout_keeps_its_json_body() {
     scoped_auth::verify_permit_survives_unfinished_authentication().await;
+    response_body::verify_stalled_response_releases_work().await;
     let active = Arc::new(AtomicUsize::new(0));
     let slots = Arc::new(Semaphore::new(1));
     let work = || {
@@ -342,12 +338,7 @@ pub(super) async fn handler_timeout_keeps_its_json_body() {
         json!({"error":{"code":"REQUEST_TIMEOUT","message":"Bounded request deadline exceeded"}})
     );
 
-    let stream = ActiveBody {
-        deadline: Box::pin(tokio::time::sleep_until(expires)),
-        finished: false,
-        body: Box::pin(axum::body::Body::from("Admitted body")),
-        _work: work(),
-    };
+    let stream = ActiveBody::new(axum::body::Body::from("Admitted body"), expires, work());
     assert!(
         axum::body::to_bytes(axum::body::Body::new(stream), 512)
             .await

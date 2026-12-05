@@ -1,8 +1,11 @@
 //! Bounded leaf execution; arguments are never executed as shell text.
+#[cfg(test)]
+mod drain_cases;
 mod gpu_device;
 mod input_relay;
 mod launch_admission;
 mod media_session;
+mod settlement;
 #[cfg(all(windows, target_arch = "x86_64", feature = "wddm-preflight"))]
 pub mod wddm_probe;
 pub use gpu_device::{NvidiaDeviceObservation, observe_nvidia_device};
@@ -31,7 +34,6 @@ mod windows_launch;
 #[cfg(windows)]
 mod windows_stdio;
 use nw_domain::{DomainError, Result};
-use process_wrap::tokio::ChildWrapper;
 use std::{collections::VecDeque, path::Path, process::Stdio, time::Duration};
 use tokio::{
     io::{AsyncRead, AsyncReadExt},
@@ -608,6 +610,7 @@ async fn run_with_stdin(
         ));
     }
     let mut child = launch_admission::spawn_owned(program, args, input, &cancel).await?;
+    let deadline = deadline.map(|duration| tokio::time::Instant::now() + duration);
     let stdout = child
         .stdout()
         .take()
@@ -621,7 +624,7 @@ async fn run_with_stdin(
     let streamed = consumer.is_some();
     let sink_cancel = cancel.child_token();
     let reader_cancel = sink_cancel.clone();
-    let mut out_task = AbortOnDropHandle::new(tokio::spawn(async move {
+    let out_task = AbortOnDropHandle::new(tokio::spawn(async move {
         let result = if let Some(consumer) = consumer {
             consume(stdout, consumer, reader_cancel).await
         } else {
@@ -634,41 +637,16 @@ async fn run_with_stdin(
         }
         result
     }));
-    let mut err_task = AbortOnDropHandle::new(tokio::spawn(capture(stderr, stderr_limit, true)));
-    let result = tokio::select! {
-        status=child.wait()=>status.map_err(|e|DomainError::new("PROCESS_WAIT_FAILED",e.to_string())),
-        _=cancel.cancelled()=>{match terminate(&mut child).await {Ok(())=>Err(DomainError::new("CANCELLED","Owned process was cancelled and reaped")),Err(error)=>Err(error)}},
-        _=output_failed.cancelled()=>{match terminate(&mut child).await {Ok(())=>Err(DomainError::new("PROCESS_OUTPUT_REJECTED","The streamed consumer rejected stdout")),Err(error)=>Err(error)}},
-        _=async { match deadline { Some(value) => tokio::time::sleep(value).await, None => std::future::pending::<()>().await } }=>{match terminate(&mut child).await {Ok(())=>Err(DomainError::new("PROCESS_TIMEOUT","Owned process exceeded its reviewed deadline and was reaped")),Err(error)=>Err(error)}},
-    };
-    if result.is_err() {
-        sink_cancel.cancel();
-    }
-    let out = tokio::time::timeout(Duration::from_secs(5), &mut out_task).await;
-    if out.is_err() {
-        out_task.abort();
-    }
-    let err = tokio::time::timeout(Duration::from_secs(5), &mut err_task).await;
-    if err.is_err() {
-        err_task.abort();
-    }
-    let status = match result {
-        Err(error) if error.code == "PROCESS_OUTPUT_REJECTED" => {
-            return Err(out
-                .ok()
-                .and_then(|joined| joined.ok())
-                .and_then(|captured| captured.err())
-                .unwrap_or(error));
-        }
-        other => other?,
-    };
-    let (stdout, total) = out
-        .map_err(|_| DomainError::new("PROCESS_CAPTURE_FAILED", "stdout drain deadline exceeded"))?
-        .map_err(|e| DomainError::new("PROCESS_CAPTURE_FAILED", e.to_string()))??;
-    let (stderr, diagnostic_bytes) = err
-        .map_err(|_| DomainError::new("PROCESS_CAPTURE_FAILED", "stderr drain deadline exceeded"))?
-        .map_err(|e| DomainError::new("PROCESS_CAPTURE_FAILED", e.to_string()))?
-        .map_err(|e| DomainError::new("PROCESS_CAPTURE_FAILED", e.to_string()))?;
+    let err_task = AbortOnDropHandle::new(tokio::spawn(capture(stderr, stderr_limit, true)));
+    let (status, (stdout, total), (stderr, diagnostic_bytes)) = settlement::complete(
+        child.as_mut(),
+        async { tokio::join!(out_task, err_task) },
+        deadline,
+        &cancel,
+        &sink_cancel,
+        &output_failed,
+    )
+    .await?;
     if !streamed && total > stdout_limit as u64 {
         return Err(DomainError::new(
             "RESOURCE_LIMIT",
@@ -697,21 +675,6 @@ async fn run_with_stdin(
     Ok(output)
 }
 
-async fn terminate(child: &mut Box<dyn ChildWrapper>) -> Result<()> {
-    tracing::warn!("Terminating the owned process group/job object");
-    child
-        .start_kill()
-        .map_err(|e| DomainError::new("TREE_TERMINATION_UNCERTAIN", e.to_string()))?;
-    tokio::time::timeout(
-        Duration::from_secs(nw_domain::execution::TERMINATION_GRACE_SECONDS),
-        child.wait(),
-    )
-    .await
-    .map_err(|_| DomainError::new("TREE_TERMINATION_UNCERTAIN", "Reap deadline exceeded"))?
-    .map_err(|e| DomainError::new("TREE_TERMINATION_UNCERTAIN", e.to_string()))?;
-    Ok(())
-}
-
 fn child_environment(command: &mut Command, compute: Option<&ComputeEnvironment>) {
     command.env_clear();
     for key in ["SystemRoot", "WINDIR", "TEMP", "TMP", "LANG"] {
@@ -726,6 +689,7 @@ fn child_environment(command: &mut Command, compute: Option<&ComputeEnvironment>
 
 #[cfg(test)]
 pub(crate) fn compute_environment_cases() {
+    drain_cases::run_cases();
     #[cfg(windows)]
     launch_admission::cancelled_inheritance_wait_case();
     const GPU: &str = "GPU-174da9ba-1922-dc19-0997-122f7926f184";

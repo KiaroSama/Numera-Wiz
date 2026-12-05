@@ -10,6 +10,7 @@ mod http_routes;
 mod listener;
 mod native_preview;
 mod program_preview;
+mod response_body;
 mod uploads;
 use anyhow::{Context as _, Result};
 use axum::{
@@ -24,6 +25,7 @@ use http_routes::router;
 use listener::PublicListener;
 use nw_domain::commands;
 use nw_service::{Context, Service};
+use response_body::ActiveBody;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
@@ -130,44 +132,6 @@ impl Drop for Work {
         if let Some(public) = &self.public {
             public.fetch_sub(1, Ordering::AcqRel);
         }
-    }
-}
-struct ActiveBody {
-    deadline: std::pin::Pin<Box<tokio::time::Sleep>>,
-    finished: bool,
-    body: std::pin::Pin<Box<axum::body::Body>>,
-    _work: Work,
-}
-impl http_body::Body for ActiveBody {
-    type Data = bytes::Bytes;
-    type Error = axum::Error;
-    fn poll_frame(
-        self: std::pin::Pin<&mut Self>,
-        context: &mut std::task::Context<'_>,
-    ) -> std::task::Poll<Option<std::result::Result<http_body::Frame<Self::Data>, Self::Error>>>
-    {
-        let state = self.get_mut();
-        if state.finished {
-            return std::task::Poll::Ready(None);
-        }
-        if std::future::Future::poll(state.deadline.as_mut(), context).is_ready() {
-            state.finished = true;
-            return std::task::Poll::Ready(Some(Err(axum::Error::new(std::io::Error::new(
-                std::io::ErrorKind::TimedOut,
-                "Response stream deadline exceeded",
-            )))));
-        }
-        let frame = state.body.as_mut().poll_frame(context);
-        if matches!(frame, std::task::Poll::Ready(None)) {
-            state.finished = true;
-        }
-        frame
-    }
-    fn is_end_stream(&self) -> bool {
-        self.finished || self.body.is_end_stream()
-    }
-    fn size_hint(&self) -> http_body::SizeHint {
-        self.body.size_hint()
     }
 }
 pub async fn run_owner(

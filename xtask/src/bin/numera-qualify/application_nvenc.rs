@@ -4,7 +4,7 @@ use crate::{
     decode::{h264_pixels, h264_stream},
     nvenc::measure_mirror,
     owner_case_inputs::packaged_nvenc,
-    preflight_contract::FRAMES,
+    preflight_contract::{FRAMES, require_native_nvidia_closure},
     windows::{hash_bytes, hash_file, run_app, write_report},
 };
 use anyhow::{Context, Result, ensure};
@@ -299,6 +299,12 @@ impl Route<'_> {
                 }),
             "Settled application job did not retain the reviewed NVENC invocation"
         );
+        require_native_nvidia_closure(
+            job.native_nvidia_closure.as_ref(),
+            &job.id,
+            &reviewed.hash,
+            false,
+        )?;
         let job_id = job.id.as_str();
         let artifact_id = format!("job-{job_id}");
         let artifact = job

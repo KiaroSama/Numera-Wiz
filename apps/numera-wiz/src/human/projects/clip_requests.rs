@@ -207,6 +207,8 @@ impl Clips {
             Self::AddChannelMix(input) => input.prepare(),
             Self::AddChannelArithmetic(input) => input.prepare(),
             Self::UpdateChannelArithmetic(input) => input.prepare(),
+            Self::AddCurves(input) => input.prepare(),
+            Self::UpdateCurves(input) => input.prepare(),
             Self::Place { context, sequence, track, asset, stream_index, asset_relative, rgba, source_duration, source_start, source_end, sequence_start } => {
                 let source = match (asset, stream_index, rgba, source_duration) {
                     (Some(asset_id), Some(stream_index), None, None) => model::PlaceSource::Registered { asset_id, stream_index },

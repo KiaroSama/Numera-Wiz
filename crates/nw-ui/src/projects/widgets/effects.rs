@@ -1,8 +1,11 @@
 //! The shared clip Inspector edits a revision-bound draft through project commands.
 mod arithmetic;
 mod channel_matrix;
+mod curves;
 mod luma_range;
 mod minimax;
+#[cfg(test)]
+pub(in crate::projects) use curves::exercise_draft as exercise_curves_draft;
 
 use super::*;
 use nw_domain::projects::{
@@ -27,6 +30,7 @@ pub(in crate::projects) enum EffectEdit {
     AddPosterize,
     AddGamma,
     AddLevels,
+    AddCurves,
     AddTint,
     AddChannelMix,
     AddArithmetic,
@@ -156,6 +160,9 @@ impl EffectDraft {
                 enable_keys: keys, ..
             }
             | PictureEffect::Levels {
+                enable_keys: keys, ..
+            }
+            | PictureEffect::Curves {
                 enable_keys: keys, ..
             }
             | PictureEffect::TwoColorTint {
@@ -331,6 +338,12 @@ impl EffectDraft {
                     )
                     .labelled_by(label.id);
                 });
+                ui.checkbox(bypass, "Bypass");
+            }
+            PictureEffect::Curves {
+                settings, bypass, ..
+            } => {
+                curves::controls(ui, settings);
                 ui.checkbox(bypass, "Bypass");
             }
             PictureEffect::TwoColorTint {
@@ -548,6 +561,10 @@ impl WizApp {
                     bypass:false,enable_keys:Vec::new()
                 }}),
             ),
+            EffectEdit::AddCurves => (
+                "effects.add",
+                json!({"clip_id":id,"effect":curves::initial()}),
+            ),
             EffectEdit::AddTint => (
                 "effects.add",
                 json!({"clip_id":id,"effect":PictureEffect::TwoColorTint{
@@ -662,6 +679,7 @@ impl WizApp {
                                 format!("Gamma {}.{}", exponent_tenths / 10, exponent_tenths % 10)
                             }
                             PictureEffect::Levels { .. } => "Levels".into(),
+                            PictureEffect::Curves { .. } => "Curves (RGB)".into(),
                             PictureEffect::TwoColorTint { .. } => "Tint (sRGB)".into(),
                             PictureEffect::ChannelMix { .. } => "Channel Mix".into(),
                             PictureEffect::Arithmetic { operation, .. } => {
@@ -744,6 +762,7 @@ impl WizApp {
                         ("Add posterize", EffectEdit::AddPosterize),
                         ("Add gamma", EffectEdit::AddGamma),
                         ("Add levels", EffectEdit::AddLevels),
+                        ("Add RGB curves", EffectEdit::AddCurves),
                         ("Add tint (sRGB)", EffectEdit::AddTint),
                         ("Add channel mix", EffectEdit::AddChannelMix),
                         ("Add box blur", EffectEdit::AddBoxBlur),

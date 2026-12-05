@@ -3,6 +3,7 @@ use crate::{
     application_contender::Contender,
     application_nvenc::{Reviewed, Route, reviewed_profile},
     compute::{text, with_owner},
+    preflight_contract::require_native_nvidia_closure,
     windows::hash_file,
 };
 use anyhow::{Context, Result, ensure};
@@ -49,21 +50,13 @@ fn active(job: &JobView, clock: Instant) -> Option<Value> {
 }
 
 fn closure(job: &JobView, native_cancellation: bool) -> Result<&NativeNvidiaClosure> {
-    let proof = job
-        .native_nvidia_closure
-        .as_ref()
-        .context("No same-session native NVIDIA closure receipt")?;
-    ensure!(
-        proof.job_id == job.id
-            && proof.plan_sha256 == job.plan.hash
-            && proof.active_processes == 0
-            && proof.outputs_joined
-            && proof.coordinator_joined
-            && proof.reservation_released
-            && proof.native_cancellation == native_cancellation,
-        "The retained native NVIDIA closure differs from its accepted job"
-    );
-    Ok(proof)
+    require_native_nvidia_closure(
+        job.native_nvidia_closure.as_ref(),
+        &job.id,
+        &job.plan.hash,
+        native_cancellation,
+    )
+    .map_err(Into::into)
 }
 
 fn missed(job: &JobView) -> Result<bool> {

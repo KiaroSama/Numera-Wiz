@@ -1,5 +1,6 @@
 //! Canonical request assertions for both timeline export modes and clip selection.
 use super::*;
+mod curves;
 
 pub(super) fn cases() {
     bin_sort_uses_the_canonical_projection();
@@ -14,6 +15,7 @@ pub(super) fn cases() {
     native_monitor_lease_discards_expired_pixels();
     picture_effect_controls_match_canonical_requests();
     channel_arithmetic_matches_canonical_requests();
+    curves::exercise();
     paste_picture_effects_keeps_the_capture_and_destination_distinct();
     signal_scope_requests_match_the_captured_frame();
     signal_statistics_discard_an_older_frame();

@@ -509,7 +509,8 @@ write and replay fields. The receipt's `created.effect_ids` follows source
 stack order. This operation needs project read and edit rights. A restricted
 profile needs the command in its explicit allowlist.
 
-The same clip effect commands support [Minimax](MINIMAX.md).
+The same clip effect commands support [Minimax](MINIMAX.md) and
+[RGB Curves](CURVES.md#use-commands-or-mcp).
 
 ## Channel arithmetic
 

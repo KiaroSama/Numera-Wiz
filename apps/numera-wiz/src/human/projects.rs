@@ -4,6 +4,7 @@ mod channel_arithmetic;
 mod channel_matrix;
 mod clip_options;
 mod clip_requests;
+mod curves;
 mod markers;
 pub use clip_options::Clips;
 pub use markers::Markers;
