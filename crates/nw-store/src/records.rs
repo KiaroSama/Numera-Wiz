@@ -721,15 +721,14 @@ impl Store {
                 };
                 execution_policy(&profile, &authorization, &job)?;
             }
+            let fence = format!("publication/{id}");
+            record_quota(&table, &fence)?;
             job.state = JobState::Publishing;
             table
                 .insert(key.as_str(), encode(&job)?.as_slice())
                 .map_err(storage)?;
             table
-                .insert(
-                    format!("publication/{id}").as_str(),
-                    encode(publication)?.as_slice(),
-                )
+                .insert(fence.as_str(), encode(publication)?.as_slice())
                 .map_err(storage)?;
         }
         write.commit().map_err(storage)

@@ -5,7 +5,7 @@ use super::{
 };
 use anyhow::{Context as _, Result};
 use std::{
-    io::ErrorKind,
+    io::{self, ErrorKind},
     process::Stdio,
     time::{Duration, Instant},
 };
@@ -25,6 +25,21 @@ pub(super) fn owner_launch_deadline(
     } else {
         ordinary_deadline
     }
+}
+
+pub(super) fn launch_owner_before<T>(
+    deadline: Instant,
+    launch: impl FnOnce() -> io::Result<T>,
+) -> io::Result<Option<T>> {
+    if Instant::now() >= deadline {
+        return Ok(None);
+    }
+    nw_platform::process::with_process_launch(|| {
+        if Instant::now() >= deadline {
+            return Ok(None);
+        }
+        launch().map(Some)
+    })
 }
 
 impl NativeClient {
@@ -160,8 +175,11 @@ impl NativeClient {
                 command.process_group(0);
                 #[cfg(windows)]
                 command.creation_flags(0x00000008 | 0x00000200);
-                let mut child = nw_platform::process::with_process_launch(|| command.spawn())
-                    .context("Cannot start the protected owner")?;
+                let Some(mut child) = launch_owner_before(attachment_deadline, || command.spawn())
+                    .context("Cannot start the protected owner")?
+                else {
+                    break;
+                };
                 attachment_deadline = owner_launch_deadline(
                     attachment_deadline,
                     Instant::now(),
@@ -219,13 +237,14 @@ impl NativeClient {
                 return Err(error.into());
             }
             if Instant::now() >= attachment_deadline {
-                return Err(nw_domain::DomainError::new(
-                    "OWNER_START_TIMEOUT",
-                    "Owner is busy, recovering, or cannot initialize the protected root",
-                )
-                .into());
+                break;
             }
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
+        Err(nw_domain::DomainError::new(
+            "OWNER_START_TIMEOUT",
+            "Owner is busy, recovering, or cannot initialize the protected root",
+        )
+        .into())
     }
 }

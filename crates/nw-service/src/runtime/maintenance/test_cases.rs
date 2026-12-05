@@ -56,6 +56,7 @@ pub(super) async fn actual_service_admission_receipts_owner_lock_and_selected_ge
     let owner = restarted.owner();
     assert_eq!(owner.principal, principal);
     assert_eq!(restarted.root_lease.selection().unwrap().generation, 3);
+    assert!(!restarted.dispatcher_recovering.load(Ordering::Acquire));
     let activation = restarted
         .root_lease
         .selection()
@@ -619,6 +620,7 @@ async fn exercise_true_fresh_and_disconnected_resume() {
     );
     assert!(!service.store.fresh_initialization_origin().unwrap());
     assert!(service.dispatcher_receiver.lock().unwrap().is_some());
+    assert!(!service.dispatcher_recovering.load(Ordering::Acquire));
     let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
     let entered = Mutex::new(Some(entered_tx));
     let (release_tx, release_rx) = std::sync::mpsc::channel();
@@ -633,10 +635,6 @@ async fn exercise_true_fresh_and_disconnected_resume() {
             .recv_timeout(std::time::Duration::from_secs(5))
             .unwrap();
     }));
-    service.dispatcher_ready.store(true, Ordering::Release);
-    service
-        .dispatch_faults
-        .store(super::super::scheduler::FAIL_HANDOFF, Ordering::Release);
     let retained_receipt = service
         .store
         .replay_with_clock(&service.owner().principal, &restoration_replay, || {
@@ -647,13 +645,19 @@ async fn exercise_true_fresh_and_disconnected_resume() {
         .receipt_id;
     let caller = service.clone();
     let lost_request = restoration_replay.clone();
-    let lost = tokio::spawn(async move { caller.dispatch(caller.owner(), lost_request).await });
-    tokio::time::timeout(std::time::Duration::from_secs(5), entered_rx)
-        .await
-        .unwrap()
-        .unwrap();
+    let mut lost = tokio::spawn(async move { caller.dispatch(caller.owner(), lost_request).await });
+    tokio::select! {
+        result = tokio::time::timeout(std::time::Duration::from_secs(5), entered_rx) => {
+            result.expect("Successful replay must reach the handoff").unwrap();
+        }
+        response = &mut lost => panic!("Replay completed before the handoff: {:?}", response.unwrap()),
+    }
     lost.abort();
     assert!(lost.await.unwrap_err().is_cancelled());
+    service
+        .dispatch_faults
+        .store(super::super::scheduler::FAIL_HANDOFF, Ordering::Release);
+    service.dispatcher_ready.store(true, Ordering::Release);
     release_tx.send(()).unwrap();
     tokio::time::timeout(std::time::Duration::from_secs(5), async {
         while service.dispatcher_receiver.lock().unwrap().is_some()

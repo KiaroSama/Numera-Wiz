@@ -132,7 +132,7 @@ async fn restart_from(phase: JobState, mutate: fn(&mut Job), expected_state: Job
         native_cancellation: false,
     });
     fixture.state = phase.clone();
-    if phase != JobState::Running {
+    if matches!(phase, JobState::Verifying | JobState::Publishing) {
         let probe = cpu_probe(&fixture);
         fixture.prepared_stages.push(probe);
     }
@@ -315,6 +315,18 @@ pub(super) async fn exercise() {
     for mutate in incomplete {
         restart_after(mutate, JobState::Running).await;
     }
+    restart_from(
+        JobState::Failed,
+        |job| {
+            job.native_nvidia_closure = None;
+            job.error = Some(DomainError::new(
+                "GPU_RESERVATION_UNCERTAIN",
+                "The native NVIDIA process closed but its settlement could not be retained",
+            ));
+        },
+        JobState::Failed,
+    )
+    .await;
     restart_from(
         JobState::Verifying,
         |job| job.native_nvidia_closure = None,

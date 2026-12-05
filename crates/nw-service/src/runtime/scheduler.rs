@@ -22,7 +22,7 @@ enum QueueStep {
     Retry,
 }
 
-fn recovery_retryable(error: &DomainError) -> bool {
+pub(super) fn recovery_retryable(error: &DomainError) -> bool {
     error.retryable
         || matches!(
             error.code.as_str(),
@@ -161,6 +161,7 @@ impl Service {
         });
     }
 
+    /// Restore the retained receiver and report whether the queue needs scanning.
     pub(super) fn resume_dispatcher(
         self: &Arc<Self>,
         uploads_recovered: &mut bool,
@@ -194,16 +195,19 @@ impl Service {
             self.dispatch_fault(FAIL_HANDOFF)?;
             self.recover()
         })();
-        if let Err(error) = recovered {
-            *self.dispatcher_receiver.lock().map_err(|_| lock_error())? = Some(receiver);
-            return Err(error);
-        }
+        let queued = match recovered {
+            Ok(queued) => queued,
+            Err(error) => {
+                *self.dispatcher_receiver.lock().map_err(|_| lock_error())? = Some(receiver);
+                return Err(error);
+            }
+        };
         if self.execution_quarantined.load(Ordering::Acquire) {
             *self.dispatcher_receiver.lock().map_err(|_| lock_error())? = Some(receiver);
             return Ok(false);
         }
         Self::start_dispatcher(self, receiver);
-        Ok(true)
+        Ok(queued)
     }
 
     fn reconcile_queue_page(self: &Arc<Self>, scan: &mut QueueRecovery) -> Result<QueueStep> {
@@ -458,6 +462,14 @@ fn exercise_confirmed_publication_deferred_write(service: &Service) {
     ));
     assert_eq!(ambiguous.code, "TARGET_CHANGED");
     assert!(ambiguous.retryable && recovery_retryable(&ambiguous));
+    assert!(recovery_retryable(&DomainError::new(
+        "STORAGE_ERROR",
+        "The first attempt could not read storage",
+    )));
+    assert!(!recovery_retryable(&DomainError::new(
+        "INVALID_RECORD",
+        "The retained record does not match its job",
+    )));
 }
 
 #[cfg(test)]

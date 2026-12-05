@@ -102,10 +102,15 @@ pub(crate) async fn run(
         if let Some(closure) = settled.closure
             && let Err(error) = observer(crate::ExecutionEvent::NativeNvidiaClosed(closure)).await
         {
-            if settled.output.is_ok() {
-                return Err(error);
-            }
-            tracing::error!(code = %error.code, "Could not retain the native NVIDIA closure evidence");
+            tracing::error!(
+                receipt_code = %error.code,
+                process_code = ?settled.output.as_ref().err().map(|error| error.code.as_str()),
+                "Could not retain the native NVIDIA closure evidence"
+            );
+            return Err(DomainError::new(
+                "GPU_RESERVATION_UNCERTAIN",
+                "The native NVIDIA process closed but its settlement could not be retained",
+            ));
         }
         settled.output
     };

@@ -594,9 +594,14 @@ impl NativeClient {
                     return bounded_json(response).await;
                 }
                 Ok(response)
-                    if (response.status() == reqwest::StatusCode::UNAUTHORIZED
-                        || response.status() == reqwest::StatusCode::SERVICE_UNAVAILABLE)
-                        && attempt == 0 => {}
+                    if response.status() == reqwest::StatusCode::SERVICE_UNAVAILABLE
+                        && attempt == 0 =>
+                {
+                    *self.cached.lock().await = None;
+                    continue;
+                }
+                Ok(response)
+                    if response.status() == reqwest::StatusCode::UNAUTHORIZED && attempt == 0 => {}
                 Ok(response) => {
                     if response.status() == reqwest::StatusCode::UNAUTHORIZED {
                         self.evict_cached().await;

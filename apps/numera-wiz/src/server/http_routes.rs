@@ -148,11 +148,18 @@ async fn authenticate(State(auth): State<Auth>, mut request: Request, next: Next
         .await
         {
             Ok(Ok(bytes)) => bytes,
-            _ => {
+            Ok(Err(_)) => {
                 return failure(
                     StatusCode::PAYLOAD_TOO_LARGE,
                     "RESOURCE_LIMIT",
                     "Request exceeds 1 MiB",
+                );
+            }
+            Err(_) => {
+                return failure(
+                    StatusCode::REQUEST_TIMEOUT,
+                    "REQUEST_TIMEOUT",
+                    "Request body deadline exceeded",
                 );
             }
         };
@@ -225,8 +232,8 @@ async fn bounded_response(
     work: Work,
 ) -> Response {
     let response = match tokio::time::timeout_at(expires, handler).await {
-        Ok(response) => response,
-        Err(_) => {
+        Ok(response) if tokio::time::Instant::now() < expires => response,
+        Ok(_) | Err(_) => {
             return failure(
                 StatusCode::REQUEST_TIMEOUT,
                 "REQUEST_TIMEOUT",
@@ -278,9 +285,25 @@ pub(super) async fn handler_timeout_keeps_its_json_body() {
 
     let handler = std::future::ready("Handler response".into_response());
     let late = bounded_response(handler, expires, work()).await;
-    assert_eq!(late.status(), StatusCode::OK);
-    assert_eq!(active.load(Ordering::Acquire), 1);
-    assert!(axum::body::to_bytes(late.into_body(), 512).await.is_err());
+    assert_eq!(late.status(), StatusCode::REQUEST_TIMEOUT);
+    assert_eq!(active.load(Ordering::Acquire), 0);
+    let payload = axum::body::to_bytes(late.into_body(), 512).await.unwrap();
+    assert_eq!(
+        serde_json::from_slice::<Value>(&payload).unwrap(),
+        json!({"error":{"code":"REQUEST_TIMEOUT","message":"Bounded request deadline exceeded"}})
+    );
+
+    let stream = ActiveBody {
+        deadline: Box::pin(tokio::time::sleep_until(expires)),
+        finished: false,
+        body: Box::pin(axum::body::Body::from("Admitted body")),
+        _work: work(),
+    };
+    assert!(
+        axum::body::to_bytes(axum::body::Body::new(stream), 512)
+            .await
+            .is_err()
+    );
     assert_eq!(active.load(Ordering::Acquire), 0);
 }
 

@@ -261,14 +261,18 @@ impl Service {
         })
         .await
         .map_err(|error| DomainError::new("RECOVERY_FAILED", error.to_string()))?;
-        if let Err(error) = recovery {
-            if !error.retryable {
-                return Err(error);
+        let needs_scan = match recovery {
+            Ok(queued) => queued,
+            Err(error) if scheduler::recovery_retryable(&error) => {
+                tracing::warn!(code = %error.code, "Initial dispatch recovery remains deferred");
+                true
             }
-            tracing::warn!(code = %error.code, "Initial dispatch recovery remains deferred");
-        }
+            Err(error) => return Err(error),
+        };
         Self::start_dispatch_recovery(&service, uploads_recovered);
-        service.request_dispatch_recovery();
+        if needs_scan {
+            service.request_dispatch_recovery();
+        }
         drop(dispatcher_stage);
         Ok(service)
     }

@@ -276,8 +276,10 @@ impl Service {
         self.store.update_job(&job.id, |job| { job.state = JobState::Interrupted; job.error = Some(DomainError::new("PUBLICATION_UNCONFIRMED", "Owned hard-link identity and verified bytes did not prove publication; unrelated outputs were preserved")); Ok(()) })?;
         Ok(())
     }
-    pub(super) fn recover(&self) -> Result<()> {
+    pub(super) fn recover(&self) -> Result<bool> {
+        let mut queued = false;
         self.store.visit_executions(|execution| {
+            queued |= execution.queued();
             match execution {
                 nw_domain::media_execution::StoredJob::Legacy(job) => {
                     if self.recover_nvidia_reservation(&job) {
@@ -318,6 +320,7 @@ impl Service {
                 nw_domain::media_execution::StoredJob::MediaV2(job) => self.recover_mixed_job(&job)?,
             }
             Ok(())
-        })
+        })?;
+        Ok(queued)
     }
 }

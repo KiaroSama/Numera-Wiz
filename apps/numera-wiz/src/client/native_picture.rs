@@ -350,7 +350,10 @@ impl NativeClient {
                 continue;
             }
             progressed = tokio::time::Instant::now();
-            position.send_replace(at);
+            let reached_end = at == descriptor.range.end;
+            if !reached_end {
+                position.send_replace(at);
+            }
             let request = self
                 .http
                 .put(&path)
@@ -367,7 +370,8 @@ impl NativeClient {
                 response = request => { response?.error_for_status()?; }
             }
             last = Some(at);
-            if at == descriptor.range.end {
+            if reached_end {
+                position.send_replace(at);
                 done.cancelled().await;
                 return Ok(());
             }
@@ -503,9 +507,11 @@ pub(super) fn verify_silent_picture_completion() {
         4
     );
     tokio::runtime::Builder::new_current_thread()
+        .enable_all()
         .build()
         .unwrap()
         .block_on(async {
+            verify_final_clock_acknowledgement(&descriptor).await;
             let mut context = Context::from_waker(Waker::noop());
             for stop in [false, true] {
                 let done = CancellationToken::new();
@@ -550,6 +556,82 @@ pub(super) fn verify_silent_picture_completion() {
                 Poll::Ready(Ok(()))
             ));
         });
+}
+
+#[cfg(test)]
+async fn verify_final_clock_acknowledgement(descriptor: &Descriptor) {
+    use axum::{Json, Router, http::StatusCode, routing::put};
+    use std::sync::{Arc, Mutex};
+    use tokio::sync::{Notify, oneshot};
+
+    for status in [StatusCode::NO_CONTENT, StatusCode::FORBIDDEN] {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let session = format!("http://{}/preview", listener.local_addr().unwrap());
+        let (seen, observed) = oneshot::channel();
+        let seen = Arc::new(Mutex::new(Some(seen)));
+        let release = Arc::new(Notify::new());
+        let handler = {
+            let release = release.clone();
+            move |Json(update): Json<ClockUpdate>| {
+                let release = release.clone();
+                let seen = seen.lock().unwrap().take().unwrap();
+                async move {
+                    seen.send(update).unwrap();
+                    release.notified().await;
+                    status
+                }
+            }
+        };
+        let router = Router::new().route("/preview/clock", put(handler));
+        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let root = tempfile::tempdir().unwrap();
+        let client = NativeClient::from_identity(
+            root.path().to_owned(),
+            None,
+            None,
+            "clock-test".into(),
+            ClientLifetime::LongLived,
+        )
+        .unwrap();
+        let done = CancellationToken::new();
+        let (position, mut reading) = watch::channel(descriptor.range.start);
+        let clock = PlaybackClock::Monotonic(tokio::time::Instant::now() - Duration::from_secs(1));
+        let advance = client.advance_native_picture(
+            &session,
+            "clock-test",
+            descriptor,
+            clock,
+            &position,
+            &done,
+        );
+        let authority = async {
+            let update = tokio::time::timeout(Duration::from_secs(2), observed)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(update.generation, descriptor.generation);
+            assert_eq!(update.at, descriptor.range.end);
+            assert_eq!(*reading.borrow(), descriptor.range.start);
+            release.notify_one();
+            if status.is_success() {
+                tokio::time::timeout(Duration::from_secs(2), reading.changed())
+                    .await
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(*reading.borrow(), descriptor.range.end);
+                done.cancel();
+            }
+        };
+        let (result, ()) = tokio::join!(advance, authority);
+        if status.is_success() {
+            result.unwrap();
+        } else {
+            assert!(result.is_err());
+            assert_eq!(*reading.borrow(), descriptor.range.start);
+        }
+        server.abort();
+        assert!(server.await.unwrap_err().is_cancelled());
+    }
 }
 
 fn delay(time: Rational) -> Result<Duration> {

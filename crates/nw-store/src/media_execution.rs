@@ -82,7 +82,14 @@ fn read_job(
         .get(key.as_str())
         .map_err(storage)?
         .ok_or_else(DomainError::object_not_found)?;
-    decode_execution(row.value())
+    let job = decode_execution(row.value())?;
+    if job.id() != id {
+        return Err(DomainError::new(
+            "INVALID_RECORD",
+            "Stored job key and identity differ",
+        ));
+    }
+    Ok(job)
 }
 
 fn decode_execution(bytes: &[u8]) -> Result<StoredJob> {
@@ -347,12 +354,6 @@ impl Store {
         let read = self.db.begin_read().map_err(storage)?;
         let table = read.open_table(RECORDS).map_err(storage)?;
         let job = read_job(&table, id)?;
-        if job.id() != id {
-            return Err(DomainError::new(
-                "INVALID_RECORD",
-                "Stored job key and identity differ",
-            ));
-        }
         if !job.queued() {
             return Ok(false);
         }

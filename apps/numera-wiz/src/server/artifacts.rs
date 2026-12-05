@@ -150,9 +150,9 @@ fn range(header: Option<&str>, total: u64) -> nw_domain::Result<(u64, u64)> {
             "Only one satisfiable bytes range is admitted",
         )
     };
-    let spec = header
-        .strip_prefix("bytes=")
-        .filter(|s| !s.contains(','))
+    let (_, spec) = header
+        .split_once('=')
+        .filter(|(unit, spec)| unit.eq_ignore_ascii_case("bytes") && !spec.contains(','))
         .ok_or_else(invalid)?;
     let (start, end) = spec.split_once('-').ok_or_else(invalid)?;
     if total == 0 {
@@ -386,12 +386,17 @@ mod tests {
     #[test]
     fn exact_single_ranges_and_invalid_amplification() {
         assert_eq!(range(None, 10).unwrap(), (0, 10));
-        assert_eq!(range(Some("bytes=2-5"), 10).unwrap(), (2, 6));
+        for header in ["bytes=2-5", "BYTES=2-5", "ByTeS=2-5"] {
+            assert_eq!(range(Some(header), 10).unwrap(), (2, 6));
+        }
         assert_eq!(range(Some("bytes=8-"), 10).unwrap(), (8, 10));
         assert_eq!(range(Some("bytes=-3"), 10).unwrap(), (7, 10));
         assert_eq!(range(Some("bytes=0-100"), 10).unwrap(), (0, 10));
         for header in [
             "bytes=0-1,4-5",
+            "BYTES=0-1,4-5",
+            "frames=0-1",
+            "bytes =0-1",
             "bytes=10-",
             "bytes=5-2",
             "bytes=-0",

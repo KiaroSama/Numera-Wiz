@@ -189,6 +189,7 @@ impl Service {
             // Wake the owner after dispatch_sync releases the admission and mutation guards.
             if resumes_maintenance
                 && result.as_ref().is_ok_and(|response| response.ok)
+                && service.dispatcher_ready.load(Ordering::Acquire)
                 && service
                     .dispatcher_receiver
                     .lock()

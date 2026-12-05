@@ -1,6 +1,6 @@
 //! Native owner binding, private startup frames, and credential lifecycle checks.
 use super::{
-    owner_connection::{OWNER_ATTACH_TIMEOUT, owner_launch_deadline},
+    owner_connection::{OWNER_ATTACH_TIMEOUT, launch_owner_before, owner_launch_deadline},
     *,
 };
 use std::time::Instant;
@@ -244,6 +244,16 @@ pub(super) fn reconnect_keeps_root_and_principal_anchors_after_cache_eviction() 
                     mock_owner_startup_io(canonical, true, ordinary).await,
                     OwnerStartupObservation::Missing
                 ));
+                let mut launched = false;
+                let expired = launch_owner_before(ordinary, || {
+                    launched = true;
+                    Ok(())
+                })
+                .unwrap();
+                assert!(expired.is_none());
+                assert!(!launched);
+                let admitted = launch_owner_before(ordinary_deadline(), || Ok("timely")).unwrap();
+                assert_eq!(admitted, Some("timely"));
                 let cold = owner_launch_deadline(ordinary, started, true, false);
                 let late = mock_owner_startup_io(canonical, true, cold).await;
                 assert_eq!(late.record(), Some(&expected));

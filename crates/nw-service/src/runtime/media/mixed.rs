@@ -233,102 +233,125 @@ impl Service {
                 "Mixed review belongs to another principal or root",
             ));
         }
-        let input: RenderContractV2 = commands::parse(json!({
-            "contract_kind":"media_v2","sequence_id":plan.payload.capture.sequence_id,
-            "revision":plan.payload.capture.project_revision,"range":plan.payload.capture.range,
-            "output":plan.payload.output,
-        }))?;
-        let mut project_request = request.clone();
-        project_request.project = Some(commands::ProjectRef {
-            id: plan.payload.capture.project_id.to_string(),
-            expected_revision: None,
-        });
-        let (observed, inputs) =
-            self.prepare_mixed_review(&context, &project_request, &input, &cancel)?;
-        if observed.hash != plan.hash {
-            return Err(DomainError::new(
-                "INVALID_PLAN",
-                "Mixed review differs from the actual runtime capture",
-            ));
-        }
-        let id = Uuid::new_v4().to_string();
-        let directory = nw_platform::security::private_directory(&self.root.join("exports"))?;
-        let parent = files::DirectoryStamp::capture_resolved(&directory)?;
-        let output = self.path(&context, &directory.join(format!("media-{id}.mkv")), true)?;
-        let raw_plan_sha256 = nw_domain::projects::hash(raw.as_bytes());
-        let mut originals = MixedOriginalBindings {
-            schema_version: 2,
-            job_id: id.clone(),
-            root_id: self.store.root_id().to_owned(),
-            principal: context.principal.clone(),
-            raw_plan_sha256: raw_plan_sha256.clone(),
-            plan_hash: plan.hash.clone(),
-            sources: Vec::new(),
-        };
-        for stream in inputs.bindings.iter().cloned() {
-            let held = inputs
-                .originals
-                .get(&stream.asset_id)
-                .ok_or_else(DomainError::object_not_found)?;
-            let path = Path::new(&held.asset.identity.path);
-            let directory = path.parent().ok_or_else(|| {
-                DomainError::new("PATH_DENIED", "Original source parent is missing")
-            })?;
-            let source_purpose = if path.starts_with(self.root.join("assets")) {
-                SourcePurpose::CreatorBoundManaged {
-                    principal: context.principal.clone(),
-                }
-            } else {
-                SourcePurpose::NativeFile
-            };
-            originals.sources.push(MixedOriginal {
-                source: stream,
-                original: held.asset.identity.clone(),
-                source_purpose,
-                native_object: held.stamp.object_identity()?,
-                native_parent: files::DirectoryStamp::capture_resolved(directory)?
-                    .object_identity()?,
+        let prepared: Result<_> = (|| {
+            let input: RenderContractV2 = commands::parse(json!({
+                "contract_kind":"media_v2","sequence_id":plan.payload.capture.sequence_id,
+                "revision":plan.payload.capture.project_revision,"range":plan.payload.capture.range,
+                "output":plan.payload.output,
+            }))?;
+            let mut project_request = request.clone();
+            project_request.project = Some(commands::ProjectRef {
+                id: plan.payload.capture.project_id.to_string(),
+                expected_revision: None,
             });
-        }
-        let original_bindings_sha256 = originals.digest()?;
-        let payload = AcceptedMixedPayload {
-            schema_version: 2,
-            job_id: id.clone(),
-            root_id: originals.root_id.clone(),
-            principal: context.principal.clone(),
-            raw_plan: raw,
-            raw_plan_sha256: raw_plan_sha256.clone(),
-            plan_hash: plan.hash.clone(),
-            original_bindings_sha256: original_bindings_sha256.clone(),
-        };
-        let authority = MixedExecutionAuthority {
-            schema_version: 2,
-            job_id: id.clone(),
-            root_id: originals.root_id.clone(),
-            principal: context.principal.clone(),
-            profile: context.profile.clone(),
-            plan_hash: plan.hash.clone(),
-            raw_plan_sha256: raw_plan_sha256.clone(),
-            original_bindings_sha256: original_bindings_sha256.clone(),
-            output: files::path_text(&output)?,
-            output_parent: parent.object_identity()?,
-        };
-        let settings = &plan.payload.capture.settings;
-        let rgba = u64::from(settings.width) * u64::from(settings.height) * 4;
-        // The FFV1 encoder reserves one worst-case packet before writing a frame.
-        let retained = nw_domain::media::MIXED_FFV1_ALLOCATION_BYTES
-            + 32 * 1024 * 1024
-            + rgba * (4 * inputs.originals.len() as u64 + 4);
-        let reservation = MixedReservation {
-            schema_version: 2,
-            decoded_output_bytes: plan.payload.resources.decoded_output_bytes.clone(),
-            retained_buffer_bytes: retained.to_string(),
-            source_count: originals.sources.len(),
-        };
+            let (observed, inputs) =
+                self.prepare_mixed_review(&context, &project_request, &input, &cancel)?;
+            if observed.hash != plan.hash {
+                return Err(DomainError::new(
+                    "INVALID_PLAN",
+                    "Mixed review differs from the actual runtime capture",
+                ));
+            }
+            let id = Uuid::new_v4().to_string();
+            let directory = nw_platform::security::private_directory(&self.root.join("exports"))?;
+            let parent = files::DirectoryStamp::capture_resolved(&directory)?;
+            let output = self.path(&context, &directory.join(format!("media-{id}.mkv")), true)?;
+            let raw_plan_sha256 = nw_domain::projects::hash(raw.as_bytes());
+            let mut originals = MixedOriginalBindings {
+                schema_version: 2,
+                job_id: id.clone(),
+                root_id: self.store.root_id().to_owned(),
+                principal: context.principal.clone(),
+                raw_plan_sha256: raw_plan_sha256.clone(),
+                plan_hash: plan.hash.clone(),
+                sources: Vec::new(),
+            };
+            for stream in inputs.bindings.iter().cloned() {
+                let held = inputs
+                    .originals
+                    .get(&stream.asset_id)
+                    .ok_or_else(DomainError::object_not_found)?;
+                let path = Path::new(&held.asset.identity.path);
+                let directory = path.parent().ok_or_else(|| {
+                    DomainError::new("PATH_DENIED", "Original source parent is missing")
+                })?;
+                let source_purpose = if path.starts_with(self.root.join("assets")) {
+                    SourcePurpose::CreatorBoundManaged {
+                        principal: context.principal.clone(),
+                    }
+                } else {
+                    SourcePurpose::NativeFile
+                };
+                originals.sources.push(MixedOriginal {
+                    source: stream,
+                    original: held.asset.identity.clone(),
+                    source_purpose,
+                    native_object: held.stamp.object_identity()?,
+                    native_parent: files::DirectoryStamp::capture_resolved(directory)?
+                        .object_identity()?,
+                });
+            }
+            let original_bindings_sha256 = originals.digest()?;
+            let payload = AcceptedMixedPayload {
+                schema_version: 2,
+                job_id: id.clone(),
+                root_id: originals.root_id.clone(),
+                principal: context.principal.clone(),
+                raw_plan: raw,
+                raw_plan_sha256: raw_plan_sha256.clone(),
+                plan_hash: plan.hash.clone(),
+                original_bindings_sha256: original_bindings_sha256.clone(),
+            };
+            let authority = MixedExecutionAuthority {
+                schema_version: 2,
+                job_id: id.clone(),
+                root_id: originals.root_id.clone(),
+                principal: context.principal.clone(),
+                profile: context.profile.clone(),
+                plan_hash: plan.hash.clone(),
+                raw_plan_sha256: raw_plan_sha256.clone(),
+                original_bindings_sha256: original_bindings_sha256.clone(),
+                output: files::path_text(&output)?,
+                output_parent: parent.object_identity()?,
+            };
+            let settings = &plan.payload.capture.settings;
+            let rgba = u64::from(settings.width) * u64::from(settings.height) * 4;
+            // The FFV1 encoder reserves one worst-case packet before writing a frame.
+            let retained = nw_domain::media::MIXED_FFV1_ALLOCATION_BYTES
+                + 32 * 1024 * 1024
+                + rgba * (4 * inputs.originals.len() as u64 + 4);
+            let reservation = MixedReservation {
+                schema_version: 2,
+                decoded_output_bytes: plan.payload.resources.decoded_output_bytes.clone(),
+                retained_buffer_bytes: retained.to_string(),
+                source_count: originals.sources.len(),
+            };
+            let job = MediaJobV2 {
+                envelope_version: 2,
+                payload_kind: MixedJobKind::MediaJobV2,
+                id: id.clone(),
+                creator: context.principal.clone(),
+                plan_id: plan.id,
+                state: MediaJobState::Queued,
+                accepted_at: "0".into(),
+                queue_ticket: String::new(),
+                revision: "0".into(),
+                output: authority.output.clone(),
+                raw_plan_sha256,
+                plan_hash: plan.hash,
+                original_bindings_sha256,
+                reservation,
+                owned_staging: None,
+                artifact: None,
+                error: None,
+            };
+            Ok((inputs, output, parent, job, payload, originals, authority))
+        })();
         let acceptance = self.mutation.lock().map_err(|_| lock_error())?;
         if let Some(replay) = self.refresh_acceptance(&context, &request, &cancel, &acceptance)? {
             return Ok(replay);
         }
+        let (inputs, output, parent, job, payload, originals, authority) = prepared?;
         if self.pending.load(Ordering::Acquire) >= execution::MAX_QUEUE {
             return Err(DomainError::new(
                 "RESOURCE_LIMIT",
@@ -338,25 +361,6 @@ impl Service {
         inputs.revalidate(self, &context)?;
         self.path(&context, &output, true)?;
         parent.require_object(&authority.output_parent)?;
-        let job = MediaJobV2 {
-            envelope_version: 2,
-            payload_kind: MixedJobKind::MediaJobV2,
-            id: id.clone(),
-            creator: context.principal.clone(),
-            plan_id: plan.id,
-            state: MediaJobState::Queued,
-            accepted_at: "0".into(),
-            queue_ticket: String::new(),
-            revision: "0".into(),
-            output: authority.output.clone(),
-            raw_plan_sha256,
-            plan_hash: plan.hash,
-            original_bindings_sha256,
-            reservation,
-            owned_staging: None,
-            artifact: None,
-            error: None,
-        };
         let response = self.store.accept_mixed_with_clock(
             &context.principal,
             &request,
@@ -368,7 +372,7 @@ impl Service {
             },
             || self.clock.now(),
         )?;
-        if let Err(error) = self.schedule(id) {
+        if let Err(error) = self.schedule(job.id) {
             tracing::error!(code=%error.code, "Accepted mixed media awaits durable dispatcher recovery");
         }
         Ok(response)
