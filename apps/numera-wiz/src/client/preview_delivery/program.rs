@@ -64,7 +64,9 @@ impl NativeClient {
         let body = self
             .open_program_response(origin, bearer, &input, false, control)
             .await?;
-        let copy = stage_program_copy(body, output, control).await?;
+        let copy =
+            tokio::task::spawn_blocking(move || ProgramPreviewCopy::create(&output)).await??;
+        let copy = stage_program_copy(body, copy, control).await?;
         let finishing = Arc::clone(control);
         tokio::task::spawn_blocking(move || copy.finish(&finishing)).await??;
         Ok(())
@@ -148,8 +150,10 @@ impl NativeClient {
         let directory =
             tokio::task::spawn_blocking(move || nw_platform::security::private_directory(&parent))
                 .await??;
-        let output = directory.join(format!("{}.mp4", uuid::Uuid::new_v4()));
-        let copy = stage_program_copy(body, output, control).await?;
+        let copy =
+            tokio::task::spawn_blocking(move || ProgramPreviewCopy::create_playback(&directory))
+                .await??;
+        let copy = stage_program_copy(body, copy, control).await?;
         Ok((
             copy,
             ProgramMonitorConnection {
@@ -163,11 +167,9 @@ impl NativeClient {
 
 async fn stage_program_copy(
     mut body: reqwest::Response,
-    output: PathBuf,
+    mut copy: ProgramPreviewCopy,
     control: &SaveControl,
 ) -> Result<ProgramPreviewCopy> {
-    let mut copy =
-        tokio::task::spawn_blocking(move || ProgramPreviewCopy::create(&output)).await??;
     while let Some(chunk) = control.interruptible(body.chunk()).await?? {
         for bytes in chunk.chunks(ARTIFACT_CHUNK_BYTES) {
             control.check()?;

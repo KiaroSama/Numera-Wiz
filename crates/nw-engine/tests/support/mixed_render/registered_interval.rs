@@ -377,34 +377,48 @@ async fn exercise_windowed_export(
         asset.identity.sha256,
         "61e8978fd7d01feba3852fcef4decc4d34df87ed56adf36ee66d85fd57829b16"
     );
-    let expected = ffmpeg(
-        engine,
-        &[
-            "-threads",
-            "1",
-            "-i",
-            source.to_str().unwrap(),
-            "-an",
-            "-vf",
-            "select=between(n\\,1437\\,1461)+gte(n\\,2136),setsar=1,format=bgr0,format=bgra",
-            "-fps_mode",
-            "passthrough",
-            "-c:v",
-            "rawvideo",
-            "-threads:v",
-            "1",
-            "-frames:v",
-            "49",
-            "-f",
-            "rawvideo",
-            "-",
-        ],
-        token,
+    // Each independent reference fits the fixture runner's 512 KiB stdout limit.
+    let source_path_text = source.to_str().unwrap();
+    let pictures = |filter: &'static str, count: &'static str| async move {
+        ffmpeg(
+            engine,
+            &[
+                "-threads",
+                "1",
+                "-i",
+                source_path_text,
+                "-an",
+                "-vf",
+                filter,
+                "-fps_mode",
+                "passthrough",
+                "-c:v",
+                "rawvideo",
+                "-threads:v",
+                "1",
+                "-frames:v",
+                count,
+                "-f",
+                "rawvideo",
+                "-",
+            ],
+            token,
+        )
+        .await
+    };
+    let expected = pictures(
+        "select=between(n\\,1437\\,1461),setsar=1,format=bgr0,format=bgra",
+        "25",
+    )
+    .await;
+    let tail_pictures = pictures(
+        "select=gte(n\\,2136),setsar=1,format=bgr0,format=bgra",
+        "24",
     )
     .await;
     let frame_bytes = 96 * 48 * 4;
-    assert_eq!(expected.len(), 49 * frame_bytes);
-    let (expected, tail_pictures) = expected.split_at(25 * frame_bytes);
+    assert_eq!(expected.len(), 25 * frame_bytes);
+    assert_eq!(tail_pictures.len(), 24 * frame_bytes);
     // The equal-rate start lies on the original stream timebase, but not on
     // a frame boundary. That case still needs the interval verifier.
     for (rate, capture_origin, tail, full_stage) in [
@@ -539,7 +553,7 @@ async fn exercise_windowed_export(
                 assert_eq!(candidate.proof().video_frames, 24);
                 assert_eq!(
                     candidate.proof().video_sha256,
-                    hex::encode(Sha256::digest(tail_pictures))
+                    hex::encode(Sha256::digest(&tail_pictures))
                 );
                 continue;
             }

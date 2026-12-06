@@ -372,26 +372,78 @@ pub(super) async fn inspector_label<D: Driver>(
     }
 }
 
+pub(in super::super) async fn painted_control<D: Driver>(
+    driver: &mut D,
+    name: &str,
+    labels: &[&str],
+    bounds: [u32; 4],
+) -> Option<(u32, u32)> {
+    let [left, top, right, bottom] = bounds;
+    assert!(left < right && right <= WIDTH && top < bottom && bottom <= HEIGHT);
+    // Bound each resized tile by the existing 239×300 screenshot locator.
+    const MAX_TILE_PIXELS: u32 = 239 * 300;
+    const ROW_OVERLAP: u32 = 32;
+    let tile_height = MAX_TILE_PIXELS / (right - left);
+    assert!(tile_height > ROW_OVERLAP);
+    driver.screenshot(name).await;
+    let path = driver.screenshot_path(name);
+    let mut found: Option<Rect> = None;
+    let mut tile_top = top;
+    loop {
+        let crop = Rect {
+            left,
+            top: tile_top,
+            right,
+            bottom: (tile_top + tile_height).min(bottom),
+        };
+        let words = picture_words(&path, SPARSE_TEXT, Some(crop)).await;
+        match label_match(&words, crop, labels, Some(crop)) {
+            LabelMatch::Missing => {}
+            LabelMatch::Unique(candidate) => {
+                if let Some(previous) = found {
+                    let (x, y) = candidate.center();
+                    let (previous_x, previous_y) = previous.center();
+                    if x.abs_diff(previous_x) > 3
+                        || y.abs_diff(previous_y) > 3
+                        || !candidate.overlaps(previous)
+                    {
+                        return None;
+                    }
+                } else {
+                    found = Some(candidate);
+                }
+            }
+            LabelMatch::Ambiguous => return None,
+        }
+        if crop.bottom == bottom {
+            return found.map(Rect::center);
+        }
+        tile_top = crop.bottom - ROW_OVERLAP;
+    }
+}
+
 async fn wait_for_status<D: Driver>(driver: &mut D, name: &str, label: &str) {
     wait_for_label(driver, name, label, STATUS, SPARSE_TEXT, None).await;
 }
 
 pub(super) async fn wait_for_catalog_ready<D: Driver>(driver: &mut D) {
-    let catalog = Rect {
-        left: 0,
-        top: 46,
-        right: 960,
-        bottom: 525,
-    };
-    wait_for_label(
+    // The single-project catalog paints its retirement status below the one row.
+    let started = Instant::now();
+    while painted_control(
         driver,
         "catalog-retirement-acknowledged",
-        "Readable projects loaded.",
-        catalog,
-        SPARSE_TEXT,
-        Some(catalog),
+        &["Readable projects loaded."],
+        [0, 168, 290, 260],
     )
-    .await;
+    .await
+    .is_none()
+    {
+        assert!(
+            started.elapsed() < Duration::from_secs(8),
+            "The final catalog was not painted"
+        );
+        tokio::time::sleep(Duration::from_millis(125)).await;
+    }
 }
 
 async fn wait_for_label<D: Driver>(
@@ -419,7 +471,7 @@ async fn wait_for_label<D: Driver>(
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 struct Rect {
     left: u32,
     top: u32,
@@ -436,6 +488,13 @@ impl Rect {
             && other.right <= self.right
             && self.top <= other.top
             && other.bottom <= self.bottom
+    }
+
+    fn overlaps(self, other: Self) -> bool {
+        self.left < other.right
+            && other.left < self.right
+            && self.top < other.bottom
+            && other.top < self.bottom
     }
 
     fn union(self, other: Self) -> Self {
@@ -455,10 +514,28 @@ struct Word<'a> {
 }
 
 fn unique_label(tsv: &str, bounds: Rect, label: &str, crop: Option<Rect>) -> Option<Rect> {
+    match label_match(tsv, bounds, &[label], crop) {
+        LabelMatch::Unique(hit) => Some(hit),
+        _ => None,
+    }
+}
+
+enum LabelMatch {
+    Missing,
+    Unique(Rect),
+    Ambiguous,
+}
+
+fn label_match(tsv: &str, bounds: Rect, labels: &[&str], crop: Option<Rect>) -> LabelMatch {
     fn normalized(text: &str) -> &str {
         text.trim_matches(|ch: char| !ch.is_ascii_alphanumeric())
     }
-    let tokens: Vec<_> = label.split_ascii_whitespace().map(normalized).collect();
+    let alternatives = labels.iter().map(|label| {
+        label
+            .split_ascii_whitespace()
+            .map(normalized)
+            .collect::<Vec<_>>()
+    });
     let words: Vec<_> = tsv
         .lines()
         .skip(1)
@@ -498,19 +575,27 @@ fn unique_label(tsv: &str, bounds: Rect, label: &str, crop: Option<Rect>) -> Opt
             })
         })
         .collect();
-    let mut matches = words.windows(tokens.len()).filter(|words| {
-        words.iter().zip(&tokens).all(|(word, token)| {
-            word.line == words[0].line && word.text.eq_ignore_ascii_case(token)
-        }) && words
-            .windows(2)
-            .all(|pair| pair[1].bounds.left.saturating_sub(pair[0].bounds.right) <= 30)
-    });
-    let found = matches
-        .next()?
-        .iter()
-        .map(|word| word.bounds)
-        .reduce(Rect::union)?;
-    matches.next().is_none().then_some(found)
+    let mut found = None;
+    for tokens in alternatives {
+        for matched in words.windows(tokens.len()).filter(|words| {
+            words.iter().zip(&tokens).all(|(word, token)| {
+                word.line == words[0].line && word.text.eq_ignore_ascii_case(token)
+            }) && words
+                .windows(2)
+                .all(|pair| pair[1].bounds.left.saturating_sub(pair[0].bounds.right) <= 30)
+        }) {
+            let bounds = matched
+                .iter()
+                .map(|word| word.bounds)
+                .reduce(Rect::union)
+                .expect("A painted phrase contains words");
+            if found.is_some_and(|previous| previous != bounds) {
+                return LabelMatch::Ambiguous;
+            }
+            found = Some(bounds);
+        }
+    }
+    found.map_or(LabelMatch::Missing, LabelMatch::Unique)
 }
 
 async fn enlarge_crop(file: File, crop: Rect) -> File {

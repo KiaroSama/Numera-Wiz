@@ -6,7 +6,7 @@ mod clip_groups;
 #[path = "project_workbench/forward_match.rs"]
 mod forward_match;
 #[path = "project_workbench/painted_gaps.rs"]
-mod painted_gaps;
+pub(super) mod painted_gaps;
 #[path = "project_workbench/track_input.rs"]
 mod track_input;
 #[path = "project_workbench/track_lanes.rs"]

@@ -22,6 +22,10 @@ use tokio_util::sync::CancellationToken;
 mod reference;
 pub(super) use reference::{exercise as exercise_reference, record as record_reference};
 
+#[path = "compute/profile_refusal.rs"]
+mod profile_refusal;
+pub(super) use profile_refusal::exercise as exercise_profile_refusal;
+
 #[path = "compute/required_rejection.rs"]
 mod required_rejection;
 pub(super) use required_rejection::record as record_required_rejection;

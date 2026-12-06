@@ -1,4 +1,6 @@
 //! Hosted browser Projects inputs and explicitly reviewed owner policy fixture.
+#[path = "browser_project_journey/program_hd.rs"]
+pub(super) mod program_hd;
 #[path = "../../tests/support/project_workbench.rs"]
 mod shared;
 use super::tests::{Fixture, browser_click, browser_key, driver};
@@ -23,6 +25,7 @@ pub(super) fn project_command(command: &str) -> bool {
             nw_domain::projects::gap_navigation::COMMAND
                 | nw_domain::projects::frame_match::COMMAND
                 | "media.preview_frame"
+                | nw_domain::preview::PROGRAM_SEGMENT_COMMAND
         )
 }
 pub(super) async fn run(
@@ -124,6 +127,68 @@ impl BrowserProjects<'_> {
             .decode(png.as_str().unwrap())
             .unwrap();
         std::fs::write(shared::Driver::screenshot_path(self, name), bytes).unwrap();
+    }
+    async fn scroll_viewport(&self, point: (u32, u32), delta: i32) {
+        driver(
+            self.client,
+            self.base,
+            reqwest::Method::POST,
+            &format!("{}/actions", self.route),
+            json!({"actions":[
+                {"type":"pointer","id":"mouse","parameters":{"pointerType":"mouse"},"actions":[
+                    {"type":"pointerMove","x":point.0,"y":point.1,"duration":100,"origin":"viewport"},
+                    {"type":"pause","duration":180}
+                ]},
+                {"type":"wheel","id":"project-inspector-scroll","actions":[
+                    {"type":"pause","duration":100},
+                    {"type":"scroll","x":point.0,"y":point.1,"deltaX":0,"deltaY":delta,"duration":180,"origin":"viewport"}
+                ]}
+            ]}),
+        )
+        .await;
+        self.painted().await;
+    }
+    async fn wait_for_workspace(&mut self) {
+        let element = driver(
+            self.client,
+            self.base,
+            reqwest::Method::POST,
+            &format!("{}/element", self.route),
+            json!({"using":"css selector","value":"#boot-status"}),
+        )
+        .await;
+        let element = element["element-6066-11e4-a52e-4f735466cecf"]
+            .as_str()
+            .unwrap();
+        let started = Instant::now();
+        loop {
+            let hidden = driver(
+                self.client,
+                self.base,
+                reqwest::Method::GET,
+                &format!("{}/element/{element}/property/hidden", self.route),
+                Value::Null,
+            )
+            .await;
+            if hidden == true {
+                break;
+            }
+            assert!(
+                started.elapsed() < Duration::from_secs(30),
+                "Same-profile page reopen bootstrap deadline; inspect retained image before any re-pairing change"
+            );
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        assert_eq!(self.observed("jobs.list").await.code, "OK");
+        let location = driver(
+            self.client,
+            self.base,
+            reqwest::Method::GET,
+            &format!("{}/url", self.route),
+            Value::Null,
+        )
+        .await;
+        assert!(!location.as_str().unwrap().contains('#'));
     }
     async fn painted(&self) {
         let painted = driver(
@@ -284,24 +349,7 @@ impl shared::Driver for BrowserProjects<'_> {
     }
     async fn scroll_inspector(&mut self, delta: i32) {
         assert!(matches!(delta, -900 | 900));
-        driver(
-            self.client,
-            self.base,
-            reqwest::Method::POST,
-            &format!("{}/actions", self.route),
-            json!({"actions":[
-                {"type":"pointer","id":"mouse","parameters":{"pointerType":"mouse"},"actions":[
-                    {"type":"pointerMove","x":1320,"y":743,"duration":100,"origin":"viewport"},
-                    {"type":"pause","duration":180}
-                ]},
-                {"type":"wheel","id":"project-inspector-scroll","actions":[
-                    {"type":"pause","duration":100},
-                    {"type":"scroll","x":1320,"y":743,"deltaX":0,"deltaY":delta,"duration":180,"origin":"viewport"}
-                ]}
-            ]}),
-        )
-        .await;
-        self.painted().await;
+        self.scroll_viewport((1320, 743), delta).await;
     }
     async fn key(&mut self, key: shared::Key) {
         let chord: Option<&[&str]> = match key {
@@ -688,46 +736,7 @@ impl shared::Driver for BrowserProjects<'_> {
             json!({"url":format!("{}/",self.fixture.endpoint)}),
         )
         .await;
-        let element = driver(
-            self.client,
-            self.base,
-            reqwest::Method::POST,
-            &format!("{}/element", self.route),
-            json!({"using":"css selector","value":"#boot-status"}),
-        )
-        .await;
-        let element = element["element-6066-11e4-a52e-4f735466cecf"]
-            .as_str()
-            .unwrap();
-        let started = Instant::now();
-        loop {
-            let hidden = driver(
-                self.client,
-                self.base,
-                reqwest::Method::GET,
-                &format!("{}/element/{element}/property/hidden", self.route),
-                Value::Null,
-            )
-            .await;
-            if hidden == true {
-                break;
-            }
-            assert!(
-                started.elapsed() < Duration::from_secs(30),
-                "Same-profile page reopen bootstrap deadline; inspect retained image before any re-pairing change"
-            );
-            tokio::time::sleep(Duration::from_millis(100)).await;
-        }
-        assert_eq!(self.observed("jobs.list").await.code, "OK");
-        let location = driver(
-            self.client,
-            self.base,
-            reqwest::Method::GET,
-            &format!("{}/url", self.route),
-            Value::Null,
-        )
-        .await;
-        assert!(!location.as_str().unwrap().contains('#'));
+        self.wait_for_workspace().await;
         let after = self.profile();
         self.stable_profile(&after);
         assert_eq!(json!(before), json!(after));

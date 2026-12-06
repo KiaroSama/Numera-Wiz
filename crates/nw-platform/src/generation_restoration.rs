@@ -361,19 +361,14 @@ fn qualify_filesystem(_file: &File) -> Result<&'static str> {
 }
 
 #[cfg(windows)]
-#[expect(
-    unsafe_code,
-    reason = "FileDispositionInfo applies only to the verified held DELETE handle and exact repr(C) buffer"
-)]
 pub(crate) fn remove_windows(
     path: &Path,
     expected: &NativeObjectIdentity,
     sha256: &str,
 ) -> Result<()> {
-    use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
+    use std::os::windows::fs::OpenOptionsExt;
     use windows_sys::Win32::Storage::FileSystem::{
-        DELETE, FILE_DISPOSITION_INFO, FILE_FLAG_OPEN_REPARSE_POINT, FILE_GENERIC_READ,
-        FILE_SHARE_READ, FileDispositionInfo, SetFileInformationByHandle,
+        DELETE, FILE_FLAG_OPEN_REPARSE_POINT, FILE_GENERIC_READ, FILE_SHARE_READ,
     };
     let mut file = OpenOptions::new()
         .access_mode(DELETE | FILE_GENERIC_READ)
@@ -382,6 +377,19 @@ pub(crate) fn remove_windows(
         .open(path)
         .map_err(files::io_error)?;
     verify(&mut file, expected, sha256, 65536)?;
+    mark_opened_windows_link_deleted(&file)
+}
+
+#[cfg(windows)]
+#[expect(
+    unsafe_code,
+    reason = "FileDispositionInfo applies only to the verified held DELETE handle and exact repr(C) buffer"
+)]
+pub(crate) fn mark_opened_windows_link_deleted(file: &File) -> Result<()> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_DISPOSITION_INFO, FileDispositionInfo, SetFileInformationByHandle,
+    };
     let information = FILE_DISPOSITION_INFO { DeleteFile: true };
     // SAFETY: File retains the verified DELETE handle. The input is the exact
     // initialized repr(C) disposition structure and is borrowed only for this call.
@@ -396,7 +404,6 @@ pub(crate) fn remove_windows(
     if okay == 0 {
         return Err(files::io_error(std::io::Error::last_os_error()));
     }
-    drop(file);
     Ok(())
 }
 

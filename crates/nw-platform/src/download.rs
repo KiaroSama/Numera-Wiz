@@ -1,9 +1,7 @@
 //! A user-selected artifact transfer is a client copy, never a new producer job.
 mod program;
-use crate::{
-    files::{DirectoryStamp, io_error, output_path, path_text},
-    publication::RetainedStaging,
-};
+mod staging;
+use crate::files::{DirectoryStamp, io_error, output_path, path_text};
 use nw_domain::{
     DomainError, Result,
     artifacts::ArtifactManifest,
@@ -11,6 +9,7 @@ use nw_domain::{
 };
 pub use program::{ProgramPreviewCopy, VerifiedProgramInput};
 use sha2::{Digest, Sha256};
+use staging::ClientStaging;
 use std::{
     io::{Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
@@ -60,16 +59,13 @@ fn save_verified_bytes(
     let output = output_path(output)?;
     let parent =
         DirectoryStamp::capture_resolved(output.parent().expect("Resolved output parent"))?;
-    let mut file = tempfile::Builder::new()
-        .prefix(".numera-wiz-verified-")
-        .tempfile_in(parent.path())
-        .map_err(io_error)?;
+    let mut staging = ClientStaging::for_output(&parent)?;
+    let file = staging.writer()?;
     file.write_all(bytes).map_err(io_error)?;
-    file.as_file().sync_all().map_err(io_error)?;
-    file.as_file_mut().rewind().map_err(io_error)?;
+    file.sync_all().map_err(io_error)?;
+    file.rewind().map_err(io_error)?;
     let mut checked = Vec::new();
-    file.as_file_mut()
-        .take((bytes.len() + 1) as u64)
+    file.take((bytes.len() + 1) as u64)
         .read_to_end(&mut checked)
         .map_err(io_error)?;
     if checked != bytes {
@@ -80,27 +76,19 @@ fn save_verified_bytes(
     }
     let destination = crate::claims::Destination::reviewed(&output, &parent.object_identity()?)?;
     let claims = crate::claims::DestinationClaims::try_acquire(vec![destination])?;
-    let staging = RetainedStaging::new(file)?;
-    let publication = claims.revalidate().and_then(|()| {
-        if let Some(control) = control {
-            control.begin_commit()?;
-        }
-        staging.publish_no_replace(&parent, &output)
-    });
-    if staging.remove_owned_name().is_err() {
-        tracing::warn!("Client file staging cleanup pending");
+    claims.revalidate()?;
+    if let Some(control) = control {
+        control.begin_commit()?;
     }
-    publication
+    staging.publish(&parent, &output)
 }
 
 pub struct ClientCopy {
     output: PathBuf,
     parent: DirectoryStamp,
-    workspace: PathBuf,
-    staging: Option<RetainedStaging>,
+    staging: ClientStaging,
     verifier: Option<DownloadVerifier>,
     copied: u64,
-    cleanup_attempted: bool,
 }
 impl ClientCopy {
     pub fn create(output: &Path, manifest: &ArtifactManifest) -> Result<Self> {
@@ -109,32 +97,13 @@ impl ClientCopy {
         let parent = DirectoryStamp::capture_resolved(output.parent().ok_or_else(|| {
             DomainError::new("PATH_DENIED", "A client destination parent is required")
         })?)?;
-        let directory = tempfile::Builder::new()
-            .prefix(".numera-wiz-save-")
-            .tempdir_in(output.parent().expect("Parent was checked"))
-            .map_err(io_error)?;
-        // Never recursively remove this directory, even on cancellation.
-        let workspace = directory.keep();
-        let staging = match tempfile::Builder::new()
-            .prefix("payload-")
-            .tempfile_in(&workspace)
-            .map_err(io_error)
-            .and_then(RetainedStaging::new)
-        {
-            Ok(staging) => staging,
-            Err(error) => {
-                let _ = std::fs::remove_dir(&workspace);
-                return Err(error);
-            }
-        };
+        let staging = ClientStaging::for_output(&parent)?;
         Ok(Self {
             output,
             parent,
-            workspace,
-            staging: Some(staging),
+            staging,
             verifier: Some(verifier),
             copied: 0,
-            cleanup_attempted: false,
         })
     }
     pub fn write(&mut self, bytes: &[u8]) -> Result<()> {
@@ -145,14 +114,7 @@ impl ClientCopy {
             )
         })?;
         verifier.push(bytes)?;
-        self.staging
-            .as_mut()
-            .ok_or_else(|| {
-                DomainError::new("COPY_STATE_CONFLICT", "Client staging is unavailable")
-            })?
-            .client_write_handle()
-            .write_all(bytes)
-            .map_err(io_error)?;
+        self.staging.writer()?.write_all(bytes).map_err(io_error)?;
         self.copied = verifier.received_bytes();
         Ok(())
     }
@@ -168,13 +130,10 @@ impl ClientCopy {
             )
         })?;
         let mut receipt = verifier.finish(path_text(&self.output)?)?;
-        let staging = self.staging.as_mut().ok_or_else(|| {
-            DomainError::new("COPY_STATE_CONFLICT", "Client staging is unavailable")
-        })?;
-        staging.client_write_handle().flush().map_err(io_error)?;
-        staging.client_write_handle().sync_all().map_err(io_error)?;
+        let file = self.staging.writer()?;
+        file.flush().map_err(io_error)?;
+        file.sync_all().map_err(io_error)?;
         // Verify the flushed file independently of the network digest before publishing it.
-        let file = staging.client_write_handle();
         file.seek(SeekFrom::Start(0)).map_err(io_error)?;
         let mut hash = Sha256::new();
         let mut total = 0u64;
@@ -208,58 +167,13 @@ impl ClientCopy {
         control.check()?;
         // Once this wins, cancellation reports that publication is already underway.
         control.begin_commit()?;
-        self.staging
-            .as_ref()
-            .expect("Staging was checked")
-            .publish_no_replace(&self.parent, &self.output)?;
-        if self.cleanup().is_err() {
+        self.staging.publish(&self.parent, &self.output)?;
+        if self.staging.settle().is_err() {
             receipt
                 .warnings
                 .push("CLIENT_STAGING_CLEANUP_PENDING".into());
         }
         Ok(receipt)
-    }
-    fn cleanup(&mut self) -> Result<()> {
-        if self.cleanup_attempted {
-            return Ok(());
-        }
-        // A failed ownership check is final for this instance. Drop must not
-        // retry an unbound pathname after the original payload handle is gone.
-        self.cleanup_attempted = true;
-        if let Some(staging) = self.staging.take() {
-            staging.remove_owned_name()?;
-        }
-        self.parent.revalidate()?;
-        let name = self.workspace.file_name().ok_or_else(|| {
-            DomainError::new(
-                "PATH_DENIED",
-                "Client workspace must have one owned basename",
-            )
-        })?;
-        #[cfg(unix)]
-        let removed = rustix::fs::unlinkat(
-            self.parent.held_file(),
-            name,
-            rustix::fs::AtFlags::REMOVEDIR,
-        )
-        .map_err(std::io::Error::from);
-        #[cfg(not(unix))]
-        let removed = {
-            let _ = name;
-            std::fs::remove_dir(&self.workspace)
-        };
-        match removed {
-            Ok(()) => Ok(()),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            Err(error) => Err(io_error(error)),
-        }
-    }
-}
-impl Drop for ClientCopy {
-    fn drop(&mut self) {
-        if let Err(error) = self.cleanup() {
-            tracing::warn!(code = %error.code, "Client copy retained its owned staging for cleanup");
-        }
     }
 }
 
@@ -336,7 +250,7 @@ mod tests {
         let changed = root.path().join("changed");
         let mut copy = ClientCopy::create(&changed, &m).unwrap();
         copy.write(b"abc").unwrap();
-        let file = copy.staging.as_mut().unwrap().client_write_handle();
+        let file = copy.staging.writer().unwrap();
         file.seek(SeekFrom::Start(0)).unwrap();
         file.write_all(b"abd").unwrap();
         assert_eq!(
@@ -354,42 +268,62 @@ mod tests {
         assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 0);
         super::program::tests::verify_program_copy();
     }
-    #[cfg(unix)]
+    #[cfg(target_os = "linux")]
     #[test]
     fn failed_cleanup_is_not_retried_against_a_redirected_empty_directory() {
+        let _fixture = PUBLICATION_FIXTURE.lock().unwrap();
         let root = tempfile::tempdir().unwrap();
         let parent = root.path().join("selected");
         let moved = root.path().join("moved");
         let outside = root.path().join("outside");
         std::fs::create_dir(&parent).unwrap();
         std::fs::create_dir(&outside).unwrap();
+        let unrelated = outside.join("preserve");
+        std::fs::write(&unrelated, b"unrelated").unwrap();
         let mut copy = ClientCopy::create(&parent.join("saved"), &manifest(b"abc")).unwrap();
         copy.write(b"abc").unwrap();
-        let name = copy.workspace.file_name().unwrap().to_owned();
+        assert!(copy.staging.preserved_name().is_none());
         std::fs::rename(&parent, &moved).unwrap();
         std::os::unix::fs::symlink(&outside, &parent).unwrap();
-        let unrelated = outside.join(&name);
-        std::fs::create_dir(&unrelated).unwrap();
-        assert_eq!(copy.cleanup().unwrap_err().code, "TARGET_CHANGED");
-        drop(copy);
-        assert!(
-            unrelated.is_dir(),
-            "Drop must preserve the unrelated empty replacement directory"
+        assert_eq!(
+            copy.finish(&SaveControl::default()).unwrap_err().code,
+            "TARGET_CHANGED"
         );
-        assert_eq!(std::fs::read_dir(&unrelated).unwrap().count(), 0);
-        assert_eq!(std::fs::read_dir(moved.join(&name)).unwrap().count(), 1);
+        assert_eq!(std::fs::read(&unrelated).unwrap(), b"unrelated");
+        assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 1);
+        assert_eq!(std::fs::read_dir(&moved).unwrap().count(), 0);
     }
     #[test]
     fn cleanup_removes_only_the_owned_payload_and_preserves_unknown_entries() {
+        let _fixture = PUBLICATION_FIXTURE.lock().unwrap();
         let root = tempfile::tempdir().unwrap();
         let output = root.path().join("saved");
         let copy = ClientCopy::create(&output, &manifest(b"abc")).unwrap();
-        let workspace = copy.workspace.clone();
-        let unknown = workspace.join("unrelated");
+        let name = copy.staging.preserved_name().map(Path::to_owned);
+        let unknown = root.path().join("unrelated");
         std::fs::write(&unknown, b"preserve").unwrap();
         drop(copy);
         assert!(!output.exists());
         assert_eq!(std::fs::read(&unknown).unwrap(), b"preserve");
-        assert_eq!(std::fs::read_dir(&workspace).unwrap().count(), 1);
+        #[cfg(windows)]
+        assert!(!name.unwrap().exists());
+        #[cfg(target_os = "linux")]
+        {
+            assert!(name.is_none());
+            let expected = manifest(b"abc");
+            let mut copy = ClientCopy::create(&output, &expected).unwrap();
+            // Cover the named compatibility lifetime on the usual anonymous-capable runner.
+            copy.staging = ClientStaging::named(&copy.parent).unwrap();
+            let retained = copy.staging.preserved_name().unwrap().to_owned();
+            copy.write(b"abc").unwrap();
+            let receipt = copy.finish(&SaveControl::default()).unwrap();
+            assert_eq!(receipt.sha256, expected.sha256);
+            assert_eq!(receipt.warnings, ["CLIENT_STAGING_CLEANUP_PENDING"]);
+            assert_eq!(std::fs::read(&output).unwrap(), b"abc");
+            assert_eq!(std::fs::read(&unknown).unwrap(), b"preserve");
+            assert!(crate::files::same_object(&retained, &output).unwrap());
+        }
+        #[cfg(not(any(target_os = "linux", windows)))]
+        assert!(name.unwrap().exists());
     }
 }

@@ -111,6 +111,11 @@ elapsed time and private owner Job closure. The hosted result covers one
 Windows x64 CLI case on GitHub's runner. Owner device qualification and the
 release gate require their own evidence.
 
+The same hosted receipt records strict H.264 NVENC profile refusal against the
+verified HEVC fixture, with typed source, settings and unavailable-device
+controls. It checks empty job and artifact inventories, unchanged media and
+native owner closure.
+
 The desktop baseline recipe binds the native window and CPU reference to
 the exact packaged candidate. It pins both input and recipe digests and requires
 distinct private owner roots and the version 2 preflight. A separate renderer

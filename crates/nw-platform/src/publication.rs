@@ -41,6 +41,31 @@ impl RetainedStaging {
         retained.revalidate()?;
         Ok(retained)
     }
+    pub(crate) fn from_client_file(
+        file: File,
+        path: PathBuf,
+        parent: &DirectoryStamp,
+    ) -> Result<Self> {
+        if path.parent() != Some(parent.path()) {
+            return Err(DomainError::new(
+                "TARGET_CHANGED",
+                "Client staging is outside its held destination directory",
+            ));
+        }
+        let object = native_object(&file)?;
+        let directory = DirectoryStamp::capture_resolved(parent.path())?;
+        directory.require_object(&parent.object_identity()?)?;
+        let retained = Self {
+            object,
+            name: filename(&path)?.to_owned(),
+            directory,
+            path,
+            file,
+        };
+        retained.revalidate()?;
+        Ok(retained)
+    }
+
     pub fn path(&self) -> &Path {
         &self.path
     }
@@ -60,20 +85,32 @@ impl RetainedStaging {
         }
         Ok(reader)
     }
-    /// Remove exactly this owned payload name, never its parent tree or a destination.
-    pub(crate) fn remove_owned_name(self) -> Result<()> {
+    pub(crate) fn finish_client_name(self) -> Result<()> {
         self.revalidate()?;
-        #[cfg(unix)]
-        rustix::fs::unlinkat(
-            self.directory.held_file(),
-            &self.name,
-            rustix::fs::AtFlags::empty(),
-        )
-        .map_err(|error| io_error(std::io::Error::from(error)))?;
-        #[cfg(not(unix))]
-        std::fs::remove_file(&self.path).map_err(io_error)?;
-        Ok(())
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            use windows_sys::Win32::Storage::FileSystem::{
+                DELETE, FILE_FLAG_OPEN_REPARSE_POINT, FILE_GENERIC_READ, FILE_SHARE_READ,
+                FILE_SHARE_WRITE,
+            };
+            let handle = std::fs::OpenOptions::new()
+                .access_mode(DELETE | FILE_GENERIC_READ)
+                .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+                .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+                .security_qos_flags(0)
+                .open(&self.path)
+                .map_err(io_error)?;
+            self.require_windows_ordinary_source(&handle)?;
+            crate::generation_restoration::mark_opened_windows_link_deleted(&handle)
+        }
+        #[cfg(not(windows))]
+        Err(DomainError::new(
+            "CLIENT_STAGING_CLEANUP_PENDING",
+            "Named client staging remains available for controlled recovery",
+        ))
     }
+
     /// Confirm custody of settled standalone staging for later inspection.
     pub fn retain_failed_workspace(
         self,
@@ -147,7 +184,7 @@ impl RetainedStaging {
         self.file.sync_all().map_err(io_error)?;
         before_link()?;
         #[cfg(target_os = "linux")]
-        self.link_held_linux(parent, name)?;
+        link_held_linux(&self.file, parent, name)?;
         #[cfg(all(unix, not(target_os = "linux")))]
         rustix::fs::linkat(
             self.directory.held_file(),
@@ -177,10 +214,9 @@ impl RetainedStaging {
 
     #[cfg(windows)]
     fn pin_windows_source_name(&self) -> Result<File> {
-        use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+        use std::os::windows::fs::OpenOptionsExt;
         use windows_sys::Win32::Storage::FileSystem::{
-            FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ,
-            FILE_SHARE_WRITE,
+            FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ, FILE_SHARE_WRITE,
         };
 
         // Delete sharing is needed to rename or remove the existing source name.
@@ -191,57 +227,127 @@ impl RetainedStaging {
             .security_qos_flags(0)
             .open(&self.path)
             .map_err(io_error)?;
+        self.require_windows_ordinary_source(&source)?;
+        Ok(source)
+    }
+
+    #[cfg(windows)]
+    fn require_windows_ordinary_source(&self, source: &File) -> Result<()> {
+        use std::os::windows::fs::MetadataExt;
+        use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+
         let metadata = source.metadata().map_err(io_error)?;
         if !metadata.is_file()
             || metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
-            || native_object(&source)? != self.object
+            || native_object(source)? != self.object
         {
             return Err(DomainError::new(
                 "TARGET_CHANGED",
                 "The pinned source name no longer identifies the retained publication object",
             ));
         }
-        Ok(source)
-    }
-
-    #[cfg(target_os = "linux")]
-    fn link_held_linux(&self, parent: &DirectoryStamp, name: &OsStr) -> Result<()> {
-        use rustix::fs::{self, AtFlags, Mode, OFlags};
-        use std::os::fd::AsRawFd;
-
-        // procfs follows the still-open descriptor without requiring a privileged empty path.
-        let descriptors = fs::open(
-            "/proc/self/fd",
-            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-            Mode::empty(),
-        )
-        .map_err(io_error)?;
-        if fs::fstatfs(&descriptors).map_err(io_error)?.f_type != fs::PROC_SUPER_MAGIC {
-            return Err(DomainError::new(
-                "PUBLICATION_UNAVAILABLE",
-                "The held descriptor directory is outside procfs",
-            ));
-        }
-        let descriptor = self.file.as_raw_fd().to_string();
-        let held = fs::fstat(&self.file).map_err(io_error)?;
-        let named =
-            fs::statat(&descriptors, descriptor.as_str(), AtFlags::empty()).map_err(io_error)?;
-        if (named.st_dev, named.st_ino) != (held.st_dev, held.st_ino) {
-            return Err(DomainError::new(
-                "TARGET_CHANGED",
-                "The descriptor does not identify the retained publication object",
-            ));
-        }
-        fs::linkat(
-            &descriptors,
-            descriptor.as_str(),
-            parent.held_file(),
-            name,
-            AtFlags::SYMLINK_FOLLOW,
-        )
-        .map_err(|error| publication_error(error.into(), parent, name))
+        Ok(())
     }
 }
+
+#[cfg(target_os = "linux")]
+fn held_proc_descriptor_directory() -> Result<rustix::fd::OwnedFd> {
+    use rustix::fs::{self, Mode, OFlags};
+
+    // procfs follows the still-open descriptor without requiring a privileged empty path.
+    let descriptors = fs::open(
+        "/proc/self/fd",
+        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::empty(),
+    )
+    .map_err(io_error)?;
+    if fs::fstatfs(&descriptors).map_err(io_error)?.f_type != fs::PROC_SUPER_MAGIC {
+        return Err(DomainError::new(
+            "PUBLICATION_UNAVAILABLE",
+            "The held descriptor directory is outside procfs",
+        ));
+    }
+    Ok(descriptors)
+}
+
+#[cfg(target_os = "linux")]
+fn link_held_linux(file: &File, parent: &DirectoryStamp, name: &OsStr) -> Result<()> {
+    use rustix::fs::{self, AtFlags};
+    use std::os::fd::AsRawFd;
+
+    let descriptors = held_proc_descriptor_directory()?;
+    let descriptor = file.as_raw_fd().to_string();
+    let held = fs::fstat(file).map_err(io_error)?;
+    let named =
+        fs::statat(&descriptors, descriptor.as_str(), AtFlags::empty()).map_err(io_error)?;
+    if (named.st_dev, named.st_ino) != (held.st_dev, held.st_ino) {
+        return Err(DomainError::new(
+            "TARGET_CHANGED",
+            "The descriptor does not identify the retained publication object",
+        ));
+    }
+    fs::linkat(
+        &descriptors,
+        descriptor.as_str(),
+        parent.held_file(),
+        name,
+        AtFlags::SYMLINK_FOLLOW,
+    )
+    .map_err(|error| publication_error(error.into(), parent, name))
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn read_anonymous_client(file: &File) -> Result<File> {
+    use rustix::fs::{self, Mode, OFlags};
+    use std::os::fd::AsRawFd;
+
+    let descriptors = held_proc_descriptor_directory()?;
+    let descriptor = file.as_raw_fd().to_string();
+    let reader = File::from(
+        fs::openat(
+            &descriptors,
+            descriptor.as_str(),
+            OFlags::RDONLY | OFlags::CLOEXEC,
+            Mode::empty(),
+        )
+        .map_err(io_error)?,
+    );
+    if native_object(&reader)? != native_object(file)? {
+        return Err(DomainError::new(
+            "TARGET_CHANGED",
+            "The reopened client descriptor does not identify its verified file",
+        ));
+    }
+    Ok(reader)
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn publish_anonymous_client(
+    file: &File,
+    parent: &DirectoryStamp,
+    output: &Path,
+) -> Result<()> {
+    if output.parent() != Some(parent.path()) {
+        return Err(DomainError::new(
+            "TARGET_CHANGED",
+            "Output does not belong to its held reviewed directory",
+        ));
+    }
+    let name = filename(output)?;
+    crate::files::validate_output_name(name)?;
+    parent.revalidate()?;
+    file.sync_all().map_err(io_error)?;
+    link_held_linux(file, parent, name)?;
+    if native_object(&open_relative(parent, name)?)? != native_object(file)? {
+        return Err(DomainError::new(
+            "TARGET_CHANGED",
+            "Publication does not identify the verified staging object",
+        ));
+    }
+    parent.held_file().sync_all().map_err(io_error)?;
+    parent.revalidate()
+}
+
 fn publication_error(error: std::io::Error, parent: &DirectoryStamp, name: &OsStr) -> DomainError {
     // Some filesystems report an existing directory as access denied. Inspect
     // only to classify the failed atomic operation; never replace that entry.

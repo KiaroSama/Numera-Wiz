@@ -40,7 +40,6 @@ use std::{
     },
     time::{Duration, Instant},
 };
-use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio_util::sync::CancellationToken;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -387,6 +387,30 @@ pub(super) async fn verify(
     let native =
         native_decode::exercise_hd(components, &hd_bytes, &compact_bytes, &compact_upscale).await;
 
+    let receipt = evidence.join("program-720p-chrome-native.json");
+    let mut direct = json!({
+        "compact_chrome":compact,"hd_chrome":hd,"continuous_hd_chrome":continuous,
+        "typed_cli_dimensions":probe["streams"], "retained_native":native,
+    });
+    std::fs::write(&receipt, serde_json::to_vec_pretty(&direct).unwrap()).unwrap();
+
+    super::super::project_journey::program_hd::verify(
+        fixture,
+        (client, base, route),
+        evidence,
+        super::super::project_journey::program_hd::Expected {
+            project,
+            selection: &compact_request.params,
+            compact_sha256: &compact["digest"],
+            compact_pixel: &compact["pixels"][1],
+            hd_sha256: &hd["digest"],
+            detail_x: DETAIL_X,
+            detail_y: DETAIL_Y,
+            has_detail: has_source_detail,
+        },
+    )
+    .await;
+
     let mut oversized = high_request.clone();
     oversized.params["range"]["end"] = t(3, 1);
     let refused = service.dispatch(context.clone(), oversized).await;
@@ -400,14 +424,6 @@ pub(super) async fn verify(
         .await;
     assert_eq!(refused.error.unwrap().code, "RESOURCE_LIMIT");
 
-    std::fs::write(
-        evidence.join("program-720p-chrome-native.json"),
-        serde_json::to_vec_pretty(&json!({
-            "compact_chrome":compact,"hd_chrome":hd,"continuous_hd_chrome":continuous,
-            "typed_cli_dimensions":probe["streams"],
-            "retained_native":native,"unsupported_range_and_rate_refused":true,
-        }))
-        .unwrap(),
-    )
-    .unwrap();
+    direct["unsupported_range_and_rate_refused"] = json!(true);
+    std::fs::write(receipt, serde_json::to_vec_pretty(&direct).unwrap()).unwrap();
 }

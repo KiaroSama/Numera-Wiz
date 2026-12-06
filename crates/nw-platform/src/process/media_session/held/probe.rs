@@ -1,6 +1,6 @@
 //! Qualification-only sidecar for one supervised FFmpeg control invocation.
 use super::{
-    ExecutablePin, MediaProcessSession, Preparation, SeekableInvocationSpec, StandardInput,
+    ExecutablePin, MediaProcessSession, SeekableInvocationSpec, StandardInput, native_preparation,
 };
 use crate::process::{
     SessionCharge, SessionOutput, SessionPolicy, SessionResult, StdoutMode,
@@ -51,21 +51,10 @@ impl MediaProcessSession {
         target: WddmPreflightTarget,
     ) -> (SessionResult<SessionOutput>, WddmCapture) {
         let (sender, mut receiver) = oneshot::channel();
-        let session = Self::spawn_prepared(
-            Preparation {
-                file: Some(StandardInput::File(input)),
-                invocation,
-                stdout,
-                inherit_base_environment: true,
-                #[cfg(test)]
-                fixture: super::NativeFixture::default(),
-                wddm: Some((target, sender)),
-            },
-            policy,
-            charge,
-            cancel,
-        )
-        .await;
+        let mut preparation =
+            native_preparation(Some(StandardInput::File(input)), invocation, stdout, true);
+        preparation.wddm = Some((target, sender));
+        let session = Self::spawn_prepared(preparation, policy, charge, cancel).await;
         let result = match session {
             Ok(session) => session.finish().await,
             Err(failure) => Err(failure),

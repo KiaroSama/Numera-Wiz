@@ -10,6 +10,7 @@ pub(super) struct ObservedReport {
     pub(super) expected_revision: Option<String>,
     pub(super) contribution_input: Option<Value>,
     pub(super) projection_request: Option<Value>,
+    pub(super) program_request: Option<Value>,
 }
 impl ObservedReport {
     pub(super) fn is_project_read(&self) -> bool {
@@ -122,6 +123,9 @@ async fn observe_reports(
                                     "link_policy": value["params"]["link_policy"],
                                 })
                             }),
+                        (projects_enabled
+                            && command == nw_domain::preview::PROGRAM_SEGMENT_COMMAND)
+                            .then(|| value["params"].clone()),
                         (projects_enabled && is_project_read(command)).then(|| {
                             json!({
                                 "projection":value["params"]["projection"],
@@ -143,6 +147,7 @@ async fn observe_reports(
         project_id,
         expected_revision,
         contribution_input,
+        program_request,
         projection_request,
     )) = report_id
     else {
@@ -192,6 +197,7 @@ async fn observe_reports(
                 expected_revision,
                 contribution_input,
                 projection_request,
+                program_request,
             });
         }
     }
