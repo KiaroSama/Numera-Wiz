@@ -1,4 +1,6 @@
 //! Guarded replacement of an exact reviewed target after the publication journal fence.
+#[cfg(windows)]
+mod predecessor;
 mod rollback;
 use super::{RetainedStaging, VerifiedStagingContent, filename, publication_error};
 use crate::files::{DirectoryStamp, SourceStamp, validate_output_name};
@@ -8,6 +10,8 @@ use nw_domain::{
     plans::ReviewedReplacement,
     records::{FileIdentity, NativeObjectIdentity},
 };
+#[cfg(target_os = "linux")]
+pub use rollback::restore_recorded_reviewed_predecessor;
 use std::{ffi::OsStr, path::Path};
 use tokio_util::sync::CancellationToken;
 
@@ -278,6 +282,8 @@ impl RetainedStaging {
         }
         let _reviewed = target.open_verified(cancel)?;
         before_displacement()?;
+        #[cfg(windows)]
+        let _predecessor_writer_guard = target.pin_predecessor_writes(cancel)?;
         if let Err(error) = move_no_replace(target.parent, name, &self.directory, predecessor) {
             return if matches!(self.directory.child_entry_exists(predecessor), Ok(false)) {
                 Err(error)
@@ -299,7 +305,14 @@ impl RetainedStaging {
             None
         };
         let publication = checked.and_then(|()| {
-            self.publish_no_replace_with(target.parent, target.output, before_publication)
+            self.publish_no_replace_with(target.parent, target.output, || {
+                before_publication()?;
+                #[cfg(windows)]
+                self.directory
+                    .open_child_source(predecessor)?
+                    .require_object(target.object)?;
+                Ok(())
+            })
         });
         if let Err(error) = publication {
             if let Some((held, content)) = returned.as_ref()
@@ -506,14 +519,14 @@ pub(super) mod tests {
     use crate::{files, security};
     use std::{fs, io::Write, path::PathBuf};
 
-    const OLD: &[u8] = b"exact reviewed predecessor";
-    const NEW: &[u8] = b"verified replacement payload";
+    pub(super) const OLD: &[u8] = b"exact reviewed predecessor";
+    pub(super) const NEW: &[u8] = b"verified replacement payload";
 
-    struct Fixture {
-        parent: DirectoryStamp,
-        staging: RetainedStaging,
-        output: PathBuf,
-        cancel: CancellationToken,
+    pub(super) struct Fixture {
+        pub(super) parent: DirectoryStamp,
+        pub(super) staging: RetainedStaging,
+        pub(super) output: PathBuf,
+        pub(super) cancel: CancellationToken,
         _directory: tempfile::TempDir,
     }
 
@@ -536,14 +549,14 @@ pub(super) mod tests {
             }
         }
 
-        fn review(&self) -> (FileIdentity, NativeObjectIdentity) {
+        pub(super) fn review(&self) -> (FileIdentity, NativeObjectIdentity) {
             fs::write(&self.output, OLD).unwrap();
             inspect_replacement_target(&self.parent, &self.output, &self.cancel)
                 .unwrap()
                 .unwrap()
         }
 
-        fn target<'a>(
+        pub(super) fn target<'a>(
             &'a self,
             identity: &'a FileIdentity,
             object: &'a NativeObjectIdentity,
@@ -556,7 +569,7 @@ pub(super) mod tests {
             }
         }
 
-        fn predecessor(&self) -> PathBuf {
+        pub(super) fn predecessor(&self) -> PathBuf {
             self.staging
                 .directory
                 .path()
@@ -647,7 +660,12 @@ pub(super) mod tests {
         substitution_after_check();
         mutation_after_check();
         #[cfg(target_os = "linux")]
-        proved_prelink_rollback_after_mutation();
+        {
+            proved_prelink_rollback_after_mutation();
+            rollback::exercise_recorded_restore(Fixture::new());
+        }
+        #[cfg(windows)]
+        predecessor::exercise_write_exclusion(Fixture::new());
         collision_and_restart();
     }
 

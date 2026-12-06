@@ -8,6 +8,7 @@ use base64::Engine as _;
 use clap::Parser;
 use nw_domain::{
     access::{AccessProfile, ExecutionAuthorization},
+    artifacts::ArtifactManifest,
     commands::{CleanInput, Request, Response, SubmitInput},
     plans::SourcePurpose,
     records::{Asset, Job, JobState, Plan},
@@ -282,6 +283,17 @@ impl<'a> Case<'a> {
     }
 
     async fn painted(&self, stage: &str, text: &str) -> (u32, u32) {
+        self.painted_panel(stage, text, [1115, 44, 1440, 803])
+            .await
+            .0
+    }
+
+    async fn painted_panel(
+        &self,
+        stage: &str,
+        text: &str,
+        bounds: [u32; 4],
+    ) -> ((u32, u32), Vec<u8>) {
         let path = self.evidence.join(format!("{stage}.png"));
         let deadline = Instant::now() + Duration::from_secs(8);
         loop {
@@ -296,9 +308,10 @@ impl<'a> Case<'a> {
             let bytes = base64::engine::general_purpose::STANDARD
                 .decode(frame.as_str().unwrap())
                 .unwrap();
-            std::fs::write(&path, bytes).unwrap();
-            if let Some(point) = project_journey::painted_review_control(&path, text).await {
-                return point;
+            assert!(!bytes.is_empty() && bytes.len() <= 2 * 1024 * 1024);
+            std::fs::write(&path, &bytes).unwrap();
+            if let Some(point) = project_journey::painted_panel_control(&path, text, bounds).await {
+                return (point, bytes);
             }
             assert!(
                 Instant::now() < deadline,
@@ -518,18 +531,29 @@ impl Submitted<'_> {
         )
         .await;
         assert_eq!(url.as_str(), Some(endpoint.as_str()));
-        let screenshot = driver(
-            driver_client,
-            case.base,
-            reqwest::Method::GET,
-            &format!("{route}/screenshot"),
-            Value::Null,
-        )
-        .await;
-        let png = base64::engine::general_purpose::STANDARD
-            .decode(screenshot.as_str().unwrap())
-            .unwrap();
-        assert!(!png.is_empty() && png.len() <= 2 * 1024 * 1024);
+        let ((x, y), _) = case
+            .painted_panel(
+                "browser-cleanup-reconnected-job",
+                "Output details",
+                [0, 690, 950, 861],
+            )
+            .await;
+        browser_click(driver_client, case.base, route, x, y).await;
+        let (manifest_request, manifest) = reacquired_manifest(case).await;
+        assert_ne!(manifest_request, read_request);
+        assert_eq!(manifest.job_id, job.id);
+        assert_eq!(manifest.plan_id, job.plan.id);
+        assert_eq!(manifest.artifact_id, row.artifact_id);
+        assert_eq!(manifest.artifact_id, format!("job-{}", job.id));
+        assert_eq!(manifest.sha256, retained.sha256);
+        assert_eq!(manifest.encoded_byte_count, retained.bytes);
+        let (_, png) = case
+            .painted_panel(
+                "browser-cleanup-reconnected",
+                "Verified bytes",
+                [0, 250, 450, 445],
+            )
+            .await;
 
         {
             let mut reports = fixture.observed_reports.lock().await;
@@ -538,7 +562,9 @@ impl Submitted<'_> {
                 "Reconnect submitted or cancelled a cleanup"
             );
             reports.cleanup_reconnect = false;
-            reports.retain(|row| row.command_id != "jobs.list");
+            reports.retain(|row| {
+                !matches!(row.command_id.as_str(), "jobs.list" | "artifacts.manifest")
+            });
         }
         let jobs = store.list::<Job>("job/", 2).unwrap();
         assert_eq!(jobs.len(), 1);
@@ -556,6 +582,8 @@ impl Submitted<'_> {
             "session":"same_tab_and_origin_without_repairing",
             "original_lease_released":true,"fresh_lease_same_authority":true,"authorization":authority,
             "jobs_list_request":read_request,"submit_request":self.request,"submit_receipt":self.receipt,
+            "painted_output_details":{"request":manifest_request,"artifact_id":manifest.artifact_id,
+                "sha256":manifest.sha256,"bytes":manifest.encoded_byte_count},
             "job":{"id":row.id,"plan_sha256":job.plan.hash,"state":row.state,"output_name":row.output_name},
             "saved":{"bytes":after.bytes,"sha256":after.sha256},
             "painted_frame":{"sha256":nw_domain::projects::hash(&png),"bytes":png.len()},
@@ -563,7 +591,6 @@ impl Submitted<'_> {
         let mut body = serde_json::to_vec_pretty(&report).unwrap();
         body.push(b'\n');
         assert!(body.len() <= 8 * 1024);
-        retain(case.evidence, "browser-cleanup-reconnected.png", &png);
         retain(case.evidence, "browser-cleanup-reconnect.v1.json", &body);
     }
 
@@ -621,20 +648,37 @@ async fn reacquired_jobs(case: &Case<'_>) -> (String, SnapshotPage<JobSummary>) 
                 assert_eq!(report.response["request_id"], report.request_id);
                 assert!(report.response["receipt_id"].is_null());
                 let page = serde_json::from_value(report.response["result"].clone()).unwrap();
-                drop(reports);
-                assert_eq!(
-                    driver(
-                        case.driver, case.base, reqwest::Method::POST,
-                        &format!("{route}/execute/async"),
-                        json!({"script":"const done = arguments[0]; requestAnimationFrame(() => requestAnimationFrame(() => done(true)));","args":[]}),
-                    ).await, true,
-                );
                 return (report.request_id, page);
             }
         }
         assert!(
             Instant::now() < deadline,
             "Reopened Chrome did not read its original jobs"
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+async fn reacquired_manifest(case: &Case<'_>) -> (String, ArtifactManifest) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        {
+            let mut reports = case.fixture.observed_reports.lock().await;
+            if let Some(position) = reports
+                .iter()
+                .position(|row| row.command_id == "artifacts.manifest")
+            {
+                let report = reports.remove(position).unwrap();
+                assert!(report.succeeded(), "Reopened Chrome Output details failed");
+                assert_eq!(report.response["request_id"], report.request_id);
+                assert!(report.response["receipt_id"].is_null());
+                let manifest = serde_json::from_value(report.response["result"].clone()).unwrap();
+                return (report.request_id, manifest);
+            }
+        }
+        assert!(
+            Instant::now() < deadline,
+            "Reopened Chrome did not request its output manifest"
         );
         tokio::time::sleep(Duration::from_millis(100)).await;
     }

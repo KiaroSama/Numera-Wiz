@@ -345,6 +345,9 @@ impl WizApp {
                         ui.ctx().copy_text(plan.id.clone());
                     }
                     ui.monospace(&plan.hash);
+                    if ui.small_button("Copy plan SHA-256").clicked() {
+                        ui.ctx().copy_text(plan.hash.clone());
+                    }
                     if !plan.source_sha256.is_empty() {
                         ui.small(format!("Source SHA-256: {}", plan.source_sha256));
                     }

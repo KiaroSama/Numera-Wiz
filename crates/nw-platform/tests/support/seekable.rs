@@ -19,6 +19,7 @@ use windows_sys::Win32::{
     System::Threading::{OpenProcess, WaitForSingleObject},
 };
 
+#[cfg(target_arch = "x86_64")]
 const GPU: &str = "GPU-01234567-89ab-4def-8abc-0123456789ab";
 const INPUT: &[u8] = b"00seek-ordinary-file-tail";
 
@@ -172,10 +173,77 @@ async fn quarantined_launch_closes_without_a_child(program: &Path, executable_sh
     assert!(!ready.exists());
 }
 
+#[cfg(target_arch = "x86_64")]
+async fn unreserved_device_closes_without_a_child(program: &Path, executable_sha256: [u8; 32]) {
+    struct Charge(Arc<AtomicBool>);
+    impl SessionCharge for Charge {
+        fn mark_uncertain(&mut self) {
+            panic!("A rejected unreserved request cannot retain a child");
+        }
+
+        fn release(self: Box<Self>, closed: &ClosedSession) {
+            assert!(!closed.child_spawned());
+            assert!(!self.0.swap(true, Ordering::AcqRel));
+        }
+    }
+
+    let root = tempfile::tempdir().unwrap();
+    let parent = Arc::new(
+        files::DirectoryStamp::capture_resolved(&fs::canonicalize(root.path()).unwrap()).unwrap(),
+    );
+    let ready = parent.path().join("unreserved-ready");
+    let release = parent.path().join("unreserved-release");
+    for readback in [false, true] {
+        let source = tempfile::tempfile_in(parent.path()).unwrap();
+        let spec = SeekableInvocationSpec {
+            program: program.to_owned(),
+            args: vec![
+                "held-seekable".into(),
+                ready.to_str().unwrap().into(),
+                release.to_str().unwrap().into(),
+            ],
+            executable_sha256,
+            profile_id: "windows-held-input-fixture".into(),
+            compute: Some(ComputeEnvironment::nvidia(GPU).unwrap()),
+        };
+        let released = Arc::new(AtomicBool::new(false));
+        let charge = Box::new(Charge(released.clone()));
+        let stdout = StdoutMode::Capture { limit: 4096 };
+        let policy = SessionPolicy::byte_fixture();
+        let cancel = CancellationToken::new();
+        let denied = if readback {
+            MediaProcessSession::spawn_seekable_readback(
+                source,
+                vec![parent.clone()],
+                spec,
+                stdout,
+                policy,
+                charge,
+                cancel,
+            )
+            .await
+        } else {
+            MediaProcessSession::spawn_seekable(source, spec, stdout, policy, charge, cancel).await
+        };
+        let failure = denied
+            .err()
+            .expect("An unreserved GPU launch must be refused");
+        assert_eq!(failure.cause.code, "INVOCATION_DENIED");
+        assert!(
+            matches!(failure.settlement, Settlement::Closed(ref closed) if !closed.child_spawned())
+        );
+        assert!(released.load(Ordering::Acquire));
+        assert_eq!(session_registry_status().admitted(), 0);
+        assert!(!ready.exists());
+    }
+}
+
 pub(super) async fn cases(program: &Path) {
     let program = files::source_path(program).unwrap();
     let executable_sha256 = Sha256::digest(fs::read(&program).unwrap()).into();
     quarantined_launch_closes_without_a_child(&program, executable_sha256).await;
+    #[cfg(target_arch = "x86_64")]
+    unreserved_device_closes_without_a_child(&program, executable_sha256).await;
     for (completion, exclusive_snapshot) in [
         (Completion::Normal, false),
         (Completion::Normal, true),
@@ -205,15 +273,6 @@ pub(super) async fn cases(program: &Path) {
 
         let state = Arc::new(AtomicUsize::new(1));
         let witness = Arc::new(Mutex::new(None));
-        let compute = if cfg!(target_arch = "x86_64")
-            && completion == Completion::Normal
-            && !exclusive_snapshot
-        {
-            Some(ComputeEnvironment::nvidia(GPU).unwrap())
-        } else {
-            None
-        };
-        let expected = if compute.is_some() { GPU } else { "none" };
         let mut args = vec![
             "held-seekable".into(),
             ready.to_str().unwrap().into(),
@@ -234,7 +293,7 @@ pub(super) async fn cases(program: &Path) {
             args,
             executable_sha256,
             profile_id: "windows-held-input-fixture".into(),
-            compute,
+            compute: None,
         };
         let policy = SessionPolicy::byte_fixture()
             .with_stage_deadline(DeadlinePolicy::Finite { seconds: 12 })
@@ -294,8 +353,8 @@ pub(super) async fn cases(program: &Path) {
                     .await
                     .unwrap_or_else(|failure| panic!("held finish: {}", failure.cause));
                 let progress = streamed.lock().unwrap();
-                let prefix = format!("HELD_STDIN {expected}\n");
-                assert!(progress.starts_with(prefix.as_bytes()));
+                let prefix = b"HELD_STDIN none\n";
+                assert!(progress.starts_with(prefix));
                 let payload = &progress[prefix.len()..];
                 assert_eq!(payload.len(), 300 * 1024);
                 assert!(payload.iter().all(|byte| *byte == b'p'));

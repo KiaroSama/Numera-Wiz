@@ -113,8 +113,7 @@ impl Engine {
                 None,
             )),
             CleanAction::CopyUnchanged => {
-                let staging =
-                    prepare_staging(plan, job_id.unwrap_or("untracked"), &observer).await?;
+                let staging = prepare_staging(plan, job_id, &observer).await?;
                 observer(ExecutionEvent::Prepared(vec![
                     "rust:verified-byte-copy".into(),
                     plan.source.identity.path.clone(),
@@ -235,7 +234,8 @@ impl Engine {
             Ok((input, stamp))
         })
         .await?;
-        let mut staging = prepare_staging(plan, job_id.unwrap_or("untracked"), &observer).await?;
+        let mut staging = prepare_staging(plan, job_id, &observer).await?;
+        let cleanup_named_staging = !(cfg!(windows) && standalone);
         let standalone_workspace = if standalone {
             let directory = staging.path().parent().expect("Owned staging directory");
             Some(files::DirectoryStamp::capture_resolved(directory)?)
@@ -395,8 +395,11 @@ impl Engine {
                         let destination = output_parent_stamp(plan);
                         let retained = blocking(move || {
                             let destination = destination?;
-                            RetainedStaging::new(staging)?
-                                .retain_failed_workspace(&destination, &workspace)
+                            RetainedStaging::retain_failed_standalone(
+                                staging,
+                                &destination,
+                                &workspace,
+                            )
                         })
                         .await;
                         match retained {
@@ -409,6 +412,10 @@ impl Engine {
                         }
                         return Err(error);
                     }
+                    if !cleanup_named_staging {
+                        tracing::warn!(target: "nw_engine", staging=%staging.path().display(), "Left standalone staging untouched after uncertain process settlement");
+                        return Err(error);
+                    }
                     match staging.keep() {
                         Ok((_, retained)) => {
                             tracing::warn!(target: "nw_engine", staging=%retained.display(),"Owned staging retained after process failure; no output was published");
@@ -419,7 +426,9 @@ impl Engine {
                     }
                     return Err(error);
                 }
-                staging.disable_cleanup(false);
+                if cleanup_named_staging {
+                    staging.disable_cleanup(false);
+                }
             }
             #[cfg(all(windows, target_arch = "x86_64"))]
             RemuxExecutor::Nvidia(process) => {
@@ -483,7 +492,9 @@ impl Engine {
                 settled.inspect_err(|error| {
                     tracing::warn!(target: "nw_engine", code=%error.code, staging=%staging.path().display(), "Owned NVIDIA staging retained for recovery");
                 })?;
-                staging.disable_cleanup(false);
+                if cleanup_named_staging {
+                    staging.disable_cleanup(false);
+                }
             }
         }
         source_stamp.revalidate()?;
@@ -528,7 +539,7 @@ impl Engine {
                 &cancel,
             )
             .await;
-            if !probe.as_ref().is_err_and(process_lifetime_uncertain) {
+            if cleanup_named_staging && !probe.as_ref().is_err_and(process_lifetime_uncertain) {
                 staging.disable_cleanup(false);
             }
             let (probe, staged) = probe?;
@@ -609,7 +620,7 @@ impl Engine {
                 &observer,
             )
             .await;
-            if !verified.as_ref().is_err_and(process_lifetime_uncertain) {
+            if cleanup_named_staging && !verified.as_ref().is_err_and(process_lifetime_uncertain) {
                 staging.disable_cleanup(false);
             }
             let (evidence, sha256) = verified?;

@@ -5,13 +5,20 @@ use nw_domain::{
 use nw_service::{ACTIVE_COMMANDS, Context, Service};
 use rmcp::{ErrorData, RoleServer, ServerHandler, model::*, service::RequestContext};
 use std::{borrow::Cow, sync::Arc};
+#[cfg(test)]
+#[path = "mcp/accepted_reply_probe.rs"]
+mod accepted_reply_probe;
 mod schema;
+#[cfg(test)]
+pub(crate) use accepted_reply_probe::AcceptedReplyProbe;
 const TOOL_CURSOR_PREFIX: &str = "tools-v1-";
 // Keep page boundaries independent of request IDs and reserve the JSON-RPC envelope.
 const TOOL_PAGE_BYTES: usize = commands::MAX_RESULT_BYTES - 1024;
 #[derive(Clone)]
 pub struct Bridge {
     backend: Backend,
+    #[cfg(test)]
+    accepted_reply_probe: Option<Arc<AcceptedReplyProbe>>,
 }
 #[derive(Clone)]
 enum Backend {
@@ -22,12 +29,21 @@ impl Bridge {
     pub fn stdio(client: crate::client::NativeClient) -> Self {
         Self {
             backend: Backend::Native(client),
+            #[cfg(test)]
+            accepted_reply_probe: None,
         }
     }
     pub fn http(service: Arc<Service>) -> Self {
         Self {
             backend: Backend::Http(service),
+            #[cfg(test)]
+            accepted_reply_probe: None,
         }
+    }
+    #[cfg(test)]
+    pub(crate) fn with_accepted_reply_probe(mut self, probe: Arc<AcceptedReplyProbe>) -> Self {
+        self.accepted_reply_probe = Some(probe);
+        self
     }
     async fn execute(
         &self,
@@ -331,6 +347,8 @@ impl ServerHandler for Bridge {
                 None,
             ));
         }
+        #[cfg(test)]
+        let probe_submission = canonical.command.id == "jobs.submit";
         let response = if issuance {
             match &self.backend {
                 Backend::Native(client)
@@ -377,6 +395,10 @@ impl ServerHandler for Bridge {
         } else {
             self.execute(canonical, &context).await?
         };
+        #[cfg(test)]
+        if probe_submission && let Some(probe) = &self.accepted_reply_probe {
+            probe.observe(&context, &response).await;
+        }
         let ok = response.ok;
         let result = if observation && ok {
             observation_result(response, &context)?

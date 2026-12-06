@@ -7,6 +7,12 @@ use crate::{
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+mod mirror_pair;
+pub use mirror_pair::{
+    H264MirrorPairInput, H264MirrorPairReview, H264MirrorPlanReference,
+    require_equivalent_h264_mirror_plans, require_matching_h264_nvidia_witness,
+};
+
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum CapabilityScope {
@@ -32,6 +38,8 @@ pub struct RefreshInput {
     pub force: bool,
     #[serde(default)]
     pub h264_mirror_job: Option<String>,
+    #[serde(default)]
+    pub h264_mirror_pair: Option<H264MirrorPairInput>,
 }
 
 fn include_components() -> bool {
@@ -117,6 +125,8 @@ pub struct H264MirrorCapabilityReceipt {
     pub device: NvidiaBinding,
     pub closure: NativeNvidiaClosure,
     pub measurement: H264MirrorMeasurement,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pair_review: Option<H264MirrorPairReview>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]

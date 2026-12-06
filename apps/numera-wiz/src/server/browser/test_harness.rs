@@ -123,7 +123,10 @@ async fn observe_reports(
                 || capability
                 || cleanup
                 || (cleanup_reconnect
-                    && matches!(command, "jobs.list" | "jobs.submit" | "jobs.cancel"))
+                    && matches!(
+                        command,
+                        "jobs.list" | "jobs.submit" | "jobs.cancel" | "artifacts.manifest"
+                    ))
                 || (projects_enabled
                     && (project_journey::project_command(command)
                         || matches!(

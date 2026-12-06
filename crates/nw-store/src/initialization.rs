@@ -496,7 +496,7 @@ impl Store {
         }
         write.commit().map_err(storage)?;
         drop(database);
-        let store = Self::open_owned(path, lock)?;
+        let store = Self::open_owned(path, lock, Some(&root_id))?;
         store.publish_genesis_prefix(lease, &origin)?;
         Ok(store)
     }

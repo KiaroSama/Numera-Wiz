@@ -68,7 +68,63 @@ pub(super) async fn verify_final_frame(first: &Arc<Service>, context: &Context, 
     let buffered = first
         .authenticate_artifact_frame(&old_audience, Some(changed_origin), context)
         .unwrap();
-    first.advance_origin(changed_origin).unwrap();
+    let change = first.clone();
+    let (locked, ready) = tokio::sync::oneshot::channel();
+    let (release, released) = std::sync::mpsc::channel();
+    let holder = tokio::task::spawn_blocking(move || {
+        let _credential_change = change.credentials.lock().unwrap();
+        locked.send(()).unwrap();
+        released.recv().unwrap();
+    });
+    let bound = std::time::Duration::from_secs(2);
+    tokio::time::timeout(bound, ready).await.unwrap().unwrap();
+    let change = first.clone();
+    let overdue = tokio::time::timeout(
+        bound,
+        tokio::task::spawn_blocking(move || {
+            change.advance_origin_before(
+                changed_origin,
+                &CancellationToken::new(),
+                std::time::Instant::now() + std::time::Duration::from_millis(30),
+            )
+        }),
+    )
+    .await;
+    release.send(()).unwrap();
+    holder.await.unwrap();
+    assert_eq!(
+        overdue.unwrap().unwrap().unwrap_err().code,
+        "REQUEST_TIMEOUT"
+    );
+    let cancelled = CancellationToken::new();
+    cancelled.cancel();
+    assert_eq!(
+        first
+            .advance_origin_before(
+                changed_origin,
+                &cancelled,
+                std::time::Instant::now() + bound
+            )
+            .unwrap_err()
+            .code,
+        "CANCELLED"
+    );
+    assert!(
+        first
+            .authenticate_artifact_frame(&old_audience, Some(changed_origin), context)
+            .is_ok()
+    );
+    let change = first.clone();
+    tokio::task::spawn_blocking(move || {
+        change.advance_origin_before(
+            changed_origin,
+            &CancellationToken::new(),
+            std::time::Instant::now() + bound,
+        )
+    })
+    .await
+    .unwrap()
+    .unwrap();
     assert_eq!(
         first
             .try_handoff_artifact_frame(&buffered, frame, |_| panic!("Retired audience emitted"))

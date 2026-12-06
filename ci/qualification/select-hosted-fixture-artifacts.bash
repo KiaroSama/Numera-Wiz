@@ -115,6 +115,57 @@ case "$scope" in
         first_output=browser_id
         second_output=native_id
         ;;
+    annex-c-subsequence)
+        machine_test='Exercise actual typed CLI and official SDK transport media parity'
+        machine_upload='Retain actual owner diagnostics'
+        browser_test="Boot real shared UI in the runner's Chrome"
+        browser_upload='Retain actual browser evidence'
+        native_test='Exercise the native journey on the packaged executable'
+        native_upload='Retain packaged native window and execution evidence'
+        wasm_test='Build same-source shared browser application'
+        wasm_upload='Save immutable web namespace and provenance'
+        machine_job=$(select_job owner-transports "$machine_test" "$machine_upload")
+        browser_job=$(select_job browser "$browser_test" "$browser_upload")
+        native_job=$(select_job native-ui "$native_test" "$native_upload")
+        wasm_job=$(select_job web "$wasm_test" "$wasm_upload")
+        utc_second='^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$'
+        for role in machine browser native wasm; do
+            job_var="${role}_job"
+            test_var="${role}_test"
+            upload_var="${role}_upload"
+            test_span=$(upload_interval "${!job_var}" "${!test_var}") || exit 1
+            upload_span=$(upload_interval "${!job_var}" "${!upload_var}") || exit 1
+            IFS=$'\t' read -r test_start test_end <<< "$test_span"
+            IFS=$'\t' read -r upload_start upload_end <<< "$upload_span"
+            for timestamp in "$test_start" "$test_end" "$upload_start" "$upload_end"; do
+                [[ "$timestamp" =~ $utc_second ]]
+                canonical=$(date -u --date "$timestamp" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null) || exit 1
+                [[ "$timestamp" == "$canonical" ]]
+            done
+            [[ "$test_end" < "$upload_start" || "$test_end" == "$upload_start" ]]
+        done
+        machine=$(select_fixture machine "$(fixture_archive_name owner-media-evidence-linux)" \
+            "$machine_job" "$machine_upload" 2097152)
+        browser=$(select_fixture browser "$(fixture_archive_name browser-boot-evidence-linux-chrome)" \
+            "$browser_job" "$browser_upload" 25165824)
+        native=$(select_fixture native "$(fixture_archive_name native-portable-ui-evidence-linux-x64)" \
+            "$native_job" "$native_upload" 25165824)
+        wasm=$(select_fixture wasm "$(fixture_archive_name embedded-web)" \
+            "$wasm_job" "$wasm_upload" 8388608)
+        receipts=$(jq -cen --argjson machine "$machine" --argjson browser "$browser" \
+            --argjson native "$native" --argjson wasm "$wasm" '
+            [$machine, $browser, $native, $wasm]
+            | select((map(.job_id) | unique | length) == 4
+                and (map(.artifact_id) | unique | length) == 4)
+        ')
+        jq -en --arg source "$GITHUB_SHA" --arg run "$run" --argjson attempt "$attempt" \
+            --argjson jobs "$receipts" '
+            {schema_version: 1, source_sha: $source, run_id: $run, attempt: $attempt, jobs: $jobs}
+        ' > "$metadata"
+        printf 'rust_ci_run_id=%s\n' "$run" >> "$GITHUB_OUTPUT"
+        jq -r '.[] | "\(.producer)_id=\(.artifact_id)"' <<< "$receipts" >> "$GITHUB_OUTPUT"
+        exit 0
+        ;;
     match-frame)
         browser_upload='Retain Chrome Forward Match Frame proof'
         wasm_upload='Save immutable web namespace and provenance'

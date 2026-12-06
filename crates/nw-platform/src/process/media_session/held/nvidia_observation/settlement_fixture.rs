@@ -114,6 +114,7 @@ fn delayed_marker_case(
     )
     .with_nvidia_late_settlement(observer.clone());
     let (continue_cleanup, gate) = std::sync::mpsc::channel();
+    let (cleanup_started, entered) = std::sync::mpsc::channel();
     let failure = runtime
         .block_on(admission.scope(nvidia_settlement::settle_marker(
             reservation,
@@ -121,6 +122,7 @@ fn delayed_marker_case(
             true,
             move |reservation| {
                 gate.recv_timeout(Duration::from_secs(4)).unwrap();
+                cleanup_started.send(()).unwrap();
                 reservation.release(&closed).map(drop)
             },
         )))
@@ -133,16 +135,15 @@ fn delayed_marker_case(
         "GPU_DEVICE_BUSY"
     );
     continue_cleanup.send(()).unwrap();
-    let proof = runtime.block_on(observer.wait());
+    entered.recv_timeout(Duration::from_secs(3)).unwrap();
     if blocked {
-        assert_eq!(proof.unwrap_err().code, "GPU_MARKER_CLEANUP_FAILED");
+        assert_marker_proof_pending(runtime, &observer);
         assert_eq!(std::fs::read(&marker).unwrap(), original);
         finish_deferred_marker(directory, &marker, acquire, deny_delete);
-    } else {
-        assert!(proof.unwrap());
-        assert!(!marker.exists());
-        assert!(acquire(directory).is_ok());
     }
+    assert!(runtime.block_on(observer.wait()).unwrap());
+    assert!(!marker.exists());
+    assert!(acquire(directory).is_ok());
 }
 
 impl MediaProcessSession {
@@ -211,18 +212,8 @@ impl MediaProcessSession {
                 },
             ));
             let error = outcome.unwrap_err();
-            assert_eq!(
-                error.code,
-                if complete {
-                    "GPU_MARKER_CLEANUP_FAILED"
-                } else {
-                    "GPU_RESERVATION_UNCERTAIN"
-                }
-            );
-            assert_eq!(
-                nw_domain::execution::process_lifetime_uncertain(&error),
-                !complete
-            );
+            assert_eq!(error.code, "GPU_RESERVATION_UNCERTAIN");
+            assert!(nw_domain::execution::process_lifetime_uncertain(&error));
             assert_eq!(pool.available_permits(), usize::from(complete));
             assert_eq!(std::fs::read(&marker).unwrap(), original);
             if complete {
@@ -314,6 +305,24 @@ fn dropped_preparation_case(
     } else {
         assert!(!marker.exists());
     }
+}
+
+fn assert_marker_proof_pending(
+    runtime: &tokio::runtime::Runtime,
+    proof: &launch_admission::NvidiaLateSettlement,
+) {
+    assert!(
+        runtime
+            .block_on(async {
+                tokio::time::timeout(
+                    Duration::from_millis(200),
+                    proof.wait_for_retained_outcome(),
+                )
+                .await
+            })
+            .is_err(),
+        "A real sharing blocker must retain the exact native closure proof"
+    );
 }
 
 fn finish_deferred_marker(
@@ -481,20 +490,12 @@ fn retained_case(
         .enable_all()
         .build()
         .unwrap();
-    let outcome = reader
-        .block_on(async {
-            tokio::time::timeout(Duration::from_secs(1), proof.wait_for_retained_outcome()).await
-        })
-        .unwrap();
     if blocked {
-        let failure = outcome.unwrap_err();
-        assert_eq!(failure.code, "GPU_MARKER_CLEANUP_FAILED");
-        assert!(!nw_domain::execution::process_lifetime_uncertain(&failure));
+        assert_marker_proof_pending(&reader, &proof);
         assert_eq!(std::fs::read(&marker).unwrap(), original);
         finish_deferred_marker(directory, &marker, acquire, deny_delete);
-        return;
     }
-    assert!(outcome.unwrap());
+    assert!(reader.block_on(proof.wait()).unwrap());
     assert!(!marker.exists());
     loop {
         match acquire(directory) {

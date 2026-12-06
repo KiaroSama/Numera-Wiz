@@ -1,11 +1,21 @@
 //! Retain the original reservation worker when its foreground wait ends.
-use super::{NvidiaReservation, NvidiaReservationRequest, marker_cleanup_failed, uncertain};
-use nw_domain::Result;
+use super::{
+    NvidiaReservation, NvidiaReservationIdentity, NvidiaReservationRequest, marker_cleanup_failed,
+    uncertain,
+};
+use nw_domain::{DomainError, Result, avc_export::NativeNvencProfile};
 use std::time::Duration;
 use tokio::{runtime::Handle, task::JoinHandle};
 use tokio_util::sync::CancellationToken;
 
+impl NvidiaReservationIdentity {
+    pub const PROFILE_ID: &str = NativeNvencProfile::H264Cqp18.id();
+}
+
 impl NvidiaReservation {
+    /// The coordination namespace has a bounded initialization wait of five seconds.
+    pub const PREPARATION_DEADLINE: Duration = Duration::from_secs(8);
+
     /// Retain custody of a late, unsubmitted claim after a deadline or dropped waiter.
     pub async fn acquire_bounded(
         request: NvidiaReservationRequest,
@@ -21,6 +31,69 @@ impl NvidiaReservation {
         self.remove_verified_marker()
             .map(drop)
             .map_err(marker_cleanup_failed)
+    }
+}
+
+/// Local admission for the exact verified mirror, before the engine stages any output.
+pub enum VerifiedNvidiaAdmission {
+    Ready(Box<PreparedNvidiaEncode>),
+    Contended,
+}
+
+/// A claim that this owner has never submitted to a process.
+pub struct PreparedNvidiaEncode {
+    reservation: Option<NvidiaReservation>,
+}
+
+impl PreparedNvidiaEncode {
+    pub async fn acquire(
+        identity: NvidiaReservationIdentity,
+        cancel: &CancellationToken,
+    ) -> Result<VerifiedNvidiaAdmission> {
+        if identity.profile != NativeNvencProfile::H264Cqp18VerifiedMirror {
+            return Err(DomainError::new(
+                "INVOCATION_DENIED",
+                "Early NVIDIA admission requires the reviewed mirror profile",
+            ));
+        }
+        let prepared = NvidiaReservation::acquire_bounded(
+            NvidiaReservationRequest::Encode(identity),
+            cancel,
+            NvidiaReservation::PREPARATION_DEADLINE,
+        )
+        .await;
+        // Only a returned lock collision precedes all marker writes. A timed-out
+        // worker remains uncertain under Preparation's already owned disposition.
+        match prepared {
+            Ok(reservation) => Ok(VerifiedNvidiaAdmission::Ready(Box::new(Self {
+                reservation: Some(reservation),
+            }))),
+            Err(error) if error.code == "GPU_DEVICE_BUSY" => {
+                if cancel.is_cancelled() {
+                    return Err(DomainError::new("CANCELLED", "NVIDIA admission cancelled"));
+                }
+                Ok(VerifiedNvidiaAdmission::Contended)
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    pub(crate) fn into_reservation(mut self) -> NvidiaReservation {
+        self.reservation
+            .take()
+            .expect("Unsubmitted NVIDIA reservation")
+    }
+}
+
+impl Drop for PreparedNvidiaEncode {
+    fn drop(&mut self) {
+        if let Some(reservation) = self.reservation.take() {
+            reservation.cleanup_owner().defer(move || {
+                if let Err(error) = reservation.discard_unsubmitted() {
+                    tracing::error!(code = %error.code, "Unsubmitted NVIDIA reservation could not be cleaned up");
+                }
+            });
+        }
     }
 }
 
@@ -131,7 +204,23 @@ pub(super) fn exercise_abandoned_acquisition(
                 .code,
             "GPU_DEVICE_BUSY"
         );
-        current.discard_unsubmitted().unwrap();
+        drop(PreparedNvidiaEncode {
+            reservation: Some(current),
+        });
+        let next = time::timeout(Duration::from_secs(5), async {
+            loop {
+                match NvidiaReservation::acquire_in_directory(request(), cancel, &path) {
+                    Ok(claim) => break claim,
+                    Err(error) if error.code == "GPU_DEVICE_BUSY" => {
+                        time::sleep(Duration::from_millis(10)).await;
+                    }
+                    Err(error) => panic!("Dropped unsubmitted NVIDIA claim: {}", error.code),
+                }
+            }
+        })
+        .await
+        .unwrap();
+        next.discard_unsubmitted().unwrap();
 
         for (directory, abandon) in [("prepare-timeout", false), ("prepare-drop", true)] {
             let path = security::private_directory(&temporary.path().join(directory)).unwrap();

@@ -5,6 +5,8 @@ use crate::{files, security};
 #[cfg(all(windows, target_arch = "x86_64"))]
 pub(crate) use nvidia::ClosureIdentity;
 #[cfg(all(windows, target_arch = "x86_64"))]
+pub use nvidia::preparation::{PreparedNvidiaEncode, VerifiedNvidiaAdmission};
+#[cfg(all(windows, target_arch = "x86_64"))]
 pub use nvidia::{
     NvidiaCapabilityEncoder, NvidiaDecodeReservationIdentity, NvidiaReservation,
     NvidiaReservationIdentity, NvidiaReservationRequest,

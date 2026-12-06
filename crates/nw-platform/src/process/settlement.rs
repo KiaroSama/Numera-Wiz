@@ -46,7 +46,7 @@ pub(super) async fn complete(
     let result = tokio::select! {
         biased;
         () = cancel.cancelled() => Err(cancelled()),
-        () = output_failed.cancelled() => Err(DomainError::new("PROCESS_OUTPUT_REJECTED", "The streamed consumer rejected stdout")),
+        () = output_failed.cancelled() => Err(DomainError::new("PROCESS_OUTPUT_REJECTED", "An owned output reader stopped")),
         () = until(deadline) => Err(timed_out()),
         result = ordinary => result,
     };
@@ -72,12 +72,11 @@ pub(super) async fn complete(
             };
             let (family, read) = tokio::join!(tokio::time::timeout_at(grace, family.stop()), drain);
             let error = if error.code == "PROCESS_OUTPUT_REJECTED" {
-                read.as_ref()
-                    .ok()
-                    .and_then(|(out, _)| out.as_ref().ok())
-                    .and_then(|out| out.as_ref().err())
-                    .cloned()
-                    .unwrap_or(error)
+                match read.as_ref() {
+                    Ok((Ok(Err(cause)), _)) if cause.code != "CANCELLED" => cause.clone(),
+                    Ok((_, Ok(Err(cause)))) => capture_error(cause),
+                    _ => error,
+                }
             } else {
                 error
             };

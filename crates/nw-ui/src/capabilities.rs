@@ -1,9 +1,57 @@
 use super::{Action, WizApp};
 use eframe::egui;
 use nw_domain::capabilities::Observation;
+#[cfg(all(windows, target_arch = "x86_64"))]
+use nw_domain::capabilities::{H264MirrorPairInput, H264MirrorPlanReference};
 use serde_json::json;
 
+#[cfg(all(windows, target_arch = "x86_64"))]
+#[derive(Default)]
+pub(super) struct MirrorPairForm {
+    cpu_id: String,
+    cpu_sha256: String,
+    nvidia_id: String,
+    nvidia_sha256: String,
+}
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+impl MirrorPairForm {
+    fn reference(id: &str, hash: &str) -> H264MirrorPlanReference {
+        H264MirrorPlanReference {
+            id: id.trim().into(),
+            sha256: hash.trim().into(),
+        }
+    }
+
+    fn show(&mut self, ui: &mut egui::Ui) -> H264MirrorPairInput {
+        for (name, field, limit) in [
+            ("CPU plan ID", &mut self.cpu_id, 36),
+            ("CPU plan SHA-256", &mut self.cpu_sha256, 64),
+            ("NVIDIA plan ID", &mut self.nvidia_id, 36),
+            ("NVIDIA plan SHA-256", &mut self.nvidia_sha256, 64),
+        ] {
+            ui.horizontal(|ui| {
+                let label = ui.label(name);
+                ui.add(egui::TextEdit::singleline(field).char_limit(limit))
+                    .labelled_by(label.id);
+            });
+        }
+        H264MirrorPairInput {
+            cpu: Self::reference(&self.cpu_id, &self.cpu_sha256),
+            nvidia: Self::reference(&self.nvidia_id, &self.nvidia_sha256),
+        }
+    }
+}
+
 impl WizApp {
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    fn request_mirror_review(&mut self, params: serde_json::Value, ctx: &egui::Context) {
+        if let Some(report) = &mut self.capability_report {
+            report.h264_mirror_receipt = None;
+        }
+        self.query("capabilities.refresh", params, Action::Capabilities, ctx);
+    }
+
     pub(super) fn capability_panel(&mut self, ui: &mut egui::Ui) {
         egui::CollapsingHeader::new("Engine capabilities").show(ui, |ui| {
             let idle = self.request_idle();
@@ -51,15 +99,25 @@ impl WizApp {
                     .clicked()
                 {
                     let params = json!({"components":false,"h264_mirror_job":job});
-                    if let Some(report) = &mut self.capability_report {
-                        report.h264_mirror_receipt = None;
-                    }
-                    self.query(
-                        "capabilities.refresh",
-                        params,
-                        Action::Capabilities,
-                        ui.ctx(),
-                    );
+                    self.request_mirror_review(params, ui.ctx());
+                }
+            });
+            #[cfg(all(windows, target_arch = "x86_64"))]
+            ui.collapsing("Compare verified mirror plans", |ui| {
+                let pair = self.h264_mirror_pair.show(ui);
+                let job = self.h264_mirror_job.trim();
+                if ui
+                    .add_enabled(
+                        idle && pair.validate().is_ok()
+                            && nw_domain::projects::validate_id(job).is_ok(),
+                        egui::Button::new("Review mirror pair"),
+                    )
+                    .clicked()
+                {
+                    let params = json!({
+                        "components":false, "h264_mirror_job":job, "h264_mirror_pair":pair,
+                    });
+                    self.request_mirror_review(params, ui.ctx());
                 }
             });
             let Some(report) = &self.capability_report else {
@@ -84,6 +142,11 @@ impl WizApp {
                     receipt.measurement.worst_plane_mse_milli as f64 / 1000.0,
                     receipt.measurement.maximum_sample_error
                 ));
+                if let Some(review) = &receipt.pair_review {
+                    ui.label(format!("CPU plan: {}", review.plans.cpu.id));
+                    ui.label(format!("NVIDIA plan: {}", review.plans.nvidia.id));
+                    ui.label(format!("Reviewed pair SHA-256: {}", review.pair_sha256));
+                }
             }
             ui.label(format!("Component fingerprint: {}", report.fingerprint));
             if let Some(advertised) = &report.advertised {

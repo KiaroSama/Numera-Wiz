@@ -123,6 +123,12 @@ The native owner checks the exact device, driver, media bytes, original
 presentation clock and decoded samples. The panel shows the verified job and
 error measurements.
 
+Open **Compare verified mirror plans** to check retained CPU and NVIDIA
+reviews for the same registered clip and new destination. Enter the IDs and
+hashes from both reviews. For the job ID, use a completed **Verified NVIDIA
+mirror** on that clip. **Review mirror pair** shows both plan IDs and their
+pair SHA-256 after a fresh owner observation.
+
 The current view shows the outcomes until the next capability request.
 **Clear cache** removes the selected fingerprint from the owner's memory.
 

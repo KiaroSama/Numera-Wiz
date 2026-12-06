@@ -219,6 +219,20 @@ jobs:
 
           $candidateDigest = (Get-FileHash $candidatePath -Algorithm SHA256).Hash.ToLowerInvariant()
           $harnessDigest = (Get-FileHash $harness -Algorithm SHA256).Hash.ToLowerInvariant()
+
+          $noticeSource = Get-Item -LiteralPath 'ci/qualification/owner-harness-notices.txt'
+          if ($noticeSource.Length -le 0 -or $noticeSource.Length -gt 16KB) {
+            throw 'The owner harness notice source is outside its byte limit.'
+          }
+          $noticeEncoding = [Text.UTF8Encoding]::new($false, $true)
+          $noticeText = [IO.File]::ReadAllText($noticeSource.FullName, $noticeEncoding)
+          $noticeBytes = $noticeEncoding.GetBytes($noticeText.ReplaceLineEndings("`r`n"))
+          if ($noticeBytes.Length -gt 16KB) {
+            throw 'The owner harness notice is outside its archive budget.'
+          }
+          $noticePath = Join-Path $bundle 'owner-harness-notices.txt'
+          [IO.File]::WriteAllBytes($noticePath, $noticeBytes)
+          $noticeDigest = (Get-FileHash -LiteralPath $noticePath -Algorithm SHA256).Hash.ToLowerInvariant()
           $windows = @($candidate.assets | Where-Object { $_.name -cmatch '^numera-wiz-[0-9]+\.[0-9]+\.[0-9]+-windows-x64\.zip$' })
           if ($windows.Count -ne 1) {
             throw 'The candidate does not identify one Windows x64 archive.'
@@ -289,6 +303,7 @@ jobs:
             bundle_run_id = $env:GITHUB_RUN_ID
             bundle_run_attempt = [long]$env:GITHUB_RUN_ATTEMPT
             harness_sha256 = $harnessDigest
+            harness_notices_sha256 = $noticeDigest
             decode_fixtures_sha256 = $fixtureDigest
             application_fixtures_sha256 = $applicationFixturesDigest
             device_policy_sha256 = $policyDigest
@@ -739,6 +754,23 @@ jobs:
           path: ${{ runner.temp }}/numera-command-discovery/observed-command-discovery.json
           if-no-files-found: error
           retention-days: 30
+
+  annex-c-subsequence:
+    needs: identify
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - name: Check out the exact candidate source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Retain the exact candidate subsequence binding
+        uses: ./.github/actions/annex-c-subsequence-evidence
+        with:
+          directory: ${{ runner.temp }}/numera-annex-c-subsequence
+          candidate-run-id: ${{ inputs.candidate_run_id }}
+          candidate-manifest-artifact: ${{ needs.identify.outputs.manifest_artifact }}
 
   partial-case-assembly:
     needs: [identify, source-obligations, protected-package-intake, hosted-artifact-transfer, hosted-browser-match-frame, client-track-lanes]

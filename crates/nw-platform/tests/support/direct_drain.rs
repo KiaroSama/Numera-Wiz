@@ -157,17 +157,18 @@ async fn observe_family(ready: &Path) -> (ProcessWitness, ProcessWitness) {
 }
 
 async fn wait_exit(process: &ProcessWitness) {
-    let stop = Instant::now() + READY;
+    wait_exit_before(process, Instant::now() + READY).await;
+}
+
+async fn wait_exit_before(process: &ProcessWitness, stop: Instant) {
     loop {
+        assert!(
+            Instant::now() < stop,
+            "The exact owned process did not exit"
+        );
         match process.state() {
             WAIT_OBJECT_0 => return,
-            WAIT_TIMEOUT => {
-                assert!(
-                    Instant::now() < stop,
-                    "The exact owned process did not exit"
-                );
-                tokio::time::sleep(Duration::from_millis(5)).await;
-            }
+            WAIT_TIMEOUT => tokio::time::sleep(Duration::from_millis(5)).await,
             value => panic!("Native wait failed with status {value}"),
         }
     }
@@ -203,6 +204,9 @@ async fn held_progress_case(program: &Path, last: Last) {
     } else {
         Duration::from_secs(12)
     };
+    let fixture_stop = tokio::time::Instant::now()
+        + stage_deadline
+        + Duration::from_secs(nw_domain::execution::TERMINATION_GRACE_SECONDS);
     let mut job = tokio::spawn(async move {
         stream_readonly_with_sink(
             &program,
@@ -269,13 +273,15 @@ async fn held_progress_case(program: &Path, last: Last) {
                 dropped.try_recv(),
                 Err(oneshot::error::TryRecvError::Empty)
             ));
-            let result = tokio::time::timeout(stage_deadline + READY, job)
+            let result = tokio::time::timeout_at(fixture_stop, job)
                 .await
                 .expect("The Windows Job deadline must settle while the descendant is held")
                 .unwrap()
                 .unwrap_err();
             assert_eq!(primary.state(), WAIT_OBJECT_0);
-            assert_eq!(descendant.state(), WAIT_OBJECT_0);
+            // The Job count can reach zero before the exact process handle
+            // signals. Prove its exit within the original cleanup horizon.
+            wait_exit_before(&descendant, fixture_stop.into_std()).await;
             assert!(!descendant_release.exists());
             assert!(
                 dropped.try_recv().is_ok(),

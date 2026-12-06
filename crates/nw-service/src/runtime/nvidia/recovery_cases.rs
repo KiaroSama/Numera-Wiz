@@ -168,6 +168,19 @@ fn check_verified_mirror_stages(fixture: &Job) {
         device: settings.required_gpu().unwrap().clone(),
         objective: nw_domain::avc_export::VerifiedQualityObjective::H264SdrMirrorV1,
     });
+    let mut cpu = job.plan.clone();
+    cpu.nvidia_binding = None;
+    cpu.avc_export.as_mut().unwrap().compute = Some(ComputePolicy::CpuVerified {
+        objective: nw_domain::avc_export::VerifiedQualityObjective::H264SdrMirrorV1,
+    });
+    let require_pair = nw_domain::capabilities::require_equivalent_h264_mirror_plans;
+    require_pair(&cpu, &job.plan).unwrap();
+    cpu.avc_export.as_mut().unwrap().video_stream += 1;
+    assert_eq!(
+        require_pair(&cpu, &job.plan).unwrap_err().code,
+        "INVALID_PLAN"
+    );
+    check_mirror_witness_scope(&job.plan);
     let exact = nw_engine::expected_verified_gpu_mirror_stages(&job.plan).unwrap();
     assert!(matches_post_encode_stages(&job));
     assert!(require_verified_mirror_publication(&job).is_err());
@@ -182,6 +195,57 @@ fn check_verified_mirror_stages(fixture: &Job) {
     job.prepared_stages.swap(2, 3);
     assert!(!matches_post_encode_stages(&job));
     assert!(require_verified_mirror_publication(&job).is_err());
+}
+
+fn check_mirror_witness_scope(nvidia: &Plan) {
+    use nw_domain::capabilities::require_matching_h264_nvidia_witness;
+
+    let mut exercised = nvidia.clone();
+    exercised.id = Uuid::new_v4().to_string();
+    exercised.hash = "c".repeat(64);
+    exercised.created_at = "102".into();
+    exercised.expires_at = "1902".into();
+    exercised.output.push_str(".witness.mkv");
+    let output = &mut exercised.required_rights.as_mut().unwrap().output_create;
+    output.path.clone_from(&exercised.output);
+    output.parent_object.as_mut().unwrap().object.push('0');
+    require_matching_h264_nvidia_witness(nvidia, &exercised).unwrap();
+
+    let mut changed = exercised.clone();
+    changed
+        .source
+        .probe
+        .global_tags
+        .insert("title".into(), "Different retained probe".into());
+    assert_eq!(changed.argv_template, nvidia.argv_template);
+    assert_eq!(
+        require_matching_h264_nvidia_witness(nvidia, &changed)
+            .unwrap_err()
+            .code,
+        "INVALID_PLAN"
+    );
+
+    let mut changed = exercised.clone();
+    changed
+        .execution_limits
+        .get_or_insert_with(Default::default)
+        .operation = DeadlinePolicy::Finite { seconds: 1 };
+    assert_eq!(changed.argv_template, nvidia.argv_template);
+    assert_eq!(
+        require_matching_h264_nvidia_witness(nvidia, &changed)
+            .unwrap_err()
+            .code,
+        "INVALID_PLAN"
+    );
+
+    exercised.avc_export.as_mut().unwrap().preset = nw_domain::avc_export::Preset::Fast;
+    assert_eq!(exercised.argv_template, nvidia.argv_template);
+    assert_eq!(
+        require_matching_h264_nvidia_witness(nvidia, &exercised)
+            .unwrap_err()
+            .code,
+        "INVALID_PLAN"
+    );
 }
 
 async fn restart_after(mutate: fn(&mut Job), expected_state: JobState) {

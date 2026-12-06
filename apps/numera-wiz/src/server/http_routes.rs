@@ -5,8 +5,12 @@ use rmcp::transport::streamable_http_server::{
     StreamableHttpServerConfig, StreamableHttpService, session::local::LocalSessionManager,
 };
 mod leases;
+mod public_listener;
 mod scoped_auth;
 use leases::lease;
+use public_listener::public;
+#[cfg(test)]
+pub(super) use public_listener::start_bound_public_fixture;
 
 const HTTP_PREFLIGHT_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -249,11 +253,11 @@ async fn authenticate(State(auth): State<Auth>, mut request: Request, next: Next
     };
     let expires = tokio::time::Instant::now() + Duration::from_secs(deadline);
     let path = request.uri().path();
-    let credential_post = private
+    let blocking_worker_post = private
         && request.method() == axum::http::Method::POST
         && matches!(
             path,
-            "/internal/credential" | "/internal/credential/release"
+            "/internal/credential" | "/internal/credential/release" | "/internal/public"
         );
     if let Some(idle) = &auth.public_idle
         && (path == "/mcp" || path.starts_with("/mcp/"))
@@ -269,7 +273,7 @@ async fn authenticate(State(auth): State<Auth>, mut request: Request, next: Next
         work.public_mcp = Some(completion);
     }
     let work = Arc::new(work);
-    if credential_post {
+    if blocking_worker_post {
         request.extensions_mut().insert(work.clone());
         request.extensions_mut().insert(expires);
     }
@@ -631,81 +635,4 @@ pub(super) fn router(
         },
         browser::secure_headers,
     ))
-}
-async fn public(State(owner): State<Arc<Owner>>, Json(input): Json<PublicInput>) -> Response {
-    if input.port == 0 {
-        return failure(
-            StatusCode::BAD_REQUEST,
-            "VALIDATION_ERROR",
-            "Public port must be explicit and nonzero",
-        );
-    }
-    let mut active = owner.public.lock().await;
-    if let Some(listener) = active.as_ref() {
-        let port = listener.port;
-        return if port == input.port {
-            public_endpoint(port, listener.id)
-        } else {
-            failure(
-                StatusCode::CONFLICT,
-                PUBLIC_LISTENER_CONFLICT,
-                &format!(
-                    "{PUBLIC_LISTENER_CONFLICT_PREFIX}{port}{PUBLIC_LISTENER_CONFLICT_SUFFIX}"
-                ),
-            )
-        };
-    }
-    let listener = match TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, input.port)).await {
-        Ok(listener) => listener,
-        Err(_) => {
-            return failure(
-                StatusCode::CONFLICT,
-                "PORT_IN_USE",
-                "The requested port is busy; it was not silently incremented",
-            );
-        }
-    };
-    start_bound_public_listener(owner.clone(), &mut active, listener, input.port)
-}
-
-pub(super) fn start_bound_public_listener(
-    owner: Arc<Owner>,
-    active: &mut Option<PublicListener>,
-    listener: TcpListener,
-    port: u16,
-) -> Response {
-    if let Err(error) = owner
-        .service
-        .advance_origin(&format!("http://127.0.0.1:{port}"))
-    {
-        return (
-            StatusCode::SERVICE_UNAVAILABLE,
-            Json(json!({"error":error})),
-        )
-            .into_response();
-    }
-    let stop = owner.stop.child_token();
-    let listener_id = uuid::Uuid::new_v4();
-    let last_used = Arc::new(SyncMutex::new(Instant::now()));
-    *active = Some(PublicListener {
-        id: listener_id,
-        port,
-        stop: stop.clone(),
-        last_used: last_used.clone(),
-    });
-    let routes = router(owner.clone(), port, stop.clone(), Some(last_used));
-    tokio::spawn(async move {
-        if let Err(error) = axum::serve(listener, routes)
-            .with_graceful_shutdown(stop.cancelled_owned())
-            .await
-        {
-            tracing::error!(target: crate::server::LOG_TARGET, %error,"Public listener stopped");
-        }
-    });
-    public_endpoint(port, listener_id)
-}
-
-fn public_endpoint(port: u16, listener_id: uuid::Uuid) -> Response {
-    Json(json!({"endpoint":format!("http://127.0.0.1:{port}"),"listener_id":listener_id}))
-        .into_response()
 }

@@ -5,6 +5,9 @@ use nw_domain::{
     records::FileIdentity,
 };
 
+#[cfg(test)]
+pub(super) const FAIL_REVIEWED_REPLACEMENT_VERIFICATION: u64 = 2048;
+
 fn reviewed_times_match(times: &FileTimesSnapshot, outcome: &FileTimeOutcome) -> bool {
     outcome.policy == nw_domain::file_times::FileTimeRequest::RequireReviewed
         && outcome.desired.as_ref() == Some(times)
@@ -366,7 +369,7 @@ impl Service {
         let parent = match nw_engine::output_parent_stamp(&job.plan) {
             Ok(parent) => parent,
             Err(error) if replacement.is_some() => {
-                return self.defer_replacement_recovery(job, &error);
+                return self.defer_replacement_recovery(job, error);
             }
             Err(error) => {
                 self.store.update_job(&job.id, |job| {
@@ -388,12 +391,7 @@ impl Service {
         let claims = match claims {
             Ok(claims) => claims,
             Err(error) if replacement.is_some() => {
-                self.defer_replacement_recovery(job, &error)?;
-                return if error.code == "PUBLICATION_BUSY" {
-                    Err(error)
-                } else {
-                    Ok(())
-                };
+                return self.defer_replacement_recovery(job, error);
             }
             Err(error) => return Err(error),
         };
@@ -402,7 +400,7 @@ impl Service {
             let Some(publication) = &publication else {
                 let error =
                     DomainError::new("PUBLICATION_UNCONFIRMED", "Replacement fence is missing");
-                return self.defer_replacement_recovery(job, &error);
+                return self.defer_replacement_recovery(job, error);
             };
             return self.reconcile_reviewed_output(job, target, publication, &parent, &claims);
         }
@@ -496,13 +494,8 @@ impl Service {
             .file_name()
             .ok_or_else(invalid)?;
         let predecessor = OsStr::new(nw_platform::publication::REVIEWED_PREDECESSOR_NAME);
-        if staging.child_entry_exists(predecessor)? {
-            return Err(invalid());
-        }
-        let original = parent.open_child_source(output_name)?;
         let proof = staging.open_child_source(proof_name)?;
         let payload = staging.open_child_source(OsStr::new("payload.mkv"))?;
-        original.require_object(&target.object)?;
         proof.require_object(staged)?;
         payload.require_object(staged)?;
         let proof_identity = proof.identity_with_limit(
@@ -514,9 +507,24 @@ impl Service {
         {
             return Err(invalid());
         }
-        nw_platform::publication::confirm_reviewed_replacement_durability(parent, &staging)?;
         claims.revalidate()?;
-        original.revalidate()?;
+        proof.revalidate()?;
+        payload.revalidate()?;
+        let original = if staging.child_entry_exists(predecessor)? {
+            nw_platform::publication::restore_recorded_reviewed_predecessor(
+                parent,
+                Path::new(&publication.output),
+                &staging,
+                target,
+            )?
+        } else {
+            let original = parent.open_child_source(output_name)?;
+            original.require_object(&target.object)?;
+            nw_platform::publication::confirm_reviewed_replacement_durability(parent, &staging)?;
+            original
+        };
+        claims.revalidate()?;
+        original.require_object(&target.object)?;
         proof.revalidate()?;
         payload.revalidate()?;
         if staging.child_entry_exists(predecessor)? {
@@ -545,18 +553,16 @@ impl Service {
             self.store
                 .reviewed_replacement_rollback_stage(publication, &job.plan.hash, target)?
         {
-            return match self.settle_recorded_replacement_rollback(
-                job,
-                target,
-                publication,
-                parent,
-                claims,
-                &staged,
-            ) {
-                Err(error) if scheduler::recovery_retryable(&error) => Err(error),
-                Err(error) => self.defer_replacement_recovery(job, &error),
-                Ok(()) => Ok(()),
-            };
+            return self
+                .settle_recorded_replacement_rollback(
+                    job,
+                    target,
+                    publication,
+                    parent,
+                    claims,
+                    &staged,
+                )
+                .or_else(|error| self.defer_replacement_recovery(job, error));
         }
         let attempt = (|| {
             nw_domain::plans::validate_requirements(&job.plan)?;
@@ -570,6 +576,8 @@ impl Service {
                 cancel.clone(),
             ) {
                 Ok(verified) => {
+                    #[cfg(test)]
+                    self.dispatch_fault(FAIL_REVIEWED_REPLACEMENT_VERIFICATION)?;
                     nw_platform::publication::confirm_reviewed_replacement_durability(
                         parent, &staging,
                     )?;
@@ -595,7 +603,7 @@ impl Service {
         match attempt {
             Ok(Some(verified)) => {
                 if let Err(error) = verified.check() {
-                    return self.defer_replacement_recovery(job, &error);
+                    return self.defer_replacement_recovery(job, error);
                 }
                 self.record_recovered_publication(
                     job,
@@ -614,27 +622,30 @@ impl Service {
                     Ok(())
                 })?;
             }
-            Err(error) => self.defer_replacement_recovery(job, &error)?,
+            Err(error) => self.defer_replacement_recovery(job, error)?,
         }
         Ok(())
     }
 
-    fn defer_replacement_recovery(&self, job: &Job, error: &DomainError) -> Result<()> {
+    fn defer_replacement_recovery(&self, job: &Job, error: DomainError) -> Result<()> {
+        let retry = scheduler::recovery_retryable(&error);
+        if retry && error.code != "PUBLICATION_BUSY" {
+            return Err(error);
+        }
         tracing::warn!(job_id=%job.id, code=%error.code, "Replacement custody needs recovery");
         const CODE: &str = "REPLACEMENT_RECOVERY_REQUIRED";
         const MESSAGE: &str = "Replacement custody is retained; keep the output and its staging proof available for recovery";
-        if job
+        if !job
             .error
             .as_ref()
             .is_some_and(|error| error.code == CODE && error.message == MESSAGE)
         {
-            return Ok(());
+            self.store.update_job(&job.id, |job| {
+                job.error = Some(DomainError::new(CODE, MESSAGE));
+                Ok(())
+            })?;
         }
-        self.store.update_job(&job.id, |job| {
-            job.error = Some(DomainError::new(CODE, MESSAGE));
-            Ok(())
-        })?;
-        Ok(())
+        if retry { Err(error) } else { Ok(()) }
     }
 
     pub(super) fn recover(&self) -> Result<bool> {

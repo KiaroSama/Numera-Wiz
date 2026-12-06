@@ -1,6 +1,9 @@
 //! Measure a settled strict mirror job against its retained native files.
 use super::*;
-use nw_domain::capabilities::CapabilityReport;
+use nw_domain::capabilities::{CapabilityReport, H264MirrorPairInput};
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+mod pair_review;
 
 #[cfg(all(windows, target_arch = "x86_64"))]
 use {
@@ -71,10 +74,14 @@ impl Service {
         &self,
         context: &Context,
         job_id: &str,
+        pair: Option<&H264MirrorPairInput>,
         _cancel: &CancellationToken,
     ) -> Result<CapabilityReport> {
         self.require_nvidia_owner(context)?;
         nw_domain::projects::validate_id(job_id)?;
+        if let Some(pair) = pair {
+            pair.validate()?;
+        }
         Err(nw_domain::avc_export::unavailable_gpu_route())
     }
 
@@ -83,10 +90,20 @@ impl Service {
         &self,
         context: &Context,
         job_id: &str,
+        pair: Option<&H264MirrorPairInput>,
         cancel: &CancellationToken,
     ) -> Result<CapabilityReport> {
         self.require_nvidia_owner(context)?;
         nw_domain::projects::validate_id(job_id)?;
+        if let Some(pair) = pair {
+            if context.principal != self.owner().principal {
+                return Err(DomainError::new(
+                    "PERMISSION_DENIED",
+                    "Only the local owner can review a mirror pair",
+                ));
+            }
+            pair.validate()?;
+        }
         self.require_fresh_execution()?;
         let _capacity = self.artifact_manifests.try_acquire().map_err(|_| {
             DomainError::new(
@@ -113,6 +130,18 @@ impl Service {
                 return Err(DomainError::object_not_found());
             };
             self.require_completed_h264_mirror(context, &job)?;
+            if pair.is_some()
+                && !job
+                    .plan
+                    .avc_export
+                    .as_ref()
+                    .is_some_and(nw_domain::avc_export::Encode::gpu_verified_quality)
+            {
+                return Err(DomainError::new(
+                    "GPU_ROUTE_UNAVAILABLE",
+                    "Use a completed explicit Verified NVIDIA mirror as evidence for the pair",
+                ));
+            }
             Ok((job, publication))
         };
         let (job, publication) = {
@@ -178,7 +207,7 @@ impl Service {
         }
         pins.check()?;
         check_budget()?;
-        report.h264_mirror_receipt = Some(H264MirrorCapabilityReceipt {
+        let mut receipt = H264MirrorCapabilityReceipt {
             schema_version: 1,
             objective: VerifiedQualityObjective::H264SdrMirrorV1,
             profile: NvencProfile::H264NvencCqp18,
@@ -192,7 +221,21 @@ impl Service {
             device: device.clone(),
             closure: closure.clone(),
             measurement,
-        });
+            pair_review: None,
+        };
+        if let Some(pair) = pair {
+            receipt.pair_review =
+                Some(self.review_h264_mirror_pair(context, &current, pair, &receipt)?);
+            pins.check()?;
+            check_budget()?;
+            if cancel.is_cancelled() {
+                return Err(DomainError::new(
+                    "CANCELLED",
+                    "H.264 mirror pair review cancelled",
+                ));
+            }
+        }
+        report.h264_mirror_receipt = Some(receipt);
         Ok(report)
     }
 }

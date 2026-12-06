@@ -341,6 +341,9 @@ pub enum Capabilities {
         /// Verify the published H.264 mirror from this completed strict NVIDIA job.
         #[arg(long, value_name = "JOB_ID", conflicts_with_all = ["force", "devices"])]
         h264_mirror_job: Option<String>,
+        /// Compare these exact retained CPU and NVIDIA plan references against the mirror job.
+        #[arg(long, value_name = "FILE", requires = "h264_mirror_job")]
+        h264_mirror_pair: Option<PathBuf>,
     },
     /// Clear the component cache entry matching this SHA-256 fingerprint.
     Clear {

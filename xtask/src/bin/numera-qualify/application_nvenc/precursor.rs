@@ -4,13 +4,16 @@ use crate::{
     compute::text,
     decode::{h264_pixels, h264_stream},
     nvenc::measure_mirror,
-    overlap::{QualificationCharge, closure_receipt, witnessed_result},
-    preflight_contract::{FRAMES, NvencOutputBuffers, nvenc_output_buffers},
+    overlap::{QualificationCharge, closure_receipt},
+    preflight_contract::{
+        FRAMES, NvencOutputBuffers, nvenc_output_buffers, require_native_nvidia_closure,
+    },
     windows::{hash_bytes, write_report},
 };
 use anyhow::{Context, Result, ensure};
-use nw_domain::execution::DeadlinePolicy;
+use nw_domain::{avc_export::NativeNvencProfile, execution::DeadlinePolicy};
 use nw_platform::{
+    claims::{NvidiaReservation, NvidiaReservationIdentity, NvidiaReservationRequest},
     files::{DirectoryStamp, PinnedMediaSource},
     process::{
         ComputeEnvironment, MediaProcessSession, SeekableInvocationSpec, SessionPolicy, StdoutMode,
@@ -19,7 +22,7 @@ use nw_platform::{
     },
 };
 use serde_json::{Value, json};
-use std::{fs, io::Seek, path::Path};
+use std::{fs, path::Path, time::Duration};
 use tokio_util::sync::CancellationToken;
 
 const FIXTURE_LIMIT: u64 = 1024 * 1024;
@@ -109,8 +112,10 @@ async fn observe(
     let source = hold(route.fixture, route.fixture_sha256, FIXTURE_LIMIT, &cancel)?;
     let encoder = hold(&ffmpeg, route.ffmpeg_sha256, COMPONENT_LIMIT, &cancel)?;
     let verifier = hold(&ffprobe, route.ffprobe_sha256, COMPONENT_LIMIT, &cancel)?;
-    let mut input = source.stamp().try_clone_file()?;
-    input.rewind()?;
+    let input = hold(route.fixture, route.fixture_sha256, FIXTURE_LIMIT, &cancel)?;
+    input
+        .stamp()
+        .require_object(&source.stamp().object_identity()?)?;
 
     *failure = FailureStage::DeviceVerification;
     let actual = observe_nvidia_device(route.device.device.as_str(), cancel.clone()).await?;
@@ -132,7 +137,7 @@ async fn observe(
         program: ffmpeg.clone(),
         executable_sha256,
         args: private_args(review, &output)?,
-        profile_id: "owner-reviewed-nvenc-component-v1".into(),
+        profile_id: NativeNvencProfile::H264Cqp18.id().into(),
         compute: Some(ComputeEnvironment::nvidia(route.device.device.as_str())?),
     };
     let policy = SessionPolicy::byte_fixture()
@@ -140,22 +145,45 @@ async fn observe(
     *memory = observe_nvidia_free_memory(&route.device, cancel.clone())
         .await
         .ok();
-    let result = match MediaProcessSession::spawn_seekable(
-        input,
+    let rights = review
+        .plan
+        .required_rights
+        .as_ref()
+        .context("Missing reviewed precursor authority")?;
+    let attempt = uuid::Uuid::new_v4().to_string();
+    let reservation = NvidiaReservation::acquire_bounded(
+        NvidiaReservationRequest::Encode(NvidiaReservationIdentity {
+            root_id: rights.data_root.clone(),
+            job_id: attempt.clone(),
+            plan_sha256: review.plan.hash.clone(),
+            executable_sha256,
+            device: route.device.clone(),
+            profile: NativeNvencProfile::H264Cqp18,
+        }),
+        &cancel,
+        Duration::from_secs(8),
+    )
+    .await?;
+    let settled = MediaProcessSession::run_reserved_nvidia(
+        Some(input),
         invocation,
         StdoutMode::Capture { limit: 8 * 1024 },
         policy,
+        reservation,
         Box::new(QualificationCharge),
         cancel.clone(),
     )
-    .await
-    {
-        Ok(session) => session.finish().await,
-        Err(failure) => Err(failure),
-    };
-    let (encoded, closed) = witnessed_result(result)?;
+    .await?;
+    let closed = settled.closed_session().map(closure_receipt);
     let verified = async {
-        let encoded = encoded?;
+        let encoded = settled.output?;
+        require_native_nvidia_closure(
+            settled.closure.as_ref(),
+            &attempt,
+            &review.plan.hash,
+            false,
+        )?;
+        let closed = closed.context("Missing settled precursor process closure")?;
         *failure = FailureStage::OutputVerification;
         parent.revalidate()?;
         let staged = PinnedMediaSource::capture_resolved(&output)?;
@@ -175,7 +203,7 @@ async fn observe(
         Ok::<_, anyhow::Error>((
             json!({
                 "status":"encode_verified",
-                "native_closure":closure_receipt(&closed),
+                "native_closure":closed,
                 "output":{"bytes":identity.bytes,"sha256":identity.sha256,"stream":stream,
                     "decoded_sha256":hash_bytes(&pixels)},
                 "mirror_errors":mirror_errors

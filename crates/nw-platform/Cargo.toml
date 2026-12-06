@@ -6,6 +6,7 @@ rust-version.workspace = true
 license.workspace = true
 [features]
 wddm-preflight = ["windows-sys/Wdk_Graphics_Direct3D", "windows-sys/Win32_System_LibraryLoader"]
+owner-job-census = ["dep:win-custody", "dep:win32job"]
 
 [lints]
 workspace = true
@@ -30,6 +31,10 @@ rustix = { version = "=1.1.6", features = ["fs", "process"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "=0.61.2", features = ["Win32_Foundation", "Win32_Globalization", "Win32_Graphics_Dwm", "Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_Com", "Win32_System_Console", "Win32_System_Threading", "Win32_System_SystemInformation", "Win32_UI_Shell", "Win32_System_IO", "Win32_System_Pipes", "Win32_System_JobObjects", "Win32_System_RemoteDesktop", "Win32_System_StationsAndDesktops", "Win32_UI_WindowsAndMessaging"] }
+
+[target.'cfg(all(windows, target_arch = "x86_64"))'.dependencies]
+win-custody = { version = "=0.1.6", optional = true }
+win32job = { version = "=2.1.0", optional = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 libc = "=0.2.191"

@@ -25,6 +25,8 @@ from zipfile import ZipFile
 
 MIB = 1024 * 1024
 CASE_FIELDS = ("id", "required", "suite", "platform", "surface", "backend", "scope")
+HARNESS_NOTICES = "owner-harness-notices.txt"
+HARNESS_NOTICES_LIMIT = 16 * 1024
 ROOT_LIMITS = {
     "candidate-manifest.json": MIB,
     "numera-qualify.exe": 32 * MIB,
@@ -96,7 +98,7 @@ def stage_archive(folder, destination, expected, bundle):
                     require(kind in (0, stat.S_IFDIR) and entry.file_size == 0, "Invalid fixtures directory member")
                     continue
                 if bundle:
-                    limit = ROOT_LIMITS.get(name)
+                    limit = HARNESS_NOTICES_LIMIT if name == HARNESS_NOTICES else ROOT_LIMITS.get(name)
                     if re.fullmatch(r"fixtures/[a-z0-9][a-z0-9_-]{0,79}[.](mkv|json)", name):
                         limit = MIB
                 else:
@@ -121,6 +123,19 @@ def file_hash(path):
         return file_digest(stream, "sha256").hexdigest()
 
 
+def verify_harness_notices(bundle, manifest):
+    notices = bundle / HARNESS_NOTICES
+    if "harness_notices_sha256" not in manifest and not notices.exists():
+        return
+    require(notices.is_file() and not notices.is_symlink(), "Expected regular owner harness notices")
+    source = Path("ci/qualification") / HARNESS_NOTICES
+    with source.open("r", encoding="utf-8") as text:
+        expected = text.read(HARNESS_NOTICES_LIMIT + 1).replace("\n", "\r\n").encode("utf-8")
+    require(0 < len(expected) <= HARNESS_NOTICES_LIMIT
+            and file_hash(notices) == sha256(expected).hexdigest() == digest(manifest.get("harness_notices_sha256")),
+            "Owner harness notices differ from the bound source")
+
+
 def stage(work, candidate, protected):
     stage_archive(work / "manifest-archive", work / "candidate", candidate["manifest"]["archive_sha256"], False)
     stage_archive(work / "bundle-archive", work / "bundle", protected["bundle"]["archive_sha256"], True)
@@ -128,7 +143,9 @@ def stage(work, candidate, protected):
     candidate_hash = file_hash(manifest)
     require(file_hash(work / "bundle/candidate-manifest.json") == candidate_hash,
             "Original candidate manifest and protected bundle differ")
-    bundle_manifest_hash = file_hash(work / "bundle/owner-preflight-manifest.json")
+    bundle_manifest = work / "bundle/owner-preflight-manifest.json"
+    verify_harness_notices(work / "bundle", read_document(bundle_manifest, 16 * 1024))
+    bundle_manifest_hash = file_hash(bundle_manifest)
     original = read_document(manifest, MIB)
     require(original["schema_version"] == 1 and original["source_sha"] == candidate["source_sha"]
             and original["owner_target"]["platform"] == "windows-x64" and original["signing"] == "unsigned",

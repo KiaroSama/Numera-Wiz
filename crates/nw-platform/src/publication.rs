@@ -17,6 +17,8 @@ mod content;
 mod reviewed;
 mod standalone;
 pub use content::VerifiedStagingContent;
+#[cfg(target_os = "linux")]
+pub use reviewed::restore_recorded_reviewed_predecessor;
 pub use reviewed::{
     REVIEWED_PREDECESSOR_NAME, ReviewedReplacementOptions, confirm_reviewed_replacement_durability,
     inspect_replacement_target, restore_reviewed_predecessor, revalidate_replacement_object,
@@ -37,6 +39,10 @@ impl RetainedStaging {
     pub fn new(staging: tempfile::NamedTempFile) -> Result<Self> {
         let object = native_object(staging.as_file())?;
         let (file, path) = staging.keep().map_err(|error| io_error(error.error))?;
+        Self::from_retained_file(file, path, object)
+    }
+
+    fn from_retained_file(file: File, path: PathBuf, object: NativeObjectIdentity) -> Result<Self> {
         let parent = path.parent().ok_or_else(|| {
             DomainError::new("PATH_DENIED", "An owned staging directory is required")
         })?;
@@ -172,7 +178,7 @@ impl RetainedStaging {
     }
 
     /// Confirm custody of settled standalone staging for later inspection.
-    pub fn retain_failed_workspace(
+    fn retain_failed_workspace(
         self,
         parent: &DirectoryStamp,
         workspace: &DirectoryStamp,
@@ -189,6 +195,9 @@ impl RetainedStaging {
             .require_object(&workspace.object_identity()?)?;
         self.revalidate()?;
         // Preserve custody until the workspace can be removed without touching other names.
+        #[cfg(windows)]
+        self.cleanup_standalone
+            .store(false, std::sync::atomic::Ordering::Relaxed);
         Ok(self.path.clone())
     }
 
@@ -678,18 +687,24 @@ mod tests {
             let failed = root.join(format!("failed-standalone-{extra_entry}"));
             std::fs::create_dir(&failed).unwrap();
             let workspace = DirectoryStamp::capture_resolved(&failed).unwrap();
-            let payload = retained(&failed);
+            let mut payload =
+                RetainedStaging::create_standalone_file(&mut tempfile::Builder::new(), &failed)
+                    .unwrap();
+            payload.write_all(b"independently verified bytes").unwrap();
+            payload.as_file().sync_all().unwrap();
             let payload_path = payload.path().to_owned();
             let unrelated = failed.join("unrelated");
             if extra_entry {
                 std::fs::write(&unrelated, b"unrelated workspace bytes").unwrap();
             }
-            assert_eq!(
-                payload
+            let retained = if extra_entry {
+                RetainedStaging::new_standalone(payload)
+                    .unwrap()
                     .retain_failed_workspace(&parent, &workspace)
-                    .unwrap(),
-                payload_path
-            );
+            } else {
+                RetainedStaging::retain_failed_standalone(payload, &parent, &workspace)
+            };
+            assert_eq!(retained.unwrap(), payload_path);
             assert_eq!(
                 std::fs::read(payload_path).unwrap(),
                 b"independently verified bytes"

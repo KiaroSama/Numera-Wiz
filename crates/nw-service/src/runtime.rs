@@ -133,6 +133,8 @@ pub struct Service {
     #[cfg(test)]
     preflight_hook: Mutex<Option<PreflightHook>>,
     #[cfg(test)]
+    request_mutation_wait_hook: Mutex<Option<PreflightHook>>,
+    #[cfg(test)]
     catalog_hook: Mutex<Option<read_model::CatalogHook>>,
 }
 pub use media::browser_segment::{
@@ -257,6 +259,19 @@ impl Service {
             .ok_or_else(|| DomainError::new("UNKNOWN_COMMAND", "Unregistered command"))?;
         let durable = matches!(descriptor.state_class, StateClass::DurableMutation);
         let guard = if durable || matches!(descriptor.state_class, StateClass::Bootstrap) {
+            #[cfg(test)]
+            if let Some(reached) = self
+                .request_mutation_wait_hook
+                .lock()
+                .map_err(|_| lock_error())?
+                .take()
+            {
+                assert!(matches!(
+                    self.mutation.try_lock(),
+                    Err(std::sync::TryLockError::WouldBlock)
+                ));
+                reached();
+            }
             Some(self.mutation.lock().map_err(|_| lock_error())?)
         } else {
             None

@@ -297,8 +297,21 @@ mod reviewed_replacement {
         let service = Service::open(data.clone(), None).await.unwrap();
         let blocked = seed(&service, template, &root, false);
         let completed = seed(&service, template, &root, true);
+        service.dispatch_faults.fetch_or(
+            crate::runtime::job_records::FAIL_REVIEWED_REPLACEMENT_VERIFICATION,
+            Ordering::AcqRel,
+        );
+        let failed = service.reconcile(&completed.job(&service)).unwrap_err();
+        assert_eq!(failed.code, "STORAGE_ERROR");
+        assert_eq!(failed.message, "Injected dispatcher storage failure");
+        let pending = completed.job(&service);
+        assert_eq!(pending.state, JobState::Publishing);
+        assert!(pending.artifact.is_none() && pending.error.is_none());
+        assert_eq!(service.dispatch_faults.load(Ordering::Acquire), 0);
         #[cfg(target_os = "linux")]
-        let rolled_back = rollback_fixture::seed_recorded_rollback(&service, template, &root);
+        let rollbacks = [false, true].map(|restored| {
+            rollback_fixture::seed_recorded_rollback(&service, template, &root, restored)
+        });
         #[cfg(target_os = "linux")]
         let unproven = {
             let unproven = seed(&service, template, &root, false);
@@ -351,12 +364,14 @@ mod reviewed_replacement {
         let first = cold_open(&data, |service| {
             #[cfg(target_os = "linux")]
             {
-                let recovered = rolled_back.job(service);
                 if !expecting_recovery(unproven.job(service))
-                    || recovered.state != JobState::Interrupted
-                    || !recovered
-                        .error
-                        .is_some_and(|error| error.code == "REVIEWED_REPLACEMENT_ROLLED_BACK")
+                    || !rollbacks.iter().all(|rollback| {
+                        let recovered = rollback.job(service);
+                        recovered.state == JobState::Interrupted
+                            && recovered.error.is_some_and(|error| {
+                                error.code == "REVIEWED_REPLACEMENT_ROLLED_BACK"
+                            })
+                    })
                 {
                     return false;
                 }
@@ -384,18 +399,20 @@ mod reviewed_replacement {
         assert!(files::same_object(&completed.output, &completed.proof).unwrap());
         #[cfg(target_os = "linux")]
         {
-            let recovered = rolled_back.job(&first);
-            assert!(recovered.artifact.is_none() && recovered.verification.is_none());
-            assert_eq!(
-                files::source_object(&rolled_back.output).unwrap(),
-                rolled_back.original_object
-            );
-            assert_eq!(
-                fs::read(&rolled_back.output).unwrap(),
-                b"retained original edited before rollback"
-            );
-            assert!(!rolled_back.predecessor.exists());
-            rolled_back.check_journal(&first, false);
+            for rolled_back in &rollbacks {
+                let recovered = rolled_back.job(&first);
+                assert!(recovered.artifact.is_none() && recovered.verification.is_none());
+                assert_eq!(
+                    files::source_object(&rolled_back.output).unwrap(),
+                    rolled_back.original_object
+                );
+                assert_eq!(
+                    fs::read(&rolled_back.output).unwrap(),
+                    b"retained original edited before rollback"
+                );
+                assert!(!rolled_back.predecessor.exists());
+                rolled_back.check_journal(&first, false);
+            }
             let pending = unproven.job(&first);
             assert_eq!(pending.state, JobState::Publishing);
             assert!(pending.artifact.is_none());

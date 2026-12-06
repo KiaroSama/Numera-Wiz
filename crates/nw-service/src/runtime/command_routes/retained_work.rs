@@ -414,7 +414,7 @@ impl Service {
                 };
                 let response = {
                     let _admission = self.fresh_execution_admission()?;
-                    self.store.accept_legacy_job_with_clock(
+                    self.store.accept_retained_legacy_job_with_clock(
                         &request,
                         &job,
                         &authorization,

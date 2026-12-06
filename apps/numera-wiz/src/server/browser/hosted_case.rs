@@ -9,6 +9,9 @@ use serde_json::{Value, json};
 use std::time::{Duration, Instant};
 use tokio::net::TcpListener;
 
+#[path = "mcp_accepted_cleanup.rs"]
+mod mcp_accepted_cleanup;
+
 pub(super) async fn run() {
     use base64::Engine as _;
     assert!(
@@ -198,5 +201,8 @@ pub(super) async fn run() {
     if let Some(manager) = &mut window_manager {
         let _ = manager.kill().await;
         let _ = manager.wait().await;
+    }
+    if headful {
+        mcp_accepted_cleanup::run(&media, &directory).await;
     }
 }

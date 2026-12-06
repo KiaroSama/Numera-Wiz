@@ -90,18 +90,32 @@ pub(crate) async fn run(
     let NvidiaInvocation {
         invocation,
         reservation,
+        prepared,
     } = invocation;
     let process = async {
-        let settled = run_reserved(
-            Some(input),
-            invocation,
-            stdout,
-            policy,
-            NvidiaReservationRequest::Encode(reservation),
-            ticket,
-            owned_cancel.clone(),
-        )
-        .await?;
+        let settled = if let Some(prepared) = prepared {
+            MediaProcessSession::run_prepared_nvidia(
+                input,
+                invocation,
+                stdout,
+                policy,
+                *prepared,
+                Box::new(Charge(Box::new(ticket))),
+                owned_cancel.clone(),
+            )
+            .await?
+        } else {
+            run_reserved(
+                Some(input),
+                invocation,
+                stdout,
+                policy,
+                NvidiaReservationRequest::Encode(reservation),
+                ticket,
+                owned_cancel.clone(),
+            )
+            .await?
+        };
         if let Some(closure) = settled.closure
             && let Err(error) = observer(crate::ExecutionEvent::NativeNvidiaClosed(closure)).await
         {
@@ -120,9 +134,6 @@ pub(crate) async fn run(
     observe_process(parser, owned_cancel.clone(), process, observer, false).await
 }
 
-// The coordination namespace has a bounded initialization wait of five seconds.
-const RESERVATION_PREPARATION: Duration = Duration::from_secs(8);
-
 pub(crate) async fn run_reserved(
     input: Option<PinnedMediaSource>,
     invocation: SeekableInvocationSpec,
@@ -132,13 +143,16 @@ pub(crate) async fn run_reserved(
     ticket: Ticket,
     cancel: CancellationToken,
 ) -> Result<ReservedNvidiaRun> {
-    let claim =
-        match NvidiaReservation::acquire_bounded(reservation, &cancel, RESERVATION_PREPARATION)
-            .await
-        {
-            Ok(claim) => claim,
-            Err(error) => return ticket.finish(Err(error)),
-        };
+    let claim = match NvidiaReservation::acquire_bounded(
+        reservation,
+        &cancel,
+        NvidiaReservation::PREPARATION_DEADLINE,
+    )
+    .await
+    {
+        Ok(claim) => claim,
+        Err(error) => return ticket.finish(Err(error)),
+    };
     MediaProcessSession::run_reserved_nvidia(
         input,
         invocation,

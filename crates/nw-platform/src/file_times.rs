@@ -189,10 +189,23 @@ mod tests {
         )
         .unwrap();
         assert_eq!(actual.sha256, identity.sha256);
-        let outcome = apply(&held, staging.as_file(), &reviewed).unwrap();
+        let directory = std::fs::canonicalize(root.path()).unwrap();
+        let parent = crate::files::DirectoryStamp::capture_resolved(&directory).unwrap();
+        let staging = crate::publication::RetainedStaging::new(staging).unwrap();
+        let cancel = CancellationToken::new();
+        let content = staging.verify_content(&actual, None, &cancel).unwrap();
+        let output = directory.join("copied.bin");
+        let outcome = staging
+            .publish_verified_no_replace_with_metadata(
+                &parent,
+                &output,
+                &content,
+                &cancel,
+                Some((&held, &reviewed)),
+            )
+            .unwrap()
+            .unwrap();
         assert_eq!(outcome.preserved, Some(true));
-        let output = root.path().join("copied.bin");
-        drop(staging.persist_noclobber(&output).unwrap());
         assert_eq!(
             capture_metadata(&std::fs::metadata(output).unwrap()).unwrap(),
             expected

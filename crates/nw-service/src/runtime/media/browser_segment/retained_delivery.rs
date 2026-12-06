@@ -47,8 +47,32 @@ impl Service {
         id: &str,
         cancel: &CancellationToken,
     ) -> Result<Arc<nw_engine::BrowserSegment>> {
-        self.prepare_browser_segment_delivery(context, id, cancel)
-            .map(|delivery| delivery.segment)
+        let delivery = self.prepare_browser_segment_delivery(context, id, cancel)?;
+        self.finish_browser_segment_bytes(context, id, cancel, delivery)
+    }
+
+    pub(super) fn finish_browser_segment_bytes(
+        &self,
+        context: &Context,
+        id: &str,
+        cancel: &CancellationToken,
+        delivery: BrowserSegmentDelivery,
+    ) -> Result<Arc<nw_engine::BrowserSegment>> {
+        if delivery.source_policy_generation.is_none() {
+            return Ok(delivery.segment);
+        }
+        self.try_handoff_browser_segment(context, id, &delivery, || {
+            if cancel.is_cancelled() {
+                return Err(DomainError::new("CANCELLED", "Media delivery stopped"));
+            }
+            Ok(Some(delivery.segment.clone()))
+        })?
+        .ok_or_else(|| {
+            DomainError::new(
+                "PERMISSION_DENIED",
+                "The scoped preview authority could not be confirmed at delivery",
+            )
+        })
     }
 
     pub fn prepare_browser_segment_delivery(

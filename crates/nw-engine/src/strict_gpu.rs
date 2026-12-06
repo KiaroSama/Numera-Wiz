@@ -6,7 +6,7 @@ use nw_domain::{
     records::{Asset, FileIdentity, Plan},
 };
 use nw_platform::{
-    claims::NvidiaReservationIdentity,
+    claims::{NvidiaReservationIdentity, PreparedNvidiaEncode, VerifiedNvidiaAdmission},
     files::PinnedMediaSource,
     process::{ComputeEnvironment, ExecutablePin, SeekableInvocationSpec},
 };
@@ -14,11 +14,13 @@ use tokio_util::sync::CancellationToken;
 
 pub(super) struct AuthorizedProcess {
     reservation: NvidiaReservationIdentity,
+    prepared: Option<Box<PreparedNvidiaEncode>>,
 }
 
 pub(crate) struct NvidiaInvocation {
     pub(crate) invocation: SeekableInvocationSpec,
     pub(crate) reservation: NvidiaReservationIdentity,
+    pub(crate) prepared: Option<Box<PreparedNvidiaEncode>>,
 }
 
 impl AuthorizedProcess {
@@ -37,6 +39,7 @@ impl AuthorizedProcess {
                 compute: Some(ComputeEnvironment::nvidia(device.device.as_str())?),
             },
             reservation: self.reservation,
+            prepared: self.prepared,
         })
     }
 }
@@ -198,6 +201,31 @@ impl Engine {
         } else {
             None
         };
+        let reservation = NvidiaReservationIdentity {
+            root_id: nw_domain::plans::validate_requirements(plan)?
+                .data_root
+                .clone(),
+            job_id: job_id.to_owned(),
+            plan_sha256: plan.hash.clone(),
+            executable_sha256,
+            device: binding.clone(),
+            profile,
+        };
+        let prepared = if profile == NativeNvencProfile::H264Cqp18VerifiedMirror {
+            match PreparedNvidiaEncode::acquire(reservation.clone(), &cancel).await? {
+                VerifiedNvidiaAdmission::Ready(prepared) => Some(prepared),
+                VerifiedNvidiaAdmission::Contended => {
+                    let mut busy = DomainError::new(
+                        "GPU_DEVICE_BUSY",
+                        "Another Numera Wiz owner is using the NVIDIA reservation before staging",
+                    );
+                    busy.retryable = true;
+                    return Err(busy);
+                }
+            }
+        } else {
+            None
+        };
         let outcome = self
             .execute_validated(
                 plan,
@@ -205,16 +233,8 @@ impl Engine {
                 Some(job_id),
                 observer,
                 RemuxExecutor::Nvidia(AuthorizedProcess {
-                    reservation: NvidiaReservationIdentity {
-                        root_id: nw_domain::plans::validate_requirements(plan)?
-                            .data_root
-                            .clone(),
-                        job_id: job_id.to_owned(),
-                        plan_sha256: plan.hash.clone(),
-                        executable_sha256,
-                        device: binding.clone(),
-                        profile,
-                    },
+                    reservation,
+                    prepared,
                 }),
             )
             .await;

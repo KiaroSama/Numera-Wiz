@@ -280,9 +280,9 @@ where
     interval.tick().await;
     let mut last = 0;
     let mut emitted = 0;
-    let result = loop {
+    let (result, post_exit_cutoff) = loop {
         tokio::select! {
-            result = &mut process => break result,
+            result = &mut process => break (result?, post_exit_cutoff()),
             _ = interval.tick() => {
                 if nonblocking && owned_cancel.is_cancelled() {
                     continue;
@@ -294,8 +294,9 @@ where
                     result = &mut delivery => result,
                     result = &mut process => {
                         let completed = result?;
-                        finish_delivery(&mut delivery, &owned_cancel).await?;
-                        break Ok(completed);
+                        let cutoff = post_exit_cutoff();
+                        finish_delivery(&mut delivery, &owned_cancel, cutoff).await?;
+                        break (completed, cutoff);
                     }
                 };
                 if let Err(error) = delivered {
@@ -308,7 +309,7 @@ where
                 }
             }
         }
-    }?;
+    };
     parser
         .lock()
         .map_err(|_| invalid("Progress parser lock poisoned"))?
@@ -316,20 +317,35 @@ where
     finish_delivery(
         publish(&parser, observer, &mut last, &mut emitted, nonblocking),
         &owned_cancel,
+        post_exit_cutoff,
     )
     .await?;
     Ok(result)
 }
 
+fn post_exit_cutoff() -> tokio::time::Instant {
+    tokio::time::Instant::now()
+        + Duration::from_secs(nw_domain::execution::TERMINATION_GRACE_SECONDS)
+}
+
 async fn finish_delivery(
     delivery: impl Future<Output = Result<()>>,
     cancel: &CancellationToken,
+    cutoff: tokio::time::Instant,
 ) -> Result<()> {
     tokio::select! {
         biased;
-        result = delivery => result,
-        _ = cancel.cancelled() => Err(DomainError::new("CANCELLED", "Progress delivery cancelled")),
+        result = delivery => result?,
+        _ = cancel.cancelled() => return Err(DomainError::new("CANCELLED", "Progress delivery cancelled")),
+        _ = tokio::time::sleep_until(cutoff) => (),
+    };
+    if tokio::time::Instant::now() >= cutoff {
+        return Err(DomainError::new(
+            "PROCESS_TIMEOUT",
+            "Remux progress delivery exceeded its post-exit deadline",
+        ));
     }
+    Ok(())
 }
 #[cfg(test)]
 mod tests {
@@ -367,6 +383,18 @@ mod tests {
             .build()
             .unwrap()
             .block_on(async {
+                let cancel = CancellationToken::new();
+                let cutoff = tokio::time::Instant::now() + Duration::from_millis(20);
+                assert_eq!(
+                    finish_delivery(std::future::pending(), &cancel, cutoff)
+                        .await
+                        .unwrap_err()
+                        .code,
+                    "PROCESS_TIMEOUT"
+                );
+                finish_delivery(async { Ok(()) }, &cancel, post_exit_cutoff())
+                    .await
+                    .unwrap();
                 for code in ["PROCESS_TIMEOUT", "CANCELLED", "TREE_SETTLEMENT_UNCERTAIN"] {
                     let parser = Arc::new(Mutex::new(Parser::new()));
                     parser

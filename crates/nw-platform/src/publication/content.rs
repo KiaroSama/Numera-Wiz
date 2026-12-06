@@ -228,7 +228,8 @@ impl RetainedStaging {
 pub(super) fn exercise_standalone_cleanup(root: &Path) {
     use std::io::Write;
 
-    let mut temporary = tempfile::NamedTempFile::new_in(root).unwrap();
+    let mut temporary =
+        RetainedStaging::create_standalone_file(&mut tempfile::Builder::new(), root).unwrap();
     temporary.write_all(b"standalone payload").unwrap();
     let path = temporary.path().to_owned();
     let staged = RetainedStaging::new_standalone(temporary).unwrap();
@@ -249,7 +250,8 @@ pub(super) fn exercise_standalone_cleanup(root: &Path) {
     #[cfg(not(windows))]
     assert_eq!(std::fs::read(&path).unwrap(), b"standalone payload");
 
-    let mut temporary = tempfile::NamedTempFile::new_in(root).unwrap();
+    let mut temporary =
+        RetainedStaging::create_standalone_file(&mut tempfile::Builder::new(), root).unwrap();
     temporary.write_all(b"exact standalone bytes").unwrap();
     let path = temporary.path().to_owned();
     let displaced = root.join("moved-standalone");
@@ -260,6 +262,62 @@ pub(super) fn exercise_standalone_cleanup(root: &Path) {
     drop(staged);
     assert_eq!(std::fs::read(path).unwrap(), b"unrelated bytes");
     assert_eq!(std::fs::read(displaced).unwrap(), b"exact standalone bytes");
+
+    #[cfg(windows)]
+    exercise_windows_standalone_adoption(root);
+}
+
+#[cfg(all(test, windows))]
+fn exercise_windows_standalone_adoption(root: &Path) {
+    use std::{
+        io::{ErrorKind, Write},
+        os::windows::fs::{MetadataExt, OpenOptionsExt},
+    };
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_TEMPORARY,
+    };
+
+    let mut builder = tempfile::Builder::new();
+    builder.prefix("standalone-before-adoption").rand_bytes(0);
+    let mut temporary = RetainedStaging::create_standalone_file(&mut builder, root).unwrap();
+    temporary.write_all(b"original payload bytes").unwrap();
+    assert_eq!(
+        temporary.as_file().metadata().unwrap().file_attributes() & FILE_ATTRIBUTE_TEMPORARY,
+        0
+    );
+    let path = temporary.path().to_owned();
+    let displaced = root.join("standalone-before-adoption-original");
+    std::fs::rename(&path, &displaced).unwrap();
+    let mut replacement = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .attributes(FILE_ATTRIBUTE_HIDDEN)
+        .open(&path)
+        .unwrap();
+    replacement.write_all(b"unrelated hidden file").unwrap();
+    drop(replacement);
+    let attributes = std::fs::metadata(&path).unwrap().file_attributes();
+    assert_ne!(attributes & FILE_ATTRIBUTE_HIDDEN, 0);
+
+    assert_eq!(
+        RetainedStaging::create_standalone_file(&mut builder, root)
+            .unwrap_err()
+            .kind(),
+        ErrorKind::AlreadyExists
+    );
+    assert_eq!(
+        RetainedStaging::new_standalone(temporary)
+            .err()
+            .unwrap()
+            .code,
+        "TARGET_CHANGED"
+    );
+    assert_eq!(
+        std::fs::metadata(&path).unwrap().file_attributes(),
+        attributes
+    );
+    assert_eq!(std::fs::read(path).unwrap(), b"unrelated hidden file");
+    assert_eq!(std::fs::read(displaced).unwrap(), b"original payload bytes");
 }
 
 #[cfg(test)]

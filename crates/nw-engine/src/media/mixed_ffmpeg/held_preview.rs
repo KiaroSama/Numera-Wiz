@@ -79,6 +79,7 @@ impl Engine {
             picture_effects::required_capture_filters(capture),
             graph.requires_volume(),
             cancel.clone(),
+            Some(&remaining),
         )
         .await?;
         validate_staged_inputs(sources, assets, &staged, &cancel).await?;
@@ -175,6 +176,7 @@ impl Engine {
             picture_effects::required_capture_filters(capture),
             graph.requires_volume(),
             cancel.clone(),
+            Some(&remaining),
         )
         .await?;
         validate_staged_inputs(sources, assets, &staged, &cancel).await?;
@@ -294,6 +296,7 @@ impl Engine {
             picture_effects::required_capture_filters(capture),
             graph.requires_volume(),
             cancel.clone(),
+            Some(&remaining),
         )
         .await?;
         validate_staged_inputs(sources, assets, &staged, &cancel).await?;

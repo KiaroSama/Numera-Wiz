@@ -296,12 +296,19 @@ pub(super) fn media(command: Media) -> Result<Request> {
             force,
             devices,
             h264_mirror_job,
+            h264_mirror_pair,
         }) => {
-            let params = if let Some(job) = h264_mirror_job {
+            let mut params = if let Some(job) = h264_mirror_job {
                 json!({"components":false,"h264_mirror_job":job})
             } else {
                 json!({"force":force,"devices":devices,"components":true})
             };
+            if let Some(file) = h264_mirror_pair {
+                let pair: nw_domain::capabilities::H264MirrorPairInput =
+                    commands::parse(document(&file)?)?;
+                pair.validate()?;
+                params["h264_mirror_pair"] = serde_json::to_value(pair)?;
+            }
             query("capabilities.refresh", params)
         }
         Media::Capabilities(Capabilities::Clear { fingerprint }) => query(

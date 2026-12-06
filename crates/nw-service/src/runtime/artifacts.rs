@@ -211,6 +211,17 @@ impl Service {
         expected_sha256: Option<&str>,
         cancel: CancellationToken,
     ) -> Result<ArtifactTransfer> {
+        let _admission = self.ordinary_admission()?;
+        self.begin_admitted_artifact_transfer(context, artifact_id, expected_sha256, cancel)
+    }
+
+    fn begin_admitted_artifact_transfer(
+        self: &Arc<Self>,
+        context: Context,
+        artifact_id: &str,
+        expected_sha256: Option<&str>,
+        cancel: CancellationToken,
+    ) -> Result<ArtifactTransfer> {
         let capacity = self.transfers.clone().try_acquire_owned().map_err(|_| {
             DomainError::new(
                 "RESOURCE_LIMIT",
@@ -309,7 +320,8 @@ impl Service {
         cancel: CancellationToken,
     ) -> Result<ArtifactChunk> {
         let (offset, length) = input.range()?;
-        let mut transfer = self.begin_artifact_transfer(
+        // Command dispatch already holds ordinary admission.
+        let mut transfer = self.begin_admitted_artifact_transfer(
             context,
             &input.artifact_id,
             Some(&input.expected_sha256),
@@ -486,6 +498,17 @@ mod tests {
     #[tokio::test]
     async fn replaced_output_capacity_and_restart_do_not_invent_publication_identity() {
         let (root, service, context, id, identity, expected) = fixture().await;
+        {
+            let _maintenance = service.command_admission("maintenance.plan").unwrap();
+            let denied = service.begin_artifact_transfer(
+                context.clone(),
+                &id,
+                None,
+                CancellationToken::new(),
+            );
+            assert_eq!(denied.err().unwrap().code, "OWNER_BUSY");
+            assert_eq!(service.transfers.available_permits(), 2);
+        }
         let first_cancel = CancellationToken::new();
         let first = service
             .begin_artifact_transfer(
@@ -495,6 +518,16 @@ mod tests {
                 first_cancel.clone(),
             )
             .unwrap();
+        {
+            let _maintenance = service.command_admission("maintenance.plan").unwrap();
+            let denied = service.maintenance_command(
+                &service.owner(),
+                &Request::query("maintenance.plan", json!({})),
+                &CancellationToken::new(),
+            );
+            assert_eq!(denied.unwrap_err().code, "OWNER_BUSY");
+            assert_eq!(service.transfers.available_permits(), 1);
+        }
         let second = service
             .begin_artifact_transfer(
                 context.clone(),

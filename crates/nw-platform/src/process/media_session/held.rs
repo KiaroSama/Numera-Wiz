@@ -176,7 +176,6 @@ impl ExecutablePin {
     }
 
     /// Pin the executable and check its complete reviewed identity.
-    #[cfg(target_arch = "x86_64")]
     pub fn capture_verified(
         expected: &nw_domain::records::FileIdentity,
         cancel: &CancellationToken,
@@ -281,6 +280,10 @@ impl MediaProcessSession {
         charge: Box<dyn SessionCharge>,
         cancel: CancellationToken,
     ) -> SessionResult<Self> {
+        if preparation.invocation.compute.is_some() {
+            drop(preparation);
+            return Err(reject_unreserved_device(charge));
+        }
         let client = admit_native(preparation, policy, charge, cancel)?;
         client.phase(true).await?;
         Ok(Self { client })
@@ -358,10 +361,41 @@ pub struct ReservedNvidiaRun {
     pub output: Result<RunOutput>,
     pub closure: Option<nw_domain::execution::NativeNvidiaClosure>,
     pub decode_closure: Option<nw_domain::preview::nvdec::NativeClosure>,
+    closed: Option<ClosedSession>,
+}
+
+#[cfg(target_arch = "x86_64")]
+impl ReservedNvidiaRun {
+    /// Actual native closure from a successful run after releasing its marker.
+    pub fn closed_session(&self) -> Option<&ClosedSession> {
+        self.closed.as_ref()
+    }
 }
 
 #[cfg(target_arch = "x86_64")]
 impl MediaProcessSession {
+    /// Transfer the sole unsubmitted owner into the existing native settlement path.
+    pub async fn run_prepared_nvidia(
+        input: crate::files::PinnedMediaSource,
+        invocation: SeekableInvocationSpec,
+        stdout: StdoutMode,
+        policy: SessionPolicy,
+        prepared: crate::claims::PreparedNvidiaEncode,
+        charge: Box<dyn SessionCharge>,
+        cancel: CancellationToken,
+    ) -> Result<ReservedNvidiaRun> {
+        Self::run_reserved_nvidia(
+            Some(input),
+            invocation,
+            stdout,
+            policy,
+            prepared.into_reservation(),
+            charge,
+            cancel,
+        )
+        .await
+    }
+
     /// This wrapper consumes the marker and owns the only admissible receipt.
     /// No independently created or previously closed session can release it.
     pub async fn run_reserved_nvidia(
@@ -531,6 +565,7 @@ impl MediaProcessSession {
                             output: Err(failure.cause),
                             closure: None,
                             decode_closure: None,
+                            closed: None,
                         });
                     }
                     Settlement::Closed(closed) => (closed, Err(failure.cause)),
@@ -618,10 +653,12 @@ impl MediaProcessSession {
                 )),
                 _ => output,
             };
+            let closed = (output.is_ok() && closed.native_child_settled()).then_some(closed);
             Ok(ReservedNvidiaRun {
                 output,
                 closure,
                 decode_closure,
+                closed,
             })
         };
         nvidia_settlement::settle_marker(

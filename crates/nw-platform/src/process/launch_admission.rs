@@ -1,6 +1,6 @@
 //! Order child launch against the dispatching owner's recovery and quarantine.
 use super::{ProcessInput, SessionPolicy, child_environment};
-use nw_domain::{DomainError, Result};
+use nw_domain::{DomainError, Result, records::FileIdentity};
 #[cfg(windows)]
 use process_wrap::tokio::JobObject;
 #[cfg(unix)]
@@ -230,12 +230,70 @@ fn launch_failure(error: std::io::Error) -> DomainError {
     DomainError::new("PROCESS_LAUNCH_FAILED", error.to_string())
 }
 
+#[cfg(windows)]
+type VerifiedExecutable = super::media_session::ExecutablePin;
+#[cfg(not(windows))]
+type VerifiedExecutable = crate::files::SourceStamp;
+
+fn capture_executable(
+    expected: &FileIdentity,
+    cancel: &CancellationToken,
+) -> Result<VerifiedExecutable> {
+    #[cfg(windows)]
+    {
+        VerifiedExecutable::capture_verified(expected, cancel)
+    }
+    #[cfg(not(windows))]
+    {
+        let stamp = VerifiedExecutable::capture_resolved(Path::new(&expected.path))?;
+        let actual = stamp.identity_with_limit(cancel, 2 * 1024 * 1024 * 1024)?;
+        if actual.bytes == "0" || &actual != expected {
+            return Err(DomainError::new(
+                "COMPONENT_CHANGED",
+                "Launch executable differs from the reviewed identity",
+            ));
+        }
+        Ok(stamp)
+    }
+}
+
+async fn verify_executable(
+    expected: &FileIdentity,
+    deadline: Option<Instant>,
+    cancel: &CancellationToken,
+) -> Result<VerifiedExecutable> {
+    let token = cancel.child_token();
+    let owned = token.clone();
+    let expected = expected.clone();
+    let verification = tokio::task::spawn_blocking(move || capture_executable(&expected, &owned));
+    let joined = tokio::select! {
+        biased;
+        () = cancel.cancelled() => Err(cancelled_before_launch()),
+        result = async {
+            match deadline {
+                Some(stop) => tokio::time::timeout_at(stop, verification)
+                    .await
+                    .map_err(|_| timed_out_before_launch()),
+                None => Ok(verification.await),
+            }
+        } => result,
+    };
+    token.cancel();
+    joined?.map_err(|_| {
+        DomainError::new(
+            "PROCESS_LAUNCH_FAILED",
+            "Executable verification worker failed",
+        )
+    })?
+}
+
 fn spawn_after_inheritance_admission<T>(
     cancel: &CancellationToken,
     deadline: Option<Instant>,
     #[cfg(windows)] acquire_inheritance: impl FnOnce() -> std::io::Result<
         std::sync::MutexGuard<'static, ()>,
     >,
+    verify: impl FnOnce() -> Result<()>,
     spawn: impl FnOnce() -> std::io::Result<T>,
 ) -> Result<T> {
     #[cfg(windows)]
@@ -247,6 +305,8 @@ fn spawn_after_inheritance_admission<T>(
             launch_failure(error)
         }
     })?;
+    require_before_launch(cancel, deadline)?;
+    verify()?;
     require_before_launch(cancel, deadline)?;
     spawn().map_err(launch_failure)
 }
@@ -288,6 +348,11 @@ pub(super) async fn spawn_owned(
         None => waiting.await?,
     };
     require_before_launch(cancel, deadline)?;
+    let executable = if let Some(expected) = input.executable {
+        Some(verify_executable(expected, deadline, cancel).await?)
+    } else {
+        None
+    };
     let mut owned = CommandWrap::from(command);
     #[cfg(unix)]
     owned.wrap(ProcessGroup::leader());
@@ -299,6 +364,11 @@ pub(super) async fn spawn_owned(
         deadline,
         #[cfg(windows)]
         || super::windows_launch::acquire_launch_guard_before(deadline.map(Instant::into_std)),
+        || {
+            executable
+                .as_ref()
+                .map_or(Ok(()), VerifiedExecutable::revalidate)
+        },
         || owned.spawn(),
     );
     drop(launch);
@@ -314,11 +384,17 @@ pub(super) fn cancelled_inheritance_wait_case() {
     let launch = std::thread::spawn(move || {
         assert!(!waiter.is_cancelled());
         started.send(()).unwrap();
-        spawn_after_inheritance_admission(&waiter, None, super::acquire_launch_guard, || {
-            Err::<(), _>(std::io::Error::other(
-                "Cancelled launch reached its spawn callback",
-            ))
-        })
+        spawn_after_inheritance_admission(
+            &waiter,
+            None,
+            super::acquire_launch_guard,
+            || panic!("Cancelled launch reached executable validation"),
+            || {
+                Err::<(), _>(std::io::Error::other(
+                    "Cancelled launch reached its spawn callback",
+                ))
+            },
+        )
     });
     ready
         .recv_timeout(std::time::Duration::from_secs(1))
@@ -337,25 +413,45 @@ pub(super) fn cancelled_inheritance_wait_case() {
             &cancel,
             None,
             || Err(std::io::Error::new(kind, message)),
+            || panic!("Inheritance guard failure reached executable validation"),
             || panic!("Inheritance guard failure reached the spawn callback"),
         )
         .unwrap_err();
         assert_eq!(blocked.code, expected_code);
         assert_eq!(blocked.message, message);
     }
-    let failed =
-        spawn_after_inheritance_admission(&cancel, None, super::acquire_launch_guard, || {
-            Err::<(), _>(std::io::Error::new(std::io::ErrorKind::TimedOut, message))
-        })
-        .unwrap_err();
+    let failed = spawn_after_inheritance_admission(
+        &cancel,
+        None,
+        super::acquire_launch_guard,
+        || Ok(()),
+        || Err::<(), _>(std::io::Error::new(std::io::ErrorKind::TimedOut, message)),
+    )
+    .unwrap_err();
     assert_eq!(failed.code, "PROCESS_LAUNCH_FAILED");
     assert_eq!(failed.message, message);
     let expired = spawn_after_inheritance_admission::<()>(
         &cancel,
         Some(Instant::now()),
         super::acquire_launch_guard,
+        || panic!("An expired media stage reached executable validation"),
         || panic!("An expired media stage reached its spawn callback"),
     )
     .unwrap_err();
     assert_eq!(expired.code, "PROCESS_TIMEOUT");
+
+    let unverified = spawn_after_inheritance_admission::<()>(
+        &cancel,
+        None,
+        super::acquire_launch_guard,
+        || {
+            Err(DomainError::new(
+                "COMPONENT_CHANGED",
+                "The held executable changed",
+            ))
+        },
+        || panic!("An unverified executable reached native spawn"),
+    )
+    .unwrap_err();
+    assert_eq!(unverified.code, "COMPONENT_CHANGED");
 }

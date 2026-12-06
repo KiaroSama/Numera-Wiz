@@ -14,6 +14,8 @@ use coordinator::preparation_cases;
 use coordinator::{CoordinatorDone, coordinator};
 #[cfg(windows)]
 use coordinator::{CoordinatorState, drive_invocation};
+#[cfg(all(windows, not(target_arch = "x86_64")))]
+pub(super) use held::ExecutablePin;
 #[cfg(windows)]
 pub use held::SeekableInvocationSpec;
 #[cfg(all(windows, target_arch = "x86_64", feature = "wddm-preflight"))]
@@ -266,6 +268,28 @@ pub enum Settlement {
 pub struct SessionFailure {
     pub cause: DomainError,
     pub settlement: Settlement,
+}
+
+#[cfg(windows)]
+fn reject_unreserved_device(charge: Box<dyn SessionCharge>) -> SessionFailure {
+    let closed = ClosedSession::empty(SessionId(0));
+    let released =
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| charge.release(&closed)));
+    let cause = if released.is_ok() {
+        error(
+            "INVOCATION_DENIED",
+            "NVIDIA device visibility requires a reserved native invocation",
+        )
+    } else {
+        error(
+            "SESSION_CHARGE_CALLBACK_FAILED",
+            "Unreserved device rejection could not release its charge",
+        )
+    };
+    SessionFailure {
+        cause,
+        settlement: Settlement::Closed(closed),
+    }
 }
 pub type SessionResult<T> = std::result::Result<T, SessionFailure>;
 #[derive(Default)]

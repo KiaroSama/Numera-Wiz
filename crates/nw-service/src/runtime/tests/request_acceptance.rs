@@ -557,12 +557,13 @@ pub(super) async fn a_waiting_request_cannot_accept_a_profile_snapshot_from_befo
         .unwrap();
     let context = service.profile_context("waiting-reader").unwrap();
     let guard = service.mutation.lock().unwrap();
-    let (started, ready) = std::sync::mpsc::channel();
+    let (waiting, ready) = std::sync::mpsc::channel();
+    *service.request_mutation_wait_hook.lock().unwrap() =
+        Some(Arc::new(move || waiting.send(()).unwrap()));
     let request_service = service.clone();
     let runtime = tokio::runtime::Handle::current();
     let worker = std::thread::spawn(move || {
         let _entered = runtime.enter();
-        started.send(()).unwrap();
         request_service.dispatch_sync(
             context,
             Request::query("access.replay_scope.create", json!({})),
@@ -572,7 +573,6 @@ pub(super) async fn a_waiting_request_cannot_accept_a_profile_snapshot_from_befo
     ready
         .recv_timeout(std::time::Duration::from_secs(5))
         .unwrap();
-    std::thread::sleep(std::time::Duration::from_millis(100));
     profile.enabled = false;
     profile.revision = 2;
     service
@@ -669,7 +669,7 @@ async fn quarantine_fences_standalone_media_workers() {
         })
     };
     let worker = service.clone();
-    let (conflicting, scoped) = tokio::task::spawn_blocking(move || {
+    let (conflicting, scoped, missing_witness) = tokio::task::spawn_blocking(move || {
         let owner = worker.owner();
         let mut scoped = owner.clone();
         scoped.profile = Some("absent-mirror-profile".into());
@@ -681,12 +681,26 @@ async fn quarantine_fences_standalone_media_workers() {
                 CancellationToken::new(),
             )
         };
-        (attempt(&owner, true), attempt(&scoped, false))
+        let missing_witness = worker.component_capabilities(
+            "capabilities.refresh",
+            json!({"h264_mirror_pair":{
+                "cpu":{"id":"0f7a2652-bcbe-4fa9-afbf-1a87524d85a4","sha256":"a".repeat(64)},
+                "nvidia":{"id":"44884fd8-00fc-44fe-bc8c-8c0844c26657","sha256":"b".repeat(64)}
+            }}),
+            &owner,
+            CancellationToken::new(),
+        );
+        (
+            attempt(&owner, true),
+            attempt(&scoped, false),
+            missing_witness,
+        )
     })
     .await
     .unwrap();
     assert_eq!(conflicting.unwrap_err().code, "VALIDATION_ERROR");
     assert_eq!(scoped.unwrap_err().code, "PERMISSION_DENIED");
+    assert_eq!(missing_witness.unwrap_err().code, "VALIDATION_ERROR");
 
     let error = launch_refresh().await.unwrap().unwrap_err();
     assert_eq!(error.code, "PROCESS_LAUNCH_FAILED", "{error:?}");

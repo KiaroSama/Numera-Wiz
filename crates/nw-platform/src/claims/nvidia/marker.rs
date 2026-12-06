@@ -79,33 +79,52 @@ impl MarkerFailure {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CleanupWait {
+    Deferred,
+    Attached,
+}
+
 impl NvidiaReservation {
     pub(super) fn remove_verified_marker(self) -> Result<Scope> {
-        self.remove_marker_with(remove_original)
+        self.remove_marker_with_check(CleanupWait::Deferred, Self::marker_object, remove_original)
     }
 
+    /// Keep marker proof on the same cleanup worker that owns the settled run.
+    pub(super) fn settle_verified_marker(self) -> Result<Scope> {
+        self.remove_marker_with_check(CleanupWait::Attached, Self::marker_object, remove_original)
+    }
+
+    #[cfg(test)]
     pub(super) fn remove_marker_with(
         self,
         remove: impl FnMut(&Path, &NativeObjectIdentity, &str) -> Result<()> + Send + 'static,
     ) -> Result<Scope> {
-        self.remove_marker_with_check(Self::marker_object, remove)
+        self.remove_marker_with_check(CleanupWait::Deferred, Self::marker_object, remove)
     }
 
     fn remove_marker_with_check(
         self,
+        wait: CleanupWait,
         mut verify: impl FnMut(&Self) -> MarkerResult<NativeObjectIdentity> + Send + 'static,
         mut remove: impl FnMut(&Path, &NativeObjectIdentity, &str) -> Result<()> + Send + 'static,
     ) -> Result<Scope> {
         let digest = hex::encode(Sha256::digest(&self.record));
         for attempt in 1..=MARKER_REMOVAL_ATTEMPTS {
             match self.verified_removal(&digest, &mut verify, &mut remove) {
-                Ok(object) => return self.confirm_deletion(object),
+                Ok(object) => return self.confirm_deletion(object, wait),
                 Err(cause @ MarkerFailure::Rejected(_)) => return Err(cause.uncertain()),
                 Err(cause) if attempt == MARKER_REMOVAL_ATTEMPTS => {
                     if cause.can_defer() {
+                        if wait == CleanupWait::Attached {
+                            return self.retry_retained_deletion(&digest, wait, verify, remove);
+                        }
                         let owner = self.cleanup_owner();
                         owner.defer(move || {
-                            report(self.retry_retained_deletion(&digest, verify, remove))
+                            report(
+                                self.retry_retained_deletion(&digest, wait, verify, remove)
+                                    .map(drop),
+                            )
                         });
                     }
                     return Err(cause.uncertain());
@@ -119,13 +138,14 @@ impl NvidiaReservation {
     fn retry_retained_deletion(
         self,
         digest: &str,
+        wait: CleanupWait,
         mut verify: impl FnMut(&Self) -> MarkerResult<NativeObjectIdentity>,
         mut remove: impl FnMut(&Path, &NativeObjectIdentity, &str) -> Result<()>,
-    ) -> Result<()> {
+    ) -> Result<Scope> {
         let mut unresolved_checks = 0;
         loop {
             match self.verified_removal(digest, &mut verify, &mut remove) {
-                Ok(object) => return self.confirm_deletion(object).map(drop),
+                Ok(object) => return self.confirm_deletion(object, wait),
                 Err(MarkerFailure::Verification(cause) | MarkerFailure::Removal(cause))
                     if cause.retryable => {}
                 Err(MarkerFailure::Verification(cause)) => {
@@ -158,26 +178,29 @@ impl NvidiaReservation {
         self.directory
             .revalidate()
             .map_err(MarkerFailure::verification)?;
-        self.stamp
-            .revalidate()
-            .map_err(MarkerFailure::verification)?;
         security::verify_private_file(&self.marker, MAX_RECORD_BYTES)
             .map_err(MarkerFailure::verification)?;
-        let mut record = Vec::with_capacity(self.record.len());
-        fs::OpenOptions::new()
+        let file = fs::OpenOptions::new()
             .read(true)
             .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
             .security_qos_flags(0)
             .open(&self.marker)
-            .and_then(|file| file.take(MAX_RECORD_BYTES + 1).read_to_end(&mut record))
-            .map_err(|error| {
-                let cause = marker_delete_error(error);
-                if cause.retryable {
-                    MarkerFailure::Verification(cause)
-                } else {
-                    MarkerFailure::Rejected(cause)
-                }
-            })?;
+            .map_err(observe_failure)?;
+        let current = SourceStamp::capture_open_resolved(
+            &self.marker,
+            file.try_clone().map_err(observe_failure)?,
+        )
+        .map_err(MarkerFailure::verification)?;
+        let object = current
+            .object_identity()
+            .map_err(MarkerFailure::verification)?;
+        if object != self.object {
+            return Err(replacement());
+        }
+        let mut record = Vec::with_capacity(self.record.len());
+        file.take(MAX_RECORD_BYTES + 1)
+            .read_to_end(&mut record)
+            .map_err(observe_failure)?;
         if record != self.record {
             return Err(MarkerFailure::Rejected(uncertain(
                 "NVIDIA reservation record changed before removal",
@@ -186,17 +209,14 @@ impl NvidiaReservation {
         self.stamp
             .revalidate()
             .map_err(MarkerFailure::verification)?;
-        let object = self
-            .stamp
-            .object_identity()
-            .map_err(MarkerFailure::verification)?;
+        current.revalidate().map_err(MarkerFailure::verification)?;
         self.directory
             .revalidate()
             .map_err(MarkerFailure::verification)?;
         Ok(object)
     }
 
-    fn confirm_deletion(self, object: NativeObjectIdentity) -> Result<Scope> {
+    fn confirm_deletion(self, object: NativeObjectIdentity, wait: CleanupWait) -> Result<Scope> {
         let Self {
             directory,
             marker,
@@ -211,42 +231,77 @@ impl NvidiaReservation {
         let cause = match absent(&directory, &marker, &object) {
             Ok(true) => return Ok(scope),
             Ok(false) => uncertain("NVIDIA reservation marker remains after verified deletion"),
-            Err(cause) => cause,
+            Err(cause @ MarkerFailure::Rejected(_)) => return Err(cause.uncertain()),
+            Err(cause) => cause.uncertain(),
         };
+        if wait == CleanupWait::Attached {
+            wait_until_missing(&directory, &marker, &object)?;
+            return Ok(scope);
+        }
         cleanup.defer(move || {
-            wait_until_missing(&directory, &marker, &object);
+            let result = wait_until_missing(&directory, &marker, &object);
             drop(guard);
-            report(Ok(()));
+            report(result);
         });
         Err(cause)
     }
+}
+
+fn observe_failure(error: io::Error) -> MarkerFailure {
+    let cause = marker_delete_error(error);
+    if cause.retryable {
+        MarkerFailure::Verification(cause)
+    } else {
+        MarkerFailure::Rejected(cause)
+    }
+}
+
+fn replacement() -> MarkerFailure {
+    MarkerFailure::Rejected(uncertain("NVIDIA reservation marker identity changed"))
 }
 
 fn absent(
     directory: &DirectoryStamp,
     marker: &Path,
     object: &NativeObjectIdentity,
-) -> Result<bool> {
-    directory.revalidate().map_err(uncertain)?;
+) -> MarkerResult<bool> {
+    directory
+        .revalidate()
+        .map_err(MarkerFailure::verification)?;
     match marker.symlink_metadata() {
         Err(cause) if cause.kind() == io::ErrorKind::NotFound => Ok(true),
         Err(cause) if cause.kind() == io::ErrorKind::PermissionDenied => Ok(false),
-        Err(cause) => Err(uncertain(cause)),
+        Err(cause) => Err(MarkerFailure::Verification(marker_delete_error(cause))),
+        Ok(metadata) if !metadata.is_file() || metadata.file_type().is_symlink() => {
+            Err(replacement())
+        }
         Ok(_) => {
-            let current = SourceStamp::capture_resolved(marker).map_err(uncertain)?;
-            current.require_object(object).map_err(uncertain)?;
+            let current =
+                SourceStamp::capture_resolved(marker).map_err(MarkerFailure::verification)?;
+            let current = current
+                .object_identity()
+                .map_err(MarkerFailure::verification)?;
+            if &current != object {
+                return Err(replacement());
+            }
             Ok(false)
         }
     }
 }
 
-fn wait_until_missing(directory: &DirectoryStamp, marker: &Path, object: &NativeObjectIdentity) {
+fn wait_until_missing(
+    directory: &DirectoryStamp,
+    marker: &Path,
+    object: &NativeObjectIdentity,
+) -> Result<()> {
     let mut reported = false;
     loop {
         match absent(directory, marker, object) {
-            Ok(true) => return,
+            Ok(true) => return Ok(()),
+            Err(cause @ MarkerFailure::Rejected(_)) => return Err(cause.uncertain()),
             Err(cause) if !reported => {
-                tracing::error!(code=%cause.code, "Retaining NVIDIA reservation because deletion remains unconfirmed");
+                let error = cause.uncertain();
+                tracing::error!(code=%error.code, "Retaining NVIDIA reservation because deletion remains unconfirmed");
                 reported = true;
             }
             Ok(false) | Err(_) => {}
@@ -300,6 +355,7 @@ pub(super) fn exercise_deferred_marker_retry(
         let deletions = removed.clone();
         let (release, resume) = mpsc::channel();
         let outcome = claim.remove_marker_with_check(
+            CleanupWait::Deferred,
             move |claim| {
                 let index = owned.fetch_add(1, Ordering::AcqRel);
                 if index == MARKER_REMOVAL_ATTEMPTS {

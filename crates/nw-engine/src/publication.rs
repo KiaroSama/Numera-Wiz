@@ -125,16 +125,17 @@ pub fn expected_file_time_stage(
 
 pub(super) async fn prepare_staging(
     plan: &Plan,
-    job_id: &str,
+    job_id: Option<&str>,
     observer: &Observer,
 ) -> Result<tempfile::NamedTempFile> {
     let parent_stamp = output_parent_stamp(plan)?;
     let rights = nw_domain::plans::validate_requirements(plan)?;
-    if rights.output_create.reviewed_replacement.is_some() {
-        prepare_staging_in_parent(Path::new(&plan.output), parent_stamp, job_id, observer).await
+    let output = if rights.output_create.reviewed_replacement.is_some() {
+        PathBuf::from(&plan.output)
     } else {
-        prepare_owned_staging(&plan.output, parent_stamp, job_id, observer).await
-    }
+        files::revalidate_output(&plan.output)?
+    };
+    prepare_staging_in_parent(&output, parent_stamp, job_id, observer).await
 }
 
 pub(super) struct ChapterSidecar {
@@ -222,13 +223,13 @@ pub(super) async fn prepare_owned_staging(
     observer: &Observer,
 ) -> Result<tempfile::NamedTempFile> {
     let output = files::revalidate_output(output_path)?;
-    prepare_staging_in_parent(&output, parent_stamp, job_id, observer).await
+    prepare_staging_in_parent(&output, parent_stamp, Some(job_id), observer).await
 }
 
 async fn prepare_staging_in_parent(
     output: &Path,
     parent_stamp: files::DirectoryStamp,
-    job_id: &str,
+    job_id: Option<&str>,
     observer: &Observer,
 ) -> Result<tempfile::NamedTempFile> {
     let parent = output
@@ -239,12 +240,13 @@ async fn prepare_staging_in_parent(
     let payload = directory.join("payload.mkv");
     observer(ExecutionEvent::StagingIntent(
         nw_domain::records::StagingIntent {
-            job_id: job_id.into(),
+            job_id: job_id.unwrap_or("untracked").into(),
             directory: files::path_text(&directory)?,
             payload: files::path_text(&payload)?,
         },
     ))
     .await?;
+    let standalone = job_id.is_none();
     blocking(move || {
         // The unpredictable workspace is journaled before any directory/file is created.
         parent_stamp.revalidate()?;
@@ -259,12 +261,17 @@ async fn prepare_staging_in_parent(
         std::fs::File::open(directory.parent().expect("Staging parent"))
             .and_then(|file| file.sync_all())
             .map_err(io_error)?;
-        let file = tempfile::Builder::new()
-            .prefix("payload")
-            .rand_bytes(0)
-            .suffix(".mkv")
-            .tempfile_in(&directory)
-            .map_err(io_error)?;
+        let mut builder = tempfile::Builder::new();
+        builder.prefix("payload").rand_bytes(0).suffix(".mkv");
+        let file = if standalone {
+            nw_platform::publication::RetainedStaging::create_standalone_file(
+                &mut builder,
+                &directory,
+            )
+        } else {
+            builder.tempfile_in(&directory)
+        }
+        .map_err(io_error)?;
         if file.path() != payload {
             return Err(DomainError::new(
                 "TARGET_CHANGED",

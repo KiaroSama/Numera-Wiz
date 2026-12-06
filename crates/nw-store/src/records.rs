@@ -1,6 +1,7 @@
 //! Bounded records, replay-first acceptance and atomic execution journals.
 mod batch_records;
 mod internal_batch;
+mod legacy_acceptance;
 pub(crate) mod legacy_cancel;
 mod legacy_fence;
 pub use legacy_fence::ReviewedReplacementFence;
@@ -10,11 +11,9 @@ pub(crate) mod legacy_rollback;
 use super::*;
 use nw_domain::{
     access::{AccessProfile, ExecutionAuthorization, ObjectAction, ObjectKind, Publication},
-    commands::SubmitInput,
     records::{FileIdentity, JobState, Plan},
 };
 use serde_json::Value;
-use tokio_util::sync::CancellationToken;
 
 const GENERATION_RECORD_LIMIT: u64 = 49_000;
 const PUBLICATION_RECORD_LIMIT: usize = 4096;
@@ -443,74 +442,6 @@ impl Store {
                     .map_err(storage)?;
             }
             Ok(result)
-        })
-    }
-    /// Accept a reviewed legacy job and its execution authorization against the transaction clock.
-    pub fn accept_legacy_job_with_clock(
-        &self,
-        request: &Request,
-        job: &Job,
-        authorization: &ExecutionAuthorization,
-        cancellation: &CancellationToken,
-        clock: impl FnOnce() -> Result<u64>,
-    ) -> Result<Response> {
-        if request.command.id != "jobs.submit" {
-            return Err(DomainError::new(
-                "VALIDATION_ERROR",
-                "This acceptance primitive owns jobs.submit only",
-            ));
-        }
-        let principal = &authorization.principal;
-        self.commit_composed_with_clock(principal, request, clock, |table, now| {
-            if cancellation.is_cancelled() {
-                return Err(DomainError::new(
-                    "CANCELLED",
-                    "Request cancelled before fresh acceptance",
-                ));
-            }
-            if job.plan.expires_at.parse::<u64>().unwrap_or(0) <= now {
-                return Err(DomainError::new(
-                    "INVALID_PLAN",
-                    "Reviewed plan expired before durable acceptance",
-                ));
-            }
-            let input: SubmitInput = nw_domain::commands::parse(request.params.clone())?;
-            if job.creator != *principal
-                || job.state != JobState::Queued
-                || job.plan.id != input.plan_id
-                || job.plan.hash != input.plan_hash
-                || job.id.is_empty()
-                || job.id.len() > 128
-                || !job
-                    .id
-                    .bytes()
-                    .all(|byte| byte.is_ascii_alphanumeric() || b"-_".contains(&byte))
-            {
-                return Err(DomainError::new(
-                    "INVALID_ACCEPTANCE",
-                    "New job must match the accepting principal and frozen queued plan",
-                ));
-            }
-            crate::media_execution::reserve_queue_room(table, 1, 0)?;
-            for (record_key, bytes) in [
-                (format!("job/{}", job.id), encode(job)?),
-                (format!("job-auth/{}", job.id), encode(authorization)?),
-            ] {
-                if table.get(record_key.as_str()).map_err(storage)?.is_some() {
-                    return Err(DomainError::new(
-                        "OBJECT_CONFLICT",
-                        "Job identity already exists",
-                    ));
-                }
-                record_quota(table, &record_key)?;
-                table
-                    .insert(record_key.as_str(), bytes.as_slice())
-                    .map_err(storage)?;
-            }
-            legacy_reservation::reserve(table, self.root_id(), job)?;
-            legacy_cancel::reserve(table, self.root_id(), job)?;
-            legacy_reservation::preserve_earlier_headroom(table, self.root_id())?;
-            Ok(serde_json::json!({"job_id":job.id,"state":"queued"}))
         })
     }
     /// The same replay/clock/receipt transaction kernel serves ordinary and composed mutations.

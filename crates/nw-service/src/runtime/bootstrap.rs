@@ -235,6 +235,8 @@ impl Service {
             #[cfg(test)]
             preflight_hook: Mutex::new(None),
             #[cfg(test)]
+            request_mutation_wait_hook: Mutex::new(None),
+            #[cfg(test)]
             catalog_hook: Mutex::new(None),
         });
         drop(state_stage);

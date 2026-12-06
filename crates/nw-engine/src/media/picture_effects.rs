@@ -7,7 +7,7 @@ pub(super) mod generated_alpha;
 mod minimax;
 mod monochrome;
 
-use super::{Listing, identities, listing};
+use super::{Listing, identities, listing_with_time};
 use crate::{Engine, blocking};
 use nw_domain::{
     DomainError, Result,
@@ -359,7 +359,7 @@ impl Engine {
         required: BTreeSet<&str>,
         cancel: CancellationToken,
     ) -> Result<()> {
-        self.require_composition_filters(required, false, cancel)
+        self.require_composition_filters(required, false, cancel, None)
             .await
     }
 
@@ -368,11 +368,13 @@ impl Engine {
         required_picture: BTreeSet<&str>,
         require_volume: bool,
         cancel: CancellationToken,
+        remaining: Option<&(dyn Fn() -> Result<Duration> + Sync)>,
     ) -> Result<()> {
         if required_picture.is_empty() && !require_volume {
             return Ok(());
         }
-        let available = listing(self, "-filters", Listing::Filters, cancel).await?;
+        let available =
+            listing_with_time(self, "-filters", Listing::Filters, cancel, remaining).await?;
         if require_volume && !available.contains("volume") {
             return Err(DomainError::new(
                 "COMPONENT_UNAVAILABLE",

@@ -311,18 +311,20 @@ impl Service {
     pub fn advance_origin(&self, origin: &str) -> Result<()> {
         let mut credentials = self.credentials.lock().map_err(|_| lock_error())?;
         let mut generations = self.origins.lock().map_err(|_| lock_error())?;
-        if generations.len() >= 128 && !generations.contains_key(origin) {
-            return Err(DomainError::new(
-                "RESOURCE_LIMIT",
-                "Public audience transition quota reached; restart after work drains",
-            ));
-        }
-        let generation = generations.entry(origin.into()).or_default();
-        *generation = generation
-            .checked_add(1)
-            .ok_or_else(|| DomainError::new("RESOURCE_LIMIT", "Audience generation exhausted"))?;
-        *credentials = Arc::new(());
-        Ok(())
+        update_origin(origin, &mut credentials, &mut generations)
+    }
+
+    /// Advance an unpublished listener's audience from bounded blocking work.
+    pub fn advance_origin_before(
+        &self,
+        origin: &str,
+        cancel: &CancellationToken,
+        expires: Instant,
+    ) -> Result<()> {
+        let mut credentials = lock_origin_before(&self.credentials, cancel, expires)?;
+        let mut generations = lock_origin_before(&self.origins, cancel, expires)?;
+        check_origin_startup(cancel, expires)?;
+        update_origin(origin, &mut credentials, &mut generations)
     }
     pub fn credential(&self, name: &str) -> Result<String> {
         self.credential_for_origin(name, None)
@@ -420,4 +422,56 @@ impl Service {
         }
         Ok((token, context))
     }
+}
+
+fn check_origin_startup(cancel: &CancellationToken, expires: Instant) -> Result<()> {
+    if Instant::now() >= expires {
+        return Err(DomainError::new(
+            "REQUEST_TIMEOUT",
+            "Bounded request deadline exceeded",
+        ));
+    }
+    if cancel.is_cancelled() {
+        return Err(DomainError::new(
+            "CANCELLED",
+            "Public listener startup stopped",
+        ));
+    }
+    Ok(())
+}
+
+fn lock_origin_before<'a, T>(
+    mutex: &'a Mutex<T>,
+    cancel: &CancellationToken,
+    expires: Instant,
+) -> Result<std::sync::MutexGuard<'a, T>> {
+    loop {
+        check_origin_startup(cancel, expires)?;
+        match mutex.try_lock() {
+            Ok(guard) => return Ok(guard),
+            Err(TryLockError::Poisoned(_)) => return Err(lock_error()),
+            Err(TryLockError::WouldBlock) => {
+                std::thread::sleep(std::time::Duration::from_millis(5))
+            }
+        }
+    }
+}
+
+fn update_origin(
+    origin: &str,
+    credentials: &mut Arc<()>,
+    generations: &mut HashMap<String, u64>,
+) -> Result<()> {
+    if generations.len() >= 128 && !generations.contains_key(origin) {
+        return Err(DomainError::new(
+            "RESOURCE_LIMIT",
+            "Public audience transition quota reached; restart after work drains",
+        ));
+    }
+    let generation = generations.entry(origin.into()).or_default();
+    *generation = generation
+        .checked_add(1)
+        .ok_or_else(|| DomainError::new("RESOURCE_LIMIT", "Audience generation exhausted"))?;
+    *credentials = Arc::new(());
+    Ok(())
 }

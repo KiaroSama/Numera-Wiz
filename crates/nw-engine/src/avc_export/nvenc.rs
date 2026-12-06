@@ -166,7 +166,8 @@ impl NvencFrameLayout {
 
 fn admit_decode_raster(original: &Value) -> Result<()> {
     let raster = raster(original)?;
-    // The bundled decoder checks the native frame buffer before resize or crop.
+    // FFmpeg ff_get_buffer checks aligned visible width and visible height.
+    // Cropped H.264 can have a taller coded frame without increasing this cap.
     let aligned_width = raster.width.next_multiple_of(MAX_DECODER_WIDTH_ALIGNMENT);
     if aligned_width * raster.height > MAX_NVENC_DECODE_PIXELS {
         return Err(DomainError::new(

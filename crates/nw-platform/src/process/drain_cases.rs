@@ -277,6 +277,119 @@ async fn captured_output_stops_at_the_first_excess_byte() {
     assert_eq!(failure.code, "RESOURCE_LIMIT");
 }
 
+struct PanickingWriter {
+    pid: PidLine,
+    observed: Option<oneshot::Sender<i32>>,
+}
+
+impl AsyncChunkSink for PanickingWriter {
+    fn write<'a>(&'a mut self, bytes: &'a [u8]) -> SinkFuture<'a> {
+        Box::pin(async move {
+            if let Some(pid) = self.pid.feed(bytes) {
+                self.observed.take().unwrap().send(pid).unwrap();
+                panic!("Controlled async stdout failure");
+            }
+            Ok(())
+        })
+    }
+
+    fn finish(&mut self) -> SinkFuture<'_> {
+        Box::pin(async { panic!("The live fixture must fail before stdout EOF") })
+    }
+}
+
+fn held_emitter() -> (PathBuf, Vec<String>) {
+    (
+        PathBuf::from("/bin/sh"),
+        vec!["-c".into(), r#"printf '%s\n' "$$"; kill -STOP "$$""#.into()],
+    )
+}
+
+fn assert_reaped(pid: i32) {
+    assert!(matches!(
+        waitid(
+            WaitId::Pid(Pid::from_raw(pid).unwrap()),
+            WaitIdOptions::EXITED | WaitIdOptions::NOHANG
+        ),
+        Err(rustix::io::Errno::CHILD)
+    ));
+}
+
+async fn stdout_panic_stops_held_producer() {
+    let (program, args) = held_emitter();
+    let (report, observed) = oneshot::channel();
+    let result = tokio::time::timeout(
+        Duration::from_secs(3),
+        run_with_stdin(
+            &program,
+            &args,
+            None,
+            CaptureLimits::standard(0),
+            Stdio::null().into(),
+            Some(StreamedOutput {
+                max_bytes: 64,
+                consumer: StreamConsumer::Asynchronous(Box::new(PanickingWriter {
+                    pid: PidLine::default(),
+                    observed: Some(report),
+                })),
+            }),
+            CancellationToken::new(),
+        ),
+    )
+    .await
+    .expect("A reader panic must stop the deadline-disabled producer")
+    .unwrap_err();
+    assert_eq!(result.code, "PROCESS_CAPTURE_FAILED");
+    assert_reaped(observed.await.unwrap());
+}
+
+async fn stderr_failure_stops_held_producer() {
+    use tokio::io::{AsyncBufReadExt, BufReader};
+    let (program, args) = held_emitter();
+    let cancel = CancellationToken::new();
+    let mut child =
+        super::launch_admission::spawn_owned(&program, &args, Stdio::null().into(), None, &cancel)
+            .await
+            .unwrap();
+    let pid = child.id().unwrap();
+    let mut stdout = BufReader::new(child.stdout().take().unwrap());
+    let mut line = String::new();
+    tokio::time::timeout(Duration::from_secs(2), stdout.read_line(&mut line))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(line, format!("{pid}\n"));
+    let stderr = child.stderr().take().unwrap();
+    let output_failed = CancellationToken::new();
+    let out = super::monitored_reader(super::capture_stdout(stdout, 64), output_failed.clone());
+    let err = super::monitored_reader(
+        async move {
+            drop(stderr);
+            Err::<super::settlement::Capture, _>(std::io::Error::other(
+                "Controlled stderr read failure",
+            ))
+        },
+        output_failed.clone(),
+    );
+    let result = tokio::time::timeout(
+        Duration::from_secs(3),
+        super::settlement::complete(
+            child.as_mut(),
+            async { tokio::join!(out, err) },
+            None,
+            &cancel,
+            &cancel.child_token(),
+            &output_failed,
+        ),
+    )
+    .await
+    .expect("The stderr failure must stop the deadline-disabled producer")
+    .unwrap_err();
+    assert_eq!(result.code, "PROCESS_CAPTURE_FAILED");
+    assert!(result.message.contains("Controlled stderr read failure"));
+    assert_reaped(i32::try_from(pid).unwrap());
+}
+
 async fn synchronous_callback_stays_owned_after_native_stop(expected: &str) {
     let overrun = expected == "RESOURCE_LIMIT";
     let temporary = tempfile::tempdir().unwrap();
@@ -415,6 +528,8 @@ pub(super) fn run_cases() {
             assert_eq!(fragmented.feed(b"345"), None);
             assert_eq!(fragmented.feed(b"\n"), Some(12345));
             captured_output_stops_at_the_first_excess_byte().await;
+            stdout_panic_stops_held_producer().await;
+            stderr_failure_stops_held_producer().await;
             launch_deadline_while_owner_gate_is_busy().await;
             for failure in ["PROCESS_TIMEOUT", "RESOURCE_LIMIT"] {
                 synchronous_callback_stays_owned_after_native_stop(failure).await;

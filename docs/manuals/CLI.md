@@ -197,6 +197,23 @@ artifact, driver, device and component identities, presentation clock and
 decoded samples. It returns `h264_mirror_receipt` with the observed job and
 measurement. Request a fresh observation each time you need it.
 
+To compare two retained verified mirror reviews, use
+`media capabilities refresh --h264-mirror-job JOB_ID --h264-mirror-pair pair.json`.
+Use a completed **Verified NVIDIA mirror** job as the witness. Review both
+routes for the same registered clip and new destination, then put their exact
+references in the file.
+
+```json
+{
+  "cpu": {"id":"<CPU plan UUID>","sha256":"<CPU plan SHA-256>"},
+  "nvidia": {"id":"<NVIDIA plan UUID>","sha256":"<NVIDIA plan SHA-256>"}
+}
+```
+
+The result includes both plan references, the earlier review expiry and one
+pair SHA-256 under `h264_mirror_receipt.pair_review`. This command reviews
+the pair. Submitting an individual plan uses the normal job command.
+
 Use `media capabilities refresh` to populate the owner process cache. The
 fingerprint incorporates the operating system, architecture and both executable
 digests. A forced refresh reads fresh lists and runs the fixed software check.

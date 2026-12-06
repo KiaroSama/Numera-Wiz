@@ -1,7 +1,9 @@
 #[cfg(all(windows, target_arch = "x86_64"))]
 mod windows_snapshot;
 use super::unavailable;
-use crate::{Engine, ExecutionEvent, Observer, admission, blocking};
+use crate::{
+    Engine, ExecutionEvent, Observer, admission, blocking, intake::metadata_probe_arguments,
+};
 #[cfg(all(windows, target_arch = "x86_64"))]
 use nw_domain::avc_export::{ComputePolicy, NvencProfile, VerifiedQualityObjective};
 use nw_domain::{
@@ -172,14 +174,9 @@ impl ClipReader<'_> {
                     .await;
             }
         };
-        let verified_tool = tool.clone();
         let token = self.cancel.clone();
         let file = stamp.try_clone_file()?;
-        let admitted = blocking(move || {
-            files::revalidate(&verified_tool, &token)?;
-            admission::from_file(file, &token)
-        })
-        .await?;
+        let admitted = blocking(move || admission::from_file(file, &token)).await?;
         if admitted.demuxer != "matroska" || stamp.byte_len()? > MEDIA_BYTES {
             return Err(failed(
                 "The verified mirror needs a bounded held Matroska input",
@@ -187,8 +184,8 @@ impl ClipReader<'_> {
         }
         let ticket = self.engine.process_budget.acquire(self.cancel).await?;
         let result = ticket.finish(
-            process::run_readonly_with_policy(
-                Path::new(&tool.path),
+            process::run_verified_readonly_with_policy(
+                tool,
                 arguments,
                 deadline,
                 limit,
@@ -365,8 +362,8 @@ pub fn expected_verified_gpu_mirror_stages(plan: &Plan) -> Result<[Vec<String>; 
     Ok([
         command(&plan.ffprobe, clock_arguments(settings.video_stream)),
         command(&plan.ffprobe, clock_arguments(0)),
-        command(&plan.ffmpeg, pixel_arguments(settings.video_stream)),
-        command(&plan.ffmpeg, pixel_arguments(0)),
+        command(&plan.ffmpeg, pixels_arguments(settings.video_stream)),
+        command(&plan.ffmpeg, pixels_arguments(0)),
     ])
 }
 
@@ -416,6 +413,35 @@ pub(crate) struct StagedMirror {
     snapshot: Option<Arc<Snapshot>>,
 }
 
+async fn probe_held_mirror(
+    engine: &Engine,
+    input: admission::Input,
+    deadline: DeadlinePolicy,
+    cancel: CancellationToken,
+) -> Result<MediaProbe> {
+    if input.demuxer != "matroska" {
+        return Err(failed("The verified mirror requires a held Matroska input"));
+    }
+    let args = metadata_probe_arguments(input.demuxer);
+    let ticket = engine.process_budget.acquire(&cancel).await?;
+    let result = ticket.finish(
+        process::run_verified_readonly_with_policy(
+            &engine.ffprobe,
+            &args,
+            deadline,
+            4 * 1024 * 1024,
+            input.file,
+            cancel,
+        )
+        .await,
+    )?;
+    let value = serde_json::from_slice(&result.stdout)
+        .map_err(|_| failed("Verified mirror metadata report is incomplete"))?;
+    let mut probe = crate::parse_probe(value)?;
+    probe.probe_timeout = Some(deadline);
+    Ok(probe)
+}
+
 pub(crate) async fn probe_staging(
     engine: &Engine,
     plan: &Plan,
@@ -457,7 +483,7 @@ pub(crate) async fn probe_staging(
     let held = stamp.try_clone_file()?;
     let token = cancel.clone();
     let input = blocking(move || admission::from_file(held, &token)).await?;
-    let probe = engine.probe_input(input, deadline, cancel.clone()).await?;
+    let probe = probe_held_mirror(engine, input, deadline, cancel.clone()).await?;
     Ok((
         probe,
         StagedMirror {
@@ -590,18 +616,14 @@ impl Engine {
         let limits = plan.execution_limits.clone().unwrap_or_default();
         let probe_deadline = deadline(limits.probe);
         let mut asset = plan.source.clone();
-        asset.probe = self
-            .probe_input(input, probe_deadline, cancel.clone())
-            .await?;
+        asset.probe = probe_held_mirror(self, input, probe_deadline, cancel.clone()).await?;
         admit(&asset, super::stream(&asset.probe, original.video_stream)?)?;
 
         let output = output.stamp();
         let held = output.try_clone_file()?;
         let token = cancel.clone();
         let input = blocking(move || admission::from_file(held, &token)).await?;
-        let observed = self
-            .probe_input(input, probe_deadline, cancel.clone())
-            .await?;
+        let observed = probe_held_mirror(self, input, probe_deadline, cancel.clone()).await?;
         let observer: Observer = std::sync::Arc::new(|_| Box::pin(async { Ok(()) }));
         let receipt = measure(
             self,

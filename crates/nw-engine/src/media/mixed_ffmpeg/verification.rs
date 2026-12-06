@@ -206,7 +206,8 @@ impl Engine {
         identities(self, cancel.clone()).await?;
         let hash_cancel = cancel.clone();
         let (file, candidate, identity) = blocking(move || {
-            file.as_file().sync_all().map_err(files::io_error)?;
+            // The joined render can be read from its held file without a durability flush.
+            // The retained proof and final link each sync before inserting their names.
             let candidate = SourceStamp::capture_open_resolved(
                 file.path(),
                 file.as_file().try_clone().map_err(files::io_error)?,

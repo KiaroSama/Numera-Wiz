@@ -1,4 +1,8 @@
 //! Inspect component declarations and exercise fixed encode/decode paths.
+mod cache;
+pub(super) use cache::ComponentCapabilities;
+#[cfg(test)]
+pub(super) use cache::verify_cancelled_identity_keeps_worker_charged;
 #[cfg(all(windows, target_arch = "x86_64"))]
 mod nvidia;
 use crate::{Engine, blocking, media};
@@ -15,8 +19,10 @@ use nw_platform::{files::io_error, process};
 use std::{
     io::{Seek, Write},
     path::Path,
+    sync::Arc,
     time::Duration,
 };
+use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
 #[derive(Clone, Copy)]
@@ -62,15 +68,23 @@ fn declared_license(notice: &str) -> Option<BuildLicense> {
     }
 }
 
+fn refresh_timeout() -> DomainError {
+    DomainError::new(
+        "PROCESS_TIMEOUT",
+        "Capability refresh exceeded its 15-second budget",
+    )
+}
+
 impl Engine {
     pub async fn inspect_capabilities(
         &self,
         cancel: CancellationToken,
     ) -> Result<CapabilityReport> {
+        self.capability_identities(&cancel).await?;
         let cache = self.lock_capabilities(&cancel).await?;
-        media::identities(self, cancel).await?;
         let current = self.empty_capability_report();
         Ok(cache
+            .report
             .as_ref()
             .filter(|report| report.fingerprint == current.fingerprint)
             .cloned()
@@ -100,17 +114,20 @@ impl Engine {
         cancel: CancellationToken,
     ) -> Result<CapabilityReport> {
         let phase = cancel.child_token();
-        let refresh = self.observe_capabilities(force, phase.clone());
+        let deadline = Instant::now() + Duration::from_secs(15);
+        let refresh = self.observe_capabilities(force, phase.clone(), deadline);
         tokio::pin!(refresh);
         tokio::select! {
-            result = &mut refresh => result,
-            () = tokio::time::sleep(Duration::from_secs(15)) => {
+            biased;
+            () = tokio::time::sleep_until(deadline) => {
                 phase.cancel();
+                // Keep process supervision alive until its native children settle.
                 match refresh.await {
                     Err(error) if error.code != "CANCELLED" => Err(error),
-                    _ => Err(DomainError::new("PROCESS_TIMEOUT", "Capability refresh exceeded its 15-second budget")),
+                    _ => Err(refresh_timeout()),
                 }
             }
+            result = &mut refresh => result,
         }
     }
 
@@ -118,15 +135,24 @@ impl Engine {
         &self,
         force: bool,
         cancel: CancellationToken,
+        deadline: Instant,
     ) -> Result<CapabilityReport> {
-        let mut cache = self.lock_capabilities(&cancel).await?;
-        media::identities(self, cancel.clone()).await?;
+        let _refresh = tokio::select! {
+            biased;
+            () = cancel.cancelled() => return Err(cache::cancelled()),
+            guard = self.component_capabilities.refresh.lock() => guard,
+        };
+        let epoch = self.lock_capabilities(&cancel).await?.epoch.clone();
+        self.capability_identities(&cancel).await?;
         let mut report = self.empty_capability_report();
-        if !force
-            && let Some(cached) = cache.as_ref()
-            && cached.fingerprint == report.fingerprint
         {
-            return Ok(cached.clone());
+            let cache = self.lock_capabilities(&cancel).await?;
+            if !force
+                && let Some(cached) = cache.report.as_ref()
+                && cached.fingerprint == report.fingerprint
+            {
+                return Ok(cached.clone());
+            }
         }
         let listing = |flag: &'static str, kind| media::listing(self, flag, kind, cancel.clone());
         let encoders = listing("-encoders", media::Listing::Codecs).await?;
@@ -161,10 +187,30 @@ impl Engine {
             sample_formats: sample_formats.into_iter().collect(),
             hardware_accelerators: hardware_accelerators.into_iter().collect(),
         });
-        media::identities(self, cancel).await?;
-        // A transient failure gives the caller evidence without poisoning later refreshes.
-        *cache = (report.cpu_round_trip != Observation::Failed).then(|| report.clone());
+        self.capability_identities(&cancel).await?;
+        let mut cache = self.lock_capabilities(&cancel).await?;
+        if Instant::now() >= deadline {
+            return Err(refresh_timeout());
+        }
+        if cancel.is_cancelled() {
+            return Err(cache::cancelled());
+        }
+        if Arc::ptr_eq(&cache.epoch, &epoch) {
+            // A transient failure gives the caller evidence without poisoning later refreshes.
+            cache.report = (report.cpu_round_trip != Observation::Failed).then(|| report.clone());
+        }
         Ok(report)
+    }
+
+    async fn capability_identities(&self, cancel: &CancellationToken) -> Result<()> {
+        let ffmpeg = self.ffmpeg.clone();
+        let ffprobe = self.ffprobe.clone();
+        let worker_cancel = cancel.clone();
+        self.component_capabilities
+            .verify_identity(cancel, move || {
+                media::revalidate_identities([&ffmpeg, &ffprobe], &worker_cancel)
+            })
+            .await
     }
 
     async fn observe_build_license(
@@ -225,7 +271,7 @@ impl Engine {
     }
 
     async fn observe_nvenc(&self, cancel: CancellationToken) -> Result<NvencObservations> {
-        media::identities(self, cancel.clone()).await?;
+        self.capability_identities(&cancel).await?;
         let encoders =
             media::listing(self, "-encoders", media::Listing::Codecs, cancel.clone()).await?;
         let mut observations = NvencObservations {
@@ -240,7 +286,7 @@ impl Engine {
                 *result = self.observe_video(probe, cancel.clone()).await?;
             }
         }
-        media::identities(self, cancel).await?;
+        self.capability_identities(&cancel).await?;
         Ok(observations)
     }
 
@@ -251,10 +297,14 @@ impl Engine {
     ) -> Result<ClearResult> {
         let mut cache = self.lock_capabilities(&cancel).await?;
         let cleared = cache
+            .report
             .as_ref()
             .is_some_and(|report| report.fingerprint == fingerprint);
         if cleared {
-            *cache = None;
+            cache.report = None;
+        }
+        if cleared || self.empty_capability_report().fingerprint == fingerprint {
+            cache.epoch = Arc::default();
         }
         Ok(ClearResult { cleared })
     }
@@ -289,11 +339,11 @@ impl Engine {
     async fn lock_capabilities(
         &self,
         cancel: &CancellationToken,
-    ) -> Result<tokio::sync::MutexGuard<'_, Option<CapabilityReport>>> {
+    ) -> Result<tokio::sync::MutexGuard<'_, cache::CacheState>> {
         tokio::select! {
             biased;
-            () = cancel.cancelled() => Err(DomainError::new("CANCELLED", "Capability request cancelled")),
-            guard = self.component_capabilities.lock() => Ok(guard),
+            () = cancel.cancelled() => Err(cache::cancelled()),
+            guard = self.component_capabilities.cache.lock() => Ok(guard),
         }
     }
 

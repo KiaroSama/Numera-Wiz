@@ -51,22 +51,25 @@ impl Service {
                 content_sha256,
                 probe_sha256,
                 stream_index,
+                media_kind,
                 source_clock,
                 ..
             } = binding
             else {
                 continue;
             };
-            let (verified, source) = match held.entry((asset_id.clone(), stream_index)) {
+            let source = match held.entry(asset_id.clone()) {
                 std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
-                std::collections::btree_map::Entry::Vacant(entry) => entry.insert(
-                    self.registered_project_source(context, &asset_id, stream_index, cancel)?,
-                ),
+                std::collections::btree_map::Entry::Vacant(entry) => {
+                    let (_, source) =
+                        self.registered_project_source(context, &asset_id, stream_index, cancel)?;
+                    entry.insert(source)
+                }
             };
             if !matches!(
-                verified,
-                SourceBinding::Registered { content_sha256: content, probe_sha256: probe, .. }
-                    if *content == content_sha256 && *probe == probe_sha256
+                registered_binding(&source.asset, stream_index)?,
+                SourceBinding::Registered { content_sha256: content, probe_sha256: probe, media_kind: kind, .. }
+                    if content == content_sha256 && probe == probe_sha256 && kind == media_kind
             ) {
                 return Err(DomainError::new(
                     "SOURCE_CHANGED",
@@ -104,7 +107,7 @@ impl Service {
             }
             observed.relative_window(range)?;
         }
-        Ok(held.into_values().map(|(_, source)| source).collect())
+        Ok(held.into_values().collect())
     }
 }
 

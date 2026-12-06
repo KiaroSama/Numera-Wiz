@@ -394,6 +394,31 @@ pub(in crate::runtime) async fn held_source_current_grants() {
         retained.source_range.end,
         nw_domain::time::Rational::new(3, 2).unwrap()
     );
+    let span = retained.source_range;
+    let checks = [7, 8].map(|index| {
+        let mut binding = registered_binding(&delayed, index).unwrap();
+        record_placement_clock(
+            &mut binding,
+            &delayed,
+            &span,
+            Some(PlaceSourceClock::AssetRelative),
+        )
+        .unwrap();
+        (binding, span)
+    });
+    let validations = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let count = validations.clone();
+    *service.preflight_hook.lock().unwrap() = Some(Arc::new(move || {
+        count.fetch_add(1, Ordering::AcqRel);
+    }));
+    let held = service
+        .prepare_window_sources(&actor, checks.into(), &cancel)
+        .unwrap();
+    *service.preflight_hook.lock().unwrap() = None;
+    assert_eq!(held.len(), 1);
+    assert_eq!(held[0].asset.id, delayed.id);
+    assert_eq!(validations.load(Ordering::Acquire), 1);
+
     linked_clock_axes(
         &service,
         &actor,

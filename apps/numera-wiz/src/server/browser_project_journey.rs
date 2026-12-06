@@ -17,8 +17,12 @@ use std::{
     time::{Duration, Instant},
 };
 
-pub(super) async fn painted_review_control(path: &Path, label: &str) -> Option<(u32, u32)> {
-    shared::painted_gaps::picture_control(path, &[label], [1115, 44, 1440, 803]).await
+pub(super) async fn painted_panel_control(
+    path: &Path,
+    label: &str,
+    bounds: [u32; 4],
+) -> Option<(u32, u32)> {
+    shared::painted_gaps::picture_control(path, &[label], bounds).await
 }
 
 pub(super) fn project_command(command: &str) -> bool {

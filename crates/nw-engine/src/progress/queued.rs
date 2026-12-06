@@ -114,6 +114,16 @@ fn worker_result(result: std::result::Result<Result<()>, JoinError>) -> Result<(
     result.map_err(|_| rejected())?
 }
 
+fn ensure_before_cutoff(stop: Instant, cancel: &CancellationToken) -> Result<()> {
+    if cancel.is_cancelled() {
+        return Err(cancelled());
+    }
+    if Instant::now() >= stop {
+        return Err(timed_out());
+    }
+    Ok(())
+}
+
 async fn cutoff(until: Instant, cancel: &CancellationToken) -> DomainError {
     tokio::select! {
         biased;
@@ -241,6 +251,7 @@ async fn supervise(
                 }
                 joined = &mut callback => {
                     worker_result(joined)?;
+                    ensure_before_cutoff(stop, &cancel)?;
                     Ok(output)
                 }
             }
@@ -262,12 +273,7 @@ async fn supervise(
                             if outcome.as_ref().is_err_and(process_lifetime_uncertain) {
                                 return outcome;
                             }
-                            if cancel.is_cancelled() {
-                                return Err(cancelled());
-                            }
-                            if Instant::now() >= stop {
-                                return Err(timed_out());
-                            }
+                            ensure_before_cutoff(stop, &cancel)?;
                             outcome
                         }
                     }

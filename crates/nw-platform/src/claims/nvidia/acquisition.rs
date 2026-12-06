@@ -74,10 +74,12 @@ impl NvidiaReservation {
                 "NVIDIA reservation record changed during creation",
             ));
         }
+        let object = stamp.object_identity().map_err(uncertain)?;
         Ok(Self {
             directory,
             marker,
             stamp,
+            object,
             record,
             scope,
             cleanup,

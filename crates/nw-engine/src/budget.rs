@@ -142,6 +142,7 @@ mod tests {
     static RELAY_CASE_GATE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
     #[tokio::test]
     async fn pressure_and_cancel_never_spawn_or_release_another_tasks_capacity() {
+        crate::capabilities::verify_cancelled_identity_keeps_worker_charged().await;
         let budget = ProcessBudget::default();
         let token = CancellationToken::new();
         let a = budget.acquire(&token).await.unwrap();

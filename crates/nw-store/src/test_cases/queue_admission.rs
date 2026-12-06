@@ -71,6 +71,85 @@ pub(super) fn legacy_reserves_one_slot_and_replays_while_full() {
             .is_none()
     );
     assert!(store.replay("alice", &fresh, 102).unwrap().is_none());
+    production_legacy_acceptance_requires_the_retained_plan();
+}
+
+fn production_legacy_acceptance_requires_the_retained_plan() {
+    use nw_domain::plans::{CreationAudit, RequiredRights, digest};
+
+    let root = tempfile::tempdir().unwrap();
+    let store = Store::open(root.path()).unwrap();
+    let mut request = request(store.issue_scope("alice", 100).unwrap());
+    let mut candidate = job();
+    let plan = &mut candidate.plan;
+    plan.schema_version = 2;
+    let mut rights = RequiredRights::native(plan.source.identity.clone(), plan.output.clone());
+    rights.data_root = store.root_id().into();
+    plan.required_rights = Some(rights);
+    plan.creation_audit = Some(CreationAudit {
+        principal: "alice".into(),
+        policy_revision: 0,
+    });
+    plan.hash = digest(plan).unwrap();
+    request.params["plan_hash"] = plan.hash.clone().into();
+    let plan_key = format!("plan/{}", plan.id);
+    let auth = ExecutionAuthorization {
+        principal: "alice".into(),
+        profile: None,
+        revision: 0,
+    };
+    let cancel = CancellationToken::new();
+    let accept = |request: &Request, candidate: &Job, now| {
+        store.accept_retained_legacy_job_with_clock(request, candidate, &auth, &cancel, || Ok(now))
+    };
+    let refuse_without_acceptance = |request: &Request, candidate: &Job, now| {
+        assert_eq!(
+            accept(request, candidate, now).unwrap_err().code,
+            "INVALID_PLAN"
+        );
+        assert!(store.replay("alice", request, now).unwrap().is_none());
+        for prefix in ["job/", "job-auth/", "publication/", "cancel/"] {
+            assert!(store.list::<Value>(prefix, 4).unwrap().is_empty());
+        }
+    };
+    refuse_without_acceptance(&request, &candidate, 101);
+
+    let mut substituted = candidate.clone();
+    substituted.plan.expires_at = "102".into();
+    assert_eq!(digest(&substituted.plan).unwrap(), candidate.plan.hash);
+    store.put(&plan_key, &substituted.plan).unwrap();
+    refuse_without_acceptance(&request, &candidate, 101);
+    refuse_without_acceptance(&request, &substituted, 102);
+
+    substituted.plan = candidate.plan.clone();
+    substituted.plan.required_rights.as_mut().unwrap().data_root = "another-root".into();
+    substituted.plan.hash = digest(&substituted.plan).unwrap();
+    let mut foreign_request = request.clone();
+    foreign_request.params["plan_hash"] = substituted.plan.hash.clone().into();
+    store.put(&plan_key, &substituted.plan).unwrap();
+    refuse_without_acceptance(&foreign_request, &substituted, 103);
+
+    store.put(&plan_key, &candidate.plan).unwrap();
+    let accepted = accept(&request, &candidate, 104).unwrap();
+    assert_eq!(accepted.result.as_ref().unwrap()["job_id"], candidate.id);
+    assert_eq!(
+        store.inspect_job(&candidate.id).unwrap().plan.hash,
+        candidate.plan.hash
+    );
+    store.remove(&plan_key).unwrap();
+    candidate.id = "candidate-after-replay".into();
+    let replay = accept(&request, &candidate, 105).unwrap();
+    assert_eq!(replay.receipt_id, accepted.receipt_id);
+    assert_eq!(replay.result, accepted.result);
+    request.idempotency_key = Some("fresh-after-plan-removal".into());
+    assert_eq!(
+        accept(&request, &candidate, 106).unwrap_err().code,
+        "INVALID_PLAN"
+    );
+    assert!(store.replay("alice", &request, 106).unwrap().is_none());
+    for prefix in ["job/", "job-auth/", "publication/", "cancel/"] {
+        assert_eq!(store.list::<Value>(prefix, 4).unwrap().len(), 1);
+    }
 }
 
 pub(super) fn batch_reserves_exact_child_count() {

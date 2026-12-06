@@ -459,7 +459,18 @@ impl Service {
                             "Request the completed H.264 mirror observation on its own",
                         ));
                     }
-                    return value(&self.observe_h264_mirror_capability(context, job, &cancel)?);
+                    return value(&self.observe_h264_mirror_capability(
+                        context,
+                        job,
+                        input.h264_mirror_pair.as_ref(),
+                        &cancel,
+                    )?);
+                }
+                if input.h264_mirror_pair.is_some() {
+                    return Err(DomainError::new(
+                        "VALIDATION_ERROR",
+                        "A mirror pair review needs a completed H.264 mirror job ID",
+                    ));
                 }
                 if input.devices && self.policy(context)?.is_some() {
                     return Err(DomainError::new(

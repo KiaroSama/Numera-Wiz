@@ -37,7 +37,7 @@ pub(crate) use media_session::{direct_cases, foundation_cases};
 mod windows_launch;
 #[cfg(windows)]
 mod windows_stdio;
-use nw_domain::{DomainError, Result};
+use nw_domain::{DomainError, Result, records::FileIdentity};
 use std::{collections::VecDeque, path::Path, process::Stdio, time::Duration};
 use tokio::{
     io::{AsyncRead, AsyncReadExt},
@@ -219,6 +219,37 @@ pub async fn run_readonly_with_policy(
     .await
 }
 
+/// Check the reviewed executable after acquiring admission, before it starts.
+pub async fn run_verified_readonly_with_policy(
+    executable: &FileIdentity,
+    args: &[String],
+    deadline: nw_domain::execution::DeadlinePolicy,
+    stdout_limit: usize,
+    input: std::fs::File,
+    cancel: CancellationToken,
+) -> Result<RunOutput> {
+    if !input.metadata().map_err(crate::files::io_error)?.is_file() {
+        return Err(DomainError::new(
+            "INPUT_DENIED",
+            "A regular input file is required",
+        ));
+    }
+    run_with_stdin(
+        Path::new(&executable.path),
+        args,
+        deadline.duration()?,
+        CaptureLimits::standard(stdout_limit),
+        ProcessInput {
+            stdin: Stdio::from(input),
+            compute: None,
+            executable: Some(executable),
+        },
+        None,
+        cancel,
+    )
+    .await
+}
+
 /// A narrow child process visibility setting. The owner must authorize the
 /// selected device separately before staging this option.
 pub struct ComputeEnvironment {
@@ -255,6 +286,7 @@ fn invalid_gpu_uuid() -> DomainError {
 struct ProcessInput<'a> {
     stdin: Stdio,
     compute: Option<&'a ComputeEnvironment>,
+    executable: Option<&'a FileIdentity>,
 }
 
 impl From<Stdio> for ProcessInput<'_> {
@@ -262,6 +294,7 @@ impl From<Stdio> for ProcessInput<'_> {
         Self {
             stdin,
             compute: None,
+            executable: None,
         }
     }
 }
@@ -526,6 +559,7 @@ pub async fn stream_readonly_with_compute(
         ProcessInput {
             stdin: Stdio::from(input),
             compute,
+            executable: None,
         },
         Some(StreamedOutput::legacy(consumer)),
         cancel,
@@ -643,18 +677,17 @@ async fn run_with_stdin(
     let failed = output_failed.clone();
     let sink_cancel = cancel.child_token();
     let reader_cancel = sink_cancel.clone();
-    let out_task = AbortOnDropHandle::new(tokio::spawn(async move {
-        let result = if let Some(consumer) = consumer {
-            consume(stdout, consumer, reader_cancel, &failed).await
-        } else {
-            capture_stdout(stdout, stdout_limit).await
-        };
-        if result.is_err() {
-            failed.cancel();
-        }
-        result
-    }));
-    let err_task = AbortOnDropHandle::new(tokio::spawn(capture_stderr(stderr, stderr_limit)));
+    let out_task = monitored_reader(
+        async move {
+            if let Some(consumer) = consumer {
+                consume(stdout, consumer, reader_cancel, &failed).await
+            } else {
+                capture_stdout(stdout, stdout_limit).await
+            }
+        },
+        output_failed.clone(),
+    );
+    let err_task = monitored_reader(capture_stderr(stderr, stderr_limit), output_failed.clone());
     let (status, (stdout, _), (stderr, diagnostic_bytes)) = settlement::complete(
         child.as_mut(),
         async { tokio::join!(out_task, err_task) },
@@ -684,6 +717,20 @@ async fn run_with_stdin(
         "Process exited successfully; output still requires semantic verification"
     );
     Ok(output)
+}
+
+fn monitored_reader<T: Send + 'static, E: Send + 'static>(
+    reader: impl std::future::Future<Output = std::result::Result<T, E>> + Send + 'static,
+    failed: CancellationToken,
+) -> AbortOnDropHandle<std::result::Result<T, E>> {
+    let failure = failed.drop_guard();
+    AbortOnDropHandle::new(tokio::spawn(async move {
+        let result = reader.await;
+        if result.is_ok() {
+            drop(failure.disarm());
+        }
+        result
+    }))
 }
 
 fn child_environment(command: &mut Command, compute: Option<&ComputeEnvironment>) {

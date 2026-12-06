@@ -1,9 +1,15 @@
 //! Candidate qualification on the signed-in Windows desktop.
+#[cfg(feature = "owner-job-census")]
+mod job_census;
 mod readback;
 mod readiness;
 
 #[cfg(test)]
-pub(in crate::process::media_session) use readback::readback_cases;
+pub(in crate::process::media_session) fn readback_cases() {
+    readback::readback_cases();
+    #[cfg(feature = "owner-job-census")]
+    job_census::cases();
+}
 pub use readback::{NativeFrameProbe, NativeFrameReadback};
 
 use super::{Attributes, failure, last_code, launch_text};
@@ -19,15 +25,18 @@ use std::{
     ptr, thread,
     time::{Duration, Instant},
 };
+#[cfg(not(feature = "owner-job-census"))]
+use windows_sys::Win32::System::JobObjects::{
+    CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+    JobObjectExtendedLimitInformation, SetInformationJobObject,
+};
 use windows_sys::Win32::{
     Foundation::{HANDLE, HWND, LPARAM, RECT, WAIT_OBJECT_0, WAIT_TIMEOUT},
     Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute},
     System::{
         JobObjects::{
-            CreateJobObjectW, IsProcessInJob, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
-            JOBOBJECT_BASIC_ACCOUNTING_INFORMATION, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
-            JobObjectBasicAccountingInformation, JobObjectExtendedLimitInformation,
-            QueryInformationJobObject, SetInformationJobObject, TerminateJobObject,
+            IsProcessInJob, JOBOBJECT_BASIC_ACCOUNTING_INFORMATION,
+            JobObjectBasicAccountingInformation, QueryInformationJobObject, TerminateJobObject,
         },
         RemoteDesktop::{
             ProcessIdToSessionId, WTSActive, WTSConnectState, WTSFreeMemory,
@@ -60,6 +69,16 @@ pub struct NativeReadyOwnerJob {
     pub active_processes: u32,
     pub total_processes: u32,
     pub observed_ms: u64,
+    #[cfg(feature = "owner-job-census")]
+    owner_pid: u32,
+}
+
+/// Complete resident-memory samples from the same ready private Job.
+#[cfg(feature = "owner-job-census")]
+pub struct NativeReadyFootprint {
+    pub samples: Vec<(u64, u64)>,
+    pub sample_interval_ms: u64,
+    pub max_sample_skew_ms: u64,
 }
 
 /// Kept separate from normal process, media, and release qualification.
@@ -74,6 +93,8 @@ pub enum NativeWindowObservation {
         closure_ms: u64,
         readback: Option<NativeFrameReadback>,
         ready_owner_job: Option<NativeReadyOwnerJob>,
+        #[cfg(feature = "owner-job-census")]
+        ready_footprint: Option<std::result::Result<NativeReadyFootprint, &'static str>>,
     },
 }
 
@@ -86,6 +107,8 @@ enum Startup {
         startup_ms: u64,
         readback: Option<NativeFrameReadback>,
         ready_owner_job: Option<NativeReadyOwnerJob>,
+        #[cfg(feature = "owner-job-census")]
+        window: HWND,
     },
 }
 
@@ -227,7 +250,10 @@ unsafe extern "system" fn inspect_window(window: HWND, state: LPARAM) -> i32 {
 }
 
 struct GuiJob {
+    #[cfg(not(feature = "owner-job-census"))]
     job: OwnedHandle,
+    #[cfg(feature = "owner-job-census")]
+    job: job_census::QualificationJob,
     primary: OwnedHandle,
     thread: OwnedHandle,
     process_id: u32,
@@ -251,28 +277,39 @@ impl GuiJob {
         let mut command_line =
             launch_text::command_line(program, &["--data-dir".into(), data.into()])?;
         let environment = launch_text::window_environment(readback_nonce)?;
-        // SAFETY: no name, inherited handle, or custom security descriptor is supplied.
-        let raw = unsafe { CreateJobObjectW(ptr::null(), ptr::null()) };
-        if raw.is_null() {
-            return Err(failure("CreateJobObjectW", last_code()));
-        }
-        // SAFETY: the successful create transferred one unique closeable Job handle.
-        let job = unsafe { OwnedHandle::from_raw_handle(raw) };
-        let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
-        limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-        // SAFETY: the exact typed limit is readable for the synchronous call.
-        if unsafe {
-            SetInformationJobObject(
-                raw,
-                JobObjectExtendedLimitInformation,
-                (&limits as *const JOBOBJECT_EXTENDED_LIMIT_INFORMATION).cast(),
-                size_of_val(&limits) as u32,
+        #[cfg(feature = "owner-job-census")]
+        let job = job_census::QualificationJob::create().map_err(|_| {
+            error(
+                "SESSION_NATIVE_FAILED",
+                "Private qualification Job setup failed",
             )
-        } == 0
-        {
-            return Err(failure("job limits", last_code()));
-        }
-        let jobs = [raw];
+        })?;
+        #[cfg(not(feature = "owner-job-census"))]
+        let job = {
+            // SAFETY: no name, inherited handle, or custom security descriptor is supplied.
+            let raw = unsafe { CreateJobObjectW(ptr::null(), ptr::null()) };
+            if raw.is_null() {
+                return Err(failure("CreateJobObjectW", last_code()));
+            }
+            // SAFETY: the successful create transferred one unique closeable Job handle.
+            let job = unsafe { OwnedHandle::from_raw_handle(raw) };
+            let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+            limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            // SAFETY: the exact typed limit is readable for the synchronous call.
+            if unsafe {
+                SetInformationJobObject(
+                    raw,
+                    JobObjectExtendedLimitInformation,
+                    (&limits as *const JOBOBJECT_EXTENDED_LIMIT_INFORMATION).cast(),
+                    size_of_val(&limits) as u32,
+                )
+            } == 0
+            {
+                return Err(failure("job limits", last_code()));
+            }
+            job
+        };
+        let jobs = [job.as_raw_handle()];
         let mut attributes = Attributes::with_handles(PROC_THREAD_ATTRIBUTE_JOB_LIST, &jobs)?;
         let mut startup = STARTUPINFOEXW::default();
         startup.StartupInfo.cb = size_of_val(&startup) as u32;
@@ -471,6 +508,8 @@ impl GuiJob {
                         startup_ms,
                         readback,
                         ready_owner_job,
+                        #[cfg(feature = "owner-job-census")]
+                        window,
                     });
                 }
             }
@@ -518,6 +557,8 @@ impl GuiJob {
             active_processes: accounting.ActiveProcesses,
             total_processes: accounting.TotalProcesses,
             observed_ms: elapsed.as_millis() as u64,
+            #[cfg(feature = "owner-job-census")]
+            owner_pid: owner,
         })
     }
     fn readback(
@@ -599,18 +640,45 @@ pub fn observe_native_window(
         child.resume(session)?;
         child.startup(session, &root, nonce.as_deref())
     })();
+    #[cfg(feature = "owner-job-census")]
+    let ready_footprint = observe_readback.then(|| match &observation {
+        Ok(Startup::Window {
+            readback: Some(_),
+            ready_owner_job: Some(ready),
+            window,
+            ..
+        }) => job_census::sample_ready(&child.job, child.process_id, ready.owner_pid, || {
+            active_desktop(session)
+                && process_session(child.process_id) == Some(session)
+                && process_session(ready.owner_pid) == Some(session)
+                && child.owned_visible_window() == Some(*window)
+                && root.revalidate().is_ok()
+        }),
+        _ => Err(job_census::NOT_READY),
+    });
     let (closure_ms, closed_job_total) = child.close()?;
     Ok(match observation? {
         Startup::Window {
             startup_ms,
             readback,
             ready_owner_job,
+            ..
         } => NativeWindowObservation::WindowAndJobClosed {
             startup_ms,
             closure_ms,
             readback,
             ready_owner_job: ready_owner_job
                 .filter(|ready| ready.total_processes == closed_job_total),
+            #[cfg(feature = "owner-job-census")]
+            ready_footprint: ready_footprint.map(|receipt| {
+                receipt.and_then(|receipt| {
+                    if closed_job_total == 2 {
+                        Ok(receipt)
+                    } else {
+                        Err(job_census::MEMBER_CHANGE)
+                    }
+                })
+            }),
         },
         Startup::DesktopDisconnected => NativeWindowObservation::DesktopBecameUnavailable,
         Startup::TimedOut => NativeWindowObservation::NoOwnedWindow,

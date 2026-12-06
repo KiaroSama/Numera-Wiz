@@ -73,21 +73,19 @@ impl VerifiedArtifact {
             ));
         }
         let output = Path::new(&identity.path);
-        let (public, timeout, deadline_message) = if let Some(parent) = recovery_parent {
+        let (public, deadline_message) = if let Some(parent) = recovery_parent {
             if output.parent() != Some(parent.path()) {
                 return Err(changed());
             }
             let name = output.file_name().ok_or_else(changed)?;
             (
                 parent.open_child_source(name).map_err(|_| changed())?,
-                verification_timeout(bytes),
                 "Publication recovery exceeded its artifact verification deadline",
             )
         } else {
             (
                 SourceStamp::capture_resolved(output).map_err(|_| changed())?,
-                TRANSFER_TIMEOUT,
-                TRANSFER_DEADLINE_MESSAGE,
+                "Artifact manifest exceeded its verification deadline",
             )
         };
         let proof = SourceStamp::capture_resolved(proof_path).map_err(|_| changed())?;
@@ -104,7 +102,7 @@ impl VerifiedArtifact {
             file,
             bytes,
             cancel,
-            deadline: Instant::now() + timeout,
+            deadline: Instant::now() + verification_timeout(bytes),
             deadline_message,
         })
     }
@@ -278,6 +276,19 @@ mod tests {
         );
         assert!(verification_timeout(MAX_ARTIFACT_BYTES) < Duration::from_secs(5 * 60 * 60));
         recovery.check().unwrap();
+
+        let manifest_started = Instant::now();
+        let manifest = VerifiedArtifact::verify(&identity, &proof, cancel.clone()).unwrap();
+        let manifest_timeout = verification_timeout(manifest.bytes());
+        assert_eq!(manifest.bytes(), expected.len() as u64);
+        assert_eq!(
+            manifest.deadline_message,
+            "Artifact manifest exceeded its verification deadline"
+        );
+        assert!(manifest.deadline >= manifest_started + manifest_timeout);
+        assert!(manifest.deadline <= Instant::now() + manifest_timeout);
+        manifest.check().unwrap();
+
         let wrong_identity = FileIdentity {
             sha256: "0".repeat(64),
             ..identity.clone()

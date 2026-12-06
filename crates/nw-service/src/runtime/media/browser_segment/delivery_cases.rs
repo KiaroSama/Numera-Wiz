@@ -200,7 +200,104 @@ pub(in crate::runtime) async fn browser_delivery_cases(
         }
     }
     withheld_segments_stay_unavailable(service, &owner, &authority).await;
+    scoped_source_generation_fences_direct_bytes(service, &owner).await;
     program_delivery_grants(service, project, selection, authority).await;
+}
+
+async fn scoped_source_generation_fences_direct_bytes(service: &Arc<Service>, owner: &Context) {
+    let directory = tempfile::tempdir().unwrap();
+    let root = std::fs::canonicalize(directory.path()).unwrap();
+    let source = root.join("source-preview-fixture.mkv");
+    std::fs::write(&source, b"Retained source custody fixture").unwrap();
+    let cancel = CancellationToken::new();
+    let identity = files::identity(&source, &cancel).unwrap();
+    let profile_key = "profile/source-delivery-fixture";
+    let mut policy: AccessProfile = service.store.get("profile/browser").unwrap().unwrap();
+    policy.id = "source-delivery-fixture".into();
+    policy.name = policy.id.clone();
+    policy.principal = policy.id.clone();
+    policy.owned_object_access = true;
+    policy.object_grants.clear();
+    policy.read_roots = vec![root.to_str().unwrap().into()];
+    policy.write_roots.clear();
+    policy.allowed_command_ids = [SOURCE_COMMAND.into()].into();
+    service.store.put(profile_key, &policy).unwrap();
+    let context = service.profile_context(&policy.id).unwrap();
+    let asset = Asset {
+        id: Uuid::new_v4().to_string(),
+        creator: context.principal.clone(),
+        source_object: Some(files::source_object(&source).unwrap()),
+        display_name: "source-preview-fixture.mkv".into(),
+        identity,
+        probe: serde_json::from_value(json!({"streams":[],"format":"fixture-only",
+            "global_tags":{},"chapters":[],"verification_scope":"lease-only"}))
+        .unwrap(),
+    };
+    let asset_key = named("asset", &asset.id).unwrap();
+    service.store.put(&asset_key, &asset).unwrap();
+    let authority = SegmentAuthority::Source {
+        asset_id: asset.id,
+        sha256: asset.identity.sha256,
+        stamp: Arc::new(files::SourceStamp::capture_resolved(&source).unwrap()),
+    };
+    let id = service
+        .retain_browser_segment(&context, fixture_segment(), authority)
+        .unwrap()
+        .segment_id;
+    assert_eq!(
+        service
+            .browser_segment_bytes_cancellable(&context, &id, &cancel)
+            .unwrap()
+            .bytes,
+        [1, 2]
+    );
+    let prepared = service
+        .prepare_browser_segment_delivery(&context, &id, &cancel)
+        .unwrap();
+    let scope = service
+        .store
+        .issue_scope(&owner.principal, nw_platform::epoch_seconds())
+        .unwrap();
+    let mut update = Request::query(
+        "access.profiles.update",
+        json!({
+            "name":policy.id,"expected_revision":policy.revision,"enabled":true,
+            "client_sessions":policy.client_sessions,"mode":policy.mode,"owned_object_access":policy.owned_object_access,
+            "allowed_command_ids":["commands.list"],"object_grants":policy.object_grants,
+            "read_roots":policy.read_roots,"write_roots":policy.write_roots,
+        }),
+    );
+    update.request_id = "browser-direct-source-revoke".into();
+    update.idempotency_key = Some(update.request_id.clone());
+    update.replay_scope = Some(scope);
+    let result = service.dispatch(owner.clone(), update).await;
+    assert!(result.ok, "{:?}", result.error);
+    assert_eq!(
+        service
+            .finish_browser_segment_bytes(&context, &id, &cancel, prepared)
+            .err()
+            .unwrap()
+            .code,
+        "PERMISSION_DENIED"
+    );
+    assert_eq!(
+        service
+            .browser_segment_bytes_cancellable(&context, &id, &cancel)
+            .err()
+            .unwrap()
+            .code,
+        "PERMISSION_DENIED"
+    );
+    assert!(
+        service
+            .browser_segments
+            .lock()
+            .unwrap()
+            .remove(&id)
+            .is_some()
+    );
+    service.store.remove(&asset_key).unwrap();
+    service.store.remove(profile_key).unwrap();
 }
 
 async fn withheld_segments_stay_unavailable(
@@ -515,7 +612,7 @@ async fn program_delivery_grants(
     let current_transport = service
         .authenticate_artifact_frame(&token, None, &context)
         .unwrap();
-    let retained = transfer
+    let refused_fragment = transfer
         .try_handoff(buffered, |part| {
             service.try_handoff_artifact_frame(&current_transport, part, |_| -> usize {
                 panic!("A buffered fragment crossed a revoked program policy")
@@ -523,7 +620,7 @@ async fn program_delivery_grants(
         })
         .unwrap()
         .unwrap_err();
-    assert_eq!(retained, [1]);
+    assert_eq!(refused_fragment, [1]);
     assert_eq!(
         transfer.authorize_handoff().await.unwrap_err().code,
         "PERMISSION_DENIED"

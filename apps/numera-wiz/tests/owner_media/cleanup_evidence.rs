@@ -13,6 +13,7 @@ use std::{
 const MAX_COPY_BYTES: u64 = 256 * 1024;
 const MAX_RECEIPT_BYTES: usize = 8 * 1024;
 const MAX_REQUEST_ID_BYTES: usize = 128;
+const PORT_PAIR_MEMBER: &str = "retain-all-cleanup-http-ports.v1.json";
 const REPLAY_MEMBER: &str = "retain-all-cleanup-replay.v1.json";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
@@ -154,6 +155,7 @@ pub(super) struct CleanupEvidence {
     destination: Option<PathBuf>,
     observations: Vec<CopyObservation>,
     replays: Vec<ReplayObservation>,
+    port_pair: Option<Value>,
 }
 
 impl CleanupEvidence {
@@ -162,7 +164,19 @@ impl CleanupEvidence {
             destination: env::var_os("NW_CLEANUP_PARITY_EVIDENCE").map(PathBuf::from),
             observations: Vec::new(),
             replays: Vec::new(),
+            port_pair: None,
         }
+    }
+
+    pub(super) fn captures_ports(&self) -> bool {
+        self.destination.is_some()
+            && cfg!(all(target_os = "linux", target_arch = "x86_64"))
+            && env::var("GITHUB_JOB").as_deref() == Ok("owner-transports")
+    }
+
+    pub(super) fn observe_port_pair(&mut self, pair: Value) {
+        assert!(self.captures_ports());
+        assert!(self.port_pair.replace(pair).is_none());
     }
 
     pub(super) fn assert_and_observe(
@@ -247,6 +261,7 @@ impl CleanupEvidence {
     }
 
     pub(super) fn finish(self) {
+        let captures_ports = self.captures_ports();
         let Some(destination) = self.destination else {
             return;
         };
@@ -308,6 +323,22 @@ impl CleanupEvidence {
             .join("../../target/owner-evidence")
             .join(REPLAY_MEMBER);
         retain(&sidecar, &bytes);
+        if captures_ports {
+            let ports = self
+                .port_pair
+                .expect("The exact HTTP port pair is required");
+            let member = json!({
+                "schema_version":1,
+                "source":source,"repository":repository,"event":event,
+                "run_id":run_id,"run_attempt":run_attempt,"job":job,
+                "copy_receipt_sha256":format!("{:x}", Sha256::digest(&content)),
+                "observation":ports,
+            });
+            let mut bytes = serde_json::to_vec_pretty(&member).unwrap();
+            bytes.push(b'\n');
+            assert!(bytes.len() <= MAX_RECEIPT_BYTES);
+            retain(&sidecar.with_file_name(PORT_PAIR_MEMBER), &bytes);
+        }
     }
 }
 

@@ -4,6 +4,12 @@ use base64::{Engine as _, engine::general_purpose::STANDARD};
 
 use super::observation_case::*;
 
+#[path = "http_case/cleanup_ports.rs"]
+mod cleanup_ports;
+#[path = "http_case/controller.rs"]
+mod controller;
+use controller::{Port, start_controller};
+
 pub(super) async fn run(
     cli: &Cli,
     media: &fixture::Media,
@@ -46,7 +52,12 @@ pub(super) async fn run(
         .join("../../target/owner-evidence")
         .join(format!("http-controller-{}", uuid::Uuid::new_v4()));
     std::fs::create_dir_all(&evidence).unwrap();
-    let (mut server, port) = start_controller(cli, &token_file, &evidence).await;
+    let default_copy = if cleanup_evidence.captures_ports() {
+        Some(cleanup_ports::DefaultCopy::run(cli, media, &evidence).await)
+    } else {
+        None
+    };
+    let (mut server, port) = start_controller(cli, &token_file, &evidence, Port::Nondefault).await;
     let token =
         String::from_utf8(nw_platform::security::read_private(&token_file, 256).unwrap()).unwrap();
     let issued_file = media.directory.path().join("auth/revocation-token");
@@ -310,16 +321,35 @@ pub(super) async fn run(
             json!([0, 1, 2])
         );
         let output = media.directory.path().join(format!("http-{ordinal}.mkv"));
-        let plan = call!(
-            http,
-            "streams.clean",
-            json!({"asset_id":asset["id"],"output":output,"intent":fixture::rules()}),
-            json!({})
-        );
+        cleanup_ports::assert_absent(&output);
+        let cleanup_input =
+            json!({"asset_id":asset["id"],"output":output,"intent":fixture::rules()});
+        let plan = call!(http, "streams.clean", &cleanup_input, json!({}));
+        cleanup_ports::assert_absent(&output);
         let key = format!("submit-http-{ordinal}");
         let replay = cleanup_evidence::sdk_replay(&http, &plan, scope, &key).await;
         let job = cli.completed(&replay.job_id()).await;
         let artifact_id = format!("job-{}", replay.job_id());
+        if ordinal == 0
+            && let Some(default_copy) = &default_copy
+        {
+            let pair = default_copy
+                .compare(
+                    cli,
+                    media,
+                    cleanup_ports::CopyCase {
+                        peer: &http,
+                        port,
+                        actual_input: &cleanup_input,
+                        plan: &plan,
+                        output: &output,
+                        replay: &replay,
+                        job: &job,
+                    },
+                )
+                .await;
+            cleanup_evidence.observe_port_pair(pair);
+        }
         cleanup_evidence.assert_and_observe(cleanup_route, media, &plan, &job, &output, replay);
         let manifest = call!(
             http,
@@ -651,9 +681,13 @@ pub(super) async fn run(
             &topology_bearer,
             &mix_peak_bearer,
             &clock_bearer,
-        ] {
+        ]
+        .into_iter()
+        .map(String::as_str)
+        .chain(default_copy.iter().map(cleanup_ports::DefaultCopy::token))
+        {
             assert!(
-                !text.contains(value.as_str()),
+                !text.contains(value),
                 "Protected logs must not contain a transport bearer"
             );
         }
@@ -705,85 +739,4 @@ fn retained_log_snapshot(logs: &Path) -> Vec<Vec<u8>> {
         return files;
     }
     panic!("Could not capture a complete protected owner log listing during rotation");
-}
-
-async fn start_controller(
-    cli: &Cli,
-    token_file: &Path,
-    evidence: &Path,
-) -> (tokio::process::Child, u16) {
-    let deadline = std::time::Instant::now() + Duration::from_secs(45);
-    let mut attempt = 1;
-    'launch: loop {
-        let bind = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = bind.local_addr().unwrap().port();
-        let server_log = evidence.join(format!("http-controller-stderr-{attempt}.log"));
-        let log = std::fs::File::create_new(&server_log).unwrap();
-        drop(bind);
-        let mut server = cli
-            .command()
-            .args([
-                "serve",
-                "--port",
-                &port.to_string(),
-                "--access-profile",
-                "operator",
-                "--token-file",
-            ])
-            .arg(token_file)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(log)
-            .kill_on_drop(true)
-            .spawn()
-            .unwrap();
-        let endpoint = json!(format!("http://127.0.0.1:{port}")).to_string();
-        let endpoint_field = format!("endpoint={}", endpoint.escape_debug());
-        loop {
-            if let Some(status) = server.try_wait().unwrap() {
-                let log = std::fs::read_to_string(&server_log).unwrap();
-                let port_in_use = log.lines().any(|line| {
-                    line.split_once(" [ERROR] Operation failed ")
-                        .is_some_and(|(_, fields)| {
-                            fields
-                                .split_ascii_whitespace()
-                                .any(|field| field == "code=PORT_IN_USE")
-                        })
-                });
-                if attempt == 1
-                    && !status.success()
-                    && port_in_use
-                    && !token_file.exists()
-                    && std::time::Instant::now() < deadline
-                {
-                    attempt += 1;
-                    continue 'launch;
-                }
-                panic!(
-                    "HTTP controller exited before protected credential export: {status}; {log}"
-                );
-            }
-            if token_file.is_file()
-                && std::fs::read_to_string(&server_log)
-                    .unwrap()
-                    .lines()
-                    .any(|line| {
-                        line.split_once(" [INFO] Scoped HTTP API/MCP ready; credential omitted ")
-                            .is_some_and(|(_, fields)| {
-                                fields
-                                    .split_ascii_whitespace()
-                                    .any(|field| field == endpoint_field)
-                            })
-                    })
-            {
-                return (server, port);
-            }
-            assert!(
-                std::time::Instant::now() < deadline,
-                "HTTP controller startup deadline exceeded; {}",
-                std::fs::read_to_string(&server_log).unwrap()
-            );
-            tokio::time::sleep(Duration::from_millis(100)).await;
-        }
-    }
 }

@@ -510,14 +510,10 @@ mod tests {
             "PORT_IN_USE"
         );
         let (listener_id, stop, clock) = {
-            let mut active = owner.public.lock().await;
-            let response = http_routes::start_bound_public_listener(
-                owner.clone(),
-                &mut active,
-                public,
-                public_port,
-            );
+            let response =
+                http_routes::start_bound_public_fixture(owner.clone(), public, public_port).await;
             assert_eq!(response.status(), StatusCode::OK);
+            let active = owner.public.lock().await;
             let listener = active.as_ref().unwrap();
             (
                 listener.id,

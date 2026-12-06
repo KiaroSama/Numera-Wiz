@@ -5,7 +5,7 @@ mod cancellation_fixture;
 mod cleanup;
 mod encode_graph;
 mod marker;
-mod preparation;
+pub(super) mod preparation;
 use crate::{
     files::{DirectoryStamp, SourceStamp},
     process::ClosedSession,
@@ -33,6 +33,7 @@ use tokio_util::sync::CancellationToken;
 
 const MAX_RECORD_BYTES: u64 = 4096;
 
+#[derive(Clone)]
 pub struct NvidiaReservationIdentity {
     pub root_id: String,
     pub job_id: String,
@@ -40,10 +41,6 @@ pub struct NvidiaReservationIdentity {
     pub executable_sha256: [u8; 32],
     pub device: NvidiaBinding,
     pub profile: NativeNvencProfile,
-}
-
-impl NvidiaReservationIdentity {
-    pub const PROFILE_ID: &str = NativeNvencProfile::H264Cqp18.id();
 }
 
 #[derive(Clone, Copy)]
@@ -218,6 +215,7 @@ pub struct NvidiaReservation {
     directory: DirectoryStamp,
     marker: PathBuf,
     stamp: SourceStamp,
+    object: nw_domain::records::NativeObjectIdentity,
     record: Vec<u8>,
     scope: Scope,
     cleanup: CleanupOwner,
@@ -343,7 +341,7 @@ impl NvidiaReservation {
         }
     }
 
-    /// The caller supplies closure from the same newly admitted seekable session.
+    /// The cleanup worker ties temporary marker sharing to this exact native closure.
     /// Dropping this reservation always preserves its durable active record.
     pub(crate) fn release(self, closed: &ClosedSession) -> Result<Option<ClosureIdentity>> {
         if !closed.namespace_cleaned()
@@ -358,7 +356,7 @@ impl NvidiaReservation {
         }
         Ok(
             match self
-                .remove_verified_marker()
+                .settle_verified_marker()
                 .map_err(marker_cleanup_failed)?
             {
                 Scope::Encode {
@@ -387,7 +385,7 @@ impl NvidiaReservation {
         if !closed.failed_before_output_dispatch() {
             return Err(uncertain("The native NVIDIA start failure did not settle"));
         }
-        self.remove_verified_marker()
+        self.settle_verified_marker()
             .map(drop)
             .map_err(marker_cleanup_failed)
     }

@@ -56,22 +56,25 @@ pub(super) async fn qualify(engine: &Engine, cancel: CancellationToken) -> Resul
 pub(super) async fn identities(engine: &Engine, cancel: CancellationToken) -> Result<()> {
     let ffmpeg = engine.ffmpeg.clone();
     let ffprobe = engine.ffprobe.clone();
-    blocking(move || {
-        for identity in [&ffmpeg, &ffprobe] {
-            files::revalidate(identity, &cancel).map_err(|error| {
-                if error.code == "CANCELLED" {
-                    error
-                } else {
-                    DomainError::new(
-                        "COMPONENT_CHANGED",
-                        "Media executable differs from the Engine's frozen identity",
-                    )
-                }
-            })?;
-        }
-        Ok(())
-    })
-    .await
+    blocking(move || revalidate_identities([&ffmpeg, &ffprobe], &cancel)).await
+}
+pub(super) fn revalidate_identities(
+    identities: [&nw_domain::records::FileIdentity; 2],
+    cancel: &CancellationToken,
+) -> Result<()> {
+    for identity in identities {
+        files::revalidate(identity, cancel).map_err(|error| {
+            if error.code == "CANCELLED" {
+                error
+            } else {
+                DomainError::new(
+                    "COMPONENT_CHANGED",
+                    "Media executable differs from the Engine's frozen identity",
+                )
+            }
+        })?;
+    }
+    Ok(())
 }
 async fn observe(engine: &Engine, cancel: CancellationToken) -> Result<MediaTools> {
     identities(engine, cancel.clone()).await?;
@@ -117,12 +120,30 @@ pub(super) async fn listing(
     kind: Listing,
     cancel: CancellationToken,
 ) -> Result<BTreeSet<String>> {
+    listing_with_time(engine, flag, kind, cancel, None).await
+}
+
+async fn listing_with_time(
+    engine: &Engine,
+    flag: &str,
+    kind: Listing,
+    cancel: CancellationToken,
+    remaining: Option<&(dyn Fn() -> Result<Duration> + Sync)>,
+) -> Result<BTreeSet<String>> {
     let args = ["-hide_banner", flag].map(String::from);
-    let ticket = engine.process_budget.acquire(&cancel).await?;
+    let maximum = Duration::from_secs(5);
+    let (ticket, deadline) = if let Some(remaining) = remaining {
+        engine
+            .process_budget
+            .acquire_with_time(&cancel, remaining)
+            .await?
+    } else {
+        (engine.process_budget.acquire(&cancel).await?, maximum)
+    };
     let result = process::run_with_output_limits(
         Path::new(&engine.ffmpeg.path),
         &args,
-        Duration::from_secs(5),
+        deadline.min(maximum),
         256 * 1024,
         4096,
         cancel,
@@ -246,4 +267,55 @@ pub(super) fn assert_listing_admission() {
     );
     assert_eq!(devices, BTreeSet::from(["cuda"]));
     verification::exercise();
+    tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()
+        .unwrap()
+        .block_on(exercise_preview_filter_deadline());
+}
+
+#[cfg(test)]
+async fn exercise_preview_filter_deadline() {
+    use nw_domain::records::FileIdentity;
+
+    let unused = FileIdentity {
+        path: "filter listing must not launch".into(),
+        bytes: "0".into(),
+        sha256: String::new(),
+    };
+    let engine = Engine {
+        ffmpeg: unused.clone(),
+        ffprobe: unused,
+        process_budget: Default::default(),
+        component_capabilities: Default::default(),
+    };
+    let cancel = CancellationToken::new();
+    let first = engine.process_budget.acquire(&cancel).await.unwrap();
+    let second = engine.process_budget.acquire(&cancel).await.unwrap();
+    engine
+        .require_composition_filters(
+            BTreeSet::new(),
+            false,
+            cancel.clone(),
+            Some(&|| panic!("Filter-free previews must skip process admission and listing")),
+        )
+        .await
+        .unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_millis(5);
+    let remaining = || {
+        deadline
+            .checked_duration_since(std::time::Instant::now())
+            .ok_or_else(|| DomainError::new("PROCESS_TIMEOUT", "Preview filter deadline expired"))
+    };
+    assert_eq!(
+        engine
+            .require_composition_filters(BTreeSet::new(), true, cancel, Some(&remaining))
+            .await
+            .unwrap_err()
+            .code,
+        "PROCESS_TIMEOUT"
+    );
+    first.finish(Ok(())).unwrap();
+    second.finish(Ok(())).unwrap();
+    assert_eq!(engine.process_budget.status(), (2, 2, 0));
 }
