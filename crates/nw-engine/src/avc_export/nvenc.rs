@@ -51,7 +51,8 @@ pub(super) fn verify_output_profile(profile: Option<NvencProfile>, facts: &Value
             "HEVC Main",
         ),
         Some(NvencProfile::HevcMain10NvencCqp18) => (
-            HevcProfile::from_probe(&facts["profile"]) == Some(HevcProfile::Main10),
+            HevcProfile::from_probe(&facts["profile"]) == Some(HevcProfile::Main10)
+                && facts["pix_fmt"] == "yuv420p10le",
             "HEVC Main 10",
         ),
         Some(NvencProfile::Av1MainNvencCqp { .. }) => (
@@ -97,6 +98,10 @@ pub(crate) fn exercise_h264_nvenc_readback() {
             "VERIFICATION_FAILED"
         );
     }
+    let profile = Some(NvencProfile::HevcMain10NvencCqp18);
+    assert!(verify_output_profile(profile, &hevc("Main 10", "yuv420p10le")).is_ok());
+    assert!(verify_output_profile(profile, &hevc("Main 10", "yuv420p")).is_err());
+    assert!(verify_output_profile(profile, &hevc("Main", "yuv420p10le")).is_err());
 
     let facts = |width, height| serde_json::json!({"width": width, "height": height});
     assert!(admit_decode_raster(&facts(1920, 1080)).is_ok());
@@ -246,7 +251,9 @@ pub(super) fn invocation(
                 || original["sample_aspect_ratio"] != "1:1")
         || hevc_main10
             && (HevcProfile::from_probe(&original["profile"]) != Some(HevcProfile::Main10)
-                || original["field_order"] != "progressive")
+                || original["field_order"] != "progressive"
+                || original["sample_aspect_ratio"] != "1:1"
+                || original["pix_fmt"] != profile.source_pixel_format())
         || av1.is_some_and(|(expected, _)| {
             !av1_picture_matches(expected, profile.source_pixel_format(), original)
         })
@@ -263,7 +270,7 @@ pub(super) fn invocation(
                 NvencProfile::HevcMainNvencCqp18 =>
                     "The reviewed HEVC Main NVIDIA encoder takes progressive, square-pixel, limited-range BT.709 H.264 from 64×64 through 1920×1080",
                 NvencProfile::HevcMain10NvencCqp18 =>
-                    "The reviewed Main 10 NVIDIA encoder takes progressive HEVC Main 10 Matroska, limited-range BT.709, and a raster from 64×64 through 1920×1080",
+                    "The reviewed Main 10 NVIDIA encoder takes progressive, square-pixel, native 10-bit HEVC Main 10 Matroska, limited-range BT.709, and a raster from 64×64 through 1920×1080",
                 _ => "The reviewed NVIDIA encoder takes a limited-range BT.709 H.264 source from 64×64 through 1920×1080",
             },
         )

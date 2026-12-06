@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, Mutex, MutexGuard},
 };
 
 mod initialization_read;
@@ -98,7 +98,8 @@ pub struct RootLease {
     state: PathBuf,
     stamp: DirectoryStamp,
     _guard: RootLock,
-    historical_guards: std::sync::Mutex<Vec<(PathBuf, RootLock)>>,
+    historical_guards: Mutex<Vec<(PathBuf, RootLock)>>,
+    activation_mutation: Mutex<()>,
 }
 fn invalid(message: &'static str) -> DomainError {
     DomainError::new("STORE_ACTIVATION_INVALID", message)
@@ -323,7 +324,8 @@ impl RootLease {
             state,
             stamp,
             _guard: guard,
-            historical_guards: std::sync::Mutex::new(Vec::new()),
+            historical_guards: Mutex::new(Vec::new()),
+            activation_mutation: Mutex::new(()),
         });
         // Only verified accepted restoration may repair a bounded owned suffix
         // before the ordinary strict selector sees a possible reappearance gap.
@@ -502,7 +504,14 @@ impl RootLease {
             sha256: hex::encode(hash.finalize()),
         })
     }
+    // The root lock excludes separate owners. Calls through one shared lease
+    // must also serialize activation history verification and namespace writes.
+    pub(crate) fn lock_activation_mutation(&self) -> Result<MutexGuard<'_, ()>> {
+        self.activation_mutation.lock().map_err(storage)
+    }
+
     pub fn append_activation(&self, mut activation: Activation) -> Result<()> {
+        let _activation = self.lock_activation_mutation()?;
         self.revalidate()?;
         let history = activations(&self.root)?;
         activation.sequence = history.last().map_or(1, |(record, _)| record.sequence + 1);

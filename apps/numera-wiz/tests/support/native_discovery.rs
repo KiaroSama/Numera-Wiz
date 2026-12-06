@@ -18,16 +18,16 @@ use std::{
 use tokio_util::sync::CancellationToken;
 
 #[derive(Deserialize, PartialEq, Eq)]
-struct NativeOwner {
+pub(super) struct NativeOwner {
     canonical_root: PathBuf,
-    root_id: String,
-    epoch: String,
-    registry: String,
-    build: String,
+    pub(super) root_id: String,
+    pub(super) epoch: String,
+    pub(super) registry: String,
+    pub(super) build: String,
 }
 
 impl NativeOwner {
-    fn read(root: &Path) -> Self {
+    pub(super) fn read(root: &Path) -> Self {
         let bytes = nw_platform::security::read_private(&root.join("runtime/owner.json"), 16_384)
             .expect("Private native owner record");
         let owner: Self = serde_json::from_slice(&bytes).expect("Native owner identity fields");
@@ -40,11 +40,11 @@ impl NativeOwner {
         owner
     }
 
-    fn principal(&self) -> String {
+    pub(super) fn principal(&self) -> String {
         format!("owner-{}", self.root_id)
     }
 
-    fn assert_event(&self, event: &Value) {
+    pub(super) fn assert_event(&self, event: &Value) {
         assert_eq!(event["target"], "nw_service::runtime");
         assert_eq!(event["root_id"], self.root_id);
         assert_eq!(event["owner_epoch"], self.epoch);

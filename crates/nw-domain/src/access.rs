@@ -251,7 +251,7 @@ pub struct ExecutionAuthorization {
     pub profile: Option<String>,
     pub revision: u64,
 }
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Publication {
     #[serde(default)]
     pub read_purpose_version: u32,

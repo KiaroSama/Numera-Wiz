@@ -265,6 +265,37 @@ async fn synchronous_callback_does_not_block_process_timeout() {
     assert_eq!(failure.code, "PROCESS_TIMEOUT");
 }
 
+async fn joined_synchronous_callback_panic_is_an_output_failure() {
+    let (program, args) = emitter();
+    let (started, active) = oneshot::channel();
+    let mut started = Some(started);
+    let callback = Box::new(move |bytes: &[u8]| {
+        let native_pid: i32 = std::str::from_utf8(bytes).unwrap().parse().unwrap();
+        started.take().unwrap().send(native_pid).unwrap();
+        panic!("Joined consumer fixture panic");
+    });
+    let failure = run_with_stdin(
+        &program,
+        &args,
+        Some(Duration::from_secs(2)),
+        CaptureLimits::standard(0),
+        Stdio::null().into(),
+        Some(StreamedOutput::legacy(callback)),
+        CancellationToken::new(),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(failure.code, "PROCESS_OUTPUT_REJECTED");
+    let pid = Pid::from_raw(active.await.unwrap()).unwrap();
+    assert!(matches!(
+        waitid(
+            WaitId::Pid(pid),
+            WaitIdOptions::EXITED | WaitIdOptions::NOHANG
+        ),
+        Err(rustix::io::Errno::CHILD)
+    ));
+}
+
 pub(super) fn run_cases() {
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -273,6 +304,7 @@ pub(super) fn run_cases() {
         .block_on(async {
             launch_deadline_while_owner_gate_is_busy().await;
             synchronous_callback_does_not_block_process_timeout().await;
+            joined_synchronous_callback_panic_is_an_output_failure().await;
             for case in [
                 Case::Complete,
                 Case::Deadline,

@@ -1,8 +1,13 @@
 //! Existing-file-only growth-bounded backend for accepted restoration control work.
 use crate::{Store, generations::RootLease, storage, versions};
 use nw_domain::{DomainError, Result, records::NativeObjectIdentity};
+use nw_platform::files::SourceStamp;
 use redb::{BackendError, StorageBackend};
-use std::{io, ops::Bound, path::Path};
+use std::{
+    io,
+    ops::Bound,
+    path::{Path, PathBuf},
+};
 
 #[derive(Debug)]
 struct BoundedBackend {
@@ -105,7 +110,7 @@ impl Store {
             ));
         }
         self.db.retain_existing_lock(path)?;
-        open_validated_backend(path, expected, self.root_id(), |_| Ok(()))
+        open_validated_backend(path, expected, self.root_id(), None, |_| Ok(()))
     }
     pub(crate) fn open_restoration_control(
         &self,
@@ -130,7 +135,7 @@ impl Store {
             ));
         }
         self.db.retain_existing_lock(path)?;
-        open_validated_backend(path, expected, self.root_id(), |snapshot| {
+        open_validated_backend(path, expected, self.root_id(), None, |snapshot| {
             crate::restorations::validate_source_snapshot(lease, authority, snapshot)
         })
     }
@@ -152,35 +157,76 @@ fn open_backend(path: &Path, expected: &NativeObjectIdentity) -> Result<redb::Da
         .create_with_backend(backend)
         .map_err(versions::database_error)
 }
+pub(crate) struct SourceInspection {
+    path: PathBuf,
+    stamp: SourceStamp,
+    root_id: String,
+    snapshot: PathBuf,
+    probe_stamp: Option<SourceStamp>,
+}
+impl SourceInspection {
+    pub(crate) fn capture(path: &Path, expected: Option<&NativeObjectIdentity>) -> Result<Self> {
+        let stamp = SourceStamp::capture_resolved(&path.join("store.redb"))?;
+        if let Some(expected) = expected {
+            stamp.require_object(expected)?;
+        }
+        let (facts, snapshot) = versions::existing_snapshot(path)?;
+        let probe_stamp = (snapshot != path)
+            .then(|| SourceStamp::capture_resolved(&snapshot.join("store.redb")))
+            .transpose()?;
+        let inspection = Self {
+            path: path.to_owned(),
+            stamp,
+            root_id: facts.root_id,
+            snapshot,
+            probe_stamp,
+        };
+        inspection.revalidate()?;
+        Ok(inspection)
+    }
+    pub(crate) fn observed(&self) -> (&str, &Path) {
+        (&self.root_id, &self.snapshot)
+    }
+    pub(crate) fn revalidate(&self) -> Result<()> {
+        if let Some(probe) = &self.probe_stamp {
+            probe.revalidate()?;
+        }
+        self.stamp.revalidate()
+    }
+}
+
 fn open_validated_backend(
     path: &Path,
     expected: &NativeObjectIdentity,
     root_id: &str,
+    inspection: Option<SourceInspection>,
     validate: impl FnOnce(&Path) -> Result<()>,
 ) -> Result<redb::Database> {
     let mut timing = crate::media_generations::LifecycleTiming::start(
         "Capture existing control source identity and bounded snapshot",
     );
-    let stamp = nw_platform::files::SourceStamp::capture_resolved(&path.join("store.redb"))?;
-    if nw_platform::files::source_object(&path.join("store.redb"))? != *expected {
+    let inspection = match inspection {
+        Some(inspection) => inspection,
+        None => SourceInspection::capture(path, Some(expected))?,
+    };
+    if inspection.path != path {
         return Err(DomainError::new(
             "SOURCE_CHANGED",
-            "Accepted source native identity changed",
+            "Accepted source differs from the inspected generation",
         ));
     }
-    let (facts, snapshot) = versions::existing_snapshot(path)?;
-    if facts.root_id != root_id {
+    inspection.stamp.require_object(expected)?;
+    if inspection.root_id != root_id {
         return Err(DomainError::new(
             "OWNER_IDENTITY_CONFLICT",
             "Accepted generation has another root",
         ));
     }
-    // A dirty file is repaired only in the independently copied probe above.
     // Full logical eligibility precedes any writable open of the original object.
     timing.advance("Validate exact control source eligibility");
-    validate(&snapshot)?;
+    validate(&inspection.snapshot)?;
     timing.advance("Revalidate held source and open bounded control backend");
-    stamp.revalidate()?;
+    inspection.revalidate()?;
     open_backend(path, expected)
 }
 
@@ -314,12 +360,14 @@ pub(crate) fn repair_accepted_source(
     lease: &RootLease,
     path: &Path,
     authority: &crate::restorations::Authority,
+    inspection: Option<SourceInspection>,
 ) -> Result<()> {
     lease.retain_existing_generation(path)?;
     let database = open_validated_backend(
         path,
         &authority.barrier.source_object,
         &authority.record.plan.root_id,
+        inspection,
         |snapshot| crate::restorations::validate_source_snapshot(lease, authority, snapshot),
     )?;
     drop(database);

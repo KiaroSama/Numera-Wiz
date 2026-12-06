@@ -1,7 +1,7 @@
 //! Derive a complete qualification ledger from independently validated case observations.
 use super::{
     EvidenceKey, cases, digest, field, observed_proof, read_document_with_limit, tracked_index,
-    validate_documents,
+    tracked_with_source, validate_documents,
 };
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
@@ -11,8 +11,9 @@ use std::{
     path::Path,
 };
 
-const MAX_HOSTED_MEMBER_BYTES: u64 = 8 * 1024 * 1024;
-const WORKFLOW_REF: &str = "KiaroSama/Numera-Wiz/.github/workflows/candidate.yml@refs/heads/main";
+pub(super) const MAX_HOSTED_MEMBER_BYTES: u64 = 8 * 1024 * 1024;
+pub(super) const WORKFLOW_REF: &str =
+    "KiaroSama/Numera-Wiz/.github/workflows/candidate.yml@refs/heads/main";
 
 #[derive(Default)]
 struct ObservedSubject<'a> {
@@ -82,8 +83,7 @@ pub(crate) fn write_qualification_ledger(root: &Path) -> Result<()> {
         "Required evidence does not identify the verified candidate manifest"
     );
     let observed = read("observed-evidence.json")?;
-    let mut tracked = crate::tracked_completion(root)?;
-    tracked.extend(super::source_scope::validate(root, &required)?);
+    let tracked = tracked_with_source(root, &required, crate::tracked_completion(root)?)?;
     let ledger = derive(&required, &observed, &tracked)?;
     write_once(directory, &serde_json::to_vec(&ledger)?)
 }

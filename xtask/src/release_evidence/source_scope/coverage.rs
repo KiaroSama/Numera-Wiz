@@ -53,8 +53,15 @@ impl Candidate {
         );
         let manifest: Value =
             serde_json::from_slice(&bytes).context("Decode candidate manifest")?;
-        let source = field(&manifest, "source_sha")?;
-        let ci_run = field(&manifest, "rust_ci_run_id")?;
+        Self::from_manifest(&manifest, sha256(&bytes))
+    }
+
+    pub(in crate::release_evidence) fn from_manifest(
+        manifest: &Value,
+        manifest_sha256: String,
+    ) -> Result<Self> {
+        let source = field(manifest, "source_sha")?;
+        let ci_run = field(manifest, "rust_ci_run_id")?;
         let ci_attempt = manifest["rust_ci_attempt"]
             .as_u64()
             .filter(|attempt| *attempt > 0 && *attempt <= 9_999_999_999)
@@ -71,7 +78,7 @@ impl Candidate {
             "Candidate coverage does not identify this exact source and its CI run"
         );
         Ok(Self {
-            manifest_sha256: sha256(&bytes),
+            manifest_sha256,
             source_sha: source.into(),
             ci_run: ci_run.into(),
             ci_attempt,

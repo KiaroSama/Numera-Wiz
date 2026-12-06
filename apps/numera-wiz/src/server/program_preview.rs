@@ -38,16 +38,12 @@ type PartFuture = Pin<
     Box<dyn Future<Output = (BrowserProgramTransfer, nw_domain::Result<AuthorizedPart>)> + Send>,
 >;
 
-async fn authorize_part(
+async fn transport_grant(
     authority: DownloadAuthority,
-    part: ProgramPart,
-) -> nw_domain::Result<AuthorizedPart> {
-    let grant = tokio::task::spawn_blocking(move || authority.frame_grant())
+) -> nw_domain::Result<Option<ArtifactFrameGrant>> {
+    tokio::task::spawn_blocking(move || authority.frame_grant())
         .await
-        .map_err(|_| {
-            DomainError::new("WORKER_FAILED", "Program frame authority worker failed")
-        })??;
-    Ok((part, grant))
+        .map_err(|_| DomainError::new("WORKER_FAILED", "Program frame authority worker failed"))?
 }
 
 fn pending_part(
@@ -56,27 +52,28 @@ fn pending_part(
     retained: Option<ProgramPart>,
 ) -> PartFuture {
     Box::pin(async move {
-        let part = match retained {
-            Some(part) => transfer.authorize_handoff().await.map(|()| part),
-            None => match check_authority(authority.clone()).await {
-                Err(error) => Err(error),
-                Ok(()) => match transfer.next_part().await {
-                    Ok(Some(BrowserMp4Part::Fragment(bytes))) => {
-                        Ok(ProgramPart::Data(bytes.into()))
+        let result = async {
+            // Profile changes after this snapshot invalidate the transport grant.
+            // The later program check must run against the same or newer policy.
+            let grant = transport_grant(authority).await?;
+            let part = if let Some(part) = retained {
+                transfer.authorize_handoff().await?;
+                part
+            } else {
+                match transfer.next_part().await? {
+                    Some(BrowserMp4Part::Fragment(bytes)) => ProgramPart::Data(bytes.into()),
+                    None => ProgramPart::End,
+                    Some(BrowserMp4Part::Initialization { .. }) => {
+                        return Err(DomainError::new(
+                            "INVALID_BROWSER_PREVIEW",
+                            "Repeated program initialization",
+                        ));
                     }
-                    Ok(None) => Ok(ProgramPart::End),
-                    Ok(Some(BrowserMp4Part::Initialization { .. })) => Err(DomainError::new(
-                        "INVALID_BROWSER_PREVIEW",
-                        "Repeated program initialization",
-                    )),
-                    Err(error) => Err(error),
-                },
-            },
-        };
-        let result = match part {
-            Ok(part) => authorize_part(authority, part).await,
-            Err(error) => Err(error),
-        };
+                }
+            };
+            Ok((part, grant))
+        }
+        .await;
         (transfer, result)
     })
 }
@@ -177,7 +174,7 @@ impl http_body::Body for ProgramBody {
             .next
             .as_mut()
             .expect("Program stream owns one fragment read");
-        let (transfer, result) = std::task::ready!(pending.as_mut().poll(context));
+        let (mut transfer, result) = std::task::ready!(pending.as_mut().poll(context));
         self.next = None;
         let (part, grant) = match result {
             Ok(value) => value,

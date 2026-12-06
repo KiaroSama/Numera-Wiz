@@ -306,6 +306,7 @@ impl Service {
             .unwrap_or(0))
     }
     pub fn advance_origin(&self, origin: &str) -> Result<()> {
+        let mut credentials = self.credentials.lock().map_err(|_| lock_error())?;
         let mut generations = self.origins.lock().map_err(|_| lock_error())?;
         if generations.len() >= 128 && !generations.contains_key(origin) {
             return Err(DomainError::new(
@@ -317,6 +318,7 @@ impl Service {
         *generation = generation
             .checked_add(1)
             .ok_or_else(|| DomainError::new("RESOURCE_LIMIT", "Audience generation exhausted"))?;
+        *credentials = Arc::new(());
         Ok(())
     }
     pub fn credential(&self, name: &str) -> Result<String> {

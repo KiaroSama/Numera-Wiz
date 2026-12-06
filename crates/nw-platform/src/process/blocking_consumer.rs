@@ -72,8 +72,8 @@ async fn forward<R: AsyncRead + Unpin>(
 fn worker_result(result: std::result::Result<Result<()>, JoinError>) -> Result<()> {
     result.map_err(|_| {
         DomainError::new(
-            "PROCESS_CAPTURE_FAILED",
-            "The streamed callback worker panicked",
+            "PROCESS_OUTPUT_REJECTED",
+            "The joined streamed callback worker failed",
         )
     })?
 }

@@ -452,6 +452,26 @@ pub(super) async fn cpu_avc_export(parent: &Path) -> Value {
         );
     }
 
+    let unsupported_aspect = directory.join("mpeg4-unrepresentable-sar.mkv");
+    let refused = cli
+        .raw(&nw_domain::commands::Request::query(
+            "media.encode",
+            json!({"asset_id":original["id"],"output":unsupported_aspect,"settings":{
+                "video_stream":0,"container":"matroska","codec":"mpeg4","quantizer":4,
+                "preset":"balanced","audio":{"kind":"drop"},
+                "picture":{"resize":{"width":1274,"height":720,"aspect":"preserve_display"}}
+            }}),
+        ))
+        .await;
+    assert_eq!(refused["error"]["code"], "AVC_EXPORT_UNQUALIFIED");
+    assert!(
+        refused["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("eight bits")
+    );
+    assert!(!unsupported_aspect.exists());
+
     let output = directory.join("mpeg4-export-quantizer.mp4");
     let plan = cli
         .query(

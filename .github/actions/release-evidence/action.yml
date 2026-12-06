@@ -54,6 +54,15 @@ outputs:
   lifecycle_bundle_job_id:
     description: Exact protected Windows bundle producer job ID
     value: ${{ steps.evidence.outputs.lifecycle_bundle_job_id }}
+  release_owner_plan_artifact:
+    description: Verified complete owner qualification plan artifact ID
+    value: ${{ steps.evidence.outputs.release_owner_plan_artifact }}
+  release_owner_plan_readiness_artifact:
+    description: Independently verified owner plan readiness artifact ID
+    value: ${{ steps.evidence.outputs.release_owner_plan_readiness_artifact }}
+  release_owner_plan_sha256:
+    description: SHA-256 derived from authenticated staged owner plan bytes
+    value: ${{ steps.evidence.outputs.release_owner_plan_sha256 }}
 runs:
   using: composite
   steps:
@@ -764,6 +773,13 @@ runs:
           select-preflight) select_preflight ;;
           select-preflight-import) select_preflight_import ;;
           select-owner-plan-inputs) select_owner_plan_inputs "$2" ;;
+          select-release-owner-plan|stage-release-owner-plan)
+            source "$GITHUB_WORKSPACE/ci/qualification/owner-plan-evidence.bash"
+            case "$1" in
+              select-release-owner-plan) select_release_owner_plan "$2" ;;
+              stage-release-owner-plan) stage_release_owner_plan "$2" ;;
+            esac
+            ;;
           select-client-package) select_client_package ;;
           select-package-intake) select_package_intake "$2" ;;
           fetch-preflight-receipt) fetch_preflight_receipt "$2" ;;

@@ -179,6 +179,17 @@ pub(super) async fn check_reviewed_sources_and_destinations(
         .await
         .unwrap_err();
     assert_eq!(rejected.code, "INVALID_PLAN");
+    let observer: nw_engine::Observer = std::sync::Arc::new(|_| Box::pin(async { Ok(()) }));
+    let uncommitted = engine
+        .execute_observed(
+            &reviewed_replacement,
+            cancel.clone(),
+            "observer-without-fence",
+            observer,
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(uncommitted.code, "INVALID_PLAN");
     assert_eq!(observe_original(), (original_identity, original_object));
     assert_eq!(entries(), existing_entries);
 
@@ -330,6 +341,47 @@ pub(super) async fn check_reviewed_sources_and_destinations(
             );
         }
     }
+    let changed_output = reviewed_parent.join("changed-remux-stage.mkv");
+    let changed_plan = engine
+        .clean_plan(
+            plan.source.clone(),
+            &changed_output,
+            &clean,
+            "fixture-owner",
+        )
+        .unwrap();
+    assert_eq!(changed_plan.resolution.action, CleanAction::Remux);
+    let altered = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let altered_stage = altered.clone();
+    let observer: nw_engine::Observer = std::sync::Arc::new(move |event| {
+        let altered = altered_stage.clone();
+        Box::pin(async move {
+            if let nw_engine::ExecutionEvent::Fence(fence) = event {
+                use std::io::Write as _;
+                std::fs::OpenOptions::new()
+                    .append(true)
+                    .open(fence.proof)
+                    .unwrap()
+                    .write_all(b"changed after verification")
+                    .unwrap();
+                altered.store(true, std::sync::atomic::Ordering::Release);
+            }
+            Ok(())
+        })
+    });
+    let changed = engine
+        .execute_observed(
+            &changed_plan,
+            CancellationToken::new(),
+            "changed-remux-stage",
+            observer,
+        )
+        .await
+        .unwrap_err();
+    assert!(altered.load(std::sync::atomic::Ordering::Acquire));
+    assert_eq!(changed.code, "VERIFICATION_FAILED");
+    assert!(!changed_output.exists());
+
     let replaced_output = directory.path().join("physical-replacement.mkv");
     let replacement_plan = engine
         .clean_plan(

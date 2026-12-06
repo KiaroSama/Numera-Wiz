@@ -30,7 +30,24 @@ pub(super) fn activation_is_append_only_and_unsupported_capabilities_cannot_fall
         security::read_private(&root.join("state/activations/0000000001.json"), 65536).unwrap();
     let mut second = activation(&root_id, GenerationLocation::LegacyOne {});
     second.id = uuid::Uuid::new_v4().to_string();
-    lease.append_activation(second).unwrap();
+    let held = lease.lock_activation_mutation().unwrap();
+    let (entered, started) = std::sync::mpsc::channel();
+    let (done, completed) = std::sync::mpsc::channel();
+    let writer = lease.clone();
+    let append = std::thread::spawn(move || {
+        entered.send(()).unwrap();
+        done.send(writer.append_activation(second)).unwrap();
+    });
+    let deadline = std::time::Duration::from_secs(5);
+    started.recv_timeout(deadline).unwrap();
+    assert!(matches!(
+        completed.recv_timeout(std::time::Duration::from_millis(40)),
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+    ));
+    assert!(!root.join("state/activations/0000000002.json").exists());
+    drop(held);
+    completed.recv_timeout(deadline).unwrap().unwrap();
+    append.join().unwrap();
     assert_eq!(
         security::read_private(&root.join("state/activations/0000000001.json"), 65536).unwrap(),
         first

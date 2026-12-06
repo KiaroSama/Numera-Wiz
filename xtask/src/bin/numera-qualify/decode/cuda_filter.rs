@@ -4,8 +4,8 @@ use crate::{
     compute::{owner_outcome, string},
     owner_case_inputs::cuda_filter::{
         AUTHORED_SHA256, COMPILED_FILTERS, COMPILED_FLAGS, DECODED_BYTES, FIXTURE, MAX_FILE, SCOPE,
-        TICKS, cpu_settings, layout, observe_pixels, self_check, source_archive, source_pixels,
-        validate_cpu_argv,
+        TICKS, cpu_settings, layout, normalize_build_flag, observe_pixels, self_check,
+        source_archive, source_pixels, validate_cpu_argv,
     },
     proof_files::{hash_bytes, hash_file},
     windows::{Candidate, run, run_app},
@@ -55,7 +55,7 @@ async fn registry(ffmpeg: &Path) -> Result<Value> {
         .collect::<BTreeSet<_>>();
     let flags = std::str::from_utf8(&config)?
         .lines()
-        .map(str::trim)
+        .map(normalize_build_flag)
         .collect::<BTreeSet<_>>();
     ensure!(
         filters == BTreeSet::from(COMPILED_FILTERS)

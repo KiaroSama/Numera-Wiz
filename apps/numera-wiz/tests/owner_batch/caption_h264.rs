@@ -145,11 +145,27 @@ pub(super) async fn exercise(parent: &Path, components: &Path, cli: &Cli, scope:
             "setparams=range=limited:color_primaries=bt709:color_trc=bt709:colorspace=bt709",
             "-x264-params",
             "colorprim=bt709:transfer=bt709:colormatrix=bt709",
+            "-fflags",
+            "+bitexact",
+            "-write_crc32",
+            "0",
             source.to_str().unwrap(),
         ],
         4096,
     )
     .await;
+    let mut bytes = std::fs::read(&source).unwrap();
+    let tag = b"\x4d\x80\x84Lavf";
+    let mut locations = bytes
+        .windows(tag.len())
+        .enumerate()
+        .filter(|(_, row)| *row == tag);
+    let (offset, _) = locations.next().unwrap();
+    assert!(locations.next().is_none());
+    bytes[offset + 3..offset + tag.len()].copy_from_slice(b"MkVx");
+    std::fs::write(&source, bytes).unwrap();
+    let probe = fixture::probe(components, &source).await;
+    assert_eq!(probe["format"]["tags"]["encoder"], "MkVx");
     let original_sha = nw_domain::projects::hash(&std::fs::read(&source).unwrap());
     let cue_sha = nw_domain::projects::hash(&std::fs::read(&cue).unwrap());
     let original = accepted(
@@ -211,6 +227,10 @@ pub(super) async fn exercise(parent: &Path, components: &Path, cli: &Cli, scope:
         );
     }
     assert!(argv.iter().any(|argument| argument == "-noautoscale"));
+    assert!(
+        argv.windows(2)
+            .any(|pair| pair[0] == "-metadata" && pair[1] == "nwencod=MkVx")
+    );
     let document = directory.join("cpu-caption.json");
     std::fs::write(&document, serde_json::to_vec(&request).unwrap()).unwrap();
     let (human, exit) = cli
@@ -241,6 +261,13 @@ pub(super) async fn exercise(parent: &Path, components: &Path, cli: &Cli, scope:
         cue_sha
     );
     let probe = fixture::probe(components, &output).await;
+    let writers = probe["format"]["tags"]
+        .as_object()
+        .unwrap()
+        .iter()
+        .filter_map(|(key, value)| key.eq_ignore_ascii_case("encoder").then_some(value))
+        .collect::<Vec<_>>();
+    assert!(matches!(writers.as_slice(), [writer] if *writer == "MkVx"));
     let stream = &probe["streams"][0];
     assert_eq!(probe["streams"].as_array().unwrap().len(), 1);
     assert_eq!(stream["codec_name"], "h264");

@@ -230,7 +230,17 @@ fn verify(
     sha256: &str,
     maximum: u64,
 ) -> Result<()> {
-    let metadata = file.metadata().map_err(files::io_error)?;
+    verify_with_io(file, expected, sha256, maximum, files::io_error)
+}
+
+fn verify_with_io(
+    file: &mut File,
+    expected: &NativeObjectIdentity,
+    sha256: &str,
+    maximum: u64,
+    mut io_error: impl FnMut(std::io::Error) -> DomainError,
+) -> Result<()> {
+    let metadata = file.metadata().map_err(&mut io_error)?;
     if !metadata.is_file() || metadata.len() > maximum || files::native_object(file)? != *expected {
         return Err(unavailable(
             "Held restoration file identity or size differs",
@@ -240,7 +250,7 @@ fn verify(
     let mut buffer = [0u8; 65536];
     let mut bytes = 0u64;
     loop {
-        let count = file.read(&mut buffer).map_err(files::io_error)?;
+        let count = file.read(&mut buffer).map_err(&mut io_error)?;
         if count == 0 {
             break;
         }
@@ -379,15 +389,15 @@ pub(crate) fn remove_windows(
     expected: &NativeObjectIdentity,
     sha256: &str,
 ) -> Result<()> {
-    remove_windows_with_open_error(path, expected, sha256, files::io_error)
+    remove_windows_with_delete_error(path, expected, sha256, files::io_error)
 }
 
 #[cfg(windows)]
-pub(crate) fn remove_windows_with_open_error(
+pub(crate) fn remove_windows_with_delete_error(
     path: &Path,
     expected: &NativeObjectIdentity,
     sha256: &str,
-    open_error: impl FnOnce(std::io::Error) -> DomainError,
+    mut delete_error: impl FnMut(std::io::Error) -> DomainError,
 ) -> Result<()> {
     use std::os::windows::fs::OpenOptionsExt;
     use windows_sys::Win32::Storage::FileSystem::{
@@ -398,9 +408,14 @@ pub(crate) fn remove_windows_with_open_error(
         .share_mode(FILE_SHARE_READ)
         .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
         .open(path)
-        .map_err(open_error)?;
-    verify(&mut file, expected, sha256, 65536)?;
-    mark_opened_windows_link_deleted(&file)
+        .map_err(&mut delete_error)?;
+    verify_with_io(&mut file, expected, sha256, 65536, &mut delete_error)?;
+    mark_opened_windows_link_deleted_native(&file).map_err(delete_error)
+}
+
+#[cfg(windows)]
+pub(crate) fn mark_opened_windows_link_deleted(file: &File) -> Result<()> {
+    mark_opened_windows_link_deleted_native(file).map_err(files::io_error)
 }
 
 #[cfg(windows)]
@@ -408,7 +423,7 @@ pub(crate) fn remove_windows_with_open_error(
     unsafe_code,
     reason = "FileDispositionInfo applies only to the verified held DELETE handle and exact repr(C) buffer"
 )]
-pub(crate) fn mark_opened_windows_link_deleted(file: &File) -> Result<()> {
+fn mark_opened_windows_link_deleted_native(file: &File) -> std::io::Result<()> {
     use std::os::windows::io::AsRawHandle;
     use windows_sys::Win32::Storage::FileSystem::{
         FILE_DISPOSITION_INFO, FileDispositionInfo, SetFileInformationByHandle,
@@ -425,7 +440,7 @@ pub(crate) fn mark_opened_windows_link_deleted(file: &File) -> Result<()> {
         )
     };
     if okay == 0 {
-        return Err(files::io_error(std::io::Error::last_os_error()));
+        return Err(std::io::Error::last_os_error());
     }
     Ok(())
 }

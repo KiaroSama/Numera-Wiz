@@ -311,6 +311,43 @@ pub(super) fn scope(quality: Quality) -> &'static str {
 }
 
 pub(super) fn invocation(plan: &Plan, profile: OutputProfile) -> Result<Vec<String>> {
+    let args = invocation_without_writer(plan, profile)?;
+    Ok(crate::muxing::apply_matroska_encoder(
+        args,
+        &plan.source,
+        &plan.resolution,
+        profile,
+    ))
+}
+
+pub(super) fn rebuild_invocation(plan: &Plan, profile: OutputProfile) -> Result<Vec<String>> {
+    let mut previous = invocation_without_writer(plan, profile)?;
+    if plan.argv_template == previous {
+        return Ok(previous);
+    }
+    let current = crate::muxing::apply_matroska_encoder(
+        previous.clone(),
+        &plan.source,
+        &plan.resolution,
+        profile,
+    );
+    if plan.argv_template != current
+        && plan
+            .subtitle_burn
+            .as_ref()
+            .is_some_and(|burn| burn.quality == Quality::LosslessFfv1)
+        && let Some(clock) = previous.iter().position(|arg| arg == "-enc_time_base:v")
+    {
+        // Earlier FFV1 reviews omitted the explicit encoder clock and writer suffix.
+        previous.drain(clock..clock + 2);
+        if plan.argv_template == previous {
+            return Ok(previous);
+        }
+    }
+    Ok(current)
+}
+
+fn invocation_without_writer(plan: &Plan, profile: OutputProfile) -> Result<Vec<String>> {
     let burn = plan
         .subtitle_burn
         .as_ref()
@@ -383,12 +420,7 @@ pub(super) fn invocation(plan: &Plan, profile: OutputProfile) -> Result<Vec<Stri
         }
     }
     args.splice(offset..offset, video);
-    Ok(crate::muxing::apply_matroska_encoder(
-        args,
-        &plan.source,
-        &plan.resolution,
-        profile,
-    ))
+    Ok(args)
 }
 
 pub(super) struct StagedCaption {

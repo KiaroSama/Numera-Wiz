@@ -1,6 +1,9 @@
 //! Run and revoke accepted single-media jobs.
 use super::{scheduler::DispatchOutcome, *};
 use nw_domain::media_execution::StoredJob;
+use std::time::Duration;
+
+const MAX_LATE_RETRY_DELAY: Duration = Duration::from_secs(1);
 
 #[cfg(test)]
 pub(super) const FAIL_LEGACY_START_READ: u64 = 16;
@@ -8,6 +11,10 @@ pub(super) const FAIL_LEGACY_START_READ: u64 = 16;
 const FAIL_LEGACY_PERMISSION_READ: u64 = 32;
 #[cfg(test)]
 const FAIL_LEGACY_PATH_READ: u64 = 64;
+#[cfg(test)]
+const FAIL_LATE_NVIDIA_WRITE: u64 = 512;
+#[cfg(test)]
+const FAIL_LATE_NVIDIA_READBACK: u64 = 1024;
 
 #[derive(Debug)]
 enum LegacyStartFailure {
@@ -247,36 +254,56 @@ impl Service {
                             .map_err(|error| DomainError::new("WORKER_FAILED", error.to_string()))?
                     })
                 });
-                match service.engine() {
-                    Ok(engine) => {
-                        if let Some(late) = late.as_ref() {
-                            #[cfg(all(windows, target_arch = "x86_64"))]
-                            {
-                                service
-                                    .owner_launch_admission()
-                                    .with_nvidia_late_settlement(late.clone())
-                                    .scope(
-                                        engine.execute_nvidia_observed(
+                let fence_service = service.clone();
+                let fence_job = id.clone();
+                let fencer: nw_engine::ReviewedReplacementFencer =
+                    Arc::new(move |publication, plan_sha256, target| {
+                        let service = fence_service.clone();
+                        let job = fence_job.clone();
+                        Box::pin(async move {
+                            tokio::task::spawn_blocking(move || {
+                                service.commit_reviewed_replacement_fence(
+                                    &job,
+                                    &publication,
+                                    &plan_sha256,
+                                    &target,
+                                )
+                            })
+                            .await
+                            .map_err(|error| DomainError::new("WORKER_FAILED", error.to_string()))?
+                        })
+                    });
+                nw_engine::with_reviewed_replacement_fence(fencer, async {
+                    match service.engine() {
+                        Ok(engine) => {
+                            if let Some(late) = late.as_ref() {
+                                #[cfg(all(windows, target_arch = "x86_64"))]
+                                {
+                                    service
+                                        .owner_launch_admission()
+                                        .with_nvidia_late_settlement(late.clone())
+                                        .scope(engine.execute_nvidia_observed(
                                             &job.plan, token, &id, observer,
-                                        ),
-                                    )
+                                        ))
+                                        .await
+                                        .map(|_| ())
+                                }
+                                #[cfg(not(all(windows, target_arch = "x86_64")))]
+                                {
+                                    let _ = late;
+                                    Err(nw_domain::avc_export::unavailable_gpu_route())
+                                }
+                            } else {
+                                engine
+                                    .execute_observed(&job.plan, token, &id, observer)
                                     .await
                                     .map(|_| ())
                             }
-                            #[cfg(not(all(windows, target_arch = "x86_64")))]
-                            {
-                                let _ = late;
-                                Err(nw_domain::avc_export::unavailable_gpu_route())
-                            }
-                        } else {
-                            engine
-                                .execute_observed(&job.plan, token, &id, observer)
-                                .await
-                                .map(|_| ())
                         }
+                        Err(error) => Err(error),
                     }
-                    Err(error) => Err(error),
-                }
+                })
+                .await
             }
             Ok(None) => Ok(()),
             Err(LegacyStartFailure::Deferred) => return DispatchOutcome::Deferred(None),
@@ -308,7 +335,7 @@ impl Service {
         pending: Pending,
         late: Option<(Arc<nw_platform::process::NvidiaLateSettlement>, String)>,
     ) -> bool {
-        let mut recovered = false;
+        let mut recovered_plan = None;
         if let Some((late, plan_sha256)) = late
             && required_nvidia
             && outcome
@@ -318,7 +345,7 @@ impl Service {
             && self.hold_late_nvidia_quarantine().await
         {
             if let Some(error) = late_nvidia_failure(late.wait().await) {
-                recovered = true;
+                recovered_plan = Some(plan_sha256);
                 outcome = Err(error);
             } else {
                 let service = self.clone();
@@ -343,8 +370,16 @@ impl Service {
         if uncertain {
             self.quarantine_execution_async().await;
         }
+        let recovered = recovered_plan.is_some();
         let settled = self
-            .finish_joined_legacy(id, required_nvidia, outcome, uncertain, pending, recovered)
+            .finish_joined_legacy(
+                id,
+                required_nvidia,
+                outcome,
+                uncertain,
+                pending,
+                recovered_plan,
+            )
             .await;
         if recovered {
             if !settled || !self.release_late_nvidia_quarantine().await {
@@ -363,59 +398,100 @@ impl Service {
         pending: Pending,
         proof: impl std::future::Future<Output = Result<bool>>,
     ) {
-        let owner = self.clone();
-        let (job_id, reviewed, uncertain) = (id.clone(), plan_sha256.clone(), original.clone());
-        let retained = tokio::task::spawn_blocking(move || -> Result<()> {
-            let _mutation = owner.mutation.lock().map_err(|_| lock_error())?;
-            owner.store.update_job(&job_id, |job| {
-                if job.id != job_id
-                    || job.plan.hash != reviewed
-                    || !matches!(job.state, JobState::Running | JobState::Verifying)
-                    || job.artifact.is_some()
-                    || job.native_nvidia_closure.is_some()
-                {
-                    return Err(DomainError::new(
-                        "INVALID_RECORD",
-                        "Retained NVIDIA job no longer matches its exact admitted attempt",
-                    ));
-                }
-                job.error = Some(uncertain);
+        let mut proof = std::pin::pin!(proof);
+        let mut delay = scheduler::RETRY_DELAY;
+        let result = loop {
+            let owner = self.clone();
+            let (job_id, reviewed, uncertain) = (id.clone(), plan_sha256.clone(), original.clone());
+            let written = tokio::task::spawn_blocking(move || -> Result<()> {
+                #[cfg(test)]
+                owner.dispatch_fault(FAIL_LATE_NVIDIA_WRITE)?;
+                let _mutation = owner.mutation.lock().map_err(|_| lock_error())?;
+                owner.store.update_job(&job_id, |job| {
+                    if !matches_late_nvidia_attempt(job, &job_id, &reviewed)
+                        || job.error.is_some() && !same_late_error(job.error.as_ref(), &uncertain)
+                    {
+                        return Err(late_attempt_changed());
+                    }
+                    job.error = Some(uncertain);
+                    Ok(())
+                })?;
                 Ok(())
-            })?;
-            Ok(())
-        })
-        .await;
-        if !matches!(retained, Ok(Ok(()))) {
+            })
+            .await;
+            match written {
+                Ok(Ok(())) => break proof.as_mut().await,
+                Ok(Err(error)) if error.code == "STORAGE_ERROR" => {
+                    tracing::warn!(code=%error.code, job_id=%id, "Retained NVIDIA uncertainty write will retry");
+                    tokio::select! {
+                        biased;
+                        result = proof.as_mut() => break result,
+                        () = tokio::time::sleep(delay) => {}
+                    }
+                    delay = delay.saturating_mul(2).min(MAX_LATE_RETRY_DELAY);
+                }
+                _ => {
+                    self.quarantine_execution_async().await;
+                    return;
+                }
+            }
+        };
+        // The native proof can resolve while a provisional write is unavailable.
+        // The final transaction still requires the exact admitted job and plan.
+        let Some(failure) = late_nvidia_failure(result) else {
             self.quarantine_execution_async().await;
-            return;
-        }
-
-        // Keep the provisional error nonterminal until native proof settles.
-        // Cold recovery still sees the uncertainty if this owner exits first.
-        let Some(failure) = late_nvidia_failure(proof.await) else {
-            self.quarantine_execution_async().await;
-            self.finish_joined_legacy(id, true, Err(original), true, pending, false)
+            self.finish_joined_legacy(id, true, Err(original), true, pending, Some(plan_sha256))
                 .await;
             return;
         };
         let settled = self
-            .finish_joined_legacy(id.clone(), true, Err(failure.clone()), false, pending, true)
+            .finish_joined_legacy(
+                id.clone(),
+                true,
+                Err(failure.clone()),
+                false,
+                pending,
+                Some(plan_sha256.clone()),
+            )
             .await;
-        let owner = self.clone();
-        let readback = tokio::task::spawn_blocking(move || {
-            owner.store.inspect_job(&id).is_ok_and(|job| {
-                job.id == id
-                    && job.plan.hash == plan_sha256
-                    && job.state == JobState::Failed
-                    && same_late_error(job.error.as_ref(), &failure)
-                    && job.artifact.is_none()
-            })
-        })
-        .await;
-        if settled && matches!(readback, Ok(true)) && self.release_late_nvidia_quarantine().await {
+        if settled
+            && self
+                .confirm_late_nvidia_failure(&id, &plan_sha256, &failure)
+                .await
+            && self.release_late_nvidia_quarantine().await
+        {
             self.request_dispatch_recovery();
         } else {
             self.quarantine_execution_async().await;
+        }
+    }
+
+    async fn confirm_late_nvidia_failure(
+        self: &Arc<Self>,
+        id: &str,
+        plan_sha256: &str,
+        failure: &DomainError,
+    ) -> bool {
+        let mut delay = scheduler::RETRY_DELAY;
+        loop {
+            let owner = self.clone();
+            let (job_id, plan, failure) = (id.to_owned(), plan_sha256.to_owned(), failure.clone());
+            let readback = tokio::task::spawn_blocking(move || -> Result<bool> {
+                #[cfg(test)]
+                owner.dispatch_fault(FAIL_LATE_NVIDIA_READBACK)?;
+                let job = owner.store.inspect_job(&job_id)?;
+                Ok(matches_late_nvidia_failure(&job, &job_id, &plan, &failure))
+            })
+            .await;
+            match readback {
+                Ok(Ok(matches)) => return matches,
+                Ok(Err(error)) if error.code == "STORAGE_ERROR" && !self.heavy.is_closed() => {
+                    tracing::warn!(code=%error.code, job_id=%id, "Retained NVIDIA failure confirmation will retry");
+                    tokio::time::sleep(delay).await;
+                    delay = delay.saturating_mul(2).min(MAX_LATE_RETRY_DELAY);
+                }
+                _ => return false,
+            }
         }
     }
 
@@ -463,6 +539,36 @@ impl Service {
     }
 }
 
+fn same_late_nvidia_job(job: &Job, id: &str, plan_sha256: &str) -> bool {
+    job.id == id
+        && job.plan.hash == plan_sha256
+        && job.artifact.is_none()
+        && job.native_nvidia_closure.is_none()
+}
+
+pub(super) fn matches_late_nvidia_attempt(job: &Job, id: &str, plan_sha256: &str) -> bool {
+    same_late_nvidia_job(job, id, plan_sha256)
+        && matches!(job.state, JobState::Running | JobState::Verifying)
+}
+
+pub(super) fn matches_late_nvidia_failure(
+    job: &Job,
+    id: &str,
+    plan_sha256: &str,
+    expected: &DomainError,
+) -> bool {
+    same_late_nvidia_job(job, id, plan_sha256)
+        && job.state == JobState::Failed
+        && same_late_error(job.error.as_ref(), expected)
+}
+
+pub(super) fn late_attempt_changed() -> DomainError {
+    DomainError::new(
+        "INVALID_RECORD",
+        "Retained NVIDIA job no longer matches its exact admitted attempt",
+    )
+}
+
 fn same_late_error(actual: Option<&DomainError>, expected: &DomainError) -> bool {
     actual.is_some_and(|error| {
         error.code == expected.code
@@ -485,27 +591,49 @@ fn late_nvidia_failure(proof: Result<bool>) -> Option<DomainError> {
 
 #[cfg(test)]
 pub(super) async fn exercise_process_quarantine() {
-    for (phase, code, state, uncertain) in [
+    for (phase, code, state, uncertain, proof_first) in [
         (
             JobState::Running,
             "TREE_TERMINATION_UNCERTAIN",
             JobState::Failed,
             true,
+            false,
         ),
         (
             JobState::Publishing,
             "PROCESS_CAPTURE_FAILED",
             JobState::Publishing,
             true,
+            false,
         ),
         (
             JobState::Running,
             "SESSION_SETTLEMENT_UNCERTAIN",
             JobState::Failed,
             false,
+            false,
         ),
-        (JobState::Running, "PROCESS_FAILED", JobState::Failed, false),
-        (JobState::Running, "CANCELLED", JobState::Cancelled, false),
+        (
+            JobState::Running,
+            "SESSION_SETTLEMENT_UNCERTAIN",
+            JobState::Failed,
+            false,
+            true,
+        ),
+        (
+            JobState::Running,
+            "PROCESS_FAILED",
+            JobState::Failed,
+            false,
+            false,
+        ),
+        (
+            JobState::Running,
+            "CANCELLED",
+            JobState::Cancelled,
+            false,
+            false,
+        ),
     ] {
         let (root, service, context, request, output) = tests::preflight_fixture().await;
         let plan = service
@@ -545,7 +673,15 @@ pub(super) async fn exercise_process_quarantine() {
             DomainError::new(code, "Exact retained Legacy process fixture").field("outcome");
         let joined = if code == "SESSION_SETTLEMENT_UNCERTAIN" {
             assert!(service.hold_late_nvidia_quarantine().await);
+            service.dispatch_faults.store(
+                FAIL_LATE_NVIDIA_WRITE | FAIL_LATE_NVIDIA_READBACK,
+                Ordering::Release,
+            );
             let (prove, proof) = tokio::sync::oneshot::channel();
+            let mut prove = Some(prove);
+            if proof_first {
+                prove.take().unwrap().send(Ok(true)).unwrap();
+            }
             let owner = service.clone();
             let job_id = id.clone();
             let original = failure.clone();
@@ -561,23 +697,26 @@ pub(super) async fn exercise_process_quarantine() {
                     )
                     .await
             });
-            tokio::time::timeout(Duration::from_secs(5), async {
-                loop {
-                    let provisional = service.store.inspect_job(&id).unwrap();
-                    assert_eq!(provisional.state, JobState::Running);
-                    if same_late_error(provisional.error.as_ref(), &failure) {
-                        assert!(provisional.artifact.is_none());
-                        break;
+            if let Some(prove) = prove {
+                tokio::time::timeout(Duration::from_secs(5), async {
+                    loop {
+                        let provisional = service.store.inspect_job(&id).unwrap();
+                        assert_eq!(provisional.state, JobState::Running);
+                        if same_late_error(provisional.error.as_ref(), &failure) {
+                            assert!(provisional.artifact.is_none());
+                            break;
+                        }
+                        tokio::task::yield_now().await;
                     }
-                    tokio::task::yield_now().await;
-                }
-            })
-            .await
-            .unwrap();
-            assert!(service.execution_quarantined.load(Ordering::Acquire));
-            assert!(!service.heavy.is_closed());
-            prove.send(Ok(true)).unwrap();
+                })
+                .await
+                .unwrap();
+                assert!(service.execution_quarantined.load(Ordering::Acquire));
+                assert!(!service.heavy.is_closed());
+                prove.send(Ok(true)).unwrap();
+            }
             deferred.await.unwrap();
+            assert_eq!(service.dispatch_faults.load(Ordering::Acquire), 0);
             failure = late_nvidia_failure(Ok(true)).unwrap();
             false
         } else {

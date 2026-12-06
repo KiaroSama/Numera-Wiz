@@ -33,6 +33,7 @@ mod profiles;
 pub mod projects;
 mod promotions;
 mod records;
+pub use records::ReviewedReplacementFence;
 mod restoration_control;
 mod restoration_legacy;
 mod restorations;

@@ -1,4 +1,5 @@
 //! Authenticated attachment delivery with one bounded read in flight.
+mod retained_segment;
 use super::*;
 use axum::extract::Path;
 use nw_domain::{DomainError, artifacts::ARTIFACT_CHUNK_BYTES};
@@ -288,44 +289,7 @@ pub(super) async fn preview_segment(
             "Preview delivery uses GET with a bearer header and no query parameters",
         );
     }
-    let owner_stop = owner.stop.clone();
-    let cancel = authority.listener_stop.child_token();
-    let _cancel_on_drop = cancel.clone().drop_guard();
-    let worker = tokio::task::spawn_blocking(move || {
-        authority.check()?;
-        let segment =
-            owner
-                .service
-                .browser_segment_bytes_cancellable(&authority.context, &id, &cancel)?;
-        authority.check()?;
-        owner
-            .service
-            .revalidate_browser_segment_lease(&authority.context, &id, &segment)?;
-        Ok::<_, DomainError>(segment)
-    });
-    let result = tokio::select! {
-        biased;
-        _ = owner_stop.cancelled() => {
-            return rejected(DomainError::new("OWNER_STOPPING", "Artifact listener is draining"));
-        }
-        result = worker => result,
-    };
-    match result {
-        Ok(Ok(segment)) => (
-            [
-                (header::CONTENT_TYPE, "video/mp4"),
-                (header::CACHE_CONTROL, "no-store"),
-            ],
-            segment.bytes.clone(),
-        )
-            .into_response(),
-        Ok(Err(error)) => rejected(error),
-        Err(_) => failure(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "WORKER_FAILED",
-            "Preview delivery failed",
-        ),
-    }
+    retained_segment::response(owner, authority, id).await
 }
 
 pub(super) async fn receive(

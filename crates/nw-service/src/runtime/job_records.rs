@@ -60,6 +60,29 @@ impl Service {
         nw_engine::output_parent_stamp(&job.plan)?.revalidate()?;
         Ok(())
     }
+    fn require_publication_ready(&self, id: &str, publication: &Publication) -> Result<()> {
+        let job = self.store.inspect_job(id)?;
+        self.validate_job_paths(&job)?;
+        self.require_settled_nvidia_encode(&job)?;
+        if job.plan.reviewed_output_replacement().is_some() {
+            reviewed_staging_path(&job, publication)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn commit_reviewed_replacement_fence(
+        &self,
+        id: &str,
+        publication: &Publication,
+        plan_sha256: &str,
+        target: &nw_domain::plans::ReviewedReplacement,
+    ) -> Result<nw_store::ReviewedReplacementFence> {
+        let _guard = self.mutation.lock().map_err(|_| lock_error())?;
+        self.require_publication_ready(id, publication)?;
+        self.store
+            .reviewed_replacement_fence(publication, plan_sha256, target)
+    }
+
     pub(super) fn execution_event(&self, id: &str, event: ExecutionEvent) -> Result<()> {
         let _guard = self.mutation.lock().map_err(|_| lock_error())?;
         match event {
@@ -199,17 +222,7 @@ impl Service {
                     .transition_job(id, JobState::Running, JobState::Verifying)?;
             }
             ExecutionEvent::Fence(publication) => {
-                let job = self.store.inspect_job(id)?;
-                self.validate_job_paths(&job)?;
-                self.require_settled_nvidia_encode(&job)?;
-                if job
-                    .plan
-                    .required_rights
-                    .as_ref()
-                    .is_some_and(|rights| rights.output_create.reviewed_replacement.is_some())
-                {
-                    reviewed_staging_path(&job, &publication)?;
-                }
+                self.require_publication_ready(id, &publication)?;
                 self.store.publication_fence(&publication)?;
             }
             ExecutionEvent::Published(artifact, verification) => {

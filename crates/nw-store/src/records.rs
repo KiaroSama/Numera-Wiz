@@ -3,6 +3,7 @@ mod batch_records;
 mod internal_batch;
 pub(crate) mod legacy_cancel;
 mod legacy_fence;
+pub use legacy_fence::ReviewedReplacementFence;
 pub(crate) mod legacy_reservation;
 
 use super::*;

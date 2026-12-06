@@ -1,8 +1,9 @@
 //! Guarded replacement of an exact reviewed target after the publication journal fence.
-use super::{RetainedStaging, filename, publication_error};
+use super::{RetainedStaging, VerifiedStagingContent, filename, publication_error};
 use crate::files::{DirectoryStamp, SourceStamp, validate_output_name};
 use nw_domain::{
     DomainError, Result,
+    plans::ReviewedReplacement,
     records::{FileIdentity, NativeObjectIdentity},
 };
 use std::{ffi::OsStr, path::Path};
@@ -166,6 +167,27 @@ impl RetainedStaging {
         )
     }
 
+    pub fn publish_verified_replacement(
+        &self,
+        parent: &DirectoryStamp,
+        output: &Path,
+        target: &ReviewedReplacement,
+        content: &VerifiedStagingContent,
+        cancel: &CancellationToken,
+    ) -> Result<()> {
+        self.publish_reviewed_with(
+            ReviewedTarget {
+                parent,
+                output,
+                identity: &target.identity,
+                object: &target.object,
+            },
+            cancel,
+            || content.require(self),
+            || content.require(self),
+        )
+    }
+
     fn publish_reviewed_with(
         &self,
         target: ReviewedTarget<'_>,
@@ -194,8 +216,9 @@ impl RetainedStaging {
 
         let publication = flush_move(target.parent, &self.directory)
             .and_then(|()| target.verify_predecessor(&self.directory, cancel))
-            .and_then(|()| before_publication())
-            .and_then(|()| self.publish_no_replace(target.parent, target.output));
+            .and_then(|()| {
+                self.publish_no_replace_with(target.parent, target.output, before_publication)
+            });
         if let Err(error) = publication {
             // Even a substituted entry belongs to the original namespace. Return it
             // only into absence, without following it or dropping any retained bytes.

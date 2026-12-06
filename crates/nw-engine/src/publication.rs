@@ -2,11 +2,17 @@
 use super::{ExecutionEvent, Observer, blocking};
 use nw_domain::{
     DomainError, Result,
+    access::Publication,
     plans::ReviewedReplacement,
     records::{FileIdentity, Plan},
 };
 use nw_platform::files::{self, io_error};
-use std::path::{Path, PathBuf};
+use std::{
+    future::Future,
+    path::{Path, PathBuf},
+    pin::Pin,
+    sync::Arc,
+};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
@@ -34,15 +40,44 @@ pub fn output_parent_stamp(plan: &Plan) -> Result<files::DirectoryStamp> {
     Ok(stamp)
 }
 
-pub(super) fn require_replacement_fence(
-    tracked: bool,
-    replacement: Option<&ReviewedReplacement>,
-) -> Result<()> {
-    if !tracked && replacement.is_some() {
-        return Err(DomainError::new(
-            "INVALID_PLAN",
-            "Reviewed replacement requires a tracked publication fence",
-        ));
+pub type ReviewedReplacementFencer = Arc<
+    dyn Fn(
+            Publication,
+            String,
+            ReviewedReplacement,
+        )
+            -> Pin<Box<dyn Future<Output = Result<nw_store::ReviewedReplacementFence>> + Send>>
+        + Send
+        + Sync,
+>;
+
+tokio::task_local! {
+    static REVIEWED_REPLACEMENT_FENCER: ReviewedReplacementFencer;
+}
+
+pub async fn with_reviewed_replacement_fence<T>(
+    fencer: ReviewedReplacementFencer,
+    execution: impl Future<Output = T>,
+) -> T {
+    REVIEWED_REPLACEMENT_FENCER.scope(fencer, execution).await
+}
+
+fn missing_replacement_fence() -> DomainError {
+    DomainError::new(
+        "INVALID_PLAN",
+        "Reviewed replacement requires a tracked publication fence",
+    )
+}
+
+fn replacement_fencer() -> Result<ReviewedReplacementFencer> {
+    REVIEWED_REPLACEMENT_FENCER
+        .try_with(Arc::clone)
+        .map_err(|_| missing_replacement_fence())
+}
+
+pub(super) fn require_replacement_fence(tracked: bool, replacement: bool) -> Result<()> {
+    if replacement && (!tracked || REVIEWED_REPLACEMENT_FENCER.try_with(|_| ()).is_err()) {
+        return Err(missing_replacement_fence());
     }
     Ok(())
 }
@@ -68,14 +103,7 @@ pub fn expected_file_time_stage(
     policy: &nw_domain::file_times::FileTimePlan,
     staging: &str,
 ) -> Result<Option<[String; 3]>> {
-    if matches!(policy, nw_domain::file_times::FileTimePlan::New) {
-        return Ok(None);
-    }
-    Ok(Some([
-        "rust:preserve-file-times".into(),
-        staging.into(),
-        serde_json::to_string(policy).map_err(io_error)?,
-    ]))
+    policy.prepared_stage(staging).map_err(io_error)
 }
 
 pub(super) async fn apply_file_times(
@@ -292,7 +320,7 @@ pub(super) struct OutputDestination {
     pub(super) path: String,
     pub(super) parent: files::DirectoryStamp,
     pub(super) parent_object: nw_domain::records::NativeObjectIdentity,
-    pub(super) replacement: Option<ReviewedReplacement>,
+    pub(super) replacement: Option<(String, ReviewedReplacement)>,
 }
 pub(super) async fn publish(
     verified: VerifiedStaging,
@@ -324,10 +352,9 @@ pub(super) async fn publish(
             path: plan.output.clone(),
             parent: parent_stamp,
             parent_object,
-            replacement: nw_domain::plans::validate_requirements(plan)?
-                .output_create
-                .reviewed_replacement
-                .clone(),
+            replacement: plan
+                .reviewed_output_replacement()
+                .map(|target| (plan.hash.clone(), target.clone())),
         },
         job_id.unwrap_or("untracked"),
         verification,
@@ -357,13 +384,13 @@ pub(super) async fn publish_output(
     } = destination;
     require_replacement_fence(
         !matches!(&staging, PublicationStaging::Standalone(_)),
-        replacement.as_ref(),
+        replacement.is_some(),
     )?;
     let destination =
         nw_platform::claims::Destination::reviewed(Path::new(&output_path), &parent_object)?;
     let claims =
         nw_platform::claims::DestinationClaims::acquire(vec![destination], cancel.clone()).await?;
-    let (parent_stamp, output, replacement) = if let Some(target) = replacement {
+    let (parent_stamp, output, replacement) = if let Some((plan_sha256, target)) = replacement {
         let output = PathBuf::from(&output_path);
         let token = cancel.clone();
         blocking(move || {
@@ -374,7 +401,7 @@ pub(super) async fn publish_output(
                 &target.object,
                 &token,
             )?;
-            Ok((parent_stamp, output, Some(target)))
+            Ok((parent_stamp, output, Some((plan_sha256, target))))
         })
         .await?
     } else {
@@ -386,6 +413,7 @@ pub(super) async fn publish_output(
             "Cancelled before publication fence",
         ));
     }
+    let legacy_staging = !matches!(&staging, PublicationStaging::Linked { .. });
     let (staging, proof) = match staging {
         PublicationStaging::Standalone(staging) => (
             nw_platform::publication::RetainedStaging::new(staging)?,
@@ -399,6 +427,18 @@ pub(super) async fn publish_output(
         }
         PublicationStaging::Linked { file, proof } => (*file, Some(proof)),
     };
+    let (staging, content) = if legacy_staging {
+        let expected = actual.clone();
+        let token = cancel.clone();
+        let observed_proof = proof.clone();
+        blocking(move || {
+            let content = staging.verify_content(&expected, observed_proof, &token)?;
+            Ok((staging, Some(content)))
+        })
+        .await?
+    } else {
+        (staging, None)
+    };
     let artifact = FileIdentity {
         path: output_path.clone(),
         bytes: actual.bytes,
@@ -410,7 +450,7 @@ pub(super) async fn publish_output(
         source.revalidate()?;
     }
     if let Some(proof) = &proof {
-        let journal = nw_domain::access::Publication {
+        let journal = Publication {
             read_purpose_version: 1,
             job_id: job_id.into(),
             proof: files::path_text(proof)?,
@@ -421,7 +461,14 @@ pub(super) async fn publish_output(
         };
         // The committed fence is the tracked cancellation boundary. The retained
         // proof identifies the artifact for later job-scoped byte reads.
-        observer(ExecutionEvent::Fence(journal)).await?;
+        if let Some((plan_sha256, target)) = &replacement {
+            let fencer = replacement_fencer()?;
+            fencer(journal.clone(), plan_sha256.clone(), target.clone())
+                .await?
+                .require(&journal, plan_sha256, target)?;
+        } else {
+            observer(ExecutionEvent::Fence(journal)).await?;
+        }
     } else if cancel.is_cancelled() {
         return Err(DomainError::new(
             "CANCELLED",
@@ -429,20 +476,25 @@ pub(super) async fn publish_output(
         ));
     }
     parent_stamp.revalidate()?;
-    let (staging, parent_stamp, output) = if let Some(target) = replacement {
+    let (staging, parent_stamp, output) = if let Some((_, target)) = replacement {
+        let content = content.ok_or_else(missing_replacement_fence)?;
         blocking(move || {
-            staging.publish_reviewed_replacement(
+            staging.publish_verified_replacement(
                 &parent_stamp,
                 &output,
-                &target.identity,
-                &target.object,
+                &target,
+                &content,
                 &CancellationToken::new(),
             )?;
             Ok((staging, parent_stamp, output))
         })
         .await?
     } else {
-        staging.publish_no_replace(&parent_stamp, &output)?;
+        if let Some(content) = content {
+            staging.publish_verified_no_replace(&parent_stamp, &output, &content)?;
+        } else {
+            staging.publish_no_replace(&parent_stamp, &output)?;
+        }
         (staging, parent_stamp, output)
     };
     claims.revalidate()?;

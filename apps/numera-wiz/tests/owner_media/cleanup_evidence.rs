@@ -1,5 +1,6 @@
 use super::{cleanup_parity, fixture};
-use nw_domain::mux::CleanResolution;
+use nw_domain::{commands::Request, mux::CleanResolution};
+use rmcp::{RoleClient, model::CallToolRequestParams, service::RunningService};
 use serde::Serialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -11,6 +12,8 @@ use std::{
 
 const MAX_COPY_BYTES: u64 = 256 * 1024;
 const MAX_RECEIPT_BYTES: usize = 8 * 1024;
+const MAX_REQUEST_ID_BYTES: usize = 128;
+const REPLAY_MEMBER: &str = "retain-all-cleanup-replay.v1.json";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -61,9 +64,96 @@ struct CopyObservation {
     resolution: Value,
 }
 
+#[derive(Serialize)]
+struct Acceptance {
+    request_id: String,
+    receipt_id: uuid::Uuid,
+    job_id: uuid::Uuid,
+}
+
+impl Acceptance {
+    fn read(envelope: &Value) -> Self {
+        assert_eq!(envelope["ok"], true);
+        assert_eq!(envelope["result"]["state"], "queued");
+        let request_id = envelope["request_id"].as_str().unwrap();
+        assert!(
+            !request_id.is_empty()
+                && request_id.len() <= MAX_REQUEST_ID_BYTES
+                && !request_id.chars().any(char::is_control)
+        );
+        Self {
+            request_id: request_id.into(),
+            receipt_id: uuid::Uuid::parse_str(envelope["receipt_id"].as_str().unwrap()).unwrap(),
+            job_id: uuid::Uuid::parse_str(envelope["result"]["job_id"].as_str().unwrap()).unwrap(),
+        }
+    }
+}
+
+#[derive(Serialize)]
+pub(super) struct AcceptedReplay {
+    submission_sha256: String,
+    original: Acceptance,
+    retry: Acceptance,
+}
+
+impl AcceptedReplay {
+    pub(super) fn read(params: &Value, original: &Value, retry: &Value) -> Self {
+        let original = Acceptance::read(original);
+        let retry = Acceptance::read(retry);
+        assert_eq!(original.receipt_id, retry.receipt_id);
+        assert_eq!(original.job_id, retry.job_id);
+        Self {
+            submission_sha256: Request::query("jobs.submit", params.clone()).structural_digest(),
+            original,
+            retry,
+        }
+    }
+
+    pub(super) fn job_id(&self) -> String {
+        self.original.job_id.to_string()
+    }
+}
+
+pub(super) async fn sdk_replay(
+    peer: &RunningService<RoleClient, ()>,
+    plan: &Value,
+    scope: &str,
+    key: &str,
+) -> AcceptedReplay {
+    let params = json!({"plan_id":plan["id"],"plan_hash":plan["hash"]});
+    let mut args = rmcp::object!({
+        "params":params,
+        "context":{"replay_scope":scope,"idempotency_key":key}
+    });
+    let mut observed = Vec::with_capacity(2);
+    for _ in 0..2 {
+        let request_id = uuid::Uuid::new_v4().to_string();
+        args.get_mut("context").unwrap()["request_id"] = json!(request_id);
+        let reply = peer
+            .call_tool(CallToolRequestParams::new("jobs.submit").with_arguments(args.clone()))
+            .await
+            .unwrap();
+        let envelope = serde_json::to_value(reply).unwrap();
+        let accepted = &envelope["structuredContent"];
+        assert_eq!(accepted["request_id"], request_id);
+        observed.push(accepted.clone());
+    }
+    let replay = AcceptedReplay::read(&params, &observed[0], &observed[1]);
+    assert_ne!(replay.original.request_id, replay.retry.request_id);
+    replay
+}
+
+#[derive(Serialize)]
+struct ReplayObservation {
+    route: CleanupRoute,
+    plan_hash: String,
+    acceptance: AcceptedReplay,
+}
+
 pub(super) struct CleanupEvidence {
     destination: Option<PathBuf>,
     observations: Vec<CopyObservation>,
+    replays: Vec<ReplayObservation>,
 }
 
 impl CleanupEvidence {
@@ -71,6 +161,7 @@ impl CleanupEvidence {
         Self {
             destination: env::var_os("NW_CLEANUP_PARITY_EVIDENCE").map(PathBuf::from),
             observations: Vec::new(),
+            replays: Vec::new(),
         }
     }
 
@@ -81,6 +172,7 @@ impl CleanupEvidence {
         plan: &Value,
         job: &Value,
         output: &Path,
+        acceptance: AcceptedReplay,
     ) {
         let resolution: CleanResolution =
             serde_json::from_value(plan["resolution"].clone()).unwrap();
@@ -94,18 +186,22 @@ impl CleanupEvidence {
             artifact_sha256,
             artifact_bytes,
         );
+        let terminal_state = job["state"].as_str().unwrap();
+        assert_eq!(terminal_state, "succeeded");
+        let job_id = uuid::Uuid::parse_str(job["id"].as_str().unwrap()).unwrap();
+        assert_eq!(job_id, acceptance.original.job_id);
+        let plan_hash = plan["hash"].as_str().unwrap();
+        assert!(is_lower_hex(plan_hash, 64));
+        assert_eq!(job["plan"]["hash"], plan_hash);
         if self.destination.is_none() {
             return;
         }
 
         assert_eq!(ROUTES.get(self.observations.len()), Some(&route));
-        let terminal_state = job["state"].as_str().unwrap();
-        assert_eq!(terminal_state, "succeeded");
-        let job_id = uuid::Uuid::parse_str(job["id"].as_str().unwrap()).unwrap();
         assert!(!self.observations.iter().any(|prior| prior.job_id == job_id));
-        let plan_hash = plan["hash"].as_str().unwrap();
-        assert!(is_lower_hex(plan_hash, 64));
-        assert_eq!(job["plan"]["hash"], plan_hash);
+        assert!(!self.replays.iter().any(|prior| {
+            prior.acceptance.original.receipt_id == acceptance.original.receipt_id
+        }));
 
         let source_file = FileReadback::read(&media.source);
         let output_file = FileReadback::read(output);
@@ -143,6 +239,11 @@ impl CleanupEvidence {
             output_file,
             resolution,
         });
+        self.replays.push(ReplayObservation {
+            route,
+            plan_hash: plan_hash.to_owned(),
+            acceptance,
+        });
     }
 
     pub(super) fn finish(self) {
@@ -150,6 +251,7 @@ impl CleanupEvidence {
             return;
         };
         assert_eq!(self.observations.len(), ROUTES.len());
+        assert_eq!(self.replays.len(), ROUTES.len());
         assert_eq!(env::consts::OS, "linux");
         assert_eq!(env::consts::ARCH, "x86_64");
         let source = required_env("NW_SOURCE_SHA");
@@ -164,6 +266,8 @@ impl CleanupEvidence {
         ));
         let job = required_env("GITHUB_JOB");
         assert_eq!(job, "owner-transports");
+        let run_id = positive_runner_id("GITHUB_RUN_ID");
+        let run_attempt = positive_runner_id("GITHUB_RUN_ATTEMPT");
         let receipt = json!({
             "schema_version": 1,
             "scope": "linux_x64_retain_all_cleanup",
@@ -173,21 +277,47 @@ impl CleanupEvidence {
             "repository": repository,
             "source": source,
             "event": event,
-            "run_id": positive_runner_id("GITHUB_RUN_ID"),
-            "run_attempt": positive_runner_id("GITHUB_RUN_ATTEMPT"),
+            "run_id": run_id,
+            "run_attempt": run_attempt,
             "job": job,
             "observations": self.observations,
         });
         let mut content = serde_json::to_vec_pretty(&receipt).unwrap();
         content.push(b'\n');
         assert!(content.len() <= MAX_RECEIPT_BYTES);
-        let parent = destination.parent().unwrap();
-        fs::create_dir_all(parent).unwrap();
-        let mut pending = tempfile::NamedTempFile::new_in(parent).unwrap();
-        pending.write_all(&content).unwrap();
-        pending.as_file().sync_all().unwrap();
-        pending.persist_noclobber(&destination).unwrap();
+        retain(&destination, &content);
+
+        let report = json!({
+            "schema_version": 1,
+            "scope": "linux_x64_retain_all_cleanup_machine_replay",
+            "release_qualified": false,
+            "source": source,
+            "repository": repository,
+            "event": event,
+            "run_id": run_id,
+            "run_attempt": run_attempt,
+            "job": job,
+            "submission_command": "jobs.submit",
+            "copy_receipt_sha256": format!("{:x}", Sha256::digest(&content)),
+            "observations": self.replays,
+        });
+        let mut bytes = serde_json::to_vec_pretty(&report).unwrap();
+        bytes.push(b'\n');
+        assert!(bytes.len() <= MAX_RECEIPT_BYTES);
+        let sidecar = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/owner-evidence")
+            .join(REPLAY_MEMBER);
+        retain(&sidecar, &bytes);
     }
+}
+
+fn retain(destination: &Path, content: &[u8]) {
+    let parent = destination.parent().unwrap();
+    fs::create_dir_all(parent).unwrap();
+    let mut pending = tempfile::NamedTempFile::new_in(parent).unwrap();
+    pending.write_all(content).unwrap();
+    pending.as_file().sync_all().unwrap();
+    pending.persist_noclobber(destination).unwrap();
 }
 
 fn required_env(name: &str) -> String {

@@ -13,6 +13,8 @@ mod native_decode;
 mod retained;
 #[path = "browser_preview_journey/scenes.rs"]
 mod scenes;
+#[path = "browser_preview_journey/source_audio.rs"]
+mod source_audio;
 #[path = "browser_preview_journey/straight_alpha.rs"]
 mod straight_alpha;
 use self::{cli::verify_cli_preview_saves, hd::CHROME_CONTINUOUS};
@@ -248,7 +250,7 @@ pub(super) async fn run(client: &reqwest::Client, base: &str, route: &str, evide
 
     let mut reports = Vec::new();
     for audio in [None, Some(1u32)] {
-        let report = driver(
+        let mut report = driver(
             client,
             base,
             reqwest::Method::POST,
@@ -270,6 +272,15 @@ pub(super) async fn run(client: &reqwest::Client, base: &str, route: &str, evide
             report["manifest"]["source_sha256"],
             asset["identity"]["sha256"]
         );
+        let verified_audio = source_audio::verify(
+            client,
+            (&fixture.endpoint, bearer),
+            &program,
+            &report,
+            audio,
+        )
+        .await;
+        report["verified_audio"] = verified_audio;
         reports.push(report);
     }
 
@@ -532,6 +543,7 @@ pub(super) async fn run(client: &reqwest::Client, base: &str, route: &str, evide
         still_current,
     )
     .await;
+    let buffered = retained::buffer_before_edit(&fixture, &browser, bearer, &live_program).await;
     let revision = project_edit(
         service,
         &browser,
@@ -551,6 +563,7 @@ pub(super) async fn run(client: &reqwest::Client, base: &str, route: &str, evide
     )
     .await;
     assert_eq!(revision["revision"], "5", "{revision}");
+    retained::assert_buffer_invalidated(buffered).await;
     let stale = client
         .get(live_program)
         .bearer_auth(bearer)

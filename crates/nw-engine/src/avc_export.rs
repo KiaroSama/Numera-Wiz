@@ -642,6 +642,14 @@ pub(super) fn invocation(plan: &Plan, output_profile: OutputProfile) -> Result<V
     };
     let original = stream(&plan.source.probe, settings.video_stream)?;
     let (raster, mut filters) = picture_filter(original, settings)?;
+    if settings.codec == VideoCodec::Mpeg4
+        && (raster.sar.numerator() > i64::from(u8::MAX)
+            || raster.sar.denominator() > i64::from(u8::MAX))
+    {
+        return Err(unavailable(
+            "MPEG-4 Part 2 requires a sample aspect whose reduced terms each fit in eight bits",
+        ));
+    }
     if settings.verified_quality() {
         verified_quality::admit(&plan.source, original)?;
         filters.push(verified_quality::COLOR.into());

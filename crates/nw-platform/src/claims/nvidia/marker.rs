@@ -3,18 +3,32 @@ use super::*;
 use nw_domain::records::NativeObjectIdentity;
 use sha2::{Digest, Sha256};
 use std::{io, thread, time::Duration};
-use windows_sys::Win32::Foundation::ERROR_SHARING_VIOLATION;
+use windows_sys::Win32::Foundation::{
+    ERROR_LOCK_VIOLATION, ERROR_SHARING_VIOLATION, ERROR_USER_MAPPED_FILE,
+};
 
 const MARKER_REMOVAL_ATTEMPTS: usize = 4;
 const RETAINED_RETRY: Duration = Duration::from_millis(250);
 
+fn marker_delete_error(cause: io::Error) -> DomainError {
+    let retryable = cause.raw_os_error().is_some_and(|code| {
+        matches!(
+            code as u32,
+            ERROR_SHARING_VIOLATION | ERROR_LOCK_VIOLATION | ERROR_USER_MAPPED_FILE
+        )
+    });
+    let mut error = crate::files::io_error(cause);
+    error.retryable = retryable;
+    error
+}
+
 fn remove_original(path: &Path, object: &NativeObjectIdentity, digest: &str) -> Result<()> {
-    crate::generation_restoration::remove_windows_with_open_error(path, object, digest, |cause| {
-        let retry = cause.raw_os_error() == Some(ERROR_SHARING_VIOLATION as i32);
-        let mut error = crate::files::io_error(cause);
-        error.retryable = retry;
-        error
-    })
+    crate::generation_restoration::remove_windows_with_delete_error(
+        path,
+        object,
+        digest,
+        marker_delete_error,
+    )
 }
 
 impl NvidiaReservation {
@@ -24,7 +38,7 @@ impl NvidiaReservation {
 
     pub(super) fn remove_marker_with(
         self,
-        mut remove: impl FnMut(&Path, &NativeObjectIdentity, &str) -> Result<()>,
+        mut remove: impl FnMut(&Path, &NativeObjectIdentity, &str) -> Result<()> + Send + 'static,
     ) -> Result<Scope> {
         let digest = hex::encode(Sha256::digest(&self.record));
         for attempt in 1..=MARKER_REMOVAL_ATTEMPTS {
@@ -34,7 +48,7 @@ impl NvidiaReservation {
                 Err(cause) if attempt == MARKER_REMOVAL_ATTEMPTS => {
                     if cause.retryable {
                         let owner = self.cleanup_owner();
-                        owner.defer(move || report(self.retry_sharing_conflict(&digest)));
+                        owner.defer(move || report(self.retry_retained_deletion(&digest, remove)));
                     }
                     return Err(uncertain(cause));
                 }
@@ -44,10 +58,14 @@ impl NvidiaReservation {
         unreachable!("The fixed marker retry range is nonempty")
     }
 
-    fn retry_sharing_conflict(self, digest: &str) -> Result<()> {
+    fn retry_retained_deletion(
+        self,
+        digest: &str,
+        mut remove: impl FnMut(&Path, &NativeObjectIdentity, &str) -> Result<()>,
+    ) -> Result<()> {
         loop {
             let object = self.marker_object()?;
-            match remove_original(&self.marker, &object, digest) {
+            match remove(&self.marker, &object, digest) {
                 Ok(()) => return self.confirm_deletion(object).map(drop),
                 Err(cause) if cause.retryable => thread::sleep(RETAINED_RETRY),
                 Err(cause) => return Err(uncertain(cause)),
@@ -144,36 +162,78 @@ pub(super) fn exercise_deferred_marker_retry(
     request: impl Fn() -> NvidiaReservationRequest,
     cancel: &CancellationToken,
 ) {
-    use std::{os::windows::fs::OpenOptionsExt, sync::mpsc};
+    use std::{
+        os::windows::fs::OpenOptionsExt,
+        sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+            mpsc,
+        },
+    };
     use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ;
 
-    let path = security::private_directory(&temp.path().join("deferred-marker-retry")).unwrap();
-    let claim = NvidiaReservation::acquire_in_directory(request(), cancel, &path).unwrap();
-    let owner = claim.cleanup_owner();
-    let marker = claim.marker.clone();
-    let reader = fs::OpenOptions::new()
-        .read(true)
-        .share_mode(FILE_SHARE_READ)
-        .open(&marker)
-        .unwrap();
-    assert_eq!(
-        claim.discard_unsubmitted().unwrap_err().code,
-        "GPU_MARKER_CLEANUP_FAILED"
+    assert!(
+        marker_delete_error(io::Error::from_raw_os_error(ERROR_USER_MAPPED_FILE as i32)).retryable
     );
-    assert_eq!(
+    assert!(!marker_delete_error(io::Error::from_raw_os_error(5)).retryable);
+    for lock_contention in [false, true] {
+        let directory = if lock_contention {
+            "deferred-marker-lock"
+        } else {
+            "deferred-marker-sharing"
+        };
+        let path = security::private_directory(&temp.path().join(directory)).unwrap();
+        let claim = NvidiaReservation::acquire_in_directory(request(), cancel, &path).unwrap();
+        let owner = claim.cleanup_owner();
+        let marker = claim.marker.clone();
+        let reader = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ)
+            .open(&marker)
+            .unwrap();
+        let retries = Arc::new(AtomicUsize::new(0));
+        if lock_contention {
+            let count = retries.clone();
+            assert_eq!(
+                claim
+                    .remove_marker_with(move |path, object, digest| {
+                        let index = count.fetch_add(1, Ordering::AcqRel);
+                        if index < MARKER_REMOVAL_ATTEMPTS + 2 {
+                            return Err(marker_delete_error(io::Error::from_raw_os_error(
+                                ERROR_LOCK_VIOLATION as i32,
+                            )));
+                        }
+                        remove_original(path, object, digest)
+                    })
+                    .err()
+                    .unwrap()
+                    .code,
+                "GPU_RESERVATION_UNCERTAIN"
+            );
+        } else {
+            assert_eq!(
+                claim.discard_unsubmitted().unwrap_err().code,
+                "GPU_MARKER_CLEANUP_FAILED"
+            );
+        }
+        assert_eq!(
+            NvidiaReservation::acquire_in_directory(request(), cancel, &path)
+                .err()
+                .unwrap()
+                .code,
+            "GPU_DEVICE_BUSY"
+        );
+        drop(reader);
+        let (done, observed) = mpsc::channel();
+        owner.defer(move || done.send(()).unwrap());
+        observed.recv_timeout(Duration::from_secs(5)).unwrap();
+        if lock_contention {
+            assert!(retries.load(Ordering::Acquire) >= MARKER_REMOVAL_ATTEMPTS + 3);
+        }
+        assert!(!marker.exists());
         NvidiaReservation::acquire_in_directory(request(), cancel, &path)
-            .err()
             .unwrap()
-            .code,
-        "GPU_DEVICE_BUSY"
-    );
-    drop(reader);
-    let (done, observed) = mpsc::channel();
-    owner.defer(move || done.send(()).unwrap());
-    observed.recv_timeout(Duration::from_secs(5)).unwrap();
-    assert!(!marker.exists());
-    NvidiaReservation::acquire_in_directory(request(), cancel, &path)
-        .unwrap()
-        .discard_unsubmitted()
-        .unwrap();
+            .discard_unsubmitted()
+            .unwrap();
+    }
 }

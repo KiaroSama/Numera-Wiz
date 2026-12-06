@@ -204,6 +204,9 @@ type Peer = RunningService<RoleClient, ()>;
 #[tokio::test]
 #[ignore = "Actual hosted FFmpeg, durable owner, typed CLI and official SDK batch journeys"]
 async fn real_batches_preserve_members_retries_partial_results_and_confirmed_cancellation() {
+    let source_commit = std::env::var("NW_SOURCE_SHA")
+        .or_else(|_| std::env::var("GITHUB_SHA"))
+        .expect("Owner batch evidence requires NW_SOURCE_SHA or GITHUB_SHA");
     let media = fixture::generate().await;
     let evidence = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/owner-evidence");
     std::fs::create_dir_all(&evidence).unwrap();
@@ -277,7 +280,7 @@ async fn real_batches_preserve_members_retries_partial_results_and_confirmed_can
         normalized_job,
         independently_measured,
     } = edits;
-    let report = json!({"source_commit":option_env!("NW_SOURCE_SHA").unwrap_or(env!("GITHUB_SHA")),"case":"two_source_cleanup_batch",
+    let report = json!({"source_commit":source_commit,"case":"two_source_cleanup_batch",
         "transports":["typed_cli","official_sdk_stdio","official_sdk_streamable_http"],
         "cli_batch":batch_id,"sdk_batch":completed_sdk["id"],"http_batch":http_result["id"],
         "independent_retained_packet_equality":true,"copy_full_byte_equality":true,

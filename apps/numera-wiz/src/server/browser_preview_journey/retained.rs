@@ -44,3 +44,42 @@ pub(super) async fn checked_segment_url(
     );
     url
 }
+
+pub(super) async fn buffer_before_edit(
+    fixture: &super::super::tests::Fixture,
+    context: &Context,
+    bearer: &str,
+    url: &str,
+) -> axum::body::Body {
+    use super::super::super::artifacts::{DownloadAuthority, preview_segment};
+    let url = reqwest::Url::parse(url).unwrap();
+    let id = url.path_segments().unwrap().nth(3).unwrap().to_owned();
+    let owner = fixture.owner.clone();
+    let listener_stop = owner.public.lock().await.as_ref().unwrap().stop.clone();
+    let authority = DownloadAuthority {
+        owner: owner.clone(),
+        token: Some(bearer.to_owned()),
+        origin: Some(fixture.endpoint.clone()),
+        context: context.clone(),
+        listener_stop,
+    };
+    let response = preview_segment(
+        axum::extract::State(owner),
+        axum::extract::Path(id),
+        axum::Extension(authority),
+        axum::http::Request::builder()
+            .uri(url.path())
+            .body(axum::body::Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(response.status(), reqwest::StatusCode::OK);
+    response.into_body()
+}
+
+pub(super) async fn assert_buffer_invalidated(body: axum::body::Body) {
+    // The request finished validation before the neighboring real project edit.
+    // No media frame may escape even though the response was already admitted.
+    let error = axum::body::to_bytes(body, 1).await.unwrap_err();
+    assert_eq!(error.to_string(), "STALE_REVISION");
+}

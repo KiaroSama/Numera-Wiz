@@ -9,6 +9,7 @@ workspace = true
 [dependencies]
 nw-domain.workspace = true
 nw-platform.workspace = true
+nw-store.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true
 serde.workspace = true

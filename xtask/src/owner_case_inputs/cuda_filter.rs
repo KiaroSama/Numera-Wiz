@@ -20,14 +20,23 @@ pub(crate) const MAX_FILE: u64 = 1024 * 1024;
 pub(crate) const CPU_FILTER: &str = "transpose=clock,setsar=1/1:max=65535";
 const PLANES: [(usize, usize); 3] = [(192, 128), (96, 64), (96, 64)];
 const GPU_PROFILE: &str = "h264_nvenc_cqp18_cuda_transpose";
+pub(crate) const ADA_COMPILER_FLAG: &str = "--nvccflags=--cuda-gpu-arch=sm_89";
 pub(crate) const COMPILED_FLAGS: [&str; 6] = [
     "--enable-gpl",
     "--enable-version3",
     "--enable-cuda-llvm",
     "--enable-filter=transpose_cuda",
     "--nvcc=/ucrt64/bin/clang.exe",
-    "--nvccflags=--cuda-gpu-arch=sm_89",
+    ADA_COMPILER_FLAG,
 ];
+
+pub(crate) fn normalize_build_flag(line: &str) -> &str {
+    match line.trim() {
+        // FFmpeg's configure quotes option values containing an equals sign.
+        "--nvccflags='--cuda-gpu-arch=sm_89'" => ADA_COMPILER_FLAG,
+        flag => flag,
+    }
+}
 pub(crate) const COMPILED_FILTERS: [&str; 2] = ["hwupload_cuda", "transpose_cuda"];
 
 pub(crate) fn source_pixels() -> Vec<u8> {
@@ -437,6 +446,12 @@ pub(super) fn add_if_present(
 }
 
 pub(crate) fn self_check() -> Result<()> {
+    ensure!(
+        normalize_build_flag("  --nvccflags='--cuda-gpu-arch=sm_89'  ") == ADA_COMPILER_FLAG
+            && normalize_build_flag(ADA_COMPILER_FLAG) == ADA_COMPILER_FLAG
+            && normalize_build_flag("--nvccflags='--cuda-gpu-arch=sm_90'") != ADA_COMPILER_FLAG,
+        "The exact CUDA build flag normalization differs"
+    );
     let pixels = source_pixels();
     ensure!(
         sha256(&pixels) == AUTHORED_SHA256,

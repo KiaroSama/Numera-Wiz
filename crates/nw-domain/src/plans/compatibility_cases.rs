@@ -68,6 +68,8 @@ fn verify_legacy_roundtrip(raw: &Value, expected: &str) {
 }
 
 pub(super) fn exercise_companion_creator(mut plan: Plan) {
+    const UNBOUND_COMPANION: &str =
+        "2b45f2db01c441b6a286a8966998bd098664a87de5f84c815926a0b9404f712e";
     plan.source.probe.format = FOLDER_COMPANION_FORMAT.into();
     plan.source.creator = "snapshot-owner".into();
     let original = FolderCompanionSource {
@@ -79,7 +81,8 @@ pub(super) fn exercise_companion_creator(mut plan: Plan) {
         SourcePurpose::RetainedFolderCompanion {
             source: original.clone(),
         };
-    plan.hash = digest(&plan).unwrap();
+    plan.hash = UNBOUND_COMPANION.into();
+    assert_eq!(digest(&plan).unwrap(), UNBOUND_COMPANION);
     let raw = serde_json::to_value(&plan).unwrap();
     let purpose = &raw["required_rights"]["source_read"]["purpose"];
     assert!(purpose["source"].get("snapshot_creator").is_none());

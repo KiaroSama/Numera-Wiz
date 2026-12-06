@@ -611,23 +611,17 @@ pub(super) async fn run(
         serde_json::to_value(control).unwrap()["structuredContent"]["error"]["code"],
         "OBJECT_NOT_FOUND"
     );
-    let delegated_job = call!(
-        stdio,
-        "jobs.submit",
-        json!({"plan_id":delegated_plan["id"],"plan_hash":delegated_plan["hash"]}),
-        json!({"replay_scope":operator_scope,"idempotency_key":"delegated-submit"})
-    );
-    let copy = cli
-        .completed(delegated_job["job_id"].as_str().unwrap())
-        .await;
-    assert_eq!(copy["state"], "succeeded");
-    assert_eq!(copy["plan"]["hash"], equivalent["hash"]);
+    let replay =
+        cleanup_evidence::sdk_replay(&stdio, &delegated_plan, &operator_scope, "delegated-submit")
+            .await;
+    let copy = cli.completed(&replay.job_id()).await;
     cleanup_evidence.assert_and_observe(
         CleanupRoute::OfficialMcpStdioDelegated,
         media,
         &equivalent,
         &copy,
         &delegated_output,
+        replay,
     );
     delegated_policy["expected_revision"] = json!(2);
     delegated_policy["owned_object_access"] = json!(false);

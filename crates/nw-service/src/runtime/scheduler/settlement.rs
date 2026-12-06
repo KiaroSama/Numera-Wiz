@@ -1,5 +1,8 @@
 //! Owner-side completion and bounded retry for joined execution workers.
 use super::{media_failure_state, recovery_retryable, *};
+use crate::runtime::legacy_jobs::{
+    late_attempt_changed, matches_late_nvidia_attempt, matches_late_nvidia_failure,
+};
 use nw_domain::media_execution::MAX_QUEUE;
 
 #[cfg(test)]
@@ -17,6 +20,7 @@ pub(in crate::runtime) struct JoinedMediaSettlement {
     kind: JoinedKind,
     failure: Option<DomainError>,
     uncertain: bool,
+    late_nvidia_plan: Option<String>,
     _pending: Pending,
 }
 
@@ -87,6 +91,7 @@ impl Service {
                 kind: JoinedKind::MediaV2,
                 failure: None,
                 uncertain: false,
+                late_nvidia_plan: None,
                 _pending: Pending(self.pending.clone()),
             })
         }) {
@@ -104,7 +109,9 @@ impl Service {
         let id = entry.id.as_str();
         let job = match self.store.inspect_execution(id) {
             Ok(job) => job,
-            Err(error) if error.code == "OBJECT_NOT_FOUND" => return Ok(()),
+            Err(error) if error.code == "OBJECT_NOT_FOUND" && entry.late_nvidia_plan.is_none() => {
+                return Ok(());
+            }
             Err(error) => return Err(error),
         };
         if job.id() != id {
@@ -175,6 +182,28 @@ impl Service {
         entry: &JoinedMediaSettlement,
         required_nvidia: bool,
     ) -> Result<()> {
+        if let Some(plan_sha256) = &entry.late_nvidia_plan {
+            let failure = entry.failure();
+            if matches_late_nvidia_failure(job, &entry.id, plan_sha256, &failure) {
+                return Ok(());
+            }
+            #[cfg(test)]
+            self.dispatch_fault(FAIL_LEGACY_SETTLEMENT)?;
+            self.store.update_job(&entry.id, |job| {
+                if !matches_late_nvidia_attempt(job, &entry.id, plan_sha256)
+                    || job
+                        .error
+                        .as_ref()
+                        .is_some_and(|error| error.code != "SESSION_SETTLEMENT_UNCERTAIN")
+                {
+                    return Err(late_attempt_changed());
+                }
+                job.state = JobState::Failed;
+                job.error = Some(failure);
+                Ok(())
+            })?;
+            return Ok(());
+        }
         if job.state.terminal() {
             return Ok(());
         }
@@ -262,7 +291,7 @@ impl Service {
         } else {
             JoinedKind::MediaV1
         };
-        self.finish_joined(id, kind, outcome, uncertain, pending, false)
+        self.finish_joined(id, kind, outcome, uncertain, pending, None)
             .await;
     }
 
@@ -273,7 +302,7 @@ impl Service {
         outcome: Result<()>,
         uncertain: bool,
         pending: Pending,
-        keep_native_close: bool,
+        late_nvidia_plan: Option<String>,
     ) -> bool {
         self.finish_joined(
             id,
@@ -281,7 +310,7 @@ impl Service {
             outcome,
             uncertain,
             pending,
-            keep_native_close,
+            late_nvidia_plan,
         )
         .await
     }
@@ -293,13 +322,14 @@ impl Service {
         outcome: Result<()>,
         uncertain: bool,
         pending: Pending,
-        keep_native_close: bool,
+        late_nvidia_plan: Option<String>,
     ) -> bool {
         let entry = Arc::new(JoinedMediaSettlement {
             id,
             kind,
             failure: outcome.err(),
             uncertain,
+            late_nvidia_plan,
             _pending: pending,
         });
         let mut delay = RETRY_DELAY;
@@ -317,7 +347,7 @@ impl Service {
             }
             // Keep the dispatcher permit and reversible owner gate with this
             // exact proved closure while the same durable write is retryable.
-            let retain_here = retry && keep_native_close && !self.heavy.is_closed();
+            let retain_here = retry && entry.late_nvidia_plan.is_some() && !self.heavy.is_closed();
             if !retain_here && self.release_joined_worker(&entry, retry) {
                 return settled;
             }
@@ -396,11 +426,25 @@ pub(super) async fn exercise_recoverable_nvidia_completion(service: &Arc<Service
     service.store.put(&key, &job).unwrap();
     let permit = service.heavy.clone().acquire_owned().await.unwrap();
     assert!(service.hold_late_nvidia_quarantine().await);
+    let failure = DomainError::new("PROCESS_FAILED", "Exact joined native failure fixture");
+    service.pending.fetch_add(1, Ordering::AcqRel);
+    assert!(
+        !service
+            .finish_joined_legacy(
+                job.id.clone(),
+                true,
+                Err(failure.clone()),
+                false,
+                Pending(service.pending.clone()),
+                Some("0".repeat(64)),
+            )
+            .await
+    );
+    assert_eq!(service.store.inspect_job(&job.id).unwrap().state, job.state);
     service
         .dispatch_faults
         .store(FAIL_LEGACY_SETTLEMENT, Ordering::Release);
     service.pending.fetch_add(1, Ordering::AcqRel);
-    let failure = DomainError::new("PROCESS_FAILED", "Exact joined native failure fixture");
     assert!(
         service
             .finish_joined_legacy(
@@ -409,7 +453,7 @@ pub(super) async fn exercise_recoverable_nvidia_completion(service: &Arc<Service
                 Err(failure),
                 false,
                 Pending(service.pending.clone()),
-                true,
+                Some(job.plan.hash.clone()),
             )
             .await
     );
@@ -444,6 +488,7 @@ pub(super) async fn exercise_joined_retry_custody(service: &Arc<Service>) {
             kind: JoinedKind::MediaV1,
             failure: None,
             uncertain: false,
+            late_nvidia_plan: None,
             _pending: Pending(service.pending.clone()),
         });
         assert!(service.release_joined_worker(&entry, true));
@@ -492,6 +537,7 @@ pub(super) async fn exercise_quarantined_joined_retry(service: &Arc<Service>, pu
                 kind,
                 failure: None,
                 uncertain: false,
+                late_nvidia_plan: None,
                 _pending: Pending(service.pending.clone()),
             })
         };

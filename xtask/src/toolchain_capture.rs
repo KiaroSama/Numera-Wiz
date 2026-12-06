@@ -6,7 +6,7 @@ mod inner;
 #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
 mod linux_arm64;
 mod metadata;
-mod process;
+pub(crate) mod process;
 mod raw_transfer;
 mod standard_linux;
 

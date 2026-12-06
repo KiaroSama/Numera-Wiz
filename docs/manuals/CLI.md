@@ -1327,6 +1327,12 @@ and `"profile":"hevc_main_nvenc_cqp18"`. The export uses fixed CQP 18 and
 allows horizontal mirroring. Review the returned plan before submitting.
 This path requires Windows x64 and NVIDIA compute capability 8.9.
 
+For strict HEVC Main 10, choose **HEVC Main 10-bit** in the same panel or set
+`"profile":"hevc_main10_nvenc_cqp18"` with the other HEVC settings above.
+Use a progressive, square-pixel, native 10-bit HEVC Main 10 Matroska source
+with the same limited-range BT.709 signaling and dimensions. This route uploads P010
+surfaces and verifies the output layout, profile and clock before publication.
+
 For an owner NVIDIA review of AV1 Main 8-bit, use a progressive SDR AV1 Main
 Matroska source with limited-range BT.709 and a new `.mkv` destination. Set
 `"codec":"av1"`, `"container":"matroska"`, `"preset":"balanced"`, and

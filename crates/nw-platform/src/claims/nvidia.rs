@@ -3,7 +3,7 @@ mod acquisition;
 #[cfg(test)]
 mod cancellation_fixture;
 mod cleanup;
-mod hevc_main8;
+mod hevc_encode;
 mod marker;
 mod preparation;
 use crate::{
@@ -283,7 +283,8 @@ impl NvidiaReservation {
             &self.scope,
             Scope::Encode {
                 profile: NativeNvencProfile::H264Cqp18CudaTranspose
-                    | NativeNvencProfile::HevcMainCqp18,
+                    | NativeNvencProfile::HevcMainCqp18
+                    | NativeNvencProfile::HevcMain10Cqp18,
                 ..
             }
         )
@@ -299,14 +300,11 @@ impl NvidiaReservation {
         )
     }
 
-    pub(crate) fn matches_hevc_main8_graph(&self, args: &[String]) -> bool {
-        !matches!(
-            &self.scope,
-            Scope::Encode {
-                profile: NativeNvencProfile::HevcMainCqp18,
-                ..
-            }
-        ) || hevc_main8::matches(args)
+    pub(crate) fn matches_hevc_encode_graph(&self, args: &[String]) -> bool {
+        match &self.scope {
+            Scope::Encode { profile, .. } => hevc_encode::matches(*profile, args),
+            _ => true,
+        }
     }
 
     pub(crate) fn matches_cuda_transpose_graph(&self, args: &[String]) -> bool {
@@ -478,7 +476,7 @@ pub(crate) fn reservation_cases(device: &str) {
             .unwrap()
             .ends_with(&format!("profile={}\n", hevc.id()))
     );
-    hevc_main8::reviewed_cases();
+    hevc_encode::reviewed_cases();
     let transpose = NativeNvencProfile::H264Cqp18CudaTranspose;
     assert!(!claim.matches_invocation(true, Some(device), &component, transpose.id()));
     let mut reviewed = identity(root_a);
@@ -640,7 +638,13 @@ fn exercise_marker_retry(
     request: NvidiaReservationRequest,
     cancel: &CancellationToken,
 ) {
-    use std::os::windows::fs::OpenOptionsExt;
+    use std::{
+        os::windows::fs::OpenOptionsExt,
+        sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        },
+    };
     use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ;
 
     let path = security::private_directory(&temporary.path().join("marker-retry")).unwrap();
@@ -653,10 +657,11 @@ fn exercise_marker_retry(
             .open(&marker)
             .unwrap(),
     );
-    let mut attempts = 0;
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let count = attempts.clone();
     reservation
-        .remove_marker_with(|path, identity, digest| {
-            attempts += 1;
+        .remove_marker_with(move |path, identity, digest| {
+            count.fetch_add(1, Ordering::AcqRel);
             let result = crate::generation_restoration::remove_windows(path, identity, digest);
             if let Some(reader) = blocking.take() {
                 assert!(result.is_err());
@@ -665,7 +670,7 @@ fn exercise_marker_retry(
             result
         })
         .unwrap();
-    assert_eq!(attempts, 2);
+    assert_eq!(attempts.load(Ordering::Acquire), 2);
     assert!(!marker.exists());
 }
 

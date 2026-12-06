@@ -129,7 +129,9 @@ pub struct Service {
     #[cfg(test)]
     catalog_hook: Mutex<Option<read_model::CatalogHook>>,
 }
-pub use media::browser_segment::{BrowserProgramMonitorCapture, BrowserProgramTransfer};
+pub use media::browser_segment::{
+    BrowserProgramMonitorCapture, BrowserProgramTransfer, BrowserSegmentDelivery,
+};
 pub use media::native_preview::{NativePreviewTrack, NativePreviewTransfer};
 
 fn lock_error() -> DomainError {

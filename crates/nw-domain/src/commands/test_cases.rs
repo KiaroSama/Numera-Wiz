@@ -1,15 +1,39 @@
 //! Command schema and project wire contract assertions.
 use super::*;
 pub(super) fn digest_excludes_correlation_but_not_semantics() {
+    let contracts: [(&str, fn()); 4] = [
+        ("request_digest", request_digest_contract),
+        (
+            "finite_input_descriptor_vocabularies",
+            finite_input_descriptor_vocabularies,
+        ),
+        (
+            "import_path_descriptor_matches_runtime",
+            import_path_descriptor_matches_runtime,
+        ),
+        (
+            "rgb_arithmetic_wire_and_schema_are_closed",
+            rgb_arithmetic_wire_and_schema_are_closed,
+        ),
+    ];
+    let failures: Vec<_> = contracts
+        .into_iter()
+        .filter_map(|(name, check)| std::panic::catch_unwind(check).is_err().then_some(name))
+        .collect();
+    assert!(
+        failures.is_empty(),
+        "Failed command contracts: {}",
+        failures.join(", ")
+    );
+}
+
+fn request_digest_contract() {
     let a = Request::query("media.probe", serde_json::json!({"path":"a"}));
     let mut b = a.clone();
     b.request_id = "different".into();
     assert_eq!(a.structural_digest(), b.structural_digest());
     b.params["path"] = Value::String("b".into());
     assert_ne!(a.structural_digest(), b.structural_digest());
-    finite_input_descriptor_vocabularies();
-    import_path_descriptor_matches_runtime();
-    rgb_arithmetic_wire_and_schema_are_closed();
 }
 
 fn import_path_descriptor_matches_runtime() {

@@ -4,6 +4,7 @@ mod delivery_cases;
 mod frame_export;
 mod gif_export;
 mod program_monitor;
+mod retained_delivery;
 use super::*;
 #[cfg(test)]
 pub(in crate::runtime) use delivery_cases::browser_delivery_cases;
@@ -20,6 +21,7 @@ use nw_domain::{
 use nw_engine::{BrowserMp4Part, MixedProcessLimits};
 pub use program_monitor::BrowserProgramMonitorCapture;
 pub(in crate::runtime) use program_monitor::ProgramMonitorLease;
+pub use retained_delivery::BrowserSegmentDelivery;
 use std::{collections::BTreeSet, ops::Range};
 
 const SOURCE_COMMAND: &str = "previews.source_segment";
@@ -221,7 +223,7 @@ impl Service {
         _guard: &std::sync::MutexGuard<'_, ()>,
     ) -> Result<()> {
         self.program_project_generation
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |latest| {
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |latest| {
                 latest.checked_add(1)
             })
             .map(|_| ())
@@ -601,82 +603,6 @@ impl Service {
         }
         segments.insert(playback.segment_id.clone(), lease);
         Ok(playback)
-    }
-
-    pub fn browser_segment_bytes(
-        &self,
-        context: &Context,
-        id: &str,
-    ) -> Result<Arc<nw_engine::BrowserSegment>> {
-        self.browser_segment_bytes_cancellable(context, id, &CancellationToken::new())
-    }
-
-    pub fn browser_segment_bytes_cancellable(
-        &self,
-        context: &Context,
-        id: &str,
-        cancel: &CancellationToken,
-    ) -> Result<Arc<nw_engine::BrowserSegment>> {
-        let (segment, authority) = {
-            let mut segments = self.browser_segments.lock().map_err(|_| lock_error())?;
-            let now = Instant::now();
-            segments.retain(|_, entry| now < entry.expires);
-            let entry = segments
-                .get(id)
-                .filter(|entry| entry.owned_by(context))
-                .ok_or_else(DomainError::object_not_found)?;
-            (entry.segment.clone(), entry.authority.clone())
-        };
-        // Keep program authorization and the exact cached lease aligned at handoff.
-        let _delivery = match &authority {
-            SegmentAuthority::Source {
-                asset_id,
-                sha256,
-                stamp,
-            } => {
-                let asset: Asset = self
-                    .store
-                    .get(&named("asset", asset_id)?)?
-                    .ok_or_else(DomainError::object_not_found)?;
-                if asset.identity.sha256 != *sha256 {
-                    return Err(DomainError::new(
-                        "SOURCE_CHANGED",
-                        "The registered preview source changed",
-                    ));
-                }
-                self.complete_analysis(context, &[&asset], SOURCE_COMMAND, cancel)?;
-                stamp.revalidate()?;
-                None
-            }
-            SegmentAuthority::Program { .. } => {
-                let delivery = lock_media_mutation(&self.mutation, cancel, || Ok(()))?;
-                self.recheck_program_capture(context, &authority)?;
-                Some(delivery)
-            }
-        };
-        if cancel.is_cancelled() {
-            return Err(DomainError::new("CANCELLED", "Media delivery stopped"));
-        }
-        self.revalidate_browser_segment_lease(context, id, &segment)?;
-        Ok(segment)
-    }
-
-    pub fn revalidate_browser_segment_lease(
-        &self,
-        context: &Context,
-        id: &str,
-        segment: &Arc<nw_engine::BrowserSegment>,
-    ) -> Result<()> {
-        let segments = self.browser_segments.lock().map_err(|_| lock_error())?;
-        segments
-            .get(id)
-            .filter(|entry| {
-                entry.owned_by(context)
-                    && Instant::now() < entry.expires
-                    && Arc::ptr_eq(&entry.segment, segment)
-            })
-            .ok_or_else(DomainError::object_not_found)?;
-        Ok(())
     }
 }
 

@@ -93,7 +93,7 @@ fn check_admission(service: &Service, owner: &Context, plan: &Plan) {
         |plan| {
             let settings = plan.avc_export.as_mut().unwrap();
             if let Some(ComputePolicy::GpuRequired { profile, .. }) = &mut settings.compute {
-                *profile = NvencProfile::HevcMain10NvencCqp18;
+                *profile = NvencProfile::Av1MainNvencCqp { qindex: 128 };
             }
         },
         "GPU_ROUTE_UNAVAILABLE",

@@ -60,7 +60,6 @@ impl Engine {
         observer: Observer,
     ) -> Result<(Option<FileIdentity>, String, Option<Vec<String>>)> {
         self.validate_plan(plan)?;
-        require_replacement_fence(job_id.is_some(), plan.reviewed_output_replacement())?;
         if plan.required_nvidia_encode().is_some() {
             return Err(nw_domain::avc_export::unavailable_gpu_route());
         }
@@ -76,6 +75,10 @@ impl Engine {
         observer: Observer,
         executor: RemuxExecutor,
     ) -> Result<(Option<FileIdentity>, String, Option<Vec<String>>)> {
+        require_replacement_fence(
+            job_id.is_some(),
+            plan.reviewed_output_replacement().is_some(),
+        )?;
         let output_parent = output_parent_stamp(plan)?;
         let source = plan.source.identity.clone();
         let object = registered_object(&plan.source)?.clone();
@@ -501,13 +504,14 @@ impl Engine {
         let encoder = crate::matroska_encoder::Recipe::approved(plan);
         let stage_path = staging.path().to_owned();
         let token = cancel.clone();
-        let (staged_bytes, encoder_stamp) = blocking(move || {
+        let (staged_bytes, encoder_stamp, original_stamp) = blocking(move || {
             if let Some(encoder) = encoder {
                 let stamp = encoder.apply(owned_stage, &stage_path, &token)?;
-                return Ok((stamp.byte_len()?, Some(stamp)));
+                return Ok((stamp.byte_len()?, Some(stamp), None));
             }
             owned_stage.sync_all().map_err(io_error)?;
-            Ok((owned_stage.metadata().map_err(io_error)?.len(), None))
+            let stamp = files::SourceStamp::capture_open_resolved(&stage_path, owned_stage)?;
+            Ok((stamp.byte_len()?, None, Some(stamp)))
         })
         .await?;
         if staged_bytes == 0 {
@@ -694,11 +698,13 @@ impl Engine {
         if let Some(cover) = &cover {
             cover.revalidate()?;
         }
-        let stage_path = staging.path().to_owned();
+        let verified_stage = original_stamp
+            .or(held_stage)
+            .expect("Held verification staging");
         let token = cancel.clone();
-        let actual = blocking(move || match held_stage {
-            Some(stamp) => stamp.identity_with_limit(&token, stamp.byte_len()?),
-            None => files::identity(&stage_path, &token),
+        let (actual, verified_stage) = blocking(move || {
+            let actual = verified_stage.identity_with_limit(&token, staged_bytes)?;
+            Ok((actual, verified_stage))
         })
         .await?;
         if !plan.audio_normalization.is_empty() {
@@ -729,6 +735,7 @@ impl Engine {
                 "Cancelled before publication fence",
             ));
         }
+        verified_stage.revalidate()?;
         let (staging, source_stamp) = apply_file_times(
             staging,
             source_stamp,

@@ -316,17 +316,11 @@ pub(super) async fn run(
             json!({"asset_id":asset["id"],"output":output,"intent":fixture::rules()}),
             json!({})
         );
-        let submit = json!({"plan_id":plan["id"],"plan_hash":plan["hash"]});
-        let identity =
-            json!({"replay_scope":scope,"idempotency_key":format!("submit-http-{ordinal}")});
-        let accepted = call!(http, "jobs.submit", submit.clone(), identity.clone());
-        let repeated = call!(http, "jobs.submit", submit, identity);
-        assert_eq!(accepted["job_id"], repeated["job_id"]);
-        let job = cli.completed(accepted["job_id"].as_str().unwrap()).await;
-        assert_eq!(job["state"], "succeeded", "{job}");
-        assert_eq!(job["plan"]["hash"], plan["hash"]);
-        cleanup_evidence.assert_and_observe(cleanup_route, media, &plan, &job, &output);
-        let artifact_id = format!("job-{}", accepted["job_id"].as_str().unwrap());
+        let key = format!("submit-http-{ordinal}");
+        let replay = cleanup_evidence::sdk_replay(&http, &plan, scope, &key).await;
+        let job = cli.completed(&replay.job_id()).await;
+        let artifact_id = format!("job-{}", replay.job_id());
+        cleanup_evidence.assert_and_observe(cleanup_route, media, &plan, &job, &output, replay);
         let manifest = call!(
             http,
             "artifacts.manifest",

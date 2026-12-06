@@ -88,8 +88,7 @@ pub(super) async fn run(
     let (repeated, exit) = cli.human(&submission_args).await;
     assert_eq!(exit, 0, "{repeated}");
     assert_eq!(accepted["request_id"], repeated["request_id"]);
-    assert_eq!(accepted["result"]["job_id"], repeated["result"]["job_id"]);
-    assert_eq!(accepted["ok"], true, "{accepted}");
+    let replay = cleanup_evidence::AcceptedReplay::read(&submit, &accepted, &repeated);
     let id = accepted["result"]["job_id"].as_str().unwrap();
     let job = cli.completed(id).await;
     assert_eq!(job["state"], "succeeded", "{job}");
@@ -99,7 +98,14 @@ pub(super) async fn run(
     assert_eq!(job["file_times"]["policy"], "preserve_best_effort");
     assert_eq!(job["file_times"]["preserved"], true);
     assert_eq!(job["plan"]["hash"], plan["hash"]);
-    cleanup_evidence.assert_and_observe(CleanupRoute::TypedCli, media, &plan, &job, &output);
+    cleanup_evidence.assert_and_observe(
+        CleanupRoute::TypedCli,
+        media,
+        &plan,
+        &job,
+        &output,
+        replay,
+    );
     let artifact_id = format!("job-{id}");
     let (manifest, exit) = cli
         .human(&["artifacts", "manifest", "--artifact-id", &artifact_id])

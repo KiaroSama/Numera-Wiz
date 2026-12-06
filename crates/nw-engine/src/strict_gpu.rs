@@ -94,7 +94,7 @@ impl Engine {
         Ok(())
     }
 
-    pub async fn require_hevc_main8_component(&self, cancel: CancellationToken) -> Result<()> {
+    pub async fn require_hevc_nvenc_component(&self, cancel: CancellationToken) -> Result<()> {
         crate::media::identities(self, cancel.clone()).await?;
         let encoders = crate::media::listing(
             self,

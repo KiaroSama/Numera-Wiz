@@ -13,7 +13,9 @@ enum LinkScope {
     FinalOutput,
 }
 
+mod content;
 mod reviewed;
+pub use content::VerifiedStagingContent;
 pub use reviewed::{
     REVIEWED_PREDECESSOR_NAME, confirm_reviewed_replacement_durability, inspect_replacement_target,
     restore_reviewed_predecessor, revalidate_replacement_object, revalidate_replacement_target,
@@ -204,13 +206,26 @@ impl RetainedStaging {
     /// Atomically adds an absent output name; an existing entry is never replaced.
     /// Payload and proof remain links to the same verified object for recovery.
     pub fn publish_no_replace(&self, parent: &DirectoryStamp, output: &Path) -> Result<()> {
+        self.publish_no_replace_with(parent, output, || Ok(()))
+    }
+    fn publish_no_replace_with(
+        &self,
+        parent: &DirectoryStamp,
+        output: &Path,
+        before_link: impl FnOnce() -> Result<()>,
+    ) -> Result<()> {
         if output.parent() != Some(parent.path()) {
             return Err(DomainError::new(
                 "TARGET_CHANGED",
                 "Output does not belong to its held reviewed directory",
             ));
         }
-        self.link_into(parent, filename(output)?, LinkScope::FinalOutput, || Ok(()))
+        self.link_into(
+            parent,
+            filename(output)?,
+            LinkScope::FinalOutput,
+            before_link,
+        )
     }
     fn link_into(
         &self,

@@ -316,11 +316,16 @@ impl ClipReader<'_> {
 }
 
 fn mirror_error(source: &[u8], output: &[u8]) -> Result<(u64, u8)> {
+    if source.len() != PICTURE_BYTES || output.len() != PICTURE_BYTES {
+        return Err(failed("The verified CPU mirror requires all six pictures"));
+    }
     let mut largest_mse_milli = 0;
     let mut largest_sample = 0;
     for (original, rendered) in source
-        .chunks_exact(FRAME_BYTES)
-        .zip(output.chunks_exact(FRAME_BYTES))
+        .as_chunks::<FRAME_BYTES>()
+        .0
+        .iter()
+        .zip(output.as_chunks::<FRAME_BYTES>().0)
     {
         let mut start = 0;
         for (width, height) in PLANES {

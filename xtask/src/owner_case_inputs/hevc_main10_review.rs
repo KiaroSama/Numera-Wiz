@@ -63,7 +63,7 @@ pub(crate) fn cpu_control(
     }))
 }
 
-fn recipe() -> Value {
+pub(crate) fn recipe() -> Value {
     let mut settings = packaged_nvenc::settings(None);
     settings["codec"] = json!(VideoCodec::Hevc);
     settings["compute"]["profile"] = json!(NvencProfile::HevcMain10NvencCqp18);

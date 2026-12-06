@@ -348,7 +348,6 @@ async fn hevc_main_review(
             == Some(NativeNvencProfile::HevcMainCqp18)
     );
     for unmapped in [
-        NvencProfile::HevcMain10NvencCqp18,
         NvencProfile::Av1MainNvencCqp { qindex: 18 },
         NvencProfile::Av1Main10NvencCqp { qindex: 18 },
     ] {
@@ -620,6 +619,10 @@ async fn hevc_main10_review(
         panic!("The frozen H.264 plan must carry a required NVIDIA profile");
     };
     *profile = NvencProfile::HevcMain10NvencCqp18;
+    assert!(
+        NvencProfile::HevcMain10NvencCqp18.native_profile()
+            == Some(NativeNvencProfile::HevcMain10Cqp18)
+    );
     assert_eq!(
         serde_json::to_value(&settings).unwrap()["compute"]["profile"],
         "hevc_main10_nvenc_cqp18"
@@ -639,12 +642,15 @@ async fn hevc_main10_review(
         review(h264.source.clone()).unwrap_err().code,
         "AVC_EXPORT_UNQUALIFIED"
     );
-    let mut wrong_profile = asset.clone();
-    wrong_profile.probe.stream_details.get_mut(&0).unwrap()["profile"] = json!("Main");
-    assert_eq!(
-        review(wrong_profile).unwrap_err().code,
-        "GPU_PROFILE_UNSUPPORTED"
-    );
+    for (field, value, code) in [
+        ("profile", "Main", "GPU_PROFILE_UNSUPPORTED"),
+        ("pix_fmt", "yuv420p", "AVC_EXPORT_UNQUALIFIED"),
+        ("sample_aspect_ratio", "2:1", "GPU_PROFILE_UNSUPPORTED"),
+    ] {
+        let mut changed = asset.clone();
+        changed.probe.stream_details.get_mut(&0).unwrap()[field] = json!(value);
+        assert_eq!(review(changed).unwrap_err().code, code);
+    }
     let plan = review(asset).unwrap();
     for pair in [
         ["-c:0", "hevc"],

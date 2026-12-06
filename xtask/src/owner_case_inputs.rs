@@ -16,6 +16,9 @@ use std::{fs, fs::File, io::Read, path::Path};
 pub(crate) mod caption_parity;
 #[path = "owner_case_inputs/cuda_filter.rs"]
 pub(crate) mod cuda_filter;
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[path = "owner_case_inputs/mf7_fixture.rs"]
+pub(crate) mod mf7_fixture;
 #[path = "owner_case_inputs/product_summary.rs"]
 mod product_summary;
 use product_summary::product_plan_preparation;

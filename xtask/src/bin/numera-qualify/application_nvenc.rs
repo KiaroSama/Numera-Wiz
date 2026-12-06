@@ -310,6 +310,7 @@ impl Route<'_> {
             .as_deref()
             .and_then(<[_]>::split_first)
             .context("Missing actual encode stage")?;
+        let checks = owner_proof::settled_probe_stages(reviewed, encode, checks)?;
         ensure!(
             job.state == JobState::Succeeded
                 && job.error.is_none()

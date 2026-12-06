@@ -408,6 +408,31 @@ jobs:
               .ref == $tag and .object.type == "commit" and .object.sha == $sha
             ' >/dev/null || fail 'The release tag points away from the qualified source.'
           }
+          release_tag_state() {
+            local refs count
+            refs=$(read_tag) || return 1
+            count=$(jq -er length <<< "$refs") || return 1
+            case "$count" in
+              0) printf '%s\n' absent ;;
+              1)
+                jq -ce '.[0]' <<< "$refs" | require_tag || return 1
+                printf '%s\n' matches
+                ;;
+              *) return 1 ;;
+            esac
+          }
+          require_tag_custody() {
+            release_tag_state >/dev/null || fail 'The release tag conflicts with this candidate.'
+          }
+          reserve_release_tag() {
+            local state
+            state=$(release_tag_state) || fail 'The release tag conflicts with this candidate.'
+            if [[ "$state" == absent ]]; then
+              require_main
+              require_same_draft || fail 'The qualified draft changed before the release tag was reserved.'
+              gh api --method POST "$repo_api/git/refs" -f ref="$tag_ref" -f sha="$GITHUB_SHA" | require_tag
+            fi
+          }
           require_draft() {
             jq -er --arg tag "$RELEASE_TAG" --arg sha "$GITHUB_SHA" --arg title "$title" --rawfile notes "$notes" '
               select(.draft == true and .prerelease == false and .tag_name == $tag and .target_commitish == $sha
@@ -416,7 +441,9 @@ jobs:
             ' || fail 'An existing release does not match this qualified draft.'
           }
           require_same_draft() {
-            test "$(gh api "$repo_api/releases/$release_id" | require_draft)" = "$release_id"
+            local actual
+            actual=$(gh api "$repo_api/releases/$release_id" | require_draft) || return 1
+            [[ "$actual" == "$release_id" ]]
           }
           verify_assets() {
             gh api --paginate "$repo_api/releases/$release_id/assets?per_page=100" | jq -ces 'add | arrays' > "$remote"
@@ -437,8 +464,8 @@ jobs:
           recover_failed_upload() {
             local name=$1 id
             require_main
-            require_same_draft
-            gh api "$repo_api/git/ref/tags/$RELEASE_TAG" | require_tag
+            require_same_draft || fail 'The authorized release draft changed before recovery.'
+            require_tag_custody
             verify_assets false "$name"
             id=$(jq -r --arg name "$name" '.[] | select(.name == $name and .state == "starter") | .id' "$remote")
             if [[ -n "$id" ]]; then
@@ -460,7 +487,7 @@ jobs:
             local name=$1 reply="$work/release-upload-reply.json" http_code curl_status=0
             require_main
             require_same_draft || fail 'The authorized release draft changed before asset upload.'
-            gh api "$repo_api/git/ref/tags/$RELEASE_TAG" | require_tag || fail 'The qualified release tag changed before asset upload.'
+            require_tag_custody
             http_code=$(printf 'header = "Authorization: Bearer %s"\n' "$GH_TOKEN" |
               curl --disable --config - --proto '=https' --silent --show-error --fail --max-time 900 \
                 --header 'Content-Type: application/octet-stream' --header 'Accept: application/vnd.github+json' \
@@ -516,26 +543,20 @@ jobs:
             jq -ces --arg tag "$RELEASE_TAG" '[.[][] | select(.tag_name == $tag)]')
           case "$(jq -r length <<< "$drafts")" in
             0)
-              test "$(jq -r length <<< "$(read_tag)")" -eq 0 || fail 'The tag already exists outside our draft.'
+              state=$(release_tag_state) || fail 'The release tag conflicts with this candidate.'
+              [[ "$state" == absent ]] || fail 'The tag already exists outside our draft.'
               release_id=$(jq -cn --arg tag "$RELEASE_TAG" --arg sha "$GITHUB_SHA" --arg title "$title" --rawfile notes "$notes" '
                 {tag_name: $tag, target_commitish: $sha, name: $title, body: $notes, draft: true, prerelease: false}
               ' | gh api --method POST "$repo_api/releases" --input - | require_draft)
               ;;
-            1) release_id=$(jq -ce '.[0]' <<< "$drafts" | require_draft) ;;
+            1)
+              release_id=$(jq -ce '.[0]' <<< "$drafts" | require_draft) ||
+                fail 'See the abandoned draft recovery procedure in docs/development/release-evidence.md.'
+              ;;
             *) fail 'Multiple releases have the initial tag.' ;;
           esac
           [[ "$release_id" =~ ^[1-9][0-9]{0,19}$ ]]
-          # The draft preserves the candidate identity if the run stops before reserving the ref.
-          refs=$(read_tag)
-          case "$(jq -r length <<< "$refs")" in
-            0)
-              require_main
-              gh api --method POST "$repo_api/git/refs" -f ref="$tag_ref" -f sha="$GITHUB_SHA" | require_tag
-              ;;
-            1) jq -ce '.[0]' <<< "$refs" | require_tag ;;
-            *) fail 'Multiple refs have the initial tag.' ;;
-          esac
-
+          require_tag_custody
           verify_assets false
           for name in "${filenames[@]}"; do
             if already_uploaded "$name"; then continue; fi
@@ -548,8 +569,12 @@ jobs:
             already_uploaded "$name" || fail 'The qualified release asset did not finish uploading.'
           done
 
-          require_same_draft
+          require_same_draft || fail 'The qualified draft changed before final verification.'
           verify_assets true
+          require_main
+          reserve_release_tag
+          verify_assets true
+          require_same_draft || fail 'The qualified draft changed before publication.'
           require_main
           gh api "$repo_api/git/ref/tags/$RELEASE_TAG" | require_tag
           gh api --method PATCH "$repo_api/releases/$release_id" -F draft=false |

@@ -491,9 +491,11 @@ fn legacy_acceptance_uses_transaction_time_and_keeps_exact_receipts() {
 
     let root = tempfile::tempdir().unwrap();
     let store = Store::open(root.path()).unwrap();
-    let request = request(store.issue_scope("alice", 100).unwrap());
+    let mut request = request(store.issue_scope("alice", 100).unwrap());
     let mut candidate = job();
     candidate.plan.expires_at = "102".into();
+    candidate.plan.hash = nw_domain::plans::digest(&candidate.plan).unwrap();
+    request.params["plan_hash"] = candidate.plan.hash.clone().into();
     let authorization = ExecutionAuthorization {
         principal: "alice".into(),
         profile: None,
@@ -517,6 +519,8 @@ fn legacy_acceptance_uses_transaction_time_and_keeps_exact_receipts() {
     assert!(store.replay("alice", &request, 102).unwrap().is_none());
 
     candidate.plan.expires_at = "104".into();
+    candidate.plan.hash = nw_domain::plans::digest(&candidate.plan).unwrap();
+    request.params["plan_hash"] = candidate.plan.hash.clone().into();
     let accepted = submit(&request, &candidate, 103).unwrap();
     assert_eq!(
         store.inspect_job("test-job").unwrap().state,

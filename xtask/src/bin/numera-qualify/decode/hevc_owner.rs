@@ -1,12 +1,14 @@
-//! Observe the prepared HEVC Main 8-bit export on the physical packaged owner route.
+//! Observe the prepared HEVC exports on the physical packaged owner route.
 use super::{
-    CASES, FRAMES, HEIGHT, PathKind, WIDTH, decode, hevc_cpu_control, identity, path_text,
+    CASES, Case, FRAMES, HEIGHT, PathKind, WIDTH, decode, hevc_cpu_control, identity, path_text,
 };
 use crate::{
     application_lifecycle::owner::Owner,
     application_nvenc::{Route, owner_proof},
     compute::{owner_outcome, string},
-    owner_case_inputs::{COMPACT_PRODUCT_SUMMARY, CPU_TICKS, hevc_main8_review as prepared},
+    owner_case_inputs::{
+        COMPACT_PRODUCT_SUMMARY, CPU_TICKS, hevc_main8_review, hevc_main10_review,
+    },
     windows::{hash_bytes, hash_file},
 };
 use anyhow::{Context, Result, ensure};
@@ -20,25 +22,76 @@ use nw_platform::security::{private_directory, write_private};
 use serde_json::{Value, json};
 use std::{path::Path, time::Duration};
 
-const REPORT: &str = "owner-application-hevc-main8-nvenc-observation.json";
 const MAX_REPORT: usize = 16 * 1024;
 const OUTPUT_LIMIT: u64 = 1024 * 1024;
 const LUMA: usize = WIDTH * HEIGHT;
 const CHROMA: usize = LUMA / 4;
-const FRAME_BYTES: usize = LUMA + CHROMA * 2;
 const MSE_MILLI_LIMIT: [u64; 3] = [36_000, 48_000, 48_000];
-const MAX_SAMPLE_ERROR: u8 = 68;
+const MAX_SAMPLE_ERROR: u16 = 68;
 
-fn pending<'a>(inputs: &'a Value, corpus: &'a Value) -> Result<Option<(&'a Value, &'a Value)>> {
+struct Profile {
+    case: &'static str,
+    version_field: &'static str,
+    version: u64,
+    corpus_field: &'static str,
+    recipe: fn() -> Value,
+    source: &'static Case,
+    output: &'static Case,
+    hevc: HevcProfile,
+    nvenc: NvencProfile,
+    upload: &'static str,
+    name: &'static str,
+}
+
+const PROFILES: [Profile; 2] = [
+    Profile {
+        case: hevc_main8_review::CASE,
+        version_field: hevc_main8_review::PRODUCT_EPOCH,
+        version: hevc_main8_review::PRODUCT_VERSION,
+        corpus_field: hevc_main8_review::CORPUS_FIELD,
+        recipe: hevc_main8_review::recipe,
+        source: &CASES[0],
+        output: &CASES[1],
+        hevc: HevcProfile::Main,
+        nvenc: NvencProfile::HevcMainNvencCqp18,
+        upload: "nv12",
+        name: "hevc-main8",
+    },
+    Profile {
+        case: hevc_main10_review::CASE,
+        version_field: hevc_main10_review::PRODUCT_EPOCH,
+        version: hevc_main10_review::PRODUCT_VERSION,
+        corpus_field: hevc_main10_review::CORPUS_FIELD,
+        recipe: hevc_main10_review::recipe,
+        source: &CASES[2],
+        output: &CASES[2],
+        hevc: HevcProfile::Main10,
+        nvenc: NvencProfile::HevcMain10NvencCqp18,
+        upload: "p010le",
+        name: "hevc-main10",
+    },
+];
+
+impl Profile {
+    fn sample_scale(&self) -> u16 {
+        1 << (self.output.depth - 8)
+    }
+}
+
+fn pending<'a>(
+    profile: &Profile,
+    inputs: &'a Value,
+    corpus: &'a Value,
+) -> Result<Option<(&'a Value, &'a Value)>> {
     let summary = &inputs["product_plan_preparation"];
     let mut selected = summary["prepared_cases"]
         .as_array()
         .into_iter()
         .flatten()
-        .filter(|row| row["id"] == prepared::CASE);
-    let matched = match (corpus.get(prepared::PRODUCT_EPOCH), selected.next()) {
+        .filter(|row| row["id"] == profile.case);
+    let matched = match (corpus.get(profile.version_field), selected.next()) {
         (None, None) => return Ok(None),
-        (Some(epoch), Some(row)) if epoch == prepared::PRODUCT_VERSION => row,
+        (Some(epoch), Some(row)) if epoch == profile.version => row,
         _ => anyhow::bail!("Prepared HEVC Main case and protected corpus differ"),
     };
     ensure!(
@@ -63,7 +116,7 @@ fn pending<'a>(inputs: &'a Value, corpus: &'a Value) -> Result<Option<(&'a Value
         "Malformed compact HEVC Main device-bound input"
     );
     let proof = corpus
-        .get(prepared::CORPUS_FIELD)
+        .get(profile.corpus_field)
         .context("Missing protected HEVC Main CPU oracle")?;
     Ok(Some((matched, proof)))
 }
@@ -111,6 +164,7 @@ fn matches_native(reviewed: &[String], actual: &[String], work: &Path) -> bool {
 }
 
 async fn approved_export(
+    profile: &Profile,
     route: &Route<'_>,
     owner: &Owner<'_>,
     state: &Path,
@@ -129,7 +183,7 @@ async fn approved_export(
             "--replay-scope",
             scope,
             "--idempotency-key",
-            "hevc-main8-owner-source",
+            &format!("{}-owner-source", profile.name),
         ])
         .await?;
     let asset = string(&admitted, "id")?;
@@ -137,12 +191,12 @@ async fn approved_export(
         admitted["identity"]["sha256"] == route.fixture_sha256,
         "HEVC owner registered different bytes"
     );
-    let recipe = prepared::recipe();
+    let recipe = (profile.recipe)();
     let mut settings = recipe["settings"].clone();
     settings["compute"]["device"] = json!(route.device.device.as_str());
     let settings = serde_json::to_value(serde_json::from_value::<Encode>(settings)?)?;
     let request = json!({"asset_id":asset,"output":path_text(output)?,"settings":settings});
-    let request_file = work.join("hevc-main8-request.json");
+    let request_file = work.join(format!("{}-request.json", profile.name));
     write_private(&request_file, &serde_json::to_vec(&request)?, false)?;
     let (planned, _) = owner
         .call_query(
@@ -177,12 +231,18 @@ async fn approved_export(
             && review.nvidia_binding.as_ref() == Some(&route.device)
             && review.ffmpeg.sha256 == route.ffmpeg_sha256
             && review.ffprobe.sha256 == route.ffprobe_sha256
-            && actual.nvenc_profile() == Some(NvencProfile::HevcMainNvencCqp18)
+            && actual.nvenc_profile() == Some(profile.nvenc)
             && serde_json::to_value(actual)? == settings
             && reviewed_argv(argv, &recipe)?,
         "Retained HEVC Main plan differs from the protected typed recipe and selected device"
     );
-    let approval = owner_proof::submit(owner, &review, scope, "hevc-main8-owner-approved").await?;
+    let approval = owner_proof::submit(
+        owner,
+        &review,
+        scope,
+        &format!("{}-owner-approved", profile.name),
+    )
+    .await?;
     let id = approval.job_id.as_str();
     let (finished, _) = owner
         .call_query(&["jobs", "wait", id, "--timeout-seconds", "45"], 55)
@@ -207,17 +267,54 @@ async fn approved_export(
     ))
 }
 
-fn measure(reference: &[u8], actual: &[u8]) -> Result<Value> {
-    ensure!(
-        reference.len() == FRAME_BYTES * FRAMES && reference.len() == actual.len(),
-        "HEVC Main requires all six complete decoded 8-bit planes"
-    );
-    let mut observed = Vec::with_capacity(FRAMES);
-    for (expected, observed_frame) in reference
-        .as_chunks::<FRAME_BYTES>()
+fn plane_errors(reference: &[u8], actual: &[u8], depth: usize) -> Result<(u64, u16)> {
+    let accumulate =
+        |(sum, peak): (u64, u16), error: u16| (sum + u64::from(error).pow(2), peak.max(error));
+    if depth == 8 {
+        return Ok(reference
+            .iter()
+            .zip(actual)
+            .map(|(a, b)| u16::from(a.abs_diff(*b)))
+            .fold((0, 0), accumulate));
+    }
+    reference
+        .as_chunks::<2>()
         .0
         .iter()
-        .zip(actual.as_chunks::<FRAME_BYTES>().0)
+        .zip(actual.as_chunks::<2>().0)
+        .try_fold((0, 0), |errors, (a, b)| {
+            let a = u16::from_le_bytes(*a);
+            let b = u16::from_le_bytes(*b);
+            ensure!(
+                a <= 1023 && b <= 1023,
+                "HEVC Main 10 sample exceeds 10 bits"
+            );
+            Ok(accumulate(errors, a.abs_diff(b)))
+        })
+}
+
+fn uses_native_low_bits(picture: &[u8]) -> bool {
+    picture
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .any(|sample| sample[0] & 3 != 0)
+}
+
+fn measure(profile: &Profile, reference: &[u8], actual: &[u8]) -> Result<Value> {
+    ensure!(
+        reference.len() == profile.output.byte_count() && reference.len() == actual.len(),
+        "HEVC comparison requires every complete decoded plane"
+    );
+    let bytes_per_sample = profile.output.depth.div_ceil(8);
+    let frame_bytes = (LUMA + CHROMA * 2) * bytes_per_sample;
+    // Keep the same error allowance relative to legal code values at either depth.
+    let scale = profile.sample_scale();
+    let squared_scale = u64::from(scale).pow(2);
+    let mut observed = Vec::with_capacity(FRAMES);
+    for (expected, observed_frame) in reference
+        .chunks_exact(frame_bytes)
+        .zip(actual.chunks_exact(frame_bytes))
     {
         let mut measurements = Vec::with_capacity(3);
         for ((plane, offset, count), limit) in [
@@ -228,17 +325,15 @@ fn measure(reference: &[u8], actual: &[u8]) -> Result<Value> {
         .into_iter()
         .zip(MSE_MILLI_LIMIT)
         {
-            let range = offset..offset + count;
-            let (sum, peak) = expected[range.clone()]
-                .iter()
-                .zip(&observed_frame[range])
-                .fold((0u64, 0u8), |(sum, peak), (reference, actual)| {
-                    let d = reference.abs_diff(*actual);
-                    (sum + u64::from(d).pow(2), peak.max(d))
-                });
+            let range = offset * bytes_per_sample..(offset + count) * bytes_per_sample;
+            let (sum, peak) = plane_errors(
+                &expected[range.clone()],
+                &observed_frame[range],
+                profile.output.depth,
+            )?;
             let mse = (sum * 1000).div_ceil(count as u64);
             ensure!(
-                mse <= limit && peak <= MAX_SAMPLE_ERROR,
+                mse <= limit * squared_scale && peak <= MAX_SAMPLE_ERROR * scale,
                 "HEVC Main decoded plane exceeds the fixed lossy evidence bounds"
             );
             measurements
@@ -249,10 +344,15 @@ fn measure(reference: &[u8], actual: &[u8]) -> Result<Value> {
     Ok(json!(observed))
 }
 
-async fn observe(route: &Route<'_>, fixture_record: &Value, corpus: &Value) -> Result<Value> {
-    let work = private_directory(&route.output.join("hevc-main8-owner-work"))?;
+async fn observe(
+    profile: &Profile,
+    route: &Route<'_>,
+    fixture_record: &Value,
+    corpus: &Value,
+) -> Result<Value> {
+    let work = private_directory(&route.output.join(format!("{}-owner-work", profile.name)))?;
     let state = work.join("active-owner");
-    let output = work.join("hevc-main8.mkv");
+    let output = work.join(format!("{}.mkv", profile.name));
     let ffmpeg = route.bin.join("ffmpeg.exe");
     let ffprobe = route.bin.join("ffprobe.exe");
     let app_sha = hex::encode(route.application_sha256);
@@ -268,9 +368,9 @@ async fn observe(route: &Route<'_>, fixture_record: &Value, corpus: &Value) -> R
         Ok(())
     };
     check()?;
-    hevc_cpu_control::check_clock(&ffprobe, route.fixture, &CASES[0], HevcProfile::Main).await?;
-    let original = decode(&ffmpeg, &CASES[0], route.fixture, PathKind::Cpu).await?;
-    let reference = hevc_cpu_control::reflected_planar(&original, &CASES[0])?;
+    hevc_cpu_control::check_clock(&ffprobe, route.fixture, profile.source, profile.hevc).await?;
+    let original = decode(&ffmpeg, profile.source, route.fixture, PathKind::Cpu).await?;
+    let reference = hevc_cpu_control::reflected_planar(&original, profile.source)?;
     let reference_sha = hash_bytes(&reference);
     ensure!(
         hash_bytes(&original) == fixture_record["cpu_reference_sha256"]
@@ -278,14 +378,15 @@ async fn observe(route: &Route<'_>, fixture_record: &Value, corpus: &Value) -> R
             && corpus["source"]["encoded_sha256"] == route.fixture_sha256
             && reference_sha == corpus["output"]["reflected_source_sha256"]
             && reference_sha == corpus["output"]["cpu_decoded_sha256"]
-            && measure(&reference, &original).is_err(),
+            && (profile.hevc != HevcProfile::Main10 || uses_native_low_bits(&original))
+            && measure(profile, &reference, &original).is_err(),
         "Independent CPU reflection differs from the protected HEVC comparison recipe"
     );
     let (execution, closed) = owner_outcome(route.app, route.application_sha256, &state, async {
         let owner = Owner::open(route.app, &app_sha, &state)?;
         tokio::time::timeout(
             Duration::from_secs(136),
-            approved_export(route, &owner, &state, &work, &output),
+            approved_export(profile, route, &owner, &state, &work, &output),
         )
         .await
         .context("The owner HEVC Main approval and execution exceeded its bound")?
@@ -294,9 +395,14 @@ async fn observe(route: &Route<'_>, fixture_record: &Value, corpus: &Value) -> R
     let (execution, encoded) = execution?;
     let application_closure = owner_proof::owner_closed(&closed)?;
     let stream =
-        hevc_cpu_control::check_clock(&ffprobe, &output, &CASES[1], HevcProfile::Main).await?;
-    let observed = decode(&ffmpeg, &CASES[1], &output, PathKind::Cpu).await?;
-    let measurements = measure(&reference, &observed)?;
+        hevc_cpu_control::check_clock(&ffprobe, &output, profile.output, profile.hevc).await?;
+    let observed = decode(&ffmpeg, profile.output, &output, PathKind::Cpu).await?;
+    ensure!(
+        profile.hevc != HevcProfile::Main10 || uses_native_low_bits(&observed),
+        "HEVC Main 10 output does not distinguish native depth from eight-bit expansion"
+    );
+    let measurements = measure(profile, &reference, &observed)?;
+    let scale = profile.sample_scale();
     check()?;
     ensure!(
         hash_file(&output)? == encoded,
@@ -307,8 +413,9 @@ async fn observe(route: &Route<'_>, fixture_record: &Value, corpus: &Value) -> R
         "application_owner_closure":application_closure,"execution":execution,
         "output":{"bytes":encoded.0,"sha256":encoded.1,"decoded_sha256":hash_bytes(&observed),"stream":stream},
         "independent_hevc_mirror":{"cpu_reference_sha256":reference_sha,
-            "plane_mse_milli_limit":MSE_MILLI_LIMIT,"max_sample_error":MAX_SAMPLE_ERROR,"frames":measurements},
-        "observed_profile":"hevc_main_nvenc_cqp18","reviewed_upload":"nv12","rate_control":"cqp18",
+            "plane_mse_milli_limit":MSE_MILLI_LIMIT.map(|limit| limit * u64::from(scale).pow(2)),
+            "max_sample_error":MAX_SAMPLE_ERROR * scale,"frames":measurements},
+        "observed_profile":profile.nvenc,"reviewed_upload":profile.upload,"rate_control":"cqp18",
     }))
 }
 
@@ -328,33 +435,84 @@ pub(crate) async fn record(
         &bundle["decode_fixtures_sha256"],
         128 * 1024,
     )?;
-    let Some((case, prepared)) = pending(inputs, &corpus)? else {
-        return Ok(());
-    };
-    self_check()?;
+    for profile in &PROFILES {
+        let Some((case, prepared)) = pending(profile, inputs, &corpus)? else {
+            continue;
+        };
+        self_check(profile)?;
+        record_profile(
+            profile,
+            route,
+            prerequisite,
+            bundle,
+            family,
+            &corpus,
+            (case, prepared),
+        )
+        .await?;
+    }
+    Ok(())
+}
+
+async fn record_profile(
+    profile: &Profile,
+    route: &Route<'_>,
+    prerequisite: Observation,
+    bundle: &Value,
+    family: &Value,
+    corpus: &Value,
+    (case, prepared): (&Value, &Value),
+) -> Result<()> {
     let parent = owner_proof::verify_parent(route, bundle, family)?;
     let mut rows = corpus["fixtures"]
         .as_array()
         .context("Missing protected decode fixture inventory")?
         .iter()
-        .filter(|row| row["id"] == CASES[0].id);
-    let fixture = rows.next().context("Missing protected H.264 source")?;
-    ensure!(rows.next().is_none(), "Repeated protected H.264 source");
+        .filter(|row| row["id"] == profile.source.id);
+    let fixture = rows.next().context("Missing protected HEVC case source")?;
+    ensure!(rows.next().is_none(), "Repeated protected HEVC case source");
+    let root = route
+        .fixture
+        .parent()
+        .context("Missing protected HEVC fixture directory")?;
+    let fixture_path = profile.source.path(root);
+    let fixture_sha256 = string(&fixture["encoded"], "sha256")?;
+    ensure!(
+        valid_sha256(fixture_sha256)
+            && (profile.hevc != HevcProfile::Main
+                || (route.fixture == fixture_path && route.fixture_sha256 == fixture_sha256)),
+        "Protected HEVC fixture identity differs"
+    );
+    let route = Route {
+        app: route.app,
+        application_sha256: route.application_sha256,
+        fixture: &fixture_path,
+        fixture_sha256,
+        output: route.output,
+        bin: route.bin,
+        ffmpeg_sha256: route.ffmpeg_sha256,
+        ffprobe_sha256: route.ffprobe_sha256,
+        device: route.device.clone(),
+    };
     let observed = if prerequisite == Observation::Exercised {
-        observe(route, fixture, prepared).await.unwrap_or_else(|_| json!({
+        observe(profile, &route, fixture, prepared).await.unwrap_or_else(|_| json!({
             "status":"supported_but_failed","reason":"The exact HEVC Main owner approval, closure or independent readback did not pass",
         }))
     } else {
         json!({"status":"not_run","reason":"The HEVC NVENC prerequisite did not pass"})
     };
-    let final_parent = owner_proof::verify_parent(route, bundle, family)?;
+    let final_parent = owner_proof::verify_parent(&route, bundle, family)?;
     ensure!(
         parent.invocation == final_parent.invocation
             && parent.device_sha256 == final_parent.device_sha256,
         "The original private owner receipt or device changed during observation"
     );
+    let scope = format!(
+        "owner_packaged_{}_nvenc_observation",
+        profile.name.replace('-', "_")
+    );
     let report = json!({
-        "schema_version":1,"case_id":prepared::CASE,"scope":"owner_packaged_hevc_main8_nvenc_observation",
+        "schema_version":1,"case_id":profile.case,"scope":scope,
         "identity":family,"invocation_id":parent.invocation,"device_sha256":parent.device_sha256,
         "device_policy_sha256":bundle["device_policy_sha256"],"fixture_sha256":route.fixture_sha256,
         "owner_case_inputs_sha256":bundle["owner_case_inputs_sha256"],"case_input_sha256":case["input_sha256"],
@@ -368,44 +526,61 @@ pub(crate) async fn record(
         bytes.len() <= MAX_REPORT,
         "Physical HEVC Main evidence exceeds its fixed report size"
     );
-    write_private(&route.output.join(REPORT), &bytes, false)?;
+    let report_name = format!("owner-application-{}-nvenc-observation.json", profile.name);
+    write_private(&route.output.join(report_name), &bytes, false)?;
     Ok(())
 }
 
-fn self_check() -> Result<()> {
+fn self_check(profile: &Profile) -> Result<()> {
     ensure!(
-        pending(&json!({}), &json!({}))?.is_none(),
+        pending(profile, &json!({}), &json!({}))?.is_none(),
         "Historical evidence acquired a HEVC Main case"
     );
     let summary = json!({"release_qualified":false,"product_plan_preparation":{
         "schema_version":COMPACT_PRODUCT_SUMMARY,"case_status":"owner_run_pending","case_scope":"packaged_application",
-        "prepared_cases":[{"id":prepared::CASE,"input_sha256":"a".repeat(64)}]}});
-    let corpus =
-        json!({(prepared::PRODUCT_EPOCH):prepared::PRODUCT_VERSION, (prepared::CORPUS_FIELD):{}});
+        "prepared_cases":[{"id":profile.case,"input_sha256":"a".repeat(64)}]}});
+    let corpus = json!({(profile.version_field):profile.version, (profile.corpus_field):{}});
     ensure!(
-        pending(&summary, &corpus)?.is_some() && pending(&summary, &json!({})).is_err(),
+        pending(profile, &summary, &corpus)?.is_some()
+            && pending(profile, &summary, &json!({})).is_err(),
         "HEVC Main evidence must retain the protected input and corpus together"
     );
     let expanded = json!({"release_qualified":false,"product_plan_preparation":{
-        "prepared_cases":[{"id":prepared::CASE,"input_sha256":"a".repeat(64),
+        "prepared_cases":[{"id":profile.case,"input_sha256":"a".repeat(64),
             "scope":"packaged_application","status":"owner_run_pending"}]}});
     ensure!(
-        pending(&expanded, &corpus)?.is_none(),
+        pending(profile, &expanded, &corpus)?.is_none(),
         "Historical expanded HEVC Main evidence acquired an owner observation"
     );
-    let pixels = vec![8u8; FRAME_BYTES * FRAMES];
+    let bps = profile.output.depth.div_ceil(8);
+    let pixels = [1u8, 2][..bps].repeat(profile.output.byte_count() / bps);
+    let frame_bytes = (LUMA + CHROMA * 2) * bps;
     ensure!(
-        measure(&pixels, &pixels)?
+        measure(profile, &pixels, &pixels)?
             .as_array()
             .is_some_and(|rows| rows.len() == FRAMES)
-            && measure(&pixels, &pixels[..FRAME_BYTES]).is_err(),
+            && measure(profile, &pixels, &pixels[..frame_bytes]).is_err(),
         "HEVC Main comparison must admit and require exactly six frames"
     );
     let mut changed = pixels.clone();
-    changed[LUMA + CHROMA..FRAME_BYTES].fill(48);
+    let cr = &mut changed[(LUMA + CHROMA) * bps..frame_bytes];
+    for sample in cr.chunks_exact_mut(bps) {
+        sample.copy_from_slice(&[255u8, 3][..bps]);
+    }
     ensure!(
-        measure(&pixels, &changed).is_err(),
+        measure(profile, &pixels, &changed).is_err(),
         "Wrong HEVC chroma plane passed the oracle"
     );
+    if profile.hevc == HevcProfile::Main10 {
+        ensure!(
+            uses_native_low_bits(&pixels) && !uses_native_low_bits(&[0, 2]),
+            "HEVC Main 10 low-bit control differs"
+        );
+        changed[1] = 4;
+        ensure!(
+            measure(profile, &pixels, &changed).is_err(),
+            "Out-of-range HEVC Main 10 sample passed the oracle"
+        );
+    }
     Ok(())
 }

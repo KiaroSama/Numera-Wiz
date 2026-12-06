@@ -159,7 +159,18 @@ impl Service {
         let engine_stage =
             startup::StageTiming::start(application_startup, "Initialize engine components");
         let engine = match components {
-            Some((ffmpeg, ffprobe)) => Some(Engine::new(ffmpeg, ffprobe).await?),
+            Some((ffmpeg, ffprobe)) => match Engine::new(ffmpeg, ffprobe).await {
+                Ok(engine) => Some(engine),
+                Err(error) if maintenance_pending => {
+                    tracing::warn!(
+                        target: crate::runtime::LOG_TARGET,
+                        code = %error.code,
+                        "Configured engine is unavailable during pending owner maintenance"
+                    );
+                    None
+                }
+                Err(error) => return Err(error),
+            },
             None => None,
         };
         drop(engine_stage);

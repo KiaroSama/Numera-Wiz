@@ -5,11 +5,13 @@ use super::{
     verify_authority,
 };
 use crate::{
-    RECORDS, Store, decode, encode,
-    generations::{self, RootLease},
+    RECORDS, Store,
+    control_backend::{self, SourceInspection},
+    decode, encode,
+    generations::{self, Activation, RootLease},
     media_generations::LifecycleTiming,
     restoration_control::{self as control, ExposureBarrier},
-    storage, versions,
+    storage,
 };
 use nw_domain::{
     Result,
@@ -21,6 +23,7 @@ use serde::{Deserialize, Serialize};
 use tokio_util::sync::CancellationToken;
 
 pub(crate) fn expose_prefix(lease: &RootLease, authority: &Authority) -> Result<()> {
+    let _activation = lease.lock_activation_mutation()?;
     let _timing = LifecycleTiming::start("Verify and remove owned suffix with fence last");
     verify_authority(lease, authority)?;
     validate_continuity(lease, authority)?;
@@ -244,11 +247,25 @@ pub(crate) fn repair_owned_suffix(lease: &RootLease) -> Result<()> {
     }
     // A later accepted enablement explicitly binds the terminal restoration. Old
     // nodes must not capture its newly fenced source or newly published activation.
-    if accepted_successor(lease, authority)? {
-        return Ok(());
-    }
     let source = generations::location_path(lease.root(), &authority.source_location)?;
-    crate::control_backend::repair_accepted_source(lease, &source, authority)?;
+    let selected = generations::activations(lease.root())
+        .ok()
+        .and_then(|mut history| history.pop());
+    let inspection = if let Some((selected, _)) = selected {
+        let path = generations::location_path(lease.root(), &selected.location)?;
+        // Inspect possible successors without granting their original database writes.
+        let inspected = SourceInspection::capture(&path, None)?;
+        let (root_id, snapshot) = inspected.observed();
+        if accepted_successor(authority, &selected, root_id, snapshot)? {
+            inspected.revalidate()?;
+            return Ok(());
+        }
+        // Repair may reuse this bounded probe only for the same selected original.
+        (path == source).then_some(inspected)
+    } else {
+        None
+    };
+    control_backend::repair_accepted_source(lease, &source, authority, inspection)?;
     let database = open_closed(&source)?;
     let barrier = control::has_barrier(&database, &authority.record.id)?;
     drop(database);
@@ -273,22 +290,16 @@ pub(crate) fn repair_owned_suffix(lease: &RootLease) -> Result<()> {
     }
     Ok(())
 }
-fn accepted_successor(lease: &RootLease, authority: &Authority) -> Result<bool> {
-    let history = match generations::activations(lease.root()) {
-        Ok(history) => history,
-        Err(_) => return Ok(false),
-    };
-    let Some((selected, _)) = history.last() else {
-        return Ok(false);
-    };
-    let path = generations::location_path(lease.root(), &selected.location)?;
-    // A dirty successor is inspected through an independently repaired probe;
-    // no writable successor access precedes proving its accepted predecessor.
-    let (facts, snapshot) = versions::existing_snapshot(&path)?;
-    if facts.root_id != authority.record.plan.root_id {
+fn accepted_successor(
+    authority: &Authority,
+    selected: &Activation,
+    root_id: &str,
+    snapshot: &std::path::Path,
+) -> Result<bool> {
+    if root_id != authority.record.plan.root_id {
         return Err(refused("Successor root identity differs"));
     }
-    let database = open_closed(&snapshot)?;
+    let database = open_closed(snapshot)?;
     let read = database.begin_read().map_err(storage)?;
     let table = read.open_table(RECORDS).map_err(storage)?;
     for (prefix, pending, field) in [
@@ -354,7 +365,7 @@ fn accepted_successor(lease: &RootLease, authority: &Authority) -> Result<bool> 
                 )
             } else {
                 let record: crate::media_generations_v2::RecordV2 = decode(row.value())?;
-                record.validate(candidate, &facts.root_id)?;
+                record.validate(candidate, root_id)?;
                 let operation = record.operation();
                 (
                     operation.id,

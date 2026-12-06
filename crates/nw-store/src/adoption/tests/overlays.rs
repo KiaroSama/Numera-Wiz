@@ -235,7 +235,23 @@ pub(super) fn exercise_restoration_overlay() {
     // through the actual backend so Windows does not independently reopen a
     // file whose byte ranges are still exclusively locked by our writer.
     let dirty = f._directory.path().join("dirty-source-capture.redb");
+    let recoverable = f._directory.path().join("recoverable-source-capture.redb");
     assert!(std::fs::metadata(&source_file).unwrap().len() <= 32 * 1024 * 1024);
+    reopened.capture_dirty_restoration_source(
+        &f.lease,
+        &source_path,
+        &authority,
+        &recoverable,
+        |database| {
+            let write = database.begin_write().unwrap();
+            write
+                .open_table(RECORDS)
+                .unwrap()
+                .insert("unit/opaque-baseline", br#"{"unknown":[1,2,3]}"#.as_slice())
+                .unwrap();
+            write.commit().unwrap();
+        },
+    );
     reopened.capture_dirty_restoration_source(
         &f.lease,
         &source_path,
@@ -254,15 +270,17 @@ pub(super) fn exercise_restoration_overlay() {
             write.commit().unwrap();
         },
     );
-    let mut original_file = std::fs::OpenOptions::new()
-        .write(true)
-        .truncate(true)
-        .open(&source_file)
-        .unwrap();
-    let mut dirty_file = std::fs::File::open(&dirty).unwrap();
-    std::io::copy(&mut dirty_file, &mut original_file).unwrap();
-    original_file.sync_all().unwrap();
-    drop(original_file);
+    let install_dirty_capture = |image: &std::path::Path| {
+        let mut original_file = std::fs::OpenOptions::new()
+            .write(true)
+            .truncate(true)
+            .open(&source_file)
+            .unwrap();
+        let mut capture = std::fs::File::open(image).unwrap();
+        std::io::copy(&mut capture, &mut original_file).unwrap();
+        original_file.sync_all().unwrap();
+    };
+    install_dirty_capture(&dirty);
     assert_eq!(
         crate::versions::inspect_closed(&source_path)
             .unwrap_err()
@@ -295,6 +313,36 @@ pub(super) fn exercise_restoration_overlay() {
         nw_platform::files::source_object(&source_file).unwrap(),
         source_object
     );
+
+    install_dirty_capture(&recoverable);
+    assert_eq!(
+        crate::versions::inspect_closed(&source_path)
+            .unwrap_err()
+            .code,
+        "STORE_RECOVERY_REQUIRED"
+    );
+    let retained_probes = || {
+        std::fs::read_dir(source_path.join("recovery-probes"))
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .collect::<std::collections::BTreeSet<_>>()
+    };
+    for _ in retained_probes().len()..7 {
+        crate::versions::existing_snapshot(&source_path).unwrap();
+    }
+    let before = retained_probes();
+    assert_eq!(before.len(), 7);
+    crate::restorations::repair_owned_suffix(&f.lease).unwrap();
+    let after = retained_probes();
+    assert_eq!(after.len(), 8);
+    assert!(before.is_subset(&after));
+    crate::versions::inspect_closed(&source_path).unwrap();
+    assert_eq!(
+        nw_platform::files::source_object(&source_file).unwrap(),
+        source_object
+    );
+    let reopened = Store::open_selected(&f.lease).unwrap();
+    assert_eq!(raw_rows(&reopened, "restoration-control/"), barrier);
 }
 
 const SUBMITTER: &str = "delegated-batch-submitter";

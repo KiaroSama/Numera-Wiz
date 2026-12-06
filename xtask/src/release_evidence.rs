@@ -8,11 +8,15 @@ use std::{
     path::Path,
 };
 
+#[cfg(target_os = "linux")]
+mod assembly;
 mod ledger;
 mod partial_capability;
 mod source_scope;
 mod tests;
 
+#[cfg(target_os = "linux")]
+pub(crate) use assembly::run as assemble;
 pub(crate) use ledger::write_qualification_ledger;
 pub(crate) use partial_capability::verify as verify_partial_capability;
 pub(crate) use source_scope::coverage::{
@@ -51,6 +55,8 @@ pub(crate) fn self_check() -> Result<()> {
         .parent()
         .context("Workspace root")?;
     source_scope::self_check(root)?;
+    #[cfg(target_os = "linux")]
+    assembly::self_check()?;
     partial_capability::self_check(root)
 }
 
@@ -66,11 +72,19 @@ pub(crate) fn write_source_obligations(root: &Path) -> Result<()> {
 
 pub(crate) fn validate(root: &Path, tracked: &[Value]) -> Result<()> {
     let required = read_document(&root.join("target/required-evidence.json"))?;
-    let mut tracked = tracked.to_vec();
-    tracked.extend(source_scope::validate(root, &required)?);
+    let tracked = tracked_with_source(root, &required, tracked.to_vec())?;
     let observed = read_document(&root.join("target/observed-evidence.json"))?;
     let qualification = read_document(&root.join("target/qualification-ledger.json"))?;
     validate_documents(&required, &observed, &tracked, &qualification)
+}
+
+fn tracked_with_source(
+    root: &Path,
+    required: &Value,
+    mut tracked: Vec<Value>,
+) -> Result<Vec<Value>> {
+    tracked.extend(source_scope::validate(root, required)?);
+    Ok(tracked)
 }
 
 fn read_document(path: &Path) -> Result<Value> {

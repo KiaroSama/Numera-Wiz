@@ -165,7 +165,8 @@ impl Service {
             self.with_dispatch_launch_admission(async {
                 match profile {
                     NvencProfile::H264NvencCqp18CudaTranspose
-                    | NvencProfile::HevcMainNvencCqp18 => {
+                    | NvencProfile::HevcMainNvencCqp18
+                    | NvencProfile::HevcMain10NvencCqp18 => {
                         #[cfg(all(windows, target_arch = "x86_64"))]
                         {
                             let engine = self.engine()?;
@@ -174,7 +175,7 @@ impl Service {
                                     .require_cuda_transpose_component(cancel.clone())
                                     .await?;
                             } else {
-                                engine.require_hevc_main8_component(cancel.clone()).await?;
+                                engine.require_hevc_nvenc_component(cancel.clone()).await?;
                             }
                             nw_platform::process::observe_nvidia_ada_device(
                                 device.as_str(),

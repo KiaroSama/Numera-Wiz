@@ -7,7 +7,7 @@ use nw_domain::{
 mod runtime;
 pub use runtime::{
     ArtifactFrameGrant, ArtifactTransfer, BrowserProgramMonitorCapture, BrowserProgramTransfer,
-    Context, NativePreviewTrack, NativePreviewTransfer, Service,
+    BrowserSegmentDelivery, Context, NativePreviewTrack, NativePreviewTransfer, Service,
 };
 
 pub use nw_domain::commands::ACTIVE_COMMANDS;

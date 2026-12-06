@@ -155,6 +155,27 @@ pub(crate) async fn submit(
     })
 }
 
+pub(super) fn settled_probe_stages<'a>(
+    review: &PlanReview,
+    encode: &[String],
+    checks: &'a [Vec<String>],
+) -> Result<&'a [Vec<String>]> {
+    let owned_payload = review
+        .output_path
+        .as_deref()
+        .map(Path::new)
+        .filter(|output| output.is_absolute())
+        .and_then(Path::parent)
+        .and_then(|parent| owned_payload(encode, parent))
+        .and_then(Path::to_str);
+    nw_domain::file_times::strip_verified_metadata_stage(
+        checks,
+        review.file_times.as_ref(),
+        owned_payload,
+    )
+    .context("Recorded file-time stage differs from the reviewed policy or native staging payload")
+}
+
 pub(crate) fn settled_stage<'a>(
     route: &Route<'_>,
     state: &Path,
@@ -169,6 +190,7 @@ pub(crate) fn settled_stage<'a>(
         .as_deref()
         .and_then(<[_]>::split_first)
         .context("Missing exact native NVIDIA stages")?;
+    let verifies = settled_probe_stages(review, stage, verifies)?;
     ensure!(
         job.id == id
             && job.state == JobState::Succeeded

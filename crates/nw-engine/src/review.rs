@@ -430,7 +430,7 @@ impl Engine {
             } else if plan.audio_edit.is_some() {
                 audio_edit::invocation(plan, profile)?
             } else if plan.subtitle_burn.is_some() {
-                subtitle_burn::invocation(plan, profile)?
+                subtitle_burn::rebuild_invocation(plan, profile)?
             } else if plan.packet_cut.is_some() {
                 packet_cut::invocation(plan, profile)?
             } else if !plan.audio_normalization.is_empty() {

@@ -423,11 +423,24 @@ async fn program_delivery_grants(
         monitored: false,
         handoff_generation: None,
     };
+    let token = service.credential(profile).unwrap();
+    let transport = service
+        .authenticate_artifact_frame(&token, None, &context)
+        .unwrap();
     assert!(send.try_send(BrowserMp4Part::Fragment(vec![1])).is_ok());
-    assert!(matches!(
-        transfer.next_part().await.unwrap(),
-        Some(BrowserMp4Part::Fragment(bytes)) if bytes == [1]
-    ));
+    let Some(BrowserMp4Part::Fragment(buffered)) = transfer.next_part().await.unwrap() else {
+        panic!("Expected the previously admitted fragment");
+    };
+    assert_eq!(buffered, [1]);
+    assert_eq!(
+        transfer
+            .try_handoff(buffered.clone(), |part| {
+                service.try_handoff_artifact_frame(&transport, part, |bytes| bytes.len())
+            })
+            .unwrap(),
+        Ok(1)
+    );
+    transfer.authorize_handoff().await.unwrap();
     let binding = [9; 32];
     let mut monitor = transfer
         .begin_monitor(binding, CancellationToken::new())
@@ -452,12 +465,42 @@ async fn program_delivery_grants(
         .refresh_program_monitor(monitor.id(), &context, binding)
         .unwrap();
 
-    {
-        let _publication = service.mutation.lock().unwrap();
-        policy.revision += 1;
-        policy.allowed_command_ids = [PROGRAM_SEGMENT_COMMAND.into()].into();
-        service.store.put(&profile_key, &policy).unwrap();
-    }
+    let owner = service.owner();
+    let scope = service
+        .store
+        .issue_scope(&owner.principal, nw_platform::epoch_seconds())
+        .unwrap();
+    let mut update = Request::query(
+        "access.profiles.update",
+        json!({"name":profile,"expected_revision":policy.revision,"enabled":true,
+            "client_sessions":policy.client_sessions,"mode":policy.mode,
+            "owned_object_access":policy.owned_object_access,
+            "allowed_command_ids":[PROGRAM_SEGMENT_COMMAND],"object_grants":policy.object_grants,
+            "read_roots":policy.read_roots,"write_roots":policy.write_roots}),
+    );
+    update.request_id = "browser-program-revoke-playback".into();
+    update.replay_scope = Some(scope);
+    let updated = service.dispatch(owner, update).await;
+    assert!(updated.ok, "{:?}", updated.error);
+    // A newer transport grant alone still authenticates the same enabled profile.
+    assert!(
+        service
+            .authenticate_artifact_frame(&token, None, &context)
+            .is_ok()
+    );
+    let retained = transfer
+        .try_handoff(buffered, |part| {
+            service.try_handoff_artifact_frame(&transport, part, |_| -> usize {
+                panic!("A buffered fragment crossed a revoked program policy")
+            })
+        })
+        .unwrap()
+        .unwrap_err();
+    assert_eq!(retained, [1]);
+    assert_eq!(
+        transfer.authorize_handoff().await.unwrap_err().code,
+        "PERMISSION_DENIED"
+    );
     assert!(send.try_send(BrowserMp4Part::Fragment(vec![2])).is_ok());
     assert_eq!(
         transfer.next_part().await.err().unwrap().code,

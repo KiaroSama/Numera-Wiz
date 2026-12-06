@@ -1,6 +1,7 @@
 //! Native compiler and media build evidence for the Windows x64 CUDA filter.
 use super::{TARGET, UCRT_BIN};
 use crate::{
+    owner_case_inputs::cuda_filter::{ADA_COMPILER_FLAG as ADA_OPTION, normalize_build_flag},
     package::digest,
     windows_component::{execute, field, filename, stage, unpack},
 };
@@ -20,7 +21,6 @@ pub(super) const RECEIPT: &str = "windows-x64-cuda-llvm-build.json";
 
 const CLANG: &str = "clang.exe";
 const TARGET_PTX: &str = "sm_89";
-const ADA_OPTION: &str = "--nvccflags=--cuda-gpu-arch=sm_89";
 const BUILD_CONF: [&str; 6] = [
     "--enable-gpl",
     "--enable-version3",
@@ -194,14 +194,7 @@ pub(super) fn record_build(
         String::from_utf8(output.stdout).context("Relocated FFmpeg output is not UTF-8")
     };
     let configuration = run("-buildconf")?;
-    let flags: BTreeSet<_> = configuration
-        .lines()
-        .map(|line| match line.trim() {
-            // FFmpeg's configure quotes an option value containing an equals sign.
-            "--nvccflags='--cuda-gpu-arch=sm_89'" => ADA_OPTION,
-            flag => flag,
-        })
-        .collect();
+    let flags: BTreeSet<_> = configuration.lines().map(normalize_build_flag).collect();
     for flag in BUILD_CONF {
         ensure!(flags.contains(flag), "Relocated FFmpeg is missing {flag}");
     }

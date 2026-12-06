@@ -61,6 +61,38 @@ pub(super) async fn verify_final_frame(first: &Arc<Service>, context: &Context, 
             .is_ok()
     );
 
+    let changed_origin = "http://127.0.0.1:5578";
+    let old_audience = first
+        .credential_for_origin("agent", Some(changed_origin.to_owned()))
+        .unwrap();
+    let buffered = first
+        .authenticate_artifact_frame(&old_audience, Some(changed_origin), context)
+        .unwrap();
+    first.advance_origin(changed_origin).unwrap();
+    assert_eq!(
+        first
+            .try_handoff_artifact_frame(&buffered, frame, |_| panic!("Retired audience emitted"))
+            .unwrap(),
+        Err::<(), _>(frame)
+    );
+    assert_eq!(
+        first
+            .authenticate_artifact_frame(&old_audience, Some(changed_origin), context)
+            .err()
+            .unwrap()
+            .code,
+        "AUTHENTICATION_REQUIRED"
+    );
+    let current = first
+        .authenticate_artifact_frame(token, origin, context)
+        .unwrap();
+    assert_eq!(
+        first
+            .try_handoff_artifact_frame(&current, frame, |data| data.len())
+            .unwrap(),
+        Ok(frame.len())
+    );
+
     let expiry = first.clock.now().unwrap() + 2;
     let mut expiring = Vec::new();
     for idle in [false, true] {

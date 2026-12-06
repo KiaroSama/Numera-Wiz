@@ -394,6 +394,93 @@ SHA-256 of the exact report bytes. The workflow reads that commit through
 the Contents API, checks the report and every listed attachment, runs the
 release gate, and uploads the downloaded candidate bytes.
 
+### Recover an abandoned initial release draft
+
+Retry publication for the same qualified main commit to resume its draft.
+The workflow reserves a missing release tag after all assets pass the
+final digest check.
+
+If main advanced, the repository owner can retire a proven abandoned
+draft from a local checkout with authenticated `gh` and `git`. Use the
+old qualified run to confirm the draft ID and source SHA before running
+this PowerShell block. Pause any concurrent manual release edits during
+recovery. The command checks that publication is idle, verifies the draft
+and removes an old tag only through an exact Git ref lease.
+
+```powershell
+& {
+    $Repo = 'KiaroSama/Numera-Wiz'
+    $Tag = 'v0.1.0'
+    $TagRef = "refs/tags/$Tag"
+    $DraftId = Read-Host 'Abandoned draft ID'
+    $Previous = Read-Host 'Qualified source SHA of the abandoned run'
+    if ($DraftId -cnotmatch '^[1-9][0-9]{0,19}$' -or
+        $Previous -cnotmatch '^[0-9a-f]{40}$') { throw 'Invalid draft or source identity.' }
+
+    function Read-NumeraApi([string[]]$ApiArgs) {
+        $Response = & gh api @ApiArgs
+        if ($LASTEXITCODE -ne 0) { throw 'GitHub readback failed.' }
+        $Response
+    }
+
+    if ((Read-NumeraApi @('user', '--jq', '.login')) -cne 'KiaroSama') {
+        throw 'Authenticate as the repository owner.'
+    }
+
+    function Confirm-AbandonedDraft {
+        $Runs = "repos/$Repo/actions/workflows/initial-release.yml/runs?per_page=100"
+        $PagesJson = (Read-NumeraApi @($Runs, '--paginate', '--slurp')) -join [Environment]::NewLine
+        $Pages = ConvertFrom-Json -InputObject $PagesJson -AsHashtable -NoEnumerate -ErrorAction Stop
+        if ($Pages -isnot [array] -or $Pages.Count -eq 0) {
+            throw 'Publication runs could not be verified.'
+        }
+        foreach ($Page in $Pages) {
+            if ($Page.workflow_runs -isnot [array]) { throw 'Invalid publication run listing.' }
+            if (@($Page.workflow_runs | Where-Object { $_.status -cne 'completed' }).Count -ne 0) {
+                throw 'Wait for all publication runs to finish.'
+            }
+        }
+        $Current = Read-NumeraApi @("repos/$Repo/git/ref/heads/main", '--jq', '.object.sha')
+        if ($Current -cnotmatch '^[0-9a-f]{40}$' -or $Current -ceq $Previous) {
+            throw 'The identified source is still on main or main could not be verified.'
+        }
+        $Draft = Read-NumeraApi @("repos/$Repo/releases/$DraftId") | ConvertFrom-Json
+        if ("$($Draft.id)" -cne $DraftId -or $Draft.draft -ne $true -or
+            $Draft.prerelease -ne $false -or $Draft.tag_name -cne $Tag -or
+            $Draft.target_commitish -cne $Previous -or
+            $Draft.author.login -cne 'github-actions[bot]' -or
+            $Draft.name -cne 'Numera Wiz 0.1.0' -or
+            $Draft.body -cnotmatch "(?m)^Source commit $Previous$" -or
+            $Draft.body -cnotmatch '<!-- numera-qualified-candidate:[0-9a-f]{64} owner-report:[0-9a-f]{64} -->') {
+            throw 'The identified release is not the abandoned protected draft.'
+        }
+    }
+
+    function Read-NumeraTag {
+        Read-NumeraApi @("repos/$Repo/git/matching-refs/tags/$Tag", '--jq',
+            '[.[] | select(.ref == "refs/tags/v0.1.0")]') | ConvertFrom-Json
+    }
+
+    Confirm-AbandonedDraft
+    $Refs = @(Read-NumeraTag)
+    if ($Refs.Count -gt 1 -or ($Refs.Count -eq 1 -and
+        ($Refs[0].object.type -cne 'commit' -or $Refs[0].object.sha -cne $Previous))) {
+        throw 'The release tag differs from the abandoned source.'
+    }
+    if ($Refs.Count -eq 1) {
+        & git push "--force-with-lease=${TagRef}:$Previous" "https://github.com/$Repo.git" ":$TagRef"
+        if ($LASTEXITCODE -ne 0) { throw 'The exact old tag could not be removed.' }
+    }
+    Confirm-AbandonedDraft
+    if (@(Read-NumeraTag).Count -ne 0) { throw 'The release tag is present after recovery.' }
+    & gh api --method DELETE "repos/$Repo/releases/$DraftId"
+    if ($LASTEXITCODE -ne 0) { throw 'Draft deletion failed. Recheck its original ID before retrying.' }
+}
+```
+
+Then promote the new fully qualified main candidate through the existing
+protected publication workflow.
+
 Full GPU qualification still needs a protected workflow that retains the
 immutable product harness and fixture bundle for the candidate. A matching
 bundle manifest must identify the exact candidate, application, FFmpeg and

@@ -4,6 +4,78 @@ use std::collections::BTreeSet;
 #[path = "caption_h264.rs"]
 mod h264;
 
+async fn validate_historical_template(
+    components: &Path,
+    picture: &Path,
+    external: &Path,
+    output: &Path,
+    request: Value,
+) {
+    use nw_domain::subtitle_burn::{BurnInput, SubtitleInput, SubtitleSource};
+
+    let creator = "caption-replay-fixture";
+    let engine = nw_engine::Engine::new(components.join("ffmpeg"), components.join("ffprobe"))
+        .await
+        .unwrap();
+    let cancellation = CancellationToken::new();
+    let source = engine
+        .register(picture.to_owned(), creator.into(), cancellation.clone())
+        .await
+        .unwrap();
+    let request: BurnInput = serde_json::from_value(request).unwrap();
+    let subtitle = match &request.subtitle {
+        SubtitleInput::Embedded { stream_index } => SubtitleSource::Embedded {
+            stream_index: *stream_index,
+        },
+        SubtitleInput::External { .. } => SubtitleSource::External {
+            source: Box::new(
+                engine
+                    .register(external.to_owned(), creator.into(), cancellation)
+                    .await
+                    .unwrap(),
+            ),
+        },
+    };
+    let mut historical = engine
+        .subtitle_burn_plan_at(
+            source,
+            output,
+            request,
+            subtitle,
+            creator,
+            nw_platform::epoch_seconds(),
+        )
+        .unwrap();
+    let args = &mut historical.argv_template;
+    let output_options = args.len() - 3;
+    if args[output_options - 1].starts_with("nwencod=") {
+        args.drain(output_options - 6..output_options);
+    } else if args[output_options - 2..output_options] == ["-fflags", "+bitexact"] {
+        args.drain(output_options - 2..output_options);
+    }
+    let clock = args
+        .iter()
+        .position(|argument| argument == "-enc_time_base:v")
+        .unwrap();
+    historical.hash = nw_engine::plan_digest(&historical).unwrap();
+    engine.validate_plan(&historical).unwrap();
+    historical.argv_template.drain(clock..clock + 2);
+    historical.hash = nw_engine::plan_digest(&historical).unwrap();
+    let stored = serde_json::to_value(&historical).unwrap();
+    let decoded = nw_domain::plans::decode(stored.clone()).unwrap();
+    assert_eq!(serde_json::to_value(&decoded).unwrap(), stored);
+    engine.validate_plan(&decoded).unwrap();
+    let mut tampered = decoded;
+    tampered
+        .argv_template
+        .splice(clock..clock, ["-enc_time_base:v".into(), "1/1001".into()]);
+    tampered.hash = nw_engine::plan_digest(&tampered).unwrap();
+    assert_eq!(
+        engine.validate_plan(&tampered).unwrap_err().code,
+        "INVALID_PLAN"
+    );
+}
+
 pub(super) async fn caption_burn(parent: &Path) -> Value {
     let components = std::path::PathBuf::from(
         std::env::var_os("NW_CAPTION_COMPONENTS")
@@ -140,6 +212,10 @@ pub(super) async fn caption_burn(parent: &Path) -> Value {
         };
         let params = json!({"asset_id":registered["id"],"output":output,"video_stream":0,"subtitle":subtitle,
             "color":color,"audio":{"kind":"copy_selected","indices":[2,1]},"quality":"lossless_ffv1"});
+        if transfer != "arib-std-b67" {
+            validate_historical_template(&components, &input, &subtitles, &output, params.clone())
+                .await;
+        }
         let review = cli.query("subtitles.burn", params.clone()).await;
         let document = directory.join(format!("burn-{transfer}.json"));
         std::fs::write(&document, serde_json::to_vec(&params).unwrap()).unwrap();

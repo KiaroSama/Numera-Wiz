@@ -51,6 +51,8 @@ fn run() -> Result<()> {
         "schemas" => schemas(root),
         "release-gate" => release_gate(root),
         "release-qualification-ledger" => release_evidence::write_qualification_ledger(root),
+        #[cfg(target_os = "linux")]
+        "assemble-release-evidence" => release_evidence::assemble(root),
         "verify-partial-capability-claims" => release_evidence::verify_partial_capability(root),
         "release-source-obligations" => release_evidence::write_source_obligations(root),
         "release-candidate-coverage" => release_evidence::write_candidate_coverage(root),
@@ -60,6 +62,10 @@ fn run() -> Result<()> {
         "package-development" => package::development(root),
         "record-ci-evidence" => package::evidence(root),
         "prepare-project-compatibility" => project_compatibility::prepare(root),
+        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+        "prepare-mf7-cpu-fixture" => {
+            owner_case_inputs::mf7_fixture::run(std::env::args_os().skip(2))
+        }
         "import-owner-preflight" => owner_preflight::import(),
         "prepare-owner-qualification-plan" => owner_preflight::prepare_qualification_plan(),
         "ci-linux-dependencies" => ci_host::linux_dependencies(),
@@ -88,6 +94,8 @@ fn run() -> Result<()> {
                 "xtask verify-research | schemas | release-gate | release-source-obligations | build-fixture-profile | build-web | package-development | prepare-project-compatibility | record-ci-evidence | ci-linux-dependencies <desktop|browser|native> | capture-linux-toolchain [--self-check] | build-standard-linux-profile"
             );
             println!("xtask release-qualification-ledger <evidence-directory>");
+            #[cfg(target_os = "linux")]
+            println!("xtask assemble-release-evidence <verified-staging-directory>");
             println!("xtask verify-partial-capability-claims <partial-report>");
             println!("xtask release-candidate-coverage <staging-directory>");
             println!("xtask collect-hosted-fixture-receipts <staging-directory>");
@@ -105,6 +113,10 @@ fn run() -> Result<()> {
             ))]
             println!(
                 "xtask package-standard-linux-application | prepare-browser-preview-components"
+            );
+            #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+            println!(
+                "xtask prepare-mf7-cpu-fixture <runtime-bin> <portable-receipt> <new-output-directory>"
             );
             println!("xtask prepare-owner-qualification-plan <staging-directory>");
             Ok(())
