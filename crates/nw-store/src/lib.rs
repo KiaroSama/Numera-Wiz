@@ -3,7 +3,8 @@ use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use hmac::{Hmac, Mac};
 use nw_domain::{
     DomainError, Result,
-    commands::{Request, Response, SubmitInput},
+    access::ExecutionAuthorization,
+    commands::{Request, Response},
     records::{Job, JobState},
 };
 use nw_platform::files::{RootLock, private_root};
@@ -325,7 +326,7 @@ impl Store {
         }
         Ok(scope)
     }
-    /// Commit the queued job and immutable receipt together; replay precedes target validation.
+    /// Accept an owner job using the same durable transaction as the service.
     pub fn accept_job(
         &self,
         principal: &str,
@@ -333,111 +334,17 @@ impl Store {
         job: &Job,
         now: u64,
     ) -> Result<Response> {
-        request.validate()?;
-        if request.command.id != "jobs.submit" {
-            return Err(DomainError::new(
-                "VALIDATION_ERROR",
-                "This acceptance primitive owns jobs.submit only",
-            ));
-        }
-        let scope = self.verify_scope(
-            request.replay_scope.as_deref().ok_or_else(|| {
-                DomainError::new("REPLAY_SCOPE_INVALID", "A server-issued scope is required")
-            })?,
-            principal,
-            now,
-        )?;
-        let key = request
-            .idempotency_key
-            .as_deref()
-            .filter(|k| !k.is_empty() && k.len() <= 128)
-            .ok_or_else(|| {
-                DomainError::new("VALIDATION_ERROR", "A bounded idempotency key is required")
-            })?;
-        let receipt_key = format!(
-            "receipt/{}",
-            hex::encode(Sha256::digest(encode(&(
-                principal,
-                scope.id,
-                &request.command.id,
-                key
-            ))?))
-        );
-        let digest = request.structural_digest();
-        let write = self.db.begin_write().map_err(storage)?;
-        let response;
-        {
-            let mut table = write.open_table(RECORDS).map_err(storage)?;
-            check_clock(&table, now)?;
-            if let Some(bytes) = table.get(receipt_key.as_str()).map_err(storage)? {
-                let receipt: Receipt = decode(bytes.value())?;
-                if receipt.digest != digest {
-                    return Err(DomainError::new(
-                        "IDEMPOTENCY_CONFLICT",
-                        "The same scope/key names a different structural request",
-                    ));
-                }
-                let mut replay = receipt.response;
-                replay.request_id = request.request_id.clone();
-                tracing::debug!(
-                    "Returning the existing durable receipt without revalidating its old target"
-                );
-                return Ok(replay);
-            }
-            let params: SubmitInput = nw_domain::commands::parse(request.params.clone())?;
-            if job.creator != principal
-                || job.state != JobState::Queued
-                || params.plan_id != job.plan.id
-                || params.plan_hash != job.plan.hash
-            {
-                return Err(DomainError::new(
-                    "INVALID_ACCEPTANCE",
-                    "New job must match the accepting principal and frozen queued plan",
-                ));
-            }
-            let job_key = format!("job/{}", job.id);
-            if table.get(job_key.as_str()).map_err(storage)?.is_some() {
-                return Err(DomainError::new(
-                    "OBJECT_CONFLICT",
-                    "Job identity already exists",
-                ));
-            }
-            response = {
-                let mut value = Response::success(
-                    &request.request_id,
-                    serde_json::json!({"job_id":job.id,"state":"queued"}),
-                );
-                value.receipt_id = Some(Uuid::new_v4().to_string());
-                value
-            };
-            if !response.fits_durable_result_budget() {
-                return Err(DomainError::new(
-                    "RESOURCE_LIMIT",
-                    "Mutation result exceeds its admitted response budget before acceptance",
-                ));
-            }
-            records::record_quota(&table, &job_key)?;
-            table
-                .insert(job_key.as_str(), encode(job)?.as_slice())
-                .map_err(storage)?;
-            records::record_quota(&table, &receipt_key)?;
-            table
-                .insert(
-                    receipt_key.as_str(),
-                    encode(&Receipt {
-                        digest,
-                        response: response.clone(),
-                        expires_at: scope.expires_at.parse().map_err(storage)?,
-                    })?
-                    .as_slice(),
-                )
-                .map_err(storage)?;
-            table
-                .insert("meta/clock", now.to_string().as_bytes())
-                .map_err(storage)?;
-        }
-        write.commit().map_err(storage)?;
-        Ok(response)
+        self.accept_legacy_job_with_clock(
+            request,
+            job,
+            &ExecutionAuthorization {
+                principal: principal.into(),
+                profile: None,
+                revision: 0,
+            },
+            &tokio_util::sync::CancellationToken::new(),
+            || Ok(now),
+        )
     }
     pub fn inspect_job(&self, id: &str) -> Result<Job> {
         let read = self.db.begin_read().map_err(storage)?;

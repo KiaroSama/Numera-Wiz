@@ -377,7 +377,7 @@ impl Service {
             if credential.revoked
                 || credential.epoch != self.epoch
                 || credential.expires <= now
-                || now.saturating_sub(credential.last_active) >= 7200
+                || now.saturating_sub(credential.last_active) >= CREDENTIAL_IDLE_SECONDS
                 || credential.audience != self.origin_generation(credential.origin.as_deref())?
             {
                 self.store.remove(&key)?;

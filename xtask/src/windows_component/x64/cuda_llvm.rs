@@ -1,7 +1,7 @@
 //! Native compiler and media build evidence for the Windows x64 CUDA filter.
 use super::{TARGET, UCRT_BIN};
 use crate::{
-    owner_case_inputs::cuda_filter::{ADA_COMPILER_FLAG as ADA_OPTION, normalize_build_flag},
+    owner_case_inputs::cuda_filter::{COMPILED_FLAGS, normalize_build_flag},
     package::digest,
     windows_component::{execute, field, filename, stage, unpack},
 };
@@ -21,14 +21,6 @@ pub(super) const RECEIPT: &str = "windows-x64-cuda-llvm-build.json";
 
 const CLANG: &str = "clang.exe";
 const TARGET_PTX: &str = "sm_89";
-const BUILD_CONF: [&str; 6] = [
-    "--enable-gpl",
-    "--enable-version3",
-    "--enable-cuda-llvm",
-    "--enable-filter=transpose_cuda",
-    "--nvcc=/ucrt64/bin/clang.exe",
-    ADA_OPTION,
-];
 
 fn observe_compiler_imports(tools: &Path, system32: &Path) -> Result<Value> {
     let mut queue = VecDeque::from([CLANG.to_owned()]);
@@ -195,7 +187,7 @@ pub(super) fn record_build(
     };
     let configuration = run("-buildconf")?;
     let flags: BTreeSet<_> = configuration.lines().map(normalize_build_flag).collect();
-    for flag in BUILD_CONF {
+    for flag in COMPILED_FLAGS {
         ensure!(flags.contains(flag), "Relocated FFmpeg is missing {flag}");
     }
     for flag in [
@@ -228,7 +220,7 @@ pub(super) fn record_build(
         "ffmpeg":{
             "identity":digest(ffmpeg)?,
             "configure_log":digest(configure_log)?,
-            "configure_required_flags":BUILD_CONF,
+            "configure_required_flags":COMPILED_FLAGS,
             "relocated_build_configuration":configuration,
             "cuda_filters":cuda,
             "transpose_ptx":ptx,

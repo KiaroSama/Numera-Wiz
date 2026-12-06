@@ -704,7 +704,7 @@ mod windows {
         }
         let window_report =
             application_window::record(&output, native_window, &receipt_family, &bundle, &inputs)?;
-        compute::record_required_rejection(
+        let refusal_report = compute::record_required_rejection(
             &route,
             &bundle,
             &inputs,
@@ -743,14 +743,13 @@ mod windows {
             &inputs,
             compute::string(&bundle, "owner_case_inputs_sha256")?,
         ).await?;
-        crate::proof_files::record_desktop_cpu(
+        crate::proof_files::record_bound_leaves(
             &report_root,
             invocation_id,
             receipt_family.clone(),
-            &bundle,
-            &inputs,
+            (&bundle, &inputs),
             &device_sha256,
-            (&window_report, &cpu_report),
+            (&window_report, &cpu_report, refusal_report.as_ref()),
         )?;
         route
             .record_supplementals(nvenc, &bundle, &inputs, &receipt_family)

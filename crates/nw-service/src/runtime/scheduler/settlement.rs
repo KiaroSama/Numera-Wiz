@@ -1,7 +1,7 @@
 //! Owner-side completion and bounded retry for joined execution workers.
 use super::{media_failure_state, recovery_retryable, *};
 use crate::runtime::legacy_jobs::{
-    late_attempt_changed, matches_late_nvidia_attempt, matches_late_nvidia_failure,
+    late_attempt_changed, matches_late_failure, matches_late_nvidia_attempt,
 };
 use nw_domain::media_execution::MAX_QUEUE;
 
@@ -15,12 +15,36 @@ enum JoinedKind {
     MediaV2,
 }
 
+enum ExactLegacyPlan {
+    Nvidia(String),
+    #[cfg(any(target_os = "linux", windows))]
+    QueuedProgress(String),
+}
+
+impl ExactLegacyPlan {
+    fn validate(&self, failure: &DomainError) -> (&str, Option<&'static str>, JobState) {
+        match self {
+            Self::Nvidia(hash) => (hash, Some("SESSION_SETTLEMENT_UNCERTAIN"), JobState::Failed),
+            #[cfg(any(target_os = "linux", windows))]
+            Self::QueuedProgress(hash) => (
+                hash,
+                None,
+                if failure.code == "CANCELLED" {
+                    JobState::Cancelled
+                } else {
+                    JobState::Failed
+                },
+            ),
+        }
+    }
+}
+
 pub(in crate::runtime) struct JoinedMediaSettlement {
     id: String,
     kind: JoinedKind,
     failure: Option<DomainError>,
     uncertain: bool,
-    late_nvidia_plan: Option<String>,
+    exact_legacy_plan: Option<ExactLegacyPlan>,
     _pending: Pending,
 }
 
@@ -91,7 +115,7 @@ impl Service {
                 kind: JoinedKind::MediaV2,
                 failure: None,
                 uncertain: false,
-                late_nvidia_plan: None,
+                exact_legacy_plan: None,
                 _pending: Pending(self.pending.clone()),
             })
         }) {
@@ -109,7 +133,7 @@ impl Service {
         let id = entry.id.as_str();
         let job = match self.store.inspect_execution(id) {
             Ok(job) => job,
-            Err(error) if error.code == "OBJECT_NOT_FOUND" && entry.late_nvidia_plan.is_none() => {
+            Err(error) if error.code == "OBJECT_NOT_FOUND" && entry.exact_legacy_plan.is_none() => {
                 return Ok(());
             }
             Err(error) => return Err(error),
@@ -182,9 +206,10 @@ impl Service {
         entry: &JoinedMediaSettlement,
         required_nvidia: bool,
     ) -> Result<()> {
-        if let Some(plan_sha256) = &entry.late_nvidia_plan {
+        if let Some(binding) = &entry.exact_legacy_plan {
             let failure = entry.failure();
-            if matches_late_nvidia_failure(job, &entry.id, plan_sha256, &failure) {
+            let (plan_sha256, provisional, terminal) = binding.validate(&failure);
+            if matches_late_failure(job, &entry.id, plan_sha256, &failure, &terminal) {
                 return Ok(());
             }
             #[cfg(test)]
@@ -194,11 +219,11 @@ impl Service {
                     || job
                         .error
                         .as_ref()
-                        .is_some_and(|error| error.code != "SESSION_SETTLEMENT_UNCERTAIN")
+                        .is_some_and(|error| provisional != Some(error.code.as_str()))
                 {
                     return Err(late_attempt_changed());
                 }
-                job.state = JobState::Failed;
+                job.state = terminal;
                 job.error = Some(failure);
                 Ok(())
             })?;
@@ -217,6 +242,14 @@ impl Service {
                     Ok(())
                 })?;
                 return Ok(());
+            }
+            #[cfg(target_os = "linux")]
+            if entry
+                .failure
+                .as_ref()
+                .is_some_and(|error| error.code == "REVIEWED_REPLACEMENT_ROLLED_BACK")
+            {
+                return self.settle_reviewed_replacement_rollback(job);
             }
             return self.reconcile(job);
         }
@@ -310,7 +343,28 @@ impl Service {
             outcome,
             uncertain,
             pending,
-            late_nvidia_plan,
+            late_nvidia_plan.map(ExactLegacyPlan::Nvidia),
+        )
+        .await
+    }
+
+    #[cfg(any(target_os = "linux", windows))]
+    pub(in crate::runtime) async fn finish_joined_legacy_progress(
+        self: &Arc<Self>,
+        id: String,
+        plan_sha256: String,
+        failure: DomainError,
+        pending: Pending,
+    ) -> bool {
+        self.finish_joined(
+            id,
+            JoinedKind::Legacy {
+                required_nvidia: false,
+            },
+            Err(failure),
+            false,
+            pending,
+            Some(ExactLegacyPlan::QueuedProgress(plan_sha256)),
         )
         .await
     }
@@ -322,14 +376,14 @@ impl Service {
         outcome: Result<()>,
         uncertain: bool,
         pending: Pending,
-        late_nvidia_plan: Option<String>,
+        exact_legacy_plan: Option<ExactLegacyPlan>,
     ) -> bool {
         let entry = Arc::new(JoinedMediaSettlement {
             id,
             kind,
             failure: outcome.err(),
             uncertain,
-            late_nvidia_plan,
+            exact_legacy_plan,
             _pending: pending,
         });
         let mut delay = RETRY_DELAY;
@@ -347,7 +401,7 @@ impl Service {
             }
             // Keep the dispatcher permit and reversible owner gate with this
             // exact proved closure while the same durable write is retryable.
-            let retain_here = retry && entry.late_nvidia_plan.is_some() && !self.heavy.is_closed();
+            let retain_here = retry && entry.exact_legacy_plan.is_some() && !self.heavy.is_closed();
             if !retain_here && self.release_joined_worker(&entry, retry) {
                 return settled;
             }
@@ -469,6 +523,54 @@ pub(super) async fn exercise_recoverable_nvidia_completion(service: &Arc<Service
     drop(permit);
     assert!(service.heavy.try_acquire().is_ok());
     service.store.remove(&key).unwrap();
+    #[cfg(any(target_os = "linux", windows))]
+    exercise_queued_progress_commit(service, template).await;
+}
+
+#[cfg(all(test, any(target_os = "linux", windows)))]
+async fn exercise_queued_progress_commit(service: &Arc<Service>, template: &Job) {
+    let mut running = template.clone();
+    for (code, expected) in [
+        ("PROCESS_TIMEOUT", JobState::Failed),
+        ("CANCELLED", JobState::Cancelled),
+    ] {
+        running.id = Uuid::new_v4().to_string();
+        let key = named("job", &running.id).unwrap();
+        service.store.put(&key, &running).unwrap();
+        let permit = service.heavy.clone().acquire_owned().await.unwrap();
+        assert!(service.hold_late_nvidia_quarantine().await);
+        let failure = DomainError::new(
+            code,
+            "Fixture outcome after the exact queued callback joined",
+        );
+        for (reviewed, valid) in [("0".repeat(64), false), (running.plan.hash.clone(), true)] {
+            service.pending.fetch_add(1, Ordering::AcqRel);
+            assert_eq!(
+                service
+                    .finish_joined_legacy_progress(
+                        running.id.clone(),
+                        reviewed,
+                        failure.clone(),
+                        Pending(service.pending.clone())
+                    )
+                    .await,
+                valid
+            );
+            let durable = service.store.inspect_job(&running.id).unwrap();
+            assert_eq!(
+                durable.state,
+                if valid {
+                    expected.clone()
+                } else {
+                    JobState::Running
+                }
+            );
+            assert!(durable.artifact.is_none() && durable.native_nvidia_closure.is_none());
+        }
+        assert!(service.release_late_nvidia_quarantine().await);
+        drop(permit);
+        service.store.remove(&key).unwrap();
+    }
 }
 
 #[cfg(test)]
@@ -488,7 +590,7 @@ pub(super) async fn exercise_joined_retry_custody(service: &Arc<Service>) {
             kind: JoinedKind::MediaV1,
             failure: None,
             uncertain: false,
-            late_nvidia_plan: None,
+            exact_legacy_plan: None,
             _pending: Pending(service.pending.clone()),
         });
         assert!(service.release_joined_worker(&entry, true));
@@ -537,7 +639,7 @@ pub(super) async fn exercise_quarantined_joined_retry(service: &Arc<Service>, pu
                 kind,
                 failure: None,
                 uncertain: false,
-                late_nvidia_plan: None,
+                exact_legacy_plan: None,
                 _pending: Pending(service.pending.clone()),
             })
         };

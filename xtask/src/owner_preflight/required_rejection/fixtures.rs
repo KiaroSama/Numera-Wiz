@@ -5,7 +5,7 @@ use super::{
     ReviewedRefusal, SKIPPED, cpu_reference, decode_report, owner_case_inputs, selection, sha256,
     validate_report,
 };
-use crate::preflight_contract::{FRAMES, HEIGHT, WIDTH};
+use crate::preflight_contract::{FRAMES, HEIGHT, WIDTH, owner_observation::refusal_readiness};
 use anyhow::{Result, ensure};
 use serde_json::{Value, json};
 
@@ -212,8 +212,34 @@ fn check_cpu_recording_windows(
             "The paired CPU and strict refusal disagree at epoch {epoch}"
         );
     }
+    cpu["recorded_epoch_seconds"] = json!(1060);
+    let readiness = refusal_readiness(&refusal, &cpu, preflight, planned)?;
+    ensure!(
+        readiness["id"] == GPU_REJECTION_CASE
+            && readiness["observed_outcome"] == "observed_required_device_refusal"
+            && readiness["qualification_case_complete"] == false
+            && readiness["samples"]
+                == json!({"elapsed_ms":750,"peak_rss_bytes":null,"peak_vram_bytes":null})
+            && readiness["observed"]["request_sha256"] == refusal["observation"]["request_sha256"]
+            && readiness["observed"]["selected_device_review_sha256"]
+                == refusal["observation"]["selected_device_review_sha256"],
+        "The readiness projection must bind the real request and omit unmeasured resources"
+    );
+    let mut failed = refusal.clone();
+    failed["observation"] = json!({"status":"supported_but_failed","reason":FAILURE});
+    let readiness = refusal_readiness(&failed, &cpu, preflight, planned)?;
+    ensure!(
+        readiness["observed_outcome"] == "observer_failed"
+            && readiness["observed"].is_null()
+            && readiness["samples"]["elapsed_ms"].is_null(),
+        "An unsuccessful observation must not supply measured or accepted results"
+    );
     cpu["recorded_epoch_seconds"] = json!(1061);
     cpu["case_input_sha256"] = json!("e".repeat(64));
+    ensure!(
+        refusal_readiness(&refusal, &cpu, preflight, planned).is_err(),
+        "The readiness manifest accepted a different prepared CPU input"
+    );
     ensure!(
         cpu_reference::validate_reviewed_report(&cpu, preflight, 720).is_err(),
         "The paired window cannot admit a different CPU case input"

@@ -282,6 +282,7 @@ impl project_workbench::Driver for NativeProjects<'_> {
                             | "history.undo"
                             | "history.redo"
                             | nw_domain::projects::track_remove::COMMAND
+                            | nw_domain::projects::subsequence::COMMAND
                     )
                 {
                     assert!(
@@ -295,6 +296,33 @@ impl project_workbench::Driver for NativeProjects<'_> {
                         "Rejected UI request must not have an accepted edit"
                     );
                 }
+                let committed_edit = (code == "OK"
+                    && command == nw_domain::projects::subsequence::COMMAND)
+                    .then(|| {
+                        let audit = &audit.expect("Accepted subsequence audit")["fields"];
+                        let digest = audit["canonical_subsequence_sha256"].as_str().unwrap();
+                        assert_eq!(digest.len(), 64);
+                        assert!(digest.bytes().all(|byte| {
+                            byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase()
+                        }));
+                        assert_eq!(audit["command"], command);
+                        let receipt = fields["receipt_id"].as_str().unwrap();
+                        assert_eq!(uuid::Uuid::parse_str(receipt).unwrap().to_string(), receipt);
+                        assert_eq!(audit["receipt_id"], format!("{:?}", Some(receipt)));
+                        let operation = audit["operation_id"].as_str().unwrap();
+                        assert_eq!(uuid::Uuid::parse_str(operation).unwrap().to_string(), operation);
+                        let owner = self.owner();
+                        assert_eq!(owner["build"], self.identity["sha256"]);
+                        json!({
+                            "committed_audit":{
+                                "request_id":audit["request_id"],"project":audit["project_id"],
+                                "before_revision":audit["base_revision"],"after_revision":audit["revision"],
+                                "operation_id":operation,"receipt_id":receipt,
+                                "canonical_request_sha256":digest
+                            },
+                            "owner":{"root_id":owner["root_id"],"epoch":owner["epoch"],"build":owner["build"]}
+                        })
+                    });
                 return project_workbench::Observation {
                     request_id,
                     project: audit
@@ -314,7 +342,7 @@ impl project_workbench::Driver for NativeProjects<'_> {
                     inspected_asset: None,
                     navigated_gap: None,
                     matched_source_result: None,
-                    committed_edit: None,
+                    committed_edit,
                 };
             }
             if started.elapsed() >= Duration::from_secs(10) {

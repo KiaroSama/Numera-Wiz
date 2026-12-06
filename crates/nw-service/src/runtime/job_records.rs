@@ -1,5 +1,32 @@
 //! Persist native job observations, reconciliation and restart recovery.
 use super::*;
+use nw_domain::{
+    file_times::{FileTimeOutcome, FileTimePlan, FileTimesSnapshot},
+    records::FileIdentity,
+};
+
+fn reviewed_times_match(times: &FileTimesSnapshot, outcome: &FileTimeOutcome) -> bool {
+    outcome.policy == nw_domain::file_times::FileTimeRequest::RequireReviewed
+        && outcome.desired.as_ref() == Some(times)
+        && outcome.observed.as_ref() == Some(times)
+        && outcome.preserved == Some(true)
+        && outcome.warnings.is_empty()
+}
+
+fn require_reviewed_time_fact(job: &Job) -> Result<()> {
+    if let Some(FileTimePlan::RequireReviewed { times }) = &job.plan.file_times
+        && !job
+            .file_times
+            .as_ref()
+            .is_some_and(|outcome| reviewed_times_match(times, outcome))
+    {
+        return Err(DomainError::new(
+            "FILE_TIMES_UNCONFIRMED",
+            "The reviewed file times have no durable publication observation",
+        ));
+    }
+    Ok(())
+}
 
 fn reviewed_staging_path<'a>(job: &'a Job, publication: &Publication) -> Result<&'a Path> {
     let unconfirmed = || {
@@ -226,53 +253,160 @@ impl Service {
                 self.store.publication_fence(&publication)?;
             }
             ExecutionEvent::Published(artifact, verification) => {
+                require_reviewed_time_fact(&self.store.inspect_job(id)?)?;
                 self.store.published(id, artifact, verification)?;
             }
-            ExecutionEvent::FileTimes(outcome) => {
-                self.store.execution_allowed(id)?;
-                let job = self.store.inspect_job(id)?;
-                let expected = job.plan.file_times.as_ref().ok_or_else(|| {
-                    DomainError::new(
-                        "INVALID_JOB_TRANSITION",
-                        "Legacy plan has no file timestamp assertion",
-                    )
-                })?;
-                if job.state != JobState::Verifying
-                    || expected.request() != outcome.policy
-                    || outcome.warnings.len() > 4
-                    || serde_json::to_vec(&outcome).map_err(files::io_error)?.len() > 16 * 1024
-                {
-                    return Err(DomainError::new(
-                        "INVALID_JOB_TRANSITION",
-                        "File timestamp fact exceeds its verified stage contract",
-                    ));
-                }
-                if let nw_domain::file_times::FileTimePlan::RequireReviewed { times } = expected
-                    && (outcome.desired.as_ref() != Some(times)
-                        || outcome.observed.as_ref() != Some(times)
-                        || outcome.preserved != Some(true)
-                        || !outcome.warnings.is_empty())
-                {
-                    return Err(DomainError::new(
-                        "INVALID_JOB_TRANSITION",
-                        "Required file timestamp assertion did not succeed",
-                    ));
-                }
-                self.store.update_job(id, |job| {
-                    if job.file_times.is_some() {
-                        return Err(DomainError::new(
-                            "INVALID_JOB_TRANSITION",
-                            "File timestamp facts are immutable",
-                        ));
-                    }
-                    job.file_times = Some(outcome);
-                    Ok(())
-                })?;
+            ExecutionEvent::FileTimes { artifact, outcome } => {
+                self.record_published_file_times(id, &artifact, outcome)?;
             }
         }
         let _ = self.events.send(id.into());
         Ok(())
     }
+    #[cfg(target_os = "linux")]
+    pub(super) fn settle_reviewed_replacement_rollback(&self, job: &Job) -> Result<()> {
+        use std::ffi::OsStr;
+
+        let invalid = || {
+            DomainError::new(
+                "PUBLICATION_UNCONFIRMED",
+                "The held restored output and staged proof did not confirm rollback",
+            )
+        };
+        let verified = (|| {
+            let target = job.plan.reviewed_output_replacement().ok_or_else(invalid)?;
+            let journal: Publication = self
+                .store
+                .get(&named("publication", &job.id)?)?
+                .ok_or_else(invalid)?;
+            let staging =
+                files::DirectoryStamp::capture_resolved(reviewed_staging_path(job, &journal)?)?;
+            let parent = nw_engine::output_parent_stamp(&job.plan)?;
+            let destination = nw_platform::claims::Destination::reviewed(
+                Path::new(&job.plan.output),
+                &parent.object_identity()?,
+            )?;
+            let claims = nw_platform::claims::DestinationClaims::try_acquire(vec![destination])?;
+            let output_name = Path::new(&job.plan.output)
+                .file_name()
+                .ok_or_else(invalid)?;
+            let proof_name = Path::new(&journal.proof).file_name().ok_or_else(invalid)?;
+            let original = parent.open_child_source(output_name)?;
+            let proof = staging.open_child_source(proof_name)?;
+            let payload = staging.open_child_source(OsStr::new("payload.mkv"))?;
+            original.require_object(&target.object)?;
+            proof.require_object(&payload.object_identity()?)?;
+            if original.object_identity()? == payload.object_identity()?
+                || staging.child_entry_exists(OsStr::new(
+                    nw_platform::publication::REVIEWED_PREDECESSOR_NAME,
+                ))?
+            {
+                return Err(invalid());
+            }
+            claims.revalidate()?;
+            original.revalidate()?;
+            proof.revalidate()?;
+            payload.revalidate()?;
+            let held = (claims, parent, staging, original, proof, payload);
+            Ok((target, journal, held))
+        })();
+        let (target, journal, held) = match verified {
+            Ok(observed) => observed,
+            Err(error) if scheduler::recovery_retryable(&error) => return Err(error),
+            Err(error) => return self.defer_replacement_recovery(job, &error),
+        };
+        self.store
+            .settle_reviewed_replacement_rollback(&journal, &job.plan.hash, target)?;
+        drop(held);
+        Ok(())
+    }
+
+    fn record_published_file_times(
+        &self,
+        id: &str,
+        artifact: &FileIdentity,
+        outcome: FileTimeOutcome,
+    ) -> Result<()> {
+        let invalid = || {
+            DomainError::new(
+                "INVALID_JOB_TRANSITION",
+                "File timestamp fact does not match its fenced publication stage",
+            )
+        };
+        let job = self.store.inspect_job(id)?;
+        let expected = job.plan.file_times.as_ref().ok_or_else(invalid)?;
+        let journal: Publication = self
+            .store
+            .get(&named("publication", id)?)?
+            .ok_or_else(invalid)?;
+        reviewed_staging_path(&job, &journal).map_err(|_| invalid())?;
+        let intent = job.owned_staging.as_ref().ok_or_else(invalid)?;
+        let stages = &job.prepared_stages;
+        let matched = nw_domain::file_times::strip_verified_metadata_stage(
+            stages,
+            Some(expected),
+            Some(&intent.payload),
+        )
+        .is_some_and(|before| {
+            before.len() + usize::from(!matches!(expected, FileTimePlan::New)) == stages.len()
+        });
+        if job.state != JobState::Publishing
+            || job.id != id
+            || &journal.identity != artifact
+            || !matched
+            || expected.request() != outcome.policy
+            || outcome.warnings.len() > 4
+            || serde_json::to_vec(&outcome).map_err(files::io_error)?.len() > 16 * 1024
+        {
+            return Err(invalid());
+        }
+        if let FileTimePlan::RequireReviewed { times } = expected
+            && !reviewed_times_match(times, &outcome)
+        {
+            return Err(invalid());
+        }
+        self.store.update_job(id, |current| {
+            if current.state != JobState::Publishing
+                || current.plan.hash != job.plan.hash
+                || current.file_times.is_some()
+            {
+                return Err(invalid());
+            }
+            current.file_times = Some(outcome);
+            Ok(())
+        })?;
+        Ok(())
+    }
+
+    fn record_recovered_publication(
+        &self,
+        job: &Job,
+        artifact: FileIdentity,
+        verification: String,
+    ) -> Result<()> {
+        if let Err(error) = require_reviewed_time_fact(job) {
+            // The existing link remains owned, while a missing receipt cannot prove
+            // the reviewed timestamp assertion that preceded the link.
+            self.store.update_job(&job.id, |current| {
+                if current.state != JobState::Publishing
+                    || current.plan.hash != job.plan.hash
+                    || require_reviewed_time_fact(current).is_ok()
+                {
+                    return Err(DomainError::new(
+                        "STALE_JOB_STATE",
+                        "Required timestamp recovery no longer matches the publishing job",
+                    ));
+                }
+                current.state = JobState::Interrupted;
+                current.error = Some(error);
+                Ok(())
+            })?;
+        } else {
+            self.store.published(&job.id, artifact, verification)?;
+        }
+        Ok(())
+    }
+
     pub(super) fn reconcile(&self, job: &Job) -> Result<()> {
         if self.recover_nvidia_reservation(job) {
             return Ok(());
@@ -348,28 +482,32 @@ impl Service {
                 #[cfg(test)]
                 self.preflight_started();
                 let actual = output.identity_with_limit(&CancellationToken::new(), u64::MAX)?;
-                claims.revalidate()?;
-                parent.revalidate()?;
-                output.revalidate()?;
-                proof.revalidate()?;
                 if actual.sha256 != publication.identity.sha256
                     || actual.bytes != publication.identity.bytes
                 {
                     return Ok(None);
                 }
+                #[cfg(unix)]
+                nw_platform::publication::confirm_publication_parent_durability(&parent)?;
+                claims.revalidate()?;
+                parent.revalidate()?;
+                output.revalidate()?;
+                proof.revalidate()?;
                 Ok(Some((actual, output, proof)))
             })();
             match verify {
                 Ok(Some((actual, output, proof))) => {
-                    self.store
-                        .published(&job.id, actual, publication.verified)?;
+                    self.record_recovered_publication(job, actual, publication.verified)?;
                     drop((output, proof));
                     return Ok(());
                 }
                 Err(error)
                     if matches!(
                         error.code.as_str(),
-                        "FILESYSTEM_ERROR" | "SOURCE_CHANGED" | "TARGET_CHANGED"
+                        "FILESYSTEM_ERROR"
+                            | "SOURCE_CHANGED"
+                            | "TARGET_CHANGED"
+                            | "PUBLICATION_DURABILITY_UNCONFIRMED"
                     ) =>
                 {
                     tracing::warn!(job_id=%job.id, code=%error.code, "Legacy publication proof could not be verified during recovery");
@@ -403,9 +541,10 @@ impl Service {
             let directory = reviewed_staging_path(job, publication)?;
             let staging = files::DirectoryStamp::capture_resolved(directory)?;
             let cancel = CancellationToken::new();
-            match nw_platform::artifacts::VerifiedArtifact::verify(
+            match nw_platform::artifacts::VerifiedArtifact::verify_recovery(
                 &publication.identity,
                 Path::new(&publication.proof),
+                parent,
                 cancel.clone(),
             ) {
                 Ok(verified) => {
@@ -436,8 +575,8 @@ impl Service {
                 if let Err(error) = verified.check() {
                     return self.defer_replacement_recovery(job, &error);
                 }
-                self.store.published(
-                    &job.id,
+                self.record_recovered_publication(
+                    job,
                     publication.identity.clone(),
                     publication.verified.clone(),
                 )?;
@@ -460,18 +599,17 @@ impl Service {
 
     fn defer_replacement_recovery(&self, job: &Job, error: &DomainError) -> Result<()> {
         tracing::warn!(job_id=%job.id, code=%error.code, "Replacement custody needs recovery");
+        const CODE: &str = "REPLACEMENT_RECOVERY_REQUIRED";
+        const MESSAGE: &str = "Replacement custody is retained; keep the output and its staging proof available for recovery";
         if job
             .error
             .as_ref()
-            .is_some_and(|error| error.code == "REPLACEMENT_RECOVERY_REQUIRED")
+            .is_some_and(|error| error.code == CODE && error.message == MESSAGE)
         {
             return Ok(());
         }
         self.store.update_job(&job.id, |job| {
-            job.error = Some(DomainError::new(
-                "REPLACEMENT_RECOVERY_REQUIRED",
-                "Replacement custody is retained; resolve the output conflict before restarting the owner",
-            ));
+            job.error = Some(DomainError::new(CODE, MESSAGE));
             Ok(())
         })?;
         Ok(())

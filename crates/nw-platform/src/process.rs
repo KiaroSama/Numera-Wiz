@@ -543,10 +543,12 @@ async fn consume<R: AsyncRead + Unpin>(
         consumer,
     }: StreamedOutput,
     cancel: CancellationToken,
+    output_failed: &CancellationToken,
 ) -> Result<(Vec<u8>, u64)> {
     let mut sink = match consumer {
         StreamConsumer::Synchronous(callback) => {
-            return blocking_consumer::consume(reader, max_bytes, callback, cancel).await;
+            return blocking_consumer::consume(reader, max_bytes, callback, cancel, output_failed)
+                .await;
         }
         StreamConsumer::Asynchronous(sink) => sink,
     };
@@ -634,7 +636,7 @@ async fn run_with_stdin(
     let reader_cancel = sink_cancel.clone();
     let out_task = AbortOnDropHandle::new(tokio::spawn(async move {
         let result = if let Some(consumer) = consumer {
-            consume(stdout, consumer, reader_cancel).await
+            consume(stdout, consumer, reader_cancel, &failed).await
         } else {
             capture(stdout, stdout_limit, false)
                 .await

@@ -65,6 +65,21 @@ async fn validate_historical_template(
     let decoded = nw_domain::plans::decode(stored.clone()).unwrap();
     assert_eq!(serde_json::to_value(&decoded).unwrap(), stored);
     engine.validate_plan(&decoded).unwrap();
+    if matches!(
+        &decoded.subtitle_burn.as_ref().unwrap().subtitle,
+        SubtitleSource::External { .. }
+    ) {
+        let error = engine
+            .execute(&decoded, CancellationToken::new())
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "VERIFICATION_FAILED");
+        assert_eq!(
+            error.message,
+            "Rendered caption video does not preserve the original frame presentation sequence"
+        );
+        assert!(!output.exists());
+    }
     let mut tampered = decoded;
     tampered
         .argv_template

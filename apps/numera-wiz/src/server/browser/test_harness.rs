@@ -3,6 +3,7 @@ use super::super::http_routes::{AdmittedCommand, ObserveCommand};
 use super::*;
 
 pub(super) struct ObservedReport {
+    pub(super) subsequence_input: Option<Value>,
     pub(super) command_id: String,
     pub(super) request_id: String,
     pub(super) status: u16,
@@ -13,6 +14,7 @@ pub(super) struct ObservedReport {
     pub(super) projection_request: Option<Value>,
     pub(super) program_request: Option<Value>,
     pub(super) capability_params: Option<Value>,
+    pub(super) cleanup_params: Option<Value>,
     pub(super) discovery_target: Option<String>,
 }
 impl ObservedReport {
@@ -37,6 +39,7 @@ pub(super) struct ObservedState {
     pub(super) project_overflow: bool,
     pub(super) discovery: bool,
     pub(super) capabilities: bool,
+    pub(super) cleanup: bool,
 }
 
 impl ObservedState {
@@ -79,9 +82,14 @@ async fn observe_reports(
     if request.method() != axum::http::Method::POST || request.uri().path() != "/api/v1/commands" {
         return next.run(request).await;
     }
-    let (projects_enabled, discovery, capabilities) = {
+    let (projects_enabled, discovery, capabilities, cleanup_enabled) = {
         let observed = reports.lock().await;
-        (observed.projects, observed.discovery, observed.capabilities)
+        (
+            observed.projects,
+            observed.discovery,
+            observed.capabilities,
+            observed.cleanup,
+        )
     };
     request.extensions_mut().insert(ObserveCommand);
     let mut response = next.run(request).await;
@@ -96,6 +104,7 @@ async fn observe_reports(
                     command,
                     "capabilities.inspect" | "capabilities.refresh" | "capabilities.clear"
                 );
+            let cleanup = cleanup_enabled && matches!(command, "streams.clean" | "jobs.submit");
             if [
                 "streams.clean.report",
                 "assets.register_folder",
@@ -105,6 +114,7 @@ async fn observe_reports(
             .contains(&command)
                 || (discovery && matches!(command, "commands.list" | "commands.schema"))
                 || capability
+                || cleanup
                 || (projects_enabled
                     && (project_journey::project_command(command)
                         || matches!(
@@ -118,6 +128,8 @@ async fn observe_reports(
             {
                 value["request_id"].as_str().map(|id| {
                     (
+                        (projects_enabled && command == nw_domain::projects::subsequence::COMMAND)
+                            .then(|| value["params"].clone()),
                         command.to_owned(),
                         id.to_owned(),
                         value["project"]["id"].as_str().map(str::to_owned),
@@ -144,6 +156,7 @@ async fn observe_reports(
                             })
                         }),
                         capability.then(|| value["params"].clone()),
+                        cleanup.then(|| value["params"].clone()),
                         (discovery && command == "commands.schema")
                             .then(|| value["params"]["id"].as_str().map(str::to_owned))
                             .flatten(),
@@ -154,6 +167,7 @@ async fn observe_reports(
             }
         });
     let Some((
+        subsequence_input,
         command_id,
         request_id,
         project_id,
@@ -162,6 +176,7 @@ async fn observe_reports(
         program_request,
         projection_request,
         capability_params,
+        cleanup_params,
         discovery_target,
     )) = report_id
     else {
@@ -203,6 +218,7 @@ async fn observe_reports(
                 reports.pop_front();
             }
             reports.push_back(ObservedReport {
+                subsequence_input,
                 command_id,
                 request_id,
                 status,
@@ -213,6 +229,7 @@ async fn observe_reports(
                 projection_request,
                 program_request,
                 capability_params,
+                cleanup_params,
                 discovery_target,
             });
         }

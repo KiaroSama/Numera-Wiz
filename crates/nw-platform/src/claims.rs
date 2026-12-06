@@ -128,6 +128,7 @@ impl DestinationClaims {
             }
         };
         let mut locks = Vec::with_capacity(files.len());
+        let mut contention_observed = false;
         for file in files {
             loop {
                 if started.elapsed() >= CLAIM_DEADLINE {
@@ -141,7 +142,17 @@ impl DestinationClaims {
                 }
                 match fs2::FileExt::try_lock_exclusive(&file) {
                     Ok(()) => break,
-                    Err(error) if contended(&error) => {}
+                    Err(error) if contended(&error) => {
+                        if !contention_observed {
+                            contention_observed = true;
+                            tracing::event!(
+                                name: "destination_claim_contended",
+                                target: module_path!(),
+                                tracing::Level::TRACE,
+                                "Another owner holds the destination publication claim"
+                            );
+                        }
+                    }
                     Err(error) => return Err(claim_error(error)),
                 }
                 if started.elapsed() >= CLAIM_DEADLINE {

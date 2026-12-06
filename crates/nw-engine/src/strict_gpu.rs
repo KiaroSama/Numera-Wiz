@@ -33,7 +33,7 @@ impl AuthorizedProcess {
                 program: component.path.clone().into(),
                 args: args.to_owned(),
                 executable_sha256: self.reservation.executable_sha256,
-                profile_id: self.reservation.profile.id().into(),
+                profile_id: self.reservation.profile.invocation_id().into_owned(),
                 compute: Some(ComputeEnvironment::nvidia(device.device.as_str())?),
             },
             reservation: self.reservation,
@@ -108,6 +108,33 @@ impl Engine {
             return Err(DomainError::new(
                 "GPU_ROUTE_UNAVAILABLE",
                 "This FFmpeg component does not register the required HEVC NVIDIA encoder",
+            )
+            .field("settings.compute.profile"));
+        }
+        Ok(())
+    }
+
+    pub async fn require_av1_nvenc_components(&self, cancel: CancellationToken) -> Result<()> {
+        crate::media::identities(self, cancel.clone()).await?;
+        let encoders = crate::media::listing(
+            self,
+            "-encoders",
+            crate::media::Listing::Codecs,
+            cancel.clone(),
+        )
+        .await?;
+        let decoders = crate::media::listing(
+            self,
+            "-decoders",
+            crate::media::Listing::Codecs,
+            cancel.clone(),
+        )
+        .await?;
+        crate::media::identities(self, cancel).await?;
+        if !encoders.contains("av1_nvenc") || !decoders.contains("libdav1d") {
+            return Err(DomainError::new(
+                "GPU_ROUTE_UNAVAILABLE",
+                "This FFmpeg component lacks the reviewed AV1 NVIDIA encoder or libdav1d decoder",
             )
             .field("settings.compute.profile"));
         }

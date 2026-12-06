@@ -1,4 +1,5 @@
 //! Drive file intake, plan review and the genuine Chrome OS Save As interaction.
+mod parity;
 use super::{
     cleanup_parity, media_fixture,
     project_journey::{REVIEW_CLEANUP_BUTTON, SELECTION_REPORT_BUTTON},
@@ -333,6 +334,11 @@ pub(super) async fn run(
             .is_empty(),
         "Selection report must not create a cleanup plan"
     );
+    let parity = if headful {
+        Some(parity::Case::begin(fixture, client, base, route, directory).await)
+    } else {
+        None
+    };
     let (review_x, review_y) = REVIEW_CLEANUP_BUTTON;
     browser_click(client, base, route, review_x, review_y).await;
     let start = Instant::now();
@@ -366,6 +372,10 @@ pub(super) async fn run(
             .unwrap(),
     )
     .unwrap();
+    let reviewed = match parity {
+        Some(case) => Some(case.compare(&asset).await),
+        None => None,
+    };
     driver(client,base,reqwest::Method::POST,&format!("{route}/actions"),json!({"actions":[{"type":"key","id":"keyboard","actions":[{"type":"keyDown","value":"\u{E009}"},{"type":"keyDown","value":"\u{E007}"},{"type":"pause","duration":150},{"type":"keyUp","value":"\u{E007}"},{"type":"keyUp","value":"\u{E009}"}]}]})).await;
     let start = Instant::now();
     let job = loop {
@@ -387,6 +397,10 @@ pub(super) async fn run(
         tokio::time::sleep(Duration::from_millis(100)).await;
     };
     assert_eq!(job.state, nw_domain::records::JobState::Succeeded);
+    let submitted = match reviewed {
+        Some(reviewed) => Some(reviewed.submitted(&job).await),
+        None => None,
+    };
     let artifact = job
         .artifact
         .as_ref()
@@ -578,6 +592,9 @@ pub(super) async fn run(
                 .len(),
             1
         );
+        if let Some(submitted) = submitted {
+            submitted.emit(&job, &saved_path);
+        }
         tokio::time::sleep(Duration::from_millis(300)).await;
         let png = driver(
             client,

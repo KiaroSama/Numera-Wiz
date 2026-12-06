@@ -1,6 +1,12 @@
 //! Import the fixed owner preflight as authenticated evidence without promotion credit.
 
-use crate::{owner_case_inputs, preflight_contract as policy};
+use crate::{
+    owner_case_inputs,
+    preflight_contract::{
+        self as policy,
+        owner_observation::{digest, fields, is_hex, text},
+    },
+};
 use anyhow::{Context, Result, ensure};
 use preparation::{PreparationIdentity, PreparedFamily, authenticate_preparation};
 use serde_json::{Value, json};
@@ -53,39 +59,6 @@ fn read_json(path: &Path, limit: u64) -> Result<(Value, u64, String)> {
     let bytes = read_file(path, limit)?;
     let document = serde_json::from_slice(&bytes).context("Invalid evidence JSON")?;
     Ok((document, bytes.len() as u64, sha256(&bytes)))
-}
-
-fn fields(object: &Value, expected: &[&str]) -> Result<()> {
-    ensure!(
-        object.as_object().is_some_and(|object| {
-            object.len() == expected.len()
-                && expected.iter().all(|field| object.contains_key(*field))
-        }),
-        "Unexpected object fields in the fixed preflight contract"
-    );
-    Ok(())
-}
-
-fn text<'a>(object: &'a Value, field: &str, limit: usize) -> Result<&'a str> {
-    object[field]
-        .as_str()
-        .filter(|text| !text.is_empty() && text.len() <= limit && text.trim() == *text)
-        .filter(|text| !text.chars().any(char::is_control))
-        .with_context(|| format!("Invalid preflight field {field}"))
-}
-
-fn is_hex(value: &str, len: usize) -> bool {
-    value.len() == len
-        && value
-            .bytes()
-            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
-        && value.bytes().any(|byte| byte != b'0')
-}
-
-fn digest<'a>(object: &'a Value, field: &str) -> Result<&'a str> {
-    let value = text(object, field, 64)?;
-    ensure!(is_hex(value, 64), "Invalid preflight SHA-256 in {field}");
-    Ok(value)
 }
 
 fn decimal(variable: &str) -> Result<String> {

@@ -8,6 +8,9 @@ use std::{
     path::Path,
 };
 
+#[path = "proof_files/required_rejection.rs"]
+mod required_rejection;
+
 pub(super) const MIB: u64 = 1024 * 1024;
 
 pub(super) fn hash_bytes(bytes: &[u8]) -> String {
@@ -51,7 +54,34 @@ pub(super) fn write_report(path: &Path, report: &Value) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn record_desktop_cpu(
+pub(super) fn record_bound_leaves(
+    root: &nw_platform::files::DirectoryStamp,
+    invocation: uuid::Uuid,
+    family: Value,
+    (bundle, inputs): (&Value, &Value),
+    device_sha256: &str,
+    (window, cpu, refusal): (&Value, &Value, Option<&Value>),
+) -> Result<()> {
+    record_desktop_cpu(
+        root,
+        invocation,
+        family.clone(),
+        bundle,
+        inputs,
+        device_sha256,
+        (window, cpu),
+    )?;
+    required_rejection::record(
+        root,
+        invocation,
+        &family,
+        (bundle, inputs),
+        device_sha256,
+        (refusal, cpu),
+    )
+}
+
+fn record_desktop_cpu(
     root: &nw_platform::files::DirectoryStamp,
     invocation: uuid::Uuid,
     mut family: Value,

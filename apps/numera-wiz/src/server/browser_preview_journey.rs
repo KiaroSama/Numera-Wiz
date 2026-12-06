@@ -22,7 +22,7 @@ use super::tests::{driver, fixture_with_components, pairing};
 use nw_domain::commands::{ProjectRef, Request};
 use nw_service::{Context, Service};
 use serde_json::{Value, json};
-use std::{io::Write, path::Path, sync::Arc, time::Duration};
+use std::{path::Path, sync::Arc, time::Duration};
 use tokio_util::sync::CancellationToken;
 
 const COMPONENTS: &str = "NW_BROWSER_PREVIEW_COMPONENTS";
@@ -178,7 +178,7 @@ pub(super) async fn run(client: &reqwest::Client, base: &str, route: &str, evide
         .await
         .unwrap();
     let bearer = credential["bearer"].as_str().unwrap();
-    let source_bytes = std::fs::read(&source).unwrap();
+    let source_bytes = tokio::fs::read(&source).await.unwrap();
     let source_hash = nw_domain::projects::hash(&source_bytes);
     let upload: nw_domain::ingest::UploadTicket = client
         .post(format!("{}/api/v1/uploads", fixture.endpoint))
@@ -330,7 +330,7 @@ pub(super) async fn run(client: &reqwest::Client, base: &str, route: &str, evide
         .await
         .unwrap();
     let saved = fixture.root.path().join("checked-browser-program.mp4");
-    std::fs::write(&saved, &preview).unwrap();
+    tokio::fs::write(&saved, &preview).await.unwrap();
     let mut decode = ["-hide_banner", "-nostdin", "-v", "error", "-i"]
         .map(str::to_owned)
         .to_vec();
@@ -416,7 +416,7 @@ pub(super) async fn run(client: &reqwest::Client, base: &str, route: &str, evide
     )
     .await;
     let long = fixture.root.path().join("checked-browser-continuous.mp4");
-    std::fs::write(&long, &streamed).unwrap();
+    tokio::fs::write(&long, &streamed).await.unwrap();
     let mut extract_late = ["-hide_banner", "-nostdin", "-v", "error", "-i"]
         .map(str::to_owned)
         .to_vec();
@@ -637,12 +637,8 @@ pub(super) async fn run(client: &reqwest::Client, base: &str, route: &str, evide
         client.get(&segment).send().await.unwrap().status(),
         reqwest::StatusCode::UNAUTHORIZED
     );
-    std::fs::OpenOptions::new()
-        .append(true)
-        .open(asset["identity"]["path"].as_str().unwrap())
-        .unwrap()
-        .write_all(b"changed")
-        .unwrap();
+    retained::verify_scoped_source_handoff(service, &browser, &segment).await;
+    retained::change_source(asset["identity"]["path"].as_str().unwrap()).await;
     let denied = client
         .get(&segment)
         .bearer_auth(bearer)
@@ -654,7 +650,7 @@ pub(super) async fn run(client: &reqwest::Client, base: &str, route: &str, evide
         denied.json::<Value>().await.unwrap()["error"]["code"],
         "SOURCE_CHANGED"
     );
-    std::fs::write(
+    tokio::fs::write(
         evidence.join("source-preview-chrome.json"),
         serde_json::to_vec_pretty(
             &json!({"cases":reports,"missing_bearer_denied":true,"changed_source_denied":true,
@@ -666,6 +662,7 @@ pub(super) async fn run(client: &reqwest::Client, base: &str, route: &str, evide
         )
         .unwrap(),
     )
+    .await
     .unwrap();
     straight_alpha::verify(client, &fixture, bearer, &program, evidence).await;
     hd::verify(

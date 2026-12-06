@@ -295,7 +295,7 @@ impl MediaProcessSession {
             &invocation.profile_id,
         ) || !reservation.matches_decode_graph(&invocation.args)
             || !reservation.matches_cuda_transpose_graph(&invocation.args)
-            || !reservation.matches_hevc_encode_graph(&invocation.args)
+            || !reservation.matches_encode_graph(&invocation.args)
             || (reservation.uses_cuda_transpose()
                 && !filter_reconfiguration::matches_reviewed_options(&invocation.args))
         {

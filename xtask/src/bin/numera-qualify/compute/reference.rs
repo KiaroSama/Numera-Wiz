@@ -1,6 +1,7 @@
 //! An isolated CPU-only application export with an independent clock and decode oracle.
 use super::{Queue, register, text, with_owner_closed};
 use crate::{
+    application_nvenc::owner_proof::settled_probe_stages,
     decode::{HEIGHT, WIDTH, h264_pixels},
     desktop_cpu_observation::CPU_REPORT,
     overlap::closure_receipt,
@@ -218,6 +219,7 @@ async fn observe(
         .as_deref()
         .and_then(<[_]>::split_first)
         .context("Missing actual CPU encode and verification stages")?;
+    let checks = settled_probe_stages(&review, encode, checks)?;
     ensure!(
         job.id == job_id
             && job.plan.id == review.id

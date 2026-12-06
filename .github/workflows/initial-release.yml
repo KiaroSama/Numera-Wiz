@@ -60,10 +60,11 @@ jobs:
         with:
           environment: initial-release
 
-      - name: Verify main and identify exact-run release artifacts
+      - name: Verify exact-main release inputs
         id: evidence
         env:
           GH_TOKEN: ${{ github.token }}
+          VERIFY_PUBLISH: ${{ inputs.publish }}
         shell: bash
         run: |
           set -euo pipefail
@@ -71,6 +72,31 @@ jobs:
           test "$GITHUB_REF" = refs/heads/main
           [[ "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ && "$CI_RUN_ID" =~ ^[1-9][0-9]{0,19}$ ]]
           test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq '.object.sha')" = "$GITHUB_SHA"
+
+          scan=$(gh api -X GET "repos/$GITHUB_REPOSITORY/actions/workflows/gitleaks.yml/runs" \
+            -f branch=main -f event=push -f head_sha="$GITHUB_SHA" -f per_page=1 |
+            jq -ec --arg sha "$GITHUB_SHA" '
+              .workflow_runs[0] | select(.status == "completed" and .conclusion == "success"
+                and .event == "push" and .head_sha == $sha and .head_branch == "main"
+                and .path == ".github/workflows/gitleaks.yml")
+            ')
+          scan_id=$(jq -er '.id | numbers' <<< "$scan")
+          scan_attempt=$(jq -er '.run_attempt | numbers' <<< "$scan")
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$scan_id/attempts/$scan_attempt/jobs?per_page=100" |
+            jq -e '
+              [.jobs[] | select(.name == "Gitleaks secret scan (push)")] |
+              length == 1 and all(.[]; .status == "completed" and .conclusion == "success")
+            ' >/dev/null
+
+          printf 'scan_run_id=%s\n' "$scan_id" >> "$GITHUB_OUTPUT"
+          case "$VERIFY_PUBLISH" in
+            true)
+              printf 'Verified the push secret scan %s. The candidate import checks its recorded Rust CI attempt.\n' "$scan_id"
+              exit 0
+              ;;
+            false) ;;
+            *) printf 'Invalid publication mode.\n' >&2; exit 1 ;;
+          esac
 
           run=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$CI_RUN_ID")
           attempt=$(jq -er --arg sha "$GITHUB_SHA" --arg repo "$GITHUB_REPOSITORY" '
@@ -91,21 +117,6 @@ jobs:
               ] | sort) and all(.jobs[]; .status == "completed" and .conclusion == "success")
             ' >/dev/null
 
-          scan=$(gh api -X GET "repos/$GITHUB_REPOSITORY/actions/workflows/gitleaks.yml/runs" \
-            -f branch=main -f event=push -f head_sha="$GITHUB_SHA" -f per_page=1 |
-            jq -ec --arg sha "$GITHUB_SHA" '
-              .workflow_runs[0] | select(.status == "completed" and .conclusion == "success"
-                and .event == "push" and .head_sha == $sha and .head_branch == "main"
-                and .path == ".github/workflows/gitleaks.yml")
-            ')
-          scan_id=$(jq -er '.id | numbers' <<< "$scan")
-          scan_attempt=$(jq -er '.run_attempt | numbers' <<< "$scan")
-          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$scan_id/attempts/$scan_attempt/jobs?per_page=100" |
-            jq -e '
-              [.jobs[] | select(.name == "Gitleaks secret scan (push)")] |
-              length == 1 and all(.[]; .status == "completed" and .conclusion == "success")
-            ' >/dev/null
-
           artifact_ids=()
           for name in linux-x64 linux-arm64 windows-x64 windows-arm64; do
             archive="numera-wiz-portable-$name"
@@ -124,7 +135,7 @@ jobs:
             artifact_ids+=("$id")
           done
           printf 'artifact_ids=%s\n' "$(IFS=,; printf '%s' "${artifact_ids[*]}")" >> "$GITHUB_OUTPUT"
-          printf 'scan_run_id=%s\nci_attempt=%s\n' "$scan_id" "$attempt" >> "$GITHUB_OUTPUT"
+          printf 'ci_attempt=%s\n' "$attempt" >> "$GITHUB_OUTPUT"
           printf 'Verified Rust CI run %s, attempt %s, and push secret scan %s.\n'             "$CI_RUN_ID" "$attempt" "$scan_id"
 
   candidate:
@@ -317,7 +328,6 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
-      CI_ATTEMPT: ${{ needs.verify.outputs.ci_attempt }}
       CANDIDATE_RUN_ID: ${{ inputs.candidate_run_id }}
       EVIDENCE_RUN_ID: ${{ inputs.evidence_run_id }}
       OWNER_REPORT_COMMIT: ${{ inputs.owner_report_commit }}

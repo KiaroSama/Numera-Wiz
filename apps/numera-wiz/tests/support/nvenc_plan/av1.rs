@@ -1,7 +1,7 @@
 //! Hosted AV1 Main review controls using authored planar sample fixtures.
 use super::{Cli, Plan, accepted, native_ten_bit_samples};
 use nw_domain::{
-    avc_export::{EncodeInput, VideoCodec},
+    avc_export::{EncodeInput, NativeNvencProfile, VideoCodec},
     commands::Request,
     preview::nvdec::Profile as NvdecProfile,
     records::Asset,
@@ -243,7 +243,7 @@ async fn review_case(
     }
     let document = directory.join(format!("required-{}.json", case.tag));
     let mut first_plan_arguments = None;
-    for qindex in [0, 255] {
+    for qindex in [0u8, 255] {
         *settings.pointer_mut(field).unwrap() = wire(json!(qindex));
         let request = json!({"asset_id":registered["id"],"output":destination,"settings":settings});
         let denied = cli
@@ -258,6 +258,20 @@ async fn review_case(
         assert_eq!(typed_denied["error"], denied["error"]);
         let typed = serde_json::from_value::<EncodeInput>(request).unwrap();
         assert_eq!(serde_json::to_value(&typed.settings).unwrap(), settings);
+        let native = typed
+            .settings
+            .nvenc_profile()
+            .unwrap()
+            .native_profile()
+            .unwrap();
+        let expected_native = if case.upload == "nv12" {
+            NativeNvencProfile::Av1MainCqp { qindex }
+        } else {
+            NativeNvencProfile::Av1Main10Cqp { qindex }
+        };
+        assert!(native == expected_native);
+        let suffix = format!("-qindex-{qindex}");
+        assert!(native.invocation_id().ends_with(suffix.as_str()));
         let mut conflicting = typed.settings.clone();
         conflicting.codec = VideoCodec::H264;
         assert_eq!(
@@ -292,6 +306,12 @@ async fn review_case(
             case.wrong_depth.probe.stream_details[&0]["mime_codec_string"].clone();
         assert_eq!(
             review(wrong_sequence_depth).unwrap_err().code,
+            "GPU_PROFILE_UNSUPPORTED"
+        );
+        let mut wrong_sar = case.asset.clone();
+        wrong_sar.probe.stream_details.get_mut(&0).unwrap()["sample_aspect_ratio"] = json!("2:1");
+        assert_eq!(
+            review(wrong_sar).unwrap_err().code,
             "GPU_PROFILE_UNSUPPORTED"
         );
         let plan = review(case.asset.clone()).unwrap();

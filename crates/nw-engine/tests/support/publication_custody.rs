@@ -2,8 +2,31 @@
 use super::{fixture, rules};
 use nw_domain::{mux::*, records::Plan};
 use nw_engine::Engine;
-use std::path::PathBuf;
+use std::{path::PathBuf, sync::Arc};
+use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
+use tracing::{Event, Metadata, Subscriber, instrument::WithSubscriber, span};
+
+struct ClaimContention(Arc<Notify>);
+impl Subscriber for ClaimContention {
+    fn enabled(&self, metadata: &Metadata<'_>) -> bool {
+        metadata.is_event()
+            && metadata.target() == "nw_platform::claims"
+            && metadata.name() == "destination_claim_contended"
+    }
+    fn new_span(&self, _: &span::Attributes<'_>) -> span::Id {
+        unreachable!("The claim contention witness accepts events only")
+    }
+    fn record(&self, _: &span::Id, _: &span::Record<'_>) {}
+    fn record_follows_from(&self, _: &span::Id, _: &span::Id) {}
+    fn event(&self, event: &Event<'_>) {
+        if self.enabled(event.metadata()) {
+            self.0.notify_one();
+        }
+    }
+    fn enter(&self, _: &span::Id) {}
+    fn exit(&self, _: &span::Id) {}
+}
 
 pub(super) async fn check_reviewed_sources_and_destinations(
     engine: &Engine,
@@ -245,20 +268,15 @@ pub(super) async fn check_reviewed_sources_and_destinations(
         Err(error) => assert_eq!(error.code, "PUBLICATION_BUSY"),
         Ok(_) => panic!("The first publication fence must retain its cross-root destination claim"),
     }
-    let second_verifying = std::sync::Arc::new(tokio::sync::Notify::new());
-    let reached = second_verifying.clone();
+    let claim_contended = Arc::new(Notify::new());
+    let claim_witness = ClaimContention(claim_contended.clone());
     let fences = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let second_fences = fences.clone();
     let observer: nw_engine::Observer = std::sync::Arc::new(move |event| {
-        let reached = reached.clone();
         let fences = second_fences.clone();
         Box::pin(async move {
-            match event {
-                nw_engine::ExecutionEvent::Verifying => reached.notify_one(),
-                nw_engine::ExecutionEvent::Fence(_) => {
-                    fences.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
-                }
-                _ => {}
+            if matches!(event, nw_engine::ExecutionEvent::Fence(_)) {
+                fences.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
             }
             Ok(())
         })
@@ -270,14 +288,15 @@ pub(super) async fn check_reviewed_sources_and_destinations(
     let second = tokio::spawn(async move {
         second_engine
             .execute_observed(&second_plan, second_token, "claim-owner-b", observer)
+            .with_subscriber(claim_witness)
             .await
     });
     tokio::time::timeout(
         std::time::Duration::from_secs(10),
-        second_verifying.notified(),
+        claim_contended.notified(),
     )
     .await
-    .expect("Contending verification deadline");
+    .expect("Contending publication must encounter the held destination claim");
     cancellation.cancel();
     let cancelled = tokio::time::timeout(std::time::Duration::from_secs(5), second)
         .await
@@ -285,6 +304,10 @@ pub(super) async fn check_reviewed_sources_and_destinations(
         .unwrap()
         .unwrap_err();
     assert_eq!(cancelled.code, "CANCELLED");
+    assert_eq!(
+        cancelled.message,
+        "Cancelled while waiting for destination publication"
+    );
     assert_eq!(fences.load(std::sync::atomic::Ordering::Acquire), 0);
     assert!(!claim_output.exists());
     resume.notify_one();
@@ -299,6 +322,13 @@ pub(super) async fn check_reviewed_sources_and_destinations(
     );
 
     for (label, mut intent) in [("copy", rules()), ("remux", rules())] {
+        let old_atime = std::time::UNIX_EPOCH + std::time::Duration::from_secs(86_400);
+        std::fs::File::options()
+            .write(true)
+            .open(&source)
+            .unwrap()
+            .set_times(std::fs::FileTimes::new().set_accessed(old_atime))
+            .unwrap();
         if label == "remux" {
             intent.stream_tag_patches = vec![StreamTagPatch {
                 kind: StreamKind::Audio,
@@ -325,10 +355,48 @@ pub(super) async fn check_reviewed_sources_and_destinations(
             nw_domain::file_times::FileTimePlan::RequireReviewed { times } => times.clone(),
             _ => unreachable!(),
         };
+        assert_eq!(expected.accessed_ns, "86400000000000");
+        let observed = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let observer: nw_engine::Observer = {
+            let observed = observed.clone();
+            std::sync::Arc::new(move |event| {
+                let observed = observed.clone();
+                Box::pin(async move {
+                    let stage = match event {
+                        nw_engine::ExecutionEvent::Prepared(args)
+                            if args
+                                .first()
+                                .is_some_and(|arg| arg == "rust:preserve-file-times") =>
+                        {
+                            "prepare"
+                        }
+                        nw_engine::ExecutionEvent::Fence(_) => "fence",
+                        nw_engine::ExecutionEvent::FileTimes { artifact, outcome } => {
+                            assert!(std::path::Path::new(&artifact.path).exists());
+                            assert_eq!(outcome.preserved, Some(true));
+                            "file_times"
+                        }
+                        nw_engine::ExecutionEvent::Published(_, _) => "published",
+                        _ => return Ok(()),
+                    };
+                    observed.lock().unwrap().push(stage);
+                    Ok(())
+                })
+            })
+        };
         engine
-            .execute(&time_plan, CancellationToken::new())
+            .execute_observed(
+                &time_plan,
+                CancellationToken::new(),
+                &format!("required-times-{label}"),
+                observer,
+            )
             .await
             .unwrap();
+        assert_eq!(
+            observed.lock().unwrap().as_slice(),
+            ["prepare", "fence", "file_times", "published"],
+        );
         assert_eq!(
             nw_platform::file_times::capture_metadata(&std::fs::metadata(&output).unwrap())
                 .unwrap(),

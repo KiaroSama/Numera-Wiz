@@ -166,16 +166,23 @@ impl Service {
                 match profile {
                     NvencProfile::H264NvencCqp18CudaTranspose
                     | NvencProfile::HevcMainNvencCqp18
-                    | NvencProfile::HevcMain10NvencCqp18 => {
+                    | NvencProfile::HevcMain10NvencCqp18
+                    | NvencProfile::Av1MainNvencCqp { .. }
+                    | NvencProfile::Av1Main10NvencCqp { .. } => {
                         #[cfg(all(windows, target_arch = "x86_64"))]
                         {
                             let engine = self.engine()?;
-                            if profile == NvencProfile::H264NvencCqp18CudaTranspose {
-                                engine
-                                    .require_cuda_transpose_component(cancel.clone())
-                                    .await?;
-                            } else {
-                                engine.require_hevc_nvenc_component(cancel.clone()).await?;
+                            match profile {
+                                NvencProfile::H264NvencCqp18CudaTranspose => {
+                                    engine
+                                        .require_cuda_transpose_component(cancel.clone())
+                                        .await?;
+                                }
+                                NvencProfile::Av1MainNvencCqp { .. }
+                                | NvencProfile::Av1Main10NvencCqp { .. } => {
+                                    engine.require_av1_nvenc_components(cancel.clone()).await?;
+                                }
+                                _ => engine.require_hevc_nvenc_component(cancel.clone()).await?,
                             }
                             nw_platform::process::observe_nvidia_ada_device(
                                 device.as_str(),

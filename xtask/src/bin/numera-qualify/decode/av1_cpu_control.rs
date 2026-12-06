@@ -12,7 +12,12 @@ use anyhow::{Context, Result, ensure};
 use serde_json::Value;
 use std::path::Path;
 
-async fn check_clock(control: Control, ffprobe: &Path, source: &Path, case: &Case) -> Result<()> {
+pub(super) async fn check_clock(
+    control: Control,
+    ffprobe: &Path,
+    source: &Path,
+    case: &Case,
+) -> Result<Value> {
     let args = [
         "-v", "error", "-threads", "1", "-c:v", case.cpu_decoder, "-show_streams", "-show_frames",
         "-show_entries",
@@ -54,7 +59,7 @@ async fn check_clock(control: Control, ffprobe: &Path, source: &Path, case: &Cas
             }),
         "The AV1 CPU control differs from the reviewed layout or six-frame clock"
     );
-    Ok(())
+    Ok(stream.clone())
 }
 
 pub(super) async fn prepare(

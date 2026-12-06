@@ -24,7 +24,7 @@ pub(crate) struct Control {
     pub(crate) case_id: &'static str,
     proof_scope: &'static str,
     recipe_scope: &'static str,
-    encoder_profile: NvencProfile,
+    pub(crate) encoder_profile: NvencProfile,
 }
 
 pub(super) const MAIN8: Control = Control {
@@ -125,22 +125,14 @@ pub(super) fn prepare_product(
         "The AV1 CPU mirror differs from the held source and exact clock"
     );
     let profile = control.encoder_profile;
-    let mut settings = packaged_nvenc::settings(None);
-    settings["codec"] = json!(VideoCodec::Av1);
-    settings["compute"]["profile"] = json!(profile);
-    let pairs = reviewed_argument_pairs(control);
-    let recipe = json!({
-        "command":{"id":"media.encode","version":1},"settings":settings,
-        "device_selection":"verified_owner_nvidia_device","reviewed_argument_pairs":pairs,
-        "required_flag":packaged_nvenc::REQUIRED_FLAG,"excluded_encoders":["libsvtav1","libaom-av1"],
-        "expected_output":{
-            "container":"matroska","codec":"av1","profile":"Main","video_streams":1,"audio_streams":0,
-            "frames":proof["frames"],"clock":proof["clock"],
-            "comparison_reference_sha256":proof["mirror"]["independent_sha256"],
-            "comparison":"independent_cpu_decoded_horizontal_mirror",
-            "requires_packaged_device_run":true,"requires_codec_specific_lossy_acceptance":true,
-            "owner_must_close":true,
-        }
+    let mut recipe = reviewed_recipe(control);
+    recipe["expected_output"] = json!({
+        "container":"matroska","codec":"av1","profile":"Main","video_streams":1,"audio_streams":0,
+        "frames":proof["frames"],"clock":proof["clock"],
+        "comparison_reference_sha256":proof["mirror"]["independent_sha256"],
+        "comparison":"independent_cpu_decoded_horizontal_mirror",
+        "requires_packaged_device_run":true,"requires_codec_specific_lossy_acceptance":true,
+        "owner_must_close":true,
     });
     validate_encode_profile(&recipe, profile)?;
     let input = json!({
@@ -157,6 +149,18 @@ pub(super) fn prepare_product(
         &binding,
         recipe,
     )
+}
+
+pub(crate) fn reviewed_recipe(control: Control) -> Value {
+    let mut settings = packaged_nvenc::settings(None);
+    settings["codec"] = json!(VideoCodec::Av1);
+    settings["compute"]["profile"] = json!(control.encoder_profile);
+    let pairs = reviewed_argument_pairs(control);
+    json!({
+        "command":{"id":"media.encode","version":1},"settings":settings,
+        "device_selection":"verified_owner_nvidia_device","reviewed_argument_pairs":pairs,
+        "required_flag":packaged_nvenc::REQUIRED_FLAG,"excluded_encoders":["libsvtav1","libaom-av1"],
+    })
 }
 
 pub(crate) fn reviewed_argument_pairs(control: Control) -> Vec<[String; 2]> {

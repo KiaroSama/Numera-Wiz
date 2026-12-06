@@ -13,6 +13,9 @@ use std::{
 };
 use tokio_util::sync::CancellationToken;
 
+#[cfg(any(target_os = "linux", windows))]
+pub(super) mod queued;
+
 #[cfg(all(windows, target_arch = "x86_64"))]
 mod seekable;
 #[cfg(all(windows, target_arch = "x86_64"))]
@@ -173,8 +176,19 @@ async fn publish(
     observer: &Observer,
     last: &mut u64,
     emitted: &mut u64,
+    nonblocking: bool,
 ) -> Result<()> {
-    let (sequence, progress) = snapshot(parser)?;
+    let (sequence, progress) = if nonblocking {
+        match parser.try_lock() {
+            Ok(parser) => parser.snapshot(),
+            Err(std::sync::TryLockError::WouldBlock) => return Ok(()),
+            Err(std::sync::TryLockError::Poisoned(_)) => {
+                return Err(invalid("Progress parser lock poisoned"));
+            }
+        }
+    } else {
+        snapshot(parser)?
+    };
     if sequence == *last {
         return Ok(());
     }
@@ -196,6 +210,12 @@ pub async fn run(
     cancel: CancellationToken,
     observer: &Observer,
 ) -> Result<nw_platform::process::RunOutput> {
+    #[cfg(any(target_os = "linux", windows))]
+    if let Some(context) = queued::current()
+        && let Some(duration) = deadline.duration()?
+    {
+        return queued::run(program, args, duration, input, cancel, observer, context).await;
+    }
     let parser = Arc::new(Mutex::new(Parser::new()));
     let consumer = parser.clone();
     let owned_cancel = cancel.child_token();
@@ -212,7 +232,7 @@ pub async fn run(
         }),
         owned_cancel.clone(),
     );
-    observe_process(parser, owned_cancel, process, observer).await
+    observe_process(parser, owned_cancel, process, observer, false).await
 }
 
 /// A generated graph has no inherited media input; progress uses the same parser.
@@ -239,7 +259,7 @@ pub(super) async fn run_generated(
         }),
         owned_cancel.clone(),
     );
-    observe_process(parser, owned_cancel, process, observer).await
+    observe_process(parser, owned_cancel, process, observer, false).await
 }
 
 async fn observe_process<F>(
@@ -247,6 +267,7 @@ async fn observe_process<F>(
     owned_cancel: CancellationToken,
     process: F,
     observer: &Observer,
+    nonblocking: bool,
 ) -> Result<nw_platform::process::RunOutput>
 where
     F: Future<Output = Result<nw_platform::process::RunOutput>>,
@@ -263,7 +284,10 @@ where
         tokio::select! {
             result = &mut process => break result,
             _ = interval.tick() => {
-                let delivery = publish(&parser, observer, &mut last, &mut emitted);
+                if nonblocking && owned_cancel.is_cancelled() {
+                    continue;
+                }
+                let delivery = publish(&parser, observer, &mut last, &mut emitted, nonblocking);
                 tokio::pin!(delivery);
                 let delivered = tokio::select! {
                     biased;
@@ -290,7 +314,7 @@ where
         .map_err(|_| invalid("Progress parser lock poisoned"))?
         .finish()?;
     finish_delivery(
-        publish(&parser, observer, &mut last, &mut emitted),
+        publish(&parser, observer, &mut last, &mut emitted, nonblocking),
         &owned_cancel,
     )
     .await?;
@@ -312,6 +336,8 @@ mod tests {
     use super::*;
     #[test]
     fn progress_is_incremental_bounded_and_unknown_is_not_zero() {
+        #[cfg(any(target_os = "linux", windows))]
+        queued::exercise_late_queued_progress();
         let mut parser = Parser::new();
         let wire = b"frame=2\nout_time_us=N/A\ntotal_size=N/A\nfps=0.00\nprogress=continue\nout_time_us=-1200\ntotal_size=9007199254740993\nframe=4\nprogress=end\n";
         for byte in wire {

@@ -17,6 +17,10 @@ use std::{
     time::{Duration, Instant},
 };
 
+pub(super) async fn painted_review_control(path: &Path, label: &str) -> Option<(u32, u32)> {
+    shared::painted_gaps::picture_control(path, &[label], [1115, 44, 1440, 803]).await
+}
+
 pub(super) fn project_command(command: &str) -> bool {
     shared::project_commands().contains(&command)
         || project_mutation(command)
@@ -484,7 +488,9 @@ impl shared::Driver for BrowserProjects<'_> {
                 {
                     let check_commit = matches!(
                         command,
-                        nw_domain::projects::clip_participation::COMMAND | "history.undo"
+                        nw_domain::projects::clip_participation::COMMAND
+                            | nw_domain::projects::subsequence::COMMAND
+                            | "history.undo"
                     );
                     if check_commit {
                         assert_eq!(
@@ -523,8 +529,14 @@ impl shared::Driver for BrowserProjects<'_> {
                             response.expected_revision.as_deref()
                         );
                         let project = project.as_deref().unwrap();
-                        json!({"journal": self.committed_edit(project, command, result),
-                            "input": response.contribution_input})
+                        let journal = self.committed_edit(project, command, result);
+                        if command == nw_domain::projects::subsequence::COMMAND {
+                            assert!(response.subsequence_input.is_some());
+                            json!({"journal": journal,"input":response.subsequence_input,
+                                "response":response.response})
+                        } else {
+                            json!({"journal":journal,"input":response.contribution_input})
+                        }
                     });
                     let observation = shared::Observation {
                         request_id: response.request_id,

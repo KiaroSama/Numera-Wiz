@@ -9,7 +9,7 @@ use std::{
     env,
     ffi::OsString,
     fs::{self, DirBuilder, File, OpenOptions},
-    io::{Read, Write},
+    io::Read,
     os::unix::fs::DirBuilderExt,
     path::{Path, PathBuf},
     time::{Duration, Instant},

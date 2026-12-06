@@ -1,5 +1,8 @@
-//! Reviewable CPU video export without untyped encoder options.
+//! Reviewable video export settings and typed encoder profiles.
+mod native_profile;
+
 use crate::{DomainError, Result, time::Rational};
+pub use native_profile::NativeNvencProfile;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -173,29 +176,8 @@ impl NvencProfile {
             Self::H264NvencCqp18CudaTranspose => Some(NativeNvencProfile::H264Cqp18CudaTranspose),
             Self::HevcMainNvencCqp18 => Some(NativeNvencProfile::HevcMainCqp18),
             Self::HevcMain10NvencCqp18 => Some(NativeNvencProfile::HevcMain10Cqp18),
-            _ => None,
-        }
-    }
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum NativeNvencProfile {
-    H264Cqp18,
-    H264Cqp18CudaTranspose,
-    HevcMainCqp18,
-    HevcMain10Cqp18,
-}
-
-impl NativeNvencProfile {
-    pub const CUDA_TRANSPOSE_FILTER: &str =
-        "setsar=1/1:max=65535,format=nv12,hwupload,transpose_cuda=dir=clock:passthrough=none";
-
-    pub const fn id(self) -> &'static str {
-        match self {
-            Self::H264Cqp18 => "h264-nvenc-cqp18-v1",
-            Self::H264Cqp18CudaTranspose => "h264-nvenc-cqp18-cuda-transpose-v1",
-            Self::HevcMainCqp18 => "hevc-main-nvenc-cqp18-v1",
-            Self::HevcMain10Cqp18 => "hevc-main10-nvenc-cqp18-v1",
+            Self::Av1MainNvencCqp { qindex } => Some(NativeNvencProfile::Av1MainCqp { qindex }),
+            Self::Av1Main10NvencCqp { qindex } => Some(NativeNvencProfile::Av1Main10Cqp { qindex }),
         }
     }
 }

@@ -1,15 +1,20 @@
 //! Prepare and hand off a checked finite source or Program preview.
 use super::*;
 
-/// A checked cache lease and, for Program, its checked project generation.
+/// A checked cache lease and its current project or scoped source authority.
 pub struct BrowserSegmentDelivery {
     segment: Arc<nw_engine::BrowserSegment>,
     program_generation: Option<u64>,
+    source_policy_generation: Option<Arc<()>>,
 }
 
 impl BrowserSegmentDelivery {
     pub fn bytes(&self) -> &[u8] {
         &self.segment.bytes
+    }
+
+    pub fn same_retained_segment(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.segment, &other.segment)
     }
 }
 
@@ -38,6 +43,16 @@ impl Service {
         id: &str,
         cancel: &CancellationToken,
     ) -> Result<BrowserSegmentDelivery> {
+        self.prepare_browser_segment_observing(context, id, cancel, || {})
+    }
+
+    pub(super) fn prepare_browser_segment_observing(
+        &self,
+        context: &Context,
+        id: &str,
+        cancel: &CancellationToken,
+        captured: impl FnOnce(),
+    ) -> Result<BrowserSegmentDelivery> {
         let (segment, authority) = {
             let mut segments = self.browser_segments.lock().map_err(|_| lock_error())?;
             let now = Instant::now();
@@ -48,7 +63,9 @@ impl Service {
                 .ok_or_else(DomainError::object_not_found)?;
             (entry.segment.clone(), entry.authority.clone())
         };
-        // Keep program authorization and the exact cached lease aligned at handoff.
+        captured();
+        let mut source_policy_generation = None;
+        // Keep media authorization and the exact cached lease aligned at handoff.
         let delivery = match &authority {
             SegmentAuthority::Source {
                 asset_id,
@@ -65,7 +82,14 @@ impl Service {
                         "The registered preview source changed",
                     ));
                 }
-                self.complete_analysis(context, &[&asset], SOURCE_COMMAND, cancel)?;
+                {
+                    let _publication = lock_media_mutation(&self.mutation, cancel, || Ok(()))?;
+                    self.revalidate_analysis_access(context, &[&asset], SOURCE_COMMAND, cancel)?;
+                    if context.profile.is_some() {
+                        source_policy_generation =
+                            Some(self.credentials.lock().map_err(|_| lock_error())?.clone());
+                    }
+                }
                 stamp.revalidate()?;
                 None
             }
@@ -86,6 +110,7 @@ impl Service {
         Ok(BrowserSegmentDelivery {
             segment,
             program_generation,
+            source_policy_generation,
         })
     }
 
@@ -99,14 +124,30 @@ impl Service {
         handoff: impl FnOnce() -> Result<Option<T>>,
     ) -> Result<Option<T>> {
         use std::sync::TryLockError;
-        let _publication = if let Some(authorized) = delivery.program_generation {
+        let _publication = if delivery.program_generation.is_some()
+            || delivery.source_policy_generation.is_some()
+        {
             let guard = match self.mutation.try_lock() {
                 Ok(guard) => guard,
                 Err(TryLockError::WouldBlock) => return Ok(None),
                 Err(TryLockError::Poisoned(_)) => return Err(lock_error()),
             };
-            if self.program_project_generation.load(Ordering::Relaxed) != authorized {
+            if delivery.program_generation.is_some_and(|authorized| {
+                self.program_project_generation.load(Ordering::Relaxed) != authorized
+            }) {
                 return Ok(None);
+            }
+            if let Some(authorized) = &delivery.source_policy_generation {
+                let generation = match self.credentials.try_lock() {
+                    Ok(guard) => guard,
+                    Err(TryLockError::WouldBlock) => return Ok(None),
+                    Err(TryLockError::Poisoned(_)) => return Err(lock_error()),
+                };
+                if !Arc::ptr_eq(&generation, authorized) {
+                    return Ok(None);
+                }
+                // The mutation gate still excludes policy edits. Release the
+                // credential lock before the caller checks its transport grant.
             }
             Some(guard)
         } else {

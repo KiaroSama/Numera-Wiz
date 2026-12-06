@@ -89,15 +89,7 @@ fn check_admission(service: &Service, owner: &Context, plan: &Plan) {
         },
         "VALIDATION_ERROR",
     );
-    refused(
-        |plan| {
-            let settings = plan.avc_export.as_mut().unwrap();
-            if let Some(ComputePolicy::GpuRequired { profile, .. }) = &mut settings.compute {
-                *profile = NvencProfile::Av1MainNvencCqp { qindex: 128 };
-            }
-        },
-        "GPU_ROUTE_UNAVAILABLE",
-    );
+    refused(|plan| plan.nvidia_binding = None, "GPU_ROUTE_UNAVAILABLE");
     refused(
         |plan| {
             let settings = plan.avc_export.as_mut().unwrap();

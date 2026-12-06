@@ -13,6 +13,7 @@ pub(super) async fn consume<R: AsyncRead + Unpin>(
     max_bytes: u64,
     mut consumer: ChunkConsumer,
     cancel: CancellationToken,
+    output_failed: &CancellationToken,
 ) -> Result<Capture> {
     let (sender, mut receiver) = mpsc::channel::<Vec<u8>>(1);
     let stopped = cancel.clone();
@@ -35,10 +36,19 @@ pub(super) async fn consume<R: AsyncRead + Unpin>(
         }
         result = forward(reader, max_bytes, sender, &cancel) => result,
     };
-    // Even after EOF or cancellation, retain the running callback until the
-    // supervisor either joins its result or records capture uncertainty.
-    worker_result(worker.await)?;
-    forwarded.map(|bytes| (Vec::new(), bytes))
+    if forwarded.is_err() {
+        output_failed.cancel();
+    }
+    // Stop the process family while the running callback joins. At clean EOF
+    // the worker still drains accepted chunks in order.
+    let consumed = worker_result(worker.await);
+    match forwarded {
+        Err(error) if error.code != "PROCESS_OUTPUT_REJECTED" => Err(error),
+        result => {
+            consumed?;
+            result.map(|bytes| (Vec::new(), bytes))
+        }
+    }
 }
 
 async fn forward<R: AsyncRead + Unpin>(

@@ -8,8 +8,7 @@ use super::{
     muxing::verify_structure,
     output_parent_stamp, preservation, progress,
     publication::{
-        VerifiedStaging, apply_file_times, prepare_staging, publish, require_replacement_fence,
-        stage_chapter_sidecar,
+        VerifiedStaging, prepare_staging, publish, require_replacement_fence, stage_chapter_sidecar,
     },
     registered_object, subtitle_burn, track_append, video_signaling,
 };
@@ -147,14 +146,6 @@ impl Engine {
                 })
                 .await?;
                 observer(ExecutionEvent::Verifying).await?;
-                let (staging, source_stamp) = apply_file_times(
-                    staging,
-                    source_stamp,
-                    plan.file_times.clone(),
-                    &cancel,
-                    &observer,
-                )
-                .await?;
                 let verification = if reviewed_replacement {
                     "Full byte SHA-256 and length verified before reviewed replacement publication"
                 } else {
@@ -504,7 +495,7 @@ impl Engine {
         let encoder = crate::matroska_encoder::Recipe::approved(plan);
         let stage_path = staging.path().to_owned();
         let token = cancel.clone();
-        let (staged_bytes, encoder_stamp, original_stamp) = blocking(move || {
+        let (staged_bytes, encoder_stamp, mut original_stamp) = blocking(move || {
             if let Some(encoder) = encoder {
                 let stamp = encoder.apply(owned_stage, &stage_path, &token)?;
                 return Ok((stamp.byte_len()?, Some(stamp), None));
@@ -522,14 +513,18 @@ impl Engine {
         }
         observer(ExecutionEvent::Verifying).await?;
         let probe_deadline = plan.execution_limits.clone().unwrap_or_default().probe;
-        let (observed, held_stage) = if let Some(stamp) = encoder_stamp {
+        let matroska_stamp = encoder_stamp.or_else(|| {
+            plan.subtitle_burn.as_ref()?;
+            original_stamp.take()
+        });
+        let (observed, held_stage) = if let Some(stamp) = matroska_stamp {
             let token = cancel.clone();
             let (input, stamp) = blocking(move || {
                 let input = admission::from_file(stamp.try_clone_file()?, &token)?;
                 if input.demuxer != "matroska" {
                     return Err(DomainError::new(
                         "VERIFICATION_FAILED",
-                        "Modified staging is not Matroska",
+                        "Verified staging is not Matroska",
                     ));
                 }
                 Ok((input, stamp))
@@ -736,14 +731,6 @@ impl Engine {
             ));
         }
         verified_stage.revalidate()?;
-        let (staging, source_stamp) = apply_file_times(
-            staging,
-            source_stamp,
-            plan.file_times.clone(),
-            &cancel,
-            &observer,
-        )
-        .await?;
         let artifact = publish(
             VerifiedStaging {
                 file: staging,

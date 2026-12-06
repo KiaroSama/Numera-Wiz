@@ -505,13 +505,13 @@ impl Engine {
         if let Some((count, sha256)) = captions {
             verification.push_str(&format!("; SubRip {count} verified cues ({sha256})"));
         }
-        let mut sources: Vec<_> = originals.into_iter().map(|input| input.original).collect();
-        sources.push(source);
+        let sources: Vec<_> = originals.into_iter().map(|input| input.original).collect();
         publish_output(
             VerifiedOutput {
                 file: PublicationStaging::Linked {
                     file: Box::new(stage),
                     proof,
+                    readback: Box::new(source),
                 },
                 identity,
                 sources,

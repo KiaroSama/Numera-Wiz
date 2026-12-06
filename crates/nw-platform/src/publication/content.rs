@@ -1,13 +1,19 @@
 //! Tie final publication to the bytes independently verified in staging.
 use super::{RetainedStaging, filename, open_relative};
 use crate::files::{DirectoryStamp, SourceStamp, io_error, native_object};
-use nw_domain::{DomainError, Result, records::FileIdentity};
+use nw_domain::{
+    DomainError, Result,
+    file_times::{FileTimeOutcome, FileTimePlan},
+    records::FileIdentity,
+};
 use std::path::{Path, PathBuf};
 use tokio_util::sync::CancellationToken;
 
 pub struct VerifiedStagingContent {
     stamp: SourceStamp,
     proof: Option<PathBuf>,
+    expected: FileIdentity,
+    bytes: u64,
 }
 
 fn changed_content() -> DomainError {
@@ -18,7 +24,11 @@ fn changed_content() -> DomainError {
 }
 
 impl VerifiedStagingContent {
-    pub(super) fn require(&self, staging: &RetainedStaging) -> Result<()> {
+    pub(super) fn has_proof(&self) -> bool {
+        self.proof.is_some()
+    }
+
+    fn require_stamp(&self, staging: &RetainedStaging, stamp: &SourceStamp) -> Result<()> {
         if let Some(proof) = &self.proof {
             if proof.parent() != Some(staging.directory.path()) {
                 return Err(changed_content());
@@ -29,13 +39,85 @@ impl VerifiedStagingContent {
                 return Err(changed_content());
             }
         }
-        self.stamp
+        stamp
             .require_object(&staging.object)
-            .map_err(|_| changed_content())
+            .map_err(|_| changed_content())?;
+        if stamp.byte_len().map_err(|_| changed_content())? != self.bytes {
+            return Err(changed_content());
+        }
+        Ok(())
+    }
+
+    pub(super) fn require(&self, staging: &RetainedStaging) -> Result<()> {
+        self.require_stamp(staging, &self.stamp)
+    }
+
+    fn rehash(&self, cancel: &CancellationToken) -> Result<()> {
+        if self.stamp.identity_with_limit(cancel, self.bytes)? != self.expected {
+            return Err(changed_content());
+        }
+        Ok(())
+    }
+
+    pub(super) fn prepare_final_link(
+        &self,
+        staging: &RetainedStaging,
+        cancel: &CancellationToken,
+        metadata: Option<(&SourceStamp, &FileTimePlan)>,
+    ) -> Result<Option<FileTimeOutcome>> {
+        self.require(staging)?;
+        // The staging handle is writable. The stamp bounds the interval around
+        // the full held digest, and cannot stand in for that digest.
+        self.rehash(cancel)?;
+        let outcome = if let Some((source, policy)) = metadata {
+            let outcome = crate::file_times::apply(source, &staging.file, policy)?;
+            // Refresh the change stamp after the intentional timestamp write.
+            let refreshed = staging.content_stamp()?;
+            self.require_stamp(staging, &refreshed)?;
+            Some(outcome)
+        } else {
+            self.require(staging)?;
+            None
+        };
+        if cancel.is_cancelled() {
+            return Err(DomainError::new(
+                "CANCELLED",
+                "Cancelled before final publication",
+            ));
+        }
+        Ok(outcome)
     }
 }
 
 impl RetainedStaging {
+    fn content_stamp(&self) -> Result<SourceStamp> {
+        let file = self.file.try_clone().map_err(io_error)?;
+        SourceStamp::capture_open_resolved(&self.path, file)
+    }
+
+    /// Retain a previous readback stamp for final verification against the supplied identity.
+    pub fn content_from_readback(
+        &self,
+        stamp: SourceStamp,
+        expected: &FileIdentity,
+        proof: Option<PathBuf>,
+    ) -> Result<VerifiedStagingContent> {
+        self.revalidate()?;
+        if Path::new(&expected.path) != self.path {
+            return Err(changed_content());
+        }
+        let bytes =
+            nw_domain::artifacts::decimal(&expected.bytes).map_err(|_| changed_content())?;
+        let content = VerifiedStagingContent {
+            stamp,
+            proof,
+            expected: expected.clone(),
+            bytes,
+        };
+        content.require(self)?;
+        Ok(content)
+    }
+
     /// Recheck the same held bytes after intentional timestamp or link changes.
     pub fn verify_content(
         &self,
@@ -43,20 +125,8 @@ impl RetainedStaging {
         proof: Option<PathBuf>,
         cancel: &CancellationToken,
     ) -> Result<VerifiedStagingContent> {
-        self.revalidate()?;
-        let expected_len = expected
-            .bytes
-            .parse::<u64>()
-            .map_err(|_| changed_content())?;
-        let file = self.file.try_clone().map_err(io_error)?;
-        let stamp = SourceStamp::capture_open_resolved(&self.path, file)?;
-        let content = VerifiedStagingContent { stamp, proof };
-        content.require(self)?;
-        if content.stamp.byte_len()? != expected_len
-            || content.stamp.identity_with_limit(cancel, expected_len)? != *expected
-        {
-            return Err(changed_content());
-        }
+        let content = self.content_from_readback(self.content_stamp()?, expected, proof)?;
+        content.rehash(cancel)?;
         Ok(content)
     }
 
@@ -66,6 +136,76 @@ impl RetainedStaging {
         output: &Path,
         content: &VerifiedStagingContent,
     ) -> Result<()> {
-        self.publish_no_replace_with(parent, output, || content.require(self))
+        self.publish_verified_no_replace_with_metadata(
+            parent,
+            output,
+            content,
+            &CancellationToken::new(),
+            None,
+        )
+        .map(drop)
     }
+
+    /// Recheck held bytes, apply optional reviewed times and link in one synchronous stage.
+    pub fn publish_verified_no_replace_with_metadata(
+        &self,
+        parent: &DirectoryStamp,
+        output: &Path,
+        content: &VerifiedStagingContent,
+        cancel: &CancellationToken,
+        metadata: Option<(&SourceStamp, &FileTimePlan)>,
+    ) -> Result<Option<FileTimeOutcome>> {
+        let mut outcome = None;
+        self.publish_no_replace_with(parent, output, || {
+            outcome = content.prepare_final_link(self, cancel, metadata)?;
+            Ok(())
+        })?;
+        Ok(outcome)
+    }
+}
+
+#[cfg(test)]
+pub(super) fn exercise_final_digest(
+    root: &Path,
+    parent: &DirectoryStamp,
+    changed: RetainedStaging,
+) {
+    use std::io::Write;
+
+    let proof = changed
+        .create_proof(std::ffi::OsStr::new("changed-proof"))
+        .unwrap();
+    let cancel = CancellationToken::new();
+    let expected = crate::files::identity(changed.path(), &cancel).unwrap();
+    let verified = changed
+        .verify_content(&expected, Some(proof.clone()), &cancel)
+        .unwrap();
+    let different = vec![b'!'; expected.bytes.parse::<usize>().unwrap()];
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(&proof)
+        .unwrap()
+        .write_all(&different)
+        .unwrap();
+    assert!(crate::files::same_object(changed.path(), &proof).unwrap());
+    let output = root.join("changed.mkv");
+    assert_eq!(
+        changed
+            .publish_verified_no_replace(parent, &output, &verified)
+            .unwrap_err()
+            .code,
+        "VERIFICATION_FAILED"
+    );
+    let stable = SourceStamp::capture_resolved(changed.path()).unwrap();
+    let obsolete = changed
+        .content_from_readback(stable, &expected, Some(proof))
+        .unwrap();
+    assert_eq!(
+        changed
+            .publish_verified_no_replace(parent, &output, &obsolete)
+            .unwrap_err()
+            .code,
+        "VERIFICATION_FAILED"
+    );
+    assert!(!output.exists());
 }

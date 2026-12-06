@@ -1333,7 +1333,7 @@ Use a progressive, square-pixel, native 10-bit HEVC Main 10 Matroska source
 with the same limited-range BT.709 signaling and dimensions. This route uploads P010
 surfaces and verifies the output layout, profile and clock before publication.
 
-For an owner NVIDIA review of AV1 Main 8-bit, use a progressive SDR AV1 Main
+For a strict NVIDIA AV1 Main 8-bit export, use a progressive, square-pixel SDR AV1 Main
 Matroska source with limited-range BT.709 and a new `.mkv` destination. Set
 `"codec":"av1"`, `"container":"matroska"`, `"preset":"balanced"`, and
 `"audio":{"kind":"drop"}`. Omit `crf`, `quantizer`, and `bitrate`. Under
@@ -1341,13 +1341,14 @@ Matroska source with limited-range BT.709 and a new `.mkv` destination. Set
 `"stages":["encode"]`, and
 `"profile":{"av1_main_nvenc_cqp":{"qindex":N}}`. Replace `N` with the desired
 AV1 integer from 0 through 255. The desktop AV1 Main 8-bit panel asks for the
-same value. The local owner can review this plan when the selected device is
-available. Submission remains disabled pending physical qualification.
+same value. Review and submit the retained plan on Windows x64 with NVIDIA
+compute capability 8.9. This route uses NV12 and verifies the reviewed layout and clock.
 
 For native AV1 Main 10-bit, choose the desktop 10-bit profile or use
 `"profile":{"av1_main10_nvenc_cqp":{"qindex":N}}` with the same other settings.
-Choose its qindex explicitly. The 10-bit review requires a native AV1 Main
-10-bit Matroska source and preserves its 10-bit layout and timestamps.
+Choose its qindex explicitly. This route requires a progressive, square-pixel
+native AV1 Main 10-bit Matroska source. It uploads P010 and verifies the native
+10-bit layout and timestamps.
 
 For an average bitrate, supply `"bitrate":{"average_kbps":2000,"mode":"quality_vbr"}`
 in `settings` and omit `crf`. `quality_vbr` uses twice the average as the peak

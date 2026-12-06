@@ -425,8 +425,13 @@ fn pixels(run: &Run<'_>) -> Result<Value> {
         "First MF7 source pixels disagree"
     );
     let actual = six_frames(run, STABLE_RENDER)?;
+    let (source_frames, source_tail) = source.as_chunks::<RAW_FRAME>();
+    ensure!(
+        source_frames.len() == 6 && source_tail.is_empty(),
+        "Incomplete MF7 source frames"
+    );
     let mut rotated = Vec::with_capacity(source.len());
-    for frame in source.chunks_exact(RAW_FRAME) {
+    for frame in source_frames {
         let mut origin = 0;
         for (width, height) in [(192, 128), (96, 64), (96, 64)] {
             for y in 0..width {
@@ -437,11 +442,18 @@ fn pixels(run: &Run<'_>) -> Result<Value> {
             origin += width * height;
         }
     }
+    let (decoded_frames, decoded_tail) = actual.as_chunks::<RAW_FRAME>();
+    let (rotated_frames, rotated_tail) = rotated.as_chunks::<RAW_FRAME>();
+    ensure!(
+        decoded_frames.len() == source_frames.len()
+            && decoded_tail.is_empty()
+            && rotated_frames.len() == source_frames.len()
+            && rotated_tail.is_empty(),
+        "MF7 rotation and decoded frames must cover the same six complete pictures"
+    );
     let mut stats = Vec::with_capacity(6);
-    for ((actual, expected), original) in actual
-        .chunks_exact(RAW_FRAME)
-        .zip(rotated.chunks_exact(RAW_FRAME))
-        .zip(source.chunks_exact(RAW_FRAME))
+    for ((actual, expected), original) in
+        decoded_frames.iter().zip(rotated_frames).zip(source_frames)
     {
         let mut max = 0;
         let mut sum = 0;

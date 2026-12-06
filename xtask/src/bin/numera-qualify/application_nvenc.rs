@@ -26,6 +26,9 @@ use tokio_util::sync::CancellationToken;
 #[path = "application_nvenc/owner_proof.rs"]
 pub(super) mod owner_proof;
 
+#[path = "application_nvenc/paired_mirror.rs"]
+mod paired_mirror;
+
 #[path = "application_nvenc/precursor.rs"]
 mod precursor;
 
@@ -91,7 +94,7 @@ impl Route<'_> {
             family,
         )
         .await;
-        let hevc = crate::decode::hevc_owner::record(
+        let codecs = crate::decode::codec_owner::record(
             self,
             prerequisite.hevc_nvenc,
             bundle,
@@ -99,8 +102,10 @@ impl Route<'_> {
             family,
         )
         .await;
+        let paired = paired_mirror::record(self, bundle, family).await;
         caption?;
-        hevc
+        codecs?;
+        paired
     }
 
     pub(super) async fn observe(

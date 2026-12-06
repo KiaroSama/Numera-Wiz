@@ -1,9 +1,18 @@
-//! Verify ordinary Windows capture after the exact primary closes stdout.
+//! Verify ordinary Windows capture and exact Job closure with independently gated readers.
+use super::seekable::ProcessWitness;
 use nw_domain::{DomainError, Result};
-use nw_platform::process::{AsyncChunkSink, SinkFuture, StreamLimits, stream_with_sink};
-use std::{path::Path, time::Duration};
+use nw_platform::process::{
+    AsyncChunkSink, SinkFuture, StreamLimits, stream_readonly_with_sink, stream_with_sink,
+};
+use std::{
+    fs,
+    io::{Seek, SeekFrom},
+    path::Path,
+    time::{Duration, Instant},
+};
 use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
+use windows_sys::Win32::Foundation::{WAIT_OBJECT_0, WAIT_TIMEOUT};
 
 struct GatedFinish {
     bytes: Vec<u8>,
@@ -112,8 +121,155 @@ async fn gated_case(program: &Path, case: Case) {
     }
 }
 
+#[derive(Clone, Copy)]
+enum Last {
+    Family,
+    Reader,
+}
+
+const READY: Duration = Duration::from_secs(4);
+const DIAGNOSTIC: &[u8] = b"direct-held-progress-diagnostic";
+
+async fn observe_family(ready: &Path) -> (ProcessWitness, ProcessWitness) {
+    let stop = Instant::now() + READY;
+    loop {
+        if let Ok(text) = fs::read_to_string(ready) {
+            let ids = text
+                .split_ascii_whitespace()
+                .map(|id| id.parse::<u32>().unwrap())
+                .collect::<Vec<_>>();
+            let [primary, descendant] = ids.as_slice() else {
+                panic!("Expected exactly two owned process identities")
+            };
+            assert_ne!(primary, descendant);
+            return (
+                ProcessWitness::open(*primary),
+                ProcessWitness::open(*descendant),
+            );
+        }
+        assert!(
+            Instant::now() < stop,
+            "The held progress fixture did not retain its native Job witnesses"
+        );
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+}
+
+async fn wait_exit(process: &ProcessWitness) {
+    let stop = Instant::now() + READY;
+    loop {
+        match process.state() {
+            WAIT_OBJECT_0 => return,
+            WAIT_TIMEOUT => {
+                assert!(
+                    Instant::now() < stop,
+                    "The exact owned process did not exit"
+                );
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            value => panic!("Native wait failed with status {value}"),
+        }
+    }
+}
+
+async fn held_progress_case(program: &Path, last: Last) {
+    let root = tempfile::tempdir().unwrap();
+    let ready = root.path().join("ready");
+    let primary_release = root.path().join("primary-release");
+    let descendant_release = root.path().join("descendant-release");
+    let input_path = root.path().join("held-regular-file");
+    fs::write(&input_path, b"00seek-ordinary-file-tail").unwrap();
+    let mut input = fs::File::open(&input_path).unwrap();
+    input.seek(SeekFrom::Start(2)).unwrap();
+    let args = [
+        "direct-held-progress".to_owned(),
+        ready.to_str().unwrap().to_owned(),
+        primary_release.to_str().unwrap().to_owned(),
+        descendant_release.to_str().unwrap().to_owned(),
+    ];
+    let (signal, entered) = oneshot::channel();
+    let (release, gate) = oneshot::channel();
+    let (drop_signal, mut dropped) = oneshot::channel();
+    let program = program.to_owned();
+    let mut job = tokio::spawn(async move {
+        stream_readonly_with_sink(
+            &program,
+            &args,
+            Duration::from_secs(12),
+            StreamLimits {
+                stdout_bytes: 64,
+                stderr_bytes: 64,
+            },
+            input,
+            Box::new(GatedFinish {
+                bytes: Vec::new(),
+                entered: Some(signal),
+                release: Some(gate),
+                dropped: Some(drop_signal),
+            }),
+            CancellationToken::new(),
+        )
+        .await
+    });
+    let (primary, descendant) = observe_family(&ready).await;
+    assert_eq!(primary.state(), WAIT_TIMEOUT);
+    assert_eq!(descendant.state(), WAIT_TIMEOUT);
+    fs::write(&primary_release, b"go").unwrap();
+    wait_exit(&primary).await;
+    let stdout = tokio::time::timeout(READY, entered).await.unwrap().unwrap();
+    assert_eq!(stdout, b"frame=1\n");
+    match last {
+        Last::Family => {
+            release.send(Ok(())).unwrap();
+            tokio::time::timeout(READY, &mut dropped)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(descendant.state(), WAIT_TIMEOUT);
+            assert!(
+                tokio::time::timeout(Duration::from_millis(120), &mut job)
+                    .await
+                    .is_err()
+            );
+            fs::write(&descendant_release, b"go").unwrap();
+        }
+        Last::Reader => {
+            fs::write(&descendant_release, b"go").unwrap();
+            wait_exit(&descendant).await;
+            assert!(matches!(
+                dropped.try_recv(),
+                Err(oneshot::error::TryRecvError::Empty)
+            ));
+            assert!(
+                tokio::time::timeout(Duration::from_millis(120), &mut job)
+                    .await
+                    .is_err()
+            );
+            release.send(Ok(())).unwrap();
+            tokio::time::timeout(READY, &mut dropped)
+                .await
+                .unwrap()
+                .unwrap();
+        }
+    }
+    let result = tokio::time::timeout(READY, job)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert_eq!(primary.state(), WAIT_OBJECT_0);
+    assert_eq!(descendant.state(), WAIT_OBJECT_0);
+    assert_eq!(result.exit_code, Some(0));
+    assert!(result.stdout.is_empty());
+    assert_eq!(result.stderr_tail.as_bytes(), DIAGNOSTIC);
+    assert_eq!(result.diagnostic_bytes, DIAGNOSTIC.len() as u64);
+}
+
 pub(super) async fn cases(program: &Path) {
     for case in [Case::Complete, Case::Deadline, Case::Cancel, Case::Reject] {
         gated_case(program, case).await;
+    }
+    for last in [Last::Family, Last::Reader] {
+        held_progress_case(program, last).await;
     }
 }

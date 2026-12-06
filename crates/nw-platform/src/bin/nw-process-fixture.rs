@@ -27,6 +27,15 @@ fn main() -> std::process::ExitCode {
             std::process::ExitCode::FAILURE
         };
     }
+    #[cfg(windows)]
+    if args.get(1).is_some_and(|mode| {
+        matches!(
+            mode.as_str(),
+            "direct-held-progress" | "direct-progress-descendant"
+        )
+    }) {
+        return held::direct_progress(&args);
+    }
     nw_platform::init_logging();
     tracing::info!("Hosted process fixture starting");
     match args.get(1).map(String::as_str) {

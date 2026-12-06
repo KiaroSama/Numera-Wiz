@@ -19,15 +19,14 @@ impl Service {
         defer_dispatcher: bool,
     ) -> Result<Arc<Self>> {
         let _startup = startup::StageTiming::start(application_startup, "Open application service");
-        let root_stage =
-            startup::StageTiming::start(application_startup, "Resolve protected root path");
-        std::fs::create_dir_all(&root).map_err(files::io_error)?;
-        let root = std::fs::canonicalize(root).map_err(files::io_error)?;
-        let selected_root = root.clone();
-        drop(root_stage);
-        let store_stage =
-            startup::StageTiming::start(application_startup, "Attach and recover selected store");
-        let (store, root_lease) = tokio::task::spawn_blocking(move || {
+        let (selected_root, store, root_lease, maintenance_pending) = tokio::task::spawn_blocking(move || {
+            let root_stage =
+                startup::StageTiming::start(application_startup, "Resolve protected root path");
+            std::fs::create_dir_all(&root).map_err(files::io_error)?;
+            let root = std::fs::canonicalize(root).map_err(files::io_error)?;
+            drop(root_stage);
+            let store_stage =
+                startup::StageTiming::start(application_startup, "Attach and recover selected store");
             let selection_stage = startup::StageTiming::start(
                 application_startup,
                 "Acquire root ownership and select generation",
@@ -100,62 +99,62 @@ impl Service {
             }) {
                 tracing::warn!(target: crate::runtime::LOG_TARGET, code=%error.code, "Accepted media generation recovery remains pending before ordinary admission");
             }
-            Ok((store, lease))
+            drop(store_stage);
+            let profiles_stage =
+                startup::StageTiming::start(application_startup, "Check default profile availability");
+            let maintenance_pending =
+                store.pending_migration()?.is_some() || store.pending_media_maintenance()?;
+            if !maintenance_pending && store.get::<AccessProfile>("profile/agent")?.is_none() {
+                store.put(
+                    "profile/agent",
+                    &AccessProfile {
+                        schema_version: 2,
+                        id: "agent".into(),
+                        name: "agent".into(),
+                        principal: Uuid::new_v4().to_string(),
+                        revision: 1,
+                        enabled: true,
+                        client_sessions: false,
+                        mode: ProfileMode::Discovery,
+                        owned_object_access: false,
+                        allowed_command_ids: BTreeSet::from([
+                            "commands.list".into(),
+                            "commands.schema".into(),
+                            "access.replay_scope.create".into(),
+                        ]),
+                        object_grants: Vec::new(),
+                        read_roots: vec![],
+                        write_roots: vec![],
+                    },
+                )?;
+            }
+            if !maintenance_pending && store.get::<AccessProfile>("profile/browser")?.is_none() {
+                let assets = nw_platform::security::private_directory(&root.join("assets"))?;
+                let exports = nw_platform::security::private_directory(&root.join("exports"))?;
+                store.put(
+                    "profile/browser",
+                    &AccessProfile {
+                        schema_version: 2,
+                        id: "browser".into(),
+                        name: "browser".into(),
+                        principal: Uuid::new_v4().to_string(),
+                        revision: 1,
+                        enabled: true,
+                        client_sessions: true,
+                        mode: ProfileMode::Operate,
+                        owned_object_access: true,
+                        allowed_command_ids: nw_domain::access::ordinary_commands(),
+                        object_grants: Vec::new(),
+                        read_roots: vec![files::path_text(&assets)?],
+                        write_roots: vec![files::path_text(&exports)?],
+                    },
+                )?;
+            }
+            drop(profiles_stage);
+            Ok((root, store, lease, maintenance_pending))
         })
         .await
         .map_err(|error| DomainError::new("WORKER_FAILED", error.to_string()))??;
-        drop(store_stage);
-        let profiles_stage =
-            startup::StageTiming::start(application_startup, "Check default profile availability");
-        let maintenance_pending =
-            store.pending_migration()?.is_some() || store.pending_media_maintenance()?;
-        if !maintenance_pending && store.get::<AccessProfile>("profile/agent")?.is_none() {
-            store.put(
-                "profile/agent",
-                &AccessProfile {
-                    schema_version: 2,
-                    id: "agent".into(),
-                    name: "agent".into(),
-                    principal: Uuid::new_v4().to_string(),
-                    revision: 1,
-                    enabled: true,
-                    client_sessions: false,
-                    mode: ProfileMode::Discovery,
-                    owned_object_access: false,
-                    allowed_command_ids: BTreeSet::from([
-                        "commands.list".into(),
-                        "commands.schema".into(),
-                        "access.replay_scope.create".into(),
-                    ]),
-                    object_grants: Vec::new(),
-                    read_roots: vec![],
-                    write_roots: vec![],
-                },
-            )?;
-        }
-        if !maintenance_pending && store.get::<AccessProfile>("profile/browser")?.is_none() {
-            let assets = nw_platform::security::private_directory(&selected_root.join("assets"))?;
-            let exports = nw_platform::security::private_directory(&selected_root.join("exports"))?;
-            store.put(
-                "profile/browser",
-                &AccessProfile {
-                    schema_version: 2,
-                    id: "browser".into(),
-                    name: "browser".into(),
-                    principal: Uuid::new_v4().to_string(),
-                    revision: 1,
-                    enabled: true,
-                    client_sessions: true,
-                    mode: ProfileMode::Operate,
-                    owned_object_access: true,
-                    allowed_command_ids: nw_domain::access::ordinary_commands(),
-                    object_grants: Vec::new(),
-                    read_roots: vec![files::path_text(&assets)?],
-                    write_roots: vec![files::path_text(&exports)?],
-                },
-            )?;
-        }
-        drop(profiles_stage);
         let engine_stage =
             startup::StageTiming::start(application_startup, "Initialize engine components");
         let engine = match components {
@@ -255,9 +254,7 @@ impl Service {
         });
         drop(state_stage);
         Self::start_snapshot_reaper(&service);
-        if service.store.pending_migration()?.is_some()
-            || service.store.pending_media_maintenance()?
-        {
+        if maintenance_pending {
             service.dispatcher_ready.store(true, Ordering::Release);
             Self::start_dispatch_recovery(&service);
             return Ok(service);

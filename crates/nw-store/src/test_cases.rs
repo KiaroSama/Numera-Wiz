@@ -452,12 +452,32 @@ pub(super) fn batch_cancellation_journals_requests_without_claiming_a_running_wr
     );
     assert!(store.replay("alice", &request, 103).unwrap().is_none());
 }
+fn submit_legacy(
+    store: &Store,
+    principal: &str,
+    request: &Request,
+    job: &Job,
+    now: u64,
+) -> Result<Response> {
+    store.accept_legacy_job_with_clock(
+        request,
+        job,
+        &nw_domain::access::ExecutionAuthorization {
+            principal: principal.into(),
+            profile: None,
+            revision: 0,
+        },
+        &tokio_util::sync::CancellationToken::new(),
+        || Ok(now),
+    )
+}
+
 pub(super) fn receipt_and_queued_job_survive_restart_and_replay_precedes_target_validation() {
     let root = tempfile::tempdir().unwrap();
     let store = Store::open(root.path()).unwrap();
     let identity = store.root_id().to_owned();
     let req = request(store.issue_scope("alice", 100).unwrap());
-    let accepted = store.accept_job("alice", &req, &job(), 100).unwrap();
+    let accepted = submit_legacy(&store, "alice", &req, &job(), 100).unwrap();
     drop(store);
     let store = Store::open(root.path()).unwrap();
     assert_eq!(store.root_id(), identity);
@@ -465,17 +485,23 @@ pub(super) fn receipt_and_queued_job_survive_restart_and_replay_precedes_target_
         store.inspect_job("test-job").unwrap().state,
         JobState::Queued
     );
+    for key in [
+        "job-auth/test-job",
+        "publication/test-job",
+        "cancel/test-job",
+    ] {
+        assert!(store.get::<serde_json::Value>(key).unwrap().is_some());
+    }
     let mut obsolete = job();
     obsolete.creator = "invalid-new-target".into();
     let mut retry = req.clone();
     retry.request_id = "lost-response-retry".into();
-    let replay = store.accept_job("alice", &retry, &obsolete, 101).unwrap();
+    let replay = submit_legacy(&store, "alice", &retry, &obsolete, 101).unwrap();
     assert_eq!(replay.receipt_id, accepted.receipt_id);
     assert_eq!(replay.request_id, "lost-response-retry");
     retry.params["plan_hash"] = "different-meaning".into();
     assert_eq!(
-        store
-            .accept_job("alice", &retry, &job(), 101)
+        submit_legacy(&store, "alice", &retry, &job(), 101)
             .unwrap_err()
             .code,
         "IDEMPOTENCY_CONFLICT"
@@ -558,20 +584,20 @@ pub(super) fn scope_is_bound_to_principal_root_expiry_and_monotonic_clock() {
     let store = Store::open(root.path()).unwrap();
     let req = request(store.issue_scope("alice", 100).unwrap());
     assert_eq!(
-        store.accept_job("bob", &req, &job(), 100).unwrap_err().code,
+        submit_legacy(&store, "bob", &req, &job(), 100)
+            .unwrap_err()
+            .code,
         "REPLAY_SCOPE_INVALID"
     );
     assert_eq!(
-        store
-            .accept_job("alice", &req, &job(), 100 + SCOPE_TTL)
+        submit_legacy(&store, "alice", &req, &job(), 100 + SCOPE_TTL)
             .unwrap_err()
             .code,
         "REPLAY_SCOPE_EXPIRED"
     );
     let _new = store.issue_scope("alice", 200).unwrap();
     assert_eq!(
-        store
-            .accept_job("alice", &req, &job(), 150)
+        submit_legacy(&store, "alice", &req, &job(), 150)
             .unwrap_err()
             .code,
         "REPLAY_SCOPE_INVALID"
@@ -579,8 +605,7 @@ pub(super) fn scope_is_bound_to_principal_root_expiry_and_monotonic_clock() {
     let other = tempfile::tempdir().unwrap();
     let other = Store::open(other.path()).unwrap();
     assert_eq!(
-        other
-            .accept_job("alice", &req, &job(), 200)
+        submit_legacy(&other, "alice", &req, &job(), 200)
             .unwrap_err()
             .code,
         "REPLAY_SCOPE_INVALID"
@@ -591,7 +616,7 @@ pub(super) fn single_owner_and_terminal_state_guards_are_enforced() {
     let store = Store::open(root.path()).unwrap();
     assert!(Store::open(root.path()).is_err());
     let req = request(store.issue_scope("alice", 100).unwrap());
-    store.accept_job("alice", &req, &job(), 100).unwrap();
+    submit_legacy(&store, "alice", &req, &job(), 100).unwrap();
     store
         .transition_job("test-job", JobState::Queued, JobState::Cancelled)
         .unwrap();

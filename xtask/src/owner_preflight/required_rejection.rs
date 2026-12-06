@@ -1,21 +1,20 @@
 //! Verify the reviewed refusal of one absent device by the packaged application.
 
-use super::{Origin, cpu_reference, decimal, digest, fields, is_hex, read_file, sha256};
-use crate::owner_case_inputs::{self, GPU_REJECTION_CASE, GPU_REJECTION_INPUT};
-use anyhow::{Context, Result, bail, ensure};
+use super::{Origin, cpu_reference, decimal, digest, is_hex, read_file, sha256};
+use crate::preflight_contract::owner_observation::{CPU_FAILURE, FAILURE, SKIPPED};
+use crate::{
+    owner_case_inputs::{self, GPU_REJECTION_CASE, GPU_REJECTION_INPUT},
+    preflight_contract::owner_observation::{
+        MAX_REPORT_BYTES, RECORDING_WINDOW_SECONDS, REFUSAL_REPORT as REPORT,
+        validate_refusal_report as validate_report,
+    },
+};
+use anyhow::{Context, Result, ensure};
 use nw_domain::commands::decode_json;
 use serde_json::{Value, json};
 use std::{env, path::Path};
 
 mod fixtures;
-
-const REPORT: &str = "owner-application-gpu-required-rejection-observation.json";
-const MAX_REPORT_BYTES: u64 = 16 * 1024;
-const RECORDING_WINDOW_SECONDS: u64 = 720;
-const FAILURE: &str =
-    "The strict GPU refusal, accepted jobs, source or owner closure could not be verified";
-const SKIPPED: &str = "The independent packaged CPU-only reference did not pass";
-const CPU_FAILURE: &str = "CPU-only reference or native owner closure failed";
 
 pub(super) struct ReviewedRefusal(Value);
 
@@ -47,137 +46,6 @@ fn decode_report(bytes: &[u8], expected: &str) -> Result<Value> {
         "The reviewed strict GPU refusal bytes differ from the selected report"
     );
     decode_json(bytes).context("Invalid reviewed strict GPU refusal JSON")
-}
-
-fn inspect_pass(observed: &Value, planned: &Value, cpu: &Value) -> Result<()> {
-    fields(
-        observed,
-        &[
-            "status",
-            "elapsed_ms",
-            "request_id",
-            "request_sha256",
-            "response_sha256",
-            "selected_device_review_sha256",
-            "refusal",
-            "jobs_before",
-            "jobs_after",
-            "output_published",
-            "owner_job_closure",
-            "cpu_reference_observation_sha256",
-            "unchanged_source",
-        ],
-    )?;
-    let input = &planned["input"];
-    let recipe = &input["recipe"];
-    ensure!(
-        observed["elapsed_ms"].as_u64().is_some()
-            && observed["request_id"] == recipe["request_id"]
-            && observed["refusal"] == recipe["expected_refusal"]
-            && observed["jobs_before"] == 0
-            && observed["jobs_after"] == 0
-            && observed["output_published"] == false
-            && observed["unchanged_source"] == input["fixture"]["encoded"]
-            && digest(observed, "cpu_reference_observation_sha256")?
-                == sha256(&serde_json::to_vec(cpu)?),
-        "The strict refusal, original source, job and output checks or paired CPU observation differ"
-    );
-    for key in [
-        "request_sha256",
-        "response_sha256",
-        "selected_device_review_sha256",
-    ] {
-        digest(observed, key)?;
-    }
-    cpu_reference::closure(&observed["owner_job_closure"])
-}
-
-fn validate_report(report: &Value, preflight: &Value, planned: &Value, cpu: &Value) -> Result<()> {
-    const FAMILY: &[&str] = &[
-        "source_sha",
-        "candidate_sha256",
-        "bundle_manifest_sha256",
-        "application_sha256",
-        "profile_sha256",
-        "harness_sha256",
-        "device_sha256",
-        "device_policy_sha256",
-        "decode_fixtures_sha256",
-        "owner_case_inputs_sha256",
-    ];
-    fields(
-        report,
-        &[
-            "schema_version",
-            "scope",
-            "case_id",
-            "source_sha",
-            "candidate_sha256",
-            "bundle_manifest_sha256",
-            "application_sha256",
-            "profile_sha256",
-            "harness_sha256",
-            "device_sha256",
-            "device_policy_sha256",
-            "decode_fixtures_sha256",
-            "owner_case_inputs_sha256",
-            "case_input_sha256",
-            "owner_preflight_receipt_sha256",
-            "owner_preflight_report_sha256",
-            "recorded_epoch_seconds",
-            "release_qualified",
-            "observation",
-        ],
-    )?;
-    let start = preflight["recorded_epoch_seconds"]
-        .as_u64()
-        .context("Missing preflight recording time")?;
-    let refusal_epoch = report["recorded_epoch_seconds"]
-        .as_u64()
-        .context("Missing GPU refusal recording time")?;
-    let cpu_epoch = cpu["recorded_epoch_seconds"]
-        .as_u64()
-        .context("Missing paired CPU recording time")?;
-    ensure!(
-        report["schema_version"] == 1
-            && report["scope"] == "packaged_application_required_gpu_rejection"
-            && report["case_id"] == GPU_REJECTION_CASE
-            && report["release_qualified"] == false
-            && FAMILY.iter().all(|key| report[*key] == preflight[*key])
-            && report["owner_preflight_receipt_sha256"] == preflight["owner_receipt_sha256"]
-            && report["owner_preflight_report_sha256"] == preflight["owner_report_sha256"]
-            && planned["status"] == "owner_run_pending"
-            && planned["input"]["policy"]["id"] == GPU_REJECTION_CASE
-            && planned["input"]["fixture"]["id"] == "h264_8bit"
-            && digest(report, "case_input_sha256")? == digest(planned, "input_sha256")?
-            && (start..=start.saturating_add(RECORDING_WINDOW_SECONDS)).contains(&refusal_epoch)
-            && (refusal_epoch..=start.saturating_add(RECORDING_WINDOW_SECONDS))
-                .contains(&cpu_epoch),
-        "The strict GPU refusal differs from the reviewed preflight family or exact prepared input"
-    );
-    let observed = &report["observation"];
-    let cpu = &cpu["observation"];
-    match observed["status"].as_str() {
-        Some("supported_and_passed") => {
-            ensure!(
-                cpu["status"] == "supported_and_passed",
-                "Missing passing paired CPU reference"
-            );
-            inspect_pass(observed, planned, cpu)?;
-        }
-        Some("supported_but_failed") => ensure!(
-            *observed == json!({"status":"supported_but_failed","reason":FAILURE})
-                && cpu["status"] == "supported_and_passed",
-            "The failed strict GPU refusal differs from the producer disposition or paired CPU reference"
-        ),
-        Some("not_run") => ensure!(
-            *observed == json!({"status":"not_run","reason":SKIPPED})
-                && *cpu == json!({"status":"supported_but_failed","reason":CPU_FAILURE}),
-            "The unrun GPU refusal requires the paired CPU reference failure"
-        ),
-        _ => bail!("Unknown packaged strict GPU refusal status"),
-    }
-    Ok(())
 }
 
 pub(super) fn optional_import(

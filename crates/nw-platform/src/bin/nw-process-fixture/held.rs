@@ -80,6 +80,10 @@ fn exercise(ready: &Path, release: &Path, extended: bool) -> std::io::Result<()>
     fs::rename(pending, ready)?;
     drop(child);
 
+    wait_release(release)
+}
+
+fn wait_release(release: &Path) -> std::io::Result<()> {
     let stop = Instant::now() + Duration::from_secs(10);
     while !release.try_exists()? {
         if Instant::now() >= stop {
@@ -104,6 +108,57 @@ pub(super) fn run(args: &[String]) -> ExitCode {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("Held input fixture failed: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn direct_leader(
+    ready: &Path,
+    primary_release: &Path,
+    descendant_release: &str,
+) -> std::io::Result<()> {
+    observe_input()?;
+    nw_platform::process::prevent_stdio_inheritance()
+        .map_err(|error| std::io::Error::other(error.to_string()))?;
+    // A descendant with no inherited output readers still belongs to the Job.
+    let descendant = Command::new(std::env::current_exe()?)
+        .args(["direct-progress-descendant", descendant_release])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()?;
+    let pending = ready.with_extension("pending");
+    fs::write(
+        &pending,
+        format!("{} {}", std::process::id(), descendant.id()),
+    )?;
+    fs::rename(pending, ready)?;
+    wait_release(primary_release)?;
+    let mut stdout = std::io::stdout().lock();
+    stdout.write_all(b"frame=1\n")?;
+    stdout.flush()?;
+    let mut stderr = std::io::stderr().lock();
+    stderr.write_all(b"direct-held-progress-diagnostic")?;
+    stderr.flush()?;
+    drop(descendant);
+    Ok(())
+}
+
+pub(super) fn direct_progress(args: &[String]) -> ExitCode {
+    let result = match args {
+        [_, mode, ready, primary, descendant] if mode == "direct-held-progress" => {
+            direct_leader(Path::new(ready), Path::new(primary), descendant)
+        }
+        [_, mode, release] if mode == "direct-progress-descendant" => {
+            wait_release(Path::new(release))
+        }
+        _ => return ExitCode::FAILURE,
+    };
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("Direct progress fixture failed: {error}");
             ExitCode::FAILURE
         }
     }

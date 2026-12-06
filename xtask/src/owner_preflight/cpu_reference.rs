@@ -4,7 +4,12 @@ use super::required_rejection::ReviewedRefusal;
 use super::{
     Origin, decimal, digest, env_hash, fields, one, policy, read_file, read_json, sha256, text,
 };
-use crate::owner_case_inputs::{CPU_CASE as CASE, CPU_TICKS, cpu_policy_identity, cpu_settings};
+use crate::{
+    owner_case_inputs::{CPU_CASE as CASE, CPU_TICKS, cpu_policy_identity, cpu_settings},
+    preflight_contract::owner_observation::{
+        closure, validate_cpu_report as validate_reviewed_report,
+    },
+};
 use anyhow::{Context, Result, ensure};
 use nw_domain::{
     avc_export::H264Profile, commands::decode_json, media_execution::MAX_OUTPUT_BYTES,
@@ -39,33 +44,6 @@ fn presentation_stream(value: &Value) -> Result<Value> {
         "The CPU reference stream has a different start or time base"
     );
     Ok(projected)
-}
-
-pub(super) fn closure(value: &Value) -> Result<()> {
-    const SETTLED: &[&str] = &[
-        "child_spawned",
-        "child_reaped",
-        "outputs_joined",
-        "namespace_cleaned",
-        "coordinator_joined",
-    ];
-    fields(
-        value,
-        &[
-            "session_id",
-            "child_spawned",
-            "child_reaped",
-            "outputs_joined",
-            "namespace_cleaned",
-            "coordinator_joined",
-        ],
-    )?;
-    ensure!(
-        value["session_id"].as_u64().is_some_and(|id| id > 0)
-            && SETTLED.iter().all(|field| value[*field] == true),
-        "The isolated CPU owner Job did not prove full closure"
-    );
-    Ok(())
 }
 
 fn fidelity(value: &Value) -> Result<()> {
@@ -188,65 +166,6 @@ pub(super) fn reviewed_report(
     let report = decode_json(&bytes).context("Invalid reviewed CPU reference JSON")?;
     validate_reviewed_report(&report, preflight, recording_window_seconds)?;
     Ok(report)
-}
-
-pub(super) fn validate_reviewed_report(
-    report: &Value,
-    preflight: &Value,
-    recording_window_seconds: u64,
-) -> Result<()> {
-    fields(
-        report,
-        &[
-            "schema_version",
-            "scope",
-            "case_id",
-            "source_sha",
-            "candidate_sha256",
-            "bundle_manifest_sha256",
-            "owner_preflight_receipt_sha256",
-            "owner_preflight_report_sha256",
-            "application_sha256",
-            "profile_sha256",
-            "harness_sha256",
-            "owner_case_inputs_sha256",
-            "case_input_sha256",
-            "recorded_epoch_seconds",
-            "qualifies_release",
-            "observation",
-        ],
-    )?;
-    const FAMILY: &[&str] = &[
-        "source_sha",
-        "candidate_sha256",
-        "bundle_manifest_sha256",
-        "application_sha256",
-        "profile_sha256",
-        "harness_sha256",
-        "owner_case_inputs_sha256",
-    ];
-    let preflight_epoch = preflight["recorded_epoch_seconds"]
-        .as_u64()
-        .context("Missing preflight recording time")?;
-    ensure!(
-        report["schema_version"] == 1
-            && report["scope"] == "packaged_windows_x64_cpu_reference_observation"
-            && report["case_id"] == CASE
-            && report["qualifies_release"] == false
-            && FAMILY.iter().all(|key| report[*key] == preflight[*key])
-            && digest(report, "case_input_sha256")?
-                == digest(preflight, "cpu_reference_input_sha256")?
-            && report["owner_preflight_receipt_sha256"] == preflight["owner_receipt_sha256"]
-            && report["owner_preflight_report_sha256"] == preflight["owner_report_sha256"]
-            && report["recorded_epoch_seconds"]
-                .as_u64()
-                .is_some_and(|epoch| {
-                    (preflight_epoch..=preflight_epoch.saturating_add(recording_window_seconds))
-                        .contains(&epoch)
-                }),
-        "The CPU reference did not come from the exact reviewed preflight family"
-    );
-    Ok(())
 }
 
 pub(super) fn validate_pass_in_family(

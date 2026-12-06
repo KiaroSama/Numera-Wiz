@@ -11,6 +11,8 @@ mod forward_match;
 mod linked_interchange;
 #[path = "project_workbench/painted_gaps.rs"]
 pub(super) mod painted_gaps;
+#[path = "project_workbench/subsequence.rs"]
+mod subsequence;
 #[path = "project_workbench/track_input.rs"]
 mod track_input;
 #[path = "project_workbench/track_lanes.rs"]
@@ -784,4 +786,5 @@ pub async fn run<D: Driver>(driver: &mut D, name: &str) {
     if driver.browser() {
         forward_match::verify(driver, &graph, name, &registered_id, &jobs).await;
     }
+    subsequence::verify(driver, &mut graph, &registered_id, &jobs).await;
 }

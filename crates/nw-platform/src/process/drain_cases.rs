@@ -212,8 +212,27 @@ async fn launch_deadline_while_owner_gate_is_busy() {
     assert_eq!(std::fs::read(started).unwrap(), b"spawned");
 }
 
-async fn synchronous_callback_does_not_block_process_timeout() {
-    let (program, args) = emitter();
+async fn synchronous_callback_stays_owned_after_native_stop(expected: &str) {
+    let overrun = expected == "RESOURCE_LIMIT";
+    let temporary = tempfile::tempdir().unwrap();
+    let proceed = temporary.path().join("produce-past-budget");
+    let (program, args) = if overrun {
+        (
+            PathBuf::from("/bin/sh"),
+            vec![
+                "-c".into(),
+                r#"printf '%s' "$$"
+while [ ! -e "$1" ]; do :; done
+printf '%065d' 0
+kill -STOP "$$""#
+                    .into(),
+                "bounded-output-fixture".into(),
+                proceed.to_str().unwrap().into(),
+            ],
+        )
+    } else {
+        emitter()
+    };
     let (started, active) = oneshot::channel();
     let mut started = Some(started);
     let (release, released) = std::sync::mpsc::channel();
@@ -227,10 +246,17 @@ async fn synchronous_callback_does_not_block_process_timeout() {
         run_with_stdin(
             &program,
             &args,
-            Some(Duration::from_millis(250)),
+            Some(if overrun {
+                Duration::from_secs(10)
+            } else {
+                Duration::from_millis(250)
+            }),
             CaptureLimits::standard(0),
             Stdio::null().into(),
-            Some(StreamedOutput::legacy(callback)),
+            Some(StreamedOutput {
+                max_bytes: 64,
+                consumer: StreamConsumer::Synchronous(callback),
+            }),
             CancellationToken::new(),
         )
         .await
@@ -242,6 +268,18 @@ async fn synchronous_callback_does_not_block_process_timeout() {
             .unwrap(),
     )
     .unwrap();
+    if overrun {
+        assert!(
+            waitid(
+                WaitId::Pid(pid),
+                WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT,
+            )
+            .unwrap()
+            .is_none(),
+            "The budget fixture must have a live producer when stdout crosses its limit"
+        );
+        std::fs::write(proceed, b"emit").unwrap();
+    }
     tokio::time::timeout(Duration::from_secs(2), async {
         loop {
             match waitid(
@@ -262,7 +300,7 @@ async fn synchronous_callback_does_not_block_process_timeout() {
     );
     release.send(()).unwrap();
     let failure = job.await.unwrap().unwrap_err();
-    assert_eq!(failure.code, "PROCESS_TIMEOUT");
+    assert_eq!(failure.code, expected);
 }
 
 async fn joined_synchronous_callback_panic_is_an_output_failure() {
@@ -303,7 +341,9 @@ pub(super) fn run_cases() {
         .unwrap()
         .block_on(async {
             launch_deadline_while_owner_gate_is_busy().await;
-            synchronous_callback_does_not_block_process_timeout().await;
+            for failure in ["PROCESS_TIMEOUT", "RESOURCE_LIMIT"] {
+                synchronous_callback_stays_owned_after_native_stop(failure).await;
+            }
             joined_synchronous_callback_panic_is_an_output_failure().await;
             for case in [
                 Case::Complete,

@@ -269,6 +269,19 @@ mod reviewed_replacement {
         let service = Service::open(data.clone(), None).await.unwrap();
         let blocked = seed(&service, template, &root, false);
         let completed = seed(&service, template, &root, true);
+        #[cfg(target_os = "linux")]
+        let unproven = {
+            let unproven = seed(&service, template, &root, false);
+            assert!(!files::same_object(&unproven.output, &unproven.proof).unwrap());
+            fs::remove_file(&unproven.output).unwrap();
+            fs::rename(&unproven.predecessor, &unproven.output).unwrap();
+            fs::write(&unproven.output, b"original edited in place").unwrap();
+            assert_eq!(
+                files::source_object(&unproven.output).unwrap(),
+                unproven.original_object
+            );
+            unproven
+        };
         let blocker = files::source_object(&blocked.output).unwrap();
         assert!(!files::same_object(&blocked.output, &blocked.proof).unwrap());
         assert!(files::same_object(&completed.output, &completed.proof).unwrap());
@@ -298,6 +311,19 @@ mod reviewed_replacement {
         completed.check_journal(&first, false);
         completed.check_original(&completed.predecessor);
         assert!(files::same_object(&completed.output, &completed.proof).unwrap());
+        #[cfg(target_os = "linux")]
+        {
+            let pending = unproven.job(&first);
+            assert_eq!(pending.state, JobState::Publishing);
+            assert!(pending.artifact.is_none());
+            assert_eq!(pending.error.unwrap().code, "REPLACEMENT_RECOVERY_REQUIRED");
+            unproven.check_journal(&first, false);
+            assert!(!unproven.predecessor.exists());
+            assert_eq!(
+                fs::read(&unproven.output).unwrap(),
+                b"original edited in place"
+            );
+        }
         drop(first);
         drop(completed_claim);
 
@@ -513,6 +539,40 @@ mod inaccessible_legacy_proof {
         isolated.assert_succeeded(&second);
         later.assert_succeeded(&second);
         exercise_rebound_names(&second, template, &root);
+        exercise_missing_required_file_times(&second, template, &root);
+    }
+
+    fn exercise_missing_required_file_times(service: &Service, template: &Job, root: &Path) {
+        use nw_domain::file_times::{FileTimePlan, FileTimesSnapshot};
+
+        let mut required = template.clone();
+        required.plan.file_times = Some(FileTimePlan::RequireReviewed {
+            times: FileTimesSnapshot {
+                accessed_ns: "86400000000000".into(),
+                modified_ns: "172800000000000".into(),
+            },
+        });
+        required.file_times = None;
+        let bytes = b"Exact linked output with an unrecorded timestamp observation";
+        let case = seed(
+            service,
+            &required,
+            root,
+            "10000000-0000-4000-8000-000000000006",
+            bytes,
+        );
+        let publishing = case.job(service);
+        assert_eq!(publishing.state, JobState::Publishing);
+        assert!(publishing.file_times.is_none());
+        service.reconcile(&publishing).unwrap();
+        let interrupted = case.job(service);
+        assert_eq!(interrupted.state, JobState::Interrupted);
+        assert_eq!(interrupted.error.unwrap().code, "FILE_TIMES_UNCONFIRMED");
+        assert!(interrupted.file_times.is_none());
+        assert!(interrupted.artifact.is_none());
+        assert!(!case.journal(service).published);
+        assert!(files::same_object(&case.output, &case.proof).unwrap());
+        assert_eq!(fs::read(case.output).unwrap(), bytes);
     }
 
     fn exercise_rebound_names(service: &Service, template: &Job, root: &Path) {

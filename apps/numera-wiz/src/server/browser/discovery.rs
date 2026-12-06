@@ -24,15 +24,6 @@ struct Chrome<'a> {
 }
 
 impl Chrome<'_> {
-    async fn script(&self, script: &str) -> Value {
-        self.command(
-            "/execute/sync",
-            reqwest::Method::POST,
-            json!({"script":script,"args":[]}),
-        )
-        .await
-    }
-
     fn accept_discovery(&mut self, expected: &str, observed: ObservedReport) -> (String, Value) {
         assert_eq!(
             observed.command_id, expected,
@@ -46,42 +37,9 @@ impl Chrome<'_> {
         (observed.request_id, observed.response["result"].clone())
     }
 
-    async fn copied_result(&mut self, copy: (u32, u32)) -> Value {
-        // Observe the app's actual copy payload in this owned page without clipboard grants.
-        const START: &str = r#"
-            const clipboard = navigator.clipboard;
-            if (!clipboard || typeof clipboard.writeText !== 'function' || window.__nwDiscoveryCopy !== undefined) return false;
-            const original = clipboard.writeText;
-            const descriptor = Object.getOwnPropertyDescriptor(clipboard, 'writeText');
-            window.__nwDiscoveryCopy = {text: null};
-            Object.defineProperty(clipboard, 'writeText', {configurable: true, value(text) {
-                if (descriptor) Object.defineProperty(clipboard, 'writeText', descriptor);
-                else delete clipboard.writeText;
-                window.__nwDiscoveryCopy.text = typeof text === 'string' && text.length <= 1048576 ? text : false;
-                return original.call(clipboard, text);
-            }});
-            return true;
-        "#;
-        const TAKE: &str = r#"
-            const text = window.__nwDiscoveryCopy.text;
-            if (text !== null) delete window.__nwDiscoveryCopy;
-            return text;
-        "#;
-        assert_eq!(self.script(START).await, true);
-        browser_click(self.client, self.base, self.route, copy.0, copy.1).await;
-        let started = Instant::now();
-        loop {
-            let copied = self.script(TAKE).await;
-            if !copied.is_null() {
-                let text = copied.as_str().expect("Bounded Chrome Copy result payload");
-                return serde_json::from_str(text).expect("Actual Chrome Copy result JSON");
-            }
-            assert!(
-                started.elapsed() < Duration::from_secs(8),
-                "Chrome Copy did not send the visible result"
-            );
-            tokio::time::sleep(Duration::from_millis(100)).await;
-        }
+    async fn copied_result(&self, copy: (u32, u32)) -> Value {
+        let text = copied_text(self.client, self.base, self.route, copy).await;
+        serde_json::from_str(&text).expect("Actual Chrome Copy result JSON")
     }
 
     async fn command(&self, endpoint: &str, method: reqwest::Method, body: Value) -> Value {
@@ -217,7 +175,62 @@ impl painted::capability_clear::CapabilitySurface for Chrome<'_> {
     }
 }
 
-async fn paired_authority(fixture: &Fixture, profile: &AccessProfile) -> Value {
+pub(super) async fn copied_text(
+    client: &reqwest::Client,
+    base: &str,
+    route: &str,
+    copy: (u32, u32),
+) -> String {
+    // Observe the app's actual copy payload in this owned page without clipboard grants.
+    const START: &str = r#"
+        const clipboard = navigator.clipboard;
+        if (!clipboard || typeof clipboard.writeText !== 'function' || window.__nwObservedCopy !== undefined) return false;
+        const original = clipboard.writeText;
+        const descriptor = Object.getOwnPropertyDescriptor(clipboard, 'writeText');
+        window.__nwObservedCopy = {text: null};
+        Object.defineProperty(clipboard, 'writeText', {configurable: true, value(text) {
+            if (descriptor) Object.defineProperty(clipboard, 'writeText', descriptor);
+            else delete clipboard.writeText;
+            window.__nwObservedCopy.text = typeof text === 'string' && text.length <= 1048576 ? text : false;
+            return original.call(clipboard, text);
+        }});
+        return true;
+    "#;
+    const TAKE: &str = r#"
+        const text = window.__nwObservedCopy.text;
+        if (text !== null) delete window.__nwObservedCopy;
+        return text;
+    "#;
+    let endpoint = format!("{route}/execute/sync");
+    let execute = |script| {
+        driver(
+            client,
+            base,
+            reqwest::Method::POST,
+            &endpoint,
+            json!({"script":script,"args":[]}),
+        )
+    };
+    assert_eq!(execute(START).await, true);
+    browser_click(client, base, route, copy.0, copy.1).await;
+    let started = Instant::now();
+    loop {
+        let copied = execute(TAKE).await;
+        if !copied.is_null() {
+            return copied
+                .as_str()
+                .expect("Bounded Chrome Copy payload")
+                .to_owned();
+        }
+        assert!(
+            started.elapsed() < Duration::from_secs(8),
+            "Chrome did not copy the visible control's value"
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+pub(super) async fn paired_authority(fixture: &Fixture, profile: &AccessProfile) -> Value {
     let owner = &fixture.owner;
     assert_eq!(owner.record.root_id, owner.service.store.root_id());
     assert_eq!(owner.record.epoch, owner.service.epoch);
@@ -230,7 +243,7 @@ async fn paired_authority(fixture: &Fixture, profile: &AccessProfile) -> Value {
     assert_eq!(
         leases.len(),
         1,
-        "Capability evidence needs the sole paired Chrome lease"
+        "Browser evidence needs the sole paired Chrome lease"
     );
     let (id, lease) = leases.iter().next().unwrap();
     assert!(uuid::Uuid::parse_str(id).is_ok());

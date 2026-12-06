@@ -11,7 +11,7 @@ use crate::{
     generations::{self, Activation, RootLease},
     media_generations::LifecycleTiming,
     restoration_control::{self as control, ExposureBarrier},
-    storage,
+    storage, versions,
 };
 use nw_domain::{
     Result,
@@ -101,11 +101,14 @@ struct InstalledObservation {
 }
 fn observe_installed_source(lease: &RootLease, authority: &Authority) -> Result<()> {
     let directory = operation_path(lease, &authority.record.id)?;
-    let path = directory.join("restoration-installed.json");
+    const INSTALLED: &str = "restoration-installed.json";
+    let path = directory.join(INSTALLED);
     let authority_sha256 = nw_domain::projects::hash(&encode(authority)?);
     let barrier_sha256 = nw_domain::projects::hash(&encode(&authority.barrier)?);
     if path.try_exists().map_err(storage)? {
-        let observed: InstalledObservation = decode(&security::read_private(&path, 65536)?)?;
+        let stamp = files::SourceStamp::capture_resolved(&path)?;
+        let raw = security::read_private(&path, 65536)?;
+        let observed: InstalledObservation = decode(&raw)?;
         if observed.schema_version != 1
             || observed.restoration_id != authority.record.id
             || observed.root_id != authority.record.plan.root_id
@@ -122,8 +125,13 @@ fn observe_installed_source(lease: &RootLease, authority: &Authority) -> Result<
         nw_domain::media_execution::hash(&observed.records_sha256)?;
         nw_domain::media_execution::hash(&observed.file_sha256)?;
         // Old work may legitimately change all physical/raw facts after exposure.
-        // Never compare this immutable observation with today's file or replace it.
-        return Ok(());
+        // Retry durability with the accepted observation's exact retained bytes.
+        return QualifiedDirectory::open(&directory)?.flush_final_file(
+            INSTALLED,
+            &stamp.object_identity()?,
+            &nw_domain::projects::hash(&raw),
+            65536,
+        );
     }
     validate_continuity(lease, authority)?;
     let source = generations::location_path(lease.root(), &authority.source_location)?;
@@ -140,7 +148,7 @@ fn observe_installed_source(lease: &RootLease, authority: &Authority) -> Result<
     }
     write_fact(
         &directory,
-        "restoration-installed.json",
+        INSTALLED,
         &InstalledObservation {
             schema_version: 1,
             restoration_id: authority.record.id.clone(),

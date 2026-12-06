@@ -217,61 +217,59 @@ async fn withheld_segments_stay_unavailable(
             service.browser_segment_bytes(context, &id).unwrap().bytes,
             [1, 2]
         );
-        let (reader, captured, stopped_under_lock) = {
-            let _publication = service.mutation.lock().unwrap();
-            let shared = service.clone();
-            let context = context.clone();
-            let requested_id = id.clone();
-            let cancel = CancellationToken::new();
-            let worker_cancel = cancel.clone();
-            let (completed, finished) = std::sync::mpsc::channel();
-            let reader = tokio::task::spawn_blocking(move || {
-                let result = shared.browser_segment_bytes_cancellable(
-                    &context,
-                    &requested_id,
-                    &worker_cancel,
-                );
-                let _ = completed.send(());
-                result
-            });
-            let cutoff = Instant::now() + Duration::from_secs(2);
-            let captured = loop {
-                {
-                    let mut segments = service.browser_segments.lock().unwrap();
-                    let entry = segments.get_mut(&id).unwrap();
-                    // Retention is the only strong reference until delivery captures it.
-                    if Arc::strong_count(&entry.segment) > 1 {
-                        if cancel_delivery {
-                            cancel.cancel();
-                        } else if evict {
-                            segments.remove(&id);
-                        } else {
-                            entry.expires = Instant::now();
-                        }
-                        break true;
-                    }
-                }
-                if Instant::now() >= cutoff {
-                    break false;
-                }
-                std::thread::sleep(Duration::from_millis(5));
-            };
-            let stopped_under_lock =
-                !cancel_delivery || finished.recv_timeout(Duration::from_secs(2)).is_ok();
-            (reader, captured, stopped_under_lock)
-        };
-        let result = tokio::time::timeout(Duration::from_secs(2), reader)
+        let (locked, ready) = tokio::sync::oneshot::channel();
+        let (release, released) = std::sync::mpsc::channel();
+        let shared = service.clone();
+        let holder = tokio::task::spawn_blocking(move || {
+            let _publication = shared.mutation.lock().unwrap();
+            locked.send(()).unwrap();
+            released.recv().unwrap();
+        });
+        tokio::time::timeout(Duration::from_secs(2), ready)
             .await
             .unwrap()
             .unwrap();
-        assert!(
-            captured,
-            "Delivery did not capture its lease while the guard was held"
-        );
-        assert!(
-            stopped_under_lock,
-            "Cancelled delivery must finish before publication releases its lock"
-        );
+        let (captured, capture) = tokio::sync::oneshot::channel();
+        let shared = service.clone();
+        let context = context.clone();
+        let requested_id = id.clone();
+        let cancel = CancellationToken::new();
+        let worker_cancel = cancel.clone();
+        let mut reader = tokio::task::spawn_blocking(move || {
+            shared.prepare_browser_segment_observing(
+                &context,
+                &requested_id,
+                &worker_cancel,
+                || captured.send(()).unwrap(),
+            )
+        });
+        tokio::time::timeout(Duration::from_secs(2), capture)
+            .await
+            .expect("Delivery must capture its lease while publication is locked")
+            .unwrap();
+        let cancelled = if cancel_delivery {
+            cancel.cancel();
+            Some(tokio::time::timeout(Duration::from_secs(2), &mut reader).await)
+        } else {
+            let mut segments = service.browser_segments.lock().unwrap();
+            if evict {
+                assert!(segments.remove(&id).is_some());
+            } else {
+                segments.get_mut(&id).unwrap().expires = Instant::now();
+            }
+            None
+        };
+        release.send(()).unwrap();
+        holder.await.unwrap();
+        let result = match cancelled {
+            Some(result) => {
+                result.expect("Cancelled delivery must finish before publication releases its lock")
+            }
+            None => tokio::time::timeout(Duration::from_secs(2), reader)
+                .await
+                .unwrap(),
+        }
+        .unwrap();
         let expected = if cancel_delivery {
             "CANCELLED"
         } else {
@@ -479,6 +477,7 @@ async fn program_delivery_grants(
             "read_roots":policy.read_roots,"write_roots":policy.write_roots}),
     );
     update.request_id = "browser-program-revoke-playback".into();
+    update.idempotency_key = Some(update.request_id.clone());
     update.replay_scope = Some(scope);
     let updated = service.dispatch(owner, update).await;
     assert!(updated.ok, "{:?}", updated.error);

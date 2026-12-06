@@ -347,12 +347,6 @@ async fn hevc_main_review(
         NvencProfile::HevcMainNvencCqp18.native_profile()
             == Some(NativeNvencProfile::HevcMainCqp18)
     );
-    for unmapped in [
-        NvencProfile::Av1MainNvencCqp { qindex: 18 },
-        NvencProfile::Av1Main10NvencCqp { qindex: 18 },
-    ] {
-        assert!(unmapped.native_profile().is_none());
-    }
     assert_gpu_mp4_refused(&settings);
     let destination = directory.join("required-hevc-main.mkv");
     let plan = engine

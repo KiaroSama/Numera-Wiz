@@ -1,5 +1,5 @@
 //! Bounded verified reads from a retained publication object, never a caller path.
-use crate::files::{self, SourceStamp};
+use crate::files::{self, DirectoryStamp, SourceStamp};
 use nw_domain::{DomainError, Result, artifacts::ARTIFACT_CHUNK_BYTES, records::FileIdentity};
 use sha2::{Digest, Sha256};
 use std::{
@@ -9,6 +9,14 @@ use std::{
     time::{Duration, Instant},
 };
 use tokio_util::sync::CancellationToken;
+
+const MAX_ARTIFACT_BYTES: u64 = 256 * 1024 * 1024 * 1024;
+const TRANSFER_TIMEOUT: Duration = Duration::from_secs(120);
+const RECOVERY_BYTES_PER_SECOND: u64 = 16 * 1024 * 1024;
+
+fn recovery_timeout(bytes: u64) -> Duration {
+    TRANSFER_TIMEOUT + Duration::from_secs(bytes.div_ceil(RECOVERY_BYTES_PER_SECOND))
+}
 
 fn changed() -> DomainError {
     DomainError::new(
@@ -24,6 +32,7 @@ pub struct VerifiedArtifact {
     bytes: u64,
     cancel: CancellationToken,
     deadline: Instant,
+    deadline_message: &'static str,
 }
 
 impl VerifiedArtifact {
@@ -32,7 +41,19 @@ impl VerifiedArtifact {
         proof_path: &Path,
         cancel: CancellationToken,
     ) -> Result<Self> {
-        let mut source = Self::capture(identity, proof_path, cancel)?;
+        let mut source = Self::capture(identity, proof_path, cancel, None)?;
+        source.verify_bytes(&identity.sha256, None)?;
+        Ok(source)
+    }
+
+    /// Recover an installed artifact through the already held destination directory.
+    pub fn verify_recovery(
+        identity: &FileIdentity,
+        proof_path: &Path,
+        parent: &DirectoryStamp,
+        cancel: CancellationToken,
+    ) -> Result<Self> {
+        let mut source = Self::capture(identity, proof_path, cancel, Some(parent))?;
         source.verify_bytes(&identity.sha256, None)?;
         Ok(source)
     }
@@ -41,16 +62,33 @@ impl VerifiedArtifact {
         identity: &FileIdentity,
         proof_path: &Path,
         cancel: CancellationToken,
+        recovery_parent: Option<&DirectoryStamp>,
     ) -> Result<Self> {
         let bytes = nw_domain::artifacts::decimal(&identity.bytes).map_err(|_| changed())?;
-        if bytes > 256 * 1024 * 1024 * 1024 {
+        if bytes > MAX_ARTIFACT_BYTES {
             return Err(DomainError::new(
                 "RESOURCE_LIMIT",
                 "Artifact exceeds the 256 GiB admitted file bound",
             ));
         }
-        let public =
-            SourceStamp::capture_resolved(Path::new(&identity.path)).map_err(|_| changed())?;
+        let output = Path::new(&identity.path);
+        let (public, timeout, deadline_message) = if let Some(parent) = recovery_parent {
+            if output.parent() != Some(parent.path()) {
+                return Err(changed());
+            }
+            let name = output.file_name().ok_or_else(changed)?;
+            (
+                parent.open_child_source(name).map_err(|_| changed())?,
+                recovery_timeout(bytes),
+                "Publication recovery exceeded its artifact verification deadline",
+            )
+        } else {
+            (
+                SourceStamp::capture_resolved(output).map_err(|_| changed())?,
+                TRANSFER_TIMEOUT,
+                "Artifact transfer exceeded its 120 second deadline",
+            )
+        };
         let proof = SourceStamp::capture_resolved(proof_path).map_err(|_| changed())?;
         if !public.same_as(&proof) {
             return Err(changed());
@@ -65,7 +103,8 @@ impl VerifiedArtifact {
             file,
             bytes,
             cancel,
-            deadline: Instant::now() + Duration::from_secs(120),
+            deadline: Instant::now() + timeout,
+            deadline_message,
         })
     }
 
@@ -108,10 +147,7 @@ impl VerifiedArtifact {
             return Err(DomainError::new("CANCELLED", "Artifact transfer cancelled"));
         }
         if Instant::now() >= self.deadline {
-            return Err(DomainError::new(
-                "RESOURCE_LIMIT",
-                "Artifact transfer exceeded its 120 second deadline",
-            ));
+            return Err(DomainError::new("RESOURCE_LIMIT", self.deadline_message));
         }
         Ok(())
     }
@@ -136,7 +172,7 @@ impl ArtifactReader {
         proof_path: &Path,
         cancel: CancellationToken,
     ) -> Result<Self> {
-        let mut source = VerifiedArtifact::capture(identity, proof_path, cancel)?;
+        let mut source = VerifiedArtifact::capture(identity, proof_path, cancel, None)?;
         let parent = proof_path.parent().ok_or_else(changed)?;
         let mut index = tempfile::NamedTempFile::new_in(parent).map_err(files::io_error)?;
         source.verify_bytes(&identity.sha256, Some(index.as_file_mut()))?;
@@ -225,6 +261,24 @@ mod tests {
     #[test]
     fn exact_cross_block_final_and_rejected_ranges_use_bounded_buffers() {
         let (_root, identity, proof, expected) = fixture();
+        let parent =
+            DirectoryStamp::capture_resolved(Path::new(&identity.path).parent().unwrap()).unwrap();
+        let cancel = CancellationToken::new();
+        let recovery =
+            VerifiedArtifact::verify_recovery(&identity, &proof, &parent, cancel.clone()).unwrap();
+        assert_eq!(recovery.bytes(), expected.len() as u64);
+        assert!(
+            recovery_timeout(100 * 1024 * 1024 * 1024) > Duration::from_secs(60 * 60),
+            "An admitted large recovery gets its own bounded allowance"
+        );
+        assert!(recovery_timeout(MAX_ARTIFACT_BYTES) < Duration::from_secs(5 * 60 * 60));
+        recovery.check().unwrap();
+        let wrong_identity = FileIdentity {
+            sha256: "0".repeat(64),
+            ..identity.clone()
+        };
+        let wrong = VerifiedArtifact::verify_recovery(&wrong_identity, &proof, &parent, cancel);
+        assert_eq!(wrong.err().unwrap().code, "ARTIFACT_CHANGED");
         let mut reader = ArtifactReader::open(&identity, &proof, CancellationToken::new()).unwrap();
         for (offset, length) in [
             (0, 1),

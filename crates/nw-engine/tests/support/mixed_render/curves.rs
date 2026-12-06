@@ -96,7 +96,7 @@ pub(super) async fn exercise(
     )];
     assert!(stack[0].effect.enabled_at(point(-1)));
     assert!(!stack[0].effect.enabled_at(point(0)));
-    assert!(!stack[0].effect.enabled_at(Rational::new(1, 2).unwrap()));
+    assert!(!stack[0].effect.enabled_at(Rational::new(1, 8).unwrap()));
     assert!(stack[0].effect.enabled_at(point(1)));
     assert!(stack[0].effect.enabled_at(point(2)));
     let plan = fixture

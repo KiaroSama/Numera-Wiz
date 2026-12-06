@@ -3,6 +3,7 @@ use super::{ExecutionEvent, Observer, blocking};
 use nw_domain::{
     DomainError, Result,
     access::Publication,
+    file_times::FileTimePlan,
     plans::ReviewedReplacement,
     records::{FileIdentity, Plan},
 };
@@ -106,45 +107,6 @@ pub fn expected_file_time_stage(
     policy.prepared_stage(staging).map_err(io_error)
 }
 
-pub(super) async fn apply_file_times(
-    staging: tempfile::NamedTempFile,
-    source: files::SourceStamp,
-    policy: Option<nw_domain::file_times::FileTimePlan>,
-    cancel: &CancellationToken,
-    observer: &Observer,
-) -> Result<(tempfile::NamedTempFile, files::SourceStamp)> {
-    if cancel.is_cancelled() {
-        return Err(DomainError::new(
-            "CANCELLED",
-            "Cancelled before filesystem metadata verification",
-        ));
-    }
-    if let Some(policy) = &policy
-        && let Some(args) = expected_file_time_stage(policy, &files::path_text(staging.path())?)?
-    {
-        observer(ExecutionEvent::Prepared(args.into())).await?;
-    }
-    let (staging, source, outcome) = blocking(move || {
-        source.revalidate()?;
-        let outcome = policy
-            .as_ref()
-            .map(|policy| nw_platform::file_times::apply(&source, staging.as_file(), policy))
-            .transpose()?;
-        source.revalidate()?;
-        Ok((staging, source, outcome))
-    })
-    .await?;
-    if cancel.is_cancelled() {
-        return Err(DomainError::new(
-            "CANCELLED",
-            "Cancelled before filesystem metadata publication",
-        ));
-    }
-    if let Some(outcome) = outcome {
-        observer(ExecutionEvent::FileTimes(outcome)).await?;
-    }
-    Ok((staging, source))
-}
 pub(super) async fn prepare_staging(
     plan: &Plan,
     job_id: &str,
@@ -314,6 +276,7 @@ pub(super) enum PublicationStaging {
     Linked {
         file: Box<nw_platform::publication::RetainedStaging>,
         proof: PathBuf,
+        readback: Box<files::SourceStamp>,
     },
 }
 pub(super) struct OutputDestination {
@@ -337,12 +300,17 @@ pub(super) async fn publish(
     } = verified;
     let parent_stamp = output_parent_stamp(plan)?;
     let parent_object = reviewed_parent(plan)?.clone();
+    if let Some(policy) = &plan.file_times
+        && let Some(args) = expected_file_time_stage(policy, &files::path_text(file.path())?)?
+    {
+        observer(ExecutionEvent::Prepared(args.into())).await?;
+    }
     let staging = if job_id.is_some() {
         PublicationStaging::Unlinked(file)
     } else {
         PublicationStaging::Standalone(file)
     };
-    publish_output(
+    publish_output_with_metadata(
         VerifiedOutput {
             file: staging,
             identity,
@@ -360,9 +328,11 @@ pub(super) async fn publish(
         verification,
         cancel,
         observer,
+        plan.file_times.clone(),
     )
     .await
 }
+
 pub(super) async fn publish_output(
     verified: VerifiedOutput,
     destination: OutputDestination,
@@ -370,6 +340,27 @@ pub(super) async fn publish_output(
     verification: String,
     cancel: CancellationToken,
     observer: Observer,
+) -> Result<FileIdentity> {
+    publish_output_with_metadata(
+        verified,
+        destination,
+        job_id,
+        verification,
+        cancel,
+        observer,
+        None,
+    )
+    .await
+}
+
+async fn publish_output_with_metadata(
+    verified: VerifiedOutput,
+    destination: OutputDestination,
+    job_id: &str,
+    verification: String,
+    cancel: CancellationToken,
+    observer: Observer,
+    file_times: Option<FileTimePlan>,
 ) -> Result<FileIdentity> {
     let VerifiedOutput {
         file: staging,
@@ -413,32 +404,36 @@ pub(super) async fn publish_output(
             "Cancelled before publication fence",
         ));
     }
-    let legacy_staging = !matches!(&staging, PublicationStaging::Linked { .. });
-    let (staging, proof) = match staging {
+    let (staging, proof, readback) = match staging {
         PublicationStaging::Standalone(staging) => (
             nw_platform::publication::RetainedStaging::new(staging)?,
+            None,
             None,
         ),
         PublicationStaging::Unlinked(staging) => {
             let staging = nw_platform::publication::RetainedStaging::new(staging)?;
             let proof_name = format!(".numera-proof-{}", Uuid::new_v4());
             let proof = staging.create_proof(std::ffi::OsStr::new(&proof_name))?;
-            (staging, Some(proof))
+            (staging, Some(proof), None)
         }
-        PublicationStaging::Linked { file, proof } => (*file, Some(proof)),
+        PublicationStaging::Linked {
+            file,
+            proof,
+            readback,
+        } => (*file, Some(proof), Some(readback)),
     };
-    let (staging, content) = if legacy_staging {
-        let expected = actual.clone();
-        let token = cancel.clone();
-        let observed_proof = proof.clone();
-        blocking(move || {
-            let content = staging.verify_content(&expected, observed_proof, &token)?;
-            Ok((staging, Some(content)))
-        })
-        .await?
-    } else {
-        (staging, None)
-    };
+    let expected = actual.clone();
+    let token = cancel.clone();
+    let observed_proof = proof.clone();
+    let (staging, content) = blocking(move || {
+        let content = if let Some(readback) = readback {
+            staging.content_from_readback(*readback, &expected, observed_proof)?
+        } else {
+            staging.verify_content(&expected, observed_proof, &token)?
+        };
+        Ok((staging, content))
+    })
+    .await?;
     let artifact = FileIdentity {
         path: output_path.clone(),
         bytes: actual.bytes,
@@ -476,29 +471,51 @@ pub(super) async fn publish_output(
         ));
     }
     parent_stamp.revalidate()?;
-    let (staging, parent_stamp, output) = if let Some((_, target)) = replacement {
-        let content = content.ok_or_else(missing_replacement_fence)?;
-        blocking(move || {
-            staging.publish_verified_replacement(
+    let link_cancel = if proof.is_some() {
+        CancellationToken::new()
+    } else {
+        cancel
+    };
+    let (staging, parent_stamp, output, file_times) = blocking(move || {
+        let metadata = match &file_times {
+            Some(policy) => Some((
+                sources.first().ok_or_else(|| {
+                    DomainError::new("INVALID_PLAN", "File timestamps require a held source")
+                })?,
+                policy,
+            )),
+            None => None,
+        };
+        let outcome = if let Some((_, target)) = replacement {
+            staging.publish_verified_replacement_with_metadata(
                 &parent_stamp,
                 &output,
                 &target,
                 &content,
-                &CancellationToken::new(),
-            )?;
-            Ok((staging, parent_stamp, output))
-        })
-        .await?
-    } else {
-        if let Some(content) = content {
-            staging.publish_verified_no_replace(&parent_stamp, &output, &content)?;
+                &link_cancel,
+                metadata,
+            )?
         } else {
-            staging.publish_no_replace(&parent_stamp, &output)?;
-        }
-        (staging, parent_stamp, output)
-    };
+            staging.publish_verified_no_replace_with_metadata(
+                &parent_stamp,
+                &output,
+                &content,
+                &link_cancel,
+                metadata,
+            )?
+        };
+        Ok((staging, parent_stamp, output, outcome))
+    })
+    .await?;
     claims.revalidate()?;
     parent_stamp.revalidate()?;
+    if let Some(outcome) = file_times {
+        observer(ExecutionEvent::FileTimes {
+            artifact: artifact.clone(),
+            outcome,
+        })
+        .await?;
+    }
     observer(ExecutionEvent::Published(artifact.clone(), verification)).await?;
     if proof.is_none()
         && let Err(error) =

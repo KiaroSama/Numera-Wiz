@@ -6,6 +6,9 @@ use nw_domain::{
 };
 use serde_json::{Value, json};
 
+#[path = "preflight_contract/owner_observation.rs"]
+pub(crate) mod owner_observation;
+
 pub(crate) const SCOPE: &str = "owner_nvenc_nvdec_preflight";
 pub(crate) const GPU: &str = "NVIDIA GeForce RTX 4070 Ti";
 pub(crate) const MIN_VRAM: u64 = 11_500;

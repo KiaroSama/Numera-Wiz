@@ -155,7 +155,7 @@ pub(crate) async fn submit(
     })
 }
 
-pub(super) fn settled_probe_stages<'a>(
+pub(crate) fn settled_probe_stages<'a>(
     review: &PlanReview,
     encode: &[String],
     checks: &'a [Vec<String>],

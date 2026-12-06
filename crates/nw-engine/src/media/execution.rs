@@ -372,9 +372,10 @@ impl Engine {
                 file: PublicationStaging::Linked {
                     file: Box::new(staging),
                     proof,
+                    readback: Box::new(read_stamp),
                 },
                 identity,
-                sources: vec![original_stamp, read_stamp],
+                sources: vec![original_stamp],
             },
             OutputDestination {
                 path: output_text,

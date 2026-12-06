@@ -237,9 +237,9 @@ impl WizApp {
                         Fixed(NvencProfile::HevcMain10NvencCqp18) =>
                             "Requires Windows x64 and NVIDIA compute capability 8.9. Select a progressive, square-pixel SDR HEVC Main 10 Matroska source and a new .mkv destination.",
                         Fixed(_) => "Select an SDR H.264 source and a new .mkv destination.",
-                        Av1Main => "Select an SDR AV1 Main 8-bit Matroska source and a new .mkv destination.",
+                        Av1Main => "Requires Windows x64 and NVIDIA compute capability 8.9. Select progressive, square-pixel SDR AV1 Main 8-bit Matroska and a new .mkv destination.",
                         Av1Main10 =>
-                            "Select a native 10-bit SDR AV1 Main Matroska source and a new .mkv destination.",
+                            "Requires Windows x64 and NVIDIA compute capability 8.9. Select progressive, square-pixel native 10-bit SDR AV1 Main Matroska and a new .mkv destination.",
                     });
                     review = ui
                         .add_enabled(

@@ -771,7 +771,9 @@ impl Service {
                 .insert(reference.id.clone(), lease);
         }
         if let Some(result) = &response.result {
-            tracing::info!(target: crate::runtime::projects::LOG_TARGET, event="project.edit.accepted", request_id=%request.request_id, project_id=%reference.id, command=%request.command.id, base_revision=%result["base_revision"].as_str().unwrap_or(""), revision=%result["revision"].as_str().unwrap_or(""), operation_id=%result["operation_id"].as_str().unwrap_or(""), receipt_id=?response.receipt_id, "Project edit committed");
+            let canonical_subsequence_sha256 = (request.command.id == domain::subsequence::COMMAND)
+                .then(|| request.structural_digest());
+            tracing::info!(target: crate::runtime::projects::LOG_TARGET, event="project.edit.accepted", request_id=%request.request_id, project_id=%reference.id, command=%request.command.id, base_revision=%result["base_revision"].as_str().unwrap_or(""), revision=%result["revision"].as_str().unwrap_or(""), operation_id=%result["operation_id"].as_str().unwrap_or(""), receipt_id=?response.receipt_id, canonical_subsequence_sha256=canonical_subsequence_sha256.as_deref(), "Project edit committed");
         }
         Ok(response)
     }

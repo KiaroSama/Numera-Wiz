@@ -1,4 +1,6 @@
 //! Observe the same exact subsequence through the executable and both MCP transports.
+#[path = "subsequence_case/annex_c.rs"]
+mod annex_c;
 use super::*;
 use nw_domain::projects::subsequence::COMMAND;
 use rmcp::{RoleClient, service::RunningService};
@@ -19,21 +21,29 @@ pub(super) async fn sdk(
         project_ref.clone()
     );
     let base = summary["project_revision"].as_str().unwrap();
-    let result = call!(
+    let before = sdk_original(
         peer,
-        COMMAND,
-        json!({"sequence_id":sequence,"track_ids":[track],
-        "range":{"start":{"num":"1","den":"8"},"end":{"num":"3","den":"8"}},
-        "name":"Audio copy","source_removal":false}),
-        json!({"project":{"id":project,"expected_revision":base},
-            "replay_scope":scope,"idempotency_key":format!("subsequence-{tag}")})
-    );
+        (project, sequence, track),
+        Some(base),
+        snapshot(&summary),
+    )
+    .await;
+    let request = annex_c::request(scope, project, base, sequence, track, tag);
+    let response = annex_c::call(peer, &request).await;
+    assert_eq!(response["request_id"], request.request_id);
+    assert_eq!(response["ok"], true, "{response}");
+    let result = &response["result"];
     let created = &result["created"];
     let next = result["revision"].as_str().unwrap();
+    let probes = annex_c::Probes::new(&request, next);
+    let retry = annex_c::call(peer, &probes.retry).await;
+    let conflict = annex_c::call(peer, &probes.conflict).await;
+    let refused = annex_c::call(peer, &probes.refused).await;
+    let responses = probes.verify(&response, retry, conflict, refused);
     let slice = call!(
         peer,
         "sequences.inspect",
-        json!({"projection":"viewport","revision":next,"replace_snapshot":summary["snapshot_id"],
+        json!({"projection":"viewport","revision":next,"replace_snapshot":snapshot(&before.detail),
         "sequence_id":created["sequence_id"],"track_ids":[created["tracks"][0]["id"]],
         "range":{"start":{"num":"0","den":"1"},"end":{"num":"1","den":"4"}},"limit":8}),
         project_ref.clone()
@@ -50,11 +60,14 @@ pub(super) async fn sdk(
     assert_eq!(entity["project_revision"], next);
     assert_eq!(&entity["entity"]["id"], clip);
     assert_ne!(entity["snapshot_id"], slice["snapshot_id"]);
-    let evidence = verify(&result, base, track, &entity["entity"]);
+    let evidence = verify(result, base, track, &entity["entity"]);
+    let after = sdk_original(peer, (project, sequence, track), None, snapshot(&entity)).await;
+    let original = before.compare(&after, (base, next), (sequence, track));
+    annex_c::retain(tag, &request, responses, original, &evidence);
     let catalog = call!(
         peer,
         "projects.list",
-        json!({"limit":64,"replace_snapshot":entity["snapshot_id"]}),
+        json!({"limit":64,"replace_snapshot":snapshot(&after.detail)}),
         json!({})
     );
     assert!(catalog["next_cursor"].is_null());
@@ -80,6 +93,14 @@ pub(super) async fn cli(
         .await;
     assert_eq!(status, 0, "{summary}");
     let base = summary["result"]["project_revision"].as_str().unwrap();
+    let before = cli_original(
+        cli,
+        (project, sequence, track),
+        Some(base),
+        snapshot(&summary["result"]),
+    )
+    .await;
+    let request = annex_c::request(scope, project, base, sequence, track, "cli");
     let (created, status) = cli
         .human(&[
             "sequences",
@@ -108,7 +129,12 @@ pub(super) async fn cli(
     assert!(created["receipt_id"].is_string());
     let result = &created["result"];
     let next = result["revision"].as_str().unwrap();
-    let sequence = result["created"]["sequence_id"].as_str().unwrap();
+    let probes = annex_c::Probes::new(&request, next);
+    let retry = cli.raw(&probes.retry).await;
+    let conflict = cli.raw(&probes.conflict).await;
+    let refused = cli.raw(&probes.refused).await;
+    let responses = probes.verify(&created, retry, conflict, refused);
+    let copy = result["created"]["sequence_id"].as_str().unwrap();
     let new_track = result["created"]["tracks"][0]["id"].as_str().unwrap();
     let (slice, status) = cli
         .human(&[
@@ -119,11 +145,11 @@ pub(super) async fn cli(
             "--revision",
             next,
             "--replace-snapshot",
-            summary["result"]["snapshot_id"].as_str().unwrap(),
+            snapshot(&before.detail),
             "--projection",
             "viewport",
             "--sequence",
-            sequence,
+            copy,
             "--track",
             new_track,
             "--start",
@@ -158,8 +184,99 @@ pub(super) async fn cli(
     assert_eq!(entity["entity"]["id"], clip);
     assert_ne!(entity["snapshot_id"], viewport["snapshot_id"]);
     let evidence = verify(result, base, track, &entity["entity"]);
-    retire_project_snapshot(cli, entity["snapshot_id"].as_str().unwrap()).await;
+    let after = cli_original(cli, (project, sequence, track), None, snapshot(entity)).await;
+    let original = before.compare(&after, (base, next), (sequence, track));
+    annex_c::retain("cli", &request, responses, original, &evidence);
+    retire_project_snapshot(cli, snapshot(&after.detail)).await;
     evidence
+}
+
+async fn sdk_original(
+    peer: &RunningService<RoleClient, ()>,
+    (project, sequence, track): (&str, &str, &str),
+    revision: Option<&str>,
+    replace: &str,
+) -> annex_c::Original {
+    let reference = json!({"project":{"id":project}});
+    let viewport = call!(
+        peer,
+        "sequences.inspect",
+        json!({"sequence_id":sequence,"projection":"viewport","track_ids":[track],
+            "range":{"start":{"num":"0","den":"1"},"end":{"num":"1","den":"1"}},
+            "revision":revision,"replace_snapshot":replace,"limit":8}),
+        reference.clone()
+    );
+    let revision = viewport["project_revision"].as_str().unwrap();
+    let item = annex_c::original(&viewport, revision, track);
+    let detail = call!(
+        peer,
+        "projects.inspect",
+        json!({"projection":"entity","entity_id":item.id,"revision":revision,
+            "replace_snapshot":snapshot(&viewport)}),
+        reference
+    );
+    annex_c::Original { viewport, detail }
+}
+
+async fn cli_original(
+    cli: &Cli,
+    (project, sequence, track): (&str, &str, &str),
+    revision: Option<&str>,
+    replace: &str,
+) -> annex_c::Original {
+    let mut args = vec![
+        "sequences",
+        "inspect",
+        "--project",
+        project,
+        "--sequence",
+        sequence,
+        "--track",
+        track,
+        "--projection",
+        "viewport",
+        "--start",
+        "0",
+        "--end",
+        "1",
+        "--limit",
+        "8",
+        "--replace-snapshot",
+        replace,
+    ];
+    if let Some(revision) = revision {
+        args.extend(["--revision", revision]);
+    }
+    let (view, status) = cli.human(&args).await;
+    assert_eq!(status, 0, "{view}");
+    let viewport = view["result"].clone();
+    let revision = viewport["project_revision"].as_str().unwrap();
+    let item = annex_c::original(&viewport, revision, track);
+    let (entity, status) = cli
+        .human(&[
+            "projects",
+            "inspect",
+            "--project",
+            project,
+            "--projection",
+            "entity",
+            "--entity",
+            item.id.as_str(),
+            "--revision",
+            revision,
+            "--replace-snapshot",
+            snapshot(&viewport),
+        ])
+        .await;
+    assert_eq!(status, 0, "{entity}");
+    annex_c::Original {
+        viewport,
+        detail: entity["result"].clone(),
+    }
+}
+
+fn snapshot(view: &Value) -> &str {
+    view["snapshot_id"].as_str().unwrap()
 }
 
 fn verify(result: &Value, base: &str, original_track: &str, entity: &Value) -> Value {

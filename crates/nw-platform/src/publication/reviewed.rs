@@ -3,6 +3,7 @@ use super::{RetainedStaging, VerifiedStagingContent, filename, publication_error
 use crate::files::{DirectoryStamp, SourceStamp, validate_output_name};
 use nw_domain::{
     DomainError, Result,
+    file_times::{FileTimeOutcome, FileTimePlan},
     plans::ReviewedReplacement,
     records::{FileIdentity, NativeObjectIdentity},
 };
@@ -175,7 +176,23 @@ impl RetainedStaging {
         content: &VerifiedStagingContent,
         cancel: &CancellationToken,
     ) -> Result<()> {
-        self.publish_reviewed_with(
+        self.publish_verified_replacement_with_metadata(
+            parent, output, target, content, cancel, None,
+        )
+        .map(drop)
+    }
+
+    pub fn publish_verified_replacement_with_metadata(
+        &self,
+        parent: &DirectoryStamp,
+        output: &Path,
+        target: &ReviewedReplacement,
+        content: &VerifiedStagingContent,
+        cancel: &CancellationToken,
+        metadata: Option<(&SourceStamp, &FileTimePlan)>,
+    ) -> Result<Option<FileTimeOutcome>> {
+        let mut outcome = None;
+        self.publish_reviewed_with_rollback_proof(
             ReviewedTarget {
                 parent,
                 output,
@@ -183,15 +200,37 @@ impl RetainedStaging {
                 object: &target.object,
             },
             cancel,
+            Some(content),
             || content.require(self),
-            || content.require(self),
-        )
+            || {
+                outcome = content.prepare_final_link(self, cancel, metadata)?;
+                Ok(())
+            },
+        )?;
+        Ok(outcome)
     }
 
     fn publish_reviewed_with(
         &self,
         target: ReviewedTarget<'_>,
         cancel: &CancellationToken,
+        before_displacement: impl FnOnce() -> Result<()>,
+        before_publication: impl FnOnce() -> Result<()>,
+    ) -> Result<()> {
+        self.publish_reviewed_with_rollback_proof(
+            target,
+            cancel,
+            None,
+            before_displacement,
+            before_publication,
+        )
+    }
+
+    fn publish_reviewed_with_rollback_proof(
+        &self,
+        target: ReviewedTarget<'_>,
+        cancel: &CancellationToken,
+        content: Option<&VerifiedStagingContent>,
         before_displacement: impl FnOnce() -> Result<()>,
         before_publication: impl FnOnce() -> Result<()>,
     ) -> Result<()> {
@@ -214,20 +253,63 @@ impl RetainedStaging {
             };
         }
 
-        let publication = flush_move(target.parent, &self.directory)
-            .and_then(|()| target.verify_predecessor(&self.directory, cancel))
-            .and_then(|()| {
-                self.publish_no_replace_with(target.parent, target.output, before_publication)
-            });
+        let checked = flush_move(target.parent, &self.directory)
+            .and_then(|()| target.verify_predecessor(&self.directory, cancel));
+        let returned = if cfg!(target_os = "linux") && checked.is_err() {
+            content
+                .filter(|content| content.has_proof())
+                .and_then(|content| {
+                    let held = self.directory.open_child_source(predecessor).ok()?;
+                    (held.object_identity().ok()? == *target.object).then_some((held, content))
+                })
+        } else {
+            None
+        };
+        let publication = checked.and_then(|()| {
+            self.publish_no_replace_with(target.parent, target.output, before_publication)
+        });
         if let Err(error) = publication {
             // Even a substituted entry belongs to the original namespace. Return it
             // only into absence, without following it or dropping any retained bytes.
             move_no_replace(&self.directory, predecessor, target.parent, name)
                 .and_then(|()| flush_move(&self.directory, target.parent))
                 .map_err(|restore_error| recovery_required(&restore_error))?;
+            if let Some((held, content)) = returned
+                && self
+                    .confirm_prelink_rollback(&target, &held, content)
+                    .is_ok()
+            {
+                return Err(DomainError::new(
+                    "REVIEWED_REPLACEMENT_ROLLED_BACK",
+                    "The reviewed native object was returned before any final publication",
+                ));
+            }
             return Err(error);
         }
         Ok(())
+    }
+
+    fn confirm_prelink_rollback(
+        &self,
+        target: &ReviewedTarget<'_>,
+        held: &SourceStamp,
+        content: &VerifiedStagingContent,
+    ) -> Result<()> {
+        let returned = open_target(target.parent, target.output)?.ok_or_else(changed)?;
+        let original = crate::files::native_object(held.held_file())?;
+        if original != *target.object
+            || returned.object_identity()? != original
+            || original == self.object
+            || self
+                .directory
+                .child_entry_exists(OsStr::new(REVIEWED_PREDECESSOR_NAME))?
+        {
+            return Err(changed());
+        }
+        content.require(self)?;
+        self.directory.revalidate()?;
+        target.parent.revalidate()?;
+        returned.revalidate()
     }
 }
 
@@ -271,8 +353,8 @@ pub fn restore_reviewed_predecessor(
     Ok(true)
 }
 
-/// Confirm held namespace durability before committing an observed reviewed replacement.
-/// On NTFS, the native move's write-through behavior supplies the durability guarantee.
+/// Recheck the retained namespaces during reviewed replacement recovery.
+/// The Windows move's write-through flag applies to the predecessor move.
 pub fn confirm_reviewed_replacement_durability(
     parent: &DirectoryStamp,
     staging: &DirectoryStamp,
@@ -548,6 +630,8 @@ pub(super) mod tests {
 
         substitution_after_check();
         mutation_after_check();
+        #[cfg(target_os = "linux")]
+        proved_prelink_rollback_after_mutation();
         collision_and_restart();
     }
 
@@ -586,6 +670,34 @@ pub(super) mod tests {
         assert_eq!(fs::read(&fixture.output).unwrap(), changed_bytes);
         assert_eq!(files::source_object(&fixture.output).unwrap(), object);
         assert!(!fixture.predecessor().exists());
+    }
+
+    #[cfg(target_os = "linux")]
+    fn proved_prelink_rollback_after_mutation() {
+        let fixture = Fixture::new();
+        let (identity, object) = fixture.review();
+        let staged = files::identity(fixture.staging.path(), &fixture.cancel).unwrap();
+        let proof = fixture
+            .staging
+            .create_proof(OsStr::new("rollback-proof"))
+            .unwrap();
+        let content = fixture
+            .staging
+            .verify_content(&staged, Some(proof), &fixture.cancel)
+            .unwrap();
+        let changed = b"edited original bytes";
+        let result = fixture.staging.publish_reviewed_with_rollback_proof(
+            fixture.target(&identity, &object),
+            &fixture.cancel,
+            Some(&content),
+            || fs::write(&fixture.output, changed).map_err(files::io_error),
+            || panic!("A predecessor failure must precede the final link"),
+        );
+        assert_eq!(result.unwrap_err().code, "REVIEWED_REPLACEMENT_ROLLED_BACK");
+        assert_eq!(files::source_object(&fixture.output).unwrap(), object);
+        assert_eq!(fs::read(&fixture.output).unwrap(), changed);
+        assert!(!fixture.predecessor().exists());
+        assert_eq!(fs::read(fixture.staging.path()).unwrap(), NEW);
     }
 
     fn collision_and_restart() {

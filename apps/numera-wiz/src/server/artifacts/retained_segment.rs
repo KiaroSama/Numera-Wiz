@@ -14,6 +14,7 @@ fn prepare(
     authority: DownloadAuthority,
     id: String,
     cancel: CancellationToken,
+    retained: Option<(BrowserSegmentDelivery, Bytes)>,
 ) -> tokio::task::JoinHandle<nw_domain::Result<Prepared>> {
     tokio::task::spawn_blocking(move || {
         // Capture transport first so a later profile update cannot ride on a new grant.
@@ -24,7 +25,11 @@ fn prepare(
             &cancel,
         )?;
         authority.ensure_running()?;
-        let bytes = Bytes::copy_from_slice(delivery.bytes());
+        let bytes = match retained {
+            Some((previous, bytes)) if delivery.same_retained_segment(&previous) => bytes,
+            Some(_) => return Err(DomainError::object_not_found()),
+            None => Bytes::copy_from_slice(delivery.bytes()),
+        };
         Ok(Prepared {
             delivery,
             transport,
@@ -82,7 +87,7 @@ impl http_body::Body for RetainedBody {
         let handoff = || {
             let frame = || {
                 state.authority.ensure_running()?;
-                Ok(http_body::Frame::data(prepared.bytes))
+                Ok(http_body::Frame::data(prepared.bytes.clone()))
             };
             if let Some(grant) = prepared.transport.as_ref() {
                 match service.try_handoff_artifact_frame(grant, (), |()| frame())? {
@@ -108,6 +113,7 @@ impl http_body::Body for RetainedBody {
                     state.authority.clone(),
                     state.id.clone(),
                     state.cancel.clone(),
+                    Some((prepared.delivery, prepared.bytes)),
                 ));
                 cx.waker().wake_by_ref();
                 Poll::Pending
@@ -136,7 +142,7 @@ pub(super) async fn response(
 ) -> Response {
     let cancel = authority.listener_stop.child_token();
     let guard = cancel.clone().drop_guard();
-    let worker = prepare(authority.clone(), id.clone(), cancel.clone());
+    let worker = prepare(authority.clone(), id.clone(), cancel.clone(), None);
     let result = tokio::select! {
         biased;
         _ = owner.stop.cancelled() => {

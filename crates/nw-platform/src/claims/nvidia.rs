@@ -3,7 +3,7 @@ mod acquisition;
 #[cfg(test)]
 mod cancellation_fixture;
 mod cleanup;
-mod hevc_encode;
+mod encode_graph;
 mod marker;
 mod preparation;
 use crate::{
@@ -145,7 +145,7 @@ impl NvidiaReservationRequest {
                     binding.driver,
                     binding.memory_mib,
                     hex::encode(identity.executable_sha256),
-                    identity.profile.id(),
+                    identity.profile.invocation_id(),
                 );
                 Ok((
                     Scope::Encode {
@@ -250,7 +250,7 @@ impl NvidiaReservation {
             ) => {
                 binding.device.as_str() == device
                     && executable_sha256 == component
-                    && profile == expected_profile.id()
+                    && profile == expected_profile.invocation_id().as_ref()
             }
             (
                 Scope::DecodePreview {
@@ -284,7 +284,9 @@ impl NvidiaReservation {
             Scope::Encode {
                 profile: NativeNvencProfile::H264Cqp18CudaTranspose
                     | NativeNvencProfile::HevcMainCqp18
-                    | NativeNvencProfile::HevcMain10Cqp18,
+                    | NativeNvencProfile::HevcMain10Cqp18
+                    | NativeNvencProfile::Av1MainCqp { .. }
+                    | NativeNvencProfile::Av1Main10Cqp { .. },
                 ..
             }
         )
@@ -300,9 +302,9 @@ impl NvidiaReservation {
         )
     }
 
-    pub(crate) fn matches_hevc_encode_graph(&self, args: &[String]) -> bool {
+    pub(crate) fn matches_encode_graph(&self, args: &[String]) -> bool {
         match &self.scope {
-            Scope::Encode { profile, .. } => hevc_encode::matches(*profile, args),
+            Scope::Encode { profile, .. } => encode_graph::matches(*profile, args),
             _ => true,
         }
     }
@@ -476,7 +478,7 @@ pub(crate) fn reservation_cases(device: &str) {
             .unwrap()
             .ends_with(&format!("profile={}\n", hevc.id()))
     );
-    hevc_encode::reviewed_cases();
+    encode_graph::reviewed_cases();
     let transpose = NativeNvencProfile::H264Cqp18CudaTranspose;
     assert!(!claim.matches_invocation(true, Some(device), &component, transpose.id()));
     let mut reviewed = identity(root_a);

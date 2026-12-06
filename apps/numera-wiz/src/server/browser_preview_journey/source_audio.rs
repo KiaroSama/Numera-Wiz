@@ -30,9 +30,14 @@ pub(super) async fn verify(
     assert_eq!(report["manifest"]["sha256"], sha256);
     assert_eq!(report["digest"], sha256);
 
-    let directory = tempfile::tempdir().unwrap();
-    let file = directory.path().join("served-source.mp4");
-    std::fs::write(&file, &bytes).unwrap();
+    let (directory, file) = tokio::task::spawn_blocking(move || {
+        let directory = tempfile::tempdir().unwrap();
+        let file = directory.path().join("served-source.mp4");
+        std::fs::write(&file, bytes).unwrap();
+        (directory, file)
+    })
+    .await
+    .unwrap();
     let file = file.to_str().unwrap();
     let probe = nw_platform::process::run(
         &ffmpeg.with_file_name("ffprobe"),
@@ -58,6 +63,7 @@ pub(super) async fn verify(
     let tracks = probe["streams"].as_array().unwrap();
     let Some(index) = selected else {
         assert!(tracks.is_empty());
+        remove_stage(directory).await;
         return json!({"sha256":sha256,"audio_streams":0});
     };
     assert_eq!(tracks.len(), 1);
@@ -112,6 +118,14 @@ pub(super) async fn verify(
         (320..=330).contains(&positive_crossings),
         "{positive_crossings}"
     );
+    remove_stage(directory).await;
     json!({"sha256":sha256,"audio_streams":1,"selected_source_stream":index,
         "decoded_peak":peak,"decoded_hz":positive_crossings * 2})
+}
+
+async fn remove_stage(directory: tempfile::TempDir) {
+    tokio::task::spawn_blocking(move || directory.close())
+        .await
+        .unwrap()
+        .unwrap();
 }

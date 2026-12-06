@@ -256,6 +256,7 @@ pub(super) fn invocation(
                 || original["pix_fmt"] != profile.source_pixel_format())
         || av1.is_some_and(|(expected, _)| {
             !av1_picture_matches(expected, profile.source_pixel_format(), original)
+                || original["sample_aspect_ratio"] != "1:1"
         })
         || (hevc_main10 || av1.is_some())
             && crate::admission::frozen_demuxer(&plan.source.probe.format)? != "matroska"
@@ -264,9 +265,9 @@ pub(super) fn invocation(
             "GPU_PROFILE_UNSUPPORTED",
             match profile {
                 NvencProfile::Av1Main10NvencCqp { .. } =>
-                    "The reviewed AV1 NVIDIA encoder takes progressive AV1 Main 10-bit Matroska, limited-range BT.709, and a raster from 64×64 through 1920×1080",
+                    "The reviewed AV1 NVIDIA encoder takes progressive, square-pixel AV1 Main 10-bit Matroska, limited-range BT.709, and a raster from 64×64 through 1920×1080",
                 NvencProfile::Av1MainNvencCqp { .. } =>
-                    "The reviewed AV1 NVIDIA encoder takes progressive AV1 Main 8-bit Matroska, limited-range BT.709, and a raster from 64×64 through 1920×1080",
+                    "The reviewed AV1 NVIDIA encoder takes progressive, square-pixel AV1 Main 8-bit Matroska, limited-range BT.709, and a raster from 64×64 through 1920×1080",
                 NvencProfile::HevcMainNvencCqp18 =>
                     "The reviewed HEVC Main NVIDIA encoder takes progressive, square-pixel, limited-range BT.709 H.264 from 64×64 through 1920×1080",
                 NvencProfile::HevcMain10NvencCqp18 =>

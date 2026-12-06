@@ -35,14 +35,14 @@ impl AsyncChunkSink for StreamedProgress {
     }
 }
 
-struct ProcessWitness(OwnedHandle);
+pub(super) struct ProcessWitness(OwnedHandle);
 
 impl ProcessWitness {
     #[expect(
         unsafe_code,
         reason = "Open the reported still-running fixture descendant once with synchronize rights"
     )]
-    fn open(id: u32) -> Self {
+    pub(super) fn open(id: u32) -> Self {
         const SYNCHRONIZE: u32 = 0x0010_0000;
         // SAFETY: this is a process-id lookup only. The resulting exact handle
         // is retained throughout the trial, with no signal or reopen by PID.
@@ -55,7 +55,7 @@ impl ProcessWitness {
         unsafe_code,
         reason = "Observe one owned process handle with no blocking or signaling"
     )]
-    fn state(&self) -> u32 {
+    pub(super) fn state(&self) -> u32 {
         unsafe { WaitForSingleObject(self.0.as_raw_handle(), 0) }
     }
 }

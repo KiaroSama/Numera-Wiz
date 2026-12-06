@@ -9,6 +9,7 @@ use crate::{
         GPU_REJECTION_CASE, GPU_REJECTION_DEVICE, GPU_REJECTION_INPUT, cpu_settings,
         validate_gpu_rejection,
     },
+    preflight_contract::owner_observation::{MAX_REPORT_BYTES, REFUSAL_REPORT},
     windows::{hash_bytes, hash_file, write_report},
 };
 use anyhow::{Context, Result, ensure};
@@ -16,8 +17,6 @@ use nw_domain::views::{JobSummary, SnapshotPage};
 use nw_platform::security::{private_directory, write_private};
 use serde_json::{Value, json};
 use std::{fs, path::Path, time::Instant};
-
-const REPORT: &str = "owner-application-gpu-required-rejection-observation.json";
 
 async fn empty_jobs(owner: &Owner<'_>) -> Result<usize> {
     let observed: SnapshotPage<JobSummary> =
@@ -140,9 +139,9 @@ pub(crate) async fn record(
     cpu: &Value,
     device_sha256: &str,
     mut receipt: Value,
-) -> Result<()> {
+) -> Result<Option<Value>> {
     let Some(case) = inputs.get(GPU_REJECTION_INPUT) else {
-        return Ok(());
+        return Ok(None);
     };
     let observation = if cpu["status"] == "supported_and_passed" {
         exercise(route, case, cpu).await.unwrap_or_else(|error| {
@@ -166,8 +165,9 @@ pub(crate) async fn record(
     receipt["observation"] = observation;
     let receipt = case_inputs::bind(receipt, bundle, inputs, GPU_REJECTION_INPUT);
     ensure!(
-        serde_json::to_vec_pretty(&receipt)?.len() < 16 * 1024,
+        serde_json::to_vec_pretty(&receipt)?.len() < MAX_REPORT_BYTES as usize,
         "The strict GPU rejection receipt exceeds its byte limit"
     );
-    write_report(&route.output.join(REPORT), &receipt)
+    write_report(&route.output.join(REFUSAL_REPORT), &receipt)?;
+    Ok(Some(receipt))
 }

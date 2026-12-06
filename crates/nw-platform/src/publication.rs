@@ -249,6 +249,8 @@ impl RetainedStaging {
         self.revalidate()?;
         parent.revalidate()?;
         self.file.sync_all().map_err(io_error)?;
+        #[cfg(windows)]
+        let _source_guard = self.pin_windows_source_name()?;
         before_link()?;
         #[cfg(target_os = "linux")]
         link_held_linux(&self.file, parent, name)?;
@@ -261,8 +263,6 @@ impl RetainedStaging {
             rustix::fs::AtFlags::empty(),
         )
         .map_err(|error| publication_error(std::io::Error::from(error), parent, name))?;
-        #[cfg(windows)]
-        let _source_guard = self.pin_windows_source_name()?;
         #[cfg(not(unix))]
         std::fs::hard_link(&self.path, parent.path().join(name))
             .map_err(|error| publication_error(error, parent, name))?;
@@ -411,6 +411,21 @@ pub(crate) fn publish_anonymous_client(
         || sync_publication_parent(parent),
         || Ok(()),
     )
+}
+
+/// Confirm ordinary publication directory durability during held-journal recovery.
+pub fn confirm_publication_parent_durability(parent: &DirectoryStamp) -> Result<()> {
+    parent.revalidate()?;
+    #[cfg(unix)]
+    {
+        sync_publication_parent(parent).map_err(io_error)?;
+        parent.revalidate()
+    }
+    #[cfg(not(unix))]
+    Err(DomainError::new(
+        "PUBLICATION_DURABILITY_UNCONFIRMED",
+        "This platform has no qualified held publication directory flush",
+    ))
 }
 
 #[cfg(unix)]
@@ -678,6 +693,7 @@ mod tests {
                 b"independently verified bytes"
             );
         }
+        content::exercise_final_digest(&root, &parent, retained(&root));
         let qualified = crate::generation_restoration::exercise_restoration_primitives();
         if qualified {
             #[cfg(any(target_os = "linux", windows))]

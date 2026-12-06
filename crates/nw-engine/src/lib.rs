@@ -51,6 +51,8 @@ use nw_domain::{
     records::{FileIdentity, Plan},
 };
 use nw_platform::files::{self, io_error};
+#[cfg(any(target_os = "linux", windows))]
+pub use progress::queued::JoinedQueuedProgress;
 use publication::{
     OutputDestination, PublicationStaging, VerifiedOutput, prepare_owned_staging, publish_output,
 };
@@ -70,7 +72,10 @@ pub enum ExecutionEvent {
     Verifying,
     Fence(nw_domain::access::Publication),
     Published(FileIdentity, String),
-    FileTimes(nw_domain::file_times::FileTimeOutcome),
+    FileTimes {
+        artifact: FileIdentity,
+        outcome: nw_domain::file_times::FileTimeOutcome,
+    },
     Progress(nw_domain::execution::StageProgress),
     RemuxProgress(nw_domain::execution::RemuxProgress),
     NativeNvidiaClosed(nw_domain::execution::NativeNvidiaClosure),
