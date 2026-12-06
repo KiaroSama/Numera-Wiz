@@ -91,7 +91,7 @@ impl Store {
     pub fn open(path: &Path) -> Result<Self> {
         let root = private_root(path)?;
         let lock = RootLock::acquire(&root)?;
-        Self::open_owned(root, lock)
+        Self::open_owned(root, lock, None)
     }
     pub fn open_selected(lease: &generations::RootLease) -> Result<Self> {
         let selection = lease.selection()?;
@@ -104,37 +104,46 @@ impl Store {
                 "Selected generation is missing; no file was initialized",
             ));
         }
-        let root = private_root(&path)?;
+        let root = if selection.root_id.is_some() {
+            let root = std::fs::canonicalize(&path).map_err(storage)?;
+            if !root.starts_with(lease.state()) {
+                return Err(DomainError::new(
+                    "OWNER_IDENTITY_CONFLICT",
+                    "Selected generation is outside its owned root",
+                ));
+            }
+            root
+        } else {
+            private_root(&path)?
+        };
         let lock = match lease.take_generation_guard(&root)? {
             Some(lock) => lock,
             None => RootLock::acquire(&root)?,
         };
-        let store = Self::open_owned(root, lock)?;
+        let store = Self::open_owned(root, lock, selection.root_id.as_deref())?;
         store
             .db
             .retain_transferred_guards(lease.take_historical_guards()?)?;
-        if selection
-            .root_id
-            .as_deref()
-            .is_some_and(|id| id != store.root_id())
-        {
-            return Err(DomainError::new(
-                "OWNER_IDENTITY_CONFLICT",
-                "Selected generation root differs",
-            ));
-        }
         Ok(store)
     }
-    fn open_owned(root: std::path::PathBuf, lock: RootLock) -> Result<Self> {
+    fn open_owned(
+        root: std::path::PathBuf,
+        lock: RootLock,
+        expected_root: Option<&str>,
+    ) -> Result<Self> {
         let file = root.join("store.redb");
-        let fresh = !file.try_exists().map_err(storage)?;
-        if !fresh {
-            versions::preflight_existing(&root)?;
-        }
-        let db = Database::builder()
-            .set_cache_size(8 * 1024 * 1024)
-            .create(file)
-            .map_err(storage)?;
+        let fresh = expected_root.is_none() && !file.try_exists().map_err(storage)?;
+        let db = if let Some(expected_root) = expected_root {
+            control_backend::SourceInspection::capture(&root, None)?.open_selected(expected_root)?
+        } else {
+            if !fresh {
+                versions::preflight_existing(&root)?;
+            }
+            Database::builder()
+                .set_cache_size(8 * 1024 * 1024)
+                .create(file)
+                .map_err(storage)?
+        };
         if fresh {
             let write = db.begin_write().map_err(storage)?;
             {
@@ -182,6 +191,12 @@ impl Store {
                 .to_vec(),
         )
         .map_err(storage)?;
+        if expected_root.is_some_and(|expected| root_id != expected) {
+            return Err(DomainError::new(
+                "OWNER_IDENTITY_CONFLICT",
+                "Selected generation root differs",
+            ));
+        }
         let signing_key = table
             .get("meta/signing-key")
             .map_err(storage)?

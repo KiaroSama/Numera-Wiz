@@ -52,8 +52,8 @@ impl VerifiedStagingContent {
         self.require_stamp(staging, &self.stamp)
     }
 
-    fn rehash(&self, cancel: &CancellationToken) -> Result<()> {
-        if self.stamp.identity_with_limit(cancel, self.bytes)? != self.expected {
+    fn rehash(&self, stamp: &SourceStamp, cancel: &CancellationToken) -> Result<()> {
+        if stamp.identity_with_limit(cancel, self.bytes)? != self.expected {
             return Err(changed_content());
         }
         Ok(())
@@ -68,13 +68,15 @@ impl VerifiedStagingContent {
         self.require(staging)?;
         // The staging handle is writable. The stamp bounds the interval around
         // the full held digest, and cannot stand in for that digest.
-        self.rehash(cancel)?;
+        self.rehash(&self.stamp, cancel)?;
         let outcome = if let Some((source, policy)) = metadata {
             let outcome = crate::file_times::apply(source, &staging.file, policy)?;
-            // Refresh the change stamp after the intentional timestamp write.
-            let refreshed = staging.content_stamp()?;
-            self.require_stamp(staging, &refreshed)?;
-            Some(outcome)
+            if matches!(policy, FileTimePlan::New) {
+                self.require(staging)?;
+                Some(outcome)
+            } else {
+                Some(self.confirm_applied_times(staging, cancel, outcome)?)
+            }
         } else {
             self.require(staging)?;
             None
@@ -87,12 +89,70 @@ impl VerifiedStagingContent {
         }
         Ok(outcome)
     }
+
+    #[cfg(target_os = "linux")]
+    fn confirm_applied_times(
+        &self,
+        staging: &RetainedStaging,
+        cancel: &CancellationToken,
+        outcome: FileTimeOutcome,
+    ) -> Result<FileTimeOutcome> {
+        let refreshed = self.verify_timestamped_content(staging, cancel)?;
+        let outcome = crate::file_times::confirm_after_verification(&staging.file, outcome)?;
+        self.require_stamp(staging, &refreshed)?;
+        Ok(outcome)
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    fn confirm_applied_times(
+        &self,
+        staging: &RetainedStaging,
+        _cancel: &CancellationToken,
+        outcome: FileTimeOutcome,
+    ) -> Result<FileTimeOutcome> {
+        let refreshed = staging.content_stamp()?;
+        self.require_stamp(staging, &refreshed)?;
+        #[cfg(windows)]
+        let mut outcome = outcome;
+        #[cfg(windows)]
+        outcome
+            .scope
+            .push_str(" NTFS can defer access-time updates after the handle closes.");
+        Ok(outcome)
+    }
+
+    #[cfg(target_os = "linux")]
+    fn verify_timestamped_content(
+        &self,
+        staging: &RetainedStaging,
+        cancel: &CancellationToken,
+    ) -> Result<SourceStamp> {
+        // A legitimate timestamp write changes the old stamp. Authenticate
+        // the newly captured object with the full original content digest.
+        let refreshed = staging.content_stamp_after_times()?;
+        self.require_stamp(staging, &refreshed)?;
+        self.rehash(&refreshed, cancel)?;
+        Ok(refreshed)
+    }
 }
 
 impl RetainedStaging {
     fn content_stamp(&self) -> Result<SourceStamp> {
         let file = self.file.try_clone().map_err(io_error)?;
         SourceStamp::capture_open_resolved(&self.path, file)
+    }
+
+    #[cfg(target_os = "linux")]
+    fn content_stamp_after_times(&self) -> Result<SourceStamp> {
+        use rustix::fs::{Mode, OFlags, openat};
+        let file = openat(
+            self.directory.held_file(),
+            self.name.as_os_str(),
+            OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NOATIME,
+            Mode::empty(),
+        )
+        .map_err(io_error)?;
+        SourceStamp::capture_open_resolved(&self.path, std::fs::File::from(file))
     }
 
     /// Retain a previous readback stamp for final verification against the supplied identity.
@@ -126,7 +186,7 @@ impl RetainedStaging {
         cancel: &CancellationToken,
     ) -> Result<VerifiedStagingContent> {
         let content = self.content_from_readback(self.content_stamp()?, expected, proof)?;
-        content.rehash(cancel)?;
+        content.rehash(&content.stamp, cancel)?;
         Ok(content)
     }
 
@@ -165,6 +225,44 @@ impl RetainedStaging {
 }
 
 #[cfg(test)]
+pub(super) fn exercise_standalone_cleanup(root: &Path) {
+    use std::io::Write;
+
+    let mut temporary = tempfile::NamedTempFile::new_in(root).unwrap();
+    temporary.write_all(b"standalone payload").unwrap();
+    let path = temporary.path().to_owned();
+    let staged = RetainedStaging::new_standalone(temporary).unwrap();
+    let cancel = CancellationToken::new();
+    let expected = crate::files::identity(&path, &cancel).unwrap();
+    cancel.cancel();
+    assert_eq!(
+        staged
+            .verify_content(&expected, None, &cancel)
+            .err()
+            .unwrap()
+            .code,
+        "CANCELLED"
+    );
+    drop(staged);
+    #[cfg(windows)]
+    assert!(!path.exists());
+    #[cfg(not(windows))]
+    assert_eq!(std::fs::read(&path).unwrap(), b"standalone payload");
+
+    let mut temporary = tempfile::NamedTempFile::new_in(root).unwrap();
+    temporary.write_all(b"exact standalone bytes").unwrap();
+    let path = temporary.path().to_owned();
+    let displaced = root.join("moved-standalone");
+    let staged = RetainedStaging::new_standalone(temporary).unwrap();
+    std::fs::rename(&path, &displaced).unwrap();
+    std::fs::write(&path, b"unrelated bytes").unwrap();
+    assert!(staged.revalidate().is_err());
+    drop(staged);
+    assert_eq!(std::fs::read(path).unwrap(), b"unrelated bytes");
+    assert_eq!(std::fs::read(displaced).unwrap(), b"exact standalone bytes");
+}
+
+#[cfg(test)]
 pub(super) fn exercise_final_digest(
     root: &Path,
     parent: &DirectoryStamp,
@@ -180,6 +278,25 @@ pub(super) fn exercise_final_digest(
     let verified = changed
         .verify_content(&expected, Some(proof.clone()), &cancel)
         .unwrap();
+    #[cfg(target_os = "linux")]
+    {
+        changed
+            .file
+            .set_times(std::fs::FileTimes::new().set_accessed(
+                std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000),
+            ))
+            .unwrap();
+        let refreshed = verified
+            .verify_timestamped_content(&changed, &cancel)
+            .unwrap();
+        verified.require_stamp(&changed, &refreshed).unwrap();
+        assert_eq!(
+            crate::file_times::capture(&changed.file)
+                .unwrap()
+                .accessed_ns,
+            "1700000000000000000",
+        );
+    }
     let different = vec![b'!'; expected.bytes.parse::<usize>().unwrap()];
     std::fs::OpenOptions::new()
         .write(true)
@@ -187,6 +304,15 @@ pub(super) fn exercise_final_digest(
         .unwrap()
         .write_all(&different)
         .unwrap();
+    #[cfg(target_os = "linux")]
+    assert_eq!(
+        verified
+            .verify_timestamped_content(&changed, &cancel)
+            .err()
+            .unwrap()
+            .code,
+        "VERIFICATION_FAILED",
+    );
     assert!(crate::files::same_object(changed.path(), &proof).unwrap());
     let output = root.join("changed.mkv");
     assert_eq!(

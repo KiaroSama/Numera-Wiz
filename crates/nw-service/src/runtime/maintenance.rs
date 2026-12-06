@@ -20,6 +20,12 @@ impl Service {
         if self.store.pending_migration()?.is_some() || self.store.pending_media_maintenance()? {
             return Err(busy());
         }
+        if self.engine_recovery_pending() {
+            return Err(DomainError::new(
+                "COMPONENT_UNAVAILABLE",
+                "Restore the configured FFmpeg and ffprobe components and retry owner maintenance",
+            ));
+        }
         Ok(Admission::Ordinary { _lease: lease })
     }
     pub(super) fn command_admission(&self, id: &str) -> Result<Admission<'_>> {

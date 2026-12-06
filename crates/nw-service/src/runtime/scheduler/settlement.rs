@@ -103,6 +103,29 @@ impl Service {
         id: &str,
         recovery: Result<()>,
     ) -> Result<()> {
+        self.retain_cold_publication(id, JoinedKind::MediaV2, recovery)
+    }
+
+    pub(in crate::runtime) fn retain_cold_legacy_publication(
+        &self,
+        id: &str,
+        recovery: Result<()>,
+    ) -> Result<()> {
+        self.retain_cold_publication(
+            id,
+            JoinedKind::Legacy {
+                required_nvidia: false,
+            },
+            recovery,
+        )
+    }
+
+    fn retain_cold_publication(
+        &self,
+        id: &str,
+        kind: JoinedKind,
+        recovery: Result<()>,
+    ) -> Result<()> {
         let error = match recovery {
             Err(error) if retryable(&error) && !process_lifetime_uncertain(&error) => error,
             result => return result,
@@ -112,7 +135,7 @@ impl Service {
             self.pending.fetch_add(1, Ordering::AcqRel);
             Arc::new(JoinedMediaSettlement {
                 id: id.to_owned(),
-                kind: JoinedKind::MediaV2,
+                kind,
                 failure: None,
                 uncertain: false,
                 exact_legacy_plan: None,
@@ -121,10 +144,10 @@ impl Service {
         }) {
             return Err(DomainError::new(
                 "OWNER_BUSY",
-                "Cold mixed publication retry queue is full",
+                "Cold publication retry queue is full",
             ));
         }
-        tracing::warn!(code=%error.code, job_id=%id, "Cold mixed publication remains in settlement");
+        tracing::warn!(code=%error.code, job_id=%id, "Cold publication remains in settlement");
         Ok(())
     }
 
@@ -242,14 +265,6 @@ impl Service {
                     Ok(())
                 })?;
                 return Ok(());
-            }
-            #[cfg(target_os = "linux")]
-            if entry
-                .failure
-                .as_ref()
-                .is_some_and(|error| error.code == "REVIEWED_REPLACEMENT_ROLLED_BACK")
-            {
-                return self.settle_reviewed_replacement_rollback(job);
             }
             return self.reconcile(job);
         }

@@ -117,6 +117,12 @@ the current component fingerprint and cached result. **Refresh** reads the
 declared FFmpeg components and checks a software FFV1 encode/decode round trip.
 In the native app, **Probe NVENC** requires an owner connection and checks
 H.264 and HEVC encoding on the default NVIDIA device using a generated frame.
+On Windows x64, use **Verify H.264 mirror** with the ID of a completed
+strict H.264 NVENC mirror job. Keep its source and published output available.
+The native owner checks the exact device, driver, media bytes, original
+presentation clock and decoded samples. The panel shows the verified job and
+error measurements.
+
 The current view shows the outcomes until the next capability request.
 **Clear cache** removes the selected fingerprint from the owner's memory.
 
@@ -554,6 +560,11 @@ with no audio. Use a new Matroska destination and a registered H.264 High
 Matroska clip of at most 1 MiB with six 192×128 progressive, square-pixel
 BT.709 pictures at 25 fps and no B-frames. The review shows the exact bounds
 for the decoded comparison required before the output can be published.
+
+Choose **Verified NVIDIA mirror** for the same source and output requirements
+on Windows x64 with NVIDIA compute capability 8.9. Enter the full GPU UUID and
+review the export. The selected device encodes at CQP 18. Publication requires
+a decoded comparison of the exact staged output. A failed NVIDIA attempt ends the job.
 
 Enable **Transform the picture** for crop, rotation, horizontal or vertical
 flip and resize. For resize, choose preserve display aspect, square-pixel

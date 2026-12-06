@@ -39,7 +39,14 @@ enum ComputeChoice {
     Auto,
     CpuOnly,
     VerifiedCpu,
+    VerifiedNvidia,
     RequireNvidia,
+}
+
+impl ComputeChoice {
+    fn verified_mirror(self) -> bool {
+        matches!(self, Self::VerifiedCpu | Self::VerifiedNvidia)
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -116,6 +123,7 @@ impl WizApp {
                         (ComputeChoice::Auto, "Automatic"),
                         (ComputeChoice::CpuOnly, "CPU only"),
                         (ComputeChoice::VerifiedCpu, "Verified CPU mirror"),
+                        (ComputeChoice::VerifiedNvidia, "Verified NVIDIA mirror"),
                         (ComputeChoice::RequireNvidia, "Require NVIDIA"),
                     ] {
                         changed |= ui
@@ -124,7 +132,7 @@ impl WizApp {
                     }
                 });
                 let nvidia = self.avc_export.compute == ComputeChoice::RequireNvidia;
-                let verified = self.avc_export.compute == ComputeChoice::VerifiedCpu;
+                let verified = self.avc_export.compute.verified_mirror();
                 if !nvidia && !verified {
                     ui.horizontal_wrapped(|ui| {
                         changed |= ui
@@ -160,7 +168,13 @@ impl WizApp {
                     });
                 if verified {
                     let h264 = pictures.iter().any(|picture| picture.index == *chosen && picture.codec == "h264");
-                    review = verified_quality::review_button(ui, h264 && container == Some(Container::Matroska));
+                    let mut enabled = h264 && container == Some(Container::Matroska);
+                    if self.avc_export.compute == ComputeChoice::VerifiedNvidia {
+                        changed |= verified_quality::device_field(ui, &mut self.avc_export.nvidia_uuid);
+                        ui.small("Requires Windows x64 and NVIDIA compute capability 8.9.");
+                        enabled &= NvidiaDeviceId::parse(&self.avc_export.nvidia_uuid).is_ok();
+                    }
+                    review = verified_quality::review_button(ui, enabled);
                     return;
                 }
                 if nvidia {
@@ -215,14 +229,7 @@ impl WizApp {
                             })
                         }
                     };
-                    ui.horizontal_wrapped(|ui| {
-                        let label = ui.label("NVIDIA GPU UUID");
-                        let field = ui.add(
-                            egui::TextEdit::singleline(&mut self.avc_export.nvidia_uuid)
-                                .char_limit(40),
-                        );
-                        changed |= field.labelled_by(label.id).changed();
-                    });
+                    changed |= verified_quality::device_field(ui, &mut self.avc_export.nvidia_uuid);
                     if profile != Some(NvencProfile::H264NvencCqp18CudaTranspose) {
                         changed |= ui
                             .checkbox(&mut self.avc_export.nvidia_mirror, "Mirror horizontally")
@@ -405,10 +412,22 @@ impl WizApp {
         selected_nvidia: Option<(NvidiaDeviceId, NvencProfile)>,
         ctx: &egui::Context,
     ) {
-        if self.avc_export.compute == ComputeChoice::VerifiedCpu {
+        if self.avc_export.compute.verified_mirror() {
+            let device = if self.avc_export.compute == ComputeChoice::VerifiedNvidia {
+                match NvidiaDeviceId::parse(&self.avc_export.nvidia_uuid) {
+                    Ok(device) => Some(device),
+                    Err(error) => {
+                        self.error = Some(error.message);
+                        return;
+                    }
+                }
+            } else {
+                None
+            };
             let settings = verified_quality::settings(
                 self.avc_export.picture.expect("Registered picture stream"),
                 container,
+                device,
             );
             self.request_encode_review(source, settings, ctx);
             return;
@@ -443,7 +462,9 @@ impl WizApp {
             compute: match self.avc_export.compute {
                 ComputeChoice::Auto => None,
                 ComputeChoice::CpuOnly => Some(ComputePolicy::CpuOnly {}),
-                ComputeChoice::RequireNvidia | ComputeChoice::VerifiedCpu => None,
+                ComputeChoice::RequireNvidia
+                | ComputeChoice::VerifiedCpu
+                | ComputeChoice::VerifiedNvidia => None,
             },
         };
         if let Some((device, profile)) = selected_nvidia {

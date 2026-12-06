@@ -27,6 +27,7 @@ mod track_append;
 mod video_retime;
 mod video_signaling;
 mod wave_cues;
+pub use avc_export::verified_quality::expected_verified_gpu_mirror_stages;
 pub use intake::parse_probe;
 use intake::registered_object;
 pub use media::execution::{MediaExecutionRequest, MediaObserver};
@@ -57,8 +58,9 @@ use publication::{
     OutputDestination, PublicationStaging, VerifiedOutput, prepare_owned_staging, publish_output,
 };
 pub use publication::{
-    ReviewedReplacementFencer, expected_file_time_stage, output_parent_stamp,
-    revalidate_plan_output, with_reviewed_replacement_fence,
+    ReviewedReplacementFencer, ReviewedReplacementRollbackRecorder, expected_file_time_stage,
+    output_parent_stamp, revalidate_plan_output, with_reviewed_replacement_fence,
+    with_reviewed_replacement_rollback,
 };
 use std::{future::Future, path::PathBuf, pin::Pin, sync::Arc};
 pub use subtitle_burn::expected_native_encode_argv;

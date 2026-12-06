@@ -260,7 +260,33 @@ pub(super) fn a_generation_switch_preserves_the_same_store_identity_key_and_rece
     assert_eq!(refused.unwrap_err().code, "STORE_ACTIVATION_INVALID");
     assert!(!observed_non_initialization);
     drop(lease);
+    assert_foreign_selected_generation_is_unchanged(&root, &generation, &target);
     exercise_initialization_read_ownership();
+}
+
+fn assert_foreign_selected_generation_is_unchanged(root: &Path, legacy: &Path, target: &Path) {
+    let foreign = root.join("foreign-fixture");
+    let store = Store::open(&foreign).unwrap();
+    store
+        .put(
+            "profile/foreign",
+            &serde_json::json!({
+                "id":"foreign","name":"foreign","principal":"foreign","revision":1,
+                "enabled":true,"commands":[],"objects":[],"read_roots":[],"write_roots":[]
+            }),
+        )
+        .unwrap();
+    drop(store);
+    let selected = target.join("store.redb");
+    std::fs::copy(foreign.join("store.redb"), &selected).unwrap();
+    let before = std::fs::read(&selected).unwrap();
+    let lease = RootLease::acquire(root).unwrap();
+    assert_eq!(
+        Store::open_selected(&lease).err().unwrap().code,
+        "OWNER_IDENTITY_CONFLICT"
+    );
+    assert_eq!(std::fs::read(&selected).unwrap(), before);
+    assert_eq!(RootLock::acquire(legacy).err().unwrap().code, "OWNER_BUSY");
 }
 
 fn exercise_initialization_read_ownership() {

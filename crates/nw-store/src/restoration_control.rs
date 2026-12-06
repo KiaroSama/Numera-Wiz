@@ -626,6 +626,7 @@ fn validate_changed_business(
         "cancel" => crate::records::legacy_cancel::validate_changed(table, key, raw)?,
         "publication" => {
             use crate::records::legacy_reservation::{self, Row};
+            crate::records::legacy_rollback::reject_restored_rollback(raw)?;
             let publication = match legacy_reservation::decode_row(raw)? {
                 Row::Reserved(reservation) => {
                     return reservation.validate_pending(table, key);

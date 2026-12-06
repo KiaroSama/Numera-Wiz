@@ -282,6 +282,7 @@ impl Engine {
             cpu_round_trip: Observation::Unknown,
             hardware: Observation::Unknown,
             nvenc: None,
+            h264_mirror_receipt: None,
         }
     }
 

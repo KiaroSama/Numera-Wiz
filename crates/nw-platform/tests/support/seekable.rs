@@ -4,7 +4,7 @@ use nw_platform::{files, process::*};
 use sha2::{Digest, Sha256};
 use std::{
     fs,
-    io::{Seek, SeekFrom},
+    io::{Read, Seek, SeekFrom, Write},
     os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
     path::Path,
     sync::{
@@ -176,27 +176,39 @@ pub(super) async fn cases(program: &Path) {
     let program = files::source_path(program).unwrap();
     let executable_sha256 = Sha256::digest(fs::read(&program).unwrap()).into();
     quarantined_launch_closes_without_a_child(&program, executable_sha256).await;
-    for completion in [
-        Completion::Normal,
-        Completion::Cancelled,
-        Completion::Dropped,
+    for (completion, exclusive_snapshot) in [
+        (Completion::Normal, false),
+        (Completion::Normal, true),
+        (Completion::Cancelled, false),
+        (Completion::Dropped, false),
     ] {
         let root = tempfile::tempdir().unwrap();
         let root = fs::canonicalize(root.path()).unwrap();
         let path = root.join("held-input");
         let ready = root.join("ready");
         let release = root.join("release");
-        fs::write(&path, INPUT).unwrap();
-        let mut source = fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .open(&path)
-            .unwrap();
+        let mut source = if exclusive_snapshot {
+            let mut snapshot = tempfile::tempfile_in(&root).unwrap();
+            snapshot.write_all(INPUT).unwrap();
+            snapshot.sync_all().unwrap();
+            snapshot
+        } else {
+            fs::write(&path, INPUT).unwrap();
+            fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(&path)
+                .unwrap()
+        };
+        let mut snapshot_witness = exclusive_snapshot.then(|| source.try_clone().unwrap());
         source.seek(SeekFrom::Start(2)).unwrap();
 
         let state = Arc::new(AtomicUsize::new(1));
         let witness = Arc::new(Mutex::new(None));
-        let compute = if cfg!(target_arch = "x86_64") && completion == Completion::Normal {
+        let compute = if cfg!(target_arch = "x86_64")
+            && completion == Completion::Normal
+            && !exclusive_snapshot
+        {
             Some(ComputeEnvironment::nvidia(GPU).unwrap())
         } else {
             None
@@ -227,18 +239,26 @@ pub(super) async fn cases(program: &Path) {
         let policy = SessionPolicy::byte_fixture()
             .with_stage_deadline(DeadlinePolicy::Finite { seconds: 12 })
             .unwrap();
-        let session = MediaProcessSession::spawn_seekable(
-            source,
-            spec,
-            stdout,
-            policy,
-            Box::new(Charge {
-                state: state.clone(),
-                witness: witness.clone(),
-            }),
-            CancellationToken::new(),
-        )
-        .await
+        let charge = Box::new(Charge {
+            state: state.clone(),
+            witness: witness.clone(),
+        });
+        let cancel = CancellationToken::new();
+        let session = if exclusive_snapshot {
+            let parent = Arc::new(files::DirectoryStamp::capture_resolved(&root).unwrap());
+            MediaProcessSession::spawn_seekable_readback(
+                source,
+                vec![parent],
+                spec,
+                stdout,
+                policy,
+                charge,
+                cancel,
+            )
+            .await
+        } else {
+            MediaProcessSession::spawn_seekable(source, spec, stdout, policy, charge, cancel).await
+        }
         .unwrap_or_else(|failure| panic!("held spawn: {}", failure.cause));
 
         let process = ProcessWitness::open(observe_id(&ready).await);
@@ -296,6 +316,13 @@ pub(super) async fn cases(program: &Path) {
         );
         assert_eq!(state.load(Ordering::Acquire), 0);
         assert_eq!(session_registry_status().admitted(), 0);
-        assert_eq!(fs::read(&path).unwrap(), INPUT);
+        if let Some(mut file) = snapshot_witness.take() {
+            file.rewind().unwrap();
+            let mut actual = Vec::new();
+            file.read_to_end(&mut actual).unwrap();
+            assert_eq!(actual, INPUT);
+        } else {
+            assert_eq!(fs::read(&path).unwrap(), INPUT);
+        }
     }
 }

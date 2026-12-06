@@ -209,10 +209,13 @@ impl Service {
         }
         if write
             && !canonical.starts_with(self.root.join("exports"))
-            && self
-                .code_roots
-                .iter()
-                .any(|root| canonical.starts_with(root))
+            && (canonical.starts_with(&self.application_code_root)
+                || self.engine.get().is_some_and(|configured| {
+                    configured
+                        .code_roots
+                        .iter()
+                        .any(|root| canonical.starts_with(root))
+                }))
         {
             return Err(DomainError::new(
                 "PATH_DENIED",

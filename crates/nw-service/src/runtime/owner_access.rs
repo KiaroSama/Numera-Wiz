@@ -157,12 +157,15 @@ impl Service {
         Ok(())
     }
     pub(super) fn engine(&self) -> Result<&Engine> {
-        self.engine.as_ref().ok_or_else(|| {
-            DomainError::new(
-                "COMPONENT_UNAVAILABLE",
-                "No admitted FFmpeg/ffprobe component profile is installed",
-            )
-        })
+        self.engine
+            .get()
+            .map(|configured| &configured.engine)
+            .ok_or_else(|| {
+                DomainError::new(
+                    "COMPONENT_UNAVAILABLE",
+                    "No admitted FFmpeg/ffprobe component profile is installed",
+                )
+            })
     }
     pub fn authenticate(&self, token: &str) -> Result<Context> {
         self.authenticate_at(token, None, true)

@@ -247,7 +247,31 @@ async fn supervise(
         }
         joined = &mut callback => {
             match worker_result(joined) {
-                Ok(()) => native.await,
+                Ok(()) => {
+                    tokio::select! {
+                        biased;
+                        due = &mut stopping => {
+                            cancel.cancel();
+                            let outcome = native.await;
+                            if outcome.as_ref().is_err_and(process_lifetime_uncertain) {
+                                return outcome;
+                            }
+                            Err(due)
+                        }
+                        outcome = &mut native => {
+                            if outcome.as_ref().is_err_and(process_lifetime_uncertain) {
+                                return outcome;
+                            }
+                            if cancel.is_cancelled() {
+                                return Err(cancelled());
+                            }
+                            if Instant::now() >= stop {
+                                return Err(timed_out());
+                            }
+                            outcome
+                        }
+                    }
+                }
                 Err(error) => {
                     if cancel.is_cancelled() {
                         let outcome = native.await;
@@ -263,6 +287,60 @@ async fn supervise(
 }
 
 #[cfg(test)]
+async fn exercise_worker_first_cutoff(uncertain: bool) {
+    let worker = tokio::spawn(async { Ok(()) });
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while !worker.is_finished() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("The controlled progress worker must finish before the cutoff starts");
+    let cancel = CancellationToken::new();
+    let native_token = cancel.clone();
+    let native = async move {
+        native_token.cancelled().await;
+        if uncertain {
+            Err(DomainError::new(
+                "TREE_SETTLEMENT_UNCERTAIN",
+                "Controlled native closure uncertainty",
+            ))
+        } else {
+            Ok(RunOutput {
+                stdout: Vec::new(),
+                stderr_tail: String::new(),
+                exit_code: Some(0),
+                diagnostic_bytes: 0,
+            })
+        }
+    };
+    let context = Context::default();
+    let result = tokio::time::timeout(
+        Duration::from_secs(2),
+        supervise(
+            native,
+            worker,
+            Instant::now() + Duration::from_millis(100),
+            cancel,
+            context.clone(),
+            None,
+        ),
+    )
+    .await
+    .expect("Worker-first completion retains the original render cutoff")
+    .unwrap_err();
+    assert_eq!(
+        result.code,
+        if uncertain {
+            "TREE_SETTLEMENT_UNCERTAIN"
+        } else {
+            "PROCESS_TIMEOUT"
+        }
+    );
+    assert!(context.lock().unwrap().is_none());
+}
+
+#[cfg(test)]
 pub(super) fn exercise_late_queued_progress() {
     use crate::budget::ProcessBudget;
     use tokio::sync::oneshot;
@@ -272,6 +350,9 @@ pub(super) fn exercise_late_queued_progress() {
         .build()
         .unwrap()
         .block_on(async {
+            for uncertain in [false, true] {
+                exercise_worker_first_cutoff(uncertain).await;
+            }
             let cancel = CancellationToken::new();
             let budget = ProcessBudget::default();
             let ticket = budget.acquire(&cancel).await.unwrap();

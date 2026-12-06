@@ -84,7 +84,11 @@ fn exercise(ready: &Path, release: &Path, extended: bool) -> std::io::Result<()>
 }
 
 fn wait_release(release: &Path) -> std::io::Result<()> {
-    let stop = Instant::now() + Duration::from_secs(10);
+    wait_release_bounded(release, Duration::from_secs(10))
+}
+
+fn wait_release_bounded(release: &Path, duration: Duration) -> std::io::Result<()> {
+    let stop = Instant::now() + duration;
     while !release.try_exists()? {
         if Instant::now() >= stop {
             return Err(std::io::Error::new(
@@ -117,13 +121,19 @@ fn direct_leader(
     ready: &Path,
     primary_release: &Path,
     descendant_release: &str,
+    deadline_case: bool,
 ) -> std::io::Result<()> {
     observe_input()?;
     nw_platform::process::prevent_stdio_inheritance()
         .map_err(|error| std::io::Error::other(error.to_string()))?;
     // A descendant with no inherited output readers still belongs to the Job.
+    let mode = if deadline_case {
+        "direct-progress-descendant-deadline"
+    } else {
+        "direct-progress-descendant"
+    };
     let descendant = Command::new(std::env::current_exe()?)
-        .args(["direct-progress-descendant", descendant_release])
+        .args([mode, descendant_release])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -147,11 +157,25 @@ fn direct_leader(
 
 pub(super) fn direct_progress(args: &[String]) -> ExitCode {
     let result = match args {
-        [_, mode, ready, primary, descendant] if mode == "direct-held-progress" => {
-            direct_leader(Path::new(ready), Path::new(primary), descendant)
+        [_, mode, ready, primary, descendant]
+            if matches!(
+                mode.as_str(),
+                "direct-held-progress" | "direct-held-progress-deadline"
+            ) =>
+        {
+            direct_leader(
+                Path::new(ready),
+                Path::new(primary),
+                descendant,
+                mode == "direct-held-progress-deadline",
+            )
         }
         [_, mode, release] if mode == "direct-progress-descendant" => {
             wait_release(Path::new(release))
+        }
+        [_, mode, release] if mode == "direct-progress-descendant-deadline" => {
+            // Remain alive beyond the supervisor's entire deadline/cleanup budget.
+            wait_release_bounded(Path::new(release), Duration::from_secs(30))
         }
         _ => return ExitCode::FAILURE,
     };

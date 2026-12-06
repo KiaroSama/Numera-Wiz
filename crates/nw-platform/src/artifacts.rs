@@ -12,10 +12,11 @@ use tokio_util::sync::CancellationToken;
 
 const MAX_ARTIFACT_BYTES: u64 = 256 * 1024 * 1024 * 1024;
 const TRANSFER_TIMEOUT: Duration = Duration::from_secs(120);
-const RECOVERY_BYTES_PER_SECOND: u64 = 16 * 1024 * 1024;
+const VERIFICATION_BYTES_PER_SECOND: u64 = 16 * 1024 * 1024;
+const TRANSFER_DEADLINE_MESSAGE: &str = "Artifact transfer exceeded its 120 second deadline";
 
-fn recovery_timeout(bytes: u64) -> Duration {
-    TRANSFER_TIMEOUT + Duration::from_secs(bytes.div_ceil(RECOVERY_BYTES_PER_SECOND))
+fn verification_timeout(bytes: u64) -> Duration {
+    TRANSFER_TIMEOUT + Duration::from_secs(bytes.div_ceil(VERIFICATION_BYTES_PER_SECOND))
 }
 
 fn changed() -> DomainError {
@@ -79,14 +80,14 @@ impl VerifiedArtifact {
             let name = output.file_name().ok_or_else(changed)?;
             (
                 parent.open_child_source(name).map_err(|_| changed())?,
-                recovery_timeout(bytes),
+                verification_timeout(bytes),
                 "Publication recovery exceeded its artifact verification deadline",
             )
         } else {
             (
                 SourceStamp::capture_resolved(output).map_err(|_| changed())?,
                 TRANSFER_TIMEOUT,
-                "Artifact transfer exceeded its 120 second deadline",
+                TRANSFER_DEADLINE_MESSAGE,
             )
         };
         let proof = SourceStamp::capture_resolved(proof_path).map_err(|_| changed())?;
@@ -173,9 +174,13 @@ impl ArtifactReader {
         cancel: CancellationToken,
     ) -> Result<Self> {
         let mut source = VerifiedArtifact::capture(identity, proof_path, cancel, None)?;
+        source.deadline = Instant::now() + verification_timeout(source.bytes);
+        source.deadline_message = "Artifact opening exceeded its verification deadline";
         let parent = proof_path.parent().ok_or_else(changed)?;
         let mut index = tempfile::NamedTempFile::new_in(parent).map_err(files::io_error)?;
         source.verify_bytes(&identity.sha256, Some(index.as_file_mut()))?;
+        source.deadline = Instant::now() + TRANSFER_TIMEOUT;
+        source.deadline_message = TRANSFER_DEADLINE_MESSAGE;
         Ok(Self { source, index })
     }
 
@@ -268,10 +273,10 @@ mod tests {
             VerifiedArtifact::verify_recovery(&identity, &proof, &parent, cancel.clone()).unwrap();
         assert_eq!(recovery.bytes(), expected.len() as u64);
         assert!(
-            recovery_timeout(100 * 1024 * 1024 * 1024) > Duration::from_secs(60 * 60),
+            verification_timeout(100 * 1024 * 1024 * 1024) > Duration::from_secs(60 * 60),
             "An admitted large recovery gets its own bounded allowance"
         );
-        assert!(recovery_timeout(MAX_ARTIFACT_BYTES) < Duration::from_secs(5 * 60 * 60));
+        assert!(verification_timeout(MAX_ARTIFACT_BYTES) < Duration::from_secs(5 * 60 * 60));
         recovery.check().unwrap();
         let wrong_identity = FileIdentity {
             sha256: "0".repeat(64),
@@ -279,7 +284,11 @@ mod tests {
         };
         let wrong = VerifiedArtifact::verify_recovery(&wrong_identity, &proof, &parent, cancel);
         assert_eq!(wrong.err().unwrap().code, "ARTIFACT_CHANGED");
+        let opened_at = Instant::now();
         let mut reader = ArtifactReader::open(&identity, &proof, CancellationToken::new()).unwrap();
+        assert_eq!(reader.source.deadline_message, TRANSFER_DEADLINE_MESSAGE);
+        assert!(reader.source.deadline >= opened_at + TRANSFER_TIMEOUT);
+        assert!(reader.source.deadline <= Instant::now() + TRANSFER_TIMEOUT);
         for (offset, length) in [
             (0, 1),
             (ARTIFACT_CHUNK_BYTES - 7, 31),

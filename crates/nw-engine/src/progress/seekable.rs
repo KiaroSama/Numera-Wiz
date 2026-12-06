@@ -117,7 +117,7 @@ pub(crate) async fn run(
         }
         settled.output
     };
-    observe_process(parser, owned_cancel.clone(), process, observer).await
+    observe_process(parser, owned_cancel.clone(), process, observer, false).await
 }
 
 // The coordination namespace has a bounded initialization wait of five seconds.

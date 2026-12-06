@@ -184,6 +184,24 @@ impl SourceInspection {
         inspection.revalidate()?;
         Ok(inspection)
     }
+    pub(super) fn open_selected(self, expected_root: &str) -> Result<redb::Database> {
+        if self.root_id != expected_root {
+            return Err(DomainError::new(
+                "OWNER_IDENTITY_CONFLICT",
+                "Selected generation root differs",
+            ));
+        }
+        let file = nw_platform::generation_restoration::open_existing_control_file(
+            &self.path.join("store.redb"),
+            &self.stamp.object_identity()?,
+        )?;
+        self.revalidate()?;
+        redb::Database::builder()
+            .set_cache_size(8 * 1024 * 1024)
+            .create_with_backend(redb::backends::FileBackend::new(file))
+            .map_err(versions::database_error)
+    }
+
     pub(crate) fn observed(&self) -> (&str, &Path) {
         (&self.root_id, &self.snapshot)
     }

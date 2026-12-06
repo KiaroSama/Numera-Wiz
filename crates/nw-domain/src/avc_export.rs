@@ -1,5 +1,6 @@
 //! Reviewable video export settings and typed encoder profiles.
 mod native_profile;
+mod verified_mirror;
 
 use crate::{DomainError, Result, time::Rational};
 pub use native_profile::NativeNvencProfile;
@@ -86,6 +87,10 @@ pub enum ComputePolicy {
     CpuVerified {
         objective: VerifiedQualityObjective,
     },
+    GpuVerified {
+        objective: VerifiedQualityObjective,
+        device: NvidiaDeviceId,
+    },
     GpuRequired {
         device: NvidiaDeviceId,
         stages: GpuStages,
@@ -93,7 +98,7 @@ pub enum ComputePolicy {
     },
 }
 
-/// An explicit decoded-picture requirement with its own fixed CPU encoder settings.
+/// An explicit decoded-picture requirement with fixed encoder settings.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub enum VerifiedQualityObjective {
     #[serde(rename = "h264_sdr_mirror_v1")]
@@ -459,7 +464,10 @@ pub enum Audio {
 impl Encode {
     pub fn required_gpu(&self) -> Option<&NvidiaDeviceId> {
         match &self.compute {
-            Some(ComputePolicy::GpuRequired { device, .. }) => Some(device),
+            Some(
+                ComputePolicy::GpuRequired { device, .. }
+                | ComputePolicy::GpuVerified { device, .. },
+            ) => Some(device),
             _ => None,
         }
     }
@@ -467,6 +475,7 @@ impl Encode {
     pub fn nvenc_profile(&self) -> Option<NvencProfile> {
         match &self.compute {
             Some(ComputePolicy::GpuRequired { profile, .. }) => Some(*profile),
+            Some(ComputePolicy::GpuVerified { .. }) => Some(NvencProfile::H264NvencCqp18),
             _ => None,
         }
     }
@@ -525,41 +534,9 @@ impl Encode {
         Ok(())
     }
 
-    pub fn verified_quality(&self) -> bool {
-        matches!(
-            &self.compute,
-            Some(ComputePolicy::CpuVerified {
-                objective: VerifiedQualityObjective::H264SdrMirrorV1,
-            })
-        )
-    }
-
     pub fn validate(&self) -> Result<()> {
         if self.verified_quality() {
-            let mirror_only = self.picture.is_some_and(|picture| {
-                picture.flip_horizontal
-                    && !picture.flip_vertical
-                    && picture.rotation == Rotation::None
-                    && picture.crop.is_none()
-                    && picture.resize.is_none()
-                    && picture.look.is_none()
-            });
-            return if self.codec == VideoCodec::H264
-                && self.container == Container::Matroska
-                && self.preset == Preset::Balanced
-                && matches!(self.audio, Audio::Drop {})
-                && mirror_only
-                && self.crf.is_none()
-                && self.quantizer.is_none()
-                && self.bitrate.is_none()
-            {
-                Ok(())
-            } else {
-                Err(DomainError::new(
-                    "VALIDATION_ERROR",
-                    "Verified CPU mirror requires H.264 Matroska, the balanced preset, horizontal mirror only, no audio and no manual rate settings",
-                ).field("settings.compute.objective"))
-            };
+            return self.validate_verified_mirror();
         }
         if let Some(ComputePolicy::GpuRequired {
             device,

@@ -86,6 +86,7 @@ idempotency key. The result lists fresh destination IDs in source order.
 | `media compare-audio --asset ID --stream INDEX --stream INDEX` | Compare two to sixteen original audio tracks for matching decoded samples and formats. |
 | `media capabilities refresh --force` | Read advertised formats, codecs and filters and check a CPU FFV1 round trip. |
 | `media capabilities refresh --devices` | Also check H.264 and HEVC NVENC on the default NVIDIA device with owner authority. |
+| `media capabilities refresh --h264-mirror-job JOB_ID` | Verify a completed strict H.264 NVENC mirror on the exact selected Ada device and return a receipt. |
 | `media capabilities clear --fingerprint SHA` | Clear the matching component report from owner memory. |
 | `chapters inspect --asset ID` | Read exact chapter ticks, time bases and tags from the registered probe. |
 | `chapters wave-cues --asset ID` | Read original RIFF or RF64 cue sample offsets, recorded region lengths and labels. |
@@ -186,6 +187,15 @@ lost response. Changed content returns IDEMPOTENCY_CONFLICT. These commands
 never silently allocate a new mutation scope during a retry.
 
 ## Engine capability reports
+
+On Windows x64, the local owner can request an exact observation with
+`media capabilities refresh --h264-mirror-job JOB_ID`. Use a completed
+`h264_nvenc_cqp18` horizontal mirror job with the six-picture SDR source
+described under Verified CPU mirror. Keep its original source and published
+output available. The request checks the retained native closure, source and
+artifact, driver, device and component identities, presentation clock and
+decoded samples. It returns `h264_mirror_receipt` with the observed job and
+measurement. Request a fresh observation each time you need it.
 
 Use `media capabilities refresh` to populate the owner process cache. The
 fingerprint incorporates the operating system, architecture and both executable
@@ -1053,8 +1063,8 @@ Delegated callers need explicit `timeline.render` permission and Project Read;
 Project Edit does not follow from this command. A returned frame/sample count is
 a declared contract, not evidence that a file has been rendered or decoded.
 
-To request execution in the development media generation, retain the exact
-review JSON in a UTF-8 file of at most 128KiB, then use:
+To request execution in the development media generation, save the exact
+review response's `result` object in a UTF-8 file of at most 128 KiB, then run:
 
 ```console
 numera-wiz jobs submit-media --plan-file review.json --replay-scope <issued-scope> --idempotency-key render-1 --request-id render-1
@@ -1315,6 +1325,13 @@ Set `container` to `matroska`, `preset` to `balanced`, `audio` to
 to `{"mode":"cpu_verified","objective":"h264_sdr_mirror_v1"}`. Omit
 `crf`, `quantizer`, and `bitrate`. The review fixes CRF 18 and checks
 the selected picture's clock, signaling and decoded fidelity before publication.
+
+For **Verified NVIDIA mirror**, use the same source and output settings with
+`"mode":"gpu_verified"` and the full NVIDIA GPU UUID in `compute.device`.
+Keep `"objective":"h264_sdr_mirror_v1"`. Review the exact Ada device and bounded
+CQP 18 export before submitting. Publication requires the decoded clock,
+signaling and mirror comparison on the exact staged output. This mode requires
+Windows x64 and NVIDIA compute capability 8.9. A failed NVIDIA attempt ends the job.
 
 For a strict NVIDIA HEVC Main 8-bit export, use a progressive, square-pixel
 8-bit H.264 source (64 × 64 through 1920 × 1080, limited-range BT.709) and a

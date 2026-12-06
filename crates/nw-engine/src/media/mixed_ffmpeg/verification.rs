@@ -286,7 +286,7 @@ impl Engine {
                 &candidate,
                 settings,
                 [video_frames, audio_samples],
-                captions.is_some(),
+                captions.map(|captions| captions.cue_count),
                 remaining,
                 &cancel,
             )
@@ -378,12 +378,12 @@ impl Engine {
         source: &SourceStamp,
         settings: &nw_domain::media::MediaSettings,
         [frames, samples]: [u64; 2],
-        has_captions: bool,
+        cue_count: Option<usize>,
         remaining: impl Fn() -> Result<Duration>,
         cancel: &CancellationToken,
     ) -> Result<()> {
         let input = admission::from_file(source.try_clone_file()?, cancel)?;
-        let entries = if has_captions {
+        let entries = if cue_count.is_some() {
             "frame=stream_index,pts,nb_samples:subtitle="
         } else {
             "frame=stream_index,pts,nb_samples"
@@ -405,9 +405,21 @@ impl Engine {
         .to_vec();
         args.extend(input.options());
         args.extend(["-i", "fd:"].map(String::from));
+        // The compact writer can emit empty subtitle records. The previously
+        // verified muxed cue count bounds their expansion independently.
+        let blank_subtitle_rows = cue_count.map_or(0, |count| 2 * count as u64 + 1);
+        let budget = ClockRows {
+            video_frames: frames,
+            audio_samples: samples,
+            blank_subtitle_rows,
+        };
+        let stdout_bytes = budget.stdout_bytes()?;
         let received = Arc::new(Mutex::new(ClockFacts {
-            allow_empty_rows: has_captions,
-            ..Default::default()
+            row: Vec::new(),
+            frames: 0,
+            samples: 0,
+            blank_subtitle_rows: 0,
+            budget,
         }));
         let consumer = Arc::clone(&received);
         let rate = settings.frame_rate;
@@ -429,7 +441,7 @@ impl Engine {
             deadline,
             input.file,
             process::StreamLimits {
-                stdout_bytes: 16 * 1024 * 1024,
+                stdout_bytes,
                 stderr_bytes: 4096,
             },
             consume,
@@ -622,12 +634,35 @@ impl Engine {
     }
 }
 
-#[derive(Default)]
+const MAX_CLOCK_ROW_BYTES: usize = 96;
+
+#[derive(Clone, Copy)]
+struct ClockRows {
+    video_frames: u64,
+    audio_samples: u64,
+    blank_subtitle_rows: u64,
+}
+
+impl ClockRows {
+    fn stdout_bytes(self) -> Result<u64> {
+        // Each positive PCM row adds at least one sample frame. Admission
+        // limits duration to 600 seconds, so even that expansion fits the
+        // existing verified-stream cap.
+        self.video_frames
+            .checked_add(self.audio_samples)
+            .and_then(|rows| rows.checked_add(self.blank_subtitle_rows))
+            .and_then(|rows| rows.checked_mul(MAX_CLOCK_ROW_BYTES as u64 + 1))
+            .filter(|bytes| (1..=process::MAX_VERIFIED_STREAM_BYTES).contains(bytes))
+            .ok_or_else(|| invalid("Mixed clock output exceeds its admitted row budget"))
+    }
+}
+
 struct ClockFacts {
     row: Vec<u8>,
     frames: u64,
     samples: u64,
-    allow_empty_rows: bool,
+    blank_subtitle_rows: u64,
+    budget: ClockRows,
 }
 
 impl ClockFacts {
@@ -640,7 +675,7 @@ impl ClockFacts {
         while !chunk.is_empty() {
             let end = chunk.iter().position(|byte| *byte == b'\n');
             let count = end.unwrap_or(chunk.len());
-            if self.row.len() + count > 96 {
+            if self.row.len() + count > MAX_CLOCK_ROW_BYTES {
                 return Err(invalid("Mixed decoded clock row exceeds its finite format"));
             }
             self.row.extend_from_slice(&chunk[..count]);
@@ -659,9 +694,12 @@ impl ClockFacts {
                     .ok_or_else(|| invalid("Mixed clock row lacks a valid counter"))
             };
             match fields.as_slice() {
-                [""] if self.allow_empty_rows => {}
+                [""] if self.blank_subtitle_rows < self.budget.blank_subtitle_rows => {
+                    self.blank_subtitle_rows += 1;
+                }
                 ["stream_index=0", pts]
-                    if u128::from(value(pts, "pts=")?) == rounded(self.frames, video_clock) =>
+                    if self.frames < self.budget.video_frames
+                        && u128::from(value(pts, "pts=")?) == rounded(self.frames, video_clock) =>
                 {
                     self.frames += 1;
                 }
@@ -672,7 +710,7 @@ impl ClockFacts {
                     self.samples = self
                         .samples
                         .checked_add(samples)
-                        .filter(|_| samples > 0)
+                        .filter(|total| samples > 0 && *total <= self.budget.audio_samples)
                         .ok_or_else(|| {
                             invalid("Mixed PCM clock contains an invalid sample count")
                         })?;

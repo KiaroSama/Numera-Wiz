@@ -313,6 +313,43 @@ pub(in crate::runtime) async fn held_source_current_grants() {
         "source":{"kind":"registered","asset_id":delayed.id,"stream_index":7},"source_clock":"asset_relative",
         "source_range":{"start":{"num":"1","den":"2"},"end":{"num":"3","den":"2"}},
         "sequence_start":{"num":"2","den":"1"},"collision":"reject"});
+    let mut unresolved = delayed.clone();
+    unresolved.id = Uuid::new_v4().to_string();
+    unresolved
+        .probe
+        .stream_details
+        .get_mut(&7)
+        .unwrap()
+        .as_object_mut()
+        .unwrap()
+        .remove("duration_ts");
+    unresolved
+        .probe
+        .stream_details
+        .get_mut(&8)
+        .unwrap()
+        .as_object_mut()
+        .unwrap()
+        .remove("start_pts");
+    service
+        .store
+        .put(&format!("asset/{}", unresolved.id), &unresolved)
+        .unwrap();
+    let mut unknown_axis = delayed_params.clone();
+    unknown_axis["source"]["asset_id"] = json!(unresolved.id);
+    let refused = write(
+        &service,
+        &actor,
+        &scope,
+        Some((project, "6")),
+        "clips.place",
+        "unobserved-relative-clock",
+        unknown_axis,
+    )
+    .await;
+    assert!(refused.receipt_id.is_none());
+    failed(refused, "UNSUPPORTED_SOURCE_CLOCK");
+
     let mut before_picture = delayed_params.clone();
     before_picture["source_range"]["start"] = json!({"num":"0","den":"1"});
     failed(

@@ -31,7 +31,10 @@ fn main() -> std::process::ExitCode {
     if args.get(1).is_some_and(|mode| {
         matches!(
             mode.as_str(),
-            "direct-held-progress" | "direct-progress-descendant"
+            "direct-held-progress"
+                | "direct-held-progress-deadline"
+                | "direct-progress-descendant"
+                | "direct-progress-descendant-deadline"
         )
     }) {
         return held::direct_progress(&args);

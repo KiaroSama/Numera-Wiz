@@ -2,6 +2,36 @@
 use super::*;
 
 impl Engine {
+    async fn verify_held_preview_extents(
+        &self,
+        mut staged: Vec<StagedMixedInput>,
+        audio_extents: Vec<AudioExtent>,
+        remaining: impl Fn() -> Result<Duration>,
+        cancel: &CancellationToken,
+    ) -> Result<Vec<StagedMixedInput>> {
+        if audio_extents.is_empty() {
+            return Ok(staged);
+        }
+        // Retain the names even if this caller stops polling while a native
+        // extent decoder still owns them.
+        for input in &mut staged {
+            input.stage.disable_cleanup(true);
+        }
+        let result = self
+            .verify_mixed_extents(&staged, audio_extents, remaining, cancel)
+            .await;
+        if !result
+            .as_ref()
+            .is_err_and(nw_domain::execution::process_lifetime_uncertain)
+        {
+            for input in &mut staged {
+                input.stage.disable_cleanup(false);
+            }
+        }
+        result?;
+        Ok(staged)
+    }
+
     /// Encode one exact program window using the export composition, followed
     /// by the browser's bounded SDR display and stereo audition filters.
     pub async fn browser_program_segment(
@@ -66,7 +96,8 @@ impl Engine {
             script,
             audio_extents,
         } = compose_filtergraph(capture, &graph, sources, assets, &clocks)?;
-        self.verify_mixed_extents(&staged, audio_extents, remaining, &cancel)
+        let staged = self
+            .verify_held_preview_extents(staged, audio_extents, remaining, &cancel)
             .await?;
         let (sidecar, args) =
             browser_program_invocation(workspace, &staged, script, None, resolution)?;
@@ -161,7 +192,8 @@ impl Engine {
             script,
             audio_extents,
         } = compose_filtergraph(capture, &graph, sources, assets, &clocks)?;
-        self.verify_mixed_extents(&staged, audio_extents, remaining, &cancel)
+        let staged = self
+            .verify_held_preview_extents(staged, audio_extents, remaining, &cancel)
             .await?;
         let samples = nw_domain::preview::program_delivery::program_audio_boundary(capture.range)?;
         let (sidecar, args) = browser_program_invocation(
@@ -279,7 +311,8 @@ impl Engine {
             mut script,
             audio_extents,
         } = compose_filtergraph(capture, &graph, sources, assets, &clocks)?;
-        self.verify_mixed_extents(&staged, audio_extents, remaining, &cancel)
+        let staged = self
+            .verify_held_preview_extents(staged, audio_extents, remaining, &cancel)
             .await?;
         let NativePreviewProfile { width, height, .. } = profile;
         script.push_str(&format!(

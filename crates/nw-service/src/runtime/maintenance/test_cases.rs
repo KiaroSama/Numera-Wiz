@@ -1,5 +1,6 @@
 //! Verify protected owner admission, generation promotion and restoration.
 use super::*;
+mod component_recovery;
 mod snapshot_admission;
 pub(super) async fn actual_service_admission_receipts_owner_lock_and_selected_generation_survive_restart()
  {
@@ -142,6 +143,7 @@ pub(super) async fn actual_service_admission_receipts_owner_lock_and_selected_ge
         "1"
     );
     public_media_promotion_review(&restarted, &migration_id, &activation).await;
+    component_recovery::verify_configured_engine_recovery().await;
 }
 
 async fn public_media_promotion_review(

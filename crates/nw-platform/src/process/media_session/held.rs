@@ -34,6 +34,10 @@ impl SeekableInvocationSpec {
 
 enum StandardInput {
     File(File),
+    Readback {
+        file: File,
+        parents: Vec<Arc<DirectoryStamp>>,
+    },
     #[cfg(target_arch = "x86_64")]
     Frozen(Box<crate::files::PinnedMediaSource>),
 }
@@ -41,7 +45,7 @@ enum StandardInput {
 impl StandardInput {
     fn file(&self) -> &File {
         match self {
-            Self::File(file) => file,
+            Self::File(file) | Self::Readback { file, .. } => file,
             #[cfg(target_arch = "x86_64")]
             Self::Frozen(source) => source.stamp().held_file(),
         }
@@ -106,6 +110,17 @@ impl Input {
     }
 
     pub(super) fn revalidate_source(&self) -> Result<()> {
+        if let Some(StandardInput::Readback { parents, .. }) = &self.file {
+            if !(1..=64).contains(&parents.len()) {
+                return Err(error(
+                    "INVOCATION_DENIED",
+                    "Readback ancestry is out of bounds",
+                ));
+            }
+            for parent in parents {
+                parent.revalidate()?;
+            }
+        }
         #[cfg(target_arch = "x86_64")]
         if let Some(StandardInput::Frozen(source)) = &self.file {
             source.revalidate()?;
@@ -119,7 +134,8 @@ impl Input {
     }
 }
 
-pub(super) struct ExecutablePin {
+/// Native read-only executable and ancestor handles retained through use.
+pub struct ExecutablePin {
     directories: Vec<DirectoryStamp>,
     file: SourceStamp,
 }
@@ -159,7 +175,27 @@ impl ExecutablePin {
         Ok(pin)
     }
 
-    pub(super) fn revalidate(&self) -> Result<()> {
+    /// Pin the executable and check its complete reviewed identity.
+    #[cfg(target_arch = "x86_64")]
+    pub fn capture_verified(
+        expected: &nw_domain::records::FileIdentity,
+        cancel: &CancellationToken,
+    ) -> Result<Self> {
+        let pin = Self::capture(Path::new(&expected.path))?;
+        let actual = pin
+            .file
+            .identity_with_limit(cancel, 2 * 1024 * 1024 * 1024)?;
+        if actual.bytes == "0" || &actual != expected {
+            return Err(error(
+                "COMPONENT_CHANGED",
+                "Pinned executable differs from the review",
+            ));
+        }
+        pin.revalidate()?;
+        Ok(pin)
+    }
+
+    pub fn revalidate(&self) -> Result<()> {
         for directory in &self.directories {
             directory.revalidate()?;
         }
@@ -194,6 +230,28 @@ impl MediaProcessSession {
     ) -> SessionResult<Self> {
         Self::spawn_native(
             Some(StandardInput::File(input)),
+            invocation,
+            stdout,
+            policy,
+            charge,
+            cancel,
+            true,
+        )
+        .await
+    }
+
+    /// Own both a held readback file and its pinned ancestry through native settlement.
+    pub async fn spawn_seekable_readback(
+        file: File,
+        parents: Vec<Arc<DirectoryStamp>>,
+        invocation: SeekableInvocationSpec,
+        stdout: StdoutMode,
+        policy: SessionPolicy,
+        charge: Box<dyn SessionCharge>,
+        cancel: CancellationToken,
+    ) -> SessionResult<Self> {
+        Self::spawn_native(
+            Some(StandardInput::Readback { file, parents }),
             invocation,
             stdout,
             policy,
@@ -266,6 +324,36 @@ fn admit_native(
 }
 
 #[cfg(target_arch = "x86_64")]
+fn is_verified_mirror(invocation: &SeekableInvocationSpec) -> bool {
+    invocation.profile_id == nw_domain::avc_export::NativeNvencProfile::H264Cqp18VerifiedMirror.id()
+}
+
+#[cfg(target_arch = "x86_64")]
+fn matches_verified_mirror_args(args: &[String]) -> bool {
+    [
+        ("-c:v", "h264_nvenc"),
+        ("-profile:v", "high"),
+        ("-pix_fmt", "cuda"),
+        ("-rc", "constqp"),
+        ("-qp", "18"),
+        ("-init_hw_device", "cuda=qualified:0"),
+        ("-filter_hw_device", "qualified"),
+        (
+            "-filter:v",
+            "hflip,setsar=1/1:max=65535,format=nv12,hwupload",
+        ),
+        ("-max_pixels", "24576"),
+        ("-frames:v", "7"),
+        ("-fs", "1048576"),
+    ]
+    .into_iter()
+    .all(|(flag, value)| {
+        let mut options = args.windows(2).filter(|pair| pair[0] == flag);
+        options.next().is_some_and(|pair| pair[1] == value) && options.next().is_none()
+    })
+}
+
+#[cfg(target_arch = "x86_64")]
 pub struct ReservedNvidiaRun {
     pub output: Result<RunOutput>,
     pub closure: Option<nw_domain::execution::NativeNvidiaClosure>,
@@ -296,6 +384,7 @@ impl MediaProcessSession {
         ) || !reservation.matches_decode_graph(&invocation.args)
             || !reservation.matches_cuda_transpose_graph(&invocation.args)
             || !reservation.matches_encode_graph(&invocation.args)
+            || (is_verified_mirror(&invocation) && !matches_verified_mirror_args(&invocation.args))
             || (reservation.uses_cuda_transpose()
                 && !filter_reconfiguration::matches_reviewed_options(&invocation.args))
         {
@@ -372,7 +461,8 @@ impl MediaProcessSession {
         // were all checked in run_reserved_nvidia before reaching this path.
         let observe = (invocation.profile_id
             == crate::claims::NvidiaReservationIdentity::PROFILE_ID
-            || reservation.uses_cuda_transpose())
+            || reservation.uses_cuda_transpose()
+            || is_verified_mirror(&invocation))
             && invocation
                 .args
                 .windows(2)

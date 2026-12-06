@@ -81,12 +81,18 @@ struct Credential {
     #[serde(default)]
     revoked: bool,
 }
+struct ConfiguredEngine {
+    engine: Engine,
+    code_roots: [PathBuf; 2],
+}
+
 pub struct Service {
     pub store: Arc<Store>,
     pub epoch: String,
-    engine: Option<Engine>,
+    engine: std::sync::OnceLock<ConfiguredEngine>,
+    deferred_engine_paths: Option<(PathBuf, PathBuf)>,
     root: PathBuf,
-    code_roots: Vec<PathBuf>,
+    application_code_root: PathBuf,
     mutation: Mutex<()>,
     program_project_generation: AtomicU64,
     maintenance: std::sync::RwLock<()>,
@@ -168,6 +174,17 @@ impl Service {
     ) -> Response {
         let id = request.request_id.clone();
         let operation = request.command.id.clone();
+        let selection_digest = if operation == "projects.inspect"
+            && request.params["projection"] == "entity"
+            && request.params["include_adjacent"] == true
+        {
+            request.params["entity_id"]
+                .as_str()
+                .filter(|id| nw_domain::projects::validate_id(id).is_ok())
+                .map(|id| nw_domain::projects::hash(id.as_bytes()))
+        } else {
+            None
+        };
         tracing::debug!(request_id=%id, command=%operation, principal=%context.principal, "command.received");
         let permit = match self.requests.clone().try_acquire_owned() {
             Ok(permit) => permit,
@@ -217,6 +234,14 @@ impl Service {
             }
         }
         .bounded();
+        if let Some(entity_sha256) = selection_digest
+            && response
+                .error
+                .as_ref()
+                .is_some_and(|error| error.code == "OBJECT_NOT_FOUND")
+        {
+            tracing::info!(request_id=%id, %entity_sha256, "project.selection.missing");
+        }
         tracing::info!(request_id=%id, command=%operation, ok=response.ok, code=response.error.as_ref().map_or("OK", |error| error.code.as_str()), receipt_id=response.receipt_id.as_deref().unwrap_or(""), "command.completed");
         response
     }

@@ -161,6 +161,29 @@ fn check_caption_preparation(service: &Service, fixture: &Job, directory: &Path)
     assert!(!service.matches_nvidia_encode_closure(&retained));
 }
 
+fn check_verified_mirror_stages(fixture: &Job) {
+    let mut job = fixture.clone();
+    let settings = job.plan.avc_export.as_mut().unwrap();
+    settings.compute = Some(ComputePolicy::GpuVerified {
+        device: settings.required_gpu().unwrap().clone(),
+        objective: nw_domain::avc_export::VerifiedQualityObjective::H264SdrMirrorV1,
+    });
+    let exact = nw_engine::expected_verified_gpu_mirror_stages(&job.plan).unwrap();
+    assert!(matches_post_encode_stages(&job));
+    assert!(require_verified_mirror_publication(&job).is_err());
+    for (index, stage) in exact.into_iter().enumerate() {
+        job.prepared_stages.push(stage);
+        assert!(matches_post_encode_stages(&job));
+        assert_eq!(
+            require_verified_mirror_publication(&job).is_ok(),
+            index == 3
+        );
+    }
+    job.prepared_stages.swap(2, 3);
+    assert!(!matches_post_encode_stages(&job));
+    assert!(require_verified_mirror_publication(&job).is_err());
+}
+
 async fn restart_after(mutate: fn(&mut Job), expected_state: JobState) {
     restart_from(JobState::Running, mutate, expected_state).await;
 }
@@ -297,6 +320,7 @@ async fn restart_from(phase: JobState, mutate: fn(&mut Job), expected_state: Job
     }
     if phase == JobState::Running && expected_state == JobState::Interrupted {
         check_caption_preparation(&service, &fixture, &directory);
+        check_verified_mirror_stages(&fixture);
     }
     mutate(&mut fixture);
     if phase == JobState::Running && expected_state == JobState::Interrupted {

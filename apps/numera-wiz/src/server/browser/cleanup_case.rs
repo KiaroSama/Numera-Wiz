@@ -334,8 +334,9 @@ pub(super) async fn run(
             .is_empty(),
         "Selection report must not create a cleanup plan"
     );
-    let parity = if headful {
-        Some(parity::Case::begin(fixture, client, base, route, directory).await)
+    let fresh_evidence = headful.then(|| tempfile::tempdir_in(directory).unwrap());
+    let parity = if let Some(stage) = &fresh_evidence {
+        Some(parity::Case::begin(fixture, client, base, route, stage.path()).await)
     } else {
         None
     };
@@ -506,7 +507,8 @@ pub(super) async fn run(
             }
             tokio::time::sleep(Duration::from_millis(100)).await;
         };
-        let saved_path = directory.join("browser-client-saved-copy.mkv");
+        let stage = fresh_evidence.as_ref().unwrap();
+        let saved_path = stage.path().join("browser-client-saved-copy.mkv");
         assert!(
             !saved_path.exists(),
             "Browser Save As qualification requires a fresh destination"
@@ -592,7 +594,7 @@ pub(super) async fn run(
                 .len(),
             1
         );
-        if let Some(submitted) = submitted {
+        if let Some(submitted) = &submitted {
             submitted.emit(&job, &saved_path);
         }
         tokio::time::sleep(Duration::from_millis(300)).await;
@@ -618,6 +620,21 @@ pub(super) async fn run(
             "producer_job_count":1,
             "not_qualified":["other browsers/platforms","native OS Save As picker","browser existing-file overwrite/crash guarantees"]
         })).unwrap()).unwrap();
+        if let Some(submitted) = submitted {
+            submitted.reconnect_completed(&job, &saved_path).await;
+        }
+        let verified = std::fs::read_dir(stage.path())
+            .unwrap()
+            .collect::<std::io::Result<Vec<_>>>()
+            .unwrap();
+        assert!(
+            verified
+                .iter()
+                .all(|entry| entry.file_type().unwrap().is_file())
+        );
+        for entry in verified {
+            std::fs::rename(entry.path(), directory.join(entry.file_name())).unwrap();
+        }
     }
     (choose_media_x, choose_media_y)
 }

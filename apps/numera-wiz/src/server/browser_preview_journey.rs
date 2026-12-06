@@ -563,7 +563,7 @@ pub(super) async fn run(client: &reqwest::Client, base: &str, route: &str, evide
     )
     .await;
     assert_eq!(revision["revision"], "5", "{revision}");
-    retained::assert_buffer_invalidated(buffered).await;
+    retained::assert_buffer_invalidated(buffered, "STALE_REVISION").await;
     let stale = client
         .get(live_program)
         .bearer_auth(bearer)
@@ -638,7 +638,9 @@ pub(super) async fn run(client: &reqwest::Client, base: &str, route: &str, evide
         reqwest::StatusCode::UNAUTHORIZED
     );
     retained::verify_scoped_source_handoff(service, &browser, &segment).await;
+    let buffered_source = retained::buffer_before_edit(&fixture, &browser, bearer, &segment).await;
     retained::change_source(asset["identity"]["path"].as_str().unwrap()).await;
+    retained::assert_buffer_invalidated(buffered_source, "SOURCE_CHANGED").await;
     let denied = client
         .get(&segment)
         .bearer_auth(bearer)

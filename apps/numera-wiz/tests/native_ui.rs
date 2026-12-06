@@ -769,6 +769,7 @@ async fn journey() {
             components,
             identity: json!(identity),
             watermark: 0,
+            consumed_mutation: None,
         },
         "Native C",
     )

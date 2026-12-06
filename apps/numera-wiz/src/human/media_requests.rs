@@ -292,10 +292,18 @@ pub(super) fn media(command: Media) -> Result<Request> {
         Media::Capabilities(Capabilities::Inspect) => {
             query("capabilities.inspect", json!({"scope":"components"}))
         }
-        Media::Capabilities(Capabilities::Refresh { force, devices }) => query(
-            "capabilities.refresh",
-            json!({"force":force,"devices":devices,"components":true}),
-        ),
+        Media::Capabilities(Capabilities::Refresh {
+            force,
+            devices,
+            h264_mirror_job,
+        }) => {
+            let params = if let Some(job) = h264_mirror_job {
+                json!({"components":false,"h264_mirror_job":job})
+            } else {
+                json!({"force":force,"devices":devices,"components":true})
+            };
+            query("capabilities.refresh", params)
+        }
         Media::Capabilities(Capabilities::Clear { fingerprint }) => query(
             "capabilities.clear",
             json!({"namespace":"components","fingerprint":fingerprint}),

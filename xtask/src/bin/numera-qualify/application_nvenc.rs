@@ -18,7 +18,7 @@ use nw_domain::{
 use serde_json::{Value, json};
 use std::{
     fs,
-    path::Path,
+    path::{Path, PathBuf},
     time::{Duration, Instant},
 };
 use tokio_util::sync::CancellationToken;
@@ -74,8 +74,9 @@ pub(super) struct Route<'a> {
 pub(super) struct Reviewed {
     pub(super) scope: String,
     pub(super) plan: PlanReview,
-    pub(super) output: std::path::PathBuf,
+    pub(super) output: PathBuf,
     pub(super) request: Value,
+    owner_state: PathBuf,
 }
 
 impl Route<'_> {
@@ -156,6 +157,7 @@ impl Route<'_> {
         fixture: &Path,
         fixture_sha256: &str,
     ) -> Result<Reviewed> {
+        let owner_state = fs::canonicalize(state)?;
         let scope = run_app(
             self.app,
             state,
@@ -216,6 +218,7 @@ impl Route<'_> {
             plan: reviewed,
             output,
             request: body,
+            owner_state,
         })
     }
 
@@ -326,15 +329,10 @@ impl Route<'_> {
                     .as_ref()
                     .is_some_and(|summary| !summary.is_empty())
                 && reviewed_profile(encode)
-                && checks.len() >= 2
-                && checks.iter().all(|args| {
-                    args.first()
-                        .and_then(|program| Path::new(program).file_name())
-                        .and_then(|name| name.to_str())
-                        .is_some_and(|name| name.eq_ignore_ascii_case("ffprobe.exe"))
-                }),
+                && checks.len() >= 2,
             "Settled application job did not retain the reviewed NVENC invocation"
         );
+        owner_proof::verify_recorded_probes(self, &review.owner_state, reviewed, checks)?;
         require_native_nvidia_closure(
             job.native_nvidia_closure.as_ref(),
             &job.id,

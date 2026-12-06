@@ -10,7 +10,7 @@ pub struct ReviewedReplacementFence {
     target: ReviewedReplacement,
 }
 
-fn invalid_replacement_fence() -> DomainError {
+pub(super) fn invalid_replacement_fence() -> DomainError {
     DomainError::new(
         "PUBLICATION_UNCONFIRMED",
         "Reviewed replacement fence differs from the accepted plan or staging proof",
@@ -34,7 +34,7 @@ impl ReviewedReplacementFence {
     }
 }
 
-fn validate_reviewed_fence(
+pub(super) fn validate_reviewed_fence(
     job: &Job,
     publication: &Publication,
     plan_sha256: &str,
@@ -90,53 +90,6 @@ impl Store {
         })
     }
 
-    #[cfg(target_os = "linux")]
-    pub fn settle_reviewed_replacement_rollback(
-        &self,
-        publication: &Publication,
-        plan_sha256: &str,
-        target: &ReviewedReplacement,
-    ) -> Result<()> {
-        let write = self.db.begin_write().map_err(storage)?;
-        {
-            let mut table = write.open_table(RECORDS).map_err(storage)?;
-            let key = format!("job/{}", publication.job_id);
-            let mut job = {
-                let row = table
-                    .get(key.as_str())
-                    .map_err(storage)?
-                    .ok_or_else(invalid_replacement_fence)?;
-                decode_job(row.value())?
-            };
-            let retained: Publication = {
-                let row = table
-                    .get(format!("publication/{}", publication.job_id).as_str())
-                    .map_err(storage)?
-                    .ok_or_else(invalid_replacement_fence)?;
-                decode(row.value())?
-            };
-            validate_reviewed_fence(&job, publication, plan_sha256, target)?;
-            if retained != *publication
-                || job.state != JobState::Publishing
-                || job.artifact.is_some()
-                || job.verification.is_some()
-                || nw_domain::plans::validate_requirements(&job.plan)?.data_root != self.root_id()
-            {
-                return Err(invalid_replacement_fence());
-            }
-            job.state = JobState::Interrupted;
-            job.error = Some(DomainError::new(
-                "REVIEWED_REPLACEMENT_ROLLED_BACK",
-                "The reviewed output was restored and no replacement artifact was installed",
-            ));
-            legacy_reservation::retire(&mut table, self.root_id(), &job)?;
-            table
-                .insert(key.as_str(), encode(&job)?.as_slice())
-                .map_err(storage)?;
-        }
-        write.commit().map_err(storage)
-    }
-
     fn commit_legacy_publication(
         &self,
         publication: &Publication,
@@ -172,8 +125,14 @@ impl Store {
                     "Publication plan belongs to another data root",
                 ));
             }
-            if let Some((plan_sha256, target)) = replacement {
-                validate_reviewed_fence(&job, publication, plan_sha256, target)?;
+            match replacement {
+                Some((plan_sha256, target)) => {
+                    validate_reviewed_fence(&job, publication, plan_sha256, target)?;
+                }
+                None if job.plan.reviewed_output_replacement().is_some() => {
+                    return Err(invalid_replacement_fence());
+                }
+                None => {}
             }
             if job.state != JobState::Verifying {
                 return Err(DomainError::new(

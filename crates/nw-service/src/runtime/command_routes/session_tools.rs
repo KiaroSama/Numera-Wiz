@@ -298,7 +298,7 @@ impl Service {
                 .component_capabilities(
                     &request.command.id,
                     params,
-                    policy.is_none(),
+                    &context,
                     cancellation.clone(),
                 )?,
             "config.import.ffmwiz" => {

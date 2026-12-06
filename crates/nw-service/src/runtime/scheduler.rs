@@ -196,10 +196,18 @@ impl Service {
                     return;
                 };
                 let generation = service.dispatch_recovery_generation.load(Ordering::Acquire);
-                drop(service);
                 if generation & RECOVERY_ACTIVE == 0 {
                     continue;
                 }
+                if let Err(error) = service.recover_configured_engine().await {
+                    tracing::warn!(
+                        code = %error.code,
+                        "Configured components remain unavailable; retry owner maintenance after restoring them"
+                    );
+                    service.finish_dispatch_recovery(generation);
+                    continue;
+                }
+                drop(service);
                 let mut scan = QueueRecovery::default();
                 let mut delay = RETRY_DELAY;
                 loop {

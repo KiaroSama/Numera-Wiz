@@ -37,6 +37,31 @@ impl WizApp {
                     );
                 }
             });
+            #[cfg(all(windows, target_arch = "x86_64"))]
+            ui.horizontal(|ui| {
+                let label = ui.label("H.264 mirror job ID");
+                ui.add(egui::TextEdit::singleline(&mut self.h264_mirror_job).char_limit(96))
+                    .labelled_by(label.id);
+                let job = self.h264_mirror_job.trim();
+                if ui
+                    .add_enabled(
+                        idle && nw_domain::projects::validate_id(job).is_ok(),
+                        egui::Button::new("Verify H.264 mirror"),
+                    )
+                    .clicked()
+                {
+                    let params = json!({"components":false,"h264_mirror_job":job});
+                    if let Some(report) = &mut self.capability_report {
+                        report.h264_mirror_receipt = None;
+                    }
+                    self.query(
+                        "capabilities.refresh",
+                        params,
+                        Action::Capabilities,
+                        ui.ctx(),
+                    );
+                }
+            });
             let Some(report) = &self.capability_report else {
                 return;
             };
@@ -48,6 +73,17 @@ impl WizApp {
             if let Some(nvenc) = &report.nvenc {
                 ui.label(format!("H.264 NVENC: {}", label(nvenc.h264_nvenc)));
                 ui.label(format!("HEVC NVENC: {}", label(nvenc.hevc_nvenc)));
+            }
+            if let Some(receipt) = &report.h264_mirror_receipt {
+                ui.label(format!(
+                    "Verified H.264 mirror · Job {} · NVIDIA driver {}",
+                    receipt.closure.job_id, receipt.device.driver
+                ));
+                ui.label(format!(
+                    "Worst plane MSE {:.3} · Maximum sample error {}",
+                    receipt.measurement.worst_plane_mse_milli as f64 / 1000.0,
+                    receipt.measurement.maximum_sample_error
+                ));
             }
             ui.label(format!("Component fingerprint: {}", report.fingerprint));
             if let Some(advertised) = &report.advertised {

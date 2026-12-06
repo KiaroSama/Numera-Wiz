@@ -331,6 +331,8 @@ pub(crate) fn validate_transition(
         }
         "publication" => {
             use crate::records::legacy_reservation::{self, Row};
+            crate::records::legacy_rollback::reject_restored_rollback(before)?;
+            crate::records::legacy_rollback::reject_restored_rollback(after)?;
             let Row::Fenced(new) = legacy_reservation::decode_row(after)? else {
                 return Err(refused());
             };

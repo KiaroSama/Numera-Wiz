@@ -20,6 +20,12 @@ pub use directory::{
     DirectoryStamp, RootLock, output_candidate, output_path, private_root, revalidate_output,
 };
 pub(crate) use native::native_object;
+/// Identify the existing held native file, including a privately opened snapshot.
+#[cfg(all(windows, target_arch = "x86_64"))]
+pub fn held_file_object(file: &std::fs::File) -> Result<nw_domain::records::NativeObjectIdentity> {
+    native_object(file)
+}
+
 #[cfg(all(windows, target_arch = "x86_64"))]
 pub use pinned_media::{PinnedCaptionPaths, PinnedMediaSource};
 pub use source::{

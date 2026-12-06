@@ -497,6 +497,10 @@ jobs:
     needs: identify
     runs-on: ubuntu-24.04
     timeout-minutes: 12
+    outputs:
+      archive_attempt: ${{ github.run_attempt }}
+      observation_id: ${{ steps.track-lanes-observation.outputs.artifact-id }}
+      observation_digest: ${{ steps.track-lanes-observation.outputs.artifact-digest }}
     steps:
       - name: Check out the exact candidate source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -557,9 +561,10 @@ jobs:
         with:
           directory: ${{ runner.temp }}/numera-track-lanes
       - name: Retain partial native and browser track lane observations
+        id: track-lanes-observation
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: numera-client-track-lanes
+          name: ${{ github.run_attempt == '1' && 'numera-client-track-lanes' || format('numera-client-track-lanes-{0}', github.run_attempt) }}
           path: ${{ runner.temp }}/numera-track-lanes/observed-track-lanes.json
           if-no-files-found: error
           retention-days: 30
@@ -736,7 +741,7 @@ jobs:
           retention-days: 30
 
   partial-case-assembly:
-    needs: [identify, source-obligations, protected-package-intake, hosted-artifact-transfer, hosted-browser-match-frame]
+    needs: [identify, source-obligations, protected-package-intake, hosted-artifact-transfer, hosted-browser-match-frame, client-track-lanes]
     if: ${{ !cancelled() && needs.identify.result == 'success' && needs.source-obligations.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 8

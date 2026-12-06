@@ -14,12 +14,12 @@ use coordinator::preparation_cases;
 use coordinator::{CoordinatorDone, coordinator};
 #[cfg(windows)]
 use coordinator::{CoordinatorState, drive_invocation};
-#[cfg(all(windows, target_arch = "x86_64"))]
-pub use held::ReservedNvidiaRun;
 #[cfg(windows)]
 pub use held::SeekableInvocationSpec;
 #[cfg(all(windows, target_arch = "x86_64", feature = "wddm-preflight"))]
 pub use held::probe::{WddmCapture, WddmPreflightTarget};
+#[cfg(all(windows, target_arch = "x86_64"))]
+pub use held::{ExecutablePin, ReservedNvidiaRun};
 use nw_domain::{DomainError, Result};
 use owned_child::OwnedChild;
 #[cfg(all(windows, target_arch = "x86_64"))]

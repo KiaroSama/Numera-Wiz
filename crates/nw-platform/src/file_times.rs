@@ -126,6 +126,29 @@ fn apply_with(
     Ok(result)
 }
 
+#[cfg(target_os = "linux")]
+pub(crate) fn confirm_after_verification(
+    file: &File,
+    mut outcome: FileTimeOutcome,
+) -> Result<FileTimeOutcome> {
+    let observed = capture(file);
+    if outcome.preserved == Some(true) && observed.as_ref().ok() != outcome.desired.as_ref() {
+        let message = match observed.as_ref() {
+            Ok(_) => "The verification read changed the requested file timestamps",
+            Err(_) => "Could not confirm file timestamps after the verification read",
+        };
+        if outcome.policy == FileTimeRequest::RequireReviewed {
+            return Err(DomainError::new("FILE_TIMES_REQUIRED", message).field("file_times"));
+        }
+        outcome.preserved = Some(false);
+        outcome
+            .warnings
+            .push(DomainError::new("FILE_TIMES_NOT_PRESERVED", message).field("file_times"));
+    }
+    outcome.observed = observed.ok();
+    Ok(outcome)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

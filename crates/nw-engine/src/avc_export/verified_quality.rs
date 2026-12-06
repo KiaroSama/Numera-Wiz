@@ -1,20 +1,29 @@
+#[cfg(all(windows, target_arch = "x86_64"))]
+mod windows_snapshot;
 use super::unavailable;
 use crate::{Engine, ExecutionEvent, Observer, admission, blocking};
+#[cfg(all(windows, target_arch = "x86_64"))]
+use nw_domain::avc_export::{ComputePolicy, NvencProfile, VerifiedQualityObjective};
 use nw_domain::{
     DomainError, Result,
     avc_export::H264Profile,
+    capabilities::{H264_MIRROR_MEDIA_BYTES, H264MirrorMeasurement},
     execution::DeadlinePolicy,
     mux::StreamKind,
     records::{Asset, FileIdentity, MediaProbe, Plan},
     time::Rational,
 };
+#[cfg(all(windows, target_arch = "x86_64"))]
+use nw_platform::files::PinnedMediaSource;
 use nw_platform::{
     files::{self, SourceStamp},
     process,
 };
 use serde_json::Value;
-use std::path::Path;
+use std::{fs::File, path::Path};
 use tokio_util::sync::CancellationToken;
+#[cfg(all(windows, target_arch = "x86_64"))]
+use {std::sync::Arc, windows_snapshot::Snapshot};
 
 pub(super) const SCOPE: &str = "Publish only six 192×128 H.264 High Matroska pictures at 25 fps, with square pixels, limited BT.709 and no audio. Verify the original presentation clock and independently mirrored decoded samples with MSE at most 40 per plane and frame, and sample error at most 54.";
 pub(super) const REASON: &str = "Use CPU with balanced CRF 18 and verify the horizontal mirror of the selected original picture before publishing.";
@@ -30,7 +39,7 @@ const PLANES: [(usize, usize); 3] = [
 ];
 const FRAME_BYTES: usize = WIDTH * HEIGHT * 3 / 2;
 const PICTURE_BYTES: usize = FRAME_BYTES * PTS.len();
-pub(crate) const MEDIA_BYTES: u64 = 1024 * 1024;
+pub(crate) const MEDIA_BYTES: u64 = H264_MIRROR_MEDIA_BYTES;
 
 pub(crate) fn deadline(reviewed: DeadlinePolicy) -> DeadlinePolicy {
     DeadlinePolicy::Finite {
@@ -103,7 +112,7 @@ pub(super) fn admit(source: &Asset, detail: &Value) -> Result<()> {
         || !stream(detail)
     {
         return Err(unavailable(
-            "Verified CPU mirror needs a registered H.264 High Matroska clip of at most 1 MiB, with 192×128 square pixels, progressive limited BT.709, no B-frames and a 240 ms 25 fps clock",
+            "Verified mirror needs a registered H.264 High Matroska clip of at most 1 MiB, with 192×128 square pixels, progressive limited BT.709, no B-frames and a 240 ms 25 fps clock",
         ));
     }
     Ok(())
@@ -127,6 +136,13 @@ fn failed(message: &str) -> DomainError {
     DomainError::new("VERIFICATION_FAILED", message)
 }
 
+#[derive(Clone, Copy)]
+enum Readback<'a> {
+    Held(&'a SourceStamp),
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    Snapshot(&'a Arc<Snapshot>),
+}
+
 struct ClipReader<'a> {
     engine: &'a Engine,
     cancel: &'a CancellationToken,
@@ -138,7 +154,7 @@ struct ClipReader<'a> {
 impl ClipReader<'_> {
     async fn read_held(
         &self,
-        stamp: &SourceStamp,
+        input: Readback<'_>,
         arguments: &[String],
         tool: &FileIdentity,
         limit: usize,
@@ -147,6 +163,15 @@ impl ClipReader<'_> {
         let mut announced = vec![tool.path.clone()];
         announced.extend_from_slice(arguments);
         (self.observer)(ExecutionEvent::Prepared(announced)).await?;
+        let stamp = match input {
+            Readback::Held(stamp) => stamp,
+            #[cfg(all(windows, target_arch = "x86_64"))]
+            Readback::Snapshot(snapshot) => {
+                return snapshot
+                    .run(self.engine, tool, arguments, limit, deadline, self.cancel)
+                    .await;
+            }
+        };
         let verified_tool = tool.clone();
         let token = self.cancel.clone();
         let file = stamp.try_clone_file()?;
@@ -157,7 +182,7 @@ impl ClipReader<'_> {
         .await?;
         if admitted.demuxer != "matroska" || stamp.byte_len()? > MEDIA_BYTES {
             return Err(failed(
-                "The verified CPU mirror needs a bounded held Matroska input",
+                "The verified mirror needs a bounded held Matroska input",
             ));
         }
         let ticket = self.engine.process_budget.acquire(self.cancel).await?;
@@ -175,37 +200,17 @@ impl ClipReader<'_> {
         stamp.revalidate()?;
         if result.diagnostic_bytes != 0 {
             return Err(failed(
-                "Decoder reported diagnostics during verified CPU mirror",
+                "Decoder reported diagnostics during verified mirror",
             ));
         }
         Ok(result.stdout)
     }
 
-    async fn clock(&self, stamp: &SourceStamp, index: u32) -> Result<()> {
-        let mut args = [
-            "-v",
-            "error",
-            "-max_alloc",
-            "67108864",
-            "-max_pixels",
-            "24576",
-            "-threads",
-            "1",
-            "-select_streams",
-        ]
-        .map(str::to_owned)
-        .to_vec();
-        args.push(index.to_string());
-        args.extend([
-            "-show_frames", "-show_packets", "-show_entries",
-            "frame=stream_index,pts,best_effort_timestamp,duration,width,height,pix_fmt,sample_aspect_ratio,color_range,color_space,color_transfer,color_primaries,interlaced_frame,repeat_pict:packet=stream_index,pts,dts,duration",
-            "-of", "json=compact=1:string_validation=fail",
-        ].map(str::to_owned));
-        args.extend(admission::options("matroska"));
-        args.extend(["-i".into(), "fd:".into()]);
+    async fn clock(&self, input: Readback<'_>, index: u32) -> Result<()> {
+        let args = clock_arguments(index);
         let bytes = self
             .read_held(
-                stamp,
+                input,
                 &args,
                 &self.engine.ffprobe,
                 16 * 1024,
@@ -213,10 +218,10 @@ impl ClipReader<'_> {
             )
             .await?;
         let decoded: Value = serde_json::from_slice(&bytes)
-            .map_err(|_| failed("The verified CPU mirror clock report is incomplete"))?;
+            .map_err(|_| failed("The verified mirror clock report is incomplete"))?;
         let events = decoded["packets_and_frames"]
             .as_array()
-            .ok_or_else(|| failed("The verified CPU mirror clock report has no events"))?;
+            .ok_or_else(|| failed("The verified mirror clock report has no events"))?;
         let mut clocks = [0, 0];
         for row in events {
             let slot = match row["type"].as_str() {
@@ -231,75 +236,37 @@ impl ClipReader<'_> {
                 }
                 _ => {
                     return Err(failed(
-                        "Clock, frame layout or SDR signaling differed from the verified CPU mirror",
+                        "Clock, frame layout or SDR signaling differed from the verified mirror",
                     ));
                 }
             };
             let expected = PTS
                 .get(clocks[slot])
                 .copied()
-                .ok_or_else(|| failed("Verified CPU mirror found extra pictures or packets"))?;
+                .ok_or_else(|| failed("Verified mirror found extra pictures or packets"))?;
             if row["stream_index"] != index
                 || row["duration"] != 40
                 || row["pts"].as_i64() != Some(expected)
             {
                 return Err(failed(
-                    "Verified CPU mirror requires six original pictures at exact 40 ms intervals",
+                    "Verified mirror requires six original pictures at exact 40 ms intervals",
                 ));
             }
             clocks[slot] += 1;
         }
         if clocks != [PTS.len(), PTS.len()] {
             return Err(failed(
-                "Verified CPU mirror requires all six packets and decoded pictures",
+                "Verified mirror requires all six packets and decoded pictures",
             ));
         }
         Ok(())
     }
 
-    async fn pixels(&self, stamp: &SourceStamp, index: u32) -> Result<Vec<u8>> {
-        let mut args = [
-            "-hide_banner",
-            "-nostdin",
-            "-v",
-            "error",
-            "-xerror",
-            "-max_alloc",
-            "67108864",
-            "-max_pixels",
-            "24576",
-            "-noautorotate",
-            "-threads",
-            "1",
-        ]
-        .map(str::to_owned)
-        .to_vec();
-        args.extend(admission::options("matroska"));
-        args.extend([
-            "-i".into(),
-            "fd:".into(),
-            "-map".into(),
-            format!("0:{index}"),
-        ]);
-        args.extend(
-            [
-                "-c:v",
-                "rawvideo",
-                "-threads:v",
-                "1",
-                "-pix_fmt",
-                "+yuv420p",
-                "-fps_mode",
-                "passthrough",
-                "-f",
-                "rawvideo",
-                "pipe:1",
-            ]
-            .map(str::to_owned),
-        );
+    async fn pixels(&self, input: Readback<'_>, index: u32) -> Result<Vec<u8>> {
+        let args = pixels_arguments(index);
         let bytes = self
             .read_held(
-                stamp,
+                input,
                 &args,
                 &self.engine.ffmpeg,
                 PICTURE_BYTES,
@@ -308,16 +275,104 @@ impl ClipReader<'_> {
             .await?;
         if bytes.len() != PICTURE_BYTES {
             return Err(failed(
-                "The verified CPU mirror readback did not contain six complete YUV pictures",
+                "The verified mirror readback did not contain six complete YUV pictures",
             ));
         }
         Ok(bytes)
     }
 }
 
+fn clock_arguments(index: u32) -> Vec<String> {
+    let mut args = [
+        "-v",
+        "error",
+        "-max_alloc",
+        "67108864",
+        "-max_pixels",
+        "24576",
+        "-threads",
+        "1",
+        "-select_streams",
+    ]
+    .map(str::to_owned)
+    .to_vec();
+    args.push(index.to_string());
+    args.extend([
+        "-show_frames", "-show_packets", "-show_entries",
+        "frame=stream_index,pts,best_effort_timestamp,duration,width,height,pix_fmt,sample_aspect_ratio,color_range,color_space,color_transfer,color_primaries,interlaced_frame,repeat_pict:packet=stream_index,pts,dts,duration",
+        "-of", "json=compact=1:string_validation=fail",
+    ].map(str::to_owned));
+    args.extend(admission::options("matroska"));
+    args.extend(["-i".into(), "fd:".into()]);
+    args
+}
+
+fn pixels_arguments(index: u32) -> Vec<String> {
+    let mut args = [
+        "-hide_banner",
+        "-nostdin",
+        "-v",
+        "error",
+        "-xerror",
+        "-max_alloc",
+        "67108864",
+        "-max_pixels",
+        "24576",
+        "-noautorotate",
+        "-threads",
+        "1",
+    ]
+    .map(str::to_owned)
+    .to_vec();
+    args.extend(admission::options("matroska"));
+    args.extend([
+        "-i".into(),
+        "fd:".into(),
+        "-map".into(),
+        format!("0:{index}"),
+    ]);
+    args.extend(
+        [
+            "-c:v",
+            "rawvideo",
+            "-threads:v",
+            "1",
+            "-pix_fmt",
+            "+yuv420p",
+            "-fps_mode",
+            "passthrough",
+            "-f",
+            "rawvideo",
+            "pipe:1",
+        ]
+        .map(str::to_owned),
+    );
+    args
+}
+
+/// The four trusted readbacks for this exact typed plan, in durable event order.
+pub fn expected_verified_gpu_mirror_stages(plan: &Plan) -> Result<[Vec<String>; 4]> {
+    let settings = plan
+        .avc_export
+        .as_ref()
+        .filter(|settings| settings.gpu_verified_quality())
+        .ok_or_else(|| failed("Verified NVIDIA mirror stages require the reviewed objective"))?;
+    let command = |tool: &FileIdentity, arguments: Vec<String>| {
+        std::iter::once(tool.path.clone())
+            .chain(arguments)
+            .collect()
+    };
+    Ok([
+        command(&plan.ffprobe, clock_arguments(settings.video_stream)),
+        command(&plan.ffprobe, clock_arguments(0)),
+        command(&plan.ffmpeg, pixel_arguments(settings.video_stream)),
+        command(&plan.ffmpeg, pixel_arguments(0)),
+    ])
+}
+
 fn mirror_error(source: &[u8], output: &[u8]) -> Result<(u64, u8)> {
     if source.len() != PICTURE_BYTES || output.len() != PICTURE_BYTES {
-        return Err(failed("The verified CPU mirror requires all six pictures"));
+        return Err(failed("The verified mirror requires all six pictures"));
     }
     let mut largest_mse_milli = 0;
     let mut largest_sample = 0;
@@ -344,7 +399,7 @@ fn mirror_error(source: &[u8], output: &[u8]) -> Result<(u64, u8)> {
             }
             if squared > 40 * samples as u64 || largest > 54 {
                 return Err(failed(
-                    "Decoded picture exceeded the verified CPU mirror error limits",
+                    "Decoded picture exceeded the verified mirror error limits",
                 ));
             }
             largest_mse_milli = largest_mse_milli.max((squared * 1000).div_ceil(samples as u64));
@@ -355,19 +410,112 @@ fn mirror_error(source: &[u8], output: &[u8]) -> Result<(u64, u8)> {
     Ok((largest_mse_milli, largest_sample))
 }
 
+pub(crate) struct StagedMirror {
+    stamp: SourceStamp,
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    snapshot: Option<Arc<Snapshot>>,
+}
+
+pub(crate) async fn probe_staging(
+    engine: &Engine,
+    plan: &Plan,
+    file: &File,
+    path: &Path,
+    cancel: &CancellationToken,
+) -> Result<(MediaProbe, StagedMirror)> {
+    let staged_path = path.to_owned();
+    let held = file.try_clone().map_err(files::io_error)?;
+    let stamp = blocking(move || SourceStamp::capture_open_resolved(&staged_path, held)).await?;
+    if stamp.byte_len()? > MEDIA_BYTES {
+        return Err(failed("Verified mirror exceeded the staging byte limit"));
+    }
+    let deadline = deadline(plan.execution_limits.clone().unwrap_or_default().probe);
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    if plan
+        .avc_export
+        .as_ref()
+        .is_some_and(nw_domain::avc_export::Encode::gpu_verified_quality)
+    {
+        let workspace = path
+            .parent()
+            .ok_or_else(|| failed("Verified mirror staging directory missing"))?
+            .to_owned();
+        let held = stamp.try_clone_file()?;
+        let token = cancel.clone();
+        let snapshot =
+            Arc::new(blocking(move || Snapshot::capture(held, &workspace, &token)).await?);
+        stamp.revalidate()?;
+        let probe = snapshot.probe(engine, deadline, cancel).await?;
+        return Ok((
+            probe,
+            StagedMirror {
+                stamp,
+                snapshot: Some(snapshot),
+            },
+        ));
+    }
+    let held = stamp.try_clone_file()?;
+    let token = cancel.clone();
+    let input = blocking(move || admission::from_file(held, &token)).await?;
+    let probe = engine.probe_input(input, deadline, cancel.clone()).await?;
+    Ok((
+        probe,
+        StagedMirror {
+            stamp,
+            #[cfg(all(windows, target_arch = "x86_64"))]
+            snapshot: None,
+        },
+    ))
+}
+
 pub(crate) async fn verify(
     engine: &Engine,
     plan: &Plan,
     source: &SourceStamp,
-    staged: &SourceStamp,
+    staged: &StagedMirror,
     observed: &MediaProbe,
     cancel: CancellationToken,
     observer: &Observer,
-) -> Result<String> {
+) -> Result<(String, Option<String>)> {
+    let readback = Readback::Held(&staged.stamp);
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    let readback = staged
+        .snapshot
+        .as_ref()
+        .map_or(readback, Readback::Snapshot);
+    let measured = measure(engine, plan, source, readback, observed, &cancel, observer).await?;
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    let snapshot_sha256 = staged
+        .snapshot
+        .as_ref()
+        .map(|snapshot| snapshot.digest().to_owned());
+    #[cfg(not(all(windows, target_arch = "x86_64")))]
+    let snapshot_sha256 = None;
+    let mse = measured.worst_plane_mse_milli;
+    Ok((
+        format!(
+            "Verified six horizontally mirrored SDR pictures at their original presentation times. Worst plane MSE {}.{:03}, maximum sample error {}.",
+            mse / 1000,
+            mse % 1000,
+            measured.maximum_sample_error,
+        ),
+        snapshot_sha256,
+    ))
+}
+
+async fn measure(
+    engine: &Engine,
+    plan: &Plan,
+    source: &SourceStamp,
+    staged: Readback<'_>,
+    observed: &MediaProbe,
+    cancel: &CancellationToken,
+    observer: &Observer,
+) -> Result<H264MirrorMeasurement> {
     let settings = plan
         .avc_export
         .as_ref()
-        .expect("Reviewed verified CPU export");
+        .ok_or_else(|| failed("The verified mirror needs reviewed export settings"))?;
     if !clip(observed)
         || !matches!(observed.streams.as_slice(), [video] if video.index == 0 && video.kind == StreamKind::Video)
         || !observed.chapters.as_array().is_some_and(Vec::is_empty)
@@ -381,19 +529,92 @@ pub(crate) async fn verify(
     let limits = plan.execution_limits.clone().unwrap_or_default();
     let reader = ClipReader {
         engine,
-        cancel: &cancel,
+        cancel,
         observer,
         probe_deadline: deadline(limits.probe),
         decode_deadline: deadline(limits.operation),
     };
-    reader.clock(source, settings.video_stream).await?;
+    reader
+        .clock(Readback::Held(source), settings.video_stream)
+        .await?;
     reader.clock(staged, 0).await?;
-    let original = reader.pixels(source, settings.video_stream).await?;
+    let original = reader
+        .pixels(Readback::Held(source), settings.video_stream)
+        .await?;
     let output = reader.pixels(staged, 0).await?;
     let (mse, largest) = blocking(move || mirror_error(&original, &output)).await?;
-    Ok(format!(
-        "Verified six horizontally mirrored SDR pictures at their original presentation times. Worst plane MSE {}.{:03}, maximum sample error {largest}.",
-        mse / 1000,
-        mse % 1000,
-    ))
+    Ok(H264MirrorMeasurement {
+        worst_plane_mse_milli: mse,
+        maximum_sample_error: largest,
+    })
+}
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+impl Engine {
+    /// Check the exact mirror objective on the pinned source and publication.
+    pub async fn confirm_h264_mirror(
+        &self,
+        plan: &Plan,
+        source: &PinnedMediaSource,
+        output: &PinnedMediaSource,
+        cancel: CancellationToken,
+    ) -> Result<H264MirrorMeasurement> {
+        let unsupported =
+            || unavailable("The completed job is outside the verified H.264 mirror objective");
+        self.validate_plan(plan)?;
+        let original = plan.avc_export.as_ref().ok_or_else(unsupported)?;
+        if original.nvenc_profile() != Some(NvencProfile::H264NvencCqp18)
+            || output.stamp().byte_len()? > MEDIA_BYTES
+        {
+            return Err(unsupported());
+        }
+        let mut same_objective = original.clone();
+        same_objective.compute = Some(ComputePolicy::CpuVerified {
+            objective: VerifiedQualityObjective::H264SdrMirrorV1,
+        });
+        same_objective.validate().map_err(|_| unsupported())?;
+
+        let source = source.stamp();
+        source.require_object(crate::registered_object(&plan.source)?)?;
+        let held_source = source.try_clone_file()?;
+        let expected = plan.source.identity.clone();
+        let token = cancel.clone();
+        let input = blocking(move || {
+            let stamp = SourceStamp::capture_open_resolved(Path::new(&expected.path), held_source)?;
+            verify_source_identity(&stamp, &expected, &token)?;
+            admission::from_file(stamp.try_clone_file()?, &token)
+        })
+        .await?;
+        source.revalidate()?;
+
+        let limits = plan.execution_limits.clone().unwrap_or_default();
+        let probe_deadline = deadline(limits.probe);
+        let mut asset = plan.source.clone();
+        asset.probe = self
+            .probe_input(input, probe_deadline, cancel.clone())
+            .await?;
+        admit(&asset, super::stream(&asset.probe, original.video_stream)?)?;
+
+        let output = output.stamp();
+        let held = output.try_clone_file()?;
+        let token = cancel.clone();
+        let input = blocking(move || admission::from_file(held, &token)).await?;
+        let observed = self
+            .probe_input(input, probe_deadline, cancel.clone())
+            .await?;
+        let observer: Observer = std::sync::Arc::new(|_| Box::pin(async { Ok(()) }));
+        let receipt = measure(
+            self,
+            plan,
+            source,
+            Readback::Held(output),
+            &observed,
+            &cancel,
+            &observer,
+        )
+        .await?;
+        source.revalidate()?;
+        output.revalidate()?;
+        Ok(receipt)
+    }
 }

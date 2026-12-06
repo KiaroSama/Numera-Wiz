@@ -273,18 +273,26 @@ impl BrowserProjects<'_> {
                             );
                         }
                     }
-                    assert!(
-                        projections.any(|response| {
-                            let result = &response.response["result"];
-                            result["entity"]["kind"] == "source_binding"
-                                || result["projection"] == "summary"
+                    let terminal = projections
+                        .find(|response| {
+                            response.project_read_ordinal == Some(self.watermark + reads as u64)
+                        })
+                        .expect("Final browser projection completion was not retained");
+                    let result = &terminal.response["result"];
+                    if removed.is_some() {
+                        assert_eq!(result["projection"], "summary");
+                    } else if reads == 8 {
+                        assert_eq!(result["entity"]["kind"], "source_binding");
+                    } else {
+                        assert!(
+                            result["projection"] == "summary"
                                 || (matches!(
                                     result["projection"].as_str(),
                                     Some("bin_page" | "viewport")
-                                ) && result["items"].as_array().is_some_and(Vec::is_empty))
-                        }),
-                        "Captured load has no terminal canonical projection"
-                    );
+                                ) && result["items"].as_array().is_some_and(Vec::is_empty)),
+                            "Unselected browser load ended on an unexpected projection"
+                        );
+                    }
                     drop(observed);
                     // The browser receives the reply before the canvas applies it.
                     self.painted().await;
@@ -444,6 +452,7 @@ impl shared::Driver for BrowserProjects<'_> {
                     .collect();
                 let overflow = observed.project_overflow;
                 if overflow
+                    || mutations.len() > 1
                     || mutations
                         .iter()
                         .any(|response| response.command_id != command)

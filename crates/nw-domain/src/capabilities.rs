@@ -1,5 +1,9 @@
 //! Reported component capabilities and the outcomes of explicitly exercised routes.
-use crate::media::ComponentIdentity;
+use crate::{
+    avc_export::{NvencProfile, NvidiaBinding, VerifiedQualityObjective},
+    execution::NativeNvidiaClosure,
+    media::ComponentIdentity,
+};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -26,6 +30,8 @@ pub struct RefreshInput {
     pub components: bool,
     #[serde(default)]
     pub force: bool,
+    #[serde(default)]
+    pub h264_mirror_job: Option<String>,
 }
 
 fn include_components() -> bool {
@@ -85,6 +91,34 @@ pub struct NvencObservations {
     pub hevc_nvenc: Observation,
 }
 
+pub const H264_MIRROR_MEDIA_BYTES: u64 = 1024 * 1024;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct H264MirrorMeasurement {
+    pub worst_plane_mse_milli: u64,
+    pub maximum_sample_error: u8,
+}
+
+/// A fresh observation of one verified output bound to its native owner and job.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct H264MirrorCapabilityReceipt {
+    pub schema_version: u32,
+    pub objective: VerifiedQualityObjective,
+    pub profile: NvencProfile,
+    pub owner_epoch: String,
+    pub observed_at: String,
+    pub source_id: String,
+    pub source_sha256: String,
+    pub output_sha256: String,
+    pub ffmpeg_sha256: String,
+    pub ffprobe_sha256: String,
+    pub device: NvidiaBinding,
+    pub closure: NativeNvidiaClosure,
+    pub measurement: H264MirrorMeasurement,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct CapabilityReport {
     #[schemars(extend("pattern" = "^[0-9a-f]{64}$"))]
@@ -95,6 +129,8 @@ pub struct CapabilityReport {
     pub cpu_round_trip: Observation,
     pub hardware: Observation,
     pub nvenc: Option<NvencObservations>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub h264_mirror_receipt: Option<H264MirrorCapabilityReceipt>,
 }
 
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]

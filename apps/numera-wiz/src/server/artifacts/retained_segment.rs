@@ -71,6 +71,16 @@ impl http_body::Body for RetainedBody {
             return state.fail(error);
         }
         let prepared = if let Some(prepared) = state.prepared.take() {
+            if prepared.delivery.requires_source_recheck() {
+                // The response may have waited before its first body demand.
+                // Keep the original frame grant and bytes while checking the file.
+                state.pending = Some(tokio::task::spawn_blocking(move || {
+                    prepared.delivery.revalidate_source()?;
+                    Ok(prepared)
+                }));
+                cx.waker().wake_by_ref();
+                return Poll::Pending;
+            }
             prepared
         } else if let Some(pending) = state.pending.as_mut() {
             let result = std::task::ready!(std::future::Future::poll(Pin::new(pending), cx));

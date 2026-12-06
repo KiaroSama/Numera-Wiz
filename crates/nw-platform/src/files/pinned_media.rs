@@ -136,7 +136,16 @@ pub(super) fn exercise_sharing() {
     assert!(denied.retryable);
     drop(writer);
 
+    let alias = parent.join("alias.bin");
+    std::fs::hard_link(&source, &alias).unwrap();
     let pinned = PinnedMediaSource::capture_resolved(&source).unwrap();
+    let proof = PinnedMediaSource::capture_resolved(&alias).unwrap();
+    assert_eq!(
+        pinned.stamp().object_identity().unwrap(),
+        proof.stamp().object_identity().unwrap()
+    );
+    assert!(OpenOptions::new().write(true).open(&alias).is_err());
+    assert!(std::fs::remove_file(&alias).is_err());
     assert!(OpenOptions::new().write(true).open(&source).is_err());
     assert!(std::fs::rename(&source, &renamed).is_err());
     let expected = nw_domain::projects::hash(b"frozen media");
@@ -144,7 +153,9 @@ pub(super) fn exercise_sharing() {
     let actual = pinned.stamp().identity_with_limit(&token, 12).unwrap();
     assert_eq!(actual.sha256, expected);
     pinned.stamp().revalidate().unwrap();
+    drop(proof);
     drop(pinned);
+    std::fs::remove_file(&alias).unwrap();
     std::fs::rename(&source, &renamed).unwrap();
 
     let workspace = parent.join("owned-job");

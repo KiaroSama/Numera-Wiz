@@ -79,6 +79,8 @@ pub(super) async fn exercise_quarantined_cold_retry(publishing: &Job, queued: &J
 #[cfg(any(target_os = "linux", windows))]
 mod reviewed_replacement {
     use super::*;
+    #[cfg(target_os = "linux")]
+    mod rollback_fixture;
     use nw_domain::{
         plans::{CollisionPolicy, ReviewedReplacement},
         records::{NativeObjectIdentity, StagingIntent},
@@ -204,7 +206,26 @@ mod reviewed_replacement {
                 },
             )
             .unwrap();
-        service.store.publication_fence(&publication).unwrap();
+        assert_eq!(
+            service
+                .store
+                .publication_fence(&publication)
+                .unwrap_err()
+                .code,
+            "PUBLICATION_UNCONFIRMED"
+        );
+        assert_eq!(
+            service.store.inspect_job(&id).unwrap().state,
+            JobState::Verifying
+        );
+        let _: nw_store::ReviewedReplacementFence = service
+            .store
+            .reviewed_replacement_fence(
+                &publication,
+                &job.plan.hash,
+                job.plan.reviewed_output_replacement().unwrap(),
+            )
+            .unwrap();
 
         if completed {
             retained
@@ -240,20 +261,27 @@ mod reviewed_replacement {
         case
     }
 
-    pub(super) async fn cold_open(data: &Path) -> Arc<Service> {
+    pub(super) async fn cold_open(
+        data: &Path,
+        recovered: impl Fn(&Service) -> bool,
+    ) -> Arc<Service> {
         tokio::time::timeout(Duration::from_secs(5), async {
-            loop {
+            let service = loop {
                 match Service::open(data.to_owned(), None).await {
-                    Ok(service) => return service,
+                    Ok(service) => break service,
                     Err(error) if error.code == "OWNER_BUSY" => {
                         tokio::time::sleep(RETRY_DELAY).await
                     }
                     Err(error) => panic!("Failed to reopen the retained fixture: {error}"),
                 }
+            };
+            while !recovered(&service) {
+                tokio::time::sleep(RETRY_DELAY).await;
             }
+            service
         })
         .await
-        .expect("The previous fixture owner did not release its root")
+        .expect("The reopened fixture did not reach the expected durable recovery state")
     }
 
     pub(super) async fn exercise(template: &Job) {
@@ -269,6 +297,8 @@ mod reviewed_replacement {
         let service = Service::open(data.clone(), None).await.unwrap();
         let blocked = seed(&service, template, &root, false);
         let completed = seed(&service, template, &root, true);
+        #[cfg(target_os = "linux")]
+        let rolled_back = rollback_fixture::seed_recorded_rollback(&service, template, &root);
         #[cfg(target_os = "linux")]
         let unproven = {
             let unproven = seed(&service, template, &root, false);
@@ -292,9 +322,50 @@ mod reviewed_replacement {
             DestinationClaims::acquire(vec![destination], CancellationToken::new())
                 .await
                 .unwrap();
+        service.pending.fetch_add(1, Ordering::AcqRel);
+        let completed_id = &completed.publication.job_id;
+        assert!(
+            !service
+                .finish_joined_legacy(
+                    completed_id.clone(),
+                    false,
+                    Err(DomainError::new(
+                        "STORAGE_ERROR",
+                        "Fixture completion write failed"
+                    )),
+                    false,
+                    Pending(service.pending.clone()),
+                    None,
+                )
+                .await
+        );
+        assert!(service.has_joined_media_settlement(completed_id).unwrap());
         drop(service);
 
-        let first = cold_open(&data).await;
+        let expecting_recovery = |job: Job| {
+            job.state == JobState::Publishing
+                && job
+                    .error
+                    .is_some_and(|error| error.code == "REPLACEMENT_RECOVERY_REQUIRED")
+        };
+        let first = cold_open(&data, |service| {
+            #[cfg(target_os = "linux")]
+            {
+                let recovered = rolled_back.job(service);
+                if !expecting_recovery(unproven.job(service))
+                    || recovered.state != JobState::Interrupted
+                    || !recovered
+                        .error
+                        .is_some_and(|error| error.code == "REVIEWED_REPLACEMENT_ROLLED_BACK")
+                {
+                    return false;
+                }
+            }
+            expecting_recovery(blocked.job(service))
+                && expecting_recovery(completed.job(service))
+                && service.has_joined_media_settlement(completed_id).unwrap()
+        })
+        .await;
         let pending = blocked.job(&first);
         assert_eq!(pending.state, JobState::Publishing);
         assert_eq!(pending.error.unwrap().code, "REPLACEMENT_RECOVERY_REQUIRED");
@@ -313,6 +384,18 @@ mod reviewed_replacement {
         assert!(files::same_object(&completed.output, &completed.proof).unwrap());
         #[cfg(target_os = "linux")]
         {
+            let recovered = rolled_back.job(&first);
+            assert!(recovered.artifact.is_none() && recovered.verification.is_none());
+            assert_eq!(
+                files::source_object(&rolled_back.output).unwrap(),
+                rolled_back.original_object
+            );
+            assert_eq!(
+                fs::read(&rolled_back.output).unwrap(),
+                b"retained original edited before rollback"
+            );
+            assert!(!rolled_back.predecessor.exists());
+            rolled_back.check_journal(&first, false);
             let pending = unproven.job(&first);
             assert_eq!(pending.state, JobState::Publishing);
             assert!(pending.artifact.is_none());
@@ -332,7 +415,15 @@ mod reviewed_replacement {
         assert_eq!(fs::read(&blocked.output).unwrap(), REPLACEMENT);
         fs::remove_file(&blocked.output).unwrap();
 
-        let second = cold_open(&data).await;
+        let second = cold_open(&data, |service| {
+            let restored = blocked.job(service);
+            restored.state == JobState::Interrupted
+                && restored
+                    .error
+                    .is_some_and(|error| error.code == "PUBLICATION_UNCONFIRMED")
+                && completed.job(service).state == JobState::Succeeded
+        })
+        .await;
         let restored = blocked.job(&second);
         assert_eq!(restored.state, JobState::Interrupted);
         assert_eq!(restored.error.unwrap().code, "PUBLICATION_UNCONFIRMED");
@@ -522,7 +613,12 @@ mod inaccessible_legacy_proof {
         let held_proof = held.join(isolated.proof.file_name().unwrap());
         assert!(files::same_object(&isolated.output, &held_proof).unwrap());
 
-        let first = cold_open(&data).await;
+        let first = cold_open(&data, |service| {
+            isolated.job(service).state == JobState::Publishing
+                && service.has_joined_media_settlement(first_id).unwrap()
+                && later.job(service).state == JobState::Succeeded
+        })
+        .await;
         let pending = isolated.job(&first);
         assert_eq!(pending.state, JobState::Publishing);
         assert_eq!(value(&pending).unwrap(), retained_job);
@@ -531,11 +627,23 @@ mod inaccessible_legacy_proof {
         assert_eq!(fs::read(&later.output).unwrap(), second_bytes);
         later.assert_succeeded(&first);
         assert!(!first.execution_quarantined.load(Ordering::Acquire));
-        drop(first);
 
         fs::remove_file(&isolated.staging).unwrap();
         fs::rename(&held, &isolated.staging).unwrap();
-        let second = cold_open(&data).await;
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while isolated.job(&first).state != JobState::Succeeded {
+                tokio::time::sleep(RETRY_DELAY).await;
+            }
+        })
+        .await
+        .expect("The same owner did not retry its retained ordinary publication");
+        isolated.assert_succeeded(&first);
+        drop(first);
+        let second = cold_open(&data, |service| {
+            isolated.job(service).state == JobState::Succeeded
+                && later.job(service).state == JobState::Succeeded
+        })
+        .await;
         isolated.assert_succeeded(&second);
         later.assert_succeeded(&second);
         exercise_rebound_names(&second, template, &root);
@@ -609,7 +717,11 @@ mod inaccessible_legacy_proof {
             }));
             let result = service.reconcile(&job);
             *service.preflight_hook.lock().unwrap() = None;
-            result.unwrap();
+            let error = result.unwrap_err();
+            assert!(matches!(
+                error.code.as_str(),
+                "SOURCE_CHANGED" | "TARGET_CHANGED"
+            ));
 
             assert_ne!(files::source_object(name).unwrap(), original);
             assert_eq!(fs::read(name).unwrap(), bytes);

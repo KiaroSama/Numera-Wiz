@@ -125,6 +125,7 @@ async fn gated_case(program: &Path, case: Case) {
 enum Last {
     Family,
     Reader,
+    Deadline,
 }
 
 const READY: Duration = Duration::from_secs(4);
@@ -181,8 +182,14 @@ async fn held_progress_case(program: &Path, last: Last) {
     fs::write(&input_path, b"00seek-ordinary-file-tail").unwrap();
     let mut input = fs::File::open(&input_path).unwrap();
     input.seek(SeekFrom::Start(2)).unwrap();
+    let deadline_case = matches!(last, Last::Deadline);
+    let mode = if deadline_case {
+        "direct-held-progress-deadline"
+    } else {
+        "direct-held-progress"
+    };
     let args = [
-        "direct-held-progress".to_owned(),
+        mode.to_owned(),
         ready.to_str().unwrap().to_owned(),
         primary_release.to_str().unwrap().to_owned(),
         descendant_release.to_str().unwrap().to_owned(),
@@ -191,11 +198,16 @@ async fn held_progress_case(program: &Path, last: Last) {
     let (release, gate) = oneshot::channel();
     let (drop_signal, mut dropped) = oneshot::channel();
     let program = program.to_owned();
+    let stage_deadline = if deadline_case {
+        READY * 2
+    } else {
+        Duration::from_secs(12)
+    };
     let mut job = tokio::spawn(async move {
         stream_readonly_with_sink(
             &program,
             &args,
-            Duration::from_secs(12),
+            stage_deadline,
             StreamLimits {
                 stdout_bytes: 64,
                 stderr_bytes: 64,
@@ -251,6 +263,27 @@ async fn held_progress_case(program: &Path, last: Last) {
                 .unwrap()
                 .unwrap();
         }
+        Last::Deadline => {
+            assert_eq!(descendant.state(), WAIT_TIMEOUT);
+            assert!(matches!(
+                dropped.try_recv(),
+                Err(oneshot::error::TryRecvError::Empty)
+            ));
+            let result = tokio::time::timeout(stage_deadline + READY, job)
+                .await
+                .expect("The Windows Job deadline must settle while the descendant is held")
+                .unwrap()
+                .unwrap_err();
+            assert_eq!(primary.state(), WAIT_OBJECT_0);
+            assert_eq!(descendant.state(), WAIT_OBJECT_0);
+            assert!(!descendant_release.exists());
+            assert!(
+                dropped.try_recv().is_ok(),
+                "The expired stdout sink was joined"
+            );
+            assert_eq!(result.code, "PROCESS_TIMEOUT");
+            return;
+        }
     }
     let result = tokio::time::timeout(READY, job)
         .await
@@ -269,7 +302,7 @@ pub(super) async fn cases(program: &Path) {
     for case in [Case::Complete, Case::Deadline, Case::Cancel, Case::Reject] {
         gated_case(program, case).await;
     }
-    for last in [Last::Family, Last::Reader] {
+    for last in [Last::Family, Last::Reader, Last::Deadline] {
         held_progress_case(program, last).await;
     }
 }

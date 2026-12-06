@@ -19,6 +19,7 @@ pub(super) struct NativeProjects<'a> {
     pub(super) components: Option<&'a Path>,
     pub(super) identity: Value,
     pub(super) watermark: u64,
+    pub(super) consumed_mutation: Option<String>,
 }
 impl NativeProjects<'_> {
     fn owner(&self) -> Value {
@@ -29,6 +30,10 @@ impl NativeProjects<'_> {
         .unwrap()
     }
     fn events(&self) -> Vec<Value> {
+        self.audit_suffix().0
+    }
+
+    fn audit_suffix(&self) -> (Vec<Value>, u64) {
         use std::io::{Read as _, Seek as _};
         let mut file = std::fs::File::open(self.root.join("logs/owner.jsonl")).unwrap();
         assert!(
@@ -42,7 +47,8 @@ impl NativeProjects<'_> {
             bytes.len() <= 256 * 1024,
             "One project input exceeded the bounded audit suffix"
         );
-        String::from_utf8(bytes)
+        let complete = complete_bytes(&bytes);
+        let events = std::str::from_utf8(&bytes[..complete])
             .unwrap()
             .lines()
             .filter_map(|line| serde_json::from_str::<Value>(line).ok())
@@ -51,7 +57,8 @@ impl NativeProjects<'_> {
                     id != "local" && !id.starts_with(project_workbench::OBSERVER_PREFIX)
                 })
             })
-            .collect()
+            .collect();
+        (events, self.watermark + complete as u64)
     }
     async fn projection_completions(&self, reads: usize, absent: Option<usize>) -> Vec<Value> {
         let started = Instant::now();
@@ -109,6 +116,21 @@ impl NativeProjects<'_> {
         .await;
     }
 }
+fn complete_bytes(bytes: &[u8]) -> usize {
+    bytes
+        .iter()
+        .rposition(|byte| *byte == b'\n')
+        .map_or(0, |index| index + 1)
+}
+
+fn project_completion(event: &Value) -> bool {
+    let fields = &event["fields"];
+    fields["message"] == "command.completed"
+        && fields["command"]
+            .as_str()
+            .is_some_and(project_workbench::project_mutation)
+}
+
 impl project_workbench::Driver for NativeProjects<'_> {
     fn browser(&self) -> bool {
         false
@@ -118,9 +140,37 @@ impl project_workbench::Driver for NativeProjects<'_> {
         json!({"source":std::env::var("NW_SOURCE_SHA").or_else(|_|std::env::var("GITHUB_SHA")).ok(),"executable":self.identity,"root_id":owner["root_id"],"registry":owner["registry"],"viewport":[1440,861],"combined_journey_deadline_seconds":240,"input_deadline_seconds":5,"command_deadline_seconds":10,"scenario_commands":project_workbench::project_commands()})
     }
     async fn mark(&mut self) {
-        self.watermark = std::fs::metadata(self.root.join("logs/owner.jsonl"))
-            .unwrap()
-            .len();
+        if self.watermark == 0 {
+            use std::io::{Read as _, Seek as _};
+            let mut file = std::fs::File::open(self.root.join("logs/owner.jsonl")).unwrap();
+            let end = file.metadata().unwrap().len();
+            let start = end.saturating_sub(256 * 1024);
+            file.seek(std::io::SeekFrom::Start(start)).unwrap();
+            let mut bytes = Vec::new();
+            file.take(end - start).read_to_end(&mut bytes).unwrap();
+            let complete = complete_bytes(&bytes);
+            assert!(
+                start == 0 || complete != 0,
+                "Native owner log record exceeded the audit window"
+            );
+            self.watermark = start + complete as u64;
+            return;
+        }
+        let (events, end) = self.audit_suffix();
+        let completions: Vec<_> = events
+            .iter()
+            .filter(|event| project_completion(event))
+            .map(|event| event["fields"]["request_id"].as_str().unwrap())
+            .collect();
+        assert!(
+            completions
+                .iter()
+                .copied()
+                .eq(self.consumed_mutation.as_deref()),
+            "Retiring the native input would skip an unclaimed or repeated mutation"
+        );
+        self.consumed_mutation = None;
+        self.watermark = end;
     }
     async fn click(&mut self, x: u32, y: u32) {
         click(self.window, &x.to_string(), &y.to_string()).await;
@@ -199,12 +249,7 @@ impl project_workbench::Driver for NativeProjects<'_> {
             let events = self.events();
             let mutations: Vec<_> = events
                 .iter()
-                .filter(|event| {
-                    event["fields"]["message"] == "command.completed"
-                        && event["fields"]["command"]
-                            .as_str()
-                            .is_some_and(project_workbench::project_mutation)
-                })
+                .filter(|event| project_completion(event))
                 .take(9)
                 .collect();
             let overflow = mutations.len() > 8;
@@ -260,6 +305,9 @@ impl project_workbench::Driver for NativeProjects<'_> {
             }) {
                 let fields = &completed["fields"];
                 let request_id = fields["request_id"].as_str().unwrap().to_owned();
+                if project_workbench::project_mutation(command) {
+                    assert!(self.consumed_mutation.replace(request_id.clone()).is_none());
+                }
                 let audit = events.iter().find(|event| {
                     event["fields"]["request_id"] == request_id
                         && matches!(
@@ -358,7 +406,7 @@ impl project_workbench::Driver for NativeProjects<'_> {
     async fn loaded_after_redo(&mut self, edit: &project_workbench::Observation, clip: &str) {
         // This single-track view loads summary, bin, sequence, tracks, selected track,
         // viewport and then the selected clip. Only the clip may be missing, followed
-        // by the successful summary reread. The browser fixture additionally has wire data.
+        // by the successful summary reread. The audit digest binds the failed entity.
         let commands = [
             "projects.inspect",
             "projects.inspect",
@@ -386,6 +434,23 @@ impl project_workbench::Driver for NativeProjects<'_> {
             assert!(number > previous);
             previous = number;
         }
+        let absent_request = &projections[6]["request_id"];
+        let events = self.events();
+        let claimed: Vec<_> = events
+            .iter()
+            .filter(|event| {
+                let fields = &event["fields"];
+                fields["message"] == "project.selection.missing"
+                    && &fields["request_id"] == absent_request
+            })
+            .collect();
+        let [audit] = claimed.as_slice() else {
+            panic!("Native Redo must report one typed identity for its missing selection");
+        };
+        assert_eq!(
+            audit["fields"]["entity_sha256"],
+            nw_domain::projects::hash(clip.as_bytes()),
+        );
         let missing = project_workbench::request(
             "projects.inspect",
             json!({"projection":"entity","entity_id":clip,"revision":edit.revision.as_deref().unwrap(),

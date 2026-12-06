@@ -19,6 +19,7 @@ runs:
         ASSEMBLY_DIRECTORY: ${{ inputs.directory }}
         CANDIDATE_RUN_ID: ${{ inputs.candidate-run-id }}
         PRODUCER_CONTEXT: ${{ inputs.producer-context }}
+        GH_TOKEN: ${{ github.token }}
       run: |
         set -euo pipefail
         umask 077
@@ -63,6 +64,15 @@ runs:
         )
         UNAVAILABLE = {"failure", "skipped", "cancelled"}
         BROWSER_MATCH_JOB = "hosted-browser-match-frame"
+        TRACK_LANES_JOB = "client-track-lanes"
+        TRACK_LANES_ARCHIVE = "numera-client-track-lanes"
+        TRACK_LANES_LIMIT = 65536
+        TRACK_LANES_REPORT = "observed-track-lanes.json"
+        TRACK_LANES_DONOR = "8a232aec464c54a78e9a1aca4a68122b701e8ed798d3a6dc81dc67846483e44e"
+        TRACK_LANES_ROUTES = (
+            ("C:filmcraft:timeline.move", "clips.move", "physical-track-lane-move-and-undo"),
+            ("C:filmcraft:timeline.place", "clips.place", "physical-source-monitor-track-place"),
+        )
         BROWSER_REPORT = "observed-forward-match-frame.json"
         BROWSER_SCREENSHOTS = ("browser-project-match-frame-before-click.png",
                                "browser-project-match-frame-source-monitor.png")
@@ -152,19 +162,21 @@ runs:
                 ("protected-package-intake", (("required", "capability_required"), ("observed", "capability_observed"))),
                 ("hosted-artifact-transfer", (("cases", "transfer_cases"),)),
                 (BROWSER_MATCH_JOB, (("observation", "browser_match_frame"),)),
+                (TRACK_LANES_JOB, (("observation", "client_track_lanes"),)),
             ):
-                if job == BROWSER_MATCH_JOB and job not in producers:
+                current_attempt = job in {BROWSER_MATCH_JOB, TRACK_LANES_JOB}
+                if current_attempt and job not in producers:
                     continue
                 result = producers[job]["result"]
                 require(result == "success" or result in UNAVAILABLE, "Invalid candidate producer status")
-                if job != BROWSER_MATCH_JOB:
+                if not current_attempt:
                     statuses[job] = result
                 if result != "success":
                     continue
                 fields = producers[job]["outputs"]
                 attempt = int(numeric(fields["archive_attempt"]))
                 require(attempt <= workflow_attempt, "The upload claims a future producer attempt")
-                if job == BROWSER_MATCH_JOB:
+                if current_attempt:
                     if attempt != workflow_attempt:
                         continue
                     statuses[job] = result
@@ -175,9 +187,33 @@ runs:
                         "producer_job": job,
                         "producer_attempt": attempt,
                     }
+                    if job == TRACK_LANES_JOB:
+                        archives[role]["archive_name"] = (TRACK_LANES_ARCHIVE if attempt == 1
+                                                          else f"{TRACK_LANES_ARCHIVE}-{attempt}")
             ids = [manifest_id, *(entry["artifact_id"] for entry in archives.values())]
             require(len(ids) == len(set(ids)), "A candidate archive was assigned multiple producer roles")
             return manifest_id, archives, statuses
+
+
+        def verify_track_lanes_upload(item, source, workflow_run):
+            artifact_id = item["artifact_id"]
+            query = subprocess.run(
+                ["gh", "api", "--hostname", "github.com", "--method", "GET",
+                 f"repos/{REPOSITORY}/actions/artifacts/{artifact_id}"],
+                capture_output=True, timeout=15, check=False,
+            )
+            require(query.returncode == 0 and 0 < len(query.stdout) <= 16384,
+                    "Could not verify the exact track lane upload metadata")
+            metadata = decode(query.stdout)
+            workflow = metadata["workflow_run"]
+            require(type(metadata["id"]) is int and str(metadata["id"]) == artifact_id
+                    and metadata["name"] == item["archive_name"]
+                    and metadata["digest"] == f"sha256:{item['archive_sha256']}"
+                    and metadata["expired"] is False and type(metadata["size_in_bytes"]) is int
+                    and 0 < metadata["size_in_bytes"] <= TRACK_LANES_LIMIT + 4096
+                    and type(workflow["id"]) is int and str(workflow["id"]) == workflow_run
+                    and workflow["head_sha"] == source and workflow["head_branch"] == "main",
+                    "Track lane upload differs from its protected attempt and exact artifact")
 
 
         def source_index(data, repo):
@@ -392,6 +428,123 @@ runs:
             return result
 
 
+        def track_lane_media(client, surface):
+            if surface == "browser-gui":
+                require(set(client) == {"execution", "wasm"}
+                        and client["execution"] == "same_source_chrome_fixture",
+                        "Track lane browser receipt has a different execution interface")
+                media = client["wasm"]
+            else:
+                require(set(client) == {"execution", "executable", "package_proof_sha256"}
+                        and client["execution"] == "packaged_x11",
+                        "Track lane native receipt lacks its exact packaged execution")
+                digest(client["package_proof_sha256"])
+                media = client["executable"]
+            require(set(media) == {"bytes", "sha256"} and type(media["bytes"]) is int
+                    and media["bytes"] > 0, "Invalid track lane execution asset identity")
+            digest(media["sha256"])
+
+
+        def track_lane_controls(row):
+            sequence = ["clips.move", "history.undo", "clips.place", "clips.move", "history.undo"]
+            commands = row["commands"]
+            require([item["command"] for item in commands] == sequence,
+                    "Track lane receipt changed its exact scoped edits")
+            revisions = [int(numeric(item["accepted_revision"])) for item in commands]
+            require(revisions == list(range(revisions[0], revisions[0] + len(sequence)))
+                    and len({digest(item["observation_sha256"]) for item in commands}) == len(sequence),
+                    "Track lane receipt repeats an observation or skipped a durable revision")
+
+            stages = ["before-drag", "source-placed", "clip-relocated", "relocation-restored"]
+            screenshots = row["screenshots"]
+            require([item["stage"] for item in screenshots] == stages
+                    and len({digest(item["sha256"]) for item in screenshots}) >= 3
+                    and all(type(item["bytes"]) is int and 0 < item["bytes"] <= 2 * 1024 * 1024
+                            and type(item["width"]) is int and 800 <= item["width"] <= 2000
+                            and type(item["height"]) is int and 500 <= item["height"] <= 2000
+                            for item in screenshots),
+                    "Track lane receipt changed its painted view inventory")
+            views = row["viewport_observations"]
+            required = {"before", "after_move", "after_move_undo", "after_place",
+                        "after_relocation", "after_relocation_undo"}
+            require(set(views) == required and all(
+                type(view["rows"]) is int and 0 < view["rows"] <= 128 and digest(view["sha256"])
+                for view in views.values()), "Track lane receipt changed its viewport snapshots")
+            before, moved, placed, relocated = (views[name] for name in (
+                "before", "after_move", "after_place", "after_relocation"))
+            require(before == views["after_move_undo"] and placed == views["after_relocation_undo"]
+                    and moved["rows"] == before["rows"] and moved["sha256"] != before["sha256"]
+                    and placed["rows"] == before["rows"] + 1 and relocated["rows"] == placed["rows"]
+                    and placed["sha256"] != relocated["sha256"],
+                    "Track lane receipt did not preserve placement, move and undo geometry")
+
+
+        def match_track_lanes(report, expected, obligations, reserved_ids):
+            surfaces = ["native-gui", "browser-gui", "cli", "stdio-mcp", "http-mcp"]
+            require(type(report["schema_version"]) is int and report["schema_version"] == 1
+                    and report["scope"] == "partial_track_lanes" and report["release_qualified"] is False
+                    and report["source_inventory_sha256"] == TRACK_LANES_DONOR
+                    and all(type(report[field]) is type(value) and report[field] == value
+                            for field, value in expected.items()), "Track lanes belong to a different exact candidate")
+            require(report["source_obligations"] == [
+                {"id": identity, "operation": operation, "status": "remaining_surfaces_unresolved"}
+                for identity, operation, _ in TRACK_LANES_ROUTES], "Track lane source routes differ")
+            for identity, operation, _ in TRACK_LANES_ROUTES:
+                rule = obligations[identity]
+                require(rule["canonical_variant"] == operation and rule["eligible_subject_ids"] == ["CD19"]
+                        and rule["surfaces"] == surfaces and rule["must_assert_unavailable"] is False
+                        and "required_source_proof" not in rule,
+                        "Track lane observations no longer match the pinned source routes")
+            rows = report["observations"]
+            require([row["surface"] for row in rows] == ["browser-gui", "native-gui"]
+                    and rows[0]["registry_sha256"] == rows[1]["registry_sha256"],
+                    "Track lanes require one browser and one native receipt with the same registry")
+            run = expected["rust_ci_run_id"]
+            origin = f"{RUN_ORIGIN}/{run}"
+            custody = {"jobs": set(), "artifacts": set(reserved_ids), "receipts": set()}
+            pairs = []
+            for row in rows:
+                surface, client = row["surface"], row["client"]
+                require(row["platform"] == "linux-x64", "Unexpected track lane platform")
+                track_lane_media(client, surface)
+                track_lane_controls(row)
+                for field, path in (("job_url", "job"), ("artifact_url", "artifacts")):
+                    prefix = f"{origin}/{path}/"
+                    require(row[field].startswith(prefix), "Track lane receipt is outside its Rust CI run")
+                    identity = numeric(row[field][len(prefix):])
+                    category = "jobs" if path == "job" else path
+                    require(identity not in custody[category], "Track lane clients reuse a producer identity")
+                    custody[category].add(identity)
+                receipt = digest(row["receipt_sha256"])
+                require(receipt not in custody["receipts"], "Track lane clients share a receipt")
+                custody["receipts"].add(receipt)
+                for source_id, operation, fixture in TRACK_LANES_ROUTES:
+                    key = {
+                        "subject_id": "CD19", "variant": operation, "platform": row["platform"],
+                        "browser": "chrome" if surface == "browser-gui" else "none",
+                        "backend": client["execution"], "surface": surface,
+                        "suite": "hosted-client-track-lanes-v1", "fixture": fixture,
+                    }
+                    identity = {**expected, "case": key.copy(), "observed_source_id": source_id,
+                                "source_inventory_sha256": TRACK_LANES_DONOR, "client": client,
+                                "registry_sha256": digest(row["registry_sha256"]), "receipt_sha256": receipt}
+                    key["input_sha256"] = sha(json.dumps(identity, sort_keys=True, separators=(",", ":"),
+                                                         allow_nan=False).encode("utf-8"))
+                    requirement = {"key": key, "input_identity": identity, "required_outcome": "pass"}
+                    observation = {
+                        "key": key, "input_identity": identity, "status": "pass", "outcome": "pass",
+                        "artifact_sha256": digest(row["artifact_sha256"]), "ci_run_url": row["job_url"],
+                        "evidence_location": row["artifact_url"], "retained_receipt_sha256": receipt,
+                        "observed_fixture": {
+                            "source_relation": source_id,
+                            "commands": [cmd for cmd in row["commands"] if cmd["command"] == operation],
+                            "viewport_observations": row["viewport_observations"], "screenshots": row["screenshots"],
+                        },
+                    }
+                    pairs.append({"requirement": requirement, "observation": observation})
+            return pairs
+
+
         def assemble(work, repo, source, workflow_run, workflow_attempt, candidate_run, manifest_id, archives, statuses):
             candidate_zip, manifest = archive_members(work / "candidate", {"candidate-manifest.json": 131072})
             raw = manifest["candidate-manifest.json"]
@@ -445,6 +598,13 @@ runs:
                     {manifest_id, *(item["artifact_id"] for item in archives.values())},
                 )
                 sections["browser_match_frame"] = [{"requirement": requirement, "observation": observation}]
+            if "client_track_lanes" in archives:
+                receipt = read("client_track_lanes", {TRACK_LANES_REPORT: TRACK_LANES_LIMIT})[TRACK_LANES_REPORT]
+                sections["client_track_lanes"] = match_track_lanes(
+                    decode(receipt), {"source_sha": source, "candidate_sha256": candidate,
+                                      "rust_ci_run_id": run, "rust_ci_attempt": attempt},
+                    obligations, {manifest_id, *(item["artifact_id"] for item in archives.values())},
+                )
             return {
                 "schema_version": 1, "scope": "partial_candidate_case_assembly",
                 "source_sha": source, "candidate_sha256": candidate,
@@ -483,6 +643,8 @@ runs:
             manifest_id, archives, statuses = producer_inputs(decode(raw), workflow_attempt)
             os.umask(0o077)
             if mode == "prepare":
+                if "client_track_lanes" in archives:
+                    verify_track_lanes_upload(archives["client_track_lanes"], source, workflow_run)
                 work.mkdir(mode=0o700)
                 with Path(env["GITHUB_OUTPUT"]).open("a", encoding="utf-8", newline="\n") as output:
                     output.write(f"candidate={manifest_id}\n")
@@ -555,6 +717,14 @@ runs:
       with:
         artifact-ids: ${{ steps.inputs.outputs.browser_match_frame }}
         path: ${{ inputs.directory }}/browser_match_frame
+        skip-decompress: true
+        digest-mismatch: error
+    - name: Retrieve the raw protected track lane observations
+      if: steps.inputs.outputs.client_track_lanes != ''
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        artifact-ids: ${{ steps.inputs.outputs.client_track_lanes }}
+        path: ${{ inputs.directory }}/client_track_lanes
         skip-decompress: true
         digest-mismatch: error
     - name: Authenticate the raw sections and assemble the partial result

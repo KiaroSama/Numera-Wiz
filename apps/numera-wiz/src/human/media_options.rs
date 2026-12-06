@@ -338,6 +338,9 @@ pub enum Capabilities {
         /// Also run fresh probes of the default NVIDIA device with owner authority.
         #[arg(long)]
         devices: bool,
+        /// Verify the published H.264 mirror from this completed strict NVIDIA job.
+        #[arg(long, value_name = "JOB_ID", conflicts_with_all = ["force", "devices"])]
+        h264_mirror_job: Option<String>,
     },
     /// Clear the component cache entry matching this SHA-256 fingerprint.
     Clear {

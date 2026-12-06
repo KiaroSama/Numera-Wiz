@@ -1,4 +1,5 @@
 //! Guarded replacement of an exact reviewed target after the publication journal fence.
+mod rollback;
 use super::{RetainedStaging, VerifiedStagingContent, filename, publication_error};
 use crate::files::{DirectoryStamp, SourceStamp, validate_output_name};
 use nw_domain::{
@@ -144,6 +145,13 @@ impl ReviewedTarget<'_> {
     }
 }
 
+pub type PrelinkRollbackRecorder<'a> = dyn Fn(&NativeObjectIdentity) -> Result<()> + 'a;
+
+pub struct ReviewedReplacementOptions<'a> {
+    pub file_times: Option<(&'a SourceStamp, &'a FileTimePlan)>,
+    pub record_prelink_rollback: Option<&'a PrelinkRollbackRecorder<'a>>,
+}
+
 impl RetainedStaging {
     /// Displace only a reviewed file after the caller commits the publication journal fence.
     /// The original bytes remain in the journal-owned staging directory on success.
@@ -191,6 +199,28 @@ impl RetainedStaging {
         cancel: &CancellationToken,
         metadata: Option<(&SourceStamp, &FileTimePlan)>,
     ) -> Result<Option<FileTimeOutcome>> {
+        self.publish_verified_replacement_with_options(
+            parent,
+            output,
+            target,
+            content,
+            cancel,
+            ReviewedReplacementOptions {
+                file_times: metadata,
+                record_prelink_rollback: None,
+            },
+        )
+    }
+
+    pub fn publish_verified_replacement_with_options(
+        &self,
+        parent: &DirectoryStamp,
+        output: &Path,
+        target: &ReviewedReplacement,
+        content: &VerifiedStagingContent,
+        cancel: &CancellationToken,
+        options: ReviewedReplacementOptions<'_>,
+    ) -> Result<Option<FileTimeOutcome>> {
         let mut outcome = None;
         self.publish_reviewed_with_rollback_proof(
             ReviewedTarget {
@@ -201,9 +231,10 @@ impl RetainedStaging {
             },
             cancel,
             Some(content),
+            options.record_prelink_rollback,
             || content.require(self),
             || {
-                outcome = content.prepare_final_link(self, cancel, metadata)?;
+                outcome = content.prepare_final_link(self, cancel, options.file_times)?;
                 Ok(())
             },
         )?;
@@ -221,6 +252,7 @@ impl RetainedStaging {
             target,
             cancel,
             None,
+            None,
             before_displacement,
             before_publication,
         )
@@ -231,6 +263,7 @@ impl RetainedStaging {
         target: ReviewedTarget<'_>,
         cancel: &CancellationToken,
         content: Option<&VerifiedStagingContent>,
+        recorder: Option<&PrelinkRollbackRecorder<'_>>,
         before_displacement: impl FnOnce() -> Result<()>,
         before_publication: impl FnOnce() -> Result<()>,
     ) -> Result<()> {
@@ -269,6 +302,12 @@ impl RetainedStaging {
             self.publish_no_replace_with(target.parent, target.output, before_publication)
         });
         if let Err(error) = publication {
+            if let Some((held, content)) = returned.as_ref()
+                && let Some(record) = recorder
+            {
+                self.record_prelink_rollback(&target, held, content, record)
+                    .map_err(|failure| recovery_required(&failure))?;
+            }
             // Even a substituted entry belongs to the original namespace. Return it
             // only into absence, without following it or dropping any retained bytes.
             move_no_replace(&self.directory, predecessor, target.parent, name)
@@ -287,29 +326,6 @@ impl RetainedStaging {
             return Err(error);
         }
         Ok(())
-    }
-
-    fn confirm_prelink_rollback(
-        &self,
-        target: &ReviewedTarget<'_>,
-        held: &SourceStamp,
-        content: &VerifiedStagingContent,
-    ) -> Result<()> {
-        let returned = open_target(target.parent, target.output)?.ok_or_else(changed)?;
-        let original = crate::files::native_object(held.held_file())?;
-        if original != *target.object
-            || returned.object_identity()? != original
-            || original == self.object
-            || self
-                .directory
-                .child_entry_exists(OsStr::new(REVIEWED_PREDECESSOR_NAME))?
-        {
-            return Err(changed());
-        }
-        content.require(self)?;
-        self.directory.revalidate()?;
-        target.parent.revalidate()?;
-        returned.revalidate()
     }
 }
 
@@ -686,14 +702,27 @@ pub(super) mod tests {
             .verify_content(&staged, Some(proof), &fixture.cancel)
             .unwrap();
         let changed = b"edited original bytes";
+        let recorded = std::cell::Cell::new(false);
+        let record = |payload: &NativeObjectIdentity| {
+            assert!(!fixture.output.exists());
+            assert_eq!(
+                files::source_object(&fixture.predecessor()).unwrap(),
+                object
+            );
+            assert_eq!(payload, &fixture.staging.object);
+            recorded.set(true);
+            Ok(())
+        };
         let result = fixture.staging.publish_reviewed_with_rollback_proof(
             fixture.target(&identity, &object),
             &fixture.cancel,
             Some(&content),
+            Some(&record),
             || fs::write(&fixture.output, changed).map_err(files::io_error),
             || panic!("A predecessor failure must precede the final link"),
         );
         assert_eq!(result.unwrap_err().code, "REVIEWED_REPLACEMENT_ROLLED_BACK");
+        assert!(recorded.get());
         assert_eq!(files::source_object(&fixture.output).unwrap(), object);
         assert_eq!(fs::read(&fixture.output).unwrap(), changed);
         assert!(!fixture.predecessor().exists());

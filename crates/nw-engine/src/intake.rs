@@ -15,6 +15,51 @@ use std::{
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
+pub(super) fn metadata_probe_arguments(demuxer: &str) -> Vec<String> {
+    let mut args = [
+        "-v",
+        "error",
+        "-max_alloc",
+        "67108864",
+        "-probesize",
+        "5242880",
+        "-analyzeduration",
+        "5000000",
+        "-show_streams",
+        "-show_format",
+        "-show_chapters",
+        "-show_data_hash",
+        "sha256",
+        "-of",
+        "json=string_validation=fail",
+    ]
+    .map(String::from)
+    .to_vec();
+    let still_codec = admission::still_codec(demuxer);
+    if still_codec.is_some() {
+        // Both image-pipe demuxers can carry multiple images. Stop at the
+        // second packet and require exactly one fully decoded frame.
+        args.extend(
+            [
+                "-read_intervals",
+                "%+#2",
+                "-count_packets",
+                "-count_frames",
+                "-threads",
+                "1",
+                "-max_pixels",
+                admission::MAX_STILL_PIXELS,
+                "-err_detect",
+                "crccheck+explode",
+            ]
+            .map(String::from),
+        );
+    }
+    args.extend(admission::options(demuxer));
+    args.extend(["-i".into(), "fd:".into()]);
+    args
+}
+
 impl Engine {
     pub async fn probe(&self, path: &Path, cancel: CancellationToken) -> Result<MediaProbe> {
         self.probe_with_policy(
@@ -59,47 +104,8 @@ impl Engine {
         remaining: Option<&(dyn Fn() -> Result<Duration> + Sync)>,
         cancel: CancellationToken,
     ) -> Result<MediaProbe> {
-        let mut args = [
-            "-v",
-            "error",
-            "-max_alloc",
-            "67108864",
-            "-probesize",
-            "5242880",
-            "-analyzeduration",
-            "5000000",
-            "-show_streams",
-            "-show_format",
-            "-show_chapters",
-            "-show_data_hash",
-            "sha256",
-            "-of",
-            "json=string_validation=fail",
-        ]
-        .map(String::from)
-        .to_vec();
+        let args = metadata_probe_arguments(input.demuxer);
         let still_codec = admission::still_codec(input.demuxer);
-        if still_codec.is_some() {
-            // Both image-pipe demuxers can carry multiple images. Stop at the
-            // second packet and require exactly one fully decoded frame.
-            args.extend(
-                [
-                    "-read_intervals",
-                    "%+#2",
-                    "-count_packets",
-                    "-count_frames",
-                    "-threads",
-                    "1",
-                    "-max_pixels",
-                    admission::MAX_STILL_PIXELS,
-                    "-err_detect",
-                    "crccheck+explode",
-                ]
-                .map(String::from),
-            );
-        }
-        args.extend(input.options());
-        args.extend(["-i".into(), "fd:".into()]);
         let probe_path = Path::new(&self.ffprobe.path);
         let output_limit = 4 * 1024 * 1024;
         let result = if let Some(remaining) = remaining {

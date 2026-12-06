@@ -12,9 +12,11 @@ pub(super) struct ObservedReport {
     pub(super) expected_revision: Option<String>,
     pub(super) contribution_input: Option<Value>,
     pub(super) projection_request: Option<Value>,
+    pub(super) project_read_ordinal: Option<u64>,
     pub(super) program_request: Option<Value>,
     pub(super) capability_params: Option<Value>,
     pub(super) cleanup_params: Option<Value>,
+    pub(super) cleanup_submission: Option<nw_domain::commands::Request>,
     pub(super) discovery_target: Option<String>,
 }
 impl ObservedReport {
@@ -40,6 +42,8 @@ pub(super) struct ObservedState {
     pub(super) discovery: bool,
     pub(super) capabilities: bool,
     pub(super) cleanup: bool,
+    pub(super) cleanup_reconnect: bool,
+    pub(super) cleanup_reconnect_mutation: bool,
 }
 
 impl ObservedState {
@@ -82,22 +86,25 @@ async fn observe_reports(
     if request.method() != axum::http::Method::POST || request.uri().path() != "/api/v1/commands" {
         return next.run(request).await;
     }
-    let (projects_enabled, discovery, capabilities, cleanup_enabled) = {
+    let (projects_enabled, discovery, capabilities, cleanup_enabled, cleanup_reconnect) = {
         let observed = reports.lock().await;
         (
             observed.projects,
             observed.discovery,
             observed.capabilities,
             observed.cleanup,
+            observed.cleanup_reconnect,
         )
     };
-    request.extensions_mut().insert(ObserveCommand);
+    request.extensions_mut().insert(ObserveCommand {
+        capture_cleanup_submission: cleanup_enabled,
+    });
     let mut response = next.run(request).await;
     let report_id = response
         .extensions_mut()
         .remove::<AdmittedCommand>()
-        .map(|observed| observed.0)
-        .and_then(|value| {
+        .and_then(|observed| {
+            let value = observed.summary;
             let command = value["command"]["id"].as_str()?;
             let capability = capabilities
                 && matches!(
@@ -115,6 +122,8 @@ async fn observe_reports(
                 || (discovery && matches!(command, "commands.list" | "commands.schema"))
                 || capability
                 || cleanup
+                || (cleanup_reconnect
+                    && matches!(command, "jobs.list" | "jobs.submit" | "jobs.cancel"))
                 || (projects_enabled
                     && (project_journey::project_command(command)
                         || matches!(
@@ -157,6 +166,7 @@ async fn observe_reports(
                         }),
                         capability.then(|| value["params"].clone()),
                         cleanup.then(|| value["params"].clone()),
+                        observed.cleanup_submission,
                         (discovery && command == "commands.schema")
                             .then(|| value["params"]["id"].as_str().map(str::to_owned))
                             .flatten(),
@@ -177,6 +187,7 @@ async fn observe_reports(
         projection_request,
         capability_params,
         cleanup_params,
+        cleanup_submission,
         discovery_target,
     )) = report_id
     else {
@@ -193,6 +204,10 @@ async fn observe_reports(
     let result = nw_domain::commands::decode_json(&bytes).expect("Observed report JSON");
     {
         let mut reports = reports.lock().await;
+        if cleanup_reconnect && matches!(command_id.as_str(), "jobs.submit" | "jobs.cancel") {
+            // Keep this signal even if later snapshots turn over the bounded queue.
+            reports.cleanup_reconnect_mutation = true;
+        }
         let project_read = projects_enabled && is_project_read(&command_id);
         if project_read {
             reports.project_reads = reports
@@ -200,6 +215,7 @@ async fn observe_reports(
                 .checked_add(1)
                 .expect("Project observer ordinal exhausted");
         }
+        let project_read_ordinal = project_read.then_some(reports.project_reads);
         let retain = !project_read
             || status != 200
             || result["ok"] != true
@@ -227,9 +243,11 @@ async fn observe_reports(
                 expected_revision,
                 contribution_input,
                 projection_request,
+                project_read_ordinal,
                 program_request,
                 capability_params,
                 cleanup_params,
+                cleanup_submission,
                 discovery_target,
             });
         }

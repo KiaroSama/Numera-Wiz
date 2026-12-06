@@ -283,6 +283,7 @@ impl NvidiaReservation {
             &self.scope,
             Scope::Encode {
                 profile: NativeNvencProfile::H264Cqp18CudaTranspose
+                    | NativeNvencProfile::H264Cqp18VerifiedMirror
                     | NativeNvencProfile::HevcMainCqp18
                     | NativeNvencProfile::HevcMain10Cqp18
                     | NativeNvencProfile::Av1MainCqp { .. }

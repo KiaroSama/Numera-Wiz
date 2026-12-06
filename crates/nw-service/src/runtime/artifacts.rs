@@ -6,6 +6,8 @@ use nw_domain::media_execution::{MediaArtifactState, StoredJob};
 use nw_platform::artifacts::{ArtifactReader, VerifiedArtifact};
 use tokio::sync::OwnedSemaphorePermit;
 
+mod mirror_capability;
+
 pub struct ArtifactTransfer {
     service: Arc<Service>,
     context: Context,

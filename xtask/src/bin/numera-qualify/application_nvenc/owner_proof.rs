@@ -15,9 +15,14 @@ use nw_domain::{
     records::JobState,
     views::{JobView, PlanReview},
 };
-use nw_platform::{process::ClosedSession, security};
+use nw_platform::{
+    files::{DirectoryStamp, SourceStamp},
+    process::ClosedSession,
+    security,
+};
 use serde_json::Value;
-use std::path::Path;
+use std::{fs, path::Path};
+use tokio_util::sync::CancellationToken;
 
 pub(crate) struct Parent {
     pub(crate) invocation: String,
@@ -176,6 +181,56 @@ pub(crate) fn settled_probe_stages<'a>(
     .context("Recorded file-time stage differs from the reviewed policy or native staging payload")
 }
 
+pub(super) fn verify_recorded_probes(
+    route: &Route<'_>,
+    state: &Path,
+    review: &PlanReview,
+    checks: &[Vec<String>],
+) -> Result<()> {
+    let expected = &review.ffprobe;
+    let bytes = expected.bytes.parse::<u64>()?;
+    ensure!(
+        expected.sha256 == route.ffprobe_sha256 && (1..=96 * 1024 * 1024).contains(&bytes),
+        "The reviewed probe differs from the embedded candidate"
+    );
+    let program = checks
+        .first()
+        .and_then(|arguments| arguments.first())
+        .context("Missing the recorded owner probe")?;
+    ensure!(
+        checks
+            .iter()
+            .all(|arguments| arguments.first() == Some(program)),
+        "The recorded verification stages used different probes"
+    );
+    let directory =
+        DirectoryStamp::capture_resolved(&fs::canonicalize(state)?.join("embedded-media"))?;
+    let program = Path::new(program);
+    let mut parts = program.strip_prefix(directory.path())?.iter();
+    let profile = parts
+        .next()
+        .and_then(|name| name.to_str())
+        .context("Missing the recorded probe profile")?;
+    ensure!(
+        profile.len() == 64
+            && profile
+                .bytes()
+                .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+            && parts.next().is_some_and(|part| part == "bin")
+            && parts.next().is_some_and(|part| part == "ffprobe.exe")
+            && parts.next().is_none(),
+        "The recorded probe is outside the embedded owner profile"
+    );
+    let stamp = SourceStamp::capture_resolved(program)?;
+    let identity = stamp.identity_with_limit(&CancellationToken::new(), bytes)?;
+    ensure!(
+        identity.bytes == expected.bytes && identity.sha256 == expected.sha256,
+        "The recorded owner probe differs from the reviewed candidate bytes"
+    );
+    directory.revalidate()?;
+    Ok(())
+}
+
 pub(crate) fn settled_stage<'a>(
     route: &Route<'_>,
     state: &Path,
@@ -201,21 +256,10 @@ pub(crate) fn settled_stage<'a>(
             && job
                 .verification
                 .as_ref()
-                .is_some_and(|value| !value.is_empty())
-            && !verifies.is_empty()
-            && verifies
-                .iter()
-                .all(|arguments| arguments.first().is_some_and(|program| {
-                    let program = Path::new(program);
-                    program.starts_with(state.join("embedded-media"))
-                        && program
-                            .file_name()
-                            .is_some_and(|name| name == "ffprobe.exe")
-                        && hash_file(program)
-                            .is_ok_and(|(_, digest)| digest == route.ffprobe_sha256)
-                })),
+                .is_some_and(|value| !value.is_empty()),
         "Finished NVIDIA work lacks its reviewed native execution and verification stages"
     );
+    verify_recorded_probes(route, state, review, verifies)?;
     Ok((stage, closure))
 }
 

@@ -6,9 +6,7 @@ use super::{
 };
 use crate::{
     owner_case_inputs::{CPU_CASE as CASE, CPU_TICKS, cpu_policy_identity, cpu_settings},
-    preflight_contract::owner_observation::{
-        closure, validate_cpu_report as validate_reviewed_report,
-    },
+    preflight_contract::owner_observation::closure,
 };
 use anyhow::{Context, Result, ensure};
 use nw_domain::{
@@ -17,6 +15,8 @@ use nw_domain::{
 use serde_json::{Value, json};
 use std::{env, path::Path};
 use uuid::Uuid;
+
+pub(super) use crate::preflight_contract::owner_observation::validate_cpu_report as validate_reviewed_report;
 
 pub(super) const REPORT: &str = "owner-application-cpu-reference-observation.json";
 const FRAME_BYTES: u64 = (policy::WIDTH * policy::HEIGHT * 3 / 2) as u64;

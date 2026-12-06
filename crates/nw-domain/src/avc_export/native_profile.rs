@@ -6,6 +6,7 @@ use std::borrow::Cow;
 pub enum NativeNvencProfile {
     H264Cqp18,
     H264Cqp18CudaTranspose,
+    H264Cqp18VerifiedMirror,
     HevcMainCqp18,
     HevcMain10Cqp18,
     Av1MainCqp { qindex: u8 },
@@ -20,6 +21,7 @@ impl NativeNvencProfile {
         match self {
             Self::H264Cqp18 => "h264-nvenc-cqp18-v1",
             Self::H264Cqp18CudaTranspose => "h264-nvenc-cqp18-cuda-transpose-v1",
+            Self::H264Cqp18VerifiedMirror => "h264-nvenc-cqp18-verified-mirror-v1",
             Self::HevcMainCqp18 => "hevc-main-nvenc-cqp18-v1",
             Self::HevcMain10Cqp18 => "hevc-main10-nvenc-cqp18-v1",
             Self::Av1MainCqp { .. } => "av1-main-nvenc-cqp-v1",

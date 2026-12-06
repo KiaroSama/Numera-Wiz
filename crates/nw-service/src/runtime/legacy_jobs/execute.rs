@@ -50,7 +50,7 @@ impl Service {
                             .map_err(|error| DomainError::new("WORKER_FAILED", error.to_string()))?
                         })
                     });
-                nw_engine::with_reviewed_replacement_fence(fencer, async {
+                let execution = nw_engine::with_reviewed_replacement_fence(fencer, async {
                     match service.engine() {
                         Ok(engine) => {
                             if let Some(late) = late.as_ref() {
@@ -93,8 +93,32 @@ impl Service {
                         }
                         Err(error) => Err(error),
                     }
-                })
-                .await
+                });
+                #[cfg(target_os = "linux")]
+                {
+                    let rollback_service = self.clone();
+                    let rollback_job = id.clone();
+                    let recorder: nw_engine::ReviewedReplacementRollbackRecorder =
+                        Arc::new(move |publication, plan_sha256, target, staged| {
+                            if publication.job_id != rollback_job {
+                                return Err(DomainError::new(
+                                    "PUBLICATION_UNCONFIRMED",
+                                    "Rollback intent belongs to another queued job",
+                                ));
+                            }
+                            rollback_service.store.begin_reviewed_replacement_rollback(
+                                publication,
+                                plan_sha256,
+                                target,
+                                staged,
+                            )
+                        });
+                    nw_engine::with_reviewed_replacement_rollback(recorder, execution).await
+                }
+                #[cfg(not(target_os = "linux"))]
+                {
+                    execution.await
+                }
             }
             Ok(None) => Ok(()),
             Err(LegacyStartFailure::Deferred) => return DispatchOutcome::Deferred(None),

@@ -572,6 +572,8 @@ fn legacy_acceptance_uses_transaction_time_and_keeps_exact_receipts() {
 
     retry.idempotency_key = Some("cancelled-fresh-acceptance".into());
     candidate.plan.expires_at = "200".into();
+    candidate.plan.hash = nw_domain::plans::digest(&candidate.plan).unwrap();
+    retry.params["plan_hash"] = candidate.plan.hash.clone().into();
     assert_eq!(
         submit(&retry, &candidate, 105).unwrap_err().code,
         "CANCELLED"

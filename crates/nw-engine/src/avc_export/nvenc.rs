@@ -291,7 +291,7 @@ pub(super) fn invocation(
         .iter()
         .position(|flag| flag == "-i")
         .expect("Reviewed held source");
-    let max_decode_pixels = if transpose {
+    let max_decode_pixels = if transpose || settings.gpu_verified_quality() {
         192 * 128
     } else {
         MAX_NVENC_DECODE_PIXELS
@@ -390,6 +390,9 @@ pub(super) fn invocation(
         ]
         .map(str::to_owned),
     );
+    if settings.gpu_verified_quality() {
+        output_args.extend(["-frames:v", "7", "-fs", "1048576"].map(str::to_owned));
+    }
     append_output_clock(&mut output_args, clock);
     output_args.extend([
         "-filter:v".into(),

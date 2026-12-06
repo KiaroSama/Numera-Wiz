@@ -15,20 +15,23 @@ enum LinkScope {
 
 mod content;
 mod reviewed;
+mod standalone;
 pub use content::VerifiedStagingContent;
 pub use reviewed::{
-    REVIEWED_PREDECESSOR_NAME, confirm_reviewed_replacement_durability, inspect_replacement_target,
-    restore_reviewed_predecessor, revalidate_replacement_object, revalidate_replacement_target,
+    REVIEWED_PREDECESSOR_NAME, ReviewedReplacementOptions, confirm_reviewed_replacement_durability,
+    inspect_replacement_target, restore_reviewed_predecessor, revalidate_replacement_object,
+    revalidate_replacement_target,
 };
 
-/// Retains a journal-owned staging name on every exit, including after a fence.
-/// Retention/GC decides when its payload and publication proof may be removed.
+/// Owns staged bytes through native publication. A journal owns tracked names.
 pub struct RetainedStaging {
     file: File,
     directory: DirectoryStamp,
     name: OsString,
     path: PathBuf,
     object: NativeObjectIdentity,
+    #[cfg(windows)]
+    cleanup_standalone: std::sync::atomic::AtomicBool,
 }
 impl RetainedStaging {
     pub fn new(staging: tempfile::NamedTempFile) -> Result<Self> {
@@ -45,6 +48,8 @@ impl RetainedStaging {
             name,
             path,
             object,
+            #[cfg(windows)]
+            cleanup_standalone: std::sync::atomic::AtomicBool::new(false),
         };
         retained.revalidate()?;
         Ok(retained)
@@ -69,6 +74,8 @@ impl RetainedStaging {
             directory,
             path,
             file,
+            #[cfg(windows)]
+            cleanup_standalone: std::sync::atomic::AtomicBool::new(false),
         };
         retained.revalidate()?;
         Ok(retained)
@@ -182,7 +189,7 @@ impl RetainedStaging {
             .require_object(&workspace.object_identity()?)?;
         self.revalidate()?;
         // Preserve custody until the workspace can be removed without touching other names.
-        Ok(self.path)
+        Ok(self.path.clone())
     }
 
     fn revalidate(&self) -> Result<()> {
@@ -197,7 +204,7 @@ impl RetainedStaging {
         }
         Ok(())
     }
-    /// Creates the durable proof inside the retained, private staging directory.
+    /// Installs the proof inside retained staging. Unix also confirms the directory flush.
     pub fn create_proof(&self, name: &OsStr) -> Result<PathBuf> {
         filename(Path::new(name))?;
         self.link_into(&self.directory, name, LinkScope::PrivateProof, || Ok(()))?;
@@ -263,6 +270,12 @@ impl RetainedStaging {
             rustix::fs::AtFlags::empty(),
         )
         .map_err(|error| publication_error(std::io::Error::from(error), parent, name))?;
+        #[cfg(windows)]
+        if matches!(scope, LinkScope::FinalOutput) {
+            // Keep recovery bytes once a final namespace operation can occur.
+            self.cleanup_standalone
+                .store(false, std::sync::atomic::Ordering::Relaxed);
+        }
         #[cfg(not(unix))]
         std::fs::hard_link(&self.path, parent.path().join(name))
             .map_err(|error| publication_error(error, parent, name))?;
@@ -693,6 +706,7 @@ mod tests {
                 b"independently verified bytes"
             );
         }
+        content::exercise_standalone_cleanup(&root);
         content::exercise_final_digest(&root, &parent, retained(&root));
         let qualified = crate::generation_restoration::exercise_restoration_primitives();
         if qualified {

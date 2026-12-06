@@ -60,7 +60,13 @@ pub(super) async fn sdk(
     assert_eq!(entity["project_revision"], next);
     assert_eq!(&entity["entity"]["id"], clip);
     assert_ne!(entity["snapshot_id"], slice["snapshot_id"]);
-    let evidence = verify(result, base, track, &entity["entity"]);
+    let evidence = verify(
+        result,
+        base,
+        track,
+        &before.detail["entity"],
+        &entity["entity"],
+    );
     let after = sdk_original(peer, (project, sequence, track), None, snapshot(&entity)).await;
     let original = before.compare(&after, (base, next), (sequence, track));
     annex_c::retain(tag, &request, responses, original, &evidence);
@@ -183,7 +189,13 @@ pub(super) async fn cli(
     assert_eq!(entity["project_revision"], next);
     assert_eq!(entity["entity"]["id"], clip);
     assert_ne!(entity["snapshot_id"], viewport["snapshot_id"]);
-    let evidence = verify(result, base, track, &entity["entity"]);
+    let evidence = verify(
+        result,
+        base,
+        track,
+        &before.detail["entity"],
+        &entity["entity"],
+    );
     let after = cli_original(cli, (project, sequence, track), None, snapshot(entity)).await;
     let original = before.compare(&after, (base, next), (sequence, track));
     annex_c::retain("cli", &request, responses, original, &evidence);
@@ -279,7 +291,15 @@ fn snapshot(view: &Value) -> &str {
     view["snapshot_id"].as_str().unwrap()
 }
 
-fn verify(result: &Value, base: &str, original_track: &str, entity: &Value) -> Value {
+fn verify(
+    result: &Value,
+    base: &str,
+    original_track: &str,
+    original: &Value,
+    entity: &Value,
+) -> Value {
+    assert!(original["source_id"].is_string());
+    assert_eq!(entity["source_id"], original["source_id"]);
     let expected_revision = base.parse::<u64>().unwrap() + 1;
     assert_eq!(result["revision"], expected_revision.to_string());
     assert_eq!(result["base_revision"], base);

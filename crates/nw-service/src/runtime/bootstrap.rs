@@ -157,8 +157,9 @@ impl Service {
         .map_err(|error| DomainError::new("WORKER_FAILED", error.to_string()))??;
         let engine_stage =
             startup::StageTiming::start(application_startup, "Initialize engine components");
+        let mut deferred_engine_paths = None;
         let engine = match components {
-            Some((ffmpeg, ffprobe)) => match Engine::new(ffmpeg, ffprobe).await {
+            Some((ffmpeg, ffprobe)) => match configured_engine(&ffmpeg, &ffprobe).await {
                 Ok(engine) => Some(engine),
                 Err(error) if maintenance_pending => {
                     tracing::warn!(
@@ -166,6 +167,7 @@ impl Service {
                         code = %error.code,
                         "Configured engine is unavailable during pending owner maintenance"
                     );
+                    deferred_engine_paths = Some((ffmpeg, ffprobe));
                     None
                 }
                 Err(error) => return Err(error),
@@ -176,37 +178,20 @@ impl Service {
         let state_stage =
             startup::StageTiming::start(application_startup, "Construct owner runtime state");
         let executable = std::env::current_exe().map_err(files::io_error)?;
-        let mut code_roots = vec![
+        let application_code_root =
             std::fs::canonicalize(executable.parent().ok_or_else(|| {
                 DomainError::new("COMPONENT_UNAVAILABLE", "Application directory is required")
             })?)
-            .map_err(files::io_error)?,
-        ];
-        if let Some(engine) = &engine {
-            for component in [&engine.ffmpeg, &engine.ffprobe] {
-                code_roots.push(
-                    Path::new(&component.path)
-                        .parent()
-                        .ok_or_else(|| {
-                            DomainError::new(
-                                "COMPONENT_UNAVAILABLE",
-                                "Component directory is required",
-                            )
-                        })?
-                        .to_owned(),
-                );
-            }
-        }
-        code_roots.sort();
-        code_roots.dedup();
+            .map_err(files::io_error)?;
         let (events, _) = broadcast::channel(128);
         let (dispatcher, receiver) = tokio::sync::mpsc::channel(128);
         let service = Arc::new(Self {
             store: Arc::new(store),
             root: selected_root,
-            code_roots,
+            application_code_root,
             epoch: Uuid::new_v4().to_string(),
-            engine,
+            engine: engine.map_or_else(std::sync::OnceLock::new, std::sync::OnceLock::from),
+            deferred_engine_paths,
             mutation: Mutex::new(()),
             program_project_generation: AtomicU64::new(0),
             maintenance: std::sync::RwLock::new(()),
@@ -288,4 +273,46 @@ impl Service {
         drop(dispatcher_stage);
         Ok(service)
     }
+
+    pub(super) fn engine_recovery_pending(&self) -> bool {
+        self.deferred_engine_paths.is_some() && self.engine.get().is_none()
+    }
+
+    // The existing single dispatcher recovery task calls this before resuming the receiver.
+    pub(super) async fn recover_configured_engine(self: &Arc<Self>) -> Result<()> {
+        let Some((ffmpeg, ffprobe)) = &self.deferred_engine_paths else {
+            return Ok(());
+        };
+        if self.engine.get().is_some() {
+            return Ok(());
+        }
+        let service = self.clone();
+        let maintenance_pending = tokio::task::spawn_blocking(move || {
+            Ok::<_, DomainError>(
+                service.store.pending_migration()?.is_some()
+                    || service.store.pending_media_maintenance()?,
+            )
+        })
+        .await
+        .map_err(|error| DomainError::new("WORKER_FAILED", error.to_string()))??;
+        if !maintenance_pending {
+            let admitted = configured_engine(ffmpeg, ffprobe).await?;
+            let _ = self.engine.set(admitted);
+        }
+        Ok(())
+    }
+}
+
+async fn configured_engine(ffmpeg: &Path, ffprobe: &Path) -> Result<ConfiguredEngine> {
+    let engine = Engine::new(ffmpeg.to_owned(), ffprobe.to_owned()).await?;
+    let code_root = |component: &nw_domain::records::FileIdentity| {
+        Path::new(&component.path)
+            .parent()
+            .map(Path::to_owned)
+            .ok_or_else(|| {
+                DomainError::new("COMPONENT_UNAVAILABLE", "Component directory is required")
+            })
+    };
+    let code_roots = [code_root(&engine.ffmpeg)?, code_root(&engine.ffprobe)?];
+    Ok(ConfiguredEngine { engine, code_roots })
 }

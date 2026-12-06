@@ -343,6 +343,7 @@ fn resolution(streams: &[Stream], settings: &Encode) -> Result<CleanResolution> 
         ),
         Some(ComputePolicy::CpuOnly {}) => format!("{}. The request requires CPU only.", cpu()),
         Some(ComputePolicy::CpuVerified { .. }) => verified_quality::REASON.into(),
+        Some(ComputePolicy::GpuVerified { .. }) => "Use the selected NVIDIA device at CQP 18 and verify the horizontal mirror of the selected original picture before publishing.".into(),
     }];
     Ok(resolved)
 }
@@ -624,6 +625,12 @@ pub(super) fn invocation(plan: &Plan, output_profile: OutputProfile) -> Result<V
         ));
     }
     if settings.required_gpu().is_some() {
+        if settings.gpu_verified_quality() {
+            verified_quality::admit(
+                &plan.source,
+                stream(&plan.source.probe, settings.video_stream)?,
+            )?;
+        }
         return nvenc::invocation(plan, output_profile, settings, clock, None);
     }
     let preset = match (settings.codec, settings.preset) {

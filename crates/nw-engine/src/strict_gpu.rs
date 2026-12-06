@@ -2,13 +2,13 @@
 use super::{Engine, Observer, RemuxExecutor, admission, blocking, registered_object};
 use nw_domain::{
     DomainError, Result,
-    avc_export::unavailable_gpu_route,
+    avc_export::{Encode, NativeNvencProfile, unavailable_gpu_route},
     records::{Asset, FileIdentity, Plan},
 };
 use nw_platform::{
     claims::NvidiaReservationIdentity,
     files::PinnedMediaSource,
-    process::{ComputeEnvironment, SeekableInvocationSpec},
+    process::{ComputeEnvironment, ExecutablePin, SeekableInvocationSpec},
 };
 use tokio_util::sync::CancellationToken;
 
@@ -177,24 +177,48 @@ impl Engine {
         hex::decode_to_slice(&plan.ffmpeg.sha256, &mut executable_sha256).map_err(|_| {
             DomainError::new("COMPONENT_CHANGED", "Reviewed FFmpeg SHA-256 is invalid")
         })?;
-        self.execute_validated(
-            plan,
-            cancel,
-            Some(job_id),
-            observer,
-            RemuxExecutor::Nvidia(AuthorizedProcess {
-                reservation: NvidiaReservationIdentity {
-                    root_id: nw_domain::plans::validate_requirements(plan)?
-                        .data_root
-                        .clone(),
-                    job_id: job_id.to_owned(),
-                    plan_sha256: plan.hash.clone(),
-                    executable_sha256,
-                    device: binding.clone(),
-                    profile,
-                },
-            }),
-        )
-        .await
+        let mut profile = profile;
+        let pins = if plan
+            .avc_export
+            .as_ref()
+            .is_some_and(Encode::gpu_verified_quality)
+        {
+            profile = NativeNvencProfile::H264Cqp18VerifiedMirror;
+            let source = pin_source(&plan.source, "matroska", cancel.clone()).await?;
+            let (ffmpeg, ffprobe, token) =
+                (plan.ffmpeg.clone(), plan.ffprobe.clone(), cancel.clone());
+            let tools = blocking(move || {
+                Ok((
+                    ExecutablePin::capture_verified(&ffmpeg, &token)?,
+                    ExecutablePin::capture_verified(&ffprobe, &token)?,
+                ))
+            })
+            .await?;
+            Some((source, tools))
+        } else {
+            None
+        };
+        let outcome = self
+            .execute_validated(
+                plan,
+                cancel,
+                Some(job_id),
+                observer,
+                RemuxExecutor::Nvidia(AuthorizedProcess {
+                    reservation: NvidiaReservationIdentity {
+                        root_id: nw_domain::plans::validate_requirements(plan)?
+                            .data_root
+                            .clone(),
+                        job_id: job_id.to_owned(),
+                        plan_sha256: plan.hash.clone(),
+                        executable_sha256,
+                        device: binding.clone(),
+                        profile,
+                    },
+                }),
+            )
+            .await;
+        drop(pins);
+        outcome
     }
 }

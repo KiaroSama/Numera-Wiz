@@ -386,7 +386,13 @@ mod tests {
                     };
                     let result = tokio::time::timeout(
                         Duration::from_secs(2),
-                        observe_process(parser, CancellationToken::new(), process, &observer),
+                        observe_process(
+                            parser,
+                            CancellationToken::new(),
+                            process,
+                            &observer,
+                            false,
+                        ),
                     )
                     .await
                     .unwrap()

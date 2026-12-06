@@ -5,10 +5,12 @@ pub(crate) mod legacy_cancel;
 mod legacy_fence;
 pub use legacy_fence::ReviewedReplacementFence;
 pub(crate) mod legacy_reservation;
+pub(crate) mod legacy_rollback;
 
 use super::*;
 use nw_domain::{
     access::{AccessProfile, ExecutionAuthorization, ObjectAction, ObjectKind, Publication},
+    commands::SubmitInput,
     records::{FileIdentity, JobState, Plan},
 };
 use serde_json::Value;
@@ -712,7 +714,7 @@ impl Store {
                     .ok_or_else(|| {
                         DomainError::new("VERIFICATION_REQUIRED", "Publication journal missing")
                     })?;
-                decode(value.value())?
+                legacy_rollback::publishable(value.value())?
             };
             if publication.output != artifact.path
                 || publication.identity.bytes != artifact.bytes

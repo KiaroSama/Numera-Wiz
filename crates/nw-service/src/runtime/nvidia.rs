@@ -1,6 +1,6 @@
 //! Local-owner review and restart boundaries for required NVIDIA routes.
 use super::*;
-use nw_domain::avc_export::{EncodeInput, NvencProfile, NvidiaBinding, NvidiaDeviceId};
+use nw_domain::avc_export::{Encode, EncodeInput, NvencProfile, NvidiaBinding, NvidiaDeviceId};
 
 #[cfg(test)]
 mod recovery_cases;
@@ -16,7 +16,40 @@ fn unavailable_submission() -> DomainError {
     )
 }
 
+fn verified_gpu_mirror(plan: &Plan) -> bool {
+    plan.avc_export
+        .as_ref()
+        .is_some_and(Encode::gpu_verified_quality)
+}
+
+fn verified_gpu_mirror_stage_count(job: &Job) -> Option<usize> {
+    let stages = job.prepared_stages.get(1..)?;
+    let pure = nw_domain::file_times::strip_verified_metadata_stage(
+        stages,
+        job.plan.file_times.as_ref(),
+        job.owned_staging
+            .as_ref()
+            .map(|stage| stage.payload.as_str()),
+    )?;
+    let expected = nw_engine::expected_verified_gpu_mirror_stages(&job.plan).ok()?;
+    (expected.starts_with(pure) && (stages.len() == pure.len() || pure.len() == expected.len()))
+        .then_some(pure.len())
+}
+
+pub(super) fn require_verified_mirror_publication(job: &Job) -> Result<()> {
+    if verified_gpu_mirror(&job.plan) && verified_gpu_mirror_stage_count(job) != Some(4) {
+        return Err(DomainError::new(
+            "VERIFICATION_FAILED",
+            "NVIDIA mirror publication needs all four trusted verifier stages",
+        ));
+    }
+    Ok(())
+}
+
 fn matches_post_encode_stages(job: &Job) -> bool {
+    if verified_gpu_mirror(&job.plan) {
+        return verified_gpu_mirror_stage_count(job).is_some();
+    }
     let mut stages = job
         .prepared_stages
         .iter()
@@ -52,6 +85,12 @@ impl Service {
     }
 
     fn matches_nvidia_encode_closure(&self, job: &Job) -> bool {
+        job.artifact.is_none()
+            && job.verification.is_none()
+            && self.matches_nvidia_encode_identity(job)
+    }
+
+    fn matches_nvidia_encode_identity(&self, job: &Job) -> bool {
         let plan = &job.plan;
         let (Some(closure), Some(staging), Some(prepared)) = (
             &job.native_nvidia_closure,
@@ -75,8 +114,6 @@ impl Service {
                     && rights.output_create.parent_object.is_some()
             })
             || nw_domain::projects::validate_id(&job.id).is_err()
-            || job.artifact.is_some()
-            || job.verification.is_some()
             || closure.job_id != job.id
             || closure.plan_sha256 != plan.hash
             || closure.active_processes != 0
@@ -105,11 +142,44 @@ impl Service {
             .is_ok_and(|expected| &expected == prepared)
     }
 
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    pub(super) fn require_completed_h264_mirror(&self, context: &Context, job: &Job) -> Result<()> {
+        self.require_nvidia_owner(context)?;
+        let plan = &job.plan;
+        if job.state != JobState::Succeeded
+            || job.error.is_some()
+            || job.artifact.is_none()
+            || job.verification.as_ref().is_none_or(String::is_empty)
+            || plan.avc_export.as_ref().and_then(Encode::nvenc_profile)
+                != Some(NvencProfile::H264NvencCqp18)
+            || !self.matches_nvidia_encode_identity(job)
+            || !matches_post_encode_stages(job)
+            || require_verified_mirror_publication(job).is_err()
+            || job
+                .native_nvidia_closure
+                .as_ref()
+                .is_none_or(|closure| closure.native_cancellation)
+        {
+            return Err(DomainError::new(
+                "GPU_ROUTE_UNAVAILABLE",
+                "Use a completed strict H.264 NVIDIA mirror job with settled native custody",
+            ));
+        }
+        self.guard_nvidia_submission(context, plan)?;
+        self.plan_source_path(context, plan)?;
+        Ok(())
+    }
+
     fn settled_nvidia_encode_phase(&self, job: &Job) -> bool {
         match job.state {
             JobState::Running => self.settled_running_nvidia_encode(job),
-            JobState::Verifying | JobState::Publishing => {
+            JobState::Verifying => {
                 self.matches_nvidia_encode_closure(job) && matches_post_encode_stages(job)
+            }
+            JobState::Publishing => {
+                self.matches_nvidia_encode_closure(job)
+                    && matches_post_encode_stages(job)
+                    && require_verified_mirror_publication(job).is_ok()
             }
             _ => false,
         }
@@ -159,10 +229,21 @@ impl Service {
         &self,
         device: &NvidiaDeviceId,
         profile: NvencProfile,
+        verified_mirror: bool,
         cancel: &CancellationToken,
     ) -> Result<nw_platform::process::NvidiaDeviceObservation> {
         let observed = tokio::runtime::Handle::current().block_on(
             self.with_dispatch_launch_admission(async {
+                if verified_mirror {
+                    #[cfg(all(windows, target_arch = "x86_64"))]
+                    return nw_platform::process::observe_nvidia_ada_device(
+                        device.as_str(),
+                        cancel.clone(),
+                    )
+                    .await;
+                    #[cfg(not(all(windows, target_arch = "x86_64")))]
+                    return Err(unavailable_submission());
+                }
                 match profile {
                     NvencProfile::H264NvencCqp18CudaTranspose
                     | NvencProfile::HevcMainNvencCqp18
@@ -270,7 +351,7 @@ impl Service {
             // This query has no mutation guard. Device I/O must finish before
             // taking the short lock used to retain the observed review.
             let observation = self
-                .observe_required_nvidia(&device, profile, cancel)
+                .observe_required_nvidia(&device, profile, verified_gpu_mirror(&plan), cancel)
                 .map_err(|error| {
                     if plan.subtitle_burn.is_some()
                         && error.field.as_deref() == Some("settings.compute.device")
@@ -334,7 +415,8 @@ impl Service {
             .as_ref()
             .ok_or_else(unavailable_submission)?;
         approved.validate_for(device)?;
-        let current = self.observe_required_nvidia(device, profile, cancel)?;
+        let current =
+            self.observe_required_nvidia(device, profile, verified_gpu_mirror(plan), cancel)?;
         if current.uuid != approved.device.as_str()
             || current.driver != approved.driver
             || current.memory_mib != approved.memory_mib

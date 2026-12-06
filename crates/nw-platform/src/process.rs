@@ -24,8 +24,8 @@ pub use media_session::{
 };
 #[cfg(all(windows, target_arch = "x86_64"))]
 pub use media_session::{
-    NativeFrameProbe, NativeFrameReadback, NativeReadyOwnerJob, NativeWindowObservation,
-    ReservedNvidiaRun, observe_native_window,
+    ExecutablePin, NativeFrameProbe, NativeFrameReadback, NativeReadyOwnerJob,
+    NativeWindowObservation, ReservedNvidiaRun, observe_native_window,
 };
 #[cfg(test)]
 pub(crate) static RELAY_CASE_GATE: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -75,41 +75,51 @@ impl CaptureLimits {
         }
     }
 }
-async fn capture<R: AsyncRead + Unpin>(
+async fn capture_stdout<R: AsyncRead + Unpin>(
     mut reader: R,
     limit: usize,
-    tail: bool,
-) -> std::io::Result<(Vec<u8>, u64)> {
-    let mut first = Vec::new();
+) -> Result<settlement::Capture> {
+    let mut stdout = Vec::new();
+    let mut buffer = [0; 8192];
+    loop {
+        let count = reader
+            .read(&mut buffer)
+            .await
+            .map_err(crate::files::io_error)?;
+        if count == 0 {
+            let bytes = stdout.len() as u64;
+            return Ok((stdout, bytes));
+        }
+        if count > limit - stdout.len() {
+            return Err(DomainError::new(
+                "RESOURCE_LIMIT",
+                "Process stdout exceeded its admitted byte budget",
+            ));
+        }
+        stdout.extend_from_slice(&buffer[..count]);
+    }
+}
+
+async fn capture_stderr<R: AsyncRead + Unpin>(
+    mut reader: R,
+    limit: usize,
+) -> std::io::Result<settlement::Capture> {
     let mut recent = VecDeque::new();
     let mut buffer = [0; 8192];
     let mut bytes = 0u64;
     loop {
         let n = reader.read(&mut buffer).await?;
         if n == 0 {
-            break;
+            return Ok((recent.into_iter().collect(), bytes));
         }
         bytes = bytes.saturating_add(n as u64);
-        if tail {
-            for value in &buffer[..n] {
-                if recent.len() == limit {
-                    recent.pop_front();
-                }
-                recent.push_back(*value);
+        for value in &buffer[..n] {
+            if recent.len() == limit {
+                recent.pop_front();
             }
-        } else {
-            let keep = n.min(limit.saturating_sub(first.len()));
-            first.extend_from_slice(&buffer[..keep]);
+            recent.push_back(*value);
         }
     }
-    Ok((
-        if tail {
-            recent.into_iter().collect()
-        } else {
-            first
-        },
-        bytes,
-    ))
 }
 pub async fn run(
     program: &Path,
@@ -631,24 +641,21 @@ async fn run_with_stdin(
         .ok_or_else(|| DomainError::new("PROCESS_CAPTURE_FAILED", "stderr was not captured"))?;
     let output_failed = CancellationToken::new();
     let failed = output_failed.clone();
-    let streamed = consumer.is_some();
     let sink_cancel = cancel.child_token();
     let reader_cancel = sink_cancel.clone();
     let out_task = AbortOnDropHandle::new(tokio::spawn(async move {
         let result = if let Some(consumer) = consumer {
             consume(stdout, consumer, reader_cancel, &failed).await
         } else {
-            capture(stdout, stdout_limit, false)
-                .await
-                .map_err(crate::files::io_error)
+            capture_stdout(stdout, stdout_limit).await
         };
         if result.is_err() {
             failed.cancel();
         }
         result
     }));
-    let err_task = AbortOnDropHandle::new(tokio::spawn(capture(stderr, stderr_limit, true)));
-    let (status, (stdout, total), (stderr, diagnostic_bytes)) = settlement::complete(
+    let err_task = AbortOnDropHandle::new(tokio::spawn(capture_stderr(stderr, stderr_limit)));
+    let (status, (stdout, _), (stderr, diagnostic_bytes)) = settlement::complete(
         child.as_mut(),
         async { tokio::join!(out_task, err_task) },
         deadline,
@@ -657,12 +664,6 @@ async fn run_with_stdin(
         &output_failed,
     )
     .await?;
-    if !streamed && total > stdout_limit as u64 {
-        return Err(DomainError::new(
-            "RESOURCE_LIMIT",
-            "Process stdout exceeded its admitted byte budget",
-        ));
-    }
     let output = RunOutput {
         stdout,
         stderr_tail: String::from_utf8_lossy(&stderr).into_owned(),
@@ -699,6 +700,8 @@ fn child_environment(command: &mut Command, compute: Option<&ComputeEnvironment>
 
 #[cfg(test)]
 pub(crate) fn compute_environment_cases() {
+    #[cfg(any(unix, windows))]
+    crate::claims::exercise_claim_custody();
     #[cfg(unix)]
     drain_cases::run_cases();
     #[cfg(windows)]

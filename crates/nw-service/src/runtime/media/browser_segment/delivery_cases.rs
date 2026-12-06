@@ -277,6 +277,36 @@ async fn withheld_segments_stay_unavailable(
         };
         assert_eq!(result.err().unwrap().code, expected);
     }
+
+    for evict in [false, true] {
+        let retained = service
+            .retain_browser_segment(context, fixture_segment(), authority.clone())
+            .unwrap();
+        let id = retained.segment_id;
+        let prepared = service
+            .prepare_browser_segment_delivery(context, &id, &CancellationToken::new())
+            .unwrap();
+        assert_eq!(
+            service
+                .try_handoff_browser_segment(context, &id, &prepared, || Ok(Some(2)))
+                .unwrap(),
+            Some(prepared.bytes().len()),
+        );
+        {
+            let mut segments = service.browser_segments.lock().unwrap();
+            if evict {
+                assert!(segments.remove(&id).is_some());
+            } else {
+                segments.get_mut(&id).unwrap().expires = Instant::now();
+            }
+        }
+        let error = service
+            .try_handoff_browser_segment::<()>(context, &id, &prepared, || {
+                panic!("An invalidated prepared segment reached the callback")
+            })
+            .unwrap_err();
+        assert_eq!(error.code, "OBJECT_NOT_FOUND");
+    }
 }
 
 fn fixture_segment() -> nw_engine::BrowserSegment {
@@ -481,15 +511,13 @@ async fn program_delivery_grants(
     update.replay_scope = Some(scope);
     let updated = service.dispatch(owner, update).await;
     assert!(updated.ok, "{:?}", updated.error);
-    // A newer transport grant alone still authenticates the same enabled profile.
-    assert!(
-        service
-            .authenticate_artifact_frame(&token, None, &context)
-            .is_ok()
-    );
+    // A current transport grant must not mask a withdrawn Program permission.
+    let current_transport = service
+        .authenticate_artifact_frame(&token, None, &context)
+        .unwrap();
     let retained = transfer
         .try_handoff(buffered, |part| {
-            service.try_handoff_artifact_frame(&transport, part, |_| -> usize {
+            service.try_handoff_artifact_frame(&current_transport, part, |_| -> usize {
                 panic!("A buffered fragment crossed a revoked program policy")
             })
         })

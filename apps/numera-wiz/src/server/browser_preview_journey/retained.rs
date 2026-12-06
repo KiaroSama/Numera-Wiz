@@ -77,11 +77,14 @@ pub(super) async fn buffer_before_edit(
     response.into_body()
 }
 
-pub(super) async fn assert_buffer_invalidated(body: axum::body::Body) {
-    // The request finished validation before the neighboring real project edit.
-    // No media frame may escape even though the response was already admitted.
-    let error = axum::body::to_bytes(body, 1).await.unwrap_err();
-    assert_eq!(error.to_string(), "STALE_REVISION");
+pub(super) async fn assert_buffer_invalidated(body: axum::body::Body, code: &str) {
+    let mut body = std::pin::pin!(body);
+    let first =
+        std::future::poll_fn(|context| http_body::Body::poll_frame(body.as_mut(), context)).await;
+    let error = first
+        .expect("An invalidated body must reject its first frame")
+        .expect_err("An invalidated body emitted a frame");
+    assert_eq!(error.to_string(), code);
 }
 
 pub(super) async fn change_source(path: &str) {

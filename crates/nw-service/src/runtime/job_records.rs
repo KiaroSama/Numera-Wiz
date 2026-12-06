@@ -91,6 +91,7 @@ impl Service {
         let job = self.store.inspect_job(id)?;
         self.validate_job_paths(&job)?;
         self.require_settled_nvidia_encode(&job)?;
+        nvidia::require_verified_mirror_publication(&job)?;
         if job.plan.reviewed_output_replacement().is_some() {
             reviewed_staging_path(&job, publication)?;
         }
@@ -263,64 +264,6 @@ impl Service {
         let _ = self.events.send(id.into());
         Ok(())
     }
-    #[cfg(target_os = "linux")]
-    pub(super) fn settle_reviewed_replacement_rollback(&self, job: &Job) -> Result<()> {
-        use std::ffi::OsStr;
-
-        let invalid = || {
-            DomainError::new(
-                "PUBLICATION_UNCONFIRMED",
-                "The held restored output and staged proof did not confirm rollback",
-            )
-        };
-        let verified = (|| {
-            let target = job.plan.reviewed_output_replacement().ok_or_else(invalid)?;
-            let journal: Publication = self
-                .store
-                .get(&named("publication", &job.id)?)?
-                .ok_or_else(invalid)?;
-            let staging =
-                files::DirectoryStamp::capture_resolved(reviewed_staging_path(job, &journal)?)?;
-            let parent = nw_engine::output_parent_stamp(&job.plan)?;
-            let destination = nw_platform::claims::Destination::reviewed(
-                Path::new(&job.plan.output),
-                &parent.object_identity()?,
-            )?;
-            let claims = nw_platform::claims::DestinationClaims::try_acquire(vec![destination])?;
-            let output_name = Path::new(&job.plan.output)
-                .file_name()
-                .ok_or_else(invalid)?;
-            let proof_name = Path::new(&journal.proof).file_name().ok_or_else(invalid)?;
-            let original = parent.open_child_source(output_name)?;
-            let proof = staging.open_child_source(proof_name)?;
-            let payload = staging.open_child_source(OsStr::new("payload.mkv"))?;
-            original.require_object(&target.object)?;
-            proof.require_object(&payload.object_identity()?)?;
-            if original.object_identity()? == payload.object_identity()?
-                || staging.child_entry_exists(OsStr::new(
-                    nw_platform::publication::REVIEWED_PREDECESSOR_NAME,
-                ))?
-            {
-                return Err(invalid());
-            }
-            claims.revalidate()?;
-            original.revalidate()?;
-            proof.revalidate()?;
-            payload.revalidate()?;
-            let held = (claims, parent, staging, original, proof, payload);
-            Ok((target, journal, held))
-        })();
-        let (target, journal, held) = match verified {
-            Ok(observed) => observed,
-            Err(error) if scheduler::recovery_retryable(&error) => return Err(error),
-            Err(error) => return self.defer_replacement_recovery(job, &error),
-        };
-        self.store
-            .settle_reviewed_replacement_rollback(&journal, &job.plan.hash, target)?;
-        drop(held);
-        Ok(())
-    }
-
     fn record_published_file_times(
         &self,
         id: &str,
@@ -445,7 +388,12 @@ impl Service {
         let claims = match claims {
             Ok(claims) => claims,
             Err(error) if replacement.is_some() => {
-                return self.defer_replacement_recovery(job, &error);
+                self.defer_replacement_recovery(job, &error)?;
+                return if error.code == "PUBLICATION_BUSY" {
+                    Err(error)
+                } else {
+                    Ok(())
+                };
             }
             Err(error) => return Err(error),
         };
@@ -502,15 +450,10 @@ impl Service {
                     return Ok(());
                 }
                 Err(error)
-                    if matches!(
-                        error.code.as_str(),
-                        "FILESYSTEM_ERROR"
-                            | "SOURCE_CHANGED"
-                            | "TARGET_CHANGED"
-                            | "PUBLICATION_DURABILITY_UNCONFIRMED"
-                    ) =>
+                    if error.code == "PUBLICATION_DURABILITY_UNCONFIRMED"
+                        && !scheduler::recovery_retryable(&error) =>
                 {
-                    tracing::warn!(job_id=%job.id, code=%error.code, "Legacy publication proof could not be verified during recovery");
+                    tracing::warn!(job_id=%job.id, code=%error.code, "Legacy publication durability was not confirmed");
                     return Ok(());
                 }
                 Err(error) => return Err(error),
@@ -528,6 +471,67 @@ impl Service {
         Ok(())
     }
 
+    #[cfg(target_os = "linux")]
+    fn settle_recorded_replacement_rollback(
+        &self,
+        job: &Job,
+        target: &nw_domain::plans::ReviewedReplacement,
+        publication: &Publication,
+        parent: &files::DirectoryStamp,
+        claims: &nw_platform::claims::DestinationClaims,
+        staged: &nw_domain::records::NativeObjectIdentity,
+    ) -> Result<()> {
+        let invalid = || {
+            DomainError::new(
+                "REPLACEMENT_RECOVERY_REQUIRED",
+                "Held files do not confirm the exact reviewed rollback",
+            )
+        };
+        let staging =
+            files::DirectoryStamp::capture_resolved(reviewed_staging_path(job, publication)?)?;
+        let output_name = Path::new(&publication.output)
+            .file_name()
+            .ok_or_else(invalid)?;
+        let proof_name = Path::new(&publication.proof)
+            .file_name()
+            .ok_or_else(invalid)?;
+        let predecessor = OsStr::new(nw_platform::publication::REVIEWED_PREDECESSOR_NAME);
+        if staging.child_entry_exists(predecessor)? {
+            return Err(invalid());
+        }
+        let original = parent.open_child_source(output_name)?;
+        let proof = staging.open_child_source(proof_name)?;
+        let payload = staging.open_child_source(OsStr::new("payload.mkv"))?;
+        original.require_object(&target.object)?;
+        proof.require_object(staged)?;
+        payload.require_object(staged)?;
+        let proof_identity = proof.identity_with_limit(
+            &CancellationToken::new(),
+            nw_domain::media_execution::exact(&publication.identity.bytes)?,
+        )?;
+        if proof_identity.sha256 != publication.identity.sha256
+            || proof_identity.bytes != publication.identity.bytes
+        {
+            return Err(invalid());
+        }
+        nw_platform::publication::confirm_reviewed_replacement_durability(parent, &staging)?;
+        claims.revalidate()?;
+        original.revalidate()?;
+        proof.revalidate()?;
+        payload.revalidate()?;
+        if staging.child_entry_exists(predecessor)? {
+            return Err(invalid());
+        }
+        self.store.settle_reviewed_replacement_rollback(
+            publication,
+            &job.plan.hash,
+            target,
+            staged,
+        )?;
+        drop((original, proof, payload, staging));
+        Ok(())
+    }
+
     fn reconcile_reviewed_output(
         &self,
         job: &Job,
@@ -536,6 +540,24 @@ impl Service {
         parent: &files::DirectoryStamp,
         claims: &nw_platform::claims::DestinationClaims,
     ) -> Result<()> {
+        #[cfg(target_os = "linux")]
+        if let Some(staged) =
+            self.store
+                .reviewed_replacement_rollback_stage(publication, &job.plan.hash, target)?
+        {
+            return match self.settle_recorded_replacement_rollback(
+                job,
+                target,
+                publication,
+                parent,
+                claims,
+                &staged,
+            ) {
+                Err(error) if scheduler::recovery_retryable(&error) => Err(error),
+                Err(error) => self.defer_replacement_recovery(job, &error),
+                Ok(()) => Ok(()),
+            };
+        }
         let attempt = (|| {
             nw_domain::plans::validate_requirements(&job.plan)?;
             let directory = reviewed_staging_path(job, publication)?;
@@ -630,7 +652,14 @@ impl Service {
                         return Ok(());
                     }
                     if job.state == JobState::Publishing {
-                        self.reconcile(&job)?;
+                        let recovery = self.reconcile(&job);
+                        if recovery.is_err()
+                            && self.store.get::<Publication>(&named("publication", &job.id)?)?.is_some()
+                        {
+                            self.retain_cold_legacy_publication(&job.id, recovery)?;
+                        } else {
+                            recovery?;
+                        }
                     } else if !job.state.terminal() && job.state != JobState::Queued {
                         self.store.update_job(&job.id, |job| {
                             job.state = JobState::Interrupted;

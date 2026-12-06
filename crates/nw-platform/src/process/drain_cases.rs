@@ -26,7 +26,7 @@ impl AsyncChunkSink for GatedFinish {
 
     fn finish(&mut self) -> SinkFuture<'_> {
         Box::pin(async {
-            let text = std::str::from_utf8(&self.bytes).unwrap();
+            let text = std::str::from_utf8(self.bytes.strip_suffix(b"\n").unwrap()).unwrap();
             let pid = Pid::from_raw(text.parse().unwrap()).unwrap();
             assert_eq!(observe_exited_primary(pid).await.exit_status(), Some(0));
             self.entered.take().unwrap().send(self.bytes.len()).unwrap();
@@ -56,8 +56,10 @@ async fn observe_exited_primary(pid: Pid) -> WaitIdStatus {
 }
 
 fn emitter() -> (PathBuf, Vec<String>) {
-    let (program, args) = (PathBuf::from("/bin/sh"), vec!["-c", "printf '%s' \"$$\""]);
-    (program, args.into_iter().map(String::from).collect())
+    (
+        PathBuf::from("/bin/sh"),
+        vec!["-c".into(), r#"printf '%s\n' "$$""#.into()],
+    )
 }
 
 #[derive(Clone, Copy)]
@@ -212,6 +214,69 @@ async fn launch_deadline_while_owner_gate_is_busy() {
     assert_eq!(std::fs::read(started).unwrap(), b"spawned");
 }
 
+#[derive(Default)]
+struct PidLine(Vec<u8>);
+
+impl PidLine {
+    fn feed(&mut self, bytes: &[u8]) -> Option<i32> {
+        assert!(
+            self.0.len() + bytes.len() <= 11,
+            "Fixture PID must be one short line"
+        );
+        self.0.extend_from_slice(bytes);
+        let record = self.0.strip_suffix(b"\n")?;
+        assert!(!record.is_empty() && record.iter().all(u8::is_ascii_digit));
+        Some(std::str::from_utf8(record).unwrap().parse().unwrap())
+    }
+}
+
+async fn captured_output_stops_at_the_first_excess_byte() {
+    let limits = CaptureLimits {
+        stdout: 8,
+        stderr: 4,
+    };
+    let program = std::path::Path::new("/bin/sh");
+    let complete = run_with_stdin(
+        program,
+        &[
+            "-c".into(),
+            "printf 12345678; printf prefix-12345678 >&2".into(),
+        ],
+        Some(Duration::from_secs(2)),
+        limits,
+        Stdio::null().into(),
+        None,
+        CancellationToken::new(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(complete.stdout, b"12345678");
+    assert_eq!(complete.stderr_tail, "5678");
+    assert_eq!(complete.diagnostic_bytes, 15);
+    let failure = tokio::time::timeout(
+        Duration::from_secs(2),
+        run_with_stdin(
+            program,
+            &[
+                "-c".into(),
+                r#"printf 123456789; kill -STOP "$$"; exit 90"#.into(),
+            ],
+            None,
+            CaptureLimits {
+                stdout: 8,
+                stderr: 4,
+            },
+            Stdio::null().into(),
+            None,
+            CancellationToken::new(),
+        ),
+    )
+    .await
+    .expect("Capture overrun must stop a live producer without a stage deadline")
+    .unwrap_err();
+    assert_eq!(failure.code, "RESOURCE_LIMIT");
+}
+
 async fn synchronous_callback_stays_owned_after_native_stop(expected: &str) {
     let overrun = expected == "RESOURCE_LIMIT";
     let temporary = tempfile::tempdir().unwrap();
@@ -221,7 +286,7 @@ async fn synchronous_callback_stays_owned_after_native_stop(expected: &str) {
             PathBuf::from("/bin/sh"),
             vec![
                 "-c".into(),
-                r#"printf '%s' "$$"
+                r#"printf '%s\n' "$$"
 while [ ! -e "$1" ]; do :; done
 printf '%065d' 0
 kill -STOP "$$""#
@@ -236,10 +301,12 @@ kill -STOP "$$""#
     let (started, active) = oneshot::channel();
     let mut started = Some(started);
     let (release, released) = std::sync::mpsc::channel();
+    let mut record = PidLine::default();
     let callback = Box::new(move |bytes: &[u8]| {
-        let pid = std::str::from_utf8(bytes).unwrap().parse().unwrap();
-        started.take().unwrap().send(pid).unwrap();
-        released.recv_timeout(Duration::from_secs(3)).unwrap();
+        if let Some(pid) = record.feed(bytes) {
+            started.take().unwrap().send(pid).unwrap();
+            released.recv_timeout(Duration::from_secs(3)).unwrap();
+        }
         Ok(())
     });
     let job = tokio::spawn(async move {
@@ -307,10 +374,13 @@ async fn joined_synchronous_callback_panic_is_an_output_failure() {
     let (program, args) = emitter();
     let (started, active) = oneshot::channel();
     let mut started = Some(started);
+    let mut record = PidLine::default();
     let callback = Box::new(move |bytes: &[u8]| {
-        let native_pid: i32 = std::str::from_utf8(bytes).unwrap().parse().unwrap();
-        started.take().unwrap().send(native_pid).unwrap();
-        panic!("Joined consumer fixture panic");
+        if let Some(native_pid) = record.feed(bytes) {
+            started.take().unwrap().send(native_pid).unwrap();
+            panic!("Joined consumer fixture panic");
+        }
+        Ok(())
     });
     let failure = run_with_stdin(
         &program,
@@ -340,6 +410,11 @@ pub(super) fn run_cases() {
         .build()
         .unwrap()
         .block_on(async {
+            let mut fragmented = PidLine::default();
+            assert_eq!(fragmented.feed(b"12"), None);
+            assert_eq!(fragmented.feed(b"345"), None);
+            assert_eq!(fragmented.feed(b"\n"), Some(12345));
+            captured_output_stops_at_the_first_excess_byte().await;
             launch_deadline_while_owner_gate_is_busy().await;
             for failure in ["PROCESS_TIMEOUT", "RESOURCE_LIMIT"] {
                 synchronous_callback_stays_owned_after_native_stop(failure).await;

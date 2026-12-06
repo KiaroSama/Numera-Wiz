@@ -10,7 +10,22 @@ pub(super) fn review_button(ui: &mut egui::Ui, enabled: bool) -> bool {
         .clicked()
 }
 
-pub(super) fn settings(video_stream: u32, container: Container) -> Encode {
+pub(super) fn device_field(ui: &mut egui::Ui, device: &mut String) -> bool {
+    ui.horizontal_wrapped(|ui| {
+        let label = ui.label("NVIDIA GPU UUID");
+        ui.add(egui::TextEdit::singleline(device).char_limit(40))
+            .labelled_by(label.id)
+            .changed()
+    })
+    .inner
+}
+
+pub(super) fn settings(
+    video_stream: u32,
+    container: Container,
+    device: Option<NvidiaDeviceId>,
+) -> Encode {
+    let objective = VerifiedQualityObjective::H264SdrMirrorV1;
     Encode {
         video_stream,
         container,
@@ -24,8 +39,9 @@ pub(super) fn settings(video_stream: u32, container: Container) -> Encode {
             flip_horizontal: true,
             ..PictureTransform::default()
         }),
-        compute: Some(ComputePolicy::CpuVerified {
-            objective: VerifiedQualityObjective::H264SdrMirrorV1,
+        compute: Some(match device {
+            Some(device) => ComputePolicy::GpuVerified { objective, device },
+            None => ComputePolicy::CpuVerified { objective },
         }),
     }
 }

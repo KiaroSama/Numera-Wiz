@@ -178,6 +178,8 @@ pub struct WizApp {
     stream_page: usize,
     inspect: String,
     capability_report: Option<nw_domain::capabilities::CapabilityReport>,
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    h264_mirror_job: String,
     config_import: config_import::ConfigImportUi,
     source_preview: preview::SourcePreview,
     contact_sheet: contact_sheet::Draft,
@@ -317,6 +319,8 @@ impl WizApp {
             stream_page: 0,
             inspect: String::new(),
             capability_report: None,
+            #[cfg(all(windows, target_arch = "x86_64"))]
+            h264_mirror_job: String::new(),
             config_import: Default::default(),
             source_preview: Default::default(),
             contact_sheet: Default::default(),

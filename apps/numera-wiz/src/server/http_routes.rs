@@ -374,11 +374,16 @@ pub(super) async fn handler_timeout_keeps_its_json_body() {
 
 #[cfg(test)]
 #[derive(Clone)]
-pub(super) struct ObserveCommand;
+pub(super) struct ObserveCommand {
+    pub(super) capture_cleanup_submission: bool,
+}
 
 #[cfg(test)]
 #[derive(Clone)]
-pub(super) struct AdmittedCommand(pub(super) Value);
+pub(super) struct AdmittedCommand {
+    pub(super) summary: Value,
+    pub(super) cleanup_submission: Option<commands::Request>,
+}
 
 async fn dispatch(
     State(owner): State<Arc<Owner>>,
@@ -387,13 +392,22 @@ async fn dispatch(
     Json(request): Json<commands::Request>,
 ) -> Response {
     #[cfg(test)]
-    let observed = observe.map(|_| {
-        AdmittedCommand(json!({
-            "command":{"id":request.command.id},
-            "request_id":request.request_id,
-            "project":request.project,
-            "params":request.params,
-        }))
+    let observed = observe.map(|observe| {
+        // Only this fixture needs the original replay context to read the
+        // accepted receipt later. It remains in test memory.
+        let cleanup_submission = (observe.0.capture_cleanup_submission
+            && context.profile.as_deref() == Some("browser")
+            && request.command.id == "jobs.submit")
+            .then(|| request.clone());
+        AdmittedCommand {
+            summary: json!({
+                "command":{"id":request.command.id},
+                "request_id":request.request_id,
+                "project":request.project,
+                "params":request.params,
+            }),
+            cleanup_submission,
+        }
     });
     let substantive = command_counts_as_activity(&request.command.id);
     let response = owner.service.dispatch(context, request).await;

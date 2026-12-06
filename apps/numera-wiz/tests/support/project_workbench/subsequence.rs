@@ -63,6 +63,9 @@ async fn verify_controls<D: Driver>(
     assert_eq!(track["name"], "Source C");
     assert_eq!(typed_track.grid, Rational::new(25, 1).unwrap());
     let original_sequence = entity(driver, graph, &graph.sequence).await;
+    let unselected = entity(driver, graph, &graph.left).await;
+    assert_eq!(unselected["track_id"], graph.solid_track);
+    assert_ne!(graph.left, original_id);
     let original_viewport = viewport(driver, graph, &graph.source_track).await;
     let before_ids = ids(&original_viewport);
     assert_eq!(typed_track.clip_count, before_ids.len());
@@ -224,6 +227,7 @@ async fn verify_controls<D: Driver>(
         before["sequence_count"].as_u64().unwrap() + 1
     );
     assert_eq!(entity(driver, graph, original_id).await, original);
+    assert_eq!(entity(driver, graph, &graph.left).await, unselected);
     assert_eq!(entity(driver, graph, &graph.source_track).await, track);
     assert_eq!(
         entity(driver, graph, &graph.sequence).await,

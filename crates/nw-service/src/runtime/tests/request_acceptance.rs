@@ -663,11 +663,31 @@ async fn quarantine_fences_standalone_media_workers() {
             worker.component_capabilities(
                 "capabilities.refresh",
                 json!({"components":true,"devices":false,"force":true}),
-                true,
+                &worker.owner(),
                 CancellationToken::new(),
             )
         })
     };
+    let worker = service.clone();
+    let (conflicting, scoped) = tokio::task::spawn_blocking(move || {
+        let owner = worker.owner();
+        let mut scoped = owner.clone();
+        scoped.profile = Some("absent-mirror-profile".into());
+        let attempt = |context: &Context, devices: bool| {
+            worker.component_capabilities(
+                "capabilities.refresh",
+                json!({"h264_mirror_job":"completed-mirror","devices":devices}),
+                context,
+                CancellationToken::new(),
+            )
+        };
+        (attempt(&owner, true), attempt(&scoped, false))
+    })
+    .await
+    .unwrap();
+    assert_eq!(conflicting.unwrap_err().code, "VALIDATION_ERROR");
+    assert_eq!(scoped.unwrap_err().code, "PERMISSION_DENIED");
+
     let error = launch_refresh().await.unwrap().unwrap_err();
     assert_eq!(error.code, "PROCESS_LAUNCH_FAILED", "{error:?}");
     service.quarantine_execution_async().await;

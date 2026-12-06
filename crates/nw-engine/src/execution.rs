@@ -517,7 +517,24 @@ impl Engine {
             plan.subtitle_burn.as_ref()?;
             original_stamp.take()
         });
-        let (observed, held_stage) = if let Some(stamp) = matroska_stamp {
+        let mut mirror_readback = None;
+        let (observed, held_stage) = if verified_mirror {
+            staging.disable_cleanup(true);
+            let probe = verified_quality::probe_staging(
+                self,
+                plan,
+                staging.as_file(),
+                staging.path(),
+                &cancel,
+            )
+            .await;
+            if !probe.as_ref().is_err_and(process_lifetime_uncertain) {
+                staging.disable_cleanup(false);
+            }
+            let (probe, staged) = probe?;
+            mirror_readback = Some(staged);
+            (probe, None)
+        } else if let Some(stamp) = matroska_stamp {
             let token = cancel.clone();
             let (input, stamp) = blocking(move || {
                 let input = admission::from_file(stamp.try_clone_file()?, &token)?;
@@ -535,34 +552,6 @@ impl Engine {
                     .await?,
                 Some(stamp),
             )
-        } else if verified_mirror {
-            let held = staging.as_file().try_clone().map_err(io_error)?;
-            let path = staging.path().to_owned();
-            let token = cancel.clone();
-            let (input, stamp) = blocking(move || {
-                let stamp = files::SourceStamp::capture_open_resolved(&path, held)?;
-                if stamp.byte_len()? > verified_quality::MEDIA_BYTES {
-                    return Err(DomainError::new(
-                        "VERIFICATION_FAILED",
-                        "Verified CPU mirror exceeded the staging byte limit",
-                    ));
-                }
-                let input = admission::from_file(stamp.try_clone_file()?, &token)?;
-                Ok((input, stamp))
-            })
-            .await?;
-            staging.disable_cleanup(true);
-            let probe = self
-                .probe_input(
-                    input,
-                    verified_quality::deadline(probe_deadline),
-                    cancel.clone(),
-                )
-                .await;
-            if !probe.as_ref().is_err_and(process_lifetime_uncertain) {
-                staging.disable_cleanup(false);
-            }
-            (probe?, Some(stamp))
         } else if verify_held_mp4 {
             let expected = cover_add::mp4::expected_cover(plan)?;
             let held = staging.as_file().try_clone().map_err(io_error)?;
@@ -606,8 +595,9 @@ impl Engine {
         } else {
             None
         };
+        let mut mirror_sha256 = None;
         let mut verification = if verified_mirror {
-            let staged = held_stage.as_ref().expect("Verified CPU mirror staging");
+            let staged = mirror_readback.as_ref().expect("Verified mirror staging");
             staging.disable_cleanup(true);
             let verified = verified_quality::verify(
                 self,
@@ -622,7 +612,9 @@ impl Engine {
             if !verified.as_ref().is_err_and(process_lifetime_uncertain) {
                 staging.disable_cleanup(false);
             }
-            verified?
+            let (evidence, sha256) = verified?;
+            mirror_sha256 = sha256;
+            evidence
         } else if plan.avc_export.is_some() {
             self.verify_avc(plan, staging.path(), &observed, cancel.clone(), &observer)
                 .await?
@@ -702,6 +694,12 @@ impl Engine {
             Ok((actual, verified_stage))
         })
         .await?;
+        if mirror_sha256.is_some_and(|digest| actual.sha256 != digest) {
+            return Err(DomainError::new(
+                "SOURCE_CHANGED",
+                "Staging differs from the verified mirror bytes",
+            ));
+        }
         if !plan.audio_normalization.is_empty() {
             let measured = self
                 .verify_normalization(plan, &observed, &actual, cancel.clone())

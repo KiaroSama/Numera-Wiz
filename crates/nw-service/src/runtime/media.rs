@@ -438,7 +438,7 @@ impl Service {
         &self,
         command: &str,
         params: Value,
-        owner: bool,
+        context: &Context,
         cancel: CancellationToken,
     ) -> Result<Value> {
         let runtime = tokio::runtime::Handle::current();
@@ -451,7 +451,17 @@ impl Service {
             }
             "capabilities.refresh" => {
                 let input: RefreshInput = commands::parse(params)?;
-                if input.devices && !owner {
+                if let Some(job) = input.h264_mirror_job.as_deref() {
+                    self.require_nvidia_owner(context)?;
+                    if input.devices || input.force {
+                        return Err(DomainError::new(
+                            "VALIDATION_ERROR",
+                            "Request the completed H.264 mirror observation on its own",
+                        ));
+                    }
+                    return value(&self.observe_h264_mirror_capability(context, job, &cancel)?);
+                }
+                if input.devices && self.policy(context)?.is_some() {
                     return Err(DomainError::new(
                         "PERMISSION_DENIED",
                         "An explicit NVENC device probe requires owner authority",

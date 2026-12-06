@@ -16,19 +16,22 @@ pub(super) fn record_placement_clock(
     else {
         return Err(domain::invalid("A source clock requires registered media"));
     };
-    let axis = if matches!(requested_clock, Some(PlaceSourceClock::AssetRelative)) {
+    let explicit_relative = matches!(requested_clock, Some(PlaceSourceClock::AssetRelative));
+    let axis = if explicit_relative {
         Axis::AssetRelative
     } else {
         Axis::OriginalPts
     };
     let observed = match registered_source_clock(asset, *stream_index, axis) {
         Ok(clock) => clock,
-        Err(error) if error.code == "UNSUPPORTED_SOURCE_CLOCK" => return Ok(()),
+        Err(error) if !explicit_relative && error.code == "UNSUPPORTED_SOURCE_CLOCK" => {
+            return Ok(());
+        }
         Err(error) => return Err(error),
     };
-    // Both coordinate systems are identical for a proved zero asset origin.
     observed.relative_window(*range)?;
-    if observed.asset_origin != Rational::ZERO {
+    // Keep the requested axis even when both clocks share a proved zero origin.
+    if explicit_relative || observed.asset_origin != Rational::ZERO {
         *source_clock = Some(observed);
     }
     Ok(())

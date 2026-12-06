@@ -6,11 +6,25 @@ pub struct BrowserSegmentDelivery {
     segment: Arc<nw_engine::BrowserSegment>,
     program_generation: Option<u64>,
     source_policy_generation: Option<Arc<()>>,
+    source_stamp: Option<Arc<files::SourceStamp>>,
 }
 
 impl BrowserSegmentDelivery {
     pub fn bytes(&self) -> &[u8] {
         &self.segment.bytes
+    }
+
+    pub fn requires_source_recheck(&self) -> bool {
+        self.source_stamp.is_some()
+    }
+
+    /// Check the held source without replacing its cached media or transport authority.
+    /// The caller must use a blocking worker.
+    pub fn revalidate_source(&self) -> Result<()> {
+        if let Some(stamp) = &self.source_stamp {
+            stamp.revalidate()?;
+        }
+        Ok(())
     }
 
     pub fn same_retained_segment(&self, other: &Self) -> bool {
@@ -65,6 +79,7 @@ impl Service {
         };
         captured();
         let mut source_policy_generation = None;
+        let mut source_stamp = None;
         // Keep media authorization and the exact cached lease aligned at handoff.
         let delivery = match &authority {
             SegmentAuthority::Source {
@@ -91,6 +106,7 @@ impl Service {
                     }
                 }
                 stamp.revalidate()?;
+                source_stamp = Some(stamp.clone());
                 None
             }
             SegmentAuthority::Program { .. } => {
@@ -103,6 +119,9 @@ impl Service {
             return Err(DomainError::new("CANCELLED", "Media delivery stopped"));
         }
         let segments = self.browser_segments.lock().map_err(|_| lock_error())?;
+        if cancel.is_cancelled() {
+            return Err(DomainError::new("CANCELLED", "Media delivery stopped"));
+        }
         checked_segment_lease(segments.get(id), context, &segment)?;
         let program_generation = delivery
             .as_ref()
@@ -111,6 +130,7 @@ impl Service {
             segment,
             program_generation,
             source_policy_generation,
+            source_stamp,
         })
     }
 

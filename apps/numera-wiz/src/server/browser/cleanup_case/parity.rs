@@ -11,7 +11,7 @@ use nw_domain::{
     commands::{CleanInput, Request, Response, SubmitInput},
     plans::SourcePurpose,
     records::{Asset, Job, JobState, Plan},
-    views::PlanReview,
+    views::{JobSummary, PlanReview, SnapshotPage},
 };
 use serde_json::{Value, json};
 use std::{
@@ -48,6 +48,7 @@ pub(super) struct Submitted<'a> {
     review: Reviewed<'a>,
     request: String,
     receipt: String,
+    canonical: Request,
 }
 
 #[derive(serde::Deserialize)]
@@ -317,6 +318,14 @@ impl<'a> Reviewed<'a> {
             serde_json::from_value(observation.cleanup_params.take().unwrap()).unwrap();
         assert_eq!(submit.plan_id, self.chrome_plan.id);
         assert_eq!(submit.plan_hash, self.chrome_plan.hash);
+        let canonical = observation.cleanup_submission.take().unwrap();
+        assert_eq!(canonical.command.id, SUBMIT);
+        assert_eq!(canonical.request_id, observation.request_id);
+        assert!(canonical.replay_scope.is_some() && canonical.idempotency_key.is_some());
+        assert_eq!(
+            canonical.params,
+            json!({"plan_id":submit.plan_id,"plan_hash":submit.plan_hash}),
+        );
         let accepted: JobAcceptance =
             serde_json::from_value(observation.response["result"].take()).unwrap();
         assert_eq!(accepted.job_id, job.id);
@@ -362,6 +371,7 @@ impl<'a> Reviewed<'a> {
             review: self,
             request: observation.request_id,
             receipt,
+            canonical,
         }
     }
 }
@@ -401,17 +411,240 @@ impl Submitted<'_> {
         let mut encoded = serde_json::to_vec_pretty(&outcome).unwrap();
         encoded.push(b'\n');
         assert!(encoded.len() <= 8 * 1024);
-        let mut file = tempfile::NamedTempFile::new_in(self.review.case.evidence).unwrap();
-        file.write_all(&encoded).unwrap();
-        file.as_file().sync_all().unwrap();
-        file.persist_noclobber(
-            self.review
-                .case
-                .evidence
-                .join("chrome-cli-cleanup-parity.v1.json"),
-        )
-        .unwrap();
+        retain(
+            self.review.case.evidence,
+            "chrome-cli-cleanup-parity.v1.json",
+            &encoded,
+        );
     }
+
+    pub(super) async fn reconnect_completed(&self, job: &Job, saved_path: &Path) {
+        let case = &self.review.case;
+        let fixture = case.fixture;
+        let store = &fixture.owner.service.store;
+        let route = case.route;
+        let driver_client = case.driver;
+        let endpoint = format!("{}/", fixture.endpoint);
+        let before = nw_platform::files::identity(saved_path, &CancellationToken::new()).unwrap();
+        let retained = job.artifact.as_ref().unwrap();
+        assert_eq!(job.state, JobState::Succeeded);
+        assert_eq!(before.sha256, retained.sha256);
+        assert_eq!(before.bytes, retained.bytes);
+        assert_eq!(store.list::<Job>("job/", 2).unwrap().len(), 1);
+        self.read_same_receipt(job);
+        case.assert_authority().await;
+
+        {
+            let mut reports = fixture.observed_reports.lock().await;
+            assert!(!reports.cleanup && !reports.cleanup_reconnect && !reports.projects);
+            reports.cleanup_reconnect = true;
+            reports.cleanup_reconnect_mutation = false;
+        }
+        driver(
+            driver_client,
+            case.base,
+            reqwest::Method::POST,
+            &format!("{route}/url"),
+            json!({"url":"about:blank"}),
+        )
+        .await;
+        let retired = Instant::now() + Duration::from_secs(10);
+        while !fixture.owner.leases.lock().await.is_empty() {
+            assert!(
+                Instant::now() < retired,
+                "Cleanup tab did not release its original lease"
+            );
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        let closed_job: Job = store
+            .get(&format!("job/{}", job.id))
+            .unwrap()
+            .expect("Cleanup was lost before the browser reopened");
+        assert_eq!(closed_job.state, job.state);
+        fixture
+            .observed_reports
+            .lock()
+            .await
+            .retain(|row| row.command_id != "jobs.list");
+
+        driver(
+            driver_client,
+            case.base,
+            reqwest::Method::POST,
+            &format!("{route}/url"),
+            json!({"url":endpoint}),
+        )
+        .await;
+        let (read_request, page) = reacquired_jobs(case).await;
+        let [row] = page.items.as_slice() else {
+            panic!("Reopened Chrome must see the one original completed cleanup");
+        };
+        assert_eq!(page.schema_version, 1);
+        assert_eq!(page.projection, "jobs.summary.v1");
+        assert_eq!(page.total_count, 1);
+        assert!(page.next_cursor.is_none());
+        assert_ne!(read_request, self.request);
+        assert_eq!(row.id, job.id);
+        assert_eq!(row.state, job.state);
+        assert_eq!(row.output_name, JobSummary::from(job).output_name);
+        let current = profile(fixture);
+        assert_eq!(
+            serde_json::to_value(&current).unwrap(),
+            serde_json::to_value(&case.profile).unwrap()
+        );
+        let mut authority = paired_authority(fixture, &current).await;
+        let mut original = case.authority.clone();
+        assert_ne!(
+            authority
+                .as_object_mut()
+                .unwrap()
+                .remove("public_lease_id")
+                .unwrap(),
+            original
+                .as_object_mut()
+                .unwrap()
+                .remove("public_lease_id")
+                .unwrap(),
+            "A fresh page must use a new lease under the same original pairing",
+        );
+        assert_eq!(authority, original);
+
+        let url = driver(
+            driver_client,
+            case.base,
+            reqwest::Method::GET,
+            &format!("{route}/url"),
+            Value::Null,
+        )
+        .await;
+        assert_eq!(url.as_str(), Some(endpoint.as_str()));
+        let screenshot = driver(
+            driver_client,
+            case.base,
+            reqwest::Method::GET,
+            &format!("{route}/screenshot"),
+            Value::Null,
+        )
+        .await;
+        let png = base64::engine::general_purpose::STANDARD
+            .decode(screenshot.as_str().unwrap())
+            .unwrap();
+        assert!(!png.is_empty() && png.len() <= 2 * 1024 * 1024);
+
+        {
+            let mut reports = fixture.observed_reports.lock().await;
+            assert!(
+                !reports.cleanup_reconnect_mutation,
+                "Reconnect submitted or cancelled a cleanup"
+            );
+            reports.cleanup_reconnect = false;
+            reports.retain(|row| row.command_id != "jobs.list");
+        }
+        let jobs = store.list::<Job>("job/", 2).unwrap();
+        assert_eq!(jobs.len(), 1);
+        assert_eq!(
+            serde_json::to_value(&jobs[0]).unwrap(),
+            serde_json::to_value(job).unwrap()
+        );
+        self.read_same_receipt(job);
+        let after = nw_platform::files::identity(saved_path, &CancellationToken::new()).unwrap();
+        assert_eq!(after, before);
+
+        let report = json!({
+            "schema_version":1,"scope":"linux_x64_chrome_completed_cleanup_reconnect",
+            "web_source":crate::web_assets::UI_SOURCE,"release_qualified":false,
+            "session":"same_tab_and_origin_without_repairing",
+            "original_lease_released":true,"fresh_lease_same_authority":true,"authorization":authority,
+            "jobs_list_request":read_request,"submit_request":self.request,"submit_receipt":self.receipt,
+            "job":{"id":row.id,"plan_sha256":job.plan.hash,"state":row.state,"output_name":row.output_name},
+            "saved":{"bytes":after.bytes,"sha256":after.sha256},
+            "painted_frame":{"sha256":nw_domain::projects::hash(&png),"bytes":png.len()},
+        });
+        let mut body = serde_json::to_vec_pretty(&report).unwrap();
+        body.push(b'\n');
+        assert!(body.len() <= 8 * 1024);
+        retain(case.evidence, "browser-cleanup-reconnected.png", &png);
+        retain(case.evidence, "browser-cleanup-reconnect.v1.json", &body);
+    }
+
+    fn read_same_receipt(&self, job: &Job) {
+        let case = &self.review.case;
+        let outcome = case
+            .fixture
+            .owner
+            .service
+            .store
+            .replay(
+                &case.profile.principal,
+                &self.canonical,
+                nw_platform::epoch_seconds(),
+            )
+            .unwrap()
+            .expect("Original Chrome cleanup receipt is still durable");
+        assert!(outcome.ok && outcome.error.is_none());
+        assert_eq!(outcome.request_id, self.request);
+        assert_eq!(outcome.receipt_id.as_deref(), Some(self.receipt.as_str()));
+        let accepted: JobAcceptance = serde_json::from_value(outcome.result.unwrap()).unwrap();
+        assert_eq!(accepted.job_id, job.id);
+        assert_eq!(accepted.state, JobState::Queued);
+    }
+}
+
+async fn reacquired_jobs(case: &Case<'_>) -> (String, SnapshotPage<JobSummary>) {
+    let route = case.route;
+    let element = driver(
+        case.driver,
+        case.base,
+        reqwest::Method::POST,
+        &format!("{route}/element"),
+        json!({"using":"css selector","value":"#boot-status"}),
+    )
+    .await;
+    let element = element["element-6066-11e4-a52e-4f735466cecf"]
+        .as_str()
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        let hidden = driver(
+            case.driver,
+            case.base,
+            reqwest::Method::GET,
+            &format!("{route}/element/{element}/property/hidden"),
+            Value::Null,
+        )
+        .await;
+        if hidden == true {
+            let mut reports = case.fixture.observed_reports.lock().await;
+            if let Some(position) = reports.iter().position(|row| row.command_id == "jobs.list") {
+                let report = reports.remove(position).unwrap();
+                assert!(report.succeeded(), "Reopened Chrome jobs.list failed");
+                assert_eq!(report.response["request_id"], report.request_id);
+                assert!(report.response["receipt_id"].is_null());
+                let page = serde_json::from_value(report.response["result"].clone()).unwrap();
+                drop(reports);
+                assert_eq!(
+                    driver(
+                        case.driver, case.base, reqwest::Method::POST,
+                        &format!("{route}/execute/async"),
+                        json!({"script":"const done = arguments[0]; requestAnimationFrame(() => requestAnimationFrame(() => done(true)));","args":[]}),
+                    ).await, true,
+                );
+                return (report.request_id, page);
+            }
+        }
+        assert!(
+            Instant::now() < deadline,
+            "Reopened Chrome did not read its original jobs"
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+fn retain(evidence: &Path, name: &str, bytes: &[u8]) {
+    let mut file = tempfile::NamedTempFile::new_in(evidence).unwrap();
+    file.write_all(bytes).unwrap();
+    file.as_file().sync_all().unwrap();
+    file.persist_noclobber(evidence.join(name)).unwrap();
 }
 
 fn profile(fixture: &Fixture) -> AccessProfile {
