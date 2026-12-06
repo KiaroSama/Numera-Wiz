@@ -1,0 +1,84 @@
+pub fn batch_accounting(
+    media_outcomes: Vec<i64>,
+    input_bytes: Vec<i64>,
+    output_bytes: Vec<i64>,
+    companion_outcomes: Vec<i64>,
+    _embedded: bool,
+) -> Result<Vec<i64>, String> {
+    if media_outcomes.len() > 8
+        || companion_outcomes.len() > 8
+        || media_outcomes.len() != input_bytes.len()
+        || media_outcomes.len() != output_bytes.len()
+        || media_outcomes.iter().any(|code| !(0..=5).contains(code))
+        || companion_outcomes
+            .iter()
+            .any(|code| !(0..=2).contains(code))
+        || input_bytes
+            .iter()
+            .chain(&output_bytes)
+            .any(|size| !(1..=120).contains(size))
+    {
+        return Ok(Vec::new());
+    }
+    let mut counts = OutcomeCounts::default();
+    let mut size_delta = 0;
+    for ((code, input), output) in media_outcomes.iter().zip(input_bytes).zip(output_bytes) {
+        let outcome = match code {
+            0 => Outcome::CopiedUnchanged,
+            1 => {
+                size_delta += output - input;
+                Outcome::Remuxed
+            }
+            2 => Outcome::Skipped,
+            3 => Outcome::NoAudioMatch,
+            _ => Outcome::Failed,
+        };
+        counts.record(outcome);
+    }
+    for code in companion_outcomes {
+        counts.record(match code {
+            0 => Outcome::CompanionCopied,
+            1 => Outcome::CompanionSkipped,
+            _ => Outcome::CompanionFailed,
+        });
+    }
+    let mut result = [
+        media_outcomes.len(),
+        counts.remuxed + counts.copied_unchanged,
+        counts.remuxed,
+        counts.copied_unchanged,
+        counts.skipped,
+        counts.no_audio_match,
+        counts.failed,
+        counts.companion_copied,
+        counts.companion_skipped,
+        counts.companion_failed,
+    ]
+    .into_iter()
+    .map(|count| count as i64)
+    .collect::<Vec<_>>();
+    result.push(size_delta);
+    Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keeps_companion_totals_and_other_outcomes_outside_the_video_delta() {
+        let expected = vec![7, 3, 2, 1, 1, 1, 2, 1, 1, 1, -50];
+        for embedded in [false, true] {
+            assert_eq!(
+                batch_accounting(
+                    vec![0, 1, 1, 2, 3, 4, 5],
+                    vec![50, 100, 20, 90, 90, 120, 115],
+                    vec![90, 30, 40, 90, 100, 100, 65],
+                    vec![0, 1, 2],
+                    embedded,
+                ),
+                Ok(expected.clone())
+            );
+        }
+    }
+}

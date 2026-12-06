@@ -1,0 +1,148 @@
+name: FFmWiz configured audio selection gate
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/ffmwiz-config-audio-gate.yml'
+      - 'ci/donor-migration/ffmwiz-config-audio/**'
+      - 'crates/nw-domain/src/config_import/**'
+      - 'crates/nw-service/src/runtime/configured_copy.rs'
+  pull_request:
+    paths:
+      - '.github/workflows/ffmwiz-config-audio-gate.yml'
+      - 'ci/donor-migration/ffmwiz-config-audio/**'
+      - 'crates/nw-domain/src/config_import/**'
+      - 'crates/nw-service/src/runtime/configured_copy.rs'
+permissions:
+  contents: read
+jobs:
+  config-audio:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      NW_SOURCE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+      DONOR_SHA: 661a0d240ee29ca7cda496b635ae8c50e43d916b
+      PYTHONUTF8: '1'
+      PYTHONDONTWRITEBYTECODE: '1'
+      RUSTUP_TOOLCHAIN: '1.100.1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.NW_SOURCE_SHA }}
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.15.2'
+      - name: Fetch and verify the donor and migration tool
+        shell: bash
+        run: |
+          test "$(git rev-parse HEAD)" = "$NW_SOURCE_SHA"
+          original="$RUNNER_TEMP/ffmwiz-original"
+          work="$RUNNER_TEMP/ffmwiz-config-audio"
+          tool="$RUNNER_TEMP/ffmwiz-rust-anything"
+          evidence="$RUNNER_TEMP/ffmwiz-config-audio-evidence"
+          inputs="$GITHUB_WORKSPACE/ci/donor-migration/ffmwiz-config-audio"
+          mkdir -p "$work" "$original" "$tool" "$evidence"
+          (cd "$inputs" && sha256sum --strict --check SHA256SUMS)
+          cp "$inputs/SHA256SUMS" "$evidence/input-sha256sums.txt"
+          git -C "$original" init --quiet
+          git -C "$original" fetch --quiet --depth=1 https://github.com/KiaroSama/FFmWiz.git "$DONOR_SHA"
+          test "$(git -C "$original" rev-parse FETCH_HEAD)" = "$DONOR_SHA"
+          for source in ext09.py ext10.py ext11.py L00_misc.py; do
+            git -C "$original" show "$DONOR_SHA:ffmwiz/support/$source" > "$original/$source"
+          done
+          cat > "$evidence/donor-sha256sums.txt" <<'SHA'
+          8a4cdd70f25eac5bd90d186340176aed3a05e2158727532d1bc1f133515b5543  ext09.py
+          1fffc2e3c7b915e260ab0d5f38cfb0376d93e52d3fc9934634f709d4718c90eb  ext10.py
+          b1d5a88ac59c1db7c6db49b2d15839e444e0ffa40c387a284d09550a430fe288  ext11.py
+          b82464a649baf32d9f3d027fbe04bde1dcf3f6ceb03d232b275340448a1a7940  L00_misc.py
+          SHA
+          (cd "$original" && sha256sum --strict --check "$evidence/donor-sha256sums.txt")
+          cp "$inputs/original-adapter.py.in" "$work/config_audio_adapter.py"
+          python3 - "$original" "$work/config_audio_adapter.py" <<'PY'
+          import ast
+          import sys
+          from pathlib import Path
+
+          original = Path(sys.argv[1])
+          adapter = Path(sys.argv[2])
+
+          def function(path, name):
+              code = ast.parse(path.read_text(encoding="utf-8"))
+              return next(node for node in code.body if isinstance(node, ast.FunctionDef)
+                          and node.name == name)
+
+          for source, name in (("ext10.py", "auto_select_audio_tracks"),
+                               ("L00_misc.py", "duplicate_tracks_to_drop")):
+              assert ast.dump(function(original / source, name)) == ast.dump(function(adapter, name))
+          cache = function(original / "ext09.py", "detect_duplicate_audio").body[0]
+          assert ast.unparse(cache.test) == "'audio_duplicate_report' in answers"
+          assert ast.dump(cache.body[0]) == ast.dump(function(adapter, "detect_duplicate_audio").body[0])
+          config = function(original / "ext11.py", "apply_config_audio_options")
+          branch = next(node for node in config.body if isinstance(node, ast.If)
+                        and ast.unparse(node.test) == "audio_tracks_value.lower() in {'d', 'e', 'de', 'ed'}")
+          assert ast.unparse(branch.body[0]) == "answers['audio_tracks'] = auto_select_audio_tracks(answers, audio_tracks_value)"
+          PY
+          archive="$RUNNER_TEMP/ffmwiz-rust-anything-v5.1.0.tar.gz"
+          curl --silent --show-error --fail --location --output "$archive" \
+            https://github.com/erkamyaman/rust-anything/releases/download/v5.1.0/rust-anything-v5.1.0-x86_64-unknown-linux-gnu.tar.gz
+          printf '%s  %s\n' 4da065607c7f4b9e7783f5440261a0f2ddf1dd2c6efb607acb48dd000991f911 \
+            "$archive" | sha256sum --strict --check
+          tar -xzf "$archive" -C "$tool"
+          binary="$(find "$tool" -type f -name rust-anything -print)"
+          test -x "$binary"
+          test "$("$binary" --version)" = 'rust-anything 5.1.0'
+          dirname "$binary" >> "$GITHUB_PATH"
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component rustfmt,clippy
+          test "$(python3 -c 'import platform; print(platform.python_version())')" = '3.15.2'
+          jq -n --arg numera "$NW_SOURCE_SHA" --arg donor "$DONOR_SHA" \
+            --arg tool "$("$binary" --version)" --arg python "$(python3 --version)" \
+            '{numera_source:$numera,ffmwiz_source:$donor,rust_anything:$tool,python:$python}' \
+            > "$evidence/provenance.json"
+      - name: Compare and gate the Rust configured audio selector
+        shell: bash
+        run: |
+          work="$RUNNER_TEMP/ffmwiz-config-audio"
+          evidence="$RUNNER_TEMP/ffmwiz-config-audio-evidence"
+          inputs="$GITHUB_WORKSPACE/ci/donor-migration/ffmwiz-config-audio"
+          unit="$work/rust/ffmwiz-config-audio-rs"
+          rust-anything analyze "$work" --lang python --whole-app --json > "$evidence/analysis.json"
+          rust-anything bridge "$work" config_audio_adapter.py --name ffmwiz-config-audio-rs --out "$unit" \
+            --end-state scaffold \
+            --keep 'detect_duplicate_audio: verified cached detector seam' \
+            --keep 'duplicate_tracks_to_drop: pinned original helper invoked by adapter' \
+            --keep 'auto_select_audio_tracks: pinned original selector invoked by adapter'
+          jq -e '[.exports[].name] == ["select_config_audio"]' "$unit/rust-anything.json" > /dev/null
+          generated_dep='pyo3 = { version = "0.30", features = ["extension-module", "abi3-py39"] }'
+          grep -Fx -- "$generated_dep" "$unit/Cargo.toml"
+          sed -i 's/version = "0\.30"/version = "=0.30.1"/' "$unit/Cargo.toml"
+          cp "$unit/Cargo.toml" "$unit/rust-anything.json" "$evidence/"
+          cp "$inputs/port.rs.in" "$unit/src/port.rs"
+          rust-anything record "$unit" --count 200 --inputs "$inputs/cases-input.jsonl"
+          jq -e '.cases > 0 and .dropped == 0 and .inapplicable == 0' "$unit/recorded-from.json" > /dev/null
+          jq -sc '{accepted:(map(select(.ok|length>0))|length),empty:(map(select(.ok|length==0))|length),errors:(map(select(.error))|length)}' \
+            "$unit/cases.jsonl" > "$evidence/corpus.json"
+          jq -e '.accepted >= 200 and .empty > 0 and .errors == 0' "$evidence/corpus.json" > /dev/null
+          cp "$unit/cases.jsonl" "$unit/recorded-from.json" "$evidence/"
+          rust-anything build "$unit" 2>&1 | tee "$evidence/build.log"
+          cp "$unit/Cargo.lock" "$evidence/Cargo.lock"
+          rust-anything diff "$unit" --json > "$evidence/diff.json"
+          rust-anything bench "$unit" --json > "$evidence/bench.json"
+          rust-anything fuzz "$unit" --cases 300 --seed 3316080417 --json > "$evidence/fuzz.json"
+          jq -e '.cases > 0 and .passed == .cases and .failed == 0 and (.dropped // 0) == 0 and (.missing | length) == 0' \
+            "$evidence/fuzz.json" > /dev/null
+          rust-anything shadow "$unit"
+          gate_status=0
+          rust-anything gate "$unit" --json > "$evidence/gate.json" || gate_status=$?
+          cp "$work/rust/audit.jsonl" "$evidence/"
+          jq -c '{passed,behavior,failed:[.checks[]|select(.passed|not)|{name,detail}]}' "$evidence/gate.json"
+          test "$gate_status" -eq 0
+          jq -e '.passed and (.failed | length) == 0 and .behavior.matched == .behavior.total and .behavior.total > 0' \
+            "$evidence/gate.json" > /dev/null
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: ffmwiz-config-audio-${{ env.NW_SOURCE_SHA }}
+          path: ${{ runner.temp }}/ffmwiz-config-audio-evidence/
+          if-no-files-found: error

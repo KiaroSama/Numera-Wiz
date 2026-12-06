@@ -1,0 +1,577 @@
+name: Retain the authenticated copy-only subsequence binding
+description: Validate the exact candidate and existing five hosted source routes
+inputs:
+  directory:
+    description: Runner-owned bounded evidence staging directory
+    required: true
+  candidate-run-id:
+    description: Successful immutable initial-release candidate run
+    required: true
+  candidate-manifest-artifact:
+    description: Exact manifest artifact already identified by the caller
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Locate the exact candidate package smoke proof
+      id: package
+      uses: ./.github/actions/release-evidence
+      env:
+        GH_TOKEN: ${{ github.token }}
+        CANDIDATE_RUN_ID: ${{ inputs.candidate-run-id }}
+      with:
+        operation: select-client-package
+    - name: Download the immutable candidate manifest
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        artifact-ids: ${{ inputs.candidate-manifest-artifact }}
+        github-token: ${{ github.token }}
+        run-id: ${{ inputs.candidate-run-id }}
+        path: ${{ inputs.directory }}/candidate
+        digest-mismatch: error
+    - name: Download the exact Linux package identity
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        artifact-ids: ${{ steps.package.outputs.package_smoke_artifact }}
+        github-token: ${{ github.token }}
+        run-id: ${{ inputs.candidate-run-id }}
+        path: ${{ inputs.directory }}/packages
+        digest-mismatch: error
+    - name: Select exact successful subsequence producer jobs
+      id: source
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        SUBSEQUENCE_DIRECTORY: ${{ inputs.directory }}
+      run: |
+        dir="$SUBSEQUENCE_DIRECTORY"
+        bash ci/qualification/select-hosted-fixture-artifacts.bash \
+          "$dir/candidate/candidate-manifest.json" "$dir/trusted-jobs.json" annex-c-subsequence
+    - name: Download the raw CLI and official MCP archive
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        artifact-ids: ${{ steps.source.outputs.machine_id }}
+        github-token: ${{ github.token }}
+        run-id: ${{ steps.source.outputs.rust_ci_run_id }}
+        path: ${{ inputs.directory }}/machine
+        skip-decompress: true
+        digest-mismatch: error
+    - name: Download the raw Chrome archive
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        artifact-ids: ${{ steps.source.outputs.browser_id }}
+        github-token: ${{ github.token }}
+        run-id: ${{ steps.source.outputs.rust_ci_run_id }}
+        path: ${{ inputs.directory }}/browser
+        skip-decompress: true
+        digest-mismatch: error
+    - name: Download the raw packaged native archive
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        artifact-ids: ${{ steps.source.outputs.native_id }}
+        github-token: ${{ github.token }}
+        run-id: ${{ steps.source.outputs.rust_ci_run_id }}
+        path: ${{ inputs.directory }}/native
+        skip-decompress: true
+        digest-mismatch: error
+    - name: Download the raw embedded browser asset archive
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        artifact-ids: ${{ steps.source.outputs.wasm_id }}
+        github-token: ${{ github.token }}
+        run-id: ${{ steps.source.outputs.rust_ci_run_id }}
+        path: ${{ inputs.directory }}/wasm
+        skip-decompress: true
+        digest-mismatch: error
+    - name: Verify the observed copy-only source binding
+      shell: bash
+      env:
+        CANDIDATE_RUN_ID: ${{ inputs.candidate-run-id }}
+        CANDIDATE_MANIFEST_ARTIFACT: ${{ inputs.candidate-manifest-artifact }}
+        CANDIDATE_PACKAGE_SMOKE_ARTIFACT: ${{ steps.package.outputs.package_smoke_artifact }}
+        SUBSEQUENCE_DIRECTORY: ${{ inputs.directory }}
+      run: |
+        set -euo pipefail
+        python3 -B - "$SUBSEQUENCE_DIRECTORY" <<'VERIFY_PY'
+        """Verify the existing five live copy-only witnesses for one pinned Annex C row."""
+
+        from contextlib import ExitStack
+        import csv
+        from fractions import Fraction
+        import hashlib
+        import io
+        import json
+        import os
+        from pathlib import Path
+        import re
+        import stat
+        import struct
+        import subprocess
+        import sys
+        import uuid
+        import zipfile
+        import zlib
+
+
+        REPOSITORY = "KiaroSama/Numera-Wiz"
+        WORKFLOW = f"{REPOSITORY}/.github/workflows/candidate.yml@refs/heads/main"
+        ORIGIN = f"https://github.com/{REPOSITORY}/actions/runs"
+        SOURCE_ID = "C:filmcraft:sequence.makeSubsequence"
+        COMMAND = "sequences.extract_subsequence"
+        CSV_SHA = "8a232aec464c54a78e9a1aca4a68122b701e8ed798d3a6dc81dc67846483e44e"
+        LINE_SHA = "6f20d838bd0a3e5a22d62b4d26e368169aa54f2816194d3cf79d7aebd29e3dd7"
+        ROW_NUMBER = 630
+        ASSIGNMENT = "source_removal=false"
+        MIB = 1024 * 1024
+        RECEIPT_LIMIT = 16 * 1024
+        ARCHIVES = {"machine": 2 * MIB, "browser": 24 * MIB, "native": 24 * MIB, "wasm": 8 * MIB}
+        ROUTES = {
+            "cli": ("cli", "standalone-executable"),
+            "stdio": ("stdio-mcp", "official-initialize"),
+            "http-0": ("http-mcp", "official-initialize"),
+            "http-1": ("http-mcp", "official-discover"),
+        }
+        SURFACES = ["native-gui", "browser-gui", "cli", "stdio-mcp", "http-mcp"]
+
+
+        class EvidenceError(ValueError):
+            pass
+
+
+        def require(condition, message):
+            if not condition:
+                raise EvidenceError(message)
+
+
+        def matches(value, pattern):
+            return isinstance(value, str) and re.fullmatch(pattern, value) is not None
+
+
+        def one(value):
+            return type(value) is int and value == 1
+
+
+        def numeric(value):
+            return matches(value, r"[1-9][0-9]{0,19}")
+
+
+        def digest(value):
+            return matches(value, r"[a-f0-9]{64}") and value != "0" * 64
+
+
+        def sha(data):
+            return hashlib.sha256(data).hexdigest()
+
+
+        def canonical_digest(value):
+            return sha(json.dumps(value, ensure_ascii=False, sort_keys=True,
+                                  separators=(",", ":"), allow_nan=False).encode("utf-8"))
+
+
+        def fixed_uuid(value):
+            return isinstance(value, str) and str(uuid.UUID(value)) == value
+
+
+        def request_id(value):
+            return matches(value, r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}")
+
+
+        def decode(data):
+            def unique(pairs):
+                result = dict(pairs)
+                require(len(result) == len(pairs), "Repeated evidence JSON key")
+                return result
+
+            def nonfinite(_):
+                raise ValueError("Nonfinite evidence number")
+
+            decoded = json.loads(data.decode("utf-8"), object_pairs_hook=unique, parse_constant=nonfinite)
+            require(type(decoded) is dict, "Expected an evidence JSON object")
+            return decoded
+
+
+        def read_file(path, maximum):
+            require(path.is_file() and not path.is_symlink() and not path.parent.is_symlink(),
+                    "Expected a held regular evidence file")
+            with path.open("rb") as stream:
+                data = stream.read(maximum + 1)
+            require(0 < len(data) <= maximum, "Evidence file exceeds its byte bound")
+            return data
+
+
+        def checked_archive(directory, maximum, expected):
+            require(directory.is_dir() and not directory.is_symlink(), "Missing raw evidence archive")
+            paths = list(directory.iterdir())
+            require(len(paths) == 1, "Expected a single raw producer archive")
+            data = read_file(paths[0], maximum)
+            require(sha(data) == expected, "Raw archive digest differs from its selected upload")
+            return zipfile.ZipFile(io.BytesIO(data))
+
+
+        def member(archive, name, maximum):
+            entries = archive.infolist()
+            require(0 < len(entries) <= 1024, "Invalid raw archive inventory size")
+            found = [entry for entry in entries if entry.orig_filename == name]
+            require(len(found) == 1, "Missing or repeated evidence archive leaf")
+            entry = found[0]
+            require(not entry.is_dir() and entry.filename == name
+                    and stat.S_IFMT(entry.external_attr >> 16) in (0, stat.S_IFREG)
+                    and not (entry.external_attr & 0x10) and not (entry.flag_bits & 1)
+                    and 0 < entry.file_size <= maximum, "Unsafe or oversized evidence archive member")
+            with archive.open(entry) as stream:
+                data = stream.read(maximum + 1)
+            require(len(data) == entry.file_size, "Archive member length differs from its header")
+            return data
+
+
+        def pinned_source(path):
+            data = read_file(path, 8 * MIB)
+            require(sha(data) == CSV_SHA, "Pinned donor command inventory changed")
+            raw_lines = data.splitlines()
+            require(sha(raw_lines[ROW_NUMBER - 1]) == LINE_SHA, "Pinned subsequence donor row changed")
+            matches = [row for row in csv.DictReader(io.StringIO(data.decode("utf-8"), newline=""))
+                       if row["source_donor"] == "filmcraft" and row["source_id"] == "sequence.makeSubsequence"]
+            require(len(matches) == 1, "Ambiguous pinned subsequence donor row")
+            row = matches[0]
+            require(row["domain_id"] == "CD24" and row["target_operation_id"] == COMMAND
+                    and row["surface_contract"].startswith("P:")
+                    and ASSIGNMENT in [token.strip() for token in row["canonical_parameters"].split(";")],
+                    "Pinned source assignment or five-surface contract differs")
+            return {
+                "id": SOURCE_ID, "domain": "CD24", "command": COMMAND, "assignment": ASSIGNMENT,
+                "csv_sha256": CSV_SHA, "csv_line": ROW_NUMBER, "line_sha256_excluding_eol": LINE_SHA,
+                "source_url": row["source_url"],
+            }
+
+
+        def exact_row(value, required):
+            require(all(value.get(key) == item for key, item in required.items()),
+                    "Retained receipt does not identify its pinned donor row")
+
+
+        def rational(value):
+            require(set(value) == {"num", "den"} and matches(value["num"], r"0|[1-9][0-9]{0,18}")
+                    and numeric(value["den"]), "Invalid rational evidence position")
+            result = Fraction(int(value["num"]), int(value["den"]))
+            require(str(result.numerator) == value["num"] and str(result.denominator) == value["den"],
+                    "Evidence rational is not reduced")
+            return result
+
+
+        def expected_range(value, start, end):
+            return set(value) == {"start", "end"} and rational(value["start"]) == start and rational(value["end"]) == end
+
+
+        def canonical_input(params, name, bounds):
+            require(set(params) == {"name", "sequence_id", "track_ids", "range", "source_removal"}
+                    and params["source_removal"] is False and params["name"] == name
+                    and fixed_uuid(params["sequence_id"]) and len(params["track_ids"]) == 1
+                    and fixed_uuid(params["track_ids"][0]) and expected_range(params["range"], *bounds),
+                    "Mutation input differs from its exact source_removal=false route")
+
+
+        def expected_revision(before, after):
+            require(numeric(before) and numeric(after) and int(after) == int(before) + 1,
+                    "Mutation did not advance exactly one durable revision")
+
+
+        def accepted_copy(result, before, after, params, kind):
+            expected_revision(before, after)
+            created = result["created"]
+            tracks = created["tracks"]
+            require(result["base_revision"] == before and result["revision"] == after
+                    and fixed_uuid(created["sequence_id"]) and created["sequence_id"] != params["sequence_id"]
+                    and len(tracks) == 1 and tracks[0]["kind"] == kind and fixed_uuid(tracks[0]["id"])
+                    and tracks[0]["id"] != params["track_ids"][0], "Expected one independent copied sequence and track")
+            return created["sequence_id"], tracks[0]["id"]
+
+
+        def machine_route(data, route, source, run, attempt, source_row):
+            receipt = decode(data)
+            surface, session = ROUTES[route]
+            require(one(receipt["schema_version"]) and receipt["route"] == route
+                    and receipt["surface"] == surface and receipt["session"] == session
+                    and receipt["evidence"] == "observed_annex_c_subsequence_machine"
+                    and receipt["source_gate_credit"] is False and receipt["release_qualified"] is False,
+                    "Machine receipt route or evidence class differs")
+            provenance = receipt["provenance"]
+            require(type(provenance["run_id"]) is int and type(provenance["run_attempt"]) is int
+                    and provenance == {
+                "repository": REPOSITORY, "source": source, "run_id": int(run), "run_attempt": attempt,
+                "job": "owner-transports", "os": "linux", "architecture": "x86_64",
+            }, "Machine receipt differs from the exact Rust CI attempt")
+            exact_row(receipt["source_row"], source_row)
+
+            call = receipt["canonical_request"]
+            params, project = call["params"], call["project"]
+            require(one(call["api_version"]) and one(call["command"]["version"])
+                    and call == {"api_version": 1, "command": {"id": COMMAND, "version": 1},
+                             "project": project, "params": params}
+                    and set(project) == {"id", "expected_revision"} and fixed_uuid(project["id"])
+                    and canonical_digest(call) == receipt["canonical_request_sha256"],
+                    "Canonical machine request or digest differs")
+            canonical_input(params, "Audio copy", (Fraction(1, 8), Fraction(3, 8)))
+
+            responses = receipt["same_binding_receipts"]
+            accepted, retry = responses["accepted"], responses["same_binding_retry"]
+            original = receipt["original_selected_track_clip"]
+            before, after = project["expected_revision"], original["verified_revision"]
+            copy_sequence, copy_track = accepted_copy(accepted["result"], before, after, params, "audio")
+            accepted_id = accepted["receipt_id"]
+            prefix = f"annex-c-subsequence-{route}"
+            require(accepted["ok"] is True and retry["ok"] is True and fixed_uuid(accepted_id)
+                    and request_id(accepted["request_id"]) and accepted["request_id"] != retry["request_id"]
+                    and (route == "cli" or accepted["request_id"] == prefix)
+                    and retry["request_id"] == f"{prefix}-retry" and retry["receipt_id"] == accepted_id
+                    and retry["result"] == accepted["result"] and accepted["result"]["project_id"] == project["id"]
+                    and len(accepted["result"]["changed_ids"]) == 4,
+                    "Machine mutation and same-binding replay differ")
+            for key, suffix, code in (("changed_binding_conflict", "conflict", "IDEMPOTENCY_CONFLICT"),
+                                      ("fresh_destructive_refusal", "refused", "VALIDATION_ERROR")):
+                failure = responses[key]
+                require(failure["ok"] is False and failure["request_id"] == f"{prefix}-{suffix}"
+                        and failure.get("result") is None and failure.get("receipt_id") is None
+                        and failure["error"]["code"] == code, "Machine negative control differs")
+            entity, copy = original["entity"], receipt["verified_copy"]
+            require(original["base_revision"] == before and fixed_uuid(entity["id"])
+                    and entity["sequence_id"] == params["sequence_id"]
+                    and entity["track_id"] == params["track_ids"][0]
+                    and entity["gain_centidb"] == copy["gain_centidb"] == -1700
+                    and expected_range(entity["source_range"], Fraction(1, 4), Fraction(3, 4))
+                    and expected_range(copy["source_range"], Fraction(3, 8), Fraction(5, 8))
+                    and rational(copy["sequence_start"]) == 0 and rational(copy["duration"]) == Fraction(1, 4),
+                    "Machine copy geometry or original custody differs")
+            return {"surface": surface, "session": session, "route": route, "receipt_id": accepted_id,
+                    "receipt_sha256": sha(data), "canonical_request_sha256": receipt["canonical_request_sha256"],
+                    "revision": after, "project": project["id"], "copied_sequence": copy_sequence,
+                    "copied_track": copy_track, "source_removal": False}
+
+
+        def screenshot(data, browser):
+            require(len(data) >= 45 and data[:16] == b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR"
+                    and struct.unpack_from(">I", data, 29)[0] == zlib.crc32(data[12:29])
+                    and data[-12:] == b"\0\0\0\0IEND\xaeB\x60\x82", "Expected a complete physical GUI PNG")
+            width, height = struct.unpack_from(">II", data, 16)
+            require((width, height) == (1440, 861) if browser else 800 <= width <= 2000 and 500 <= height <= 2000,
+                    "GUI screenshot raster is outside its admitted fixture")
+            return {"sha256": sha(data), "bytes": len(data), "raster": [width, height]}
+
+
+        def candidate_application(work, manifest, source, candidate_sha, run, attempt):
+            data = read_file(work / "packages/candidate-package-smoke.json", 131072)
+            package = decode(data)
+            require(one(package["schema_version"]) and package["source_sha"] == source
+                    and package["candidate_sha256"] == candidate_sha and package["rust_ci_run_id"] == run
+                    and type(package["rust_ci_attempt"]) is int and package["rust_ci_attempt"] == attempt
+                    and package["release_qualified"] is False,
+                    "Package smoke proof differs from the immutable candidate")
+            linux = [row for row in package["observations"] if row["platform"] == "linux-x64"]
+            require(len(linux) == 1 and linux[0]["target"] == "x86_64-unknown-linux-gnu",
+                    "No unique candidate Linux x64 package")
+            for key in ("candidate_package", "verification_receipt"):
+                require(manifest["assets"].count(linux[0][key]) == 1, "Package proof differs from its manifest assets")
+            executable = linux[0]["executable"]
+            require(type(executable["bytes"]) is int and executable["bytes"] > 0 and digest(executable["sha256"]),
+                    "Invalid candidate native executable identity")
+            return {"bytes": executable["bytes"], "sha256": executable["sha256"], "package_smoke_sha256": sha(data)}
+
+
+        def gui_route(archive, source, prefix, source_row, application, wasm):
+            data = member(archive, f"{prefix}-project-annex-c-subsequence.json", RECEIPT_LIMIT)
+            receipt = decode(data)
+            browser = prefix == "browser"
+            surface = f"{prefix}-gui"
+            metadata = receipt["identity"]
+            require(one(receipt["schema_version"]) and receipt["surface"] == surface
+                    and receipt["source_gate_credit"] is False and receipt["release_qualified"] is False
+                    and metadata["source"] == source and digest(metadata["registry"])
+                    and fixed_uuid(metadata["root_id"]) and metadata["viewport"] == [1440, 861],
+                    "GUI source, runtime identity or evidence class differs")
+            exact_row(receipt["source_row"], {key: value for key, value in source_row.items()
+                                             if key not in ("source_url", "command")})
+
+            params, observed = receipt["actual_input"], receipt["observed"]
+            bounds = Fraction(6, 25), Fraction(19, 25)
+            canonical_input(params, "Chrome retained slice" if browser else "Native retained slice", bounds)
+            before, after = observed["expected_revision"], observed["revision"]
+            expected_revision(before, after)
+            observed_id, project = observed["receipt"], observed["project"]
+            require(observed["command"] == COMMAND and observed["code"] == "OK"
+                    and fixed_uuid(observed_id) and fixed_uuid(project) and request_id(observed["request_id"]),
+                    "Invalid GUI committed mutation identity")
+            call = {"api_version": 1, "command": {"id": COMMAND, "version": 1},
+                    "project": {"id": project, "expected_revision": before}, "params": params}
+            require(canonical_digest(call) == receipt["canonical_request_sha256"], "GUI normalized request digest differs")
+
+            original = receipt["original_unchanged"]
+            copied, track = receipt["copied"], receipt["copied_track"]
+            source_clip = original["clip"]
+            require(original["sequence"]["id"] == source_clip["sequence_id"] == params["sequence_id"]
+                    and original["track"]["id"] == source_clip["track_id"] == params["track_ids"][0]
+                    and original["track"]["kind"] == "video" and fixed_uuid(copied["id"])
+                    and fixed_uuid(source_clip["id"]) and copied["id"] != source_clip["id"]
+                    and fixed_uuid(copied["sequence_id"]) and copied["sequence_id"] != params["sequence_id"]
+                    and fixed_uuid(track["id"]) and track["id"] == copied["track_id"] != params["track_ids"][0]
+                    and track["kind"] == "video" and one(track["clip_count"])
+                    and fixed_uuid(source_clip["source_id"]) and copied["source_id"] == source_clip["source_id"]
+                    and rational(source_clip["rate"]) == rational(copied["rate"]) == 1
+                    and rational(source_clip["sequence_start"]) == 0 and rational(source_clip["duration"]) == 1
+                    and expected_range(source_clip["source_range"], 0, 1)
+                    and copied["occurrence_id"] != source_clip["occurrence_id"]
+                    and expected_range(copied["source_range"], *bounds) and rational(copied["sequence_start"]) == 0
+                    and rational(copied["duration"]) == bounds[1] - bounds[0], "GUI source/copy identities or geometry differ")
+
+            binding = receipt["request_binding"]
+            if browser:
+                response, journal = receipt["accepted_response"], receipt["journal"]
+                require(binding == {"kind": "canonical_browser_request"}
+                        and response["ok"] is True and response["receipt_id"] == observed_id
+                        and response["request_id"] == observed["request_id"]
+                        and response["result"]["project_id"] == project
+                        and journal["command"]["id"] == COMMAND and journal["actor"] == metadata["principal"]
+                        and journal["operation_id"] == response["result"]["operation_id"]
+                        and journal["changed_ids"] == response["result"]["changed_ids"]
+                        and journal["before_revision"] == before and journal["after_revision"] == after
+                        and accepted_copy(response["result"], before, after, params, "video")
+                        == (copied["sequence_id"], copied["track_id"]), "Chrome mutation and journal differ")
+                assets = metadata["wasm"]
+                require(len(assets) == 1, "Expected one tested Chrome WASM asset")
+                asset = assets[0]
+                require(digest(asset["sha256"]) and asset["path"] == f'assets/{asset["sha256"]}.wasm'
+                        and type(asset["bytes"]) is int, "Invalid content-addressed browser asset identity")
+                raw = member(wasm, asset["path"], 20 * MIB)
+                require(len(raw) == asset["bytes"] and raw[:8] == b"\0asm\x01\0\0\0"
+                        and sha(raw) == asset["sha256"], "Chrome WASM differs from the same CI attempt")
+                execution = {"kind": "same_source_chrome_wasm", "wasm": asset}
+            else:
+                audit, owner = binding["audit"], binding["owner"]
+                executable = metadata["executable"]
+                require(binding["kind"] == "native_accepted_canonical_digest"
+                        and audit["request_id"] == observed["request_id"] and audit["project"] == project
+                        and audit["before_revision"] == before and audit["after_revision"] == after
+                        and audit["receipt_id"] == observed_id and fixed_uuid(audit["operation_id"])
+                        and audit["canonical_request_sha256"] == receipt["canonical_request_sha256"]
+                        and str(application["bytes"]) == executable["bytes"]
+                        and application["sha256"] == executable["sha256"] == owner["build"]
+                        and metadata["root_id"] == owner["root_id"], "Native durable audit or candidate executable differs")
+                execution = {"kind": "exact_candidate_native_package", "executable": application}
+
+            pointer = receipt["pointer"]
+            for key in ("range", "disclosure", "track", "copy"):
+                pair = pointer[key]
+                require(isinstance(pair, list) and len(pair) == 2 and all(type(item) is int for item in pair)
+                        and 0 <= pair[0] < 1440 and 0 <= pair[1] < 861, "Invalid physical GUI control coordinates")
+            images = {}
+            for moment in ("before", "after"):
+                name = f"{prefix}-project-subsequence-{moment}-copy.png"
+                require(pointer[f"{moment}_png"] == name, "Unexpected physical screenshot name")
+                images[moment] = screenshot(member(archive, name, 2 * MIB), browser)
+            require(images["before"]["sha256"] != images["after"]["sha256"], "Subsequence GUI views are identical")
+            return {"surface": surface, "execution": execution, "source_removal": False,
+                    "receipt_id": observed_id, "receipt_sha256": sha(data),
+                    "canonical_request_sha256": receipt["canonical_request_sha256"], "revision": after,
+                    "project": project, "copied_sequence": copied["sequence_id"], "copied_track": copied["track_id"],
+                    "registry_sha256": metadata["registry"], "screenshots": images}
+
+
+        def collect(work, repository, source, candidate_run, manifest_id, package_id):
+            candidate = read_file(work / "candidate/candidate-manifest.json", MIB)
+            manifest = decode(candidate)
+            candidate_sha = sha(candidate)
+            run, attempt = manifest["rust_ci_run_id"], manifest["rust_ci_attempt"]
+            require(one(manifest["schema_version"]) and manifest["source_sha"] == source
+                    and numeric(run) and type(attempt) is int and 0 < attempt <= 9_999_999_999,
+                    "Candidate manifest names a different source or invalid Rust CI attempt")
+            jobs = decode(read_file(work / "trusted-jobs.json", 8192))
+            require(one(jobs["schema_version"]) and jobs["source_sha"] == source and jobs["run_id"] == run
+                    and type(jobs["attempt"]) is int and jobs["attempt"] == attempt
+                    and [row["producer"] for row in jobs["jobs"]] == list(ARCHIVES)
+                    and len({row["job_id"] for row in jobs["jobs"]}) == 4
+                    and len({manifest_id, package_id, *(row["artifact_id"] for row in jobs["jobs"])}) == 6
+                    and all(numeric(row["job_id"]) and numeric(row["artifact_id"]) and digest(row["artifact_sha256"])
+                            for row in jobs["jobs"]), "Trusted producer archive identities or attempt differ")
+            application = candidate_application(work, manifest, source, candidate_sha, run, attempt)
+            source_row = pinned_source(repository / "docs/research-pack/research_v7/donor-commands-coverage-v7.csv")
+            origin = f"{ORIGIN}/{run}"
+
+            with ExitStack() as stack:
+                producers = {}
+                archives = {}
+                for entry in jobs["jobs"]:
+                    role = entry["producer"]
+                    archives[role] = stack.enter_context(checked_archive(
+                        work / role, ARCHIVES[role], entry["artifact_sha256"],
+                    ))
+                    producers[role] = {**entry, "job_url": f'{origin}/job/{entry["job_id"]}',
+                                       "artifact_url": f'{origin}/artifacts/{entry["artifact_id"]}'}
+                machine = []
+                for route in ROUTES:
+                    name = f"target/owner-evidence/annex-c-subsequence-{route}.v1.json"
+                    observed = machine_route(member(archives["machine"], name, RECEIPT_LIMIT),
+                                             route, source, run, attempt, source_row)
+                    machine.append({**observed, "producer": "machine"})
+                clients = [{**gui_route(archives[role], source, role, source_row, application, archives["wasm"]),
+                            "producer": role} for role in ("browser", "native")]
+
+            all_routes = machine + clients
+            require(len({row["receipt_id"] for row in all_routes}) == 6
+                    and len({row["receipt_sha256"] for row in all_routes}) == 6
+                    and clients[0]["registry_sha256"] == clients[1]["registry_sha256"]
+                    and {row["surface"] for row in all_routes} == set(SURFACES), "Missing or duplicated five-surface proof")
+            return {
+                "schema_version": 1, "scope": "candidate_single_source_subsequence_binding",
+                "source_sha": source, "candidate_sha256": candidate_sha,
+                "candidate_build": {"run_id": candidate_run, "manifest_artifact_id": manifest_id,
+                                    "package_smoke_artifact_id": package_id},
+                "rust_ci_run_id": run, "rust_ci_attempt": attempt, "source_row": source_row,
+                "source_proof": {"kind": "observed_command_bindings", "canonical_assignments": [ASSIGNMENT],
+                                 "surfaces": SURFACES, "platform": "linux-x64"},
+                "producers": producers, "observations": all_routes,
+                "machine_execution": "same_source_hosted_cli_and_official_mcp",
+                "source_gate_credit": False, "release_qualified": False, "promotion_eligible": False,
+            }
+
+
+        def main():
+            env = os.environ
+            require(all(env.get(key) == value for key, value in {
+                "GITHUB_ACTIONS": "true", "GITHUB_REPOSITORY": REPOSITORY, "GITHUB_REF": "refs/heads/main",
+                "GITHUB_EVENT_NAME": "workflow_dispatch", "GITHUB_WORKFLOW_REF": WORKFLOW,
+                "GITHUB_JOB": "annex-c-subsequence",
+            }.items()), "Expected the exact trusted main candidate job")
+            source = env["GITHUB_SHA"]
+            require(matches(source, r"[a-f0-9]{40}") and source != "0" * 40
+                    and subprocess.check_output(["git", "rev-parse", "HEAD"], text=True, timeout=10).strip() == source,
+                    "Candidate verifier checkout differs from GitHub")
+            candidate, manifest, package, workflow, attempt = map(env.__getitem__, (
+                "CANDIDATE_RUN_ID", "CANDIDATE_MANIFEST_ARTIFACT", "CANDIDATE_PACKAGE_SMOKE_ARTIFACT",
+                "GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT",
+            ))
+            require(all(numeric(item) for item in (candidate, manifest, package, workflow, attempt))
+                    and candidate != workflow, "Invalid candidate or qualification workflow identity")
+            work = Path(sys.argv[1])
+            require(work.is_dir() and not work.is_symlink() and work.resolve().parent == Path(env["RUNNER_TEMP"]).resolve(),
+                    "Expected a private runner staging directory")
+            result = collect(work, Path.cwd(), source, candidate, manifest, package)
+            result["candidate_workflow"] = {"run_id": workflow, "attempt": int(attempt)}
+            os.umask(0o077)
+            with (work / "observed-subsequence.json").open("x", encoding="utf-8", newline="\n") as report:
+                json.dump(result, report, sort_keys=True, indent=2, allow_nan=False)
+                report.write("\n")
+
+
+        if __name__ == "__main__":
+            try:
+                main()
+            except EvidenceError as error:
+                sys.exit(str(error))
+            except (IndexError, KeyError, OSError, TypeError, ValueError, zipfile.BadZipFile):
+                sys.exit("Could not authenticate the bounded subsequence evidence")
+        VERIFY_PY
+    - name: Retain the authenticated subsequence evidence
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: numera-annex-c-subsequence-observation-${{ github.run_attempt }}
+        path: ${{ inputs.directory }}/observed-subsequence.json
+        if-no-files-found: error
+        retention-days: 30

@@ -1,0 +1,244 @@
+name: Verify the Chrome Forward Match Frame observation
+description: Bind the existing zero-PTS Chrome observation and screenshots to the same-source candidate
+inputs:
+  directory:
+    description: Private runner directory containing the authenticated candidate and producer artifacts
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Verify the browser receipt and same-run WebAssembly bytes
+      shell: bash
+      env:
+        EVIDENCE_DIRECTORY: ${{ inputs.directory }}
+      run: |
+        umask 077
+        python3 -I - <<'PY'
+        import hashlib
+        import json
+        import os
+        from pathlib import Path
+        import re
+        from struct import unpack_from
+        import zlib
+
+        REPOSITORY = 'KiaroSama/Numera-Wiz'
+        VIEWPORT = [1440, 861]
+        FRAME_SIZE = [160, 90]
+        BOOT = 'boot.json'
+        RECEIPT = 'browser-project-forward-match-frame.json'
+        BEFORE = 'browser-project-match-frame-before-click.png'
+        AFTER = 'browser-project-match-frame-source-monitor.png'
+        COMMANDS = ('timeline.match_frame', 'assets.inspect', 'media.preview_frame')
+        ZERO = {'num': '0', 'den': '1'}
+        UUID = r'[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}'
+
+        def require(condition, description):
+            if not condition:
+                raise ValueError(description)
+
+        def matches(value, pattern):
+            return isinstance(value, str) and re.fullmatch(pattern, value) is not None
+
+        def digest(value):
+            return hashlib.sha256(value).hexdigest()
+
+        def sha256(value):
+            return matches(value, r'[0-9a-f]{64}') and value != '0' * 64
+
+        def numeric_id(value):
+            return matches(value, r'[1-9][0-9]{0,19}')
+
+        def bytes_at(path, limit):
+            require(path.is_file() and not path.is_symlink(), f'Missing regular file {path.name}')
+            with path.open('rb') as handle:
+                data = handle.read(limit + 1)
+            require(0 < len(data) <= limit, f'Unexpected byte count for {path.name}')
+            return data
+
+        def unique_keys(pairs):
+            values = dict(pairs)
+            require(len(values) == len(pairs), 'Duplicate JSON key')
+            return values
+
+        def document(data):
+            value = json.loads(data.decode('utf-8'), object_pairs_hook=unique_keys)
+            require(isinstance(value, dict), 'Expected a JSON object')
+            return value
+
+        def point(value, min_x, max_x, min_y, max_y):
+            return (isinstance(value, list) and len(value) == 2
+                    and all(type(item) is int for item in value)
+                    and min_x <= value[0] <= max_x and min_y <= value[1] <= max_y)
+
+        def screenshot(data):
+            require(data[:8] == b'\x89PNG\r\n\x1a\n', 'Invalid screenshot signature')
+            cursor = 8
+            pixels = bytearray()
+            data_finished = False
+            while cursor + 12 <= len(data):
+                size, kind = unpack_from('>I4s', data, cursor)
+                end = cursor + 8 + size
+                require(end + 4 <= len(data), 'Truncated PNG chunk')
+                chunk = data[cursor + 8:end]
+                require(zlib.crc32(kind + chunk) == unpack_from('>I', data, end)[0],
+                        'PNG checksum mismatch')
+                if cursor == 8:
+                    require(kind == b'IHDR' and size == 13, 'Missing screenshot header')
+                    require(unpack_from('>IIBBBBB', chunk) == (*VIEWPORT, 8, 2, 0, 0, 0),
+                            'Unexpected Chrome screenshot format')
+                elif kind == b'IDAT':
+                    require(not data_finished, 'Nonconsecutive PNG data')
+                    pixels.extend(chunk)
+                else:
+                    require(kind != b'IHDR', 'Repeated screenshot header')
+                    data_finished = bool(pixels)
+                cursor = end + 4
+                if kind == b'IEND':
+                    stride = 1 + 3 * VIEWPORT[0]
+                    limit = stride * VIEWPORT[1]
+                    decoder = zlib.decompressobj()
+                    raster = decoder.decompress(pixels, limit + 1)
+                    require(size == 0 and cursor == len(data) and len(raster) == limit
+                            and decoder.eof and not decoder.unused_data
+                            and all(value <= 4 for value in raster[::stride]), 'Incomplete screenshot')
+                    return digest(data)
+            raise ValueError('Missing screenshot end')
+
+        def validate_payload(source, browser, web):
+            require(matches(source, r'[0-9a-f]{40}'), 'Invalid source identity')
+            require(not browser.is_symlink() and not web.is_symlink(), 'Symbolic-link producer directory')
+            require({p.name for p in browser.iterdir()} == {BOOT, RECEIPT, BEFORE, AFTER},
+                    'Unexpected Chrome artifact members')
+            boot_data = bytes_at(browser / BOOT, 16 * 1024)
+            receipt_data = bytes_at(browser / RECEIPT, 32 * 1024)
+            boot, receipt = document(boot_data), document(receipt_data)
+            identity, caps, session = receipt['identity'], boot['capabilities'], receipt['session_reopen']
+            registry = identity['registry']
+            version = caps['browserVersion']
+            runner = boot['runner_image']
+            require(isinstance(runner, str) and 0 < len(runner) <= 128
+                    and runner.isprintable() and runner.strip() == runner, 'Missing hosted Chrome runner image')
+            require(boot['schema_version'] == receipt['schema_version'] == 1
+                    and boot['source'] == identity['source'] == session['source'] == source
+                    and sha256(registry) and boot['registry'] == session['registry'] == registry
+                    and boot['os'] == caps['platformName'] == 'linux'
+                    and boot['architecture'] == 'x86_64' and caps['browserName'] == 'chrome'
+                    and matches(version, r'(?:[0-9]{1,6}\.){3}[0-9]{1,6}')
+                    and identity['profile_id'] == session['profile_id'] == 'browser'
+                    and identity['viewport'] == VIEWPORT, 'Different Chrome build or session source')
+            require(all(matches(identity[key], UUID) and identity[key] == session[key]
+                        for key in ('principal', 'root_id'))
+                    and session['re_pairing'] is False
+                    and session['unknown_pending_reload_claimed'] is False
+                    and session['reopen'] == 'actual Chrome page in the same tab/session',
+                    'Missing same-session reopen')
+            assets = identity['wasm']
+            require(isinstance(assets, list) and len(assets) == 1, 'Expected a single Chrome WASM asset')
+            asset = assets[0]
+            wasm_sha = asset['sha256']
+            require(sha256(wasm_sha) and asset['path'] == f'assets/{wasm_sha}.wasm'
+                    and not (web / 'assets').is_symlink(), 'Invalid content-addressed WASM path')
+            wasm = bytes_at(web / asset['path'], 20 * 1024 * 1024)
+            require(asset['bytes'] == len(wasm) and wasm[:8] == b'\0asm\x01\0\0\0'
+                    and digest(wasm) == wasm_sha, 'Same-run WebAssembly does not match Chrome')
+
+            match = receipt['match']
+            selection, frame, project = match['selection'], match['frame'], match['project_id']
+            require(matches(project, UUID) and matches(match['asset_id'], UUID)
+                    and matches(selection['clip_id'], UUID) and matches(selection['sequence_id'], UUID)
+                    and numeric_id(selection['revision']) and sha256(match['source_sha256'])
+                    and type(match['stream_index']) is int and match['stream_index'] == 0
+                    and selection['at'] == ZERO and type(frame['frame_index']) is int
+                    and frame['frame_index'] == 0 and frame['source_pts'] == ZERO
+                    and frame['duration'] == {'num': '1', 'den': '4'}
+                    and frame['time_base'] == {'num': '1', 'den': '1000'},
+                    'Unexpected original stream or exact fixture time')
+            requests = receipt['requests']
+            require(isinstance(requests, list) and len(requests) == len(COMMANDS),
+                    'Unexpected Chrome request count')
+            for row, command, scope in zip(requests, COMMANDS, (project, None, None)):
+                require(row['command'] == command and row['project'] == scope and row['code'] == 'OK'
+                        and all(row[key] is None for key in ('expected_revision', 'revision', 'receipt'))
+                        and matches(row['request_id'], r'[0-9a-f]{32}-[1-9][0-9]{0,19}'),
+                        f'Unverified read-only request {command}')
+            require(len({row['request_id'] for row in requests}) == len(COMMANDS),
+                    'Reused request identifier')
+            snapshots = receipt['catalog_snapshots']
+            require(matches(snapshots['before'], UUID) and matches(snapshots['after'], UUID)
+                    and snapshots['before'] != snapshots['after']
+                    and receipt['edit_history_unchanged'] is True
+                    and receipt['project_revision_unchanged'] is True
+                    and type(receipt['producer_job_count_unchanged']) is int
+                    and receipt['producer_job_count_unchanged'] == 3, 'Project state was not preserved')
+            pointer, header = receipt['match_pointer'], receipt['range_header_pointer']
+            require(point(pointer, 0, VIEWPORT[0] - 1, 0, VIEWPORT[1] - 1)
+                    and point(header, 0, VIEWPORT[0] - 1, 0, VIEWPORT[1] - 1)
+                    and pointer != header, 'Missing physical toolbar click')
+            paint = receipt['source_frame']
+            samples = paint['painted_rgb_samples']
+            require(paint['size'] == FRAME_SIZE and sha256(paint['rgba_sha256'])
+                    and type(samples) is int and 24 <= samples <= 204
+                    and paint['sample_tolerance'] == 6 and point(paint['monitor_origin'], 250, 600, 90, 681)
+                    and paint['before_png'] == {'Unix': list(BEFORE.encode('ascii'))}
+                    and paint['after_png'] == {'Unix': list(AFTER.encode('ascii'))}, 'Missing painted source')
+            screenshots = {name: bytes_at(browser / name, 512 * 1024) for name in (BEFORE, AFTER)}
+            image_digests = {name: screenshot(image) for name, image in screenshots.items()}
+            require(image_digests[BEFORE] != image_digests[AFTER], 'Chrome screenshots are identical')
+            return ({
+                'browser_version': version, 'runner_version': runner,
+                'registry_sha256': registry, 'wasm': asset,
+                'boot_sha256': digest(boot_data), 'receipt_sha256': digest(receipt_data),
+                'screenshots': image_digests, 'match_pointer': pointer, 'match': match,
+                'source_frame': {key: paint[key] for key in (
+                    'size', 'rgba_sha256', 'painted_rgb_samples', 'sample_tolerance', 'monitor_origin')},
+                'read_only_commands': list(COMMANDS), 'producer_jobs_unchanged': 3,
+                'viewport': identity['viewport'],
+                'project_revision_unchanged': receipt['project_revision_unchanged'],
+                'edit_history_unchanged': receipt['edit_history_unchanged'],
+            }, screenshots)
+
+        def run():
+            env = os.environ
+            source, candidate = env['GITHUB_SHA'], env['CANDIDATE_RUN_ID']
+            qualification, qualification_attempt = env['GITHUB_RUN_ID'], env['GITHUB_RUN_ATTEMPT']
+            require(env['GITHUB_REPOSITORY'] == REPOSITORY and env['GITHUB_REF'] == 'refs/heads/main'
+                    and env['GITHUB_EVENT_NAME'] == 'workflow_dispatch' and numeric_id(candidate)
+                    and numeric_id(qualification) and numeric_id(qualification_attempt) and candidate != qualification
+                    and env['GITHUB_WORKFLOW_REF'] == f'{REPOSITORY}/.github/workflows/candidate.yml@refs/heads/main',
+                    'Expected the protected main candidate workflow')
+            directory = Path(env['EVIDENCE_DIRECTORY'])
+            manifest_bytes = bytes_at(directory / 'candidate/candidate-manifest.json', 256 * 1024)
+            metadata = document(bytes_at(directory / 'trusted-jobs.json', 16 * 1024))
+            manifest = document(manifest_bytes)
+            producers, run_id, attempt = metadata['jobs'], metadata['run_id'], metadata['attempt']
+            require(manifest['schema_version'] == metadata['schema_version'] == 1
+                    and manifest['source_sha'] == metadata['source_sha'] == source
+                    and numeric_id(run_id) and run_id == manifest['rust_ci_run_id']
+                    and type(attempt) is int and attempt >= 1 and attempt == manifest['rust_ci_attempt']
+                    and [item['producer'] for item in producers] == ['browser-match-frame', 'embedded-web']
+                    and all(numeric_id(job['job_id']) and numeric_id(job['artifact_id'])
+                            and sha256(job['artifact_sha256']) for job in producers)
+                    and producers[0]['job_id'] != producers[1]['job_id']
+                    and producers[0]['artifact_id'] != producers[1]['artifact_id'],
+                    'Candidate and producer metadata differ')
+
+            evidence, screenshots = validate_payload(source, directory / 'browser', directory / 'web')
+            report = {
+                'schema_version': 1, 'scope': 'chrome-original-stream-zero-pts', 'release_qualified': False,
+                'source_sha': source, 'candidate_run_id': candidate, 'candidate_manifest_sha256': digest(manifest_bytes),
+                'rust_ci_run_id': run_id, 'rust_ci_attempt': attempt, 'producers': producers, 'observed': evidence,
+                'candidate_workflow': {'run_id': qualification, 'attempt': int(qualification_attempt)},
+                'unverified': ['nonzero or variable-rate mapping', 'native desktop and other Chrome platforms',
+                               'release qualification'],
+            }
+            output = directory / 'observation'
+            output.mkdir(mode=0o700)
+            for name, image in screenshots.items():
+                (output / name).write_bytes(image)
+            (output / 'observed-forward-match-frame.json').write_text(
+                json.dumps(report, indent=2, sort_keys=True) + '\n', encoding='utf-8')
+
+        if __name__ == '__main__':
+            run()
+        PY

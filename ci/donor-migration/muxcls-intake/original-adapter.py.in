@@ -1,0 +1,48 @@
+"""Exercise both pinned processing loops with bounded folder outcomes."""
+
+from contextlib import redirect_stderr, redirect_stdout
+from io import StringIO
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from ffmwiz.muxcleanup import constants as embedded_constants
+from ffmwiz.muxcleanup import models as embedded_models
+from ffmwiz.muxcleanup.processing import process_files as embedded_process
+from muxcls import constants as standalone_constants
+from muxcls import models as standalone_models
+from muxcls.processing import process_files as standalone_process
+
+
+def folder_accounting(probe_failures: int, candidates: list[int], embedded: bool) -> list[int]:
+    """Class 0 copies unchanged, class 1 has no audio, and class 2 has no video."""
+    if not 0 <= probe_failures <= 8 or len(candidates) > 8 or any(kind not in (0, 1, 2) for kind in candidates):
+        return []
+    models = embedded_models if embedded else standalone_models
+    constants = embedded_constants if embedded else standalone_constants
+    process_files = embedded_process if embedded else standalone_process
+    rules = models.SelectionRules(
+        audio_mode=constants.AUDIO_ALL, audio_languages=[], audio_titles=[], audio_indexes=[],
+        subtitle_mode=constants.SUBTITLE_NONE, subtitle_languages=[], subtitle_titles=[], subtitle_indexes=[],
+        keep_attachments=True, keep_metadata=True, keep_chapters=True, overwrite=False,
+        copy_non_video_files=False,
+    )
+    with TemporaryDirectory(prefix="muxcls-accounting-") as temporary:
+        input_root = Path(temporary) / "input"
+        output_root = Path(temporary) / "output"
+        input_root.mkdir()
+        output_root.mkdir()
+        media = []
+        for index, kind in enumerate(candidates):
+            path = input_root / f"candidate-{index}.mkv"
+            path.write_bytes(b"bounded accounting fixture")
+            streams = []
+            if kind != 2:
+                streams.append(models.StreamInfo(0, "video", "ffv1"))
+            if kind != 1:
+                streams.append(models.StreamInfo(1, "audio", "pcm_s16le"))
+            media.append(models.MediaFile(path, streams))
+        failed = [input_root / f"probe-failed-{index}.mkv" for index in range(probe_failures)]
+        with redirect_stdout(StringIO()), redirect_stderr(StringIO()):
+            summary = process_files(media, input_root, output_root, rules, probe_failures=failed)
+        return [summary.total, summary.succeeded, summary.copied_unchanged, summary.no_audio, summary.failed,
+                summary.size_delta, len(list(output_root.iterdir()))]

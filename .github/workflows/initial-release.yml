@@ -1,0 +1,633 @@
+name: Numera Wiz initial release
+
+on:
+  workflow_dispatch:
+    inputs:
+      ci_run_id:
+        description: Successful Rust CI push run ID for this exact main commit
+        type: string
+        required: true
+      candidate_run_id:
+        description: Successful unpublished candidate run for these exact release bytes
+        type: string
+      evidence_run_id:
+        description: Successful candidate qualification run for these exact release bytes
+        type: string
+      owner_report_commit:
+        description: Commit containing the owner-reviewed report and its attachments
+        type: string
+      owner_report_sha256:
+        description: SHA-256 of the owner-reviewed report
+        type: string
+      publish:
+        description: Publish the qualified unsigned initial release
+        type: boolean
+        default: false
+
+permissions:
+  actions: read
+  contents: read
+
+concurrency:
+  group: numera-wiz-initial-release
+  cancel-in-progress: false
+
+env:
+  RELEASE_TAG: v0.1.0
+  CI_RUN_ID: ${{ inputs.ci_run_id }}
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      artifact_ids: ${{ steps.evidence.outputs.artifact_ids }}
+      ci_attempt: ${{ steps.evidence.outputs.ci_attempt }}
+      scan_run_id: ${{ steps.evidence.outputs.scan_run_id }}
+    steps:
+      - name: Check out the exact source for publication
+        if: inputs.publish
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Require the initial release environment
+        if: inputs.publish
+        uses: ./.github/actions/require-release-environment
+        env:
+          GH_TOKEN: ${{ github.token }}
+        with:
+          environment: initial-release
+
+      - name: Verify exact-main release inputs
+        id: evidence
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERIFY_PUBLISH: ${{ inputs.publish }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = KiaroSama/Numera-Wiz
+          test "$GITHUB_REF" = refs/heads/main
+          [[ "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ && "$CI_RUN_ID" =~ ^[1-9][0-9]{0,19}$ ]]
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq '.object.sha')" = "$GITHUB_SHA"
+
+          scan=$(gh api -X GET "repos/$GITHUB_REPOSITORY/actions/workflows/gitleaks.yml/runs" \
+            -f branch=main -f event=push -f head_sha="$GITHUB_SHA" -f per_page=1 |
+            jq -ec --arg sha "$GITHUB_SHA" '
+              .workflow_runs[0] | select(.status == "completed" and .conclusion == "success"
+                and .event == "push" and .head_sha == $sha and .head_branch == "main"
+                and .path == ".github/workflows/gitleaks.yml")
+            ')
+          scan_id=$(jq -er '.id | numbers' <<< "$scan")
+          scan_attempt=$(jq -er '.run_attempt | numbers' <<< "$scan")
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$scan_id/attempts/$scan_attempt/jobs?per_page=100" |
+            jq -e '
+              [.jobs[] | select(.name == "Gitleaks secret scan (push)")] |
+              length == 1 and all(.[]; .status == "completed" and .conclusion == "success")
+            ' >/dev/null
+
+          printf 'scan_run_id=%s\n' "$scan_id" >> "$GITHUB_OUTPUT"
+          case "$VERIFY_PUBLISH" in
+            true)
+              printf 'Verified the push secret scan %s. The candidate import checks its recorded Rust CI attempt.\n' "$scan_id"
+              exit 0
+              ;;
+            false) ;;
+            *) printf 'Invalid publication mode.\n' >&2; exit 1 ;;
+          esac
+
+          run=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$CI_RUN_ID")
+          attempt=$(jq -er --arg sha "$GITHUB_SHA" --arg repo "$GITHUB_REPOSITORY" '
+            select(.status == "completed" and .conclusion == "success" and .event == "push"
+              and .head_sha == $sha and .head_branch == "main" and .path == ".github/workflows/ci.yml"
+              and .repository.full_name == $repo and .head_repository.full_name == $repo)
+            | .run_attempt | numbers
+          ' <<< "$run")
+          started=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$CI_RUN_ID/attempts/$attempt" --jq '.run_started_at')
+          [[ "$started" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T ]]
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$CI_RUN_ID/attempts/$attempt/jobs?per_page=100" |
+            jq -e '
+              .total_count == 13 and ([.jobs[] | .name] | sort) == ([
+                "dependency-lock", "formatting", "web", "browser", "native-ui",
+                "checks (ubuntu-24.04)", "checks (windows-2025)",
+                "arm64 (ubuntu-24.04-arm)", "arm64 (windows-11-arm)",
+                "media", "owner-batch", "owner-transports", "artifact-http"
+              ] | sort) and all(.jobs[]; .status == "completed" and .conclusion == "success")
+            ' >/dev/null
+
+          artifact_ids=()
+          for name in linux-x64 linux-arm64 windows-x64 windows-arm64; do
+            archive="numera-wiz-portable-$name"
+            if [[ "$attempt" != 1 ]]; then archive="$archive-$attempt"; fi
+            id=$(gh api -X GET "repos/$GITHUB_REPOSITORY/actions/runs/$CI_RUN_ID/artifacts" \
+              -f name="$archive" -f per_page=100 |
+              jq -er --arg sha "$GITHUB_SHA" --arg since "$started" \
+                --arg name "$archive" --arg run "$CI_RUN_ID" '
+                  [.artifacts[] | select(.name == $name and .expired == false and .size_in_bytes > 0
+                    and .created_at >= $since and (.digest | test("^sha256:[0-9a-f]{64}$"))
+                    and .workflow_run.head_sha == $sha and .workflow_run.head_branch == "main"
+                    and (.workflow_run.id | tostring) == $run)] |
+                  if length == 1 then .[0].id else error("missing or ambiguous portable artifact") end
+                ')
+            [[ "$id" =~ ^[1-9][0-9]{0,19}$ ]]
+            artifact_ids+=("$id")
+          done
+          printf 'artifact_ids=%s\n' "$(IFS=,; printf '%s' "${artifact_ids[*]}")" >> "$GITHUB_OUTPUT"
+          printf 'ci_attempt=%s\n' "$attempt" >> "$GITHUB_OUTPUT"
+          printf 'Verified Rust CI run %s, attempt %s, and push secret scan %s.\n'             "$CI_RUN_ID" "$attempt" "$scan_id"
+
+  candidate:
+    if: ${{ !inputs.publish }}
+    needs: verify
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Check out the exact release source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Download the four verified portable artifacts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.verify.outputs.artifact_ids }}
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.ci_run_id }}
+          path: ${{ runner.temp }}/numera-initial-release/downloads
+          digest-mismatch: error
+
+      - name: Verify native applications and prepare the release checksums
+        shell: bash
+        env:
+          CI_ATTEMPT: ${{ needs.verify.outputs.ci_attempt }}
+        run: |
+          set -euo pipefail
+          umask 077
+          export LC_ALL=C
+          [[ "$CI_ATTEMPT" =~ ^[1-9][0-9]{0,9}$ ]]
+          work="$RUNNER_TEMP/numera-initial-release"
+          assets="$work/assets"
+          mkdir -p "$assets"
+
+          verify_file() {
+            local path=$1 identity=$2 expected_digest expected_size actual_digest
+            test -f "$path"
+            test ! -L "$path"
+            expected_digest=$(jq -er '.sha256 | strings | select(test("^[0-9a-f]{64}$"))' <<< "$identity")
+            expected_size=$(jq -er '.bytes | numbers | select(. > 0)' <<< "$identity")
+            test "$(stat -c '%s' "$path")" = "$expected_size"
+            actual_digest=$(sha256sum < "$path")
+            test "${actual_digest%% *}" = "$expected_digest"
+          }
+
+          for label in linux-x64 linux-arm64 windows-x64 windows-arm64; do
+            location="$work/downloads/numera-wiz-portable-$label"
+            if [[ "$CI_ATTEMPT" != 1 ]]; then location="$location-$CI_ATTEMPT"; fi
+            short="numera-wiz-${RELEASE_TAG#v}-$label"
+            case "$label" in
+              linux-x64) target=x86_64-unknown-linux-gnu; machine='Advanced Micro Devices X86-64' ;;
+              linux-arm64) target=aarch64-unknown-linux-gnu; machine=AArch64 ;;
+              windows-x64) target=x86_64-pc-windows-msvc; pe_machine=504500006486 ;;
+              windows-arm64) target=aarch64-pc-windows-msvc; pe_machine=5045000064aa ;;
+            esac
+
+            test -d "$location"
+            entry=$(find "$location" -mindepth 1 ! -type d ! -type f -print -quit)
+            if [[ -n "$entry" ]]; then
+              printf 'Unexpected artifact entry type for %s.\n' "$label"
+              exit 1
+            fi
+            manifest_name=portable-package.json
+            if [[ "$label" == linux-* ]]; then
+              manifest_name=linux-portable-package.json
+            fi
+            find "$location" -type f -name "$manifest_name" -print0 > "$work/manifest-paths"
+            mapfile -d '' -t manifests < "$work/manifest-paths"
+            test "${#manifests[@]}" -eq 1
+            manifest=${manifests[0]}
+            location=$(dirname -- "$manifest")
+
+            if [[ "$label" == linux-* ]]; then
+              bundle="$location/numera-wiz-$label.tar.gz"
+              source="$location/corresponding-source.tar"
+              verify_file "$bundle" "$(jq -ec '.application_archive' "$manifest")"
+              verify_file "$source" "$(jq -ec '.component.archives["corresponding-source.tar"]' "$manifest")"
+              member=$(tar -tzf "$bundle" | awk '
+                $0 == "./numera-wiz" || $0 == "numera-wiz" { name = $0; count++ }
+                END { if (count != 1) exit 1; print name }
+              ')
+              executable="$work/$label-numera-wiz"
+              tar -xOzf "$bundle" -- "$member" > "$executable"
+              verify_file "$executable" "$(jq -ec '.executable' "$manifest")"
+              readelf -h "$executable" > "$work/elf-header"
+              test "$(awk -F': *' '/^ *Machine:/ { print $2 }' "$work/elf-header")" = "$machine"
+              test "$(awk -F': *' '/^ *Class:/ { print $2 }' "$work/elf-header")" = ELF64
+              rm -- "$executable"
+              jq -e '.first_launch.result.cpu_round_trip == "exercised"' "$manifest" >/dev/null
+              mv -- "$bundle" "$assets/$short.tar.gz"
+            else
+              source="$location/$label-corresponding-source.tar"
+              executable="$location/numera-wiz.exe"
+              verify_file "$source" "$(jq -ec '.source_archive' "$manifest")"
+              verify_file "$executable" "$(jq -ec '.executable' "$manifest")"
+              dos_magic=$(od -An -tx1 -N2 "$executable" | tr -d '[:space:]')
+              pe_offset=$(od -An -tu4 -j60 -N4 "$executable" | tr -d '[:space:]')
+              test "$dos_magic" = 4d5a
+              [[ "$pe_offset" =~ ^[0-9]{1,10}$ ]]
+              machine=$(od -An -tx1 -j"$pe_offset" -N6 "$executable" | tr -d '[:space:]')
+              optional_header=$(od -An -tx1 -j"$((pe_offset + 24))" -N2 "$executable" | tr -d '[:space:]')
+              test "$machine" = "$pe_machine"
+              test "$optional_header" = 0b02
+              signature=$(od -An -tx1 -j"$((pe_offset + 24 + 112 + 8 * 4))" -N8 "$executable" | tr -d '[:space:]')
+              test "$signature" = 0000000000000000
+              jq -e '.cpu_first_launch == "exercised"' "$manifest" >/dev/null
+              (cd "$location" && zip -q -r -1 "$assets/$short.zip" . -x "$label-corresponding-source.tar")
+              unzip -tq "$assets/$short.zip"
+            fi
+
+            jq -e --arg source "$GITHUB_SHA" --arg target "$target" '
+              .source == $source and .target == $target and .first_export.job_state == "succeeded"
+              and (.first_export.output.bytes | type == "number" and . > 0)
+              and (.first_export.output.sha256 | test("^[0-9a-f]{64}$"))
+            ' "$manifest" >/dev/null
+            cp -- "$manifest" "$assets/$short-verification.json"
+            mv -- "$source" "$assets/$short-ffmpeg-source.tar"
+          done
+
+          cd "$assets"
+          files=(*)
+          test "${#files[@]}" -eq 12
+          for file in "${files[@]}"; do
+            test -s "$file"
+          done
+          sha256sum -- "${files[@]}" > SHA256SUMS.txt
+          sha256sum --check --strict SHA256SUMS.txt
+          printf 'Verified 4 native packages, 4 corresponding-source archives and 4 evidence manifests.\n' >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Record immutable candidate identity
+        uses: ./.github/actions/release-evidence
+        env:
+          CI_ATTEMPT: ${{ needs.verify.outputs.ci_attempt }}
+        with:
+          operation: record
+          directory: ${{ runner.temp }}/numera-initial-release/assets
+
+      - name: Verify source-bound packaged CPU observations
+        uses: ./.github/actions/package-smoke-evidence
+        env:
+          CI_ATTEMPT: ${{ needs.verify.outputs.ci_attempt }}
+          GH_TOKEN: ${{ github.token }}
+        with:
+          directory: ${{ runner.temp }}/numera-initial-release
+          artifact-ids: ${{ needs.verify.outputs.artifact_ids }}
+
+      - name: Retain partial packaged CPU observations
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: numera-candidate-package-smoke
+          path: ${{ runner.temp }}/numera-initial-release/candidate-package-smoke.json
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Retain the exact distribution bytes for qualification
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: numera-release-candidate
+          path: ${{ runner.temp }}/numera-initial-release/assets/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 30
+
+      - name: Retain the small candidate manifest for the owner bundle
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: numera-release-candidate-manifest
+          path: ${{ runner.temp }}/numera-initial-release/assets/candidate-manifest.json
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Retain the exact Windows x64 owner payload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: numera-release-owner-payload
+          path: ${{ runner.temp }}/numera-initial-release/assets/numera-wiz-*-windows-x64.zip
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 30
+
+  release:
+    if: inputs.publish
+    needs: verify
+    environment: initial-release
+    permissions:
+      actions: read
+      contents: write
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      CANDIDATE_RUN_ID: ${{ inputs.candidate_run_id }}
+      EVIDENCE_RUN_ID: ${{ inputs.evidence_run_id }}
+      OWNER_REPORT_COMMIT: ${{ inputs.owner_report_commit }}
+      OWNER_REPORT_SHA256: ${{ inputs.owner_report_sha256 }}
+    steps:
+      - name: Check out the exact release source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Locate exact candidate and hosted qualification artifacts
+        id: artifacts
+        uses: ./.github/actions/release-evidence
+        env:
+          GH_TOKEN: ${{ github.token }}
+        with:
+          operation: select
+
+      - name: Download the previously assembled candidate
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ steps.artifacts.outputs.candidate_id }}
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.candidate_run_id }}
+          path: ${{ runner.temp }}/numera-initial-release/assets
+          digest-mismatch: error
+
+      - name: Download the immutable hosted evidence archive
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ steps.artifacts.outputs.evidence_id }}
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.evidence_run_id }}
+          path: ${{ runner.temp }}/numera-initial-release/evidence
+          skip-decompress: true
+          digest-mismatch: error
+
+      - name: Verify candidate bytes and import bounded evidence
+        uses: ./.github/actions/release-evidence
+        env:
+          GH_TOKEN: ${{ github.token }}
+        with:
+          operation: import
+          directory: ${{ runner.temp }}/numera-initial-release
+
+      - name: Require complete product qualification before publication
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          cargo run --locked -p xtask -- release-gate
+
+      - name: Publish the unsigned initial release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SCAN_RUN_ID: ${{ needs.verify.outputs.scan_run_id }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          export LC_ALL=C
+          test "$GITHUB_REPOSITORY" = KiaroSama/Numera-Wiz
+          test "$GITHUB_REF" = refs/heads/main
+          [[ "$GH_TOKEN" =~ ^[A-Za-z0-9._~+/-]+={0,}$ && "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ ]]
+          repo_api="repos/$GITHUB_REPOSITORY"
+          tag_ref="refs/tags/$RELEASE_TAG"
+          work="$RUNNER_TEMP/numera-initial-release"
+          assets="$work/assets"
+          manifest="$assets/candidate-manifest.json"
+          notes="$work/release-notes.md"
+          bound_notes="$work/bound-draft-notes.md"
+          expected="$work/release-asset-identities.json"
+          remote="$work/remote-release-assets.json"
+          title='Numera Wiz 0.1.0'
+
+          fail() { printf '%s\n' "$1" >&2; exit 1; }
+          sha256() { sha256sum < "$1" | cut -d ' ' -f 1; }
+          require_main() {
+            test "$(gh api "$repo_api/git/ref/heads/main" --jq '.object.sha')" = "$GITHUB_SHA" ||
+              fail 'Main no longer matches this qualified candidate.'
+          }
+          read_tag() {
+            gh api "$repo_api/git/matching-refs/tags/$RELEASE_TAG" |
+              jq -ce --arg tag "$tag_ref" '[.[] | select(.ref == $tag)]'
+          }
+          require_tag() {
+            jq -e --arg tag "$tag_ref" --arg sha "$GITHUB_SHA" '
+              .ref == $tag and .object.type == "commit" and .object.sha == $sha
+            ' >/dev/null || fail 'The release tag points away from the qualified source.'
+          }
+          release_tag_state() {
+            local refs count
+            refs=$(read_tag) || return 1
+            count=$(jq -er length <<< "$refs") || return 1
+            case "$count" in
+              0) printf '%s\n' absent ;;
+              1)
+                jq -ce '.[0]' <<< "$refs" | require_tag || return 1
+                printf '%s\n' matches
+                ;;
+              *) return 1 ;;
+            esac
+          }
+          require_tag_custody() {
+            release_tag_state >/dev/null || fail 'The release tag conflicts with this candidate.'
+          }
+          reserve_release_tag() {
+            local state
+            state=$(release_tag_state) || fail 'The release tag conflicts with this candidate.'
+            if [[ "$state" == absent ]]; then
+              require_main
+              require_same_draft || fail 'The qualified draft changed before the release tag was reserved.'
+              gh api --method POST "$repo_api/git/refs" -f ref="$tag_ref" -f sha="$GITHUB_SHA" | require_tag
+            fi
+          }
+          require_release_identity() {
+            jq -cer --arg tag "$RELEASE_TAG" --arg sha "$GITHUB_SHA" --arg title "$title" --argjson draft "$1" '
+              select(.draft == $draft and .prerelease == false and .tag_name == $tag and .target_commitish == $sha
+                and .author.login == "github-actions[bot]" and .name == $title
+                and (.id | numbers | . > 0 and . == floor))
+            '
+          }
+          require_draft() {
+            require_release_identity true |
+              jq -er --rawfile notes "$bound_notes" 'select(.body == $notes) | .id' ||
+              fail 'An existing release does not match this qualified draft.'
+          }
+          require_published() {
+            require_release_identity false |
+              jq -e --argjson id "$release_id" --rawfile notes "$notes" '.id == $id and .body == $notes' >/dev/null ||
+              fail 'The published release metadata does not match this qualified candidate.'
+          }
+          require_same_draft() {
+            local actual
+            actual=$(gh api "$repo_api/releases/$release_id" | require_draft) || return 1
+            [[ "$actual" == "$release_id" ]]
+          }
+          verify_assets() {
+            gh api --paginate "$repo_api/releases/$release_id/assets?per_page=100" | jq -ces 'add | arrays' > "$remote"
+            jq -e --slurpfile expected "$expected" --argjson complete "$1" --arg recovery_name "${2:-}" '
+              def upload_placeholder:
+                .state == "starter" and .size == 0 and (.digest == null or .digest == "")
+                and (.label == null or .label == "") and .uploader.login == "github-actions[bot]"
+                and (.id | numbers | . > 0 and . == floor);
+              $expected[0] as $want |
+              (map(.name) | length == (unique | length))
+              and (if $complete then length == ($want | length) else true end)
+              and all(.[]; . as $asset | $want[.name] as $identity |
+                $identity != null and (
+                  (.state == "uploaded" and ($asset | {digest, size}) == $identity)
+                  or (($complete | not) and .name == $recovery_name and upload_placeholder)))
+            ' "$remote" >/dev/null || fail 'The release contains unexpected, incomplete, or altered assets.'
+          }
+          recover_failed_upload() {
+            local name=$1 id
+            require_main
+            require_same_draft || fail 'The authorized release draft changed before recovery.'
+            require_tag_custody
+            verify_assets false "$name"
+            id=$(jq -r --arg name "$name" '.[] | select(.name == $name and .state == "starter") | .id' "$remote")
+            if [[ -n "$id" ]]; then
+              [[ "$id" =~ ^[1-9][0-9]{0,19}$ ]] || fail 'The failed upload has an invalid asset ID.'
+              gh api "$repo_api/releases/assets/$id" |
+                jq -e --arg id "$id" --arg name "$name" '
+                  (.id | tostring) == $id and .name == $name and .state == "starter"
+                  and .size == 0 and (.digest == null or .digest == "")
+                  and (.label == null or .label == "") and .uploader.login == "github-actions[bot]"
+                ' >/dev/null || fail 'The draft upload placeholder changed before recovery.'
+              gh api --method DELETE "$repo_api/releases/assets/$id" >/dev/null
+              verify_assets false
+            fi
+          }
+          already_uploaded() {
+            jq -e --arg name "$1" 'any(.[]; .name == $name and .state == "uploaded")' "$remote" >/dev/null
+          }
+          upload_asset() {
+            local name=$1 reply="$work/release-upload-reply.json" http_code curl_status=0
+            require_main
+            require_same_draft || fail 'The authorized release draft changed before asset upload.'
+            require_tag_custody
+            http_code=$(printf 'header = "Authorization: Bearer %s"\n' "$GH_TOKEN" |
+              curl --disable --config - --proto '=https' --silent --show-error --fail --max-time 900 \
+                --header 'Content-Type: application/octet-stream' --header 'Accept: application/vnd.github+json' \
+                --header 'X-GitHub-Api-Version: 2022-11-28' --output "$reply" --write-out '%{http_code}' \
+                --request POST --upload-file "$assets/$name" \
+                "https://uploads.github.com/$repo_api/releases/$release_id/assets?name=$name") || curl_status=$?
+            if [[ "$curl_status" == 22 && "$http_code" == 502 ]]; then
+              return 75
+            fi
+            [[ "$curl_status" == 0 && "$http_code" == 201 ]] || fail 'No successful release asset upload response.'
+            jq -e --arg name "$name" --slurpfile expected "$expected" '
+              .name == $name and .state == "uploaded" and {digest, size} == $expected[0][$name]
+            ' "$reply" >/dev/null || fail 'Upload response did not match the qualified bytes.'
+          }
+
+          candidate_sha=$(sha256 "$manifest")
+          jq -e --arg source "$GITHUB_SHA" --arg tag "$RELEASE_TAG" '
+            .source_sha == $source and .release_tag == $tag and (.assets | length == 13)
+          ' "$manifest" >/dev/null
+          jq -ec --arg sha "$candidate_sha" --argjson bytes "$(stat -c '%s' -- "$manifest")" '
+            .assets + [{name: "candidate-manifest.json", sha256: $sha, bytes: $bytes}]
+            | map({key: .name, value: {digest: ("sha256:" + .sha256), size: .bytes}}) | from_entries
+          ' "$manifest" > "$expected"
+          test "$(jq -er length "$expected")" -eq 14
+          mapfile -t filenames < <(jq -r 'keys[]' "$expected")
+          test "${#filenames[@]}" -eq 14
+          for name in "${filenames[@]}"; do
+            [[ "$name" =~ ^[A-Za-z0-9][A-Za-z0-9._-]+$ ]]
+            file="$assets/$name"
+            test -f "$file" && test ! -L "$file"
+            jq -e --arg name "$name" --arg digest "sha256:$(sha256 "$file")" \
+              --argjson size "$(stat -c '%s' -- "$file")" '.[$name] == {digest: $digest, size: $size}' "$expected" >/dev/null
+          done
+
+          render_notes() {
+            local scan=$1 evidence=$2 report=$3
+            cat <<NOTES
+          This unsigned initial release contains portable Windows and Linux builds for x64 and ARM64.
+
+          Hosted tests used each packaged executable and its embedded FFmpeg to open the bundled sample and export it to H.264.
+
+          Verify the downloads against SHA256SUMS.txt. The separate source archives contain the corresponding sources for the bundled FFmpeg components.
+
+          Source commit $GITHUB_SHA
+
+          [Rust CI](https://github.com/$GITHUB_REPOSITORY/actions/runs/$CI_RUN_ID) · [Push secret scan](https://github.com/$GITHUB_REPOSITORY/actions/runs/$scan)
+
+          [Candidate qualification](https://github.com/$GITHUB_REPOSITORY/actions/runs/$evidence)
+
+          <!-- numera-qualified-candidate:$candidate_sha owner-report:$report -->
+          NOTES
+          }
+          bind_previous_notes() {
+            local links scan evidence report
+            jq -erj '.body | select(type == "string" and length <= 4096)' > "$bound_notes" || return 1
+            links=$(jq -Rser \
+              --arg run_url "https://github.com/$GITHUB_REPOSITORY/actions/runs/" --arg candidate "$candidate_sha" '
+                def one: if length == 1 then .[0] else error("Ambiguous generated release notes") end;
+                def run: select(test("^[1-9][0-9]{0,19}$"));
+                (" · [Push secret scan](" + $run_url) as $scan |
+                ("[Candidate qualification](" + $run_url) as $evidence |
+                split("\n") as $lines |
+                ($lines | map(select(contains($scan))) | one | split($scan)[1] | rtrimstr(")") | run) as $old_scan |
+                ($lines | map(select(startswith($evidence))) | one | ltrimstr($evidence) | rtrimstr(")") | run) as $old_evidence |
+                ($lines[-2] | capture("^<!-- numera-qualified-candidate:" + $candidate
+                  + " owner-report:(?<report>[a-f0-9]{64}) -->$").report) as $old_report |
+                [$old_scan, $old_evidence, $old_report] | @tsv
+              ' "$bound_notes") || return 1
+            IFS=$'\t' read -r scan evidence report <<< "$links"
+            cmp -s "$bound_notes" <(render_notes "$scan" "$evidence" "$report")
+          }
+          render_notes "$SCAN_RUN_ID" "$EVIDENCE_RUN_ID" "$OWNER_REPORT_SHA256" > "$notes"
+
+          require_main
+          drafts=$(gh api --paginate "$repo_api/releases?per_page=100" |
+            jq -ces --arg tag "$RELEASE_TAG" '[.[][] | select(.tag_name == $tag)]')
+          case "$(jq -r length <<< "$drafts")" in
+            0)
+              state=$(release_tag_state) || fail 'The release tag conflicts with this candidate.'
+              [[ "$state" == absent ]] || fail 'The tag already exists outside our draft.'
+              cp -- "$notes" "$bound_notes"
+              release_id=$(jq -cn --arg tag "$RELEASE_TAG" --arg sha "$GITHUB_SHA" --arg title "$title" --rawfile notes "$notes" '
+                {tag_name: $tag, target_commitish: $sha, name: $title, body: $notes, draft: true, prerelease: false}
+              ' | gh api --method POST "$repo_api/releases" --input - | require_draft)
+              ;;
+            1)
+              draft=$(jq -ce '.[0]' <<< "$drafts" | require_release_identity true) ||
+                fail 'See the abandoned draft recovery procedure in docs/development/release-evidence.md.'
+              bind_previous_notes <<< "$draft" ||
+                fail 'The draft notes do not identify the same qualified candidate.'
+              release_id=$(require_draft <<< "$draft")
+              ;;
+            *) fail 'Multiple releases have the initial tag.' ;;
+          esac
+          [[ "$release_id" =~ ^[1-9][0-9]{0,19}$ ]]
+          require_tag_custody
+          verify_assets false
+          for name in "${filenames[@]}"; do
+            if already_uploaded "$name"; then continue; fi
+            if upload_asset "$name"; then continue; fi
+            # Only our own completed HTTP 502 authorizes recovery of this asset name.
+            recover_failed_upload "$name"
+            if already_uploaded "$name"; then continue; fi
+            if upload_asset "$name"; then continue; fi
+            recover_failed_upload "$name"
+            already_uploaded "$name" || fail 'The qualified release asset did not finish uploading.'
+          done
+
+          require_same_draft || fail 'The qualified draft changed before final verification.'
+          verify_assets true
+          require_main
+          reserve_release_tag
+          require_main
+          gh api "$repo_api/git/ref/tags/$RELEASE_TAG" | require_tag
+          require_same_draft || fail 'The qualified draft changed before publication.'
+          verify_assets true
+          jq -cn --rawfile notes "$notes" '{draft: false, body: $notes}' |
+            gh api --method PATCH "$repo_api/releases/$release_id" --input - | require_published
+          verify_assets true
+          gh api "$repo_api/releases/$release_id" | require_published
+          require_main
+          gh api "$repo_api/git/ref/tags/$RELEASE_TAG" | require_tag

@@ -1,0 +1,757 @@
+name: Assemble authenticated partial candidate cases
+description: Join retained typed case pairs and report outstanding release evidence
+inputs:
+  directory:
+    description: Runner-owned bounded staging directory
+    required: true
+  candidate-run-id:
+    description: Successful unpublished candidate build run selected by the existing workflow
+    required: true
+  producer-context:
+    description: Dependency results and immutable upload identities from the candidate workflow
+    required: true
+runs:
+  using: composite
+  steps:
+    - id: inputs
+      shell: bash
+      env:
+        ASSEMBLY_DIRECTORY: ${{ inputs.directory }}
+        CANDIDATE_RUN_ID: ${{ inputs.candidate-run-id }}
+        PRODUCER_CONTEXT: ${{ inputs.producer-context }}
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        set -euo pipefail
+        umask 077
+        entrypoint=$(mktemp "$RUNNER_TEMP/numera-qualification-XXXXXXXX")
+        trap 'rm -f -- "$entrypoint"' EXIT
+        cat > "$entrypoint" <<'ASSEMBLY_PY'
+        """Join exact candidate fragments while keeping release eligibility unresolved."""
+
+        import hashlib
+        import io
+        import json
+        import os
+        from pathlib import Path
+        import re
+        import stat
+        import subprocess
+        import sys
+        import zipfile
+
+        REPOSITORY = "KiaroSama/Numera-Wiz"
+        WORKFLOW = f"{REPOSITORY}/.github/workflows/candidate.yml@refs/heads/main"
+        RUN_ORIGIN = f"https://github.com/{REPOSITORY}/actions/runs"
+        CASE_AXES = ("subject_id", "variant", "platform", "browser", "backend", "surface", "suite", "fixture")
+        SOURCE_FILES = {
+            "handoff/12-annex-a-complete-ffmwiz-behavior.md",
+            "research_v7/donor-effects-coverage-v7.csv",
+            "research_v7/donor-commands-coverage-v7.csv",
+            "research_v7/muxcls-coverage.csv",
+            "research_v7/acceptance-scenario-index.csv",
+        }
+        CAPABILITY = (
+            "protected_partial_capability_requirements",
+            "protected_partial_capability_cases",
+            "F14",
+            "hosted-owner-capability-cache-v1",
+        )
+        TRANSFER = (
+            "partial_hosted_artifact_transfer_requirements",
+            "partial_hosted_artifact_transfer_observations",
+            "artifacts.bounded_http_development",
+            "hosted-artifact-transfer-v1",
+        )
+        UNAVAILABLE = {"failure", "skipped", "cancelled"}
+        BROWSER_MATCH_JOB = "hosted-browser-match-frame"
+        TRACK_LANES_JOB = "client-track-lanes"
+        TRACK_LANES_ARCHIVE = "numera-client-track-lanes"
+        TRACK_LANES_LIMIT = 65536
+        TRACK_LANES_REPORT = "observed-track-lanes.json"
+        TRACK_LANES_DONOR = "8a232aec464c54a78e9a1aca4a68122b701e8ed798d3a6dc81dc67846483e44e"
+        TRACK_LANES_ROUTES = (
+            ("C:filmcraft:timeline.move", "clips.move", "physical-track-lane-move-and-undo"),
+            ("C:filmcraft:timeline.place", "clips.place", "physical-source-monitor-track-place"),
+        )
+        BROWSER_REPORT = "observed-forward-match-frame.json"
+        BROWSER_SCREENSHOTS = ("browser-project-match-frame-before-click.png",
+                               "browser-project-match-frame-source-monitor.png")
+
+
+        def require(condition, message):
+            if not condition:
+                raise SystemExit(message)
+
+
+        def matches(pattern, value):
+            return isinstance(value, str) and re.fullmatch(pattern, value) is not None
+
+
+        def numeric(value):
+            require(matches(r"[1-9][0-9]{0,19}", value), "Invalid artifact or workflow numeric identity")
+            return value
+
+
+        def digest(value):
+            require(matches(r"[a-f0-9]{64}", value) and value != "0" * 64, "Invalid evidence SHA-256")
+            return value
+
+
+        def text(value):
+            return isinstance(value, str) and 0 < len(value) <= 512 and value.strip() == value and value.isprintable()
+
+
+        def sha(data):
+            return hashlib.sha256(data).hexdigest()
+
+
+        def read_bounded(path, limit):
+            require(path.is_file() and not path.is_symlink(), "Expected a regular candidate evidence file")
+            with path.open("rb") as stream:
+                data = stream.read(limit + 1)
+            require(0 < len(data) <= limit, "Candidate evidence file exceeds its size limit")
+            return data
+
+
+        def decode(data):
+            def unique(pairs):
+                result = dict(pairs)
+                require(len(result) == len(pairs), "Candidate evidence repeats a JSON key")
+                return result
+
+            def nonfinite(_):
+                raise SystemExit("Candidate evidence contains a nonfinite number")
+
+            result = json.loads(data.decode("utf-8"), object_pairs_hook=unique, parse_constant=nonfinite)
+            require(type(result) is dict, "Expected a candidate evidence object")
+            return result
+
+
+        def archive_members(directory, limits, expected_digest=None):
+            require(directory.is_dir() and not directory.is_symlink(), "Expected a raw candidate evidence directory")
+            paths = list(directory.iterdir())
+            require(len(paths) == 1, "Expected one raw candidate evidence archive")
+            data = read_bounded(paths[0], sum(limits.values()) + 4096)
+            actual = sha(data)
+            require(expected_digest is None or actual == expected_digest, "Candidate evidence ZIP digest changed")
+            with zipfile.ZipFile(io.BytesIO(data)) as archive:
+                entries = archive.infolist()
+                require(len(entries) == len(limits) and {entry.orig_filename for entry in entries} == set(limits),
+                        "Unexpected or repeated candidate archive member")
+                members = {}
+                for entry in entries:
+                    limit = limits[entry.orig_filename]
+                    require(not entry.is_dir() and stat.S_IFMT(entry.external_attr >> 16) in (0, stat.S_IFREG)
+                            and not (entry.external_attr & 0x10) and not (entry.flag_bits & 1)
+                            and 0 < entry.file_size <= limit, "Unsafe or oversized candidate archive member")
+                    with archive.open(entry) as stream:
+                        member = stream.read(limit + 1)
+                    require(len(member) == entry.file_size, "Candidate member length differs from its header")
+                    members[entry.orig_filename] = member
+            return actual, members
+
+
+        def producer_inputs(producers, workflow_attempt):
+            require(producers["identify"]["result"] == "success", "Candidate identification did not succeed")
+            manifest_id = numeric(producers["identify"]["outputs"]["manifest_artifact"])
+            require(producers["source-obligations"]["result"] == "success", "Source obligation producer did not succeed")
+            archives = {}
+            statuses = {}
+            for job, outputs in (
+                ("source-obligations", (("scope", "source_scope"),)),
+                ("protected-package-intake", (("required", "capability_required"), ("observed", "capability_observed"))),
+                ("hosted-artifact-transfer", (("cases", "transfer_cases"),)),
+                (BROWSER_MATCH_JOB, (("observation", "browser_match_frame"),)),
+                (TRACK_LANES_JOB, (("observation", "client_track_lanes"),)),
+            ):
+                current_attempt = job in {BROWSER_MATCH_JOB, TRACK_LANES_JOB}
+                if current_attempt and job not in producers:
+                    continue
+                result = producers[job]["result"]
+                require(result == "success" or result in UNAVAILABLE, "Invalid candidate producer status")
+                if not current_attempt:
+                    statuses[job] = result
+                if result != "success":
+                    continue
+                fields = producers[job]["outputs"]
+                attempt = int(numeric(fields["archive_attempt"]))
+                require(attempt <= workflow_attempt, "The upload claims a future producer attempt")
+                if current_attempt:
+                    if attempt != workflow_attempt:
+                        continue
+                    statuses[job] = result
+                for prefix, role in outputs:
+                    archives[role] = {
+                        "artifact_id": numeric(fields[f"{prefix}_id"]),
+                        "archive_sha256": digest(fields[f"{prefix}_digest"].removeprefix("sha256:")),
+                        "producer_job": job,
+                        "producer_attempt": attempt,
+                    }
+                    if job == TRACK_LANES_JOB:
+                        archives[role]["archive_name"] = (TRACK_LANES_ARCHIVE if attempt == 1
+                                                          else f"{TRACK_LANES_ARCHIVE}-{attempt}")
+            ids = [manifest_id, *(entry["artifact_id"] for entry in archives.values())]
+            require(len(ids) == len(set(ids)), "A candidate archive was assigned multiple producer roles")
+            return manifest_id, archives, statuses
+
+
+        def verify_track_lanes_upload(item, source, workflow_run):
+            artifact_id = item["artifact_id"]
+            query = subprocess.run(
+                ["gh", "api", "--hostname", "github.com", "--method", "GET",
+                 f"repos/{REPOSITORY}/actions/artifacts/{artifact_id}"],
+                capture_output=True, timeout=15, check=False,
+            )
+            require(query.returncode == 0 and 0 < len(query.stdout) <= 16384,
+                    "Could not verify the exact track lane upload metadata")
+            metadata = decode(query.stdout)
+            workflow = metadata["workflow_run"]
+            require(type(metadata["id"]) is int and str(metadata["id"]) == artifact_id
+                    and metadata["name"] == item["archive_name"]
+                    and metadata["digest"] == f"sha256:{item['archive_sha256']}"
+                    and metadata["expired"] is False and type(metadata["size_in_bytes"]) is int
+                    and 0 < metadata["size_in_bytes"] <= TRACK_LANES_LIMIT + 4096
+                    and type(workflow["id"]) is int and str(workflow["id"]) == workflow_run
+                    and workflow["head_sha"] == source and workflow["head_branch"] == "main",
+                    "Track lane upload differs from its protected attempt and exact artifact")
+
+
+        def source_index(data, repo):
+            inventory = decode(data)
+            require(inventory["schema_version"] == 1 and inventory["revision"] == "7.0"
+                    and set(inventory["source_sha256"]) == SOURCE_FILES, "Unexpected pinned source inventory")
+            for relative, expected in inventory["source_sha256"].items():
+                source = repo / "docs/research-pack" / relative
+                require(sha(read_bounded(source, 8 * 1024 * 1024)) == digest(expected),
+                        "The candidate source does not match its pinned source inventory")
+            rows = inventory["obligations"]
+            by_id = {row["id"]: row for row in rows}
+            require(len(rows) == len(by_id) == 1861 and all(map(text, by_id)),
+                    "The source inventory is incomplete or repeats an obligation")
+            return by_id
+
+
+        def pair_cases(required, observed, scope, candidate, source, run, obligations):
+            expected_scope, actual_scope, subject, suite = scope
+            for document, label in ((required, expected_scope), (observed, actual_scope)):
+                require(document["schema_version"] == 1 and document["scope"] == label
+                        and document["release_qualified"] is False and document["candidate_sha256"] == candidate
+                        and document["source_sha"] == source and type(document["cases"]) is list
+                        and len(document["cases"]) == 2,
+                        "The typed fragments do not name this exact partial candidate section")
+
+            def indexed(rows):
+                result = {}
+                for row in rows:
+                    key = row["key"]
+                    axes = tuple(key[field] for field in CASE_AXES)
+                    require(set(key) == set(CASE_AXES) | {"input_sha256"} and all(map(text, axes))
+                            and key["subject_id"] == subject and key["suite"] == suite
+                            and key["platform"] == "linux-x64" and key["browser"] == "none" and axes not in result,
+                            "Unexpected or repeated typed case identity")
+                    identity = row["input_identity"]
+                    require(isinstance(identity, dict) and identity["source_sha"] == source
+                            and identity["candidate_sha256"] == candidate, "Typed input belongs to a different candidate")
+                    encoded = json.dumps(identity, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("utf-8")
+                    require(sha(encoded) == digest(key["input_sha256"]), "Typed case input hash changed")
+                    result[axes] = row
+                return result
+
+            requirements, observations = indexed(required["cases"]), indexed(observed["cases"])
+            require(requirements.keys() == observations.keys(), "Required and observed typed cases differ")
+            claims = set()
+            pairs = []
+            custody = set()
+            origin = re.escape(f"{RUN_ORIGIN}/{run}")
+            for axes in sorted(requirements):
+                left, right = requirements[axes], observations[axes]
+                key = left["key"]
+                require(key == right["key"] and left["input_identity"] == right["input_identity"]
+                        and left["required_outcome"] == right["status"] == right["outcome"] == "pass"
+                        and "unavailability" not in left and "unavailability" not in right
+                        and text(right["runner_version"]) and digest(right["artifact_sha256"])
+                        and matches(origin + r"/job/[1-9][0-9]{0,19}", right["ci_run_url"])
+                        and matches(origin + r"/artifacts/[1-9][0-9]{0,19}", right["evidence_location"])
+                        and type(right["assertions"]) is list and 0 < len(right["assertions"]) <= 16
+                        and all(map(text, right["assertions"])), "Typed case pairing or retained CI evidence changed")
+                custody.add((right["artifact_sha256"], right["ci_run_url"], right["evidence_location"]))
+                if scope == CAPABILITY:
+                    producer = observed["producer"]
+                    require(producer["producer"] == "owner-capability-cache" and (
+                        digest(producer["artifact_sha256"]),
+                        f"{RUN_ORIGIN}/{run}/job/{numeric(producer['job_id'])}",
+                        f"{RUN_ORIGIN}/{run}/artifacts/{numeric(producer['artifact_id'])}",
+                    ) in custody, "Protected typed case does not match its raw producer")
+                    variant = key["variant"]
+                    claim = f"A:{variant}"
+                    require(variant in {"F14-C", "F14-D"} and key["surface"] == "cli"
+                            and left["source_obligations"] == right["source_obligations"] == [claim]
+                            and claim in obligations and subject in obligations[claim]["eligible_subject_ids"]
+                            and obligations[claim]["canonical_variant"] == variant,
+                            "Protected typed case has a wrong source route")
+                    claims.add(claim)
+                else:
+                    require(key["surface"] in {"cli", "application-http-bytes"}
+                            and "source_obligations" not in left and "source_obligations" not in right,
+                            "The bounded transfer fragment claims an unrelated source obligation")
+                pairs.append({"requirement": left, "observation": right})
+            require(len(custody) == 1, "Typed cases identify different retained producer artifacts")
+            require(claims == {"A:F14-C", "A:F14-D"} if scope == CAPABILITY
+                    else {entry["requirement"]["key"]["surface"] for entry in pairs} == {"cli", "application-http-bytes"},
+                    "The known partial section omits a required case identity")
+            return pairs, claims
+
+
+        def browser_match_requirement(repo, source, candidate):
+            key = {
+                'subject_id': 'timeline.match_frame', 'variant': 'original-stream-zero-pts',
+                'platform': 'linux-x64', 'browser': 'chrome', 'backend': 'same-source-browser-wasm',
+                'surface': 'browser-gui', 'suite': 'hosted-browser-match-frame-v1',
+                'fixture': 'original-registered-frame-zero',
+            }
+            recipe = {path: sha(read_bounded(repo / path, 262144)) for path in (
+                'apps/numera-wiz/tests/support/project_workbench/forward_match.rs',
+                'apps/numera-wiz/src/server/browser_project_journey.rs',
+                'apps/numera-wiz/src/server/browser/hosted_case.rs',
+                '.github/actions/browser-match-frame-evidence/action.yml',
+                'ci/qualification/select-hosted-fixture-artifacts.bash',
+            )}
+            zero = {'num': '0', 'den': '1'}
+            identity = {
+                'source_sha': source, 'candidate_sha256': candidate, 'case': key.copy(),
+                'fixture_recipe_sha256': recipe,
+                'controller': {
+                    'stream_index': 0, 'sequence_at': zero, 'source_pts': zero,
+                    'frame_index': 0, 'duration': {'num': '1', 'den': '4'},
+                    'time_base': {'num': '1', 'den': '1000'}, 'picture_size': [160, 90],
+                    'viewport': [1440, 861], 'sample_tolerance': 6,
+                    'read_only_commands': ['timeline.match_frame', 'assets.inspect', 'media.preview_frame'],
+                    'jobs_unchanged': 3, 'project_revision_unchanged': True, 'edit_history_unchanged': True,
+                },
+            }
+            key['input_sha256'] = sha(json.dumps(identity, sort_keys=True, separators=(',', ':'), allow_nan=False).encode('utf-8'))
+            return {'key': key, 'input_identity': identity, 'required_outcome': 'pass'}
+
+
+        def validate_browser_controls(observed, contract):
+            match = observed['match']
+            frame = match['frame']
+            paint = observed['source_frame']
+            require(type(match['stream_index']) is int and match['stream_index'] == contract['stream_index']
+                    and type(frame['frame_index']) is int and frame['frame_index'] == contract['frame_index']
+                    and match['selection']['at'] == contract['sequence_at']
+                    and all(frame[field] == contract[field] for field in ('source_pts', 'duration', 'time_base')),
+                    'Chrome observation is outside the original stream and zero-PTS fixture')
+            require(observed['viewport'] == contract['viewport'] and paint['size'] == contract['picture_size'] and type(paint['sample_tolerance']) is int
+                    and paint['sample_tolerance'] == contract['sample_tolerance']
+                    and type(paint['painted_rgb_samples']) is int and 24 <= paint['painted_rgb_samples'] <= 204,
+                    'Chrome observation did not preserve the reviewed paint controls')
+            return {
+                'registered_source_sha256': digest(match['source_sha256']),
+                'stream_index': match['stream_index'], 'sequence_at': match['selection']['at'],
+                'frame_index': frame['frame_index'], 'source_pts': frame['source_pts'],
+                'duration': frame['duration'], 'time_base': frame['time_base'],
+                'painted_frame_sha256': digest(paint['rgba_sha256']),
+                'painted_rgb_samples': paint['painted_rgb_samples'],
+            }
+
+
+        def validate_browser_read_only(observed, contract):
+            require(observed['read_only_commands'] == contract['read_only_commands']
+                    and type(observed['producer_jobs_unchanged']) is int
+                    and observed['producer_jobs_unchanged'] == contract['jobs_unchanged']
+                    and observed['project_revision_unchanged'] is contract['project_revision_unchanged']
+                    and observed['edit_history_unchanged'] is contract['edit_history_unchanged'],
+                    'Chrome observation did not preserve the reviewed read-only controls')
+
+
+        def match_browser_observation(report, required, expected, screenshot_digests, reserved_ids):
+            identity = required['input_identity']
+            require(type(report['schema_version']) is int and report['schema_version'] == 1
+                    and report['scope'] == 'chrome-original-stream-zero-pts' and report['release_qualified'] is False
+                    and all(type(report[field]) is type(value) and report[field] == value
+                            for field, value in expected.items())
+                    and type(report['candidate_workflow']['attempt']) is int,
+                    'Chrome report differs from the protected candidate or exact workflow attempts')
+            producers = report['producers']
+            require(type(producers) is list and [item['producer'] for item in producers] == ['browser-match-frame', 'embedded-web']
+                    and all(set(item) == {'producer', 'job_id', 'artifact_id', 'artifact_sha256'} for item in producers),
+                    'Chrome report lacks its original browser and WebAssembly producers')
+            for field in ('job_id', 'artifact_id'):
+                require(len({numeric(item[field]) for item in producers}) == 2, 'Chrome producers reuse an immutable identity')
+            for item in producers:
+                require(item['artifact_id'] not in reserved_ids, 'Chrome report reuses a candidate-layer artifact identity')
+                digest(item['artifact_sha256'])
+
+            observed = report['observed']
+            measured_frame = validate_browser_controls(observed, identity['controller'])
+            validate_browser_read_only(observed, identity['controller'])
+            require(set(screenshot_digests) == set(BROWSER_SCREENSHOTS)
+                    and screenshot_digests == observed['screenshots'] and len(set(screenshot_digests.values())) == 2,
+                    'Chrome screenshot identities differ from the protected report')
+            runner = observed['runner_version']
+            version = observed['browser_version']
+            wasm = observed['wasm']
+            wasm_sha = digest(wasm['sha256'])
+            require(text(runner) and len(runner) <= 128 and matches(r'(?:[0-9]{1,6}\.){3}[0-9]{1,6}', version)
+                    and wasm['path'] == f'assets/{wasm_sha}.wasm' and type(wasm['bytes']) is int
+                    and 0 < wasm['bytes'] <= 20 * 1024 * 1024, 'Missing the actual Chrome runner or WebAssembly identity')
+            browser = producers[0]
+            origin = f"{RUN_ORIGIN}/{expected['rust_ci_run_id']}"
+            return {
+                'key': required['key'], 'input_identity': identity, 'status': 'pass', 'outcome': 'pass',
+                'artifact_sha256': browser['artifact_sha256'], 'runner_version': runner,
+                'ci_run_url': f"{origin}/job/{browser['job_id']}",
+                'evidence_location': f"{origin}/artifacts/{browser['artifact_id']}",
+                'assertions': [
+                    'Physical Chrome toolbar selection painted the original stream zero frame at zero PTS',
+                    'The same-source WebAssembly and both measured screenshots matched the protected observation',
+                    'Three exact reads preserved project revision, edit history and three existing jobs',
+                ],
+                'observed_fixture': {
+                    **measured_frame, 'browser_version': version,
+                    'registry_sha256': digest(observed['registry_sha256']), 'wasm_sha256': wasm_sha,
+                    'boot_sha256': digest(observed['boot_sha256']), 'receipt_sha256': digest(observed['receipt_sha256']),
+                    'screenshots': screenshot_digests, 'producers': producers,
+                },
+            }
+
+
+        def browser_screenshot_digests(members, viewport):
+            result = {}
+            for name in BROWSER_SCREENSHOTS:
+                data = members[name]
+                require(data[:16] == b'\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR'
+                        and [int.from_bytes(data[16:20], 'big'), int.from_bytes(data[20:24], 'big')] == viewport,
+                        'Invalid protected browser screenshot or viewport')
+                result[name] = sha(data)
+            return result
+
+
+        def track_lane_media(client, surface):
+            if surface == "browser-gui":
+                require(set(client) == {"execution", "wasm"}
+                        and client["execution"] == "same_source_chrome_fixture",
+                        "Track lane browser receipt has a different execution interface")
+                media = client["wasm"]
+            else:
+                require(set(client) == {"execution", "executable", "package_proof_sha256"}
+                        and client["execution"] == "packaged_x11",
+                        "Track lane native receipt lacks its exact packaged execution")
+                digest(client["package_proof_sha256"])
+                media = client["executable"]
+            require(set(media) == {"bytes", "sha256"} and type(media["bytes"]) is int
+                    and media["bytes"] > 0, "Invalid track lane execution asset identity")
+            digest(media["sha256"])
+
+
+        def track_lane_controls(row):
+            sequence = ["clips.move", "history.undo", "clips.place", "clips.move", "history.undo"]
+            commands = row["commands"]
+            require([item["command"] for item in commands] == sequence,
+                    "Track lane receipt changed its exact scoped edits")
+            revisions = [int(numeric(item["accepted_revision"])) for item in commands]
+            require(revisions == list(range(revisions[0], revisions[0] + len(sequence)))
+                    and len({digest(item["observation_sha256"]) for item in commands}) == len(sequence),
+                    "Track lane receipt repeats an observation or skipped a durable revision")
+
+            stages = ["before-drag", "source-placed", "clip-relocated", "relocation-restored"]
+            screenshots = row["screenshots"]
+            require([item["stage"] for item in screenshots] == stages
+                    and len({digest(item["sha256"]) for item in screenshots}) >= 3
+                    and all(type(item["bytes"]) is int and 0 < item["bytes"] <= 2 * 1024 * 1024
+                            and type(item["width"]) is int and 800 <= item["width"] <= 2000
+                            and type(item["height"]) is int and 500 <= item["height"] <= 2000
+                            for item in screenshots),
+                    "Track lane receipt changed its painted view inventory")
+            views = row["viewport_observations"]
+            required = {"before", "after_move", "after_move_undo", "after_place",
+                        "after_relocation", "after_relocation_undo"}
+            require(set(views) == required and all(
+                type(view["rows"]) is int and 0 < view["rows"] <= 128 and digest(view["sha256"])
+                for view in views.values()), "Track lane receipt changed its viewport snapshots")
+            before, moved, placed, relocated = (views[name] for name in (
+                "before", "after_move", "after_place", "after_relocation"))
+            require(before == views["after_move_undo"] and placed == views["after_relocation_undo"]
+                    and moved["rows"] == before["rows"] and moved["sha256"] != before["sha256"]
+                    and placed["rows"] == before["rows"] + 1 and relocated["rows"] == placed["rows"]
+                    and placed["sha256"] != relocated["sha256"],
+                    "Track lane receipt did not preserve placement, move and undo geometry")
+
+
+        def match_track_lanes(report, expected, obligations, reserved_ids):
+            surfaces = ["native-gui", "browser-gui", "cli", "stdio-mcp", "http-mcp"]
+            require(type(report["schema_version"]) is int and report["schema_version"] == 1
+                    and report["scope"] == "partial_track_lanes" and report["release_qualified"] is False
+                    and report["source_inventory_sha256"] == TRACK_LANES_DONOR
+                    and all(type(report[field]) is type(value) and report[field] == value
+                            for field, value in expected.items()), "Track lanes belong to a different exact candidate")
+            require(report["source_obligations"] == [
+                {"id": identity, "operation": operation, "status": "remaining_surfaces_unresolved"}
+                for identity, operation, _ in TRACK_LANES_ROUTES], "Track lane source routes differ")
+            for identity, operation, _ in TRACK_LANES_ROUTES:
+                rule = obligations[identity]
+                require(rule["canonical_variant"] == operation and rule["eligible_subject_ids"] == ["CD19"]
+                        and rule["surfaces"] == surfaces and rule["must_assert_unavailable"] is False
+                        and "required_source_proof" not in rule,
+                        "Track lane observations no longer match the pinned source routes")
+            rows = report["observations"]
+            require([row["surface"] for row in rows] == ["browser-gui", "native-gui"]
+                    and rows[0]["registry_sha256"] == rows[1]["registry_sha256"],
+                    "Track lanes require one browser and one native receipt with the same registry")
+            run = expected["rust_ci_run_id"]
+            origin = f"{RUN_ORIGIN}/{run}"
+            custody = {"jobs": set(), "artifacts": set(reserved_ids), "receipts": set()}
+            pairs = []
+            for row in rows:
+                surface, client = row["surface"], row["client"]
+                require(row["platform"] == "linux-x64", "Unexpected track lane platform")
+                track_lane_media(client, surface)
+                track_lane_controls(row)
+                for field, path in (("job_url", "job"), ("artifact_url", "artifacts")):
+                    prefix = f"{origin}/{path}/"
+                    require(row[field].startswith(prefix), "Track lane receipt is outside its Rust CI run")
+                    identity = numeric(row[field][len(prefix):])
+                    category = "jobs" if path == "job" else path
+                    require(identity not in custody[category], "Track lane clients reuse a producer identity")
+                    custody[category].add(identity)
+                receipt = digest(row["receipt_sha256"])
+                require(receipt not in custody["receipts"], "Track lane clients share a receipt")
+                custody["receipts"].add(receipt)
+                for source_id, operation, fixture in TRACK_LANES_ROUTES:
+                    key = {
+                        "subject_id": "CD19", "variant": operation, "platform": row["platform"],
+                        "browser": "chrome" if surface == "browser-gui" else "none",
+                        "backend": client["execution"], "surface": surface,
+                        "suite": "hosted-client-track-lanes-v1", "fixture": fixture,
+                    }
+                    identity = {**expected, "case": key.copy(), "observed_source_id": source_id,
+                                "source_inventory_sha256": TRACK_LANES_DONOR, "client": client,
+                                "registry_sha256": digest(row["registry_sha256"]), "receipt_sha256": receipt}
+                    key["input_sha256"] = sha(json.dumps(identity, sort_keys=True, separators=(",", ":"),
+                                                         allow_nan=False).encode("utf-8"))
+                    requirement = {"key": key, "input_identity": identity, "required_outcome": "pass"}
+                    observation = {
+                        "key": key, "input_identity": identity, "status": "pass", "outcome": "pass",
+                        "artifact_sha256": digest(row["artifact_sha256"]), "ci_run_url": row["job_url"],
+                        "evidence_location": row["artifact_url"], "retained_receipt_sha256": receipt,
+                        "observed_fixture": {
+                            "source_relation": source_id,
+                            "commands": [cmd for cmd in row["commands"] if cmd["command"] == operation],
+                            "viewport_observations": row["viewport_observations"], "screenshots": row["screenshots"],
+                        },
+                    }
+                    pairs.append({"requirement": requirement, "observation": observation})
+            return pairs
+
+
+        def assemble(work, repo, source, workflow_run, workflow_attempt, candidate_run, manifest_id, archives, statuses):
+            candidate_zip, manifest = archive_members(work / "candidate", {"candidate-manifest.json": 131072})
+            raw = manifest["candidate-manifest.json"]
+            candidate = sha(raw)
+            manifest = decode(raw)
+            run = numeric(manifest["rust_ci_run_id"])
+            attempt = manifest["rust_ci_attempt"]
+            require(manifest["schema_version"] == 1 and manifest["source_sha"] == source
+                    and type(attempt) is int and 0 < attempt <= 9999999999, "Invalid exact candidate manifest")
+
+            def read(role, members):
+                item = archives[role]
+                _, contents = archive_members(work / role, members, item["archive_sha256"])
+                provenance[role] = {**item, "workflow_run_id": workflow_run,
+                                    "members_sha256": {name: sha(data) for name, data in contents.items()}}
+                return contents
+
+            provenance = {}
+            scope_name = "required-evidence-source-scope.json"
+            scope_bytes = read("source_scope", {scope_name: 1048576})[scope_name]
+            obligations = source_index(scope_bytes, repo)
+            sections = {}
+            claims = set()
+            if "capability_required" in archives:
+                first, second = "required-capability-cases.json", "observed-capability-cases.json"
+                left = decode(read("capability_required", {first: 131072})[first])
+                right = decode(read("capability_observed", {second: 131072})[second])
+                require(right["producer"]["run_id"] == run and right["producer"]["attempt"] == attempt,
+                        "Protected capability observations belong to a different Rust CI attempt")
+                sections["protected_capability"], claims = pair_cases(
+                    left, right, CAPABILITY, candidate, source, run, obligations,
+                )
+            if "transfer_cases" in archives:
+                first, second = "required-artifact-transfer-cases.json", "observed-artifact-transfer-cases.json"
+                transfer = read("transfer_cases", {first: 131072, second: 131072})
+                sections["bounded_artifact_transfer"], _ = pair_cases(
+                    decode(transfer[first]), decode(transfer[second]), TRANSFER, candidate, source, run, obligations,
+                )
+            if "browser_match_frame" in archives:
+                requirement = browser_match_requirement(repo, source, candidate)
+                members = read("browser_match_frame", {BROWSER_REPORT: 65536,
+                                                       **dict.fromkeys(BROWSER_SCREENSHOTS, 524288)})
+                identities = {
+                    "source_sha": source, "candidate_manifest_sha256": candidate, "candidate_run_id": candidate_run,
+                    "rust_ci_run_id": run, "rust_ci_attempt": attempt,
+                    "candidate_workflow": {"run_id": workflow_run, "attempt": workflow_attempt},
+                }
+                screenshot_digests = browser_screenshot_digests(members, requirement["input_identity"]["controller"]["viewport"])
+                observation = match_browser_observation(
+                    decode(members[BROWSER_REPORT]), requirement, identities, screenshot_digests,
+                    {manifest_id, *(item["artifact_id"] for item in archives.values())},
+                )
+                sections["browser_match_frame"] = [{"requirement": requirement, "observation": observation}]
+            if "client_track_lanes" in archives:
+                receipt = read("client_track_lanes", {TRACK_LANES_REPORT: TRACK_LANES_LIMIT})[TRACK_LANES_REPORT]
+                sections["client_track_lanes"] = match_track_lanes(
+                    decode(receipt), {"source_sha": source, "candidate_sha256": candidate,
+                                      "rust_ci_run_id": run, "rust_ci_attempt": attempt},
+                    obligations, {manifest_id, *(item["artifact_id"] for item in archives.values())},
+                )
+            return {
+                "schema_version": 1, "scope": "partial_candidate_case_assembly",
+                "source_sha": source, "candidate_sha256": candidate,
+                "candidate_build": {"run_id": candidate_run, "manifest_artifact_id": manifest_id,
+                                    "manifest_archive_sha256": candidate_zip, "rust_ci_run_id": run, "rust_ci_attempt": attempt},
+                "candidate_workflow": {"run_id": workflow_run, "attempt": workflow_attempt},
+                "producer_status": statuses, "retained_archives": provenance, "typed_case_pairs": sections,
+                "source_inventory": {"sha256": sha(scope_bytes), "obligations": len(obligations),
+                                     "typed_claim_ids_present": sorted(claims),
+                                     "without_typed_claim": sorted(obligations.keys() - claims),
+                                     "resolved_for_release": 0},
+                "release_qualified": False, "promotion_eligible": False,
+                "incomplete_evidence": ["complete_source_case_coverage", "complete_tracked_subject_results",
+                                        "approved_owner_case_plan", "physical_owner_qualification_report"],
+            }
+
+
+        def main():
+            mode, work = sys.argv[1:]
+            work = Path(work)
+            env = os.environ
+            source = env["GITHUB_SHA"]
+            require(all(env.get(key) == value for key, value in {
+                "GITHUB_ACTIONS": "true", "GITHUB_REPOSITORY": REPOSITORY, "GITHUB_REF": "refs/heads/main",
+                "GITHUB_EVENT_NAME": "workflow_dispatch", "GITHUB_WORKFLOW_REF": WORKFLOW,
+            }.items()) and matches(r"[a-f0-9]{40}", source) and source != "0" * 40,
+                    "Expected the trusted main candidate workflow")
+            require(subprocess.check_output(["git", "rev-parse", "HEAD"], text=True, timeout=10).strip() == source,
+                    "Candidate assembly checkout differs from the exact source")
+            workflow_run = numeric(env["GITHUB_RUN_ID"])
+            workflow_attempt = int(numeric(env["GITHUB_RUN_ATTEMPT"]))
+            candidate_run = numeric(env["CANDIDATE_RUN_ID"])
+            require(workflow_run != candidate_run, "Candidate build and qualification workflow must be distinct")
+            raw = env["PRODUCER_CONTEXT"].encode("utf-8")
+            require(0 < len(raw) <= 32768, "Candidate producer context exceeds its size limit")
+            manifest_id, archives, statuses = producer_inputs(decode(raw), workflow_attempt)
+            os.umask(0o077)
+            if mode == "prepare":
+                if "client_track_lanes" in archives:
+                    verify_track_lanes_upload(archives["client_track_lanes"], source, workflow_run)
+                work.mkdir(mode=0o700)
+                with Path(env["GITHUB_OUTPUT"]).open("a", encoding="utf-8", newline="\n") as output:
+                    output.write(f"candidate={manifest_id}\n")
+                    for role, item in archives.items():
+                        output.write(f"{role}={item['artifact_id']}\n")
+            elif mode == "assemble":
+                result = assemble(work, Path.cwd(), source, workflow_run, workflow_attempt, candidate_run,
+                                  manifest_id, archives, statuses)
+                with (work / "partial-candidate-case-assembly.json").open("x", encoding="utf-8", newline="\n") as output:
+                    json.dump(result, output, indent=2, sort_keys=True, allow_nan=False)
+                    output.write("\n")
+                count = len(result["source_inventory"]["without_typed_claim"])
+                with Path(env["GITHUB_STEP_SUMMARY"]).open("a", encoding="utf-8", newline="\n") as summary:
+                    summary.write(f"Source obligations without a typed claim in this assembly: {count}.\n\n")
+                    summary.write("Complete source coverage and the physical owner qualification are still required.\n")
+            else:
+                raise SystemExit("Invalid partial candidate assembly operation")
+
+
+        if __name__ == "__main__":
+            main()
+        ASSEMBLY_PY
+        checksum=$(sha256sum < "$entrypoint")
+        python3 -B "$entrypoint" prepare "$ASSEMBLY_DIRECTORY"
+        printf 'entrypoint=%s\nentrypoint_sha256=%s\n' "$entrypoint" "${checksum%% *}" >> "$GITHUB_OUTPUT"
+        trap - EXIT
+    - name: Retrieve the already selected candidate manifest archive
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        artifact-ids: ${{ steps.inputs.outputs.candidate }}
+        github-token: ${{ github.token }}
+        run-id: ${{ inputs.candidate-run-id }}
+        path: ${{ inputs.directory }}/candidate
+        skip-decompress: true
+        digest-mismatch: error
+    - name: Retrieve the raw source obligation archive
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        artifact-ids: ${{ steps.inputs.outputs.source_scope }}
+        path: ${{ inputs.directory }}/source_scope
+        skip-decompress: true
+        digest-mismatch: error
+    - name: Retrieve the raw protected capability requirements
+      if: steps.inputs.outputs.capability_required != ''
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        artifact-ids: ${{ steps.inputs.outputs.capability_required }}
+        path: ${{ inputs.directory }}/capability_required
+        skip-decompress: true
+        digest-mismatch: error
+    - name: Retrieve the raw protected capability observations
+      if: steps.inputs.outputs.capability_observed != ''
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        artifact-ids: ${{ steps.inputs.outputs.capability_observed }}
+        path: ${{ inputs.directory }}/capability_observed
+        skip-decompress: true
+        digest-mismatch: error
+    - name: Retrieve the raw typed artifact transfer pair
+      if: steps.inputs.outputs.transfer_cases != ''
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        artifact-ids: ${{ steps.inputs.outputs.transfer_cases }}
+        path: ${{ inputs.directory }}/transfer_cases
+        skip-decompress: true
+        digest-mismatch: error
+    - name: Retrieve the raw protected Chrome Match Frame observation
+      if: steps.inputs.outputs.browser_match_frame != ''
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        artifact-ids: ${{ steps.inputs.outputs.browser_match_frame }}
+        path: ${{ inputs.directory }}/browser_match_frame
+        skip-decompress: true
+        digest-mismatch: error
+    - name: Retrieve the raw protected track lane observations
+      if: steps.inputs.outputs.client_track_lanes != ''
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        artifact-ids: ${{ steps.inputs.outputs.client_track_lanes }}
+        path: ${{ inputs.directory }}/client_track_lanes
+        skip-decompress: true
+        digest-mismatch: error
+    - name: Authenticate the raw sections and assemble the partial result
+      shell: bash
+      env:
+        ASSEMBLY_DIRECTORY: ${{ inputs.directory }}
+        CANDIDATE_RUN_ID: ${{ inputs.candidate-run-id }}
+        PRODUCER_CONTEXT: ${{ inputs.producer-context }}
+        ASSEMBLY_ENTRYPOINT: ${{ steps.inputs.outputs.entrypoint }}
+        ASSEMBLY_ENTRYPOINT_SHA256: ${{ steps.inputs.outputs.entrypoint_sha256 }}
+        ASSEMBLY_CAPABILITY_REQUIRED: ${{ steps.inputs.outputs.capability_required }}
+      run: |
+        set -euo pipefail
+        if [[ "${ASSEMBLY_ENTRYPOINT%/*}" != "$RUNNER_TEMP" ||
+              "${ASSEMBLY_ENTRYPOINT##*/}" != numera-qualification-???????? ||
+              ! -f "$ASSEMBLY_ENTRYPOINT" || -L "$ASSEMBLY_ENTRYPOINT" ]]; then
+          printf '%s\n' 'Missing the private qualification entrypoint' >&2
+          exit 1
+        fi
+        trap 'rm -f -- "$ASSEMBLY_ENTRYPOINT"' EXIT
+        checksum=$(sha256sum < "$ASSEMBLY_ENTRYPOINT")
+        if [[ "${checksum%% *}" != "$ASSEMBLY_ENTRYPOINT_SHA256" ]]; then
+          printf '%s\n' 'The private qualification entrypoint digest changed' >&2
+          exit 1
+        fi
+        python3 -B "$ASSEMBLY_ENTRYPOINT" assemble "$ASSEMBLY_DIRECTORY"
+        if [[ -n "$ASSEMBLY_CAPABILITY_REQUIRED" ]]; then
+          cargo run --locked -p xtask -- verify-partial-capability-claims \
+            "$ASSEMBLY_DIRECTORY/partial-candidate-case-assembly.json"
+        fi
