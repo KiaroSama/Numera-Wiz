@@ -95,26 +95,71 @@ impl RetainedStaging {
         self.revalidate()?;
         #[cfg(windows)]
         {
-            use std::os::windows::fs::OpenOptionsExt;
-            use windows_sys::Win32::Storage::FileSystem::{
-                DELETE, FILE_FLAG_OPEN_REPARSE_POINT, FILE_GENERIC_READ, FILE_SHARE_READ,
-                FILE_SHARE_WRITE,
-            };
-            let handle = std::fs::OpenOptions::new()
-                .access_mode(DELETE | FILE_GENERIC_READ)
-                .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
-                .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
-                .security_qos_flags(0)
-                .open(&self.path)
-                .map_err(io_error)?;
-            self.require_windows_ordinary_source(&handle)?;
-            crate::generation_restoration::mark_opened_windows_link_deleted(&handle)
+            self.remove_windows_name()
         }
         #[cfg(not(windows))]
         Err(DomainError::new(
             "CLIENT_STAGING_CLEANUP_PENDING",
             "Named client staging remains available for controlled recovery",
         ))
+    }
+
+    /// Retire only the private payload after verifying its published sibling.
+    pub fn retire_standalone_payload(self, parent: &DirectoryStamp, output: &Path) -> Result<()> {
+        if output.parent() != Some(parent.path())
+            || self.directory.path().parent() != Some(parent.path())
+            || self.name != OsStr::new("payload.mkv")
+        {
+            return Err(DomainError::new(
+                "TARGET_CHANGED",
+                "Standalone staging is outside the reviewed publication directory",
+            ));
+        }
+        parent.revalidate()?;
+        if native_object(&open_relative(parent, filename(output)?)?)? != self.object {
+            return Err(DomainError::new(
+                "TARGET_CHANGED",
+                "The output no longer identifies the published staging object",
+            ));
+        }
+        self.revalidate()?;
+        #[cfg(unix)]
+        {
+            rustix::fs::unlinkat(
+                self.directory.held_file(),
+                self.name.as_os_str(),
+                rustix::fs::AtFlags::empty(),
+            )
+            .map_err(io_error)?;
+            self.directory.held_file().sync_all().map_err(io_error)
+        }
+        #[cfg(windows)]
+        {
+            self.remove_windows_name()
+        }
+        #[cfg(not(any(unix, windows)))]
+        Err(DomainError::new(
+            "PUBLICATION_UNAVAILABLE",
+            "Standalone staging cleanup is unavailable on this platform",
+        ))
+    }
+
+    #[cfg(windows)]
+    fn remove_windows_name(&self) -> Result<()> {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::{
+            DELETE, FILE_FLAG_OPEN_REPARSE_POINT, FILE_GENERIC_READ, FILE_SHARE_READ,
+            FILE_SHARE_WRITE,
+        };
+        let handle = std::fs::OpenOptions::new()
+            .access_mode(DELETE | FILE_GENERIC_READ)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+            .security_qos_flags(0)
+            .open(&self.path)
+            .map_err(io_error)?;
+        self.require_windows_ordinary_source(&handle)?;
+        crate::generation_restoration::mark_opened_windows_link_deleted(&handle)
     }
 
     /// Confirm custody of settled standalone staging for later inspection.

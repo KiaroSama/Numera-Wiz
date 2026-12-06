@@ -3,12 +3,13 @@
 #[path = "../../../tests/support/painted_discovery.rs"]
 mod painted;
 
-use super::test_harness::{Fixture, browser_click, driver};
+use super::test_harness::{Fixture, ObservedReport, browser_click, driver};
 use base64::Engine as _;
 use nw_domain::access::AccessProfile;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
+    collections::BTreeSet,
     path::Path,
     time::{Duration, Instant},
 };
@@ -19,9 +20,70 @@ struct Chrome<'a> {
     base: &'a str,
     route: &'a str,
     evidence: &'a Path,
+    discovery_requests: BTreeSet<String>,
 }
 
 impl Chrome<'_> {
+    async fn script(&self, script: &str) -> Value {
+        self.command(
+            "/execute/sync",
+            reqwest::Method::POST,
+            json!({"script":script,"args":[]}),
+        )
+        .await
+    }
+
+    fn accept_discovery(&mut self, expected: &str, observed: ObservedReport) -> (String, Value) {
+        assert_eq!(
+            observed.command_id, expected,
+            "Unexpected Chrome discovery completion"
+        );
+        assert!(observed.succeeded());
+        assert_eq!(observed.response["request_id"], observed.request_id);
+        assert!(observed.response["receipt_id"].is_null());
+        assert!(observed.project_id.is_none() && observed.expected_revision.is_none());
+        assert!(self.discovery_requests.insert(observed.request_id.clone()));
+        (observed.request_id, observed.response["result"].clone())
+    }
+
+    async fn copied_result(&mut self, copy: (u32, u32)) -> Value {
+        // Observe the app's actual copy payload in this owned page without clipboard grants.
+        const START: &str = r#"
+            const clipboard = navigator.clipboard;
+            if (!clipboard || typeof clipboard.writeText !== 'function' || window.__nwDiscoveryCopy !== undefined) return false;
+            const original = clipboard.writeText;
+            const descriptor = Object.getOwnPropertyDescriptor(clipboard, 'writeText');
+            window.__nwDiscoveryCopy = {text: null};
+            Object.defineProperty(clipboard, 'writeText', {configurable: true, value(text) {
+                if (descriptor) Object.defineProperty(clipboard, 'writeText', descriptor);
+                else delete clipboard.writeText;
+                window.__nwDiscoveryCopy.text = typeof text === 'string' && text.length <= 1048576 ? text : false;
+                return original.call(clipboard, text);
+            }});
+            return true;
+        "#;
+        const TAKE: &str = r#"
+            const text = window.__nwDiscoveryCopy.text;
+            if (text !== null) delete window.__nwDiscoveryCopy;
+            return text;
+        "#;
+        assert_eq!(self.script(START).await, true);
+        self.click(copy.0, copy.1).await;
+        let started = Instant::now();
+        loop {
+            let copied = self.script(TAKE).await;
+            if !copied.is_null() {
+                let text = copied.as_str().expect("Bounded Chrome Copy result payload");
+                return serde_json::from_str(text).expect("Actual Chrome Copy result JSON");
+            }
+            assert!(
+                started.elapsed() < Duration::from_secs(8),
+                "Chrome Copy did not send the visible result"
+            );
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    }
+
     async fn command(&self, endpoint: &str, method: reqwest::Method, body: Value) -> Value {
         driver(
             self.client,
@@ -72,34 +134,42 @@ impl painted::Surface for Chrome<'_> {
         .await;
     }
     async fn before_send(&mut self) {
-        let mut reports = self.fixture.observed_reports.lock().await;
-        if reports.capabilities {
-            assert!(reports.is_empty(), "Unclaimed capability completion");
-        } else {
-            reports.clear();
-        }
+        let bootstrap = {
+            let mut reports = self.fixture.observed_reports.lock().await;
+            if reports.capabilities {
+                assert!(reports.is_empty(), "Unclaimed capability completion");
+                return;
+            }
+            assert_eq!(
+                reports.len(),
+                1,
+                "Expected one automatic Commands catalogue on open"
+            );
+            reports.pop_front().expect("Automatic Commands catalogue")
+        };
+        self.accept_discovery("commands.list", bootstrap);
     }
-    async fn output(&mut self, expected: &str, _copy: (u32, u32)) -> (String, Value) {
+    async fn output(&mut self, expected: &str, copy: (u32, u32)) -> (String, Value) {
         let started = Instant::now();
-        loop {
-            if let Some(observed) = self.fixture.observed_reports.lock().await.pop_front() {
-                assert_eq!(
-                    observed.command_id, expected,
-                    "The reviewed query must reach the owner once"
-                );
-                assert_eq!(observed.status, 200);
-                assert_eq!(observed.response["ok"], true);
-                assert_eq!(observed.response["request_id"], observed.request_id);
-                assert!(observed.response["receipt_id"].is_null());
-                assert!(observed.project_id.is_none() && observed.expected_revision.is_none());
-                return (observed.request_id, observed.response["result"].clone());
+        let observed = loop {
+            let candidate = self.fixture.observed_reports.lock().await.pop_front();
+            if let Some(observed) = candidate {
+                break observed;
             }
             assert!(
                 started.elapsed() < Duration::from_secs(8),
                 "No observed Chrome Commands response"
             );
             tokio::time::sleep(Duration::from_millis(100)).await;
-        }
+        };
+        let (request, result) = self.accept_discovery(expected, observed);
+        let copied = self.copied_result(copy).await;
+        assert_eq!(copied, json!({"result":result,"receipt_id":null}));
+        assert!(
+            self.fixture.observed_reports.lock().await.is_empty(),
+            "Unclaimed Chrome discovery completion"
+        );
+        (request, result)
     }
 }
 
@@ -202,6 +272,7 @@ pub(super) async fn run(
         base,
         route,
         evidence,
+        discovery_requests: BTreeSet::new(),
     };
     tokio::time::timeout(
         Duration::from_secs(140),
@@ -210,7 +281,7 @@ pub(super) async fn run(
             json!({
                 "source":crate::web_assets::UI_SOURCE,"surface":"browser-gui","profile":"browser",
                 "wasm":{"bytes":wasm.bytes.len(),"sha256":hex::encode(Sha256::digest(wasm.bytes))},
-                "observation":"paired_chrome_wire_and_painted_result"
+                "observation":"paired_chrome_wire_and_ui_copy_payload"
             }),
             &revision,
         ),
@@ -224,8 +295,12 @@ pub(super) async fn run(
     );
     {
         let mut observed = fixture.observed_reports.lock().await;
+        assert!(
+            observed.is_empty(),
+            "Unclaimed Chrome discovery completion at exit"
+        );
+        assert_eq!(chrome.discovery_requests.len(), 4);
         observed.discovery = false;
-        observed.clear();
         observed.capabilities = true;
     }
     let authorization = paired_authority(fixture, &profile()).await;

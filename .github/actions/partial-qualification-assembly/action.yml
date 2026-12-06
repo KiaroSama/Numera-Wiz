@@ -565,6 +565,7 @@ runs:
         PRODUCER_CONTEXT: ${{ inputs.producer-context }}
         ASSEMBLY_ENTRYPOINT: ${{ steps.inputs.outputs.entrypoint }}
         ASSEMBLY_ENTRYPOINT_SHA256: ${{ steps.inputs.outputs.entrypoint_sha256 }}
+        ASSEMBLY_CAPABILITY_REQUIRED: ${{ steps.inputs.outputs.capability_required }}
       run: |
         set -euo pipefail
         if [[ "${ASSEMBLY_ENTRYPOINT%/*}" != "$RUNNER_TEMP" ||
@@ -580,3 +581,7 @@ runs:
           exit 1
         fi
         python3 -B "$ASSEMBLY_ENTRYPOINT" assemble "$ASSEMBLY_DIRECTORY"
+        if [[ -n "$ASSEMBLY_CAPABILITY_REQUIRED" ]]; then
+          cargo run --locked -p xtask -- verify-partial-capability-claims \
+            "$ASSEMBLY_DIRECTORY/partial-candidate-case-assembly.json"
+        fi

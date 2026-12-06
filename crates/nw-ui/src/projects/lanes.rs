@@ -33,6 +33,7 @@ impl ArmedSource {
 struct LaneDrag {
     key: GroupKey,
     sequence: String,
+    clip_rail: Option<[f32; 2]>,
     edit: LaneEdit,
 }
 
@@ -304,10 +305,11 @@ pub(super) fn snap_patched_drop(
 }
 
 impl LaneDrag {
-    fn capture(group: &Group, edit: LaneEdit) -> Option<Self> {
+    fn capture(group: &Group, edit: LaneEdit, clip_rail: Option<egui::Rect>) -> Option<Self> {
         Some(Self {
             key: group.key.clone(),
             sequence: group.view.sequence.clone()?,
+            clip_rail: clip_rail.map(|rail| [rail.left(), rail.right()]),
             edit,
         })
     }
@@ -351,6 +353,12 @@ impl LaneDrag {
                 Rational::new(i64::from(settings.sample_rate), 1).map_err(|error| error.message)?
             }
         };
+        if self
+            .clip_rail
+            .is_some_and(|origin| origin != [rail.left(), rail.right()])
+        {
+            return Err("The timeline resized during the drag. Start the drag again.".into());
+        }
         let fraction = rail_fraction(rail, x);
         match &self.edit {
             LaneEdit::Source(source) => {
@@ -373,7 +381,7 @@ impl LaneDrag {
                     .track
                     .as_ref()
                     .ok_or("Inspect the track before trimming.")?;
-                let input = edit.input(group.view.range, inspected.grid, fraction)?;
+                let input = edit.input_for_group(group, inspected.grid, fraction)?;
                 let params = serde_json::to_value(input).map_err(|error| error.to_string())?;
                 Ok(("clips.trim", params))
             }
@@ -400,12 +408,13 @@ pub(super) fn captured_trim_for_test(
     current: &Group,
     trim: trim::LaneTrim,
     track: &TrackSummary,
-    rail: egui::Rect,
+    rails: (egui::Rect, egui::Rect),
     x: f32,
 ) -> Result<(&'static str, Value), String> {
-    LaneDrag::capture(original, LaneEdit::Trim(trim))
+    let (captured, released) = rails;
+    LaneDrag::capture(original, LaneEdit::Trim(trim), Some(captured))
         .expect("A captured fixture sequence")
-        .intent(current, track, rail, x)
+        .intent(current, track, released, x)
 }
 
 impl Group {
@@ -559,7 +568,7 @@ impl WizApp {
                             .sense(egui::Sense::drag()),
                     );
                     if handle.drag_started_by(egui::PointerButton::Primary)
-                        && let Some(drag) = LaneDrag::capture(group, source.edit.clone())
+                        && let Some(drag) = LaneDrag::capture(group, source.edit.clone(), None)
                     {
                         egui::DragAndDrop::set_payload(ui.ctx(), drag);
                     }

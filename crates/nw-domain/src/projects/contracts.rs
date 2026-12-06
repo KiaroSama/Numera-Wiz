@@ -635,10 +635,16 @@ pub fn inspect(sequence_only: bool) -> Value {
             ("left", nullable(reference("Id"))),
             ("right", nullable(reference("Id"))),
         ]);
-        entity["dependentSchemas"] = json!({"adjacent_clips":{"properties":{"entity":{
+        entity["properties"]["trim_grids"] = nullable(json!({
+            "type":"array","items":reference("Rational"),"minItems":1,"maxItems":super::MAX_CHANGES,
+            "uniqueItems":true
+        }));
+        let structured_clip = json!({"properties":{"entity":{
             "properties":{"kind":{"const":"clip"}},
             "not":{"required":["payload_json"]}
-        }}}});
+        }}});
+        entity["dependentSchemas"] =
+            json!({"adjacent_clips":structured_clip,"trim_grids":structured_clip});
         let summary = extend(
             detail("summary"),
             [

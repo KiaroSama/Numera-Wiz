@@ -285,6 +285,8 @@ struct Group {
     viewport: Page<ClipSummary>,
     clip: Option<Clip>,
     clip_neighbors: Option<ClipNeighbors>,
+    clip_trim_grids: Vec<Rational>,
+    clip_trim_unavailable: bool,
     clip_name: Option<String>,
     clip_enabled: bool,
     clip_label: Option<nw_domain::projects::asset_labels::LabelId>,

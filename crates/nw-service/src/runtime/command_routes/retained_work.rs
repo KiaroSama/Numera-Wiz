@@ -247,6 +247,10 @@ impl Service {
                 }
                 let input: SubmitInput = commands::parse(params)?;
                 let plan = self.read_plan(&context, &input.plan_id, ObjectAction::Submit)?;
+                if plan.required_nvidia_encode().is_some() {
+                    self.require_nvidia_owner(&context)?;
+                    self.require_fresh_execution()?;
+                }
                 self.guard_nvidia_submission(&context, &plan)?;
                 self.admit_execution_limits(
                     &context,

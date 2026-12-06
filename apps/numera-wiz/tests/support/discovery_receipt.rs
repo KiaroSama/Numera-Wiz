@@ -1,4 +1,7 @@
 //! Exact hosted observation of discovery contracts over the real CLI and MCP transports.
+#[path = "effect_availability.rs"]
+mod effect_availability;
+
 use rmcp::{
     RoleClient,
     model::{CallToolRequestParams, ListToolsResult, PaginatedRequestParams},
@@ -260,6 +263,17 @@ pub(super) async fn compare_and_retain(
     let cli_descriptor = cli_result(root, &["schema", SAMPLE]).await;
     assert_eq!(cli, stdio.catalog);
     assert_eq!(cli, http.catalog);
+    let unavailable_effects = effect_availability::observe(&cli);
+    assert_eq!(
+        unavailable_effects,
+        effect_availability::observe(&stdio.catalog)
+    );
+    assert_eq!(
+        unavailable_effects,
+        effect_availability::observe(&http.catalog)
+    );
+    assert!(!stdio.tools.contains_key(effect_availability::DEREVERB));
+    assert!(!http.tools.contains_key(effect_availability::DEREVERB));
     assert!(
         stdio.tools == http.tools,
         "MCP transport tool contracts differ"
@@ -343,6 +357,7 @@ pub(super) async fn compare_and_retain(
         "profile":"agent",
         "registry_fingerprint":cli["registry_fingerprint"],
         "catalog_command_count":ids.len(),
+        "documented_unavailable_effects":unavailable_effects,
         "static_catalog_sha256":normalized_sha256(&static_catalog),
         "authorization_sha256":normalized_sha256(&authorization),
         "schema_sample_id":SAMPLE,

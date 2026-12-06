@@ -36,7 +36,7 @@ use tokio_util::sync::CancellationToken;
 #[ignore = "Actual desktop input runs only with the hosted matching executable and Xvfb"]
 async fn native_window_imports_real_media_through_the_human_controls() {
     nw_platform::init_logging();
-    if packaged_quickstart::exercise_named_if_requested().await {
+    if packaged_quickstart::exercise_dedicated_http_if_requested().await {
         return;
     }
     tokio::time::timeout(Duration::from_secs(240), journey())

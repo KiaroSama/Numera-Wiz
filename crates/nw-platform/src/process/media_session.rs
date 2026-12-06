@@ -498,7 +498,7 @@ impl Client {
 
     fn finish_at_cleanup_deadline(&mut self) -> SessionResult<SessionOutput> {
         let retained = self.retained();
-        // Reconciliation publishes the joined result before removing its slot.
+        // Reconciliation publishes the joined result as it retires the slot.
         self.take_finished().unwrap_or(Err(retained))
     }
 

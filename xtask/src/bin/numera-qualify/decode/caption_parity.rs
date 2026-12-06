@@ -21,8 +21,14 @@ use nw_platform::security::{private_directory, write_private};
 use serde_json::{Value, json};
 use std::{env, path::Path};
 
+#[path = "caption_parity/owner.rs"]
+mod owner;
+pub(crate) use owner::record as record_owner;
+
 const LUMA_BYTES: usize = WIDTH * HEIGHT;
 const FRAME_BYTES: usize = LUMA_BYTES * 3 / 2;
+const STRONG_LUMA_DELTA: u8 = 32;
+const MAX_INACTIVE_STRONG_SAMPLES: usize = 8;
 const WORKFLOW: &str = "KiaroSama/Numera-Wiz/.github/workflows/candidate.yml@refs/heads/main";
 
 pub(super) fn protected_run(candidate: &Candidate) -> Result<bool> {
@@ -312,6 +318,17 @@ fn observe_pixels(original: &[u8], reference: &[u8], actual: &[u8]) -> Result<Va
             .all(|bytes| bytes.len() == FRAME_BYTES * TICKS_MS.len()),
         "Caption reference is not the complete six-frame planar picture"
     );
+    let mut cue_mask = vec![false; LUMA_BYTES];
+    for (original, reference) in original
+        .chunks_exact(FRAME_BYTES)
+        .zip(reference.chunks_exact(FRAME_BYTES))
+    {
+        for (selected, (original, reference)) in
+            cue_mask.iter_mut().zip(original.iter().zip(reference))
+        {
+            *selected |= original.abs_diff(*reference) >= STRONG_LUMA_DELTA;
+        }
+    }
     let mut measurements = Vec::new();
     for (index, ((original, reference), actual)) in original
         .chunks_exact(FRAME_BYTES)
@@ -322,12 +339,25 @@ fn observe_pixels(original: &[u8], reference: &[u8], actual: &[u8]) -> Result<Va
         let mut active = 0;
         let mut matching = 0;
         for p in 0..LUMA_BYTES {
-            if original[p].abs_diff(reference[p]) >= 32 {
+            if original[p].abs_diff(reference[p]) >= STRONG_LUMA_DELTA {
                 active += 1;
                 if actual[p].abs_diff(reference[p]) <= 28 && actual[p].abs_diff(original[p]) >= 20 {
                     matching += 1;
                 }
             }
+        }
+        if active == 0 {
+            let residual = cue_mask
+                .iter()
+                .zip(actual.iter().zip(reference))
+                .filter(|(selected, (actual, reference))| {
+                    **selected && actual.abs_diff(**reference) >= STRONG_LUMA_DELTA
+                })
+                .count();
+            ensure!(
+                residual <= MAX_INACTIVE_STRONG_SAMPLES,
+                "Caption output retains strong glyph samples outside the fixed cue window"
+            );
         }
         let squared = actual
             .iter()

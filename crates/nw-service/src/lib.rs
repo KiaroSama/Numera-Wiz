@@ -2,6 +2,7 @@
 use nw_domain::{
     DomainError,
     commands::{self, Empty, IdInput, Request, ResolveInput, Response},
+    projects::effects::DOCUMENTED_UNAVAILABLE_EFFECTS,
 };
 mod runtime;
 pub use runtime::{
@@ -53,6 +54,7 @@ impl CommandService {
                         .collect();
                     Ok(serde_json::json!({
                         "commands": entries,
+                        "documented_unavailable_effects": DOCUMENTED_UNAVAILABLE_EFFECTS,
                         "registry_fingerprint": commands::registry_fingerprint(),
                         "release": "development_only",
                         "full_release": "blocked"

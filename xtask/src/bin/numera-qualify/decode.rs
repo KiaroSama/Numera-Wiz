@@ -22,7 +22,7 @@ use tokio_util::sync::CancellationToken;
 #[path = "decode/av1_cpu_control.rs"]
 mod av1_cpu_control;
 #[path = "decode/caption_parity.rs"]
-mod caption_parity;
+pub(super) mod caption_parity;
 #[path = "decode/cuda_filter.rs"]
 mod cuda_filter;
 #[path = "decode/hevc_cpu_control.rs"]

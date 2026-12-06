@@ -141,6 +141,15 @@ pub(super) fn authenticate_preparation(
     })
 }
 
+pub(super) fn component_profile_sha256(component: &Value) -> Result<String> {
+    ensure!(component.is_object(), "Missing portable component manifest");
+    let mut canonical = component.clone();
+    canonical.sort_all_objects();
+    let mut bytes = serde_json::to_vec(&canonical)?;
+    bytes.push(b'\n');
+    Ok(sha256(&bytes))
+}
+
 fn verify_cuda_fixture(
     record: &Value,
     root: &Path,
@@ -157,17 +166,10 @@ fn verify_cuda_fixture(
             && digest(source, "sha256")? == sha256(&bytes),
         "The protected CUDA fixture differs from its recorded media bytes"
     );
-    let mut component = package["component"].clone();
-    ensure!(
-        component.is_object(),
-        "Missing CUDA preparation component profile"
-    );
-    component.sort_all_objects();
-    let mut canonical = serde_json::to_vec(&component)?;
-    canonical.push(b'\n');
+    let component = &package["component"];
     let archive = source_archive(candidate)?;
     ensure!(
-        sha256(&canonical) == profile
+        component_profile_sha256(component)? == profile
             && digest(record, "profile_sha256")? == profile
             && record["source_archive"] == archive
             && package["source_archive"]["sha256"] == archive["sha256"]

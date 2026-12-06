@@ -23,6 +23,28 @@ pub use minimax::{
     MinimaxSettings,
 };
 
+/// A documented processor boundary, separate from the runnable effect types.
+#[derive(Debug, Serialize)]
+pub struct DocumentedUnavailableEffect {
+    capability_id: &'static str,
+    label: &'static str,
+    category: &'static str,
+    boundary: &'static str,
+    reason: &'static str,
+    runnable: bool,
+}
+
+pub const DOCUMENTED_UNAVAILABLE_EFFECTS: &[DocumentedUnavailableEffect] = &[
+    DocumentedUnavailableEffect {
+        capability_id: "nw.audio.cleanup.dereverb",
+        label: "DeReverb",
+        category: "unsupported_semantics",
+        boundary: "Late-reverberation suppression using a delayed spectral reverberation model.",
+        reason: "No admitted route for the specifically identified semantic function in the pinned FFmpeg profile.",
+        runnable: false,
+    },
+];
+
 pub const CLIP_EFFECTS_EXTENSION: &str = "numera_clip_effects_v1";
 pub const MAX_EFFECTS: usize = 4;
 pub const MAX_ENABLE_KEYS: usize = 16;

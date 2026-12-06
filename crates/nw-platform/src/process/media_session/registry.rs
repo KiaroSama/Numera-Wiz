@@ -281,15 +281,24 @@ pub(super) fn reconcile() -> Result<usize> {
                 }
             }
         };
-        lock(&shared.mailbox).finished = Some(result);
         let mut entries = lock(registry());
-        if let Some(index) = entries.slots.iter().position(|slot| {
-            slot.as_ref()
-                .is_some_and(|slot| slot.shared.id == shared.id)
-        }) {
-            entries.slots[index] = None;
-            count += 1;
-        }
+        let index = entries
+            .slots
+            .iter()
+            .position(|slot| {
+                slot.as_ref()
+                    .is_some_and(|slot| slot.shared.id == shared.id)
+            })
+            .ok_or_else(|| {
+                error(
+                    "SESSION_SETTLEMENT_UNCERTAIN",
+                    "The joined coordinator lost its registry slot",
+                )
+            })?;
+        entries.slots[index] = None;
+        // A reader of this completion can now acquire the retired slot.
+        lock(&shared.mailbox).finished = Some(result);
+        count += 1;
     }
     Ok(count)
 }
@@ -708,13 +717,32 @@ fn callback_cases() {
     assert_eq!(reconcile().unwrap(), 0);
     // The timeout caller first saw no result; the registry joins the same
     // coordinator before that caller reaches the deadline decision.
-    assert!(lock(&first.shared.mailbox).finished.is_none());
+    let mailbox = lock(&first.shared.mailbox);
+    assert!(mailbox.finished.is_none());
     gate.0.store(true, Ordering::Release);
     let stop = Instant::now() + Duration::from_secs(3);
-    while count.drops.load(Ordering::Acquire) == 0 && Instant::now() < stop {
-        reconcile().unwrap();
+    let joiner = std::thread::spawn(move || {
+        loop {
+            let count = reconcile().unwrap();
+            if count != 0 || Instant::now() >= stop {
+                return count;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    });
+    // The reconciler keeps the retired slot and its mailbox publication in
+    // one registry transition, even if a reader currently holds this mailbox.
+    let ordered_retirement = loop {
+        if count.drops.load(Ordering::Acquire) == 1 && registry().try_lock().is_err() {
+            break true;
+        }
+        if Instant::now() >= stop {
+            break false;
+        }
         std::thread::sleep(Duration::from_millis(1));
-    }
+    };
+    drop(mailbox);
+    assert_eq!(joiner.join().unwrap(), 1);
     let first_slot_removed = status().admitted() == 1;
     let first_result = first.finish_at_cleanup_deadline();
     // Release the sibling gate before inspecting the first result; an assertion
@@ -727,6 +755,7 @@ fn callback_cases() {
         reconcile().unwrap();
         std::thread::sleep(Duration::from_millis(1));
     }
+    assert!(ordered_retirement);
     assert!(first_slot_removed);
     assert!(
         matches!(first_result, Err(SessionFailure { cause, settlement: Settlement::Closed(closed) })

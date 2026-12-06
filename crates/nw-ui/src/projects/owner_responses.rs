@@ -510,6 +510,8 @@ impl WizApp {
                 viewport: Page::empty(),
                 clip: None,
                 clip_neighbors: None,
+                clip_trim_grids: Vec::new(),
+                clip_trim_unavailable: false,
                 clip_name: None,
                 clip_enabled: false,
                 clip_label: None,
@@ -701,6 +703,27 @@ impl WizApp {
                     json!({"projection":"entity","entity_id":clip.source_id,"limit":PAGE}),
                 ));
                 group.clip_neighbors = clip_neighbors::decode(&result, entity)?;
+                let trim_grids = result.get("trim_grids");
+                group.clip_trim_grids = trim_grids
+                    .filter(|grids| !grids.is_null())
+                    .map(|grids| serde_json::from_value(grids.clone()))
+                    .transpose()
+                    .map_err(|error| error.to_string())?
+                    .unwrap_or_default();
+                if group.clip_trim_grids.len() > nw_domain::projects::MAX_CHANGES
+                    || group
+                        .clip_trim_grids
+                        .iter()
+                        .any(|grid| *grid <= Rational::ZERO)
+                    || (!group.clip_trim_grids.is_empty()
+                        && !group
+                            .track
+                            .as_ref()
+                            .is_some_and(|track| group.clip_trim_grids.contains(&track.grid)))
+                {
+                    return Err("Linked trim grids differ from the captured track".into());
+                }
+                group.clip_trim_unavailable = trim_grids.is_some_and(Value::is_null);
                 group.clip = Some(clip);
             }
             Phase::Source => {

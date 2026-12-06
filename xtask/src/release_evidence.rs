@@ -9,10 +9,12 @@ use std::{
 };
 
 mod ledger;
+mod partial_capability;
 mod source_scope;
 mod tests;
 
 pub(crate) use ledger::write_qualification_ledger;
+pub(crate) use partial_capability::verify as verify_partial_capability;
 pub(crate) use source_scope::coverage::{
     write_baseline as write_candidate_coverage, write_observed,
 };
@@ -48,7 +50,8 @@ pub(crate) fn self_check() -> Result<()> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .context("Workspace root")?;
-    source_scope::self_check(root)
+    source_scope::self_check(root)?;
+    partial_capability::self_check(root)
 }
 
 pub(crate) fn write_source_obligations(root: &Path) -> Result<()> {
@@ -137,6 +140,18 @@ fn observed_proof<'a>(variant: &'a str, row: &'a Value) -> Result<EvidenceKey<'a
     ))
 }
 
+fn read_case(row: &Value) -> Result<(CaseKey<'_>, Case<'_>)> {
+    let mut key = [""; CASE_FIELDS.len()];
+    for (index, field_name) in CASE_FIELDS.iter().enumerate() {
+        key[index] = field(&row["key"], field_name)?;
+    }
+    let case = Case {
+        input_sha256: digest(&row["key"], "input_sha256")?,
+        row,
+    };
+    Ok((key, case))
+}
+
 fn cases(document: &Value) -> Result<BTreeMap<CaseKey<'_>, Case<'_>>> {
     ensure!(
         document["schema_version"].as_u64() == Some(1),
@@ -148,14 +163,7 @@ fn cases(document: &Value) -> Result<BTreeMap<CaseKey<'_>, Case<'_>>> {
         .context("Release evidence requires at least one case")?;
     let mut cases = BTreeMap::new();
     for row in rows {
-        let mut key = [""; CASE_FIELDS.len()];
-        for (index, field_name) in CASE_FIELDS.iter().enumerate() {
-            key[index] = field(&row["key"], field_name)?;
-        }
-        let case = Case {
-            input_sha256: digest(&row["key"], "input_sha256")?,
-            row,
-        };
+        let (key, case) = read_case(row)?;
         ensure!(
             cases.insert(key, case).is_none(),
             "Duplicate release evidence case: {}",
@@ -305,6 +313,43 @@ fn verify_outcome(
     Ok(())
 }
 
+fn validate_case_pair<'a>(
+    key: CaseKey<'a>,
+    expected: &Case<'_>,
+    actual: &Case<'a>,
+    policy: &Value,
+    unavailable: bool,
+) -> Result<EvidenceKey<'a>> {
+    ensure!(
+        actual.input_sha256 == expected.input_sha256,
+        "Stale release evidence input: {}",
+        key.join("/")
+    );
+    ensure!(
+        actual.row.get("source_obligations") == expected.row.get("source_obligations"),
+        "Observed release evidence did not retain the exact source obligations: {}",
+        key.join("/")
+    );
+    verify_outcome(expected.row, actual.row, policy, unavailable)
+        .with_context(|| format!("Unqualified release evidence case: {}", key.join("/")))?;
+    let proof = observed_proof(key[1], actual.row)?;
+    field(actual.row, "runner_version")?;
+    field(actual.row, "evidence_location")?;
+    ensure!(
+        actual.row["assertions"].as_array().is_some_and(|list| {
+            !list.is_empty()
+                && list.iter().all(|item| {
+                    item.as_str().is_some_and(|text| {
+                        !text.trim().is_empty() && !text.chars().any(char::is_control)
+                    })
+                })
+        }),
+        "Release evidence requires retained assertions: {}",
+        key.join("/")
+    );
+    Ok(proof)
+}
+
 fn validate_documents(
     required: &Value,
     observed: &Value,
@@ -330,37 +375,16 @@ fn validate_documents(
         let actual = observed
             .remove(&key)
             .with_context(|| format!("Missing release evidence case: {}", key.join("/")))?;
-        ensure!(
-            actual.input_sha256 == expected.input_sha256,
-            "Stale release evidence input: {}",
-            key.join("/")
-        );
-        ensure!(
-            actual.row.get("source_obligations") == expected.row.get("source_obligations"),
-            "Observed release evidence did not retain the exact source obligations: {}",
-            key.join("/")
-        );
-        let policy = tracked[subject];
-        verify_outcome(expected.row, actual.row, policy, recorded.unavailable)
-            .with_context(|| format!("Unqualified release evidence case: {}", key.join("/")))?;
-        let proof = observed_proof(key[1], actual.row)?;
+        let proof = validate_case_pair(
+            key,
+            &expected,
+            &actual,
+            tracked[subject],
+            recorded.unavailable,
+        )?;
         ensure!(
             recorded.evidence.contains(&proof),
             "The exact observed case proof is absent from the completion record: {subject}"
-        );
-        field(actual.row, "runner_version")?;
-        field(actual.row, "evidence_location")?;
-        ensure!(
-            actual.row["assertions"].as_array().is_some_and(|list| {
-                !list.is_empty()
-                    && list.iter().all(|item| {
-                        item.as_str().is_some_and(|text| {
-                            !text.trim().is_empty() && !text.chars().any(char::is_control)
-                        })
-                    })
-            }),
-            "Release evidence requires retained assertions: {}",
-            key.join("/")
         );
         used_evidence.entry(subject).or_default().insert(proof);
     }

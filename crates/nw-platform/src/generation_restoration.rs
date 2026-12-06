@@ -371,6 +371,16 @@ pub(crate) fn remove_windows(
     expected: &NativeObjectIdentity,
     sha256: &str,
 ) -> Result<()> {
+    remove_windows_with_open_error(path, expected, sha256, files::io_error)
+}
+
+#[cfg(windows)]
+pub(crate) fn remove_windows_with_open_error(
+    path: &Path,
+    expected: &NativeObjectIdentity,
+    sha256: &str,
+    open_error: impl FnOnce(std::io::Error) -> DomainError,
+) -> Result<()> {
     use std::os::windows::fs::OpenOptionsExt;
     use windows_sys::Win32::Storage::FileSystem::{
         DELETE, FILE_FLAG_OPEN_REPARSE_POINT, FILE_GENERIC_READ, FILE_SHARE_READ,
@@ -380,7 +390,7 @@ pub(crate) fn remove_windows(
         .share_mode(FILE_SHARE_READ)
         .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
         .open(path)
-        .map_err(files::io_error)?;
+        .map_err(open_error)?;
     verify(&mut file, expected, sha256, 65536)?;
     mark_opened_windows_link_deleted(&file)
 }

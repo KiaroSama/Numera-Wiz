@@ -12,9 +12,10 @@ use crate::{
 };
 use anyhow::{Context, Result, ensure};
 use nw_domain::{
+    artifacts::ArtifactManifest,
     avc_export::Encode,
     records::JobState,
-    views::{ArtifactManifest, JobView, PlanReview},
+    views::{JobView, PlanReview},
 };
 use nw_platform::security::{private_directory, write_private};
 use serde_json::{Value, json};

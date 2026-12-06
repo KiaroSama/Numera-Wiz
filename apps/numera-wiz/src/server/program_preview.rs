@@ -18,7 +18,9 @@ use nw_domain::{
         program_delivery::{PROGRAM_MONITOR_HEADER, PROGRAM_MONITOR_REQUEST},
     },
 };
-use nw_service::{BrowserMp4Part, BrowserProgramMonitorCapture, BrowserProgramTransfer};
+use nw_service::{
+    ArtifactFrameGrant, BrowserMp4Part, BrowserProgramMonitorCapture, BrowserProgramTransfer,
+};
 use sha2::{Digest, Sha256};
 use std::{
     future::Future,
@@ -26,19 +28,106 @@ use std::{
     task::{Context as TaskContext, Poll},
 };
 
+enum ProgramPart {
+    Data(Bytes),
+    End,
+}
+
+type AuthorizedPart = (ProgramPart, Option<ArtifactFrameGrant>);
 type PartFuture = Pin<
-    Box<
-        dyn Future<
-                Output = (
-                    BrowserProgramTransfer,
-                    nw_domain::Result<Option<BrowserMp4Part>>,
-                ),
-            > + Send,
-    >,
+    Box<dyn Future<Output = (BrowserProgramTransfer, nw_domain::Result<AuthorizedPart>)> + Send>,
 >;
+
+async fn authorize_part(
+    authority: DownloadAuthority,
+    part: ProgramPart,
+) -> nw_domain::Result<AuthorizedPart> {
+    let grant = tokio::task::spawn_blocking(move || authority.frame_grant())
+        .await
+        .map_err(|_| {
+            DomainError::new("WORKER_FAILED", "Program frame authority worker failed")
+        })??;
+    Ok((part, grant))
+}
+
+fn pending_part(
+    authority: DownloadAuthority,
+    mut transfer: BrowserProgramTransfer,
+    retained: Option<ProgramPart>,
+) -> PartFuture {
+    Box::pin(async move {
+        let part = match retained {
+            Some(part) => Ok(part),
+            None => match check_authority(authority.clone()).await {
+                Err(error) => Err(error),
+                Ok(()) => match transfer.next_part().await {
+                    Ok(Some(BrowserMp4Part::Fragment(bytes))) => {
+                        Ok(ProgramPart::Data(bytes.into()))
+                    }
+                    Ok(None) => Ok(ProgramPart::End),
+                    Ok(Some(BrowserMp4Part::Initialization { .. })) => Err(DomainError::new(
+                        "INVALID_BROWSER_PREVIEW",
+                        "Repeated program initialization",
+                    )),
+                    Err(error) => Err(error),
+                },
+            },
+        };
+        let result = match part {
+            Ok(part) => authorize_part(authority, part).await,
+            Err(error) => Err(error),
+        };
+        (transfer, result)
+    })
+}
+
+fn frame_under_authority(
+    authority: &DownloadAuthority,
+    part: ProgramPart,
+) -> nw_domain::Result<Option<Frame<Bytes>>> {
+    authority.ensure_running()?;
+    Ok(match part {
+        ProgramPart::Data(bytes) => Some(Frame::data(bytes)),
+        ProgramPart::End => None,
+    })
+}
+
+async fn check_authority(authority: DownloadAuthority) -> nw_domain::Result<()> {
+    tokio::task::spawn_blocking(move || authority.check())
+        .await
+        .map_err(|_| DomainError::new("WORKER_FAILED", "Program authority worker failed"))?
+}
 
 #[cfg(test)]
 pub(super) const TEST_MONITOR_DECISION: &str = "x-numera-test-monitor-decision";
+
+#[cfg(test)]
+#[derive(Clone, Default)]
+pub(super) struct TestMonitorClock(Arc<SyncMutex<Option<Instant>>>);
+
+#[cfg(test)]
+impl TestMonitorClock {
+    pub(super) fn freeze(&self) -> TestMonitorFreeze<'_> {
+        let mut value = self.0.lock().unwrap();
+        assert!(value.is_none());
+        *value = Some(Instant::now());
+        TestMonitorFreeze(self)
+    }
+
+    fn now(&self) -> Instant {
+        self.0.lock().unwrap().unwrap_or_else(Instant::now)
+    }
+}
+
+#[cfg(test)]
+pub(super) struct TestMonitorFreeze<'a>(&'a TestMonitorClock);
+
+#[cfg(test)]
+impl Drop for TestMonitorFreeze<'_> {
+    fn drop(&mut self) {
+        *self.0.0.lock().unwrap() = None;
+    }
+}
 
 struct ProgramBody {
     initialization: Option<Bytes>,
@@ -73,31 +162,52 @@ impl http_body::Body for ProgramBody {
         if self.ended {
             return Poll::Ready(None);
         }
-        if let Err(error) = self.authority.check() {
+        if let Err(error) = self.authority.ensure_running() {
             return self.fail(error);
         }
-        if let Some(initialization) = self.initialization.take() {
-            return Poll::Ready(Some(Ok(Frame::data(initialization))));
-        }
-        if let Some(mut transfer) = self.transfer.take() {
-            self.next = Some(Box::pin(async move {
-                let part = transfer.next_part().await;
-                (transfer, part)
-            }));
+        if let Some(transfer) = self.transfer.take() {
+            let initialization = self.initialization.take().map(ProgramPart::Data);
+            self.next = Some(pending_part(
+                self.authority.clone(),
+                transfer,
+                initialization,
+            ));
         }
         let pending = self
             .next
             .as_mut()
             .expect("Program stream owns one fragment read");
-        let (transfer, part) = std::task::ready!(pending.as_mut().poll(context));
+        let (transfer, result) = std::task::ready!(pending.as_mut().poll(context));
         self.next = None;
-        self.transfer = Some(transfer);
-        if let Err(error) = self.authority.check() {
-            return self.fail(error);
-        }
-        match part {
-            Ok(Some(BrowserMp4Part::Fragment(bytes))) => {
-                Poll::Ready(Some(Ok(Frame::data(bytes.into()))))
+        let (part, grant) = match result {
+            Ok(value) => value,
+            Err(error) => return self.fail(error),
+        };
+        let frame = match grant {
+            Some(grant) => {
+                let authority = &self.authority;
+                match authority
+                    .owner
+                    .service
+                    .try_handoff_artifact_frame(&grant, part, |part| {
+                        frame_under_authority(authority, part)
+                    }) {
+                    Ok(Ok(frame)) => frame,
+                    Ok(Err(part)) => {
+                        self.next =
+                            Some(pending_part(self.authority.clone(), transfer, Some(part)));
+                        context.waker().wake_by_ref();
+                        return Poll::Pending;
+                    }
+                    Err(error) => return self.fail(error),
+                }
+            }
+            None => frame_under_authority(&self.authority, part),
+        };
+        match frame {
+            Ok(Some(frame)) => {
+                self.transfer = Some(transfer);
+                Poll::Ready(Some(Ok(frame)))
             }
             Ok(None) => {
                 if let Some(mut monitor) = self.monitor.take()
@@ -106,13 +216,8 @@ impl http_body::Body for ProgramBody {
                     return self.fail(error);
                 }
                 self.ended = true;
-                self.transfer = None;
                 Poll::Ready(None)
             }
-            Ok(Some(BrowserMp4Part::Initialization { .. })) => self.fail(DomainError::new(
-                "INVALID_BROWSER_PREVIEW",
-                "Repeated program initialization",
-            )),
             Err(error) => self.fail(error),
         }
     }
@@ -126,6 +231,7 @@ pub(super) async fn open(
     State(owner): State<Arc<Owner>>,
     Extension(authority): Extension<DownloadAuthority>,
     OriginalUri(uri): OriginalUri,
+    #[cfg(test)] test_clock: Option<Extension<TestMonitorClock>>,
     request_headers: HeaderMap,
     Json(input): Json<ProgramPlaybackRequest>,
 ) -> Response {
@@ -147,7 +253,7 @@ pub(super) async fn open(
         }
     };
     let start = tokio::time::timeout(Duration::from_secs(22), async {
-        authority.check()?;
+        check_authority(authority.clone()).await?;
         let mut transfer = owner
             .service
             .open_browser_program(
@@ -167,12 +273,19 @@ pub(super) async fn open(
         let content_type = HeaderValue::from_str(&mime_type).map_err(|_| {
             DomainError::new("INVALID_BROWSER_PREVIEW", "Invalid program video settings")
         })?;
-        authority.check()?;
+        check_authority(authority.clone()).await?;
         let monitor = if monitored {
-            Some(
-                transfer
-                    .begin_monitor(monitor_binding(&authority), authority.listener_stop.clone())?,
-            )
+            let binding = monitor_binding(&authority);
+            let listener = authority.listener_stop.clone();
+            #[cfg(test)]
+            let capture = if let Some(Extension(clock)) = test_clock {
+                transfer.begin_monitor_with_clock(binding, listener, move || clock.now())?
+            } else {
+                transfer.begin_monitor(binding, listener)?
+            };
+            #[cfg(not(test))]
+            let capture = transfer.begin_monitor(binding, listener)?;
+            Some(capture)
         } else {
             None
         };

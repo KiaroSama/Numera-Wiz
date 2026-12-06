@@ -16,6 +16,24 @@ fn unavailable_submission() -> DomainError {
     )
 }
 
+fn matches_post_encode_stages(job: &Job) -> bool {
+    let mut stages = job
+        .prepared_stages
+        .iter()
+        .skip(1)
+        .skip_while(|args| args.first() == Some(&job.plan.ffprobe.path));
+    let Some(actual) = stages.next() else {
+        return true;
+    };
+    let (Some(policy), Some(staging)) = (&job.plan.file_times, &job.owned_staging) else {
+        return false;
+    };
+    stages.next().is_none()
+        && nw_engine::expected_file_time_stage(policy, &staging.payload).is_ok_and(|expected| {
+            expected.is_some_and(|expected| actual.as_slice() == expected.as_slice())
+        })
+}
+
 fn reservation_uncertain(state: &JobState, error: Option<&DomainError>, settled: bool) -> bool {
     error.is_some_and(scheduler::process_lifetime_uncertain)
         || (requires_encode_settlement(state) && !settled)
@@ -91,12 +109,7 @@ impl Service {
         match job.state {
             JobState::Running => self.settled_running_nvidia_encode(job),
             JobState::Verifying | JobState::Publishing => {
-                self.matches_nvidia_encode_closure(job)
-                    && job
-                        .prepared_stages
-                        .iter()
-                        .skip(1)
-                        .all(|args| args.first() == Some(&job.plan.ffprobe.path))
+                self.matches_nvidia_encode_closure(job) && matches_post_encode_stages(job)
             }
             _ => false,
         }
@@ -211,9 +224,16 @@ impl Service {
         now: u64,
         cancel: &CancellationToken,
     ) -> Result<Response> {
-        let requested = input.settings.required_gpu().cloned();
-        if requested.is_some() {
+        if let Some(profile) = input.settings.nvenc_profile() {
             self.require_nvidia_owner(context)?;
+            if profile.native_profile().is_none() {
+                input.settings.validate()?;
+                return Err(DomainError::new(
+                    "GPU_ROUTE_UNAVAILABLE",
+                    "The selected NVIDIA profile has no approved native encoder",
+                )
+                .field("settings.compute.profile"));
+            }
         }
         let plan = self.compile_encode(context, input, now)?;
         self.retain_nvidia_review(context, request_id, plan, cancel)

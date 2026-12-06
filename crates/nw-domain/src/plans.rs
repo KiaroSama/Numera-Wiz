@@ -468,12 +468,12 @@ pub fn decode(value: Value) -> Result<Plan> {
     }
     let plan: Plan = serde_json::from_value(value)
         .map_err(|_| invalid("Stored execution plan shape is invalid"))?;
-    if let Some(raw) = raw_digest
-        && digest(&plan)? != raw
-    {
-        return Err(invalid(
-            "Stored semantic fields cannot be represented without loss",
-        ));
+    if digest(&plan)? != raw_digest.as_deref().unwrap_or(&plan.hash) {
+        return Err(invalid(if version == 1 {
+            "Stored legacy plan hash does not match"
+        } else {
+            "Stored semantic fields cannot be represented without loss"
+        }));
     }
     Ok(plan)
 }
@@ -752,6 +752,12 @@ mod tests {
     #[test]
     fn raw_unknown_semantics_cannot_disappear_during_typed_decoding() {
         let plan = fixture();
+        let mut unversioned = serde_json::to_value(&plan).unwrap();
+        unversioned
+            .as_object_mut()
+            .unwrap()
+            .remove("schema_version");
+        assert_eq!(decode(unversioned).unwrap_err().code, "INVALID_PLAN");
         let mut raw = serde_json::to_value(&plan).unwrap();
         raw["future_processing"] = serde_json::json!({"enabled":true});
         assert_eq!(decode(raw.clone()).unwrap_err().code, "INVALID_PLAN");
@@ -774,7 +780,10 @@ mod tests {
         assert!(raw.get("required_rights").is_none());
         assert!(raw["source"].get("source_object").is_none());
         assert!(raw.get("file_times").is_none());
-        let legacy = decode(raw).unwrap();
+        let legacy = decode(raw.clone()).unwrap();
+        let mut changed = raw;
+        changed["hash"] = "0".repeat(64).into();
+        assert_eq!(decode(changed).unwrap_err().code, "INVALID_PLAN");
         assert_eq!(legacy.schema_version, 1);
         assert_eq!(digest(&legacy).unwrap(), plan.hash);
         assert!(validate_requirements(&legacy).is_err());

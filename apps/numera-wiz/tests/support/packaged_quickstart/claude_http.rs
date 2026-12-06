@@ -1,57 +1,25 @@
 //! A named no-login diagnostic and an independent scoped SDK export on real packaged HTTP.
-use super::{LocalApp, digest, env_path, file_identity, first_export};
+use super::{
+    LocalApp, digest, env_path, file_identity, first_export,
+    scoped_http::{ENDPOINT, ScopedHttp, TOKEN_ENV},
+};
 use anyhow::{Context as _, Result, anyhow, ensure};
 use nw_domain::commands;
 use nw_platform::security;
-use rmcp::{
-    ServiceExt,
-    transport::{
-        StreamableHttpClientTransport, streamable_http_client::StreamableHttpClientTransportConfig,
-    },
-};
 use serde_json::{Value, json};
 use std::{path::Path, process::Stdio, time::Duration};
 use tokio::{
     io::{AsyncReadExt as _, AsyncWriteExt as _},
-    process::{Child, Command},
-    time::timeout,
+    process::Command,
+    time::{Instant, timeout, timeout_at},
 };
 
 const NAME: &str = "numera-wiz-http";
-const ENDPOINT: &str = "http://127.0.0.1:1578/mcp";
-const TOKEN_ENV: &str = "NUMERA_WIZ_MCP_TOKEN";
 const VENDOR_SHA: &str = "e102f5752019657477a0f39f9c8eed2bab7bf99e6adbbe4be10f939a8990e282";
 const VENDOR_BYTES: u64 = 428_306_920;
 const VERSION: &str = "2.1.337 (Claude Code)";
 const TEMPLATE_SHA: &str = "19ec599e6c136b02efb65d8bc24691706166c8120698eaaa592debb7b485b3fe";
 const MAX_DIAGNOSTIC: usize = 8192;
-
-pub(super) fn require_isolated_main() -> Result<()> {
-    ensure!(
-        std::env::var("GITHUB_ACTIONS").as_deref() == Ok("true")
-            && std::env::var("GITHUB_REPOSITORY").as_deref() == Ok("KiaroSama/Numera-Wiz")
-            && std::env::var("GITHUB_EVENT_NAME").as_deref() == Ok("push")
-            && std::env::var("GITHUB_REF").as_deref() == Ok("refs/heads/main")
-            && std::env::var("GITHUB_SHA")? == std::env::var("NW_SOURCE_SHA")?
-            && std::env::var_os(TOKEN_ENV).is_none()
-            && std::env::var_os("GH_TOKEN").is_none()
-            && std::env::var_os("ANTHROPIC_API_KEY").is_none()
-            && std::env::var_os("CLAUDE_CODE_OAUTH_TOKEN").is_none(),
-        "The dedicated packaged Claude proof requires an isolated exact main push"
-    );
-    let current = std::fs::read_link("/proc/self/ns/net")?;
-    let host = env_path("NW_PACKAGED_CLAUDE_HOST_NET")?;
-    let raw = std::fs::read_to_string("/proc/self/net/dev")?;
-    let mut interfaces = raw
-        .lines()
-        .skip(2)
-        .filter_map(|line| line.split_once(':').map(|(name, _)| name.trim()));
-    ensure!(
-        current != host && interfaces.next() == Some("lo") && interfaces.next().is_none(),
-        "The named Claude evidence runner has a non-loopback network"
-    );
-    Ok(())
-}
 
 async fn console(command: &mut Command, input: Option<&[u8]>) -> Result<Vec<u8>> {
     timeout(Duration::from_secs(22), async {
@@ -186,117 +154,26 @@ async fn observe_vendor(app: &LocalApp<'_>, private: &Path, token: &str) -> Resu
     }))
 }
 
-async fn await_token(server: &mut Child, token_file: &Path, start_log: &Path) -> Result<String> {
-    timeout(Duration::from_secs(25), async {
-        loop {
-            ensure!(
-                server.try_wait()?.is_none(),
-                "The packaged HTTP controller stopped before credential delivery"
-            );
-            match std::fs::symlink_metadata(token_file) {
-                Ok(_) => {
-                    let ready = String::from_utf8(security::read_private(start_log, 32 * 1024)?)?;
-                    if !ready.lines().any(|line| {
-                        line.contains("Scoped HTTP API/MCP ready; credential omitted")
-                            && line.contains("http://127.0.0.1:1578")
-                    }) {
-                        tokio::time::sleep(Duration::from_millis(50)).await;
-                        continue;
-                    }
-                    let token = String::from_utf8(security::read_private(token_file, 256)?)?;
-                    ensure!(
-                        token.len() == 64 && token.bytes().all(|byte| byte.is_ascii_hexdigit()),
-                        "The bounded packaged HTTP controller token was malformed"
-                    );
-                    return Ok(token);
-                }
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                    tokio::time::sleep(Duration::from_millis(50)).await;
-                }
-                Err(error) => return Err(error.into()),
-            }
-        }
-    })
-    .await
-    .context("The packaged HTTP controller did not deliver a scoped credential")?
-}
-
-async fn stop_controller(app: &LocalApp<'_>, server: &mut Child) -> Result<()> {
-    let pid = server
-        .id()
-        .context("The scoped HTTP controller exited early")?;
-    let status = timeout(
-        Duration::from_secs(4),
-        app.command(Path::new("/usr/bin/kill"))
-            .args(["-INT", "--", &pid.to_string()])
-            .status(),
-    )
-    .await??;
-    ensure!(
-        status.success(),
-        "The scoped HTTP controller could not receive shutdown"
-    );
-    let status = timeout(Duration::from_secs(15), server.wait()).await??;
-    ensure!(
-        status.success(),
-        "The scoped HTTP controller did not release its listener cleanly"
-    );
-    Ok(())
-}
-
 pub(super) async fn run(
     app: &LocalApp<'_>,
     private: &Path,
     fixture: &Path,
     denied: &Path,
     output: &Path,
+    deadline: Instant,
 ) -> Result<(Value, Value)> {
-    let token_file = private.join("Scoped runtime token");
-    let start_log = private.join("Scoped controller startup");
-    security::write_private(&start_log, b"", false)?;
-    let log = std::fs::OpenOptions::new().append(true).open(&start_log)?;
-    let mut server = app
-        .command(app.executable)
-        .arg("--data-dir")
-        .arg(app.root)
-        .args([
-            "serve",
-            "--port",
-            "1578",
-            "--access-profile",
-            super::PROFILE,
-            "--token-file",
-        ])
-        .arg(&token_file)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(log)
-        .spawn()
-        .map_err(|_| anyhow!("The packaged scoped HTTP controller failed to spawn"))?;
-    let result = async {
-        let token = await_token(&mut server, &token_file, &start_log).await?;
-        let named = observe_vendor(app, private, &token).await?;
-        let client = reqwest::Client::builder()
-            .no_proxy()
-            .redirect(reqwest::redirect::Policy::none())
-            .build()?;
-        let transport = StreamableHttpClientTransport::with_client(
-            client,
-            StreamableHttpClientTransportConfig::with_uri(ENDPOINT).auth_header(&token),
-        );
-        let peer = timeout(Duration::from_secs(20), ().serve(transport))
-            .await?
-            .map_err(|_| {
-                anyhow!("The official SDK could not authenticate to the packaged HTTP controller")
-            })?;
+    let http = ScopedHttp::start(app, private, deadline).await?;
+    let result = timeout_at(deadline, async {
+        let named = observe_vendor(app, private, http.token()).await?;
+        let peer = http.connect().await?;
         let observation = first_export(app, &peer, fixture, denied, output).await;
-        timeout(Duration::from_secs(8), peer.cancel())
-            .await?
-            .map_err(|_| anyhow!("The scoped official HTTP SDK session did not close"))?;
-        Ok((observation?, named))
-    }
-    .await;
-    let cleanup = stop_controller(app, &mut server).await;
+        ScopedHttp::close(peer).await?;
+        Ok::<_, anyhow::Error>((observation?, named))
+    })
+    .await
+    .context("The packaged named HTTP journey exceeded its observation deadline")
+    .and_then(std::convert::identity);
+    let cleanup = http.stop(app).await;
     let observation = result?;
     cleanup?;
     Ok(observation)

@@ -250,6 +250,10 @@ async fn cuda_transpose_review(
     engine.validate_plan(&plan).unwrap();
     for pair in [
         ["-filter:v", NativeNvencProfile::CUDA_TRANSPOSE_FILTER],
+        ["-map", "0:0"],
+        ["-v", "repeat+level+info"],
+        ["-reinit_filter:0", "1"],
+        ["-drop_changed:0", "0"],
         ["-c:v", "h264_nvenc"],
         ["-enc_time_base:v", "1/1000"],
         ["-qp", "18"],
@@ -269,6 +273,18 @@ async fn cuda_transpose_review(
     tampered.hash = nw_engine::plan_digest(&tampered).unwrap();
     assert_eq!(
         engine.validate_plan(&tampered).unwrap_err().code,
+        "INVALID_PLAN"
+    );
+    let mut weakened = plan.clone();
+    let observe = weakened
+        .argv_template
+        .iter_mut()
+        .find(|arg| *arg == "repeat+level+info")
+        .unwrap();
+    *observe = "error".into();
+    weakened.hash = nw_engine::plan_digest(&weakened).unwrap();
+    assert_eq!(
+        engine.validate_plan(&weakened).unwrap_err().code,
         "INVALID_PLAN"
     );
     let mut reversed = request.clone();
@@ -327,6 +343,7 @@ async fn hevc_main_review(
     let wire = serde_json::to_value(&settings).unwrap();
     assert_eq!(wire["codec"], "hevc");
     assert_eq!(wire["compute"]["profile"], "hevc_main_nvenc_cqp18");
+    assert_gpu_mp4_refused(&settings);
     let destination = directory.join("required-hevc-main.mkv");
     let plan = engine
         .avc_plan_at(
@@ -575,6 +592,7 @@ async fn hevc_main10_review(
         serde_json::to_value(&settings).unwrap()["compute"]["profile"],
         "hevc_main10_nvenc_cqp18"
     );
+    assert_gpu_mp4_refused(&settings);
     let destination = directory.join("required-hevc-main10.mkv");
     let review = |asset| {
         engine.avc_plan_at(
@@ -637,9 +655,16 @@ async fn hevc_main10_review(
     assert!(!destination.exists());
 }
 
+fn assert_gpu_mp4_refused(settings: &nw_domain::avc_export::Encode) {
+    let mut mp4 = settings.clone();
+    mp4.container = nw_domain::avc_export::Container::Mp4;
+    assert_eq!(mp4.validate().unwrap_err().code, "GPU_PROFILE_UNSUPPORTED");
+}
+
 async fn reopened_owner_retains_gpu_charge(directory: &Path, mut plan: Plan) {
     let root = directory.join("retained-gpu-state");
     let first = Service::open(root.clone(), None).await.unwrap();
+    plan.creator = first.owner().principal;
     plan.required_rights.as_mut().unwrap().data_root = first.store.root_id().to_owned();
     plan.hash = nw_engine::plan_digest(&plan).unwrap();
     let job = Job {
@@ -658,6 +683,10 @@ async fn reopened_owner_retains_gpu_charge(directory: &Path, mut plan: Plan) {
         verification: None,
         error: None,
     };
+    first
+        .store
+        .put(&format!("plan/{}", job.plan.id), &job.plan)
+        .unwrap();
     first.store.put(&format!("job/{}", job.id), &job).unwrap();
     drop(first);
 

@@ -285,8 +285,8 @@ pub(super) async fn journey(parent: &Path) -> Value {
                 .await;
             assert_eq!(rejected["error"]["code"], "SOURCE_CHANGED", "{rejected}");
             assert!(rejected["result"].is_null(), "{rejected}");
-            changed.push(0);
-            std::fs::write(&image, changed).unwrap();
+            assert_eq!(std::fs::read(&image).unwrap(), changed);
+            assert_eq!(nw_platform::files::source_object(&image).unwrap(), object);
             let rejected = cli
                 .mutation(
                     scope,
@@ -296,6 +296,7 @@ pub(super) async fn journey(parent: &Path) -> Value {
                 )
                 .await;
             assert_eq!(rejected["error"]["code"], "SOURCE_CHANGED", "{rejected}");
+            assert!(rejected["receipt_id"].is_null());
             assert!(!stale_output.exists());
         }
         cases.push(json!({"cover":extension,"sha256":digest,"job":job["job_id"],"original_packets_chapters_and_font_preserved":true}));

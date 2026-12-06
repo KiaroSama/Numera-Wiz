@@ -342,6 +342,41 @@ async fn program_delivery_grants(
         "PERMISSION_DENIED"
     );
 
+    let elapsed = Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let clock = elapsed.clone();
+    let started = Instant::now();
+    let mut expiry_transfer = BrowserProgramTransfer {
+        service: service.clone(),
+        context: context.clone(),
+        authority: authority.clone(),
+        receive: tokio::sync::mpsc::channel(1).1,
+        worker: None,
+        cancel: CancellationToken::new(),
+        monitored: false,
+    };
+    let expiry_binding = [7; 32];
+    let mut expiry = expiry_transfer
+        .begin_monitor_with_clock(expiry_binding, CancellationToken::new(), move || {
+            started + Duration::from_millis(clock.load(std::sync::atomic::Ordering::SeqCst))
+        })
+        .unwrap();
+    expiry.delivered().unwrap();
+    service
+        .refresh_program_monitor(expiry.id(), &context, expiry_binding)
+        .unwrap();
+    elapsed.store(3999, std::sync::atomic::Ordering::SeqCst);
+    service
+        .refresh_program_monitor(expiry.id(), &context, expiry_binding)
+        .unwrap();
+    elapsed.store(7999, std::sync::atomic::Ordering::SeqCst);
+    assert_eq!(
+        service
+            .refresh_program_monitor(expiry.id(), &context, expiry_binding)
+            .unwrap_err()
+            .code,
+        "OBJECT_NOT_FOUND"
+    );
+
     let (send, receive) = tokio::sync::mpsc::channel(1);
     let mut transfer = BrowserProgramTransfer {
         service: service.clone(),

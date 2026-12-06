@@ -2,6 +2,7 @@
 
 use super::preparation::{
     ManifestPins, PreparationIdentity, PreparedFamily, authenticate_preparation,
+    component_profile_sha256,
 };
 use super::{
     MIB, REPOSITORY, decimal, digest, env_hash, fields, lifecycle, one, read_file, sha256, text,
@@ -116,13 +117,9 @@ fn inspect_inventory(policy: &Value, document: &Value) -> Result<Inventory> {
 fn verify_qualification_inputs(work: &Path, family: &PreparedFamily) -> Result<()> {
     let target = &family.candidate["owner_target"];
     let profile = digest(target, "profile_sha256")?;
-    let mut component = family.package["component"].clone();
-    ensure!(component.is_object(), "Missing portable component manifest");
-    component.sort_all_objects();
-    let mut component_bytes = serde_json::to_vec(&component)?;
-    component_bytes.push(b'\n');
+    let component = &family.package["component"];
     ensure!(
-        sha256(&component_bytes) == profile,
+        component_profile_sha256(component)? == profile,
         "The actual portable component profile differs"
     );
 
@@ -265,6 +262,13 @@ pub(crate) fn prepare_qualification_plan() -> Result<()> {
 }
 
 pub(super) fn self_check() -> Result<()> {
+    let component = json!({"z":[{"z":1,"a":"فارسی\n‽"}],"a":2});
+    ensure!(
+        component_profile_sha256(&component)?
+            == "c08c4765fb3d70a50aaf4860d470e0232ed1b6ff54cffde792178efc3a06ca48"
+            && component_profile_sha256(&json!([])).is_err(),
+        "The component fingerprint differs from the protected jq profile"
+    );
     // These are inventory controls only. Fixture and recipe bytes are checked by the preflight self-checks.
     let missing = [
         "application_auto_gpu_to_cpu",

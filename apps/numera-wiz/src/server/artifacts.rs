@@ -17,7 +17,7 @@ pub(super) struct DownloadAuthority {
     pub listener_stop: CancellationToken,
 }
 impl DownloadAuthority {
-    fn ensure_running(&self) -> nw_domain::Result<()> {
+    pub(super) fn ensure_running(&self) -> nw_domain::Result<()> {
         if self.owner.stop.is_cancelled() || self.listener_stop.is_cancelled() {
             return Err(DomainError::new(
                 "OWNER_STOPPING",
@@ -45,14 +45,9 @@ impl DownloadAuthority {
         Ok(())
     }
 
-    fn authorize_frame(
-        &self,
-        transfer: &ArtifactTransfer,
-        bytes: Vec<u8>,
-    ) -> nw_domain::Result<AuthorizedFrame> {
+    pub(super) fn frame_grant(&self) -> nw_domain::Result<Option<ArtifactFrameGrant>> {
         self.ensure_running()?;
-        let grant = self
-            .token
+        self.token
             .as_deref()
             .map(|token| {
                 self.owner.service.authenticate_artifact_frame(
@@ -61,7 +56,15 @@ impl DownloadAuthority {
                     &self.context,
                 )
             })
-            .transpose()?;
+            .transpose()
+    }
+
+    fn authorize_frame(
+        &self,
+        transfer: &ArtifactTransfer,
+        bytes: Vec<u8>,
+    ) -> nw_domain::Result<AuthorizedFrame> {
+        let grant = self.frame_grant()?;
         transfer.ensure_current()?;
         Ok(AuthorizedFrame { bytes, grant })
     }

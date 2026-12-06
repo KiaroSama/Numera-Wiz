@@ -157,7 +157,8 @@ fn captured_edge_trim(group: &Group) {
         (tail.clone(), 471.0, Rational::ZERO, amount),
     ] {
         let (command, params) =
-            captured_trim_for_test(&group, &group, gesture, &active_track, rail, x).unwrap();
+            captured_trim_for_test(&group, &group, gesture, &active_track, (rail, rail), x)
+                .unwrap();
         assert_eq!(command, "clips.trim");
         assert_eq!(
             params,
@@ -166,12 +167,27 @@ fn captured_edge_trim(group: &Group) {
     }
     for invalid_x in [304.0, 306.0, 510.0, 920.0] {
         assert!(
-            captured_trim_for_test(&group, &group, head.clone(), &active_track, rail, invalid_x)
-                .is_err()
+            captured_trim_for_test(
+                &group,
+                &group,
+                head.clone(),
+                &active_track,
+                (rail, rail),
+                invalid_x
+            )
+            .is_err()
         );
     }
     assert!(
-        captured_trim_for_test(&group, &group, tail.clone(), &active_track, rail, 509.0).is_err()
+        captured_trim_for_test(
+            &group,
+            &group,
+            tail.clone(),
+            &active_track,
+            (rail, rail),
+            509.0
+        )
+        .is_err()
     );
     let other = group
         .tracks
@@ -179,11 +195,21 @@ fn captured_edge_trim(group: &Group) {
         .iter()
         .find(|track| track.id != clip.track_id)
         .unwrap();
-    assert!(captured_trim_for_test(&group, &group, head.clone(), other, rail, 329.0).is_err());
+    assert!(
+        captured_trim_for_test(&group, &group, head.clone(), other, (rail, rail), 329.0).is_err()
+    );
     let mut stale = group.clone();
     stale.key.snapshot = "another-snapshot".into();
     assert!(
-        captured_trim_for_test(&group, &stale, head.clone(), &active_track, rail, 329.0).is_err()
+        captured_trim_for_test(
+            &group,
+            &stale,
+            head.clone(),
+            &active_track,
+            (rail, rail),
+            329.0
+        )
+        .is_err()
     );
     let mut clipped = group.clone();
     clipped.view.range.start = Rational::new(3, 1).unwrap();
@@ -197,9 +223,60 @@ fn captured_edge_trim(group: &Group) {
         TrimHandles::new(&locked, &clip, end, box_rect, true).at(egui::pos2(305.0, 12.0)),
         None
     );
-    assert!(captured_trim_for_test(&group, &locked, head, &active_track, rail, 329.0).is_err());
+    assert!(
+        captured_trim_for_test(&group, &locked, head, &active_track, (rail, rail), 329.0).is_err()
+    );
+
+    let resized = egui::Rect::from_min_size(rail.min, egui::vec2(900.0, rail.height()));
+    let head = LaneTrim::new(&clip, Edge::Head, rail_fraction(rail, 305.0));
+    assert_eq!(
+        captured_trim_for_test(
+            &group,
+            &group,
+            head.clone(),
+            &active_track,
+            (rail, resized),
+            305.0
+        )
+        .unwrap_err(),
+        "The timeline resized during the drag. Start the drag again."
+    );
 
     let sample_rate = Rational::new(48_000, 1).unwrap();
+    let mut linked = group.clone();
+    let frame_rate = Rational::new(30_000, 1001).unwrap();
+    linked.track.as_mut().unwrap().grid = frame_rate;
+    linked.clip.as_mut().unwrap().link_group_id = Some(clip.id.clone());
+    linked.clip_trim_grids = vec![frame_rate, sample_rate];
+    assert_eq!(
+        captured_trim_for_test(
+            &linked,
+            &linked,
+            head.clone(),
+            &active_track,
+            (rail, rail),
+            309.0
+        )
+        .unwrap_err(),
+        "This trim falls between ticks on a linked track. Use a shared tick to trim."
+    );
+    let (_, together) = captured_trim_for_test(
+        &linked,
+        &linked,
+        head.clone(),
+        &active_track,
+        (rail, rail),
+        322.0,
+    )
+    .unwrap();
+    assert_eq!(together["head"], json!(Rational::new(1001, 6000).unwrap()));
+    linked.clip_trim_grids = vec![frame_rate];
+    let (_, same_grid) =
+        captured_trim_for_test(&linked, &linked, head, &active_track, (rail, rail), 309.0).unwrap();
+    assert_eq!(
+        same_grid["head"],
+        json!(Rational::new(1001, 30_000).unwrap())
+    );
     let fraction = rail_fraction(rail, 495.0) - 1.0 / (48_000.0 * 8.0);
     assert_eq!(
         tail.input(group.view.range, sample_rate, fraction)

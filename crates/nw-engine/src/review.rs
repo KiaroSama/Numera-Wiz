@@ -277,6 +277,12 @@ impl Engine {
                     "Reviewed output parent changed",
                 ));
             }
+            if target.identity.path != required_rights.output_create.path {
+                return Err(DomainError::new(
+                    "TARGET_CHANGED",
+                    "Reviewed replacement must name the output path",
+                ));
+            }
             required_rights.output_create.collision_policy = CollisionPolicy::ReplaceReviewed;
             required_rights.output_create.reviewed_replacement = Some(target);
         }

@@ -3,6 +3,9 @@
 #[path = "painted_capability_clear.rs"]
 pub(super) mod capability_clear;
 
+#[path = "effect_availability.rs"]
+mod effect_availability;
+
 #[path = "painted_discovery/words.rs"]
 mod words;
 
@@ -99,16 +102,22 @@ async fn open_picker(surface: &mut impl Surface, stage: &str) {
     .unwrap_or_else(|_| panic!("Commands workspace did not open in {}", path.display()));
 }
 
-async fn query(surface: &mut impl Surface, command: &str, label: &str) -> (String, Value) {
-    let stage = if command == LIST { "catalog" } else { "schema" };
+pub(super) async fn reviewed_query(
+    surface: &mut impl Surface,
+    stage: &str,
+    command: &str,
+    label: &str,
+    parameters: Option<&Value>,
+    result_budget: Duration,
+) -> (String, Value) {
     open_picker(surface, stage).await;
     surface.replace(command).await;
     press(surface, &format!("{stage}-picker"), label, 25..=260).await;
-    if command == SCHEMA {
+    if let Some(parameters) = parameters {
         let caption = target(surface, "schema-field", "Parameters JSON", 50..=540).await;
         // The code editor begins on the next row under this painted caption.
         surface.click(caption.left + 12, caption.bottom + 17).await;
-        surface.replace(&json!({"id":SAMPLE}).to_string()).await;
+        surface.replace(&parameters.to_string()).await;
     }
     press(
         surface,
@@ -127,11 +136,12 @@ async fn query(surface: &mut impl Surface, command: &str, label: &str) -> (Strin
     .center();
     surface.before_send().await;
     surface.click(send.0, send.1).await;
-    let copy = target(
+    let copy = target_with_budget(
         surface,
         &format!("{stage}-result"),
         "Copy result JSON",
         40..=790,
+        result_budget,
     )
     .await
     .center();
@@ -176,9 +186,25 @@ fn canonical(command: &str, params: Value) -> Value {
 }
 
 pub async fn run(surface: &mut impl Surface, identity: Value, policy_revision: &str) {
-    let (list_id, mut catalog) =
-        query(surface, LIST, "Discover implemented development commands").await;
-    let (schema_id, schema) = query(surface, SCHEMA, "Inspect a command parameter schema").await;
+    let result_budget = Duration::from_secs(20);
+    let (list_id, mut catalog) = reviewed_query(
+        surface,
+        "catalog",
+        LIST,
+        "Discover implemented development commands",
+        None,
+        result_budget,
+    )
+    .await;
+    let (schema_id, schema) = reviewed_query(
+        surface,
+        "schema",
+        SCHEMA,
+        "Inspect a command parameter schema",
+        Some(&json!({"id":SAMPLE})),
+        result_budget,
+    )
+    .await;
     assert_ne!(list_id, schema_id);
     let authorization = catalog
         .as_object_mut()
@@ -188,6 +214,7 @@ pub async fn run(surface: &mut impl Surface, identity: Value, policy_revision: &
     assert_eq!(authorization["schema_version"], 1);
     assert_eq!(authorization["policy_revision"], policy_revision);
     assert_eq!(authorization["actions"].as_array().unwrap().len(), 13);
+    let unavailable_effects = effect_availability::observe(&catalog);
     assert_eq!(catalog, canonical(LIST, json!({})), "Actual GUI catalog");
     assert_eq!(
         schema,
@@ -200,6 +227,7 @@ pub async fn run(surface: &mut impl Surface, identity: Value, policy_revision: &
         "run_id":std::env::var("GITHUB_RUN_ID").ok(),"attempt":std::env::var("GITHUB_RUN_ATTEMPT").ok(),
         "registry_fingerprint":catalog["registry_fingerprint"],
         "catalog_command_count":catalog["commands"].as_array().unwrap().len(),
+        "documented_unavailable_effects":unavailable_effects,
         "static_catalog_sha256":digest(&catalog),"schema_sample_id":SAMPLE,"schema_sample_sha256":digest(&schema),
         "catalog_request_id":list_id,"schema_request_id":schema_id,
         "authorization":{"policy_revision":policy_revision,"sha256":digest(&authorization)},

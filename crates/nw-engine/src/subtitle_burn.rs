@@ -354,6 +354,8 @@ pub(super) fn invocation(plan: &Plan, profile: OutputProfile) -> Result<Vec<Stri
         input..input,
         ["-noautorotate", "-threads", "2"].map(str::to_owned),
     );
+    let clock = crate::preservation::stream_clock(&plan.source.probe, burn.video_stream)?;
+    let encoder_clock = format!("{}/{}", clock.numerator(), clock.denominator());
     let offset = args.len() - 3;
     let mut video = [
         "-filter_threads",
@@ -368,6 +370,8 @@ pub(super) fn invocation(plan: &Plan, profile: OutputProfile) -> Result<Vec<Stri
         "yuv420p",
         "-fps_mode:v",
         "passthrough",
+        "-enc_time_base:v",
+        &encoder_clock,
         "-vf",
         FILTER,
     ]
@@ -383,19 +387,18 @@ pub(super) fn invocation(plan: &Plan, profile: OutputProfile) -> Result<Vec<Stri
 }
 
 pub(super) struct StagedCaption {
-    directory: tempfile::TempDir,
-    retain_for_recovery: bool,
     #[cfg(all(windows, target_arch = "x86_64"))]
     native_paths: Option<std::sync::Arc<files::PinnedCaptionPaths>>,
     subtitle: files::SourceStamp,
     font: files::SourceStamp,
     originals: Vec<files::SourceStamp>,
     filter: String,
+    // Release the native file pins before attempting to remove their directory.
+    directory: tempfile::TempDir,
 }
 impl StagedCaption {
     pub(super) fn retain_on_drop(&mut self, retain: bool) {
-        self.directory
-            .disable_cleanup(retain || self.retain_for_recovery);
+        self.directory.disable_cleanup(retain);
     }
 
     pub fn filter(&self) -> &str {
@@ -520,11 +523,7 @@ impl Engine {
             )?;
             payload.revalidate()?;
             retained_workspace.push(workspace);
-            // The job owns this uniquely created slot through journal-aware cleanup.
-            builder
-                .prefix(GPU_STAGED_CAPTION)
-                .rand_bytes(0)
-                .disable_cleanup(true);
+            builder.prefix(GPU_STAGED_CAPTION).rand_bytes(0);
         } else {
             builder.prefix("caption-input-");
         }
@@ -597,14 +596,13 @@ impl Engine {
         };
         let filter = caption_filter(plan, directory.path())?;
         Ok(StagedCaption {
-            directory,
-            retain_for_recovery: strict,
             #[cfg(all(windows, target_arch = "x86_64"))]
             native_paths,
             originals,
             subtitle,
             font: files::SourceStamp::capture_resolved(&font)?,
             filter,
+            directory,
         })
     }
 }

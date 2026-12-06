@@ -362,6 +362,11 @@ pub(super) async fn drive_invocation(
             .held
             .as_ref()
             .and_then(|input| input.nvenc_diagnostic.clone()),
+        #[cfg(all(windows, target_arch = "x86_64"))]
+        state
+            .held
+            .as_ref()
+            .and_then(|input| input.filter_diagnostic.clone()),
     )));
     state.stderr_started = true;
     if let Some(relays) = state.relays.as_mut() {
@@ -632,7 +637,10 @@ fn probe_settled(state: &CoordinatorState) -> bool {
 #[cfg(test)]
 pub(super) fn preparation_cases() {
     #[cfg(all(windows, target_arch = "x86_64"))]
-    held::nvenc_diagnostics::exercise();
+    {
+        held::nvenc_diagnostics::exercise();
+        held::filter_reconfiguration::exercise();
+    }
     struct Charge(Arc<AtomicUsize>);
     impl SessionCharge for Charge {
         fn mark_uncertain(&mut self) {

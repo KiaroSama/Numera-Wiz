@@ -429,53 +429,83 @@ fn effect_subjects(scope: &Scope) -> Vec<Value> {
         .collect()
 }
 
+struct CaseClaims<'a> {
+    surface: &'a str,
+    platform: &'a str,
+    obligations: BTreeSet<&'a str>,
+}
+
+fn case_claims<'a>(scope: &Scope, case: &'a Value) -> Result<Option<CaseClaims<'a>>> {
+    let Some(ids) = case.get("source_obligations") else {
+        return Ok(None);
+    };
+    let ids = ids
+        .as_array()
+        .context("source_obligations must be an array")?;
+    let key = &case["key"];
+    let subject = super::field(key, "subject_id")?;
+    let semantic = super::field(key, "variant")?;
+    let surface = super::field(key, "surface")?;
+    let platform = super::field(key, "platform")?;
+    let mut seen = BTreeSet::new();
+    for id in ids {
+        let id = id.as_str().context("A source obligation ID must be text")?;
+        ensure!(
+            seen.insert(id),
+            "A case repeats the same source obligation: {id}"
+        );
+        let rule = scope
+            .get(id)
+            .with_context(|| format!("Unknown revision 7 source obligation: {id}"))?;
+        ensure!(
+            route_matches(rule, subject, semantic),
+            "Evidence case uses a different canonical route for source obligation: {id}"
+        );
+        match &rule.effect_outcome {
+            Some(EffectOutcome::Pass) => ensure!(
+                case["required_outcome"] == "pass" && case.get("unavailability").is_none(),
+                "Source obligation requires a working effect: {id}"
+            ),
+            Some(EffectOutcome::Unavailable(boundary)) => ensure!(
+                case["required_outcome"] == "documented_unavailable"
+                    && case["unavailability"]["category"] == "unsupported_semantics"
+                    && case["unavailability"]["boundary"] == boundary.as_str(),
+                "Source obligation requires its exact documented unavailable boundary: {id}"
+            ),
+            None => (),
+        }
+    }
+    Ok(Some(CaseClaims {
+        surface,
+        platform,
+        obligations: seen,
+    }))
+}
+
+pub(super) fn validate_case_claims<'a>(
+    root: &Path,
+    cases: impl IntoIterator<Item = &'a Value>,
+) -> Result<()> {
+    let scope = load(root)?;
+    for case in cases {
+        case_claims(&scope, case)?;
+    }
+    Ok(())
+}
+
 fn verify_claims(scope: &Scope, required: &Value) -> Result<()> {
     let cases = required["cases"]
         .as_array()
         .context("Required evidence cases")?;
     let mut claimed: BTreeMap<&str, Claims<'_>> = BTreeMap::new();
     for case in cases {
-        let Some(ids) = case.get("source_obligations") else {
+        let Some(claims) = case_claims(scope, case)? else {
             continue;
         };
-        let ids = ids
-            .as_array()
-            .context("source_obligations must be an array")?;
-        let key = &case["key"];
-        let subject = super::field(key, "subject_id")?;
-        let semantic = super::field(key, "variant")?;
-        let surface = super::field(key, "surface")?;
-        let platform = super::field(key, "platform")?;
-        let mut seen = BTreeSet::new();
-        for id in ids {
-            let id = id.as_str().context("A source obligation ID must be text")?;
-            ensure!(
-                seen.insert(id),
-                "A case repeats the same source obligation: {id}"
-            );
-            let rule = scope
-                .get(id)
-                .with_context(|| format!("Unknown revision 7 source obligation: {id}"))?;
-            ensure!(
-                route_matches(rule, subject, semantic),
-                "Evidence case uses a different canonical route for source obligation: {id}"
-            );
-            match &rule.effect_outcome {
-                Some(EffectOutcome::Pass) => ensure!(
-                    case["required_outcome"] == "pass" && case.get("unavailability").is_none(),
-                    "Source obligation requires a working effect: {id}"
-                ),
-                Some(EffectOutcome::Unavailable(boundary)) => ensure!(
-                    case["required_outcome"] == "documented_unavailable"
-                        && case["unavailability"]["category"] == "unsupported_semantics"
-                        && case["unavailability"]["boundary"] == boundary.as_str(),
-                    "Source obligation requires its exact documented unavailable boundary: {id}"
-                ),
-                None => (),
-            }
+        for id in claims.obligations {
             let item = claimed.entry(id).or_default();
-            item.surfaces.insert(surface);
-            item.platforms.insert(platform);
+            item.surfaces.insert(claims.surface);
+            item.platforms.insert(claims.platform);
         }
     }
     for (id, rule) in scope {

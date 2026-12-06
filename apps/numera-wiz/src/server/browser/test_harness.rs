@@ -216,6 +216,7 @@ async fn observe_reports(
 }
 pub(super) struct Fixture {
     pub(super) observed_reports: ObservedReports,
+    pub(super) monitor_clock: super::super::program_preview::TestMonitorClock,
     pub(super) owner: Arc<Owner>,
     pub(super) endpoint: String,
     pub(super) root: tempfile::TempDir,
@@ -270,14 +271,19 @@ pub(super) async fn fixture_with_components(variable: &str) -> Fixture {
         pairing: Mutex::new(HashMap::new()),
     });
     let observed_reports = Arc::new(Mutex::new(ObservedState::default()));
-    let routes = super::super::router(owner.clone(), port, public_stop, Some(last_used)).layer(
-        axum::middleware::from_fn_with_state(observed_reports.clone(), observe_reports),
-    );
+    let monitor_clock = super::super::program_preview::TestMonitorClock::default();
+    let routes = super::super::router(owner.clone(), port, public_stop, Some(last_used))
+        .layer(axum::Extension(monitor_clock.clone()))
+        .layer(axum::middleware::from_fn_with_state(
+            observed_reports.clone(),
+            observe_reports,
+        ));
     let task = tokio::spawn(async move {
         axum::serve(listener, routes).await.unwrap();
     });
     Fixture {
         observed_reports,
+        monitor_clock,
         owner,
         endpoint: format!("http://127.0.0.1:{port}"),
         root,

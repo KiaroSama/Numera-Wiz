@@ -44,7 +44,7 @@ pub(super) async fn caption_burn(parent: &Path) -> Value {
             ("bt709", "bt709", "yuv420p")
         };
         let filter = format!(
-            "setsar=4/3,format={pixel_format},setparams=range=limited:color_primaries={primaries}:color_trc={transfer}:colorspace={matrix}"
+            r"settb=1/1000,setpts=PTS+if(eq(N\,1)\,7\,0),setsar=4/3,format={pixel_format},setparams=range=limited:color_primaries={primaries}:color_trc={transfer}:colorspace={matrix}"
         );
         let args = [
             "-v",
@@ -77,6 +77,10 @@ pub(super) async fn caption_burn(parent: &Path) -> Value {
             &filter,
             "-c:v",
             "ffv1",
+            "-fps_mode:v",
+            "passthrough",
+            "-enc_time_base:v",
+            "1/1000",
             "-pix_fmt",
             pixel_format,
             "-color_range",
@@ -148,6 +152,13 @@ pub(super) async fn caption_burn(parent: &Path) -> Value {
             .await;
         assert_eq!(code, 0, "{typed}");
         assert_eq!(typed["result"]["hash"], review["hash"]);
+        assert!(
+            review["argv_template"]
+                .as_array()
+                .unwrap()
+                .windows(2)
+                .any(|pair| { pair[0] == "-enc_time_base:v" && pair[1] == "1/1000" })
+        );
         assert_eq!(
             review["subtitle_burn"]["font_sha256"]
                 .as_str()
@@ -182,6 +193,15 @@ pub(super) async fn caption_burn(parent: &Path) -> Value {
         assert_eq!(probe["streams"][2]["codec_name"], "pcm_s16le");
         let original_packets = packets(&components, &input).await;
         let burned_packets = packets(&components, &output).await;
+        let video_pts = |packets: &[Value]| {
+            packets
+                .iter()
+                .map(|packet| packet["pts"].as_i64().unwrap())
+                .collect::<Vec<_>>()
+        };
+        let original_pts = video_pts(&original_packets[&0]);
+        assert_eq!(&original_pts[..4], &[0, 132, 250, 375]);
+        assert_eq!(video_pts(&burned_packets[&0]), original_pts);
         for (input_index, output_index) in [(2, 1), (1, 2)] {
             let expected: Vec<_> = original_packets[&input_index]
                 .iter()
@@ -195,17 +215,18 @@ pub(super) async fn caption_burn(parent: &Path) -> Value {
         }
         let frame = caption_frame(&components, &output, "0.500").await;
         assert_eq!(frame.len(), 96 * 64 * 3);
-        let original = caption_frame(&components, &input, "0.500").await;
-        assert_ne!(frame, original);
-        if !hdr {
-            assert_eq!(
-                caption_frame(&components, &output, "0").await,
-                caption_frame(&components, &input, "0").await
-            );
-            assert_eq!(
-                caption_frame(&components, &output, "1.500").await,
-                caption_frame(&components, &input, "1.500").await
-            );
+        let reference = if hdr {
+            let reference = directory.join(format!("tone-map-only-{transfer}.mkv"));
+            render_tone_map_reference(&components, &input, &reference, transfer).await;
+            reference
+        } else {
+            input.clone()
+        };
+        assert_ne!(frame, caption_frame(&components, &reference, "0.500").await);
+        for time in ["0", "1.500"] {
+            let inactive = caption_frame(&components, &output, time).await;
+            assert_eq!(inactive.len(), 96 * 64 * 3);
+            assert_eq!(inactive, caption_frame(&components, &reference, time).await);
         }
         cases.push(
             json!({"job":job["job_id"],"source_transfer":transfer,"correct_sdr_tags":true,
@@ -297,4 +318,61 @@ pub(super) async fn caption_burn(parent: &Path) -> Value {
     );
     h264::exercise(parent, &components, &cli, &scope).await;
     json!(cases)
+}
+
+async fn render_tone_map_reference(
+    components: &Path,
+    source: &Path,
+    output: &Path,
+    transfer: &str,
+) {
+    let filter = format!(
+        concat!(
+            "zscale=matrixin=bt2020nc:transferin={}:primariesin=bt2020:rangein=limited:",
+            "matrix=gbr:primaries=bt2020:range=full:transfer=linear:npl=100,format=gbrpf32le,",
+            "zscale=matrixin=0:transferin=linear:primariesin=bt2020:matrix=0:transfer=linear:primaries=bt709,",
+            "tonemap=mobius:param=0.3:desat=2:peak=10,",
+            "zscale=matrixin=0:transferin=linear:primariesin=bt709:transfer=bt709:matrix=bt709:primaries=bt709:range=limited,",
+            "format=yuv420p"
+        ),
+        transfer
+    );
+    let args = [
+        "-v",
+        "error",
+        "-xerror",
+        "-filter_threads",
+        "1",
+        "-i",
+        source.to_str().unwrap(),
+        "-map",
+        "0:v:0",
+        "-vf",
+        &filter,
+        "-c:v",
+        "ffv1",
+        "-fps_mode:v",
+        "passthrough",
+        "-enc_time_base:v",
+        "1/1000",
+        "-color_range",
+        "tv",
+        "-colorspace",
+        "bt709",
+        "-color_primaries",
+        "bt709",
+        "-color_trc",
+        "bt709",
+        output.to_str().unwrap(),
+    ]
+    .map(str::to_owned);
+    nw_platform::process::run(
+        &components.join("ffmpeg"),
+        &args,
+        Duration::from_secs(30),
+        4096,
+        CancellationToken::new(),
+    )
+    .await
+    .unwrap();
 }

@@ -53,6 +53,54 @@ impl NativeProjects<'_> {
             })
             .collect()
     }
+    async fn projection_completions(&self, reads: usize, absent: Option<usize>) -> Vec<Value> {
+        let started = Instant::now();
+        loop {
+            let completed: Vec<_> = self
+                .events()
+                .into_iter()
+                .map(|event| event["fields"].clone())
+                .filter(|fields| {
+                    fields["message"] == "command.completed"
+                        && matches!(
+                            fields["command"].as_str(),
+                            Some("projects.inspect" | "sequences.inspect")
+                        )
+                })
+                .collect();
+            for (index, fields) in completed.iter().enumerate() {
+                let missing = absent == Some(index);
+                assert_eq!(fields["ok"], !missing, "Native projection {index} status");
+                assert_eq!(
+                    fields["code"],
+                    if missing { "OBJECT_NOT_FOUND" } else { "OK" }
+                );
+                assert_eq!(fields["receipt_id"], "");
+            }
+            if completed.len() >= reads {
+                assert_eq!(
+                    completed.len(),
+                    reads,
+                    "Unexpected extra UI projection request"
+                );
+                let unique: std::collections::BTreeSet<_> = completed
+                    .iter()
+                    .map(|fields| fields["request_id"].as_str().unwrap())
+                    .collect();
+                assert_eq!(unique.len(), reads, "Repeated UI projection completion");
+                return completed;
+            }
+            if started.elapsed() >= Duration::from_secs(10) {
+                self.timeout_image().await;
+                panic!(
+                    "Native project load completed {} of {reads} canonical reads",
+                    completed.len()
+                );
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    }
+
     async fn timeout_image(&self) {
         screenshot(
             self.window,
@@ -276,40 +324,50 @@ impl project_workbench::Driver for NativeProjects<'_> {
         }
     }
     async fn loaded(&mut self, reads: usize) {
-        let started = Instant::now();
-        loop {
-            let completed: std::collections::BTreeSet<_> = self
-                .events()
-                .into_iter()
-                .filter(|event| {
-                    event["fields"]["message"] == "command.completed"
-                        && matches!(
-                            event["fields"]["command"].as_str(),
-                            Some("projects.inspect" | "sequences.inspect")
-                        )
-                })
-                .map(|event| event["fields"]["request_id"].as_str().unwrap().to_owned())
-                .collect();
-            if completed.len() >= reads {
-                assert_eq!(
-                    completed.len(),
-                    reads,
-                    "Unexpected extra UI projection request"
-                );
-                return;
-            }
-            if started.elapsed() >= Duration::from_secs(10) {
-                self.timeout_image().await;
-                panic!(
-                    "Native project load completed {} of {reads} canonical reads",
-                    completed.len()
-                );
-            }
-            tokio::time::sleep(Duration::from_millis(100)).await;
-        }
+        self.projection_completions(reads, None).await;
     }
-    async fn loaded_after_redo(&mut self, _: &project_workbench::Observation, _: &str) {
-        self.loaded(8).await;
+    async fn loaded_after_redo(&mut self, edit: &project_workbench::Observation, clip: &str) {
+        // This single-track view loads summary, bin, sequence, tracks, selected track,
+        // viewport and then the selected clip. Only the clip may be missing, followed
+        // by the successful summary reread. The browser fixture additionally has wire data.
+        let commands = [
+            "projects.inspect",
+            "projects.inspect",
+            "sequences.inspect",
+            "sequences.inspect",
+            "projects.inspect",
+            "sequences.inspect",
+            "projects.inspect",
+            "projects.inspect",
+        ];
+        assert_eq!(edit.code, "OK");
+        assert!(edit.receipt.is_some());
+        let (session, sequence) = edit.request_id.rsplit_once('-').unwrap();
+        let mut previous: u64 = sequence.parse().unwrap();
+        let projections = self.projection_completions(commands.len(), Some(6)).await;
+        for (fields, command) in projections.iter().zip(commands) {
+            assert_eq!(fields["command"], command);
+            let (actual_session, number) = fields["request_id"]
+                .as_str()
+                .unwrap()
+                .rsplit_once('-')
+                .unwrap();
+            assert_eq!(actual_session, session);
+            let number: u64 = number.parse().unwrap();
+            assert!(number > previous);
+            previous = number;
+        }
+        let missing = project_workbench::request(
+            "projects.inspect",
+            json!({"projection":"entity","entity_id":clip,"revision":edit.revision.as_deref().unwrap(),
+                "include_adjacent":true,"limit":128}),
+            Some(edit.project.as_deref().unwrap()),
+        );
+        let expected_id = missing.request_id.clone();
+        let response = self.request(missing, false).await;
+        assert_eq!(response.request_id, expected_id);
+        assert!(!response.ok && response.receipt_id.is_none() && response.result.is_none());
+        assert_eq!(response.error.unwrap().code, "OBJECT_NOT_FOUND");
     }
     async fn no_cleanup_submission(&mut self, barrier: &project_workbench::Observation) {
         let events = self.events();

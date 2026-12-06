@@ -11,10 +11,12 @@ use nw_domain::{
 };
 use serde_json::{Value, json};
 use std::{env, path::Path};
+use uuid::Uuid;
 
 pub(super) const REPORT: &str = "owner-application-cpu-reference-observation.json";
 const FRAME_BYTES: u64 = (policy::WIDTH * policy::HEIGHT * 3 / 2) as u64;
 const STANDALONE_RECORDING_WINDOW_SECONDS: u64 = 60;
+const AUTHENTICATED_CPU_RECORDING_WINDOW_SECONDS: u64 = 12 * 60;
 
 fn clock(value: &Value) -> Result<()> {
     ensure!(
@@ -270,6 +272,7 @@ pub(super) fn optional_import(
     work: &Path,
     origin: &Origin,
     preflight: &Value,
+    invocation: Option<Uuid>,
     refusal: Option<&ReviewedRefusal>,
 ) -> Result<Option<Value>> {
     if env::var("OWNER_CPU_REFERENCE_SHA256")
@@ -284,7 +287,7 @@ pub(super) fn optional_import(
         work,
         preflight,
         &expected,
-        recording_window(refusal, &expected),
+        authenticated_recording_window(invocation, recording_window(refusal, &expected)),
     )?;
     let (candidate, _, candidate_sha) =
         read_json(&work.join("candidate/candidate-manifest.json"), super::MIB)?;
@@ -327,6 +330,10 @@ pub(super) fn recording_window(refusal: Option<&ReviewedRefusal>, expected: &str
     refusal
         .and_then(|verified| verified.cpu_recording_window(expected))
         .unwrap_or(STANDALONE_RECORDING_WINDOW_SECONDS)
+}
+
+pub(super) fn authenticated_recording_window(invocation: Option<Uuid>, legacy: u64) -> u64 {
+    invocation.map_or(legacy, |_| AUTHENTICATED_CPU_RECORDING_WINDOW_SECONDS)
 }
 
 pub(super) fn self_check() -> Result<()> {

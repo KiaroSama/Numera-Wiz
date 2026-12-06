@@ -50,6 +50,9 @@ pub(super) async fn diagnostics<R: AsyncRead + Unpin>(
     #[cfg(all(windows, target_arch = "x86_64"))] receipt: Option<
         Arc<held::nvenc_diagnostics::Receipt>,
     >,
+    #[cfg(all(windows, target_arch = "x86_64"))] filter_receipt: Option<
+        Arc<held::filter_reconfiguration::Receipt>,
+    >,
 ) -> Result<(Vec<u8>, u64)> {
     let mut buffer = [0; 8192];
     let mut tail = std::collections::VecDeque::with_capacity(4096);
@@ -58,6 +61,10 @@ pub(super) async fn diagnostics<R: AsyncRead + Unpin>(
     let mut scan = receipt
         .as_ref()
         .map(|_| held::nvenc_diagnostics::Scan::default());
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    let mut filter_scan = filter_receipt
+        .as_ref()
+        .map(|_| held::filter_reconfiguration::Scan::default());
     loop {
         let count = reader
             .read(&mut buffer)
@@ -70,6 +77,10 @@ pub(super) async fn diagnostics<R: AsyncRead + Unpin>(
             {
                 receipt.record(failure);
             }
+            #[cfg(all(windows, target_arch = "x86_64"))]
+            if let (Some(scan), Some(receipt)) = (filter_scan, filter_receipt) {
+                receipt.close(scan);
+            }
             return Ok((tail.into_iter().collect(), total));
         }
         total = total
@@ -78,6 +89,10 @@ pub(super) async fn diagnostics<R: AsyncRead + Unpin>(
         shared.diagnostic_bytes.store(total, Ordering::Release);
         #[cfg(all(windows, target_arch = "x86_64"))]
         if let Some(scan) = &mut scan {
+            scan.feed(&buffer[..count]);
+        }
+        #[cfg(all(windows, target_arch = "x86_64"))]
+        if let Some(scan) = &mut filter_scan {
             scan.feed(&buffer[..count]);
         }
         for byte in &buffer[..count] {

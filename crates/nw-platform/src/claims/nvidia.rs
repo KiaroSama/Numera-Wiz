@@ -3,6 +3,7 @@ mod acquisition;
 #[cfg(test)]
 mod cancellation_fixture;
 mod cleanup;
+mod marker;
 mod preparation;
 use crate::{
     files::{DirectoryStamp, SourceStamp},
@@ -22,7 +23,6 @@ use nw_domain::{
     preview::nvdec,
     projects::validate_id,
 };
-use sha2::{Digest, Sha256};
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -31,7 +31,6 @@ use std::{
 use tokio_util::sync::CancellationToken;
 
 const MAX_RECORD_BYTES: u64 = 4096;
-const MARKER_REMOVAL_ATTEMPTS: usize = 4;
 
 pub struct NvidiaReservationIdentity {
     pub root_id: String,
@@ -369,49 +368,6 @@ impl NvidiaReservation {
             .map(drop)
             .map_err(marker_cleanup_failed)
     }
-
-    fn remove_verified_marker(self) -> Result<Scope> {
-        self.remove_marker_with(crate::generation_restoration::remove_windows)
-    }
-
-    fn remove_marker_with(
-        self,
-        mut remove: impl FnMut(&Path, &nw_domain::records::NativeObjectIdentity, &str) -> Result<()>,
-    ) -> Result<Scope> {
-        let digest = hex::encode(Sha256::digest(&self.record));
-        for attempt in 1..=MARKER_REMOVAL_ATTEMPTS {
-            self.recheck_marker()?;
-            let object = self.stamp.object_identity().map_err(uncertain)?;
-            self.directory.revalidate().map_err(uncertain)?;
-            match remove(&self.marker, &object, &digest) {
-                Ok(()) => break,
-                Err(cause) if attempt == MARKER_REMOVAL_ATTEMPTS => return Err(uncertain(cause)),
-                Err(_) => std::thread::sleep(std::time::Duration::from_millis(25)),
-            }
-        }
-        // Windows can defer deletion until this retained marker handle closes.
-        drop(self.stamp);
-        self.directory.revalidate().map_err(uncertain)?;
-        match self.marker.symlink_metadata() {
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(self.scope),
-            Err(error) => Err(uncertain(error)),
-            Ok(_) => Err(uncertain(
-                "NVIDIA reservation marker remains after verified deletion",
-            )),
-        }
-    }
-
-    fn recheck_marker(&self) -> Result<()> {
-        self.directory.revalidate().map_err(uncertain)?;
-        self.stamp.revalidate().map_err(uncertain)?;
-        if security::read_private(&self.marker, MAX_RECORD_BYTES).map_err(uncertain)? != self.record
-        {
-            return Err(uncertain(
-                "NVIDIA reservation record changed before removal",
-            ));
-        }
-        self.stamp.revalidate().map_err(uncertain)
-    }
 }
 
 fn marker_cleanup_failed(cause: DomainError) -> DomainError {
@@ -634,6 +590,7 @@ pub(crate) fn reservation_cases(device: &str) {
     );
     acquisition::exercise_cleanup_start_failure(&temp, identity(root_b), &token);
     exercise_marker_retry(&temp, identity(root_b), &token);
+    marker::exercise_deferred_marker_retry(&temp, || identity(root_b), &token);
     exercise_native_closure(&temp, identity(root_b), &token);
     exercise_active_cancellation(&temp, identity(root_b), &token);
     exercise_settled_failure(&temp, || identity(root_b), identity(root_a), &token);

@@ -155,7 +155,7 @@ pub(super) fn project_family_result_schemas_are_published_and_self_contained() {
                 _ => keys.extend(["items", "next_cursor", "total_count", "count_accuracy"]),
             }
             if id == "projects.inspect" && projection == "entity" {
-                fields_with_optional(root, branch, &keys, &["adjacent_clips"]);
+                fields_with_optional(root, branch, &keys, &["adjacent_clips", "trim_grids"]);
                 fields(
                     root,
                     &branch["properties"]["adjacent_clips"],

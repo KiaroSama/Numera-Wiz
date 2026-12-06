@@ -576,6 +576,7 @@ pub(super) async fn run(
     require_succeeded(cli, &replace_job).await;
     let replacement_probe = fixture::probe(&media.bin, &replacement_output).await;
     assert!(replacement_probe["format"]["tags"]["title"].is_null());
+    assert_eq!(replacement_probe["streams"].as_array().unwrap().len(), 3);
     assert_eq!(
         replacement_probe["streams"][2]["tags"]["title"],
         "Alternate mix"
@@ -610,48 +611,40 @@ pub(super) async fn run(
     assert_eq!(packets(&media.bin, &strip_output).await, *original_packets);
 
     let normalize_source = media.directory.path().join("different-loudness.mkv");
-    let mut sampled = [
-        "-hide_banner",
-        "-nostdin",
-        "-v",
-        "error",
-        "-f",
-        "lavfi",
-        "-i",
+    let mut sampled = ["-hide_banner", "-nostdin", "-v", "error"]
+        .map(str::to_owned)
+        .to_vec();
+    for input in [
         "testsrc2=size=64x48:rate=4:duration=5",
-        "-f",
-        "lavfi",
-        "-i",
         "sine=frequency=440:sample_rate=48000:duration=5",
-        "-f",
-        "lavfi",
-        "-i",
         "sine=frequency=950:sample_rate=48000:duration=5",
-        "-f",
-        "lavfi",
-        "-i",
         "sine=frequency=650:sample_rate=48000:duration=5",
-        "-filter_complex",
-        "[2:a]volume=0.1[quiet]",
-        "-map",
-        "0:v",
-        "-map",
-        "1:a",
-        "-map",
-        "[quiet]",
-        "-map",
-        "3:a",
-        "-c:v",
-        "ffv1",
-        "-c:a",
-        "pcm_s16le",
-        "-write_crc32",
-        "0",
-        "-f",
-        "matroska",
-    ]
-    .map(str::to_owned)
-    .to_vec();
+    ] {
+        sampled.extend(["-f", "lavfi", "-i", input].map(str::to_owned));
+    }
+    sampled.extend(
+        [
+            "-filter_complex",
+            "[2:a]volume=0.1[quiet]",
+            "-map",
+            "0:v",
+            "-map",
+            "1:a",
+            "-map",
+            "[quiet]",
+            "-map",
+            "3:a",
+            "-c:v",
+            "ffv1",
+            "-c:a",
+            "pcm_s16le",
+            "-write_crc32",
+            "0",
+            "-f",
+            "matroska",
+        ]
+        .map(str::to_owned),
+    );
     sampled.push(normalize_source.to_str().unwrap().into());
     nw_platform::process::run(
         &media.bin.join("ffmpeg"),
@@ -662,24 +655,38 @@ pub(super) async fn run(
     )
     .await
     .unwrap();
-    // Author an earlier writer version in this CRC-free Matroska fixture.
+    let writer = |probe: Value| {
+        let tags = probe["format"]["tags"].as_object().unwrap();
+        let (_, tag) = tags
+            .iter()
+            .find(|(key, _)| key.eq_ignore_ascii_case("encoder"))
+            .unwrap();
+        tag.as_str().unwrap().to_owned()
+    };
+    let generated = writer(fixture::probe(&media.bin, &normalize_source).await);
+    assert!(generated.starts_with("Lavf") && generated.len() < 127);
+    let mut expected_encoder = generated.clone();
+    let digit = expected_encoder.pop().unwrap();
+    assert!(digit.is_ascii_digit());
+    expected_encoder.push(if digit == '0' { '1' } else { '0' });
     let mut source_bytes = std::fs::read(&normalize_source).unwrap();
-    let expected_encoder = "Lavf61.7.100";
-    for id in [
-        b"\x4d\x80\x8cLavf63.1.102".as_slice(),
-        b"\x45\xa3\x87ENCODER\x44\x87\x8cLavf63.1.102",
-    ] {
+    let length = [0x80 | u8::try_from(generated.len()).unwrap()];
+    for field in [b"\x4d\x80".as_slice(), b"\x45\xa3\x87ENCODER\x44\x87"] {
+        let needle = [field, &length, generated.as_bytes()].concat();
         let mut hits = source_bytes
-            .windows(id.len())
+            .windows(needle.len())
             .enumerate()
-            .filter(|(_, value)| *value == id);
+            .filter(|(_, value)| *value == needle.as_slice());
         let (start, _) = hits.next().unwrap();
         assert!(hits.next().is_none());
-        let end = start + id.len();
-        source_bytes[end - expected_encoder.len()..end]
-            .copy_from_slice(expected_encoder.as_bytes());
+        let end = start + needle.len();
+        source_bytes[end - generated.len()..end].copy_from_slice(expected_encoder.as_bytes());
     }
     std::fs::write(&normalize_source, source_bytes).unwrap();
+    assert_eq!(
+        writer(fixture::probe(&media.bin, &normalize_source).await),
+        expected_encoder
+    );
     let audio = call!(
         stdio,
         "assets.register",
@@ -722,15 +729,10 @@ pub(super) async fn run(
         json!({"replay_scope":http_scope,"idempotency_key":"verified-independent-normalization"})
     );
     require_succeeded(cli, &normalized_job).await;
-    let normalized_probe = fixture::probe(&media.bin, &normalize_output).await;
-    let global_writer = normalized_probe["format"]["tags"]
-        .as_object()
-        .unwrap()
-        .iter()
-        .find(|(key, _)| key.eq_ignore_ascii_case("encoder"))
-        .unwrap()
-        .1;
-    assert_eq!(global_writer.as_str(), Some(expected_encoder));
+    assert_eq!(
+        writer(fixture::probe(&media.bin, &normalize_output).await),
+        expected_encoder
+    );
     let input_packets = packets(&media.bin, &normalize_source).await;
     let output_packets = packets(&media.bin, &normalize_output).await;
     assert_eq!(input_packets[&0], output_packets[&0]);

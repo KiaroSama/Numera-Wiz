@@ -221,7 +221,13 @@ async fn restart_from(phase: JobState, mutate: fn(&mut Job), expected_state: Job
     let payload = directory.join("payload.mkv");
     std::fs::create_dir(&directory).unwrap();
     std::fs::write(&payload, b"retained staged bytes").unwrap();
-    std::fs::write(&output, b"existing destination").unwrap();
+    let exercise_fence = phase == JobState::Publishing && expected_state == JobState::Succeeded;
+    let expected_output: &[u8] = if exercise_fence {
+        b"retained staged bytes"
+    } else {
+        std::fs::write(&output, b"existing destination").unwrap();
+        b"existing destination"
+    };
     let staging = StagingIntent {
         job_id: id.clone(),
         directory: files::path_text(&directory).unwrap(),
@@ -310,17 +316,30 @@ async fn restart_from(phase: JobState, mutate: fn(&mut Job), expected_state: Job
     let publication = (phase == JobState::Publishing).then(|| {
         let output = Path::new(&fixture.plan.output);
         let proof = directory.join("publication-proof.mkv");
-        std::fs::hard_link(output, &proof).unwrap();
+        let verified = if exercise_fence {
+            payload.as_path()
+        } else {
+            output
+        };
+        std::fs::hard_link(verified, &proof).unwrap();
+        let mut identity = files::identity(verified, &CancellationToken::new()).unwrap();
+        identity.path.clone_from(&fixture.plan.output);
         let publication = Publication {
             read_purpose_version: 0,
             job_id: id.clone(),
             proof: files::path_text(&proof).unwrap(),
             output: fixture.plan.output.clone(),
-            identity: files::identity(output, &CancellationToken::new()).unwrap(),
+            identity,
             verified: "Frozen publication journal fixture".into(),
             published: false,
         };
-        service.store.put(&publication_key, &publication).unwrap();
+        if exercise_fence {
+            verify_file_time_fence(&service, &key, &mut fixture, &publication);
+            std::fs::hard_link(&proof, output).unwrap();
+        }
+        if !exercise_fence || !cfg!(all(windows, target_arch = "x86_64")) {
+            service.store.put(&publication_key, &publication).unwrap();
+        }
         publication
     });
     drop(service);
@@ -336,14 +355,11 @@ async fn restart_from(phase: JobState, mutate: fn(&mut Job), expected_state: Job
     assert_eq!(recovered.artifact.is_some(), succeeded);
     assert_eq!(recovered.verification.is_some(), succeeded);
     assert_eq!(std::fs::read(&payload).unwrap(), b"retained staged bytes");
-    assert_eq!(std::fs::read(&output).unwrap(), b"existing destination");
+    assert_eq!(std::fs::read(&output).unwrap(), expected_output);
     let retained: Option<Publication> = restarted.store.get(&publication_key).unwrap();
     if let Some(mut original) = publication {
         let retained = retained.unwrap();
-        assert_eq!(
-            std::fs::read(&retained.proof).unwrap(),
-            b"existing destination"
-        );
+        assert_eq!(std::fs::read(&retained.proof).unwrap(), expected_output);
         original.published = succeeded;
         assert_eq!(value(&retained).unwrap(), value(&original).unwrap());
     } else {
@@ -373,6 +389,75 @@ async fn restart_from(phase: JobState, mutate: fn(&mut Job), expected_state: Job
         assert_eq!(recovered.error.unwrap().code, "CANCELLED");
     } else {
         assert_eq!(recovered.error.unwrap().code, "OWNER_INTERRUPTED");
+    }
+}
+
+fn verify_file_time_fence(
+    service: &Service,
+    key: &str,
+    fixture: &mut Job,
+    publication: &Publication,
+) {
+    use nw_domain::file_times::FileTimePlan;
+
+    let policy = fixture.plan.file_times.as_ref().unwrap();
+    assert_eq!(*policy, FileTimePlan::PreserveBestEffort);
+    let payload = &fixture.owned_staging.as_ref().unwrap().payload;
+    let stage: Vec<_> = nw_engine::expected_file_time_stage(policy, payload)
+        .unwrap()
+        .unwrap()
+        .into();
+    let mut verifying = fixture.clone();
+    verifying.state = JobState::Verifying;
+    for (index, replacement) in [(1, "different-payload.mkv"), (2, r#"{"mode":"new"}"#)] {
+        let mut wrong = stage.clone();
+        wrong[index] = replacement.into();
+        verifying.prepared_stages.push(wrong);
+        assert_eq!(
+            service
+                .require_settled_nvidia_encode(&verifying)
+                .unwrap_err()
+                .code,
+            "GPU_RESERVATION_UNCERTAIN"
+        );
+        let _ = verifying.prepared_stages.pop();
+    }
+    let mut duplicate = verifying.clone();
+    duplicate
+        .prepared_stages
+        .extend([stage.clone(), stage.clone()]);
+    assert_eq!(
+        service
+            .require_settled_nvidia_encode(&duplicate)
+            .unwrap_err()
+            .code,
+        "GPU_RESERVATION_UNCERTAIN"
+    );
+    let mut extra_probe = verifying.clone();
+    let probe = cpu_probe(&extra_probe);
+    extra_probe.prepared_stages.extend([stage.clone(), probe]);
+    assert_eq!(
+        service
+            .require_settled_nvidia_encode(&extra_probe)
+            .unwrap_err()
+            .code,
+        "GPU_RESERVATION_UNCERTAIN"
+    );
+
+    if cfg!(all(windows, target_arch = "x86_64")) {
+        service.store.put(key, &verifying).unwrap();
+        service
+            .execution_event(&fixture.id, ExecutionEvent::Prepared(stage))
+            .unwrap();
+        service
+            .execution_event(&fixture.id, ExecutionEvent::Fence(publication.clone()))
+            .unwrap();
+        *fixture = service.store.inspect_job(&fixture.id).unwrap();
+        assert_eq!(fixture.state, JobState::Publishing);
+    } else {
+        fixture.prepared_stages.push(stage);
+        service.require_settled_nvidia_encode(fixture).unwrap();
+        service.store.put(key, fixture).unwrap();
     }
 }
 

@@ -517,6 +517,8 @@ pub(super) async fn run(client: &reqwest::Client, base: &str, route: &str, evide
         reqwest::StatusCode::UNAUTHORIZED
     );
     use super::super::program_preview::TEST_MONITOR_DECISION;
+    // Keep this display lease current between the edit and the stale-revision HEAD.
+    let fixed_monitor_time = fixture.monitor_clock.freeze();
     for refresh in 1..=2 {
         let current = client
             .head(&monitor_url)
@@ -574,6 +576,7 @@ pub(super) async fn run(client: &reqwest::Client, base: &str, route: &str, evide
         removed.headers()[TEST_MONITOR_DECISION].to_str().unwrap(),
         "OBJECT_NOT_FOUND"
     );
+    drop(fixed_monitor_time);
     let stale = client
         .get(live_program)
         .bearer_auth(bearer)

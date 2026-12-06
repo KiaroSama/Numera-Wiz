@@ -166,11 +166,13 @@ impl Service {
                 let runtime = tokio::runtime::Handle::current();
                 let engine = self.engine()?;
                 let (pixels, graph) = if foreground.uses_generated_alpha_effect() {
-                    runtime.block_on(engine.generated_alpha_monitor_rgba(
-                        foreground,
-                        background,
-                        capture.settings.frame_rate,
-                        cancel.clone(),
+                    runtime.block_on(self.with_dispatch_launch_admission(
+                        engine.generated_alpha_monitor_rgba(
+                            foreground,
+                            background,
+                            capture.settings.frame_rate,
+                            cancel.clone(),
+                        ),
                     ))?
                 } else {
                     let (Some(rgb), Some(alpha)) =
@@ -181,12 +183,14 @@ impl Service {
                             "Missing the validated solid source-over frame",
                         ));
                     };
-                    runtime.block_on(engine.source_over_monitor_rgba(
-                        background,
-                        rgb,
-                        alpha,
-                        self.root.join("runtime").join("timeline-monitor"),
-                        cancel.clone(),
+                    runtime.block_on(self.with_dispatch_launch_admission(
+                        engine.source_over_monitor_rgba(
+                            background,
+                            rgb,
+                            alpha,
+                            self.root.join("runtime").join("timeline-monitor"),
+                            cancel.clone(),
+                        ),
                     ))?
                 };
                 composition_graph = graph;
@@ -214,13 +218,13 @@ impl Service {
                         source.stamp.try_clone_file()?,
                     )?;
                     let (pixels, sampled_pts) = tokio::runtime::Handle::current().block_on(
-                        self.engine()?.preview_bound_frame(
+                        self.with_dispatch_launch_admission(self.engine()?.preview_bound_frame(
                             &source.asset,
                             held,
                             &binding,
                             clip.source_range.start,
                             cancel.clone(),
-                        ),
+                        )),
                     )?;
                     if !matches!(output, FrameOutput::Rgba) {
                         original_source_pts = Some(sampled_pts);
@@ -253,12 +257,14 @@ impl Service {
         let (pixels, effect_graph) = if let Some(clip) = occurrence
             && !clip.picture_effects.is_empty()
         {
-            tokio::runtime::Handle::current().block_on(self.engine()?.effect_monitor_rgba(
-                pixels,
-                &clip.picture_effects,
-                clip.editor_source_time(clip.source_range.start)?,
-                self.root.join("runtime").join("timeline-monitor"),
-                cancel.clone(),
+            tokio::runtime::Handle::current().block_on(self.with_dispatch_launch_admission(
+                self.engine()?.effect_monitor_rgba(
+                    pixels,
+                    &clip.picture_effects,
+                    clip.editor_source_time(clip.source_range.start)?,
+                    self.root.join("runtime").join("timeline-monitor"),
+                    cancel.clone(),
+                ),
             ))?
         } else {
             (pixels, composition_graph)
@@ -272,19 +278,14 @@ impl Service {
             let (bytes, graph_sha256, monitor_rgba_sha256, statistics) = match output {
                 FrameOutput::Rgba => unreachable!("RGBA output does not launch an encoder"),
                 FrameOutput::Png => {
-                    let png = runtime.block_on(engine.encode_monitor_png(
-                        pixels,
-                        scratch,
-                        cancel.clone(),
+                    let png = runtime.block_on(self.with_dispatch_launch_admission(
+                        engine.encode_monitor_png(pixels, scratch, cancel.clone()),
                     ))?;
                     (png.bytes, png.graph_sha256, None, None)
                 }
                 FrameOutput::Scope(kind) => {
-                    let scope = runtime.block_on(engine.monitor_scope(
-                        pixels,
-                        kind,
-                        scratch,
-                        cancel.clone(),
+                    let scope = runtime.block_on(self.with_dispatch_launch_admission(
+                        engine.monitor_scope(pixels, kind, scratch, cancel.clone()),
                     ))?;
                     (
                         scope.rgba,
@@ -294,10 +295,8 @@ impl Service {
                     )
                 }
                 FrameOutput::Statistics => {
-                    let measured = runtime.block_on(engine.monitor_signal_statistics(
-                        pixels,
-                        scratch,
-                        cancel.clone(),
+                    let measured = runtime.block_on(self.with_dispatch_launch_admission(
+                        engine.monitor_signal_statistics(pixels, scratch, cancel.clone()),
                     ))?;
                     (
                         Vec::new(),

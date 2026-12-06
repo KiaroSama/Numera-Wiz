@@ -253,6 +253,13 @@ pub(super) fn invocation(
     filters.extend([upload.into(), "hwupload".into()]);
 
     let mut args = lower_remux(&plan.source, &plan.resolution, output_profile)?;
+    if transpose {
+        let level = args
+            .windows(2)
+            .position(|pair| pair == ["-v", "error"])
+            .ok_or_else(unavailable_gpu_route)?;
+        args[level + 1] = "repeat+level+info".into();
+    }
     let input = args
         .iter()
         .position(|flag| flag == "-i")
@@ -282,15 +289,20 @@ pub(super) fn invocation(
     ]
     .map(str::to_owned)
     .to_vec();
-    if caption_filter.is_some() {
+    if transpose || caption_filter.is_some() {
         source_args.extend([
             format!("-reinit_filter:{}", settings.video_stream),
-            "0".into(),
+            if transpose { "1" } else { "0" }.into(),
         ]);
     }
     source_args.extend([
         format!("-drop_changed:{}", settings.video_stream),
-        if caption_filter.is_some() { "0" } else { "1" }.into(),
+        if transpose || caption_filter.is_some() {
+            "0"
+        } else {
+            "1"
+        }
+        .into(),
         format!("-c:{}", settings.video_stream),
         if av1.is_some() {
             "libdav1d"

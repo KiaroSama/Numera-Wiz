@@ -114,6 +114,36 @@ impl LaneTrim {
             })
     }
 
+    pub(super) fn input_for_group(
+        &self,
+        group: &Group,
+        rate: Rational,
+        released: f64,
+    ) -> Result<TrimInput, String> {
+        if group.clip_trim_unavailable
+            || (group.clip_trim_grids.is_empty()
+                && group
+                    .clip
+                    .as_ref()
+                    .is_some_and(|clip| clip.link_group_id.is_some()))
+        {
+            return Err("The linked track grids are unavailable. Refresh before trimming.".into());
+        }
+        let input = self.input(group.view.range, rate, released)?;
+        let amount = input.head.max(input.tail);
+        if group
+            .clip_trim_grids
+            .iter()
+            .any(|grid| grid_tick(amount, *grid).is_err())
+        {
+            return Err(
+                "This trim falls between ticks on a linked track. Use a shared tick to trim."
+                    .into(),
+            );
+        }
+        Ok(input)
+    }
+
     pub(in crate::projects) fn input(
         &self,
         range: TimeRange,

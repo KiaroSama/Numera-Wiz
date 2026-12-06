@@ -16,7 +16,6 @@ use uuid::Uuid;
 
 pub(super) const RECEIPT: &str = "owner-packaged-desktop-cpu-observation-receipt.json";
 const REVIEWED_DIGEST: &str = "OWNER_DESKTOP_CPU_OBSERVATION_SHA256";
-const AUTHENTICATED_CPU_RECORDING_WINDOW_SECONDS: u64 = 12 * 60;
 
 struct PrivateMember {
     stamp: SourceStamp,
@@ -167,9 +166,10 @@ pub(super) fn verify_pair(
     );
     validate_window(&window)?;
     // The harness writes the CPU report after the required GPU refusal check.
-    let recording_window = preflight_invocation.map_or(legacy_cpu_recording_window, |_| {
-        AUTHENTICATED_CPU_RECORDING_WINDOW_SECONDS
-    });
+    let recording_window = cpu_reference::authenticated_recording_window(
+        preflight_invocation,
+        legacy_cpu_recording_window,
+    );
     cpu_reference::validate_reviewed_report(&cpu, preflight, recording_window)?;
     Ok(VerifiedPair {
         manifest,

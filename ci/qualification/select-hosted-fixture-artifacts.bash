@@ -123,7 +123,7 @@ case "$scope" in
         test "$browser_job" != "$wasm_job"
         first=$(select_fixture browser-match-frame "numera-browser-forward-match-frame-$attempt" \
             "$browser_job" "$browser_upload" 1048576)
-        second=$(select_fixture embedded-web embedded-web "$wasm_job" "$wasm_upload" 8388608)
+        second=$(select_fixture embedded-web "$(fixture_archive_name embedded-web)" "$wasm_job" "$wasm_upload" 8388608)
         first_output=browser_id
         second_output=wasm_id
         ;;
@@ -134,7 +134,7 @@ case "$scope" in
         read -r _ test_end <<< "$(upload_interval "$job" "$tested")"
         read -r upload_start _ <<< "$(upload_interval "$job" "$upload")"
         [[ -n "$test_end" && -n "$upload_start" && ( "$test_end" < "$upload_start" || "$test_end" == "$upload_start" ) ]]
-        receipt=$(select_fixture owner-capability-cache owner-media-evidence-linux "$job" "$upload" 2097152)
+        receipt=$(select_fixture owner-capability-cache "$(fixture_archive_name owner-media-evidence-linux)" "$job" "$upload" 2097152)
         artifact=$(jq -er '.artifact_id | select(test("^[1-9][0-9]{0,19}$"))' <<< "$receipt")
         jq -n --arg source "$GITHUB_SHA" --arg candidate "$candidate" --arg run "$run" --argjson attempt "$attempt" \
             --arg tested "$tested" --arg upload "$upload" --argjson receipt "$receipt" '

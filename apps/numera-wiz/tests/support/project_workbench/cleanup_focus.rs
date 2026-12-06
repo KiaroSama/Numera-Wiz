@@ -110,6 +110,25 @@ fn project_isolation<D: Driver>(driver: &D, checkpoint: &str, owner: Value) -> V
         "screenshot":driver.screenshot_path(checkpoint).file_name().unwrap(), "owner":owner})
 }
 
+pub(super) async fn project_catalog_shortcut<D: Driver>(driver: &mut D) {
+    // The heading is outside the name editor and does not activate a control.
+    let heading = painted(driver, "projects-focus-away", "Projects", [2, 35, 270, 69]).await;
+    driver.click(heading.0, heading.1).await;
+    driver.mark().await;
+    driver.key(Key::CtrlEnter).await;
+    driver.screenshot("projects-cleanup-isolation").await;
+
+    // Keep the chord watermark through a new acknowledged request on the same UI slot.
+    let create = painted(
+        driver,
+        "projects-create-after-chord",
+        "Create project",
+        [395, 89, 530, 126],
+    )
+    .await;
+    driver.click(create.0, create.1).await;
+}
+
 pub(super) async fn catalog_isolation<D: Driver>(
     driver: &mut D,
     created: &Observation,
@@ -133,7 +152,7 @@ pub(super) async fn source_picker_barrier<D: Driver>(
     let refreshed = driver.observed("assets.list").await;
     assert_eq!(refreshed.code, "OK");
     match shortcut_jobs {
-        Some(jobs) => Some(cleanup_focus::settled(driver, "assets.list", &refreshed, jobs).await),
+        Some(jobs) => Some(settled(driver, "assets.list", &refreshed, jobs).await),
         None => None,
     }
 }

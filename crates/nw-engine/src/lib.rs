@@ -54,7 +54,7 @@ use nw_platform::files::{self, io_error};
 use publication::{
     OutputDestination, PublicationStaging, VerifiedOutput, prepare_owned_staging, publish_output,
 };
-pub use publication::{output_parent_stamp, revalidate_plan_output};
+pub use publication::{expected_file_time_stage, output_parent_stamp, revalidate_plan_output};
 use std::{future::Future, path::PathBuf, pin::Pin, sync::Arc};
 pub use subtitle_burn::expected_native_encode_argv;
 use tokio_util::sync::CancellationToken;

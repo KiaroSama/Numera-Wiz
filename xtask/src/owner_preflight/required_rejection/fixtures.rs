@@ -198,6 +198,15 @@ fn check_cpu_recording_windows(
                 "CPU recording used the wrong authenticated window at epoch {epoch}"
             );
         }
+        let authenticated = cpu_reference::authenticated_recording_window(
+            Some(uuid::Uuid::from_u128(1)),
+            cpu_reference::recording_window(None, &expected),
+        );
+        ensure!(
+            cpu_reference::validate_reviewed_report(&cpu, preflight, authenticated).is_ok()
+                == paired,
+            "Standalone v2 CPU timing differs from its authenticated window at epoch {epoch}"
+        );
         ensure!(
             validate_report(&refusal, preflight, planned, &cpu).is_ok() == paired,
             "The paired CPU and strict refusal disagree at epoch {epoch}"

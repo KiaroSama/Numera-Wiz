@@ -158,6 +158,19 @@ fn gpu_preparation(fields: &Value, args: &[String]) -> bool {
         })
 }
 
+fn observed_stage(fields: &Value) -> Option<Vec<String>> {
+    assert_ne!(
+        fields["message"], "stage.prepared.private",
+        "Unexpected private preparation in the CPU-only capability window"
+    );
+    if fields["message"] != "stage.prepared" {
+        return None;
+    }
+    let args: Vec<String> = serde_json::from_str(fields["argv"].as_str().unwrap()).unwrap();
+    assert!(!gpu_preparation(fields, &args));
+    Some(args)
+}
+
 fn digest(path: &Path) -> String {
     nw_platform::files::identity(path, &CancellationToken::new())
         .unwrap()
@@ -260,6 +273,18 @@ impl LogBoundary {
             .as_str()
             .unwrap()
             .to_owned();
+        // The caller has not submitted its explicit device query. Check the
+        // whole window, including the default and namespace refusal checkpoints.
+        let bytes = log(cli);
+        let window = bytes.strip_prefix(self.prefix.as_slice()).unwrap();
+        for line in window
+            .split(|byte| *byte == b'\n')
+            .filter(|line| !line.is_empty())
+        {
+            let row: Value = serde_json::from_slice(line).unwrap();
+            let _ = observed_stage(&row["fields"]);
+        }
+        assert_eq!(loss_counters(cli).await, self.loss_counters);
         Reviewed {
             plan,
             unrelated,
@@ -287,10 +312,7 @@ impl LogBoundary {
                     if completion(fields, request_id) {
                         return (software, prepared);
                     }
-                    if fields["message"] == "stage.prepared" {
-                        let args: Vec<String> =
-                            serde_json::from_str(fields["argv"].as_str().unwrap()).unwrap();
-                        assert!(!gpu_preparation(fields, &args));
+                    if let Some(args) = observed_stage(fields) {
                         prepared += 1;
                         software += usize::from(codec(&args, "ffv1"));
                     }

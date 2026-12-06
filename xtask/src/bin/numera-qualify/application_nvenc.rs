@@ -73,6 +73,17 @@ pub(super) struct Reviewed {
 }
 
 impl Route<'_> {
+    pub(super) async fn record_caption(
+        &self,
+        prerequisite: Observation,
+        bundle: &Value,
+        inputs: &Value,
+        family: &Value,
+    ) -> Result<()> {
+        crate::decode::caption_parity::record_owner(self, prerequisite, bundle, inputs, family)
+            .await
+    }
+
     pub(super) async fn observe(
         &self,
         prerequisite: Observation,

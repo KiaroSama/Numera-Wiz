@@ -8,10 +8,11 @@ on:
 permissions:
   contents: read
 concurrency:
-  # Deduplicate retries of the same source without cancelling another commit's builds.
-  group: ci-${{ github.event.pull_request.head.sha || github.sha }}
+  # Keep release-eligible push checks independent of PR and manual events.
+  group: ci-${{ github.event_name }}-${{ github.event.pull_request.head.sha || github.sha }}
   cancel-in-progress: true
 env:
+  CARGO_INCREMENTAL: '0'
   # PR events expose the synthetic merge SHA as GITHUB_SHA; all products use this head.
   NW_SOURCE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
 jobs:
@@ -30,7 +31,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: resolved-dependencies
+          name: ${{ github.run_attempt == '1' && 'resolved-dependencies' || format('resolved-dependencies-{0}', github.run_attempt) }}
           path: Cargo.lock
       - name: Enforce the committed lockfile
         run: git diff --exit-code -- Cargo.lock
@@ -40,7 +41,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: security-scan-resolved-dependencies
+          name: ${{ github.run_attempt == '1' && 'security-scan-resolved-dependencies' || format('security-scan-resolved-dependencies-{0}', github.run_attempt) }}
           path: xtask/security-scan/Cargo.lock
           if-no-files-found: error
       - name: Enforce the tracked isolated security lockfile and exact resolution
@@ -53,7 +54,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: schema-validator-resolved-dependencies
+          name: ${{ github.run_attempt == '1' && 'schema-validator-resolved-dependencies' || format('schema-validator-resolved-dependencies-{0}', github.run_attempt) }}
           path: xtask/schema-validator/Cargo.lock
           if-no-files-found: error
       - name: Enforce the tracked isolated schema validator lockfile and exact resolution
@@ -92,7 +93,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: source-formatting
+          name: ${{ github.run_attempt == '1' && 'source-formatting' || format('source-formatting-{0}', github.run_attempt) }}
           path: formatting.patch
       - name: Render the owner command with validation pins
         id: owner-command
@@ -116,6 +117,8 @@ jobs:
             throw 'The rendered owner command does not match its validation pins.'
           }
   web:
+    outputs:
+      namespace_artifact_id: ${{ steps.web-namespace.outputs.artifact-id }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -138,9 +141,10 @@ jobs:
       - name: Build same-source shared browser application
         run: cargo run --locked -p xtask -- build-web
       - name: Save immutable web namespace and provenance
+        id: web-namespace
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: embedded-web
+          name: ${{ github.run_attempt == '1' && 'embedded-web' || format('embedded-web-{0}', github.run_attempt) }}
           path: target/web-ui/
           if-no-files-found: error
   browser:
@@ -165,22 +169,25 @@ jobs:
           ref: ${{ env.NW_SOURCE_SHA }}
           persist-credentials: false
       - name: Download the same-run WebAssembly namespace
+        if: ${{ !cancelled() && needs.web.outputs.namespace_artifact_id != '' }}
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: embedded-web
+          artifact-ids: ${{ needs.web.outputs.namespace_artifact_id }}
           path: target/web-ui
           digest-mismatch: error
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: ${{ !cancelled() && needs.media.outputs.fixture_artifact_id != '' }}
         with:
-          name: ffmpeg-development-fixture-profile-linux
+          artifact-ids: ${{ needs.media.outputs.fixture_artifact_id }}
           path: target
       - name: Restore executable component permissions
         run: chmod +x target/fixture-components/bin/ffmpeg target/fixture-components/bin/ffprobe
       - name: Install selected Rust toolchain
         run: rustup toolchain install 1.100.1 --profile minimal
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: ${{ !cancelled() && needs.media.outputs.component_artifact_id != '' }}
         with:
-          name: linux-x64-ffmpeg-component
+          artifact-ids: ${{ needs.media.outputs.component_artifact_id }}
           path: target/qualified-linux-component
       - name: Authenticate the same-source browser playback component
         run: cargo run --locked -p xtask -- prepare-browser-preview-components
@@ -265,12 +272,14 @@ jobs:
           ref: ${{ env.NW_SOURCE_SHA }}
           persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: ${{ !cancelled() && needs.checks.outputs.linux_development_artifact_id != '' }}
         with:
-          name: numera-wiz-development-ubuntu-24.04
+          artifact-ids: ${{ needs.checks.outputs.linux_development_artifact_id }}
           path: target/native-app
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: ${{ !cancelled() && needs.media.outputs.fixture_artifact_id != '' }}
         with:
-          name: ffmpeg-development-fixture-profile-linux
+          artifact-ids: ${{ needs.media.outputs.fixture_artifact_id }}
           path: target
       - name: Prepare identified executable artifacts
         run: chmod +x target/native-app/numera-wiz target/fixture-components/bin/ffmpeg target/fixture-components/bin/ffprobe
@@ -328,8 +337,11 @@ jobs:
           gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$NW_PACKAGED_QUICKSTART_UPLOAD_ID" |
             jq -e --arg id "$NW_PACKAGED_QUICKSTART_UPLOAD_ID" \
               --arg digest "sha256:$NW_PACKAGED_QUICKSTART_UPLOAD_SHA256" \
-              --arg run "$GITHUB_RUN_ID" --arg source "$NW_SOURCE_SHA" '
-                (.id | tostring) == $id and .name == "numera-wiz-portable-linux-x64"
+              --arg run "$GITHUB_RUN_ID" --arg source "$NW_SOURCE_SHA" \
+              --arg attempt "$NW_PACKAGED_QUICKSTART_PRODUCER_ATTEMPT" '
+                (if $attempt == "1" then "numera-wiz-portable-linux-x64"
+                 else "numera-wiz-portable-linux-x64-" + $attempt end) as $name
+                | (.id | tostring) == $id and .name == $name
                 and .expired == false and .digest == $digest
                 and (.workflow_run.id | tostring) == $run and .workflow_run.head_sha == $source
               ' >/dev/null
@@ -404,20 +416,21 @@ jobs:
         if: ${{ !cancelled() && (steps.native-portable-journey.outcome == 'success' || steps.native-portable-journey.outcome == 'failure') }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: native-portable-ui-evidence-linux-x64
+          name: ${{ github.run_attempt == '1' && 'native-portable-ui-evidence-linux-x64' || format('native-portable-ui-evidence-linux-x64-{0}', github.run_attempt) }}
           path: target/native-portable-evidence/
           if-no-files-found: warn
-      - name: Verify exact-main packaged named Claude Code HTTP and scoped SDK media
-        id: packaged-claude-http
+      - name: Verify exact-main packaged scoped HTTP and CLI continuity
+        id: packaged-http-continuity
         if: ${{ !cancelled() && github.repository == 'KiaroSama/Numera-Wiz' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.native-portable-journey.outcome == 'success' }}
         env:
+          NW_PACKAGED_HTTP_CASE: continuity
           PACKAGE_TRIAL: ${{ steps.native-portable-journey.outputs.trial }}
           PACKAGE_ARCHIVE: ${{ steps.native-portable-journey.outputs.archive }}
           NW_PACKAGED_QUICKSTART_UPLOAD_ID: ${{ needs.media.outputs.portable_artifact_id }}
           NW_PACKAGED_QUICKSTART_UPLOAD_SHA256: ${{ needs.media.outputs.portable_artifact_digest }}
           NW_PACKAGED_QUICKSTART_PRODUCER_ATTEMPT: ${{ needs.media.outputs.portable_producer_attempt }}
         shell: bash
-        run: |
+        run: &packaged_http_case |
           set -euo pipefail
           umask 077
           [[ "$GITHUB_ACTIONS" == true && "$GITHUB_REPOSITORY" == KiaroSama/Numera-Wiz &&
@@ -428,7 +441,15 @@ jobs:
           [[ "$trial" == "$RUNNER_TEMP"/numera-native-ui.* && -d "$trial" && -O "$trial" &&
              "$(realpath -e -- "$trial")" == "$trial" &&
              "$archive" == "$RUNNER_TEMP"/numera-portable-native/* && -f "$archive" && ! -L "$archive" ]]
-          trap 'rm -rf -- "$trial"' EXIT
+          [[ "$NW_PACKAGED_HTTP_CASE" == continuity || "$NW_PACKAGED_HTTP_CASE" == named ]]
+          case_dir=$(mktemp -d "$trial/http-$NW_PACKAGED_HTTP_CASE.XXXXXXXX")
+          cleanup_http_case() {
+            rm -rf -- "$case_dir"
+            if [[ "$NW_PACKAGED_HTTP_CASE" == named ]]; then
+              rm -rf -- "$trial"
+            fi
+          }
+          trap cleanup_http_case EXIT
           [[ "$(id -u)" -gt 0 && "$(id -g)" -gt 0 ]]
           host_network=$(readlink /proc/self/ns/net)
           sudo -n /usr/bin/unshare --net --fork --kill-child -- /usr/bin/true
@@ -436,34 +457,49 @@ jobs:
           archive_identity=$(jq -er '.application_archive.sha256' "$trial/package.json")
           test "$(stat -c '%s' -- "$archive")" = "$(jq -er '.application_archive.bytes' "$trial/package.json")"
           printf '%s  %s\n' "$archive_identity" "$archive" | sha256sum --check --status
-          config=integrations/claude-http/mcp.json
-          manual=docs/agents/CLAUDE-HTTP.md
-          tar --extract --gzip --to-stdout --file "$archive" -- "./$config" | head -c 4097 > "$trial/claude-config.json"
-          tar --extract --gzip --to-stdout --file "$archive" -- "./$manual" | head -c 32769 > "$trial/claude-manual.md"
-          test "$(stat -c '%s' -- "$trial/claude-config.json")" -le 4096
-          test "$(stat -c '%s' -- "$trial/claude-manual.md")" -le 32768
-          cmp -s -- "$config" "$trial/claude-config.json"
-          cmp -s -- "$manual" "$trial/claude-manual.md"
-          chmod 0400 -- "$trial/claude-config.json" "$trial/claude-manual.md"
+          if [[ "$NW_PACKAGED_HTTP_CASE" == named ]]; then
+            config=integrations/claude-http/mcp.json
+            manual=docs/agents/CLAUDE-HTTP.md
+            tar --extract --gzip --to-stdout --file "$archive" -- "./$config" | head -c 4097 > "$case_dir/claude-config.json"
+            tar --extract --gzip --to-stdout --file "$archive" -- "./$manual" | head -c 32769 > "$case_dir/claude-manual.md"
+            test "$(stat -c '%s' -- "$case_dir/claude-config.json")" -le 4096
+            test "$(stat -c '%s' -- "$case_dir/claude-manual.md")" -le 32768
+            cmp -s -- "$config" "$case_dir/claude-config.json"
+            cmp -s -- "$manual" "$case_dir/claude-manual.md"
+            chmod 0400 -- "$case_dir/claude-config.json" "$case_dir/claude-manual.md"
 
-          vendor_size=428306920
-          vendor_sha=e102f5752019657477a0f39f9c8eed2bab7bf99e6adbbe4be10f939a8990e282
-          curl --fail --silent --show-error --proto '=https' --max-time 120 --max-filesize "$vendor_size" \
-            --output "$trial/bin/claude" \
-            https://storage.googleapis.com/claude-code-dist-86c565f3-f756-42ad-8dfa-d59b1c096819/claude-code-releases/2.1.337/linux-x64/claude
-          test "$(stat -c '%s' -- "$trial/bin/claude")" = "$vendor_size"
-          printf '%s  %s\n' "$vendor_sha" "$trial/bin/claude" | sha256sum --check --status
-          chmod 0500 -- "$trial/bin/claude"
+            vendor_size=428306920
+            vendor_sha=e102f5752019657477a0f39f9c8eed2bab7bf99e6adbbe4be10f939a8990e282
+            curl --fail --silent --show-error --proto '=https' --max-time 120 --max-filesize "$vendor_size" \
+              --output "$case_dir/claude" \
+              https://storage.googleapis.com/claude-code-dist-86c565f3-f756-42ad-8dfa-d59b1c096819/claude-code-releases/2.1.337/linux-x64/claude
+            test "$(stat -c '%s' -- "$case_dir/claude")" = "$vendor_size"
+            printf '%s  %s\n' "$vendor_sha" "$case_dir/claude" | sha256sum --check --status
+            chmod 0500 -- "$case_dir/claude"
 
-          cargo test --locked --offline -p numera-wiz --test native_ui --no-run --message-format=json > "$trial/harness.jsonl"
+            case_inputs=(
+              "NW_PACKAGED_CLAUDE_EXE=$case_dir/claude"
+              "NW_PACKAGED_CLAUDE_CONFIG=$case_dir/claude-config.json"
+              "NW_PACKAGED_CLAUDE_MANUAL=$case_dir/claude-manual.md"
+            )
+            evidence="$GITHUB_WORKSPACE/target/packaged-claude-http-evidence"
+            receipt_name=packaged-claude-http.json
+          else
+            fixture_ffmpeg="$GITHUB_WORKSPACE/target/fixture-components/bin/ffmpeg"
+            [[ -x "$fixture_ffmpeg" && -f "$fixture_ffmpeg" && ! -L "$fixture_ffmpeg" ]]
+            case_inputs=("NW_PACKAGED_HTTP_FIXTURE_FFMPEG=$fixture_ffmpeg")
+            evidence="$GITHUB_WORKSPACE/target/packaged-http-continuity-evidence"
+            receipt_name=packaged-http-continuity.json
+          fi
+
+          cargo test --locked --offline -p numera-wiz --test native_ui --no-run --message-format=json > "$case_dir/harness.jsonl"
           harness=$(jq -esr '
             [.[] | select(.reason == "compiler-artifact" and .target.name == "native_ui"
                 and (.target.kind | index("test")) and .executable != null) | .executable]
             | if length == 1 then .[0] else error("Exact compiled native harness missing") end
-          ' "$trial/harness.jsonl")
+          ' "$case_dir/harness.jsonl")
           [[ "$harness" == "$GITHUB_WORKSPACE"/target/* && -x "$harness" && ! -L "$harness" ]]
-          mkdir -m 0700 -- "$trial/home" "$trial/temp"
-          evidence="$GITHUB_WORKSPACE/target/packaged-claude-http-evidence"
+          mkdir -m 0700 -- "$case_dir/home" "$case_dir/temp"
           mkdir -m 0700 -- "$evidence"
           sudo -n /usr/bin/unshare --net --fork --kill-child -- /usr/bin/bash -euc '
             /usr/sbin/ip link set dev lo up
@@ -472,7 +508,7 @@ jobs:
             shift 3
             exec /usr/bin/setpriv --reuid "$uid" --regid "$gid" --clear-groups --no-new-privs -- /usr/bin/env -i "$@"
           ' _ "$host_network" "$(id -u)" "$(id -g)" \
-            HOME="$trial/home" TMPDIR="$trial/temp" PATH=/usr/bin:/bin LANG=C.UTF-8 \
+            HOME="$case_dir/home" TMPDIR="$case_dir/temp" PATH=/usr/bin:/bin LANG=C.UTF-8 \
             GITHUB_ACTIONS=true GITHUB_REPOSITORY="$GITHUB_REPOSITORY" GITHUB_EVENT_NAME="$GITHUB_EVENT_NAME" \
             GITHUB_REF="$GITHUB_REF" GITHUB_SHA="$GITHUB_SHA" GITHUB_RUN_ID="$GITHUB_RUN_ID" GITHUB_RUN_ATTEMPT="$GITHUB_RUN_ATTEMPT" \
             NW_SOURCE_SHA="$NW_SOURCE_SHA" NW_NATIVE_EVIDENCE_DIR="$evidence" NW_DESKTOP_EXE="$trial/bin/numera-wiz" \
@@ -481,12 +517,32 @@ jobs:
             NW_PACKAGED_QUICKSTART_PRODUCER_ATTEMPT="$NW_PACKAGED_QUICKSTART_PRODUCER_ATTEMPT" \
             NW_PACKAGED_QUICKSTART_UPLOAD_ID="$NW_PACKAGED_QUICKSTART_UPLOAD_ID" \
             NW_PACKAGED_QUICKSTART_UPLOAD_SHA256="${NW_PACKAGED_QUICKSTART_UPLOAD_SHA256#sha256:}" \
-            NW_PACKAGED_CLAUDE_EXE="$trial/bin/claude" NW_PACKAGED_CLAUDE_HOST_NET="$host_network" \
-            NW_PACKAGED_CLAUDE_CONFIG="$trial/claude-config.json" NW_PACKAGED_CLAUDE_MANUAL="$trial/claude-manual.md" \
+            NW_PACKAGED_HTTP_CASE="$NW_PACKAGED_HTTP_CASE" NW_PACKAGED_HTTP_HOST_NET="$host_network" \
+            "${case_inputs[@]}" \
             "$harness" --ignored --exact native_window_imports_real_media_through_the_human_controls --nocapture
-          test -s "$evidence/packaged-claude-http.json"
+          test -s "$evidence/$receipt_name"
+      - name: Retain the actual exact-main packaged HTTP continuity receipt
+        if: ${{ !cancelled() && steps.packaged-http-continuity.outcome == 'success' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: numera-packaged-http-continuity-linux-x64-${{ github.run_attempt }}
+          path: target/packaged-http-continuity-evidence/packaged-http-continuity.json
+          if-no-files-found: error
+          retention-days: 30
+      - name: Verify exact-main packaged named Claude Code HTTP and scoped SDK media
+        id: packaged-claude-http
+        if: ${{ !cancelled() && github.repository == 'KiaroSama/Numera-Wiz' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.native-portable-journey.outcome == 'success' }}
+        env:
+          NW_PACKAGED_HTTP_CASE: named
+          PACKAGE_TRIAL: ${{ steps.native-portable-journey.outputs.trial }}
+          PACKAGE_ARCHIVE: ${{ steps.native-portable-journey.outputs.archive }}
+          NW_PACKAGED_QUICKSTART_UPLOAD_ID: ${{ needs.media.outputs.portable_artifact_id }}
+          NW_PACKAGED_QUICKSTART_UPLOAD_SHA256: ${{ needs.media.outputs.portable_artifact_digest }}
+          NW_PACKAGED_QUICKSTART_PRODUCER_ATTEMPT: ${{ needs.media.outputs.portable_producer_attempt }}
+        shell: bash
+        run: *packaged_http_case
       - name: Retain the actual exact-main packaged Claude HTTP receipt
-        if: ${{ success() && steps.packaged-claude-http.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.packaged-claude-http.outcome == 'success' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: numera-packaged-claude-http-linux-x64-${{ github.run_attempt }}
@@ -496,6 +552,7 @@ jobs:
   checks:
     needs: web
     outputs:
+      linux_development_artifact_id: ${{ matrix.os == 'ubuntu-24.04' && steps.native-development.outputs.artifact-id || '' }}
       discovery_artifact_id: ${{ steps.discovery-receipt.outputs.artifact-id }}
       discovery_attempt: ${{ steps.discovery-receipt.outcome == 'success' && github.run_attempt || '' }}
     if: ${{ !cancelled() }}
@@ -546,10 +603,11 @@ jobs:
         if: runner.os == 'Linux'
         run: cargo run --locked -p xtask -- ci-linux-dependencies desktop
       - name: Load matching immutable UI namespace
+        if: ${{ !cancelled() && needs.web.outputs.namespace_artifact_id != '' }}
         id: web-assets
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: embedded-web
+          artifact-ids: ${{ needs.web.outputs.namespace_artifact_id }}
           path: target/web-ui
       - name: Build the native desktop application
         id: native-build
@@ -566,14 +624,15 @@ jobs:
         if: ${{ !cancelled() && steps.native-build.outcome == 'failure' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: native-build-${{ matrix.os }}
+          name: ${{ github.run_attempt == '1' && format('native-build-{0}', matrix.os) || format('native-build-{0}-{1}', matrix.os, github.run_attempt) }}
           path: target/native-build.log
           if-no-files-found: error
       - name: Save exact native executables for the existing UI harness
+        id: native-development
         if: ${{ !cancelled() && steps.native-build.outcome == 'success' && steps.web-assets.outcome == 'success' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: numera-wiz-development-${{ matrix.os }}
+          name: ${{ github.run_attempt == '1' && format('numera-wiz-development-{0}', matrix.os) || format('numera-wiz-development-{0}-{1}', matrix.os, github.run_attempt) }}
           path: |
             target/debug/numera-wiz
             target/debug/numera-wiz.exe
@@ -589,7 +648,7 @@ jobs:
         if: ${{ !cancelled() && steps.native-package.outcome == 'success' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: numera-wiz-development-package-${{ matrix.os }}
+          name: ${{ github.run_attempt == '1' && format('numera-wiz-development-package-{0}', matrix.os) || format('numera-wiz-development-package-{0}-{1}', matrix.os, github.run_attempt) }}
           path: target/development-packages/
           if-no-files-found: error
           compression-level: 0
@@ -635,7 +694,7 @@ jobs:
         if: ${{ !cancelled() && (steps.platform-unix.outcome == 'failure' || steps.platform-windows.outcome == 'failure') }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: platform-regressions-${{ matrix.os }}
+          name: ${{ github.run_attempt == '1' && format('platform-regressions-{0}', matrix.os) || format('platform-regressions-{0}-{1}', matrix.os, github.run_attempt) }}
           path: target/platform-regressions.log
           if-no-files-found: error
       - name: Build the locked independent schema validator and retain provenance
@@ -659,7 +718,7 @@ jobs:
         if: ${{ !cancelled() && steps.service-regressions.outcome == 'failure' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: service-regressions-${{ matrix.os }}
+          name: ${{ github.run_attempt == '1' && format('service-regressions-{0}', matrix.os) || format('service-regressions-{0}-{1}', matrix.os, github.run_attempt) }}
           path: target/service-regressions.log
           if-no-files-found: error
       - name: Compile and run ordinary regressions
@@ -689,7 +748,7 @@ jobs:
         if: ${{ !cancelled() && (steps.workspace-regressions.outcome == 'failure' || steps.workspace-lint.outcome == 'failure') }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: workspace-regressions-${{ matrix.os }}
+          name: ${{ github.run_attempt == '1' && format('workspace-regressions-{0}', matrix.os) || format('workspace-regressions-{0}-{1}', matrix.os, github.run_attempt) }}
           path: |
             target/workspace-regressions.log
             target/workspace-lint.log
@@ -982,14 +1041,14 @@ jobs:
         if: ${{ !cancelled() && runner.os == 'Linux' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: linux-toolchain-capture-report
+          name: ${{ github.run_attempt == '1' && 'linux-toolchain-capture-report' || format('linux-toolchain-capture-report-{0}', github.run_attempt) }}
           path: target/toolchain-capture/report/
           if-no-files-found: error
       - name: Save the separate Linux raw metadata evidence
         if: ${{ !cancelled() && runner.os == 'Linux' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: linux-toolchain-capture-raw
+          name: ${{ github.run_attempt == '1' && 'linux-toolchain-capture-raw' || format('linux-toolchain-capture-raw-{0}', github.run_attempt) }}
           path: target/toolchain-capture/raw/
           if-no-files-found: error
           compression-level: 0
@@ -1016,7 +1075,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: development-evidence-${{ matrix.os }}
+          name: ${{ github.run_attempt == '1' && format('development-evidence-{0}', matrix.os) || format('development-evidence-{0}-{1}', matrix.os, github.run_attempt) }}
           path: |
             Cargo.lock
             xtask/schema-validator/Cargo.toml
@@ -1038,14 +1097,14 @@ jobs:
         if: ${{ !cancelled() && steps.windows-portable.outcome == 'failure' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: windows-component-failure-x64
+          name: ${{ github.run_attempt == '1' && 'windows-component-failure-x64' || format('windows-component-failure-x64-{0}', github.run_attempt) }}
           path: target/windows-component/build-*/failure.json
           if-no-files-found: warn
       - name: Retain the portable Windows executable with corresponding sources
         if: ${{ !cancelled() && steps.windows-portable.outcome == 'success' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: numera-wiz-portable-windows-x64
+          name: ${{ github.run_attempt == '1' && 'numera-wiz-portable-windows-x64' || format('numera-wiz-portable-windows-x64-{0}', github.run_attempt) }}
           path: target/windows-component/build-*/delivery/
           if-no-files-found: error
           # The staging directory contains the packaged Claude, Codex and Cursor manifests.
@@ -1123,9 +1182,10 @@ jobs:
             libvpx-dev libmp3lame-dev libopus-dev libass-dev libfreetype-dev libharfbuzz-dev \
             libfribidi-dev libfontconfig-dev libzimg-dev librubberband-dev libvidstab-dev libcairo2-dev
       - name: Load the same-source browser assets
+        if: ${{ !cancelled() && needs.web.outputs.namespace_artifact_id != '' }}
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: embedded-web
+          artifact-ids: ${{ needs.web.outputs.namespace_artifact_id }}
           path: target/web-ui
       - name: Build the native ARM64 desktop application
         id: arm64-build
@@ -1183,7 +1243,7 @@ jobs:
         if: ${{ !cancelled() && steps.linux-arm64-portable.outcome == 'success' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: numera-wiz-portable-linux-arm64
+          name: ${{ github.run_attempt == '1' && 'numera-wiz-portable-linux-arm64' || format('numera-wiz-portable-linux-arm64-{0}', github.run_attempt) }}
           path: target/linux-portable/build-*/delivery/
           if-no-files-found: error
           compression-level: 0
@@ -1198,7 +1258,7 @@ jobs:
         if: ${{ !cancelled() && steps.windows-arm64-portable.outcome == 'success' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: numera-wiz-portable-windows-arm64
+          name: ${{ github.run_attempt == '1' && 'numera-wiz-portable-windows-arm64' || format('numera-wiz-portable-windows-arm64-{0}', github.run_attempt) }}
           path: target/windows-component/build-*/delivery/
           if-no-files-found: error
           include-hidden-files: true
@@ -1207,7 +1267,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: native-proof-${{ matrix.target }}
+          name: ${{ github.run_attempt == '1' && format('native-proof-{0}', matrix.target) || format('native-proof-{0}-{1}', matrix.target, github.run_attempt) }}
           path: |
             target/arm64-*.log
             target/arm64-faults.json
@@ -1227,6 +1287,8 @@ jobs:
       contents: read
       actions: read
     outputs:
+      fixture_artifact_id: ${{ steps.fixture-retain.outputs.artifact-id }}
+      component_artifact_id: ${{ steps.retain-standard-linux.outputs.artifact-id }}
       fixture_ready: ${{ steps.fixture-build.outcome == 'success' && steps.fixture-retain.outcome == 'success' }}
       portable_ready: ${{ steps.portable-linux-retain.outcome == 'success' }}
       portable_artifact_id: ${{ steps.portable-linux-retain.outputs.artifact-id }}
@@ -1284,7 +1346,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: ffmpeg-development-fixture-profile-linux
+          name: ${{ github.run_attempt == '1' && 'ffmpeg-development-fixture-profile-linux' || format('ffmpeg-development-fixture-profile-linux-{0}', github.run_attempt) }}
           path: |
             target/fixture-components/
             target/fixture-ffmpeg-src/ffbuild/config.log
@@ -1368,14 +1430,14 @@ jobs:
         if: ${{ !cancelled() && steps.standard-linux.outcome == 'failure' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: linux-cpu-component-failure
+          name: ${{ github.run_attempt == '1' && 'linux-cpu-component-failure' || format('linux-cpu-component-failure-{0}', github.run_attempt) }}
           path: target/toolchain-bootstrap/*-failure.json
           if-no-files-found: warn
       - name: Retain CPU component build and relocation evidence
         if: ${{ !cancelled() && steps.standard-linux.outcome == 'success' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: linux-cpu-component-build-evidence
+          name: ${{ github.run_attempt == '1' && 'linux-cpu-component-build-evidence' || format('linux-cpu-component-build-evidence-{0}', github.run_attempt) }}
           path: |
             target/toolchain-bootstrap/profile-*/verified-build.json
             target/toolchain-bootstrap/profile-*/configure.txt
@@ -1387,7 +1449,7 @@ jobs:
         if: ${{ !cancelled() && steps.standard-linux.outcome == 'success' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: linux-x64-ffmpeg-component
+          name: ${{ github.run_attempt == '1' && 'linux-x64-ffmpeg-component' || format('linux-x64-ffmpeg-component-{0}', github.run_attempt) }}
           path: |
             target/toolchain-bootstrap/profile-*/verified-build.json
             target/toolchain-bootstrap/profile-*/linux-x64-ffmpeg-component.tar.gz
@@ -1397,9 +1459,9 @@ jobs:
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         id: portable-linux-web
-        if: ${{ !cancelled() && steps.retain-standard-linux.outcome == 'success' && needs.web.result == 'success' }}
+        if: ${{ !cancelled() && steps.retain-standard-linux.outcome == 'success' && needs.web.result == 'success' && needs.web.outputs.namespace_artifact_id != '' }}
         with:
-          name: embedded-web
+          artifact-ids: ${{ needs.web.outputs.namespace_artifact_id }}
           path: target/web-ui
       - name: Stage the verified Linux x64 profile for portable assembly
         id: portable-linux-component
@@ -1429,7 +1491,7 @@ jobs:
         if: ${{ !cancelled() && steps.portable-linux-app.outcome == 'failure' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: linux-portable-failure-x64
+          name: ${{ github.run_attempt == '1' && 'linux-portable-failure-x64' || format('linux-portable-failure-x64-{0}', github.run_attempt) }}
           path: target/linux-portable/build-*/failure.json
           if-no-files-found: warn
       - name: Retain the Linux app with corresponding sources
@@ -1437,7 +1499,7 @@ jobs:
         if: ${{ !cancelled() && steps.portable-linux-app.outcome == 'success' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: numera-wiz-portable-linux-x64
+          name: ${{ github.run_attempt == '1' && 'numera-wiz-portable-linux-x64' || format('numera-wiz-portable-linux-x64-{0}', github.run_attempt) }}
           path: target/linux-portable/build-*/delivery/
           if-no-files-found: error
           compression-level: 0
@@ -1456,8 +1518,9 @@ jobs:
           ref: ${{ env.NW_SOURCE_SHA }}
           persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: ${{ !cancelled() && needs.media.outputs.fixture_artifact_id != '' }}
         with:
-          name: ffmpeg-development-fixture-profile-linux
+          artifact-ids: ${{ needs.media.outputs.fixture_artifact_id }}
           path: target
       - name: Restore admitted fixture execution permissions
         run: chmod +x target/fixture-components/bin/ffmpeg target/fixture-components/bin/ffprobe
@@ -1474,8 +1537,9 @@ jobs:
       - name: Install matching hosted toolchain
         run: rustup toolchain install 1.100.1 --profile minimal
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: ${{ !cancelled() && needs.media.outputs.component_artifact_id != '' }}
         with:
-          name: linux-x64-ffmpeg-component
+          artifact-ids: ${{ needs.media.outputs.component_artifact_id }}
           path: target/qualified-linux-component
       - name: Authenticate the same-source subtitle rendering component and font
         run: cargo run --locked -p xtask -- prepare-browser-preview-components
@@ -1485,7 +1549,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: owner-batch-evidence-linux
+          name: ${{ github.run_attempt == '1' && 'owner-batch-evidence-linux' || format('owner-batch-evidence-linux-{0}', github.run_attempt) }}
           path: target/owner-evidence/
           if-no-files-found: error
 
@@ -1510,8 +1574,9 @@ jobs:
           ref: ${{ env.NW_SOURCE_SHA }}
           persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: ${{ !cancelled() && needs.media.outputs.fixture_artifact_id != '' }}
         with:
-          name: ffmpeg-development-fixture-profile-linux
+          artifact-ids: ${{ needs.media.outputs.fixture_artifact_id }}
           path: target
       - name: Restore admitted fixture execution permissions
         run: chmod +x target/fixture-components/bin/ffmpeg target/fixture-components/bin/ffprobe
@@ -1529,8 +1594,9 @@ jobs:
       - name: Install matching hosted toolchain
         run: rustup toolchain install 1.100.1 --profile minimal
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: ${{ !cancelled() && needs.media.outputs.component_artifact_id != '' }}
         with:
-          name: linux-x64-ffmpeg-component
+          artifact-ids: ${{ needs.media.outputs.component_artifact_id }}
           path: target/qualified-linux-component
       - name: Authenticate the same-source AVC component for guarded transport fixtures
         run: cargo run --locked -p xtask -- prepare-browser-preview-components
@@ -1558,14 +1624,14 @@ jobs:
       - name: Retain verified machine track lane receipts
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: numera-track-lanes-machine
+          name: ${{ github.run_attempt == '1' && 'numera-track-lanes-machine' || format('numera-track-lanes-machine-{0}', github.run_attempt) }}
           path: ${{ env.NW_TRACK_LANE_MACHINE_EVIDENCE }}
           if-no-files-found: error
       - name: Retain actual owner diagnostics
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: owner-media-evidence-linux
+          name: ${{ github.run_attempt == '1' && 'owner-media-evidence-linux' || format('owner-media-evidence-linux-{0}', github.run_attempt) }}
           path: |
             target/owner-evidence/
             xtask/schema-validator/Cargo.toml
@@ -1586,8 +1652,9 @@ jobs:
           ref: ${{ env.NW_SOURCE_SHA }}
           persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: ${{ !cancelled() && needs.media.outputs.fixture_artifact_id != '' }}
         with:
-          name: ffmpeg-development-fixture-profile-linux
+          artifact-ids: ${{ needs.media.outputs.fixture_artifact_id }}
           path: target
       - name: Restore admitted fixture execution permissions
         run: chmod +x target/fixture-components/bin/ffmpeg target/fixture-components/bin/ffprobe

@@ -2,7 +2,12 @@
 
 use super::*;
 use crate::{claims::NvidiaReservation, process::launch_admission::NvidiaLateProof};
-use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::{
+    panic::{AssertUnwindSafe, catch_unwind},
+    sync::Mutex,
+    time::Duration,
+};
+use tokio::sync::oneshot;
 
 pub(super) struct Custody {
     pub(super) reservation: NvidiaReservation,
@@ -74,6 +79,85 @@ pub(super) fn lifetime_proved(closed: &ClosedSession) -> bool {
     (!closed.child_spawned() && closed.namespace_cleaned())
         || closed.failed_before_output_dispatch()
         || closed.native_child_settled()
+}
+
+pub(super) fn marker_proof_eligible(outcome: &SessionResult<SessionOutput>) -> bool {
+    let closed = match outcome {
+        Ok(done) => &done.closed,
+        Err(SessionFailure {
+            cause,
+            settlement: Settlement::Closed(closed),
+        }) if cause.code != "SESSION_CHARGE_CALLBACK_FAILED" => closed,
+        Err(_) => return false,
+    };
+    closed.coordinator_joined() && lifetime_proved(closed)
+}
+
+pub(super) async fn settle_marker<T: Send + 'static>(
+    reservation: NvidiaReservation,
+    wait: Duration,
+    proof_eligible: bool,
+    settle: impl FnOnce(NvidiaReservation) -> Result<T> + Send + 'static,
+) -> Result<T> {
+    let owner = reservation.cleanup_owner();
+    let (send, mut receive) = oneshot::channel();
+    let late = Arc::new(Mutex::new(None));
+    let worker_late = late.clone();
+    owner.defer(move || {
+        if let Err(outcome) = send.send(settle(reservation)) {
+            finish_marker_proof(&worker_late, outcome);
+        }
+    });
+    let uncertain = || {
+        error(
+            "GPU_RESERVATION_UNCERTAIN",
+            "The NVIDIA reservation settlement did not finish",
+        )
+    };
+    match tokio::time::timeout(wait, &mut receive).await {
+        Ok(Ok(outcome)) => outcome,
+        Ok(Err(_)) => Err(uncertain()),
+        Err(_) => {
+            let admission = if proof_eligible {
+                launch_admission::current()
+            } else {
+                None
+            };
+            let Some(proof) = admission
+                .as_ref()
+                .and_then(launch_admission::OwnerLaunchAdmission::retain_nvidia_phase)
+            else {
+                return Err(uncertain());
+            };
+            *late
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(proof);
+            // If the worker delivered just before close, take that buffered
+            // result here. Otherwise send returns ownership to the same worker.
+            receive.close();
+            if let Ok(outcome) = receive.try_recv() {
+                finish_marker_proof(&late, outcome);
+            }
+            Err(error(
+                "SESSION_SETTLEMENT_UNCERTAIN",
+                "The original NVIDIA marker settlement is still retained",
+            ))
+        }
+    }
+}
+
+fn finish_marker_proof<T>(late: &Mutex<Option<NvidiaLateProof>>, outcome: Result<T>) {
+    let proof = late
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .take();
+    if let Some(proof) = proof {
+        match outcome {
+            Ok(_) => proof.prove(Ok(())),
+            Err(cause) if cause.code == "GPU_MARKER_CLEANUP_FAILED" => proof.prove(Err(cause)),
+            Err(_) => (),
+        }
+    }
 }
 
 impl Drop for Pending {

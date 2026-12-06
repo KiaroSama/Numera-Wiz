@@ -405,6 +405,18 @@ fn expand_links<R: ProjectRead>(read: &R, ids: &[EntityId]) -> Result<Vec<Entity
     }
     Ok(clips)
 }
+/// Return the exact track grids reached by the canonical linked trim edit.
+pub fn linked_trim_grids<R: ProjectRead>(read: &R, clip: &EntityId) -> Result<BTreeSet<Rational>> {
+    expand_links(read, std::slice::from_ref(clip))?
+        .into_iter()
+        .map(|entity| {
+            let clip = entity.payload::<Clip>("clip")?;
+            let track = read.entity(&clip.track_id)?.payload::<Track>("track")?;
+            Ok(track.grid)
+        })
+        .collect()
+}
+
 // New topology authoring is stricter than the frozen legacy edit expansion.
 fn link_selection<R: ProjectRead>(
     read: &R,

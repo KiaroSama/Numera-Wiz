@@ -149,7 +149,10 @@ runs:
             origin = f'https://github.com/{REPOSITORY}/actions/runs/{run}'
             details = artifact['workflow_run']
             artifact_digest = artifact['digest']
-            require(str(artifact['id']) == artifact_id and artifact['name'] == f'numera-wiz-portable-{platform}'
+            expected_name = f'numera-wiz-portable-{platform}'
+            if attempt != 1:
+                expected_name = f'{expected_name}-{attempt}'
+            require(str(artifact['id']) == artifact_id and artifact['name'] == expected_name
                     and artifact['expired'] is False and upload_start <= timestamp(artifact['created_at']) <= upload_end
                     and isinstance(artifact_digest, str) and artifact_digest.startswith('sha256:')
                     and digest(artifact_digest.removeprefix('sha256:')) and type(artifact['size_in_bytes']) is int

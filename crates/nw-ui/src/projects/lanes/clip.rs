@@ -117,7 +117,7 @@ impl WizApp {
                     start_fraction,
                 }
             };
-            if let Some(drag) = LaneDrag::capture(group, edit) {
+            if let Some(drag) = LaneDrag::capture(group, edit, Some(rail)) {
                 egui::DragAndDrop::set_payload(ui.ctx(), drag);
             }
         }

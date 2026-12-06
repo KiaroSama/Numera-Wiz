@@ -108,10 +108,12 @@ jobs:
 
           artifact_ids=()
           for name in linux-x64 linux-arm64 windows-x64 windows-arm64; do
+            archive="numera-wiz-portable-$name"
+            if [[ "$attempt" != 1 ]]; then archive="$archive-$attempt"; fi
             id=$(gh api -X GET "repos/$GITHUB_REPOSITORY/actions/runs/$CI_RUN_ID/artifacts" \
-              -f name="numera-wiz-portable-$name" -f per_page=100 |
+              -f name="$archive" -f per_page=100 |
               jq -er --arg sha "$GITHUB_SHA" --arg since "$started" \
-                --arg name "numera-wiz-portable-$name" --arg run "$CI_RUN_ID" '
+                --arg name "$archive" --arg run "$CI_RUN_ID" '
                   [.artifacts[] | select(.name == $name and .expired == false and .size_in_bytes > 0
                     and .created_at >= $since and (.digest | test("^sha256:[0-9a-f]{64}$"))
                     and .workflow_run.head_sha == $sha and .workflow_run.head_branch == "main"
@@ -148,10 +150,13 @@ jobs:
 
       - name: Verify native applications and prepare the release checksums
         shell: bash
+        env:
+          CI_ATTEMPT: ${{ needs.verify.outputs.ci_attempt }}
         run: |
           set -euo pipefail
           umask 077
           export LC_ALL=C
+          [[ "$CI_ATTEMPT" =~ ^[1-9][0-9]{0,9}$ ]]
           work="$RUNNER_TEMP/numera-initial-release"
           assets="$work/assets"
           mkdir -p "$assets"
@@ -169,6 +174,7 @@ jobs:
 
           for label in linux-x64 linux-arm64 windows-x64 windows-arm64; do
             location="$work/downloads/numera-wiz-portable-$label"
+            if [[ "$CI_ATTEMPT" != 1 ]]; then location="$location-$CI_ATTEMPT"; fi
             short="numera-wiz-${RELEASE_TAG#v}-$label"
             case "$label" in
               linux-x64) target=x86_64-unknown-linux-gnu; machine='Advanced Micro Devices X86-64' ;;

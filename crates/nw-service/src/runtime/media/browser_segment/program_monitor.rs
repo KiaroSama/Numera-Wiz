@@ -21,6 +21,7 @@ pub(in crate::runtime) struct ProgramMonitorLease {
     listener: CancellationToken,
     expires: Instant,
     display_limit: Duration,
+    clock: Arc<dyn Fn() -> Instant + Send + Sync>,
     phase: MonitorPhase,
 }
 
@@ -50,7 +51,6 @@ impl BrowserProgramMonitorCapture {
 
     /// Allow local writes to settle after the encoder and final source recheck agree.
     pub fn delivered(&mut self) -> Result<()> {
-        let now = Instant::now();
         let mut leases = self
             .service
             .program_monitors
@@ -58,10 +58,12 @@ impl BrowserProgramMonitorCapture {
             .map_err(|_| lock_error())?;
         let lease = leases
             .get_mut(&self.id)
-            .filter(|lease| lease.live(now) && matches!(lease.phase, MonitorPhase::Delivering))
+            .filter(|lease| {
+                lease.live((lease.clock)()) && matches!(lease.phase, MonitorPhase::Delivering)
+            })
             .ok_or_else(DomainError::object_not_found)?;
         lease.phase = MonitorPhase::Staging;
-        lease.expires = lease.expires.min(now + LOCAL_STAGING_LEASE);
+        lease.expires = lease.expires.min((lease.clock)() + LOCAL_STAGING_LEASE);
         self.complete = true;
         Ok(())
     }
@@ -83,6 +85,17 @@ impl BrowserProgramTransfer {
         binding: [u8; 32],
         listener: CancellationToken,
     ) -> Result<BrowserProgramMonitorCapture> {
+        self.begin_monitor_with_clock(binding, listener, Instant::now)
+    }
+
+    /// Bind a monotonic clock for the entire capture and its lease. The packaged
+    /// route uses the system monotonic clock; an owned fixture may control it.
+    pub fn begin_monitor_with_clock(
+        &mut self,
+        binding: [u8; 32],
+        listener: CancellationToken,
+        now: impl Fn() -> Instant + Send + Sync + 'static,
+    ) -> Result<BrowserProgramMonitorCapture> {
         if self.monitored {
             return Err(DomainError::new(
                 "VALIDATION_ERROR",
@@ -101,13 +114,13 @@ impl BrowserProgramTransfer {
         let seconds = length.numerator() / length.denominator();
         let round_up = length.numerator() % length.denominator() != 0;
         let display_limit = Duration::from_secs(seconds as u64 + u64::from(round_up) + 30);
-        let now = Instant::now();
+        let captured = now();
         let mut leases = self
             .service
             .program_monitors
             .lock()
             .map_err(|_| lock_error())?;
-        leases.retain(|_, lease| lease.live(now));
+        leases.retain(|_, lease| lease.live((lease.clock)()));
         if leases.len() >= MAX_MONITORS {
             return Err(DomainError::new(
                 "RESOURCE_LIMIT",
@@ -122,8 +135,9 @@ impl BrowserProgramTransfer {
                 binding,
                 authority: self.authority.clone(),
                 listener,
-                expires: now + CAPTURE_TIMEOUT,
+                expires: captured + CAPTURE_TIMEOUT,
                 display_limit,
+                clock: Arc::new(now),
                 phase: MonitorPhase::Delivering,
             },
         );
@@ -151,7 +165,7 @@ fn expire(service: Arc<Service>, id: Uuid) {
             };
             if !leases
                 .get(&id)
-                .is_some_and(|lease| lease.live(Instant::now()))
+                .is_some_and(|lease| lease.live((lease.clock)()))
             {
                 leases.remove(&id);
                 break;
@@ -174,7 +188,7 @@ impl Service {
                 .get(&id)
                 .filter(|lease| {
                     !matches!(lease.phase, MonitorPhase::Delivering)
-                        && lease.matches(context, binding, Instant::now())
+                        && lease.matches(context, binding, (lease.clock)())
                 })
                 .map(|lease| lease.authority.clone())
                 .ok_or_else(DomainError::object_not_found)?
@@ -186,11 +200,13 @@ impl Service {
             leases.remove(&id);
             return checked;
         }
-        let now = Instant::now();
         let lease = leases
             .get_mut(&id)
-            .filter(|lease| lease.matches(context, binding, now))
             .ok_or_else(DomainError::object_not_found)?;
+        let now = (lease.clock)();
+        if !lease.matches(context, binding, now) {
+            return Err(DomainError::object_not_found());
+        }
         let end = match lease.phase {
             MonitorPhase::Delivering => return Err(DomainError::object_not_found()),
             MonitorPhase::Staging => now + lease.display_limit,
@@ -214,7 +230,7 @@ impl Service {
         let mut leases = self.program_monitors.lock().map_err(|_| lock_error())?;
         if !leases
             .get(&id)
-            .is_some_and(|lease| lease.matches(context, binding, Instant::now()))
+            .is_some_and(|lease| lease.matches(context, binding, (lease.clock)()))
         {
             return Err(DomainError::object_not_found());
         }

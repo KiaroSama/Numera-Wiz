@@ -497,7 +497,8 @@ status. `commands list` returns all active command IDs, metadata and the registr
 fingerprint in one bounded response. Run `commands schema <id>` for the current
 parameter schema and any published result schema. The [shared GUI command
 workspace](GUI.md#shared-commands) uses the same catalog and envelope for
-media and project operations.
+media and project operations. The `documented_unavailable_effects` list
+explains why DeReverb is unavailable. Its entry has `runnable: false`.
 
 A query has the following envelope:
 

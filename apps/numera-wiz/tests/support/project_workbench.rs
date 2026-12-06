@@ -463,13 +463,7 @@ pub async fn run<D: Driver>(driver: &mut D, name: &str) {
     driver.screenshot("catalog").await;
     driver.click(220, project_name_y).await;
     driver.replace(name).await;
-    driver.mark().await;
-    driver.key(Key::CtrlEnter).await;
-    driver.screenshot("projects-cleanup-isolation").await;
-    // Keep the chord's watermark until the normal Create action comes back
-    // through the same request slot, even if a hidden submission was rejected.
-    driver.key(Key::Tab).await;
-    driver.key(Key::Space).await;
+    cleanup_focus::project_catalog_shortcut(driver).await;
     let created = driver.observed("projects.create").await;
     assert_eq!(created.code, "OK");
     assert_eq!(created.revision.as_deref(), Some("0"));
@@ -486,7 +480,9 @@ pub async fn run<D: Driver>(driver: &mut D, name: &str) {
         right: String::new(),
     };
     evidence.push(created.evidence("projects.create"));
-    graph.bin = id(&summary(driver, &graph).await["root_bin_id"]);
+    let created_summary = summary(driver, &graph).await;
+    assert_eq!(created_summary["name"], name);
+    graph.bin = id(&created_summary["root_bin_id"]);
     driver.click(59, 227).await;
     driver.replace("Sequence C").await;
     for value in ["1920", "1080", "25", "1", "48000"] {

@@ -164,12 +164,61 @@ async fn gated_drain(case: Case) {
     assert_eq!(error.code, expected);
 }
 
+async fn launch_deadline_while_owner_gate_is_busy() {
+    let directory = tempfile::tempdir().unwrap();
+    let started = directory.path().join("started");
+    let args = vec![
+        "-c".into(),
+        "printf '%s' spawned > "$1"".into(),
+        "fixture".into(),
+        started.to_str().unwrap().into(),
+    ];
+    let gate = std::sync::Arc::new(tokio::sync::Mutex::new(()));
+    let guard = gate.lock().await;
+    let quarantined = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let failed = tokio::time::timeout(
+        Duration::from_secs(2),
+        super::with_owner_launch_admission(
+            gate.clone(),
+            quarantined.clone(),
+            super::run(
+                std::path::Path::new("/bin/sh"),
+                &args,
+                Duration::from_millis(40),
+                64,
+                CancellationToken::new(),
+            ),
+        ),
+    )
+    .await
+    .expect("The reviewed deadline must bound owner admission")
+    .unwrap_err();
+    assert_eq!(failed.code, "PROCESS_TIMEOUT");
+    drop(guard);
+    assert!(!started.exists(), "The expired child may not start");
+    super::with_owner_launch_admission(
+        gate,
+        quarantined,
+        super::run(
+            std::path::Path::new("/bin/sh"),
+            &args,
+            Duration::from_secs(2),
+            64,
+            CancellationToken::new(),
+        ),
+    )
+    .await
+    .unwrap();
+    assert_eq!(std::fs::read(started).unwrap(), b"spawned");
+}
+
 pub(super) fn run_cases() {
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .unwrap()
         .block_on(async {
+            launch_deadline_while_owner_gate_is_busy().await;
             for case in [
                 Case::Complete,
                 Case::Deadline,

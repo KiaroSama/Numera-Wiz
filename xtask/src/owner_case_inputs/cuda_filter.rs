@@ -381,7 +381,8 @@ fn validate_record(record: &Value, document: &Value, fixtures: &Value) -> Result
             && cpu["actual_arguments_verified"] == true,
         "CUDA preparation CPU output or owner execution differs"
     );
-    validate_cpu_argv(&serde_json::from_value(cpu["argv"].clone())?)?;
+    let cpu_argv: Vec<String> = serde_json::from_value(cpu["argv"].clone())?;
+    validate_cpu_argv(&cpu_argv)?;
     validate_pixels(&cpu["pixels"])?;
     let closure = &record["owner_closure"];
     let required = [

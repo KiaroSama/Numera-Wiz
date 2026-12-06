@@ -1,5 +1,7 @@
 //! Single authorized seekable input using the existing owned native coordinator.
 #[cfg(target_arch = "x86_64")]
+pub(super) mod filter_reconfiguration;
+#[cfg(target_arch = "x86_64")]
 pub(super) mod nvenc_diagnostics;
 #[cfg(target_arch = "x86_64")]
 mod nvidia_observation;
@@ -53,6 +55,8 @@ pub(super) struct Preparation {
     inherit_base_environment: bool,
     #[cfg(target_arch = "x86_64")]
     nvenc_diagnostic: Option<Arc<nvenc_diagnostics::Receipt>>,
+    #[cfg(target_arch = "x86_64")]
+    filter_diagnostic: Option<Arc<filter_reconfiguration::Receipt>>,
     #[cfg(all(test, target_arch = "x86_64"))]
     fixture: NativeFixture,
     #[cfg(all(target_arch = "x86_64", feature = "wddm-preflight"))]
@@ -91,6 +95,8 @@ pub(super) struct Input {
     pub(super) inherit_base_environment: bool,
     #[cfg(target_arch = "x86_64")]
     pub(super) nvenc_diagnostic: Option<Arc<nvenc_diagnostics::Receipt>>,
+    #[cfg(target_arch = "x86_64")]
+    pub(super) filter_diagnostic: Option<Arc<filter_reconfiguration::Receipt>>,
     executable: ExecutablePin,
 }
 
@@ -236,6 +242,8 @@ fn native_preparation(
         inherit_base_environment,
         #[cfg(target_arch = "x86_64")]
         nvenc_diagnostic: None,
+        #[cfg(target_arch = "x86_64")]
+        filter_diagnostic: None,
         #[cfg(all(test, target_arch = "x86_64"))]
         fixture: NativeFixture::default(),
         #[cfg(all(target_arch = "x86_64", feature = "wddm-preflight"))]
@@ -287,6 +295,8 @@ impl MediaProcessSession {
             &invocation.profile_id,
         ) || !reservation.matches_decode_graph(&invocation.args)
             || !reservation.matches_cuda_transpose_graph(&invocation.args)
+            || (reservation.requires_ada_device()
+                && !filter_reconfiguration::matches_reviewed_options(&invocation.args))
         {
             return abandon_before_run(
                 reservation,
@@ -368,6 +378,7 @@ impl MediaProcessSession {
                 .any(|pair| pair[0] == "-c:v" && pair[1] == "h264_nvenc");
         let mut preparation = native_preparation(input, invocation, stdout, true);
         preparation.nvenc_diagnostic = observe.then(Arc::default);
+        preparation.filter_diagnostic = reservation.requires_ada_device().then(Arc::default);
         Self::run_nvidia_preparation(
             preparation,
             policy,
@@ -392,6 +403,10 @@ impl MediaProcessSession {
             .nvenc_diagnostic
             .as_ref()
             .map(|receipt| (receipt.clone(), cancel.clone()));
+        let filter_diagnostic = preparation
+            .filter_diagnostic
+            .as_ref()
+            .map(|receipt| (receipt.clone(), cancel.clone()));
         let nvidia_settlement::Settled {
             custody,
             admitted,
@@ -406,8 +421,8 @@ impl MediaProcessSession {
             admitted_signal,
         )
         .await?;
-        let reservation = custody.reservation;
-        settle_nvidia_reservation(policy, move || {
+        let proof_eligible = nvidia_settlement::marker_proof_eligible(&outcome);
+        let settle = move |reservation: crate::claims::NvidiaReservation| {
             let (closed, output) = match outcome {
                 Ok(done) => {
                     if !done.closed.child_spawned() {
@@ -494,12 +509,36 @@ impl MediaProcessSession {
                     cause
                 }
             });
+            let output = match (&closure, filter_diagnostic) {
+                (Some(exact), Some((receipt, requested_cancel)))
+                    if closed.native_child_settled() =>
+                {
+                    if requested_cancel.is_cancelled() {
+                        output.and_then(|_| {
+                            Err(error("CANCELLED", "The CUDA filter attempt was cancelled"))
+                        })
+                    } else {
+                        receipt.invalidate(output, exact, closed.diagnostic_bytes())
+                    }
+                }
+                (_, Some(_)) if output.is_ok() => Err(error(
+                    "GPU_RESERVATION_UNCERTAIN",
+                    "The CUDA filter process did not provide its native settlement evidence",
+                )),
+                _ => output,
+            };
             Ok(ReservedNvidiaRun {
                 output,
                 closure,
                 decode_closure,
             })
-        })
+        };
+        nvidia_settlement::settle_marker(
+            custody.reservation,
+            policy.cleanup_deadline(),
+            proof_eligible,
+            settle,
+        )
         .await
     }
 }
@@ -527,36 +566,24 @@ async fn abandon_before_run<T: Send + 'static>(
             "The selected NVIDIA device query lacks a complete native closure",
         ));
     }
-    settle_nvidia_reservation(policy, move || {
-        // A device query closure carries no application media evidence.
-        charge.release(&closed);
-        if closed.failed_before_output_dispatch() {
-            reservation.discard_failed_start(&closed)?;
-        } else {
-            reservation.release(&closed).map(drop)?;
-        }
-        Err(failure.cause)
-    })
-    .await
-}
-
-#[cfg(target_arch = "x86_64")]
-async fn settle_nvidia_reservation<T: Send + 'static>(
-    policy: SessionPolicy,
-    settle: impl FnOnce() -> Result<T> + Send + 'static,
-) -> Result<T> {
-    match tokio::time::timeout(
+    let cause = failure.cause;
+    let proof_eligible = cause.code != "SESSION_CHARGE_CALLBACK_FAILED";
+    nvidia_settlement::settle_marker(
+        reservation,
         policy.cleanup_deadline(),
-        tokio::task::spawn_blocking(settle),
+        proof_eligible,
+        move |reservation| {
+            // A device query closure carries no application media evidence.
+            charge.release(&closed);
+            if closed.failed_before_output_dispatch() {
+                reservation.discard_failed_start(&closed)
+            } else {
+                reservation.release(&closed).map(drop)
+            }
+        },
     )
-    .await
-    {
-        Ok(Ok(outcome)) => outcome,
-        Ok(Err(_)) | Err(_) => Err(error(
-            "GPU_RESERVATION_UNCERTAIN",
-            "The NVIDIA reservation settlement did not finish",
-        )),
-    }
+    .await?;
+    Err(cause)
 }
 
 pub(super) async fn drive(
@@ -570,6 +597,8 @@ pub(super) async fn drive(
     let mut fixture = preparation.fixture;
     #[cfg(target_arch = "x86_64")]
     let nvenc_diagnostic = preparation.nvenc_diagnostic;
+    #[cfg(target_arch = "x86_64")]
+    let filter_diagnostic = preparation.filter_diagnostic;
     let Preparation {
         file,
         invocation,
@@ -615,6 +644,8 @@ pub(super) async fn drive(
         inherit_base_environment,
         #[cfg(target_arch = "x86_64")]
         nvenc_diagnostic,
+        #[cfg(target_arch = "x86_64")]
+        filter_diagnostic,
         executable,
     });
     drive_invocation(

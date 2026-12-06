@@ -176,8 +176,10 @@ runs:
           id=${ids[index]}
           index=$((index + 1))
           [[ "$id" =~ ^[1-9][0-9]{0,19}$ ]]
+          archive_name="numera-wiz-portable-$label"
+          if [[ "$CI_ATTEMPT" != 1 ]]; then archive_name="$archive_name-$CI_ATTEMPT"; fi
           provenance=$(gh api "$repo_api/actions/artifacts/$id" |
-            jq -ce --arg id "$id" --arg name "numera-wiz-portable-$label" --arg since "$started" \
+            jq -ce --arg id "$id" --arg name "$archive_name" --arg since "$started" \
               --arg run "$CI_RUN_ID" --arg sha "$GITHUB_SHA" --arg url "$run_origin/artifacts/$id" '
               select((.id | tostring) == $id and .name == $name and .expired == false and .created_at >= $since
                 and (.workflow_run.id | tostring) == $run and .workflow_run.head_sha == $sha

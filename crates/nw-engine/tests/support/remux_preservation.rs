@@ -133,6 +133,26 @@ async fn demux_packets(probe: &Path, path: &Path) -> Vec<serde_json::Value> {
     std::mem::take(observed["packets"].as_array_mut().unwrap())
 }
 
+fn assert_no_standalone_staging_links(output: &Path) {
+    let directory = output.parent().unwrap();
+    for entry in std::fs::read_dir(directory).unwrap() {
+        let entry = entry.unwrap();
+        if !entry
+            .file_name()
+            .to_string_lossy()
+            .starts_with(".numera-job-")
+        {
+            continue;
+        }
+        for private in std::fs::read_dir(entry.path()).unwrap() {
+            let private = private.unwrap();
+            if private.file_type().unwrap().is_file() {
+                assert!(!nw_platform::files::same_object(&private.path(), output).unwrap());
+            }
+        }
+    }
+}
+
 pub(super) async fn check_copy_and_remux(
     engine: &Engine,
     media: &fixture::Media,
@@ -206,6 +226,19 @@ pub(super) async fn check_copy_and_remux(
         std::fs::read(&source).unwrap(),
         std::fs::read(&copy).unwrap()
     );
+    let standalone = directory.path().join("standalone-copy.mkv");
+    let standalone_plan = engine
+        .clean_plan(asset.clone(), &standalone, &rules(), "fixture-owner")
+        .unwrap();
+    engine
+        .execute(&standalone_plan, token.clone())
+        .await
+        .unwrap();
+    assert_eq!(
+        std::fs::read(&standalone).unwrap(),
+        std::fs::read(&source).unwrap()
+    );
+    assert_no_standalone_staging_links(&standalone);
     let mut clean = rules();
     clean.audio_order = vec![2, 1];
     clean.stream_tag_patches = vec![StreamTagPatch {
@@ -307,6 +340,7 @@ pub(super) async fn check_copy_and_remux(
     );
     let (_, verification, _) = engine.execute(&plan, token.clone()).await.unwrap();
     assert!(verification.contains("Full packet read"));
+    assert_no_standalone_staging_links(&remux);
     let json = fixture::probe(&media.bin, &remux).await;
     let streams = json["streams"].as_array().unwrap();
     assert_eq!(streams.len(), 3);

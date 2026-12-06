@@ -82,7 +82,15 @@ fn assert_composition(original: &[u8], reference: &[u8], actual: &[u8]) {
         } else {
             assert!(
                 caption.is_empty(),
-                "Unexpected cue outside its timed interval"
+                "Unexpected reference cue outside its timed interval"
+            );
+            let lower_picture = LUMA_BYTES / 2..LUMA_BYTES;
+            let stray = lower_picture
+                .filter(|&pixel| actual[pixel].abs_diff(reference[pixel]) >= 32)
+                .count();
+            assert!(
+                stray <= 12,
+                "Visible off-cue luma changed in frame {index}: {stray} pixels"
             );
         }
     }
@@ -250,7 +258,12 @@ pub(super) async fn exercise(parent: &Path, components: &Path, cli: &Cli, scope:
         .map(|packet| packet["pts"].as_i64().unwrap())
         .collect::<Vec<_>>();
     assert_eq!(ticks, [0, 42, 83, 125, 167, 208]);
-    let fonts = components.join("fonts");
+    let fonts = components.parent().unwrap().join("fonts");
+    let font = std::fs::read(fonts.join("DejaVuSans.ttf")).unwrap();
+    assert_eq!(
+        review["subtitle_burn"]["font_sha256"],
+        nw_domain::projects::hash(&font)
+    );
     let oracle_path = |path: &Path| {
         let path = path.to_str().unwrap();
         // The Linux hosted fixture uses a fixed ASCII namespace. No format escapes are needed here.

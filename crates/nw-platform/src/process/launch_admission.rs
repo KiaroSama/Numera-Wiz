@@ -18,6 +18,7 @@ use std::{
 use tokio::{
     process::Command,
     sync::{Mutex, MutexGuard, watch},
+    time::Instant,
 };
 use tokio_util::sync::CancellationToken;
 
@@ -201,12 +202,30 @@ fn cancelled_before_launch() -> DomainError {
     DomainError::new("CANCELLED", "Media stage cancelled before process launch")
 }
 
+fn timed_out_before_launch() -> DomainError {
+    DomainError::new(
+        "PROCESS_TIMEOUT",
+        "The reviewed media stage deadline expired before launch",
+    )
+}
+
+fn require_before_launch(cancel: &CancellationToken, deadline: Option<Instant>) -> Result<()> {
+    if cancel.is_cancelled() {
+        return Err(cancelled_before_launch());
+    }
+    if deadline.is_some_and(|stop| Instant::now() >= stop) {
+        return Err(timed_out_before_launch());
+    }
+    Ok(())
+}
+
 fn launch_failure(error: std::io::Error) -> DomainError {
     DomainError::new("PROCESS_LAUNCH_FAILED", error.to_string())
 }
 
 fn spawn_after_inheritance_admission<T>(
     cancel: &CancellationToken,
+    deadline: Option<Instant>,
     #[cfg(windows)] acquire_inheritance: impl FnOnce() -> std::io::Result<
         std::sync::MutexGuard<'static, ()>,
     >,
@@ -221,9 +240,7 @@ fn spawn_after_inheritance_admission<T>(
             launch_failure(error)
         }
     })?;
-    if cancel.is_cancelled() {
-        return Err(cancelled_before_launch());
-    }
+    require_before_launch(cancel, deadline)?;
     spawn().map_err(launch_failure)
 }
 
@@ -231,8 +248,10 @@ pub(super) async fn spawn_owned(
     program: &Path,
     args: &[String],
     input: ProcessInput<'_>,
+    deadline: Option<Instant>,
     cancel: &CancellationToken,
 ) -> Result<Box<dyn ChildWrapper>> {
+    require_before_launch(cancel, deadline)?;
     let cwd = program.parent().ok_or_else(|| {
         DomainError::new(
             "COMPONENT_UNAVAILABLE",
@@ -250,7 +269,18 @@ pub(super) async fn spawn_owned(
         .kill_on_drop(true);
     child_environment(&mut command, input.compute);
     let admission = current();
-    let launch = acquire(admission.as_ref(), cancel, cancelled_before_launch).await?;
+    let waiting = acquire(admission.as_ref(), cancel, cancelled_before_launch);
+    let launch = match deadline {
+        Some(stop) => tokio::time::timeout_at(stop, waiting).await.map_err(|_| {
+            if cancel.is_cancelled() {
+                cancelled_before_launch()
+            } else {
+                timed_out_before_launch()
+            }
+        })??,
+        None => waiting.await?,
+    };
+    require_before_launch(cancel, deadline)?;
     let mut owned = CommandWrap::from(command);
     #[cfg(unix)]
     owned.wrap(ProcessGroup::leader());
@@ -259,8 +289,9 @@ pub(super) async fn spawn_owned(
     owned.wrap(KillOnDrop);
     let result = spawn_after_inheritance_admission(
         cancel,
+        deadline,
         #[cfg(windows)]
-        super::acquire_launch_guard,
+        || super::windows_launch::acquire_launch_guard_before(deadline.map(Instant::into_std)),
         || owned.spawn(),
     );
     drop(launch);
@@ -276,7 +307,7 @@ pub(super) fn cancelled_inheritance_wait_case() {
     let launch = std::thread::spawn(move || {
         assert!(!waiter.is_cancelled());
         started.send(()).unwrap();
-        spawn_after_inheritance_admission(&waiter, super::acquire_launch_guard, || {
+        spawn_after_inheritance_admission(&waiter, None, super::acquire_launch_guard, || {
             Err::<(), _>(std::io::Error::other(
                 "Cancelled launch reached its spawn callback",
             ))
@@ -297,6 +328,7 @@ pub(super) fn cancelled_inheritance_wait_case() {
     ] {
         let blocked = spawn_after_inheritance_admission::<()>(
             &cancel,
+            None,
             || Err(std::io::Error::new(kind, message)),
             || panic!("Inheritance guard failure reached the spawn callback"),
         )
@@ -304,10 +336,19 @@ pub(super) fn cancelled_inheritance_wait_case() {
         assert_eq!(blocked.code, expected_code);
         assert_eq!(blocked.message, message);
     }
-    let failed = spawn_after_inheritance_admission(&cancel, super::acquire_launch_guard, || {
-        Err::<(), _>(std::io::Error::new(std::io::ErrorKind::TimedOut, message))
-    })
-    .unwrap_err();
+    let failed =
+        spawn_after_inheritance_admission(&cancel, None, super::acquire_launch_guard, || {
+            Err::<(), _>(std::io::Error::new(std::io::ErrorKind::TimedOut, message))
+        })
+        .unwrap_err();
     assert_eq!(failed.code, "PROCESS_LAUNCH_FAILED");
     assert_eq!(failed.message, message);
+    let expired = spawn_after_inheritance_admission::<()>(
+        &cancel,
+        Some(Instant::now()),
+        super::acquire_launch_guard,
+        || panic!("An expired media stage reached its spawn callback"),
+    )
+    .unwrap_err();
+    assert_eq!(expired.code, "PROCESS_TIMEOUT");
 }

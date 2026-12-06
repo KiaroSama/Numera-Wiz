@@ -612,8 +612,8 @@ async fn run_with_stdin(
             "Media stage cancelled before process launch",
         ));
     }
-    let mut child = launch_admission::spawn_owned(program, args, input, &cancel).await?;
     let deadline = deadline.map(|duration| tokio::time::Instant::now() + duration);
+    let mut child = launch_admission::spawn_owned(program, args, input, deadline, &cancel).await?;
     let stdout = child
         .stdout()
         .take()

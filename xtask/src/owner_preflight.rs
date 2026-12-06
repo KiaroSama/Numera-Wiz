@@ -7,8 +7,8 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
     env, fs,
-    fs::{File, OpenOptions},
-    io::{Read, Write},
+    fs::File,
+    io::Read,
     path::{Path, PathBuf},
 };
 use uuid::Uuid;
@@ -24,6 +24,7 @@ mod preparation;
 mod qualification_plan;
 mod report_version;
 mod required_rejection;
+mod result_publication;
 
 pub(crate) use qualification_plan::prepare_qualification_plan;
 
@@ -280,8 +281,13 @@ pub(crate) fn import() -> Result<()> {
     let (observation, case_inputs, invocation) = exact_family(&work, &origin)?;
     let lifecycle = lifecycle::optional_import(&work, &origin, &observation)?;
     let required_rejection = required_rejection::optional_import(&work, &origin, &observation)?;
-    let cpu_reference =
-        cpu_reference::optional_import(&work, &origin, &observation, required_rejection.as_ref())?;
+    let cpu_reference = cpu_reference::optional_import(
+        &work,
+        &origin,
+        &observation,
+        invocation,
+        required_rejection.as_ref(),
+    )?;
     let nvdec = packaged_nvdec::optional_import(&work, &origin, &observation, &case_inputs)?;
     let desktop_cpu = desktop_cpu_import::optional_import(
         &work,
@@ -290,44 +296,27 @@ pub(crate) fn import() -> Result<()> {
         invocation,
         required_rejection.as_ref(),
     )?;
-    let output = work.join("result");
-    fs::create_dir(&output)?;
-    write_observation(
-        &output.join("owner-preflight-observation.json"),
-        &observation,
-    )?;
-    if let Some(receipt) = lifecycle {
-        write_observation(
-            &output.join("owner-packaged-lifecycle-receipt.json"),
-            &receipt,
-        )?;
+    let mut receipts = vec![("owner-preflight-observation.json", &observation)];
+    for (name, receipt) in [
+        ("owner-packaged-lifecycle-receipt.json", lifecycle.as_ref()),
+        (
+            "owner-packaged-cpu-reference-receipt.json",
+            cpu_reference.as_ref(),
+        ),
+        (desktop_cpu_import::RECEIPT, desktop_cpu.as_ref()),
+        ("owner-packaged-nvdec-receipt.json", nvdec.as_ref()),
+        (
+            "owner-packaged-gpu-required-rejection-receipt.json",
+            required_rejection
+                .as_ref()
+                .map(required_rejection::ReviewedRefusal::receipt),
+        ),
+    ] {
+        if let Some(receipt) = receipt {
+            receipts.push((name, receipt));
+        }
     }
-    if let Some(receipt) = cpu_reference {
-        write_observation(
-            &output.join("owner-packaged-cpu-reference-receipt.json"),
-            &receipt,
-        )?;
-    }
-    if let Some(receipt) = desktop_cpu {
-        write_observation(&output.join(desktop_cpu_import::RECEIPT), &receipt)?;
-    }
-    if let Some(receipt) = nvdec {
-        write_observation(&output.join("owner-packaged-nvdec-receipt.json"), &receipt)?;
-    }
-    if let Some(receipt) = required_rejection {
-        write_observation(
-            &output.join("owner-packaged-gpu-required-rejection-receipt.json"),
-            receipt.receipt(),
-        )?;
-    }
-    Ok(())
-}
-
-fn write_observation(path: &Path, observation: &Value) -> Result<()> {
-    let mut file = OpenOptions::new().create_new(true).write(true).open(path)?;
-    serde_json::to_writer_pretty(&mut file, observation)?;
-    file.write_all(b"\n")?;
-    Ok(())
+    result_publication::publish(&work, &receipts)
 }
 
 pub(crate) fn self_check() -> Result<()> {
@@ -341,6 +330,8 @@ pub(crate) fn self_check() -> Result<()> {
     crate::owner_case_inputs::caption_parity::self_check()?;
     crate::owner_case_inputs::cuda_filter::self_check()?;
     qualification_plan::self_check()?;
+    #[cfg(target_os = "linux")]
+    result_publication::self_check()?;
     check_native_nvidia_closure()?;
     check_case_inputs()
 }

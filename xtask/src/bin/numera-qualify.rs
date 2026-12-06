@@ -477,7 +477,6 @@ mod windows {
         let harness = compute::string(&bundle, "harness_sha256")?;
         let (device, nvidia_binding) = device().await?;
         let device_sha256 = hash_bytes(&serde_json::to_vec(&device)?);
-
         fs::create_dir(&output).context("Create a new preflight report directory")?;
         let output = nw_platform::security::private_directory(&output)?;
         let report_root = nw_platform::files::DirectoryStamp::capture_resolved(&output)?;
@@ -690,6 +689,9 @@ mod windows {
             "bundle_manifest_sha256":bundle_digest, "application_sha256":candidate.manifest["owner_target"]["application_sha256"],
             "profile_sha256":candidate.manifest["owner_target"]["profile_sha256"], "harness_sha256":harness,
         });
+        route
+            .record_caption(nvenc.h264_nvenc, &bundle, &inputs, &receipt_family)
+            .await?;
         if crate::wddm_report::record(
             &output,
             receipt_family.clone(),

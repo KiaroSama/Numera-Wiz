@@ -1,6 +1,10 @@
 //! Run the packaged agent guide with exact scoped configurations.
 #[path = "packaged_quickstart/claude_http.rs"]
 mod claude_http;
+#[path = "packaged_quickstart/http_continuity.rs"]
+mod http_continuity;
+#[path = "packaged_quickstart/scoped_http.rs"]
+mod scoped_http;
 use anyhow::{Context as _, Result, anyhow, ensure};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use nw_domain::{artifacts::ArtifactManifest, commands};
@@ -19,7 +23,10 @@ use std::{
     process::Stdio,
     time::Duration,
 };
-use tokio::{process::Command, time::timeout};
+use tokio::{
+    process::Command,
+    time::{Instant, timeout, timeout_at},
+};
 use tokio_util::sync::CancellationToken;
 
 const PROFILE: &str = "packaged-quickstart";
@@ -67,6 +74,7 @@ struct LocalApp<'a> {
     executable: &'a Path,
     root: &'a Path,
     empty_path: &'a Path,
+    profile: &'static str,
 }
 impl LocalApp<'_> {
     fn command(&self, executable: &Path) -> Command {
@@ -86,7 +94,7 @@ impl LocalApp<'_> {
             .arg(self.root)
             .stdin(Stdio::null());
         if scoped {
-            command.args(["--access-profile", PROFILE]);
+            command.args(["--access-profile", self.profile]);
         }
         let result = timeout(Duration::from_secs(24), command.args(args).output())
             .await?
@@ -106,7 +114,13 @@ impl LocalApp<'_> {
         );
         Ok(result["result"].clone())
     }
-    async fn grant(&self, input: &Path, output: &Path, private: &Path) -> Result<()> {
+    async fn grant(
+        &self,
+        input: &Path,
+        output: &Path,
+        private: &Path,
+        allowed_commands: &[&str],
+    ) -> Result<()> {
         let created = self
             .typed(
                 &[
@@ -114,7 +128,7 @@ impl LocalApp<'_> {
                     "profiles",
                     "create",
                     "--name",
-                    PROFILE,
+                    self.profile,
                     "--read-root",
                     text(input)?,
                     "--write-root",
@@ -131,7 +145,7 @@ impl LocalApp<'_> {
         let doc = private.join("quickstart-grants.json");
         let grants = json!({
             "enabled":true,"mode":"operate","client_sessions":false,"owned_object_access":true,
-            "allowed_command_ids":COMMANDS,"object_grants":[],
+            "allowed_command_ids":allowed_commands,"object_grants":[],
             "read_roots":[input],"write_roots":[output],
         });
         security::write_private(&doc, &serde_json::to_vec(&grants)?, false)?;
@@ -141,7 +155,7 @@ impl LocalApp<'_> {
                 "profiles",
                 "update",
                 "--name",
-                PROFILE,
+                self.profile,
                 "--expected-revision",
                 &revision,
                 "--grants-file",
@@ -178,7 +192,7 @@ impl LocalApp<'_> {
             "--data-dir",
             text(self.root)?,
             "--access-profile",
-            PROFILE,
+            self.profile,
             "bridge",
             "--transport",
             "stdio",
@@ -422,7 +436,14 @@ async fn drain(root: &Path) -> Result<()> {
     .context("The isolated packaged owner retained its data root")?
 }
 
-async fn observe(expected: String, named_http: bool) -> Result<()> {
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum FixtureMode {
+    Stdio,
+    NamedHttp,
+    Continuity,
+}
+
+async fn observe(expected: String, mode: FixtureMode) -> Result<()> {
     ensure!(
         std::env::consts::ARCH == "x86_64",
         "This fixture requires the Linux x64 package"
@@ -478,36 +499,77 @@ async fn observe(expected: String, named_http: bool) -> Result<()> {
         executable: &executable,
         root: &root,
         empty_path: &empty,
+        profile: if mode == FixtureMode::Continuity {
+            http_continuity::PROFILE
+        } else {
+            PROFILE
+        },
     };
-    let deadline = Duration::from_secs(if named_http { 180 } else { 120 });
-    let observation = timeout(deadline, async {
-        app.grant(&input, &output, &private).await?;
-        if named_http {
-            let (media, named) =
-                claude_http::run(&app, &private, &sample, &denied, &output.join("output.mp4"))
-                    .await?;
-            return Ok((media, Some(named)));
+    let deadline = Instant::now()
+        + Duration::from_secs(match mode {
+            FixtureMode::Stdio => 120,
+            FixtureMode::NamedHttp => 180,
+            FixtureMode::Continuity => 210,
+        });
+    let observation = async {
+        let commands = if mode == FixtureMode::Continuity {
+            http_continuity::COMMANDS
+        } else {
+            COMMANDS
+        };
+        timeout_at(deadline, app.grant(&input, &output, &private, commands))
+            .await
+            .context("The packaged access setup exceeded the observation deadline")??;
+        match mode {
+            FixtureMode::NamedHttp => {
+                let (media, client) = claude_http::run(
+                    &app,
+                    &private,
+                    &sample,
+                    &denied,
+                    &output.join("output.mp4"),
+                    deadline,
+                )
+                .await?;
+                Ok((media, Some(client)))
+            }
+            FixtureMode::Continuity => {
+                let media =
+                    http_continuity::run(&app, &private, &sample, &output, deadline).await?;
+                Ok((media, None))
+            }
+            FixtureMode::Stdio => timeout_at(deadline, async {
+                let command = app.generated_command(&private.join("mcp.json")).await?;
+                let transport = TokioChildProcess::new(command).map_err(|_| {
+                    anyhow!("The official MCP SDK could not launch the generated configuration")
+                })?;
+                let peer = timeout(Duration::from_secs(24), ().serve(transport))
+                    .await?
+                    .map_err(|_| {
+                        anyhow!("Official MCP could not initialize the packaged server")
+                    })?;
+                let result =
+                    first_export(&app, &peer, &sample, &denied, &output.join("output.mp4")).await;
+                timeout(Duration::from_secs(8), peer.cancel())
+                    .await?
+                    .map_err(|_| anyhow!("The packaged MCP session did not close orderly"))?;
+                Ok::<_, anyhow::Error>((result?, None))
+            })
+            .await
+            .context("The packaged stdio journey exceeded its observation deadline")?,
         }
-        let command = app.generated_command(&private.join("mcp.json")).await?;
-        let transport = TokioChildProcess::new(command).map_err(|_| {
-            anyhow!("The official MCP SDK could not launch the generated configuration")
-        })?;
-        let peer = timeout(Duration::from_secs(24), ().serve(transport))
-            .await?
-            .map_err(|_| anyhow!("Official MCP could not initialize the packaged server"))?;
-        let result = first_export(&app, &peer, &sample, &denied, &output.join("output.mp4")).await;
-        timeout(Duration::from_secs(8), peer.cancel())
-            .await?
-            .map_err(|_| anyhow!("The packaged MCP session did not close orderly"))?;
-        Ok::<_, anyhow::Error>((result?, None))
-    })
+    }
     .await;
     drain(&root).await?;
-    let (observation, named) =
-        observation.context("The whole packaged agent journey exceeded its deadline")??;
+    let (observation, named) = observation?;
+    let reviewed_helpers = if mode == FixtureMode::Continuity {
+        &observation["lost_ack_replay"]["reviewed_helpers"]
+    } else {
+        &observation["reviewed_helpers"]
+    };
     for helper in ["ffmpeg", "ffprobe"] {
         let launched = &proof["first_launch"]["result"][helper];
-        let reviewed = &observation["reviewed_helpers"][helper];
+        let reviewed = &reviewed_helpers[helper];
         ensure!(
             reviewed["sha256"]
                 .as_str()
@@ -535,6 +597,12 @@ async fn observe(expected: String, named_http: bool) -> Result<()> {
         report["declared_config"] = json!("packaged_claude_loopback_http");
         report["named_diagnostic"] = named;
         "packaged-claude-http.json"
+    } else if mode == FixtureMode::Continuity {
+        report["scope"] = json!("linux_x64_packaged_scoped_http_cli_continuity");
+        report["supported_surfaces"] =
+            json!(["official_http_sdk", "typed_http", "packaged_typed_cli"]);
+        report["declared_config"] = json!("isolated_product_scoped_http");
+        "packaged-http-continuity.json"
     } else {
         "packaged-agent-quickstart.json"
     };
@@ -558,20 +626,23 @@ pub(super) async fn exercise() {
         }
         Err(_) => panic!("The packaged agent fixture requires a portable executable identity"),
     };
-    if let Err(error) = observe(expected, false).await {
+    if let Err(error) = observe(expected, FixtureMode::Stdio).await {
         panic!("Packaged agent quickstart failed: {error}");
     }
 }
 
-pub(super) async fn exercise_named_if_requested() -> bool {
-    if std::env::var_os("NW_PACKAGED_CLAUDE_EXE").is_none() {
-        return false;
-    }
-    claude_http::require_isolated_main().expect("No isolated main namespace for the named witness");
+pub(super) async fn exercise_dedicated_http_if_requested() -> bool {
+    let mode = match std::env::var("NW_PACKAGED_HTTP_CASE").as_deref() {
+        Err(_) => return false,
+        Ok("named") => FixtureMode::NamedHttp,
+        Ok("continuity") => FixtureMode::Continuity,
+        Ok(_) => panic!("Unknown dedicated packaged HTTP witness"),
+    };
+    scoped_http::require_isolated_main().expect("No isolated main namespace for the HTTP witness");
     let expected = std::env::var("NW_DESKTOP_PORTABLE_SHA256")
-        .expect("The named client requires an exact packaged executable identity");
-    if let Err(error) = observe(expected, true).await {
-        panic!("Packaged Claude HTTP diagnostic failed: {error}");
+        .expect("The HTTP witness requires an exact packaged executable identity");
+    if let Err(error) = observe(expected, mode).await {
+        panic!("Dedicated packaged HTTP witness failed: {error}");
     }
     true
 }

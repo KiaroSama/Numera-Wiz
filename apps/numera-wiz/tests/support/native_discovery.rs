@@ -1,5 +1,8 @@
 //! Read the real Commands workspace result from the isolated X11 clipboard.
 
+#[path = "native_command_observation.rs"]
+mod frame_observation;
+
 #[path = "painted_discovery.rs"]
 mod painted;
 
@@ -57,6 +60,50 @@ struct Native<'a> {
     capability_owner: Option<NativeOwner>,
 }
 
+impl Native<'_> {
+    fn assert_query_event(&self, command: &str, event: &Value) {
+        let owner = self
+            .capability_owner
+            .as_ref()
+            .expect("Bound native capability owner");
+        assert!(
+            owner == &NativeOwner::read(self.root),
+            "Native owner changed before acknowledgement"
+        );
+        owner.assert_event(event);
+        assert_eq!(event["level"], "INFO");
+        assert_eq!(event["fields"]["code"], "OK");
+        assert_eq!(event["fields"]["receipt_id"], "");
+        let request_id = event["fields"]["request_id"].as_str().unwrap();
+        let bytes = nw_platform::security::read_private(
+            &self.root.join("logs/owner.jsonl"),
+            2 * 1024 * 1024,
+        )
+        .expect("Bounded protected native owner log");
+        let log = std::str::from_utf8(&bytes).expect("UTF-8 native owner log");
+        let mut admissions = log
+            .lines()
+            .skip(self.after)
+            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+            .filter(|entry| {
+                entry["fields"]["message"] == "command.received"
+                    && entry["fields"]["request_id"] == request_id
+            });
+        let admission = admissions
+            .next()
+            .expect("Actual native owner request admission");
+        assert!(
+            admissions.next().is_none(),
+            "Repeated native request admission"
+        );
+        owner.assert_event(&admission);
+        assert_eq!(admission["level"], "DEBUG");
+        assert_eq!(admission["process_id"], event["process_id"]);
+        assert_eq!(admission["fields"]["command"], command);
+        assert_eq!(admission["fields"]["principal"], owner.principal());
+    }
+}
+
 impl painted::Surface for Native<'_> {
     fn evidence(&self) -> &Path {
         self.evidence
@@ -72,6 +119,12 @@ impl painted::Surface for Native<'_> {
         input(&["type", "--clearmodifiers", "--delay", "2", text]).await;
     }
     async fn before_send(&mut self) {
+        if let Some(owner) = &self.capability_owner {
+            assert!(
+                owner == &NativeOwner::read(self.root),
+                "Native owner changed before request"
+            );
+        }
         self.after = std::fs::read_to_string(self.root.join("logs/owner.jsonl"))
             .unwrap()
             .lines()
@@ -81,6 +134,9 @@ impl painted::Surface for Native<'_> {
         let event = ui_event(self.root, "command.completed", Some(command), self.after).await;
         assert_eq!(event["fields"]["code"], "OK");
         assert_eq!(event["fields"]["receipt_id"], "");
+        if self.capability_owner.is_some() {
+            self.assert_query_event(command, &event);
+        }
         let request = event["fields"]["request_id"].as_str().unwrap().to_owned();
         let mut clipboard = arboard::Clipboard::new().expect("Private X11 test clipboard");
         let sentinel = format!("Numera Wiz discovery before {command}");
@@ -117,46 +173,9 @@ impl painted::capability_clear::CapabilitySurface for Native<'_> {
         command: &str,
         _params: Value,
     ) -> painted::capability_clear::Completion {
-        let owner = self
-            .capability_owner
-            .as_ref()
-            .expect("Bound native capability owner");
-        assert!(
-            owner == &NativeOwner::read(self.root),
-            "Native owner changed before acknowledgement"
-        );
         let event = ui_event(self.root, "command.completed", Some(command), self.after).await;
-        owner.assert_event(&event);
-        assert_eq!(event["level"], "INFO");
-        assert_eq!(event["fields"]["code"], "OK");
-        assert_eq!(event["fields"]["receipt_id"], "");
+        self.assert_query_event(command, &event);
         let request_id = event["fields"]["request_id"].as_str().unwrap();
-        let bytes = nw_platform::security::read_private(
-            &self.root.join("logs/owner.jsonl"),
-            2 * 1024 * 1024,
-        )
-        .expect("Bounded protected native owner log");
-        let log = std::str::from_utf8(&bytes).expect("UTF-8 native owner log");
-        let mut admissions = log
-            .lines()
-            .skip(self.after)
-            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
-            .filter(|entry| {
-                entry["fields"]["message"] == "command.received"
-                    && entry["fields"]["request_id"] == request_id
-            });
-        let admission = admissions
-            .next()
-            .expect("Actual native owner request admission");
-        assert!(
-            admissions.next().is_none(),
-            "Repeated native request admission"
-        );
-        owner.assert_event(&admission);
-        assert_eq!(admission["level"], "DEBUG");
-        assert_eq!(admission["process_id"], event["process_id"]);
-        assert_eq!(admission["fields"]["command"], command);
-        assert_eq!(admission["fields"]["principal"], owner.principal());
         let report = match command {
             "capabilities.inspect" | "capabilities.refresh" => Some(
                 query(self.root, "capabilities.inspect")
@@ -167,7 +186,7 @@ impl painted::capability_clear::CapabilitySurface for Native<'_> {
             _ => panic!("Unexpected capability completion {command}"),
         };
         assert!(
-            owner == &NativeOwner::read(self.root),
+            self.capability_owner.as_ref() == Some(&NativeOwner::read(self.root)),
             "Native owner changed during capability readback"
         );
         painted::capability_clear::Completion {
@@ -178,7 +197,7 @@ impl painted::capability_clear::CapabilitySurface for Native<'_> {
 }
 
 pub(crate) async fn run() {
-    tokio::time::timeout(Duration::from_secs(210), exercise())
+    tokio::time::timeout(Duration::from_secs(295), exercise())
         .await
         .expect("Native Commands workspace deadline");
 }
@@ -237,6 +256,18 @@ async fn exercise() {
             "observation":"painted_native_ui_owner_admission_ack_and_independent_readback"}),
     )
     .await;
+    let frame_receipt = if portable.is_some() {
+        Some(
+            tokio::time::timeout(
+                Duration::from_secs(85),
+                frame_observation::run(&mut native, &executable, &executable_id, &clear_receipt),
+            )
+            .await
+            .expect("Packaged native and CLI source frame observation deadline"),
+        )
+    } else {
+        None
+    };
     input(&["windowactivate", "--sync", &window]).await;
     input(&["key", "--clearmodifiers", "alt+F4"]).await;
     assert!(
@@ -247,6 +278,9 @@ async fn exercise() {
             .success()
     );
     std::fs::write(evidence.join("capability-clear.json"), clear_receipt).unwrap();
+    if let Some(receipt) = frame_receipt {
+        std::fs::write(evidence.join("native-cli-frame-observation.json"), receipt).unwrap();
+    }
     let _ = wm.kill().await;
     let _ = wm.wait().await;
 }

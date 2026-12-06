@@ -260,6 +260,9 @@ impl Query {
                 {
                     let clip = entity.payload::<Clip>("clip")?;
                     result["adjacent_clips"] = value(&read.adjacent_clips(entity_id, &clip)?)?;
+                    // Keep clip inspection available when a legacy link graph cannot be resolved.
+                    result["trim_grids"] =
+                        value(&domain::edit::linked_trim_grids(read, entity_id).ok())?;
                 }
                 result["entity"] = projection;
             }

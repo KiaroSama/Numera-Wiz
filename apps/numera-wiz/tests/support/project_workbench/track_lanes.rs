@@ -137,7 +137,28 @@ pub(super) async fn run<D: Driver>(driver: &mut D, graph: &mut Graph, first: &Va
         .collect();
     assert_eq!(new_rows.len(), 1);
     let new_id = id(&new_rows[0]["id"]);
+    let existing_rows: Vec<_> = placed_page["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|row| row["id"] != new_id)
+        .cloned()
+        .collect();
+    assert_eq!(placed_page["count_accuracy"], "exact");
+    assert!(placed_page["next_cursor"].is_null());
+    assert_eq!(
+        json!(existing_rows),
+        restored["items"],
+        "Placement must preserve each existing clip row"
+    );
     let placed_clip = entity(driver, graph, &new_id).await;
+    let placement_start: nw_domain::time::Rational =
+        serde_json::from_value(placed_clip["sequence_start"].clone()).unwrap();
+    // Both existing 1440 × 861 fixtures placed this exact (900, 325) drop on tick 144.
+    assert_eq!(
+        nw_domain::projects::grid_tick(placement_start, clock).unwrap(),
+        144
+    );
     assert_eq!(
         placed_clip["track_id"], graph.source_track,
         "Placed source targets the lane under the pointer"

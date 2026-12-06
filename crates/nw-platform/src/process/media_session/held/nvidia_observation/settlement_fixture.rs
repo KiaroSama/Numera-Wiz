@@ -89,6 +89,66 @@ async fn fixture_child(
     settled.closed
 }
 
+fn delayed_marker_case(
+    runtime: &tokio::runtime::Runtime,
+    directory: &Path,
+    acquire: &impl Fn(&Path) -> Result<NvidiaReservation>,
+    closed: ClosedSession,
+    blocked: bool,
+) {
+    let reservation = acquire(directory).unwrap();
+    let marker = directory.join("nvidia-device-v1.active");
+    let original = std::fs::read(&marker).unwrap();
+    let deny_delete = blocked.then(|| {
+        OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ)
+            .open(&marker)
+            .unwrap()
+    });
+    let observer = Arc::new(launch_admission::NvidiaLateSettlement::default());
+    let admission = launch_admission::OwnerLaunchAdmission::with_cold_recovery(
+        Arc::new(tokio::sync::Mutex::new(())),
+        Arc::new(AtomicBool::new(false)),
+        Arc::new(AtomicBool::new(true)),
+    )
+    .with_nvidia_late_settlement(observer.clone());
+    let (continue_cleanup, gate) = std::sync::mpsc::channel();
+    let failure = runtime
+        .block_on(admission.scope(nvidia_settlement::settle_marker(
+            reservation,
+            Duration::from_millis(40),
+            true,
+            move |reservation| {
+                gate.recv_timeout(Duration::from_secs(4)).unwrap();
+                reservation.release(&closed).map(drop)
+            },
+        )))
+        .unwrap_err();
+    assert_eq!(failure.code, "SESSION_SETTLEMENT_UNCERTAIN");
+    assert!(observer.has_retained());
+    assert_eq!(std::fs::read(&marker).unwrap(), original);
+    assert_eq!(
+        acquire(directory).map(drop).unwrap_err().code,
+        "GPU_DEVICE_BUSY"
+    );
+    continue_cleanup.send(()).unwrap();
+    let proof = runtime.block_on(observer.wait());
+    if blocked {
+        assert_eq!(proof.unwrap_err().code, "GPU_MARKER_CLEANUP_FAILED");
+        assert_eq!(std::fs::read(&marker).unwrap(), original);
+        drop(deny_delete);
+        assert_eq!(
+            acquire(directory).map(drop).unwrap_err().code,
+            "GPU_RESERVATION_UNCERTAIN"
+        );
+    } else {
+        assert!(proof.unwrap());
+        assert!(!marker.exists());
+        assert!(acquire(directory).is_ok());
+    }
+}
+
 impl MediaProcessSession {
     pub(crate) fn reservation_query_cleanup_cases(
         root: &Path,
@@ -178,6 +238,14 @@ impl MediaProcessSession {
         for (name, blocked) in [("unsubmitted-query", false), ("unsubmitted-marker", true)] {
             let unsubmitted = crate::security::private_directory(&root.join(name)).unwrap();
             dropped_preparation_case(&runtime, &unsubmitted, &acquire, blocked);
+        }
+        for (name, blocked) in [
+            ("late-marker-removed", false),
+            ("late-marker-blocked", true),
+        ] {
+            let directory = crate::security::private_directory(&root.join(name)).unwrap();
+            let closed = runtime.block_on(fixture_child(&binary, executable_sha256, cancel));
+            delayed_marker_case(&runtime, &directory, &acquire, closed, blocked);
         }
         drop(runtime);
         for (name, query, blocked) in [

@@ -247,7 +247,8 @@ fn validate_record(record: &Value, document: &Value, fixtures: &Value) -> Result
             && settled.into_iter().all(|fact| closure[fact] == true),
         "The fixed caption CPU observation did not close its native owner"
     );
-    validate_cpu_argv(&serde_json::from_value(record["cpu_argv"].clone())?)?;
+    let cpu_argv: Vec<String> = serde_json::from_value(record["cpu_argv"].clone())?;
+    validate_cpu_argv(&cpu_argv)?;
     validate_pixel_rows(&record["pixels"])
 }
 

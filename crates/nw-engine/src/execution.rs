@@ -107,8 +107,8 @@ impl Engine {
                 None,
             )),
             CleanAction::CopyUnchanged => {
-                let job_id = job_id.unwrap_or("untracked");
-                let staging = prepare_staging(plan, job_id, &observer).await?;
+                let staging =
+                    prepare_staging(plan, job_id.unwrap_or("untracked"), &observer).await?;
                 observer(ExecutionEvent::Prepared(vec![
                     "rust:verified-byte-copy".into(),
                     plan.source.identity.path.clone(),
@@ -183,7 +183,6 @@ impl Engine {
         self.verify_legacy_normalization_writer(plan, &cancel)
             .await?;
         let standalone = job_id.is_none();
-        let job_id = job_id.unwrap_or("untracked");
         let source = plan.source.identity.clone();
         let token = cancel.clone();
         let frozen_demuxer = admission::frozen_demuxer(&plan.source.probe.format)?;
@@ -231,7 +230,7 @@ impl Engine {
             Ok((input, stamp))
         })
         .await?;
-        let mut staging = prepare_staging(plan, job_id, &observer).await?;
+        let mut staging = prepare_staging(plan, job_id.unwrap_or("untracked"), &observer).await?;
         let standalone_workspace = if standalone {
             let directory = staging.path().parent().expect("Owned staging directory");
             Some(files::DirectoryStamp::capture_resolved(directory)?)
