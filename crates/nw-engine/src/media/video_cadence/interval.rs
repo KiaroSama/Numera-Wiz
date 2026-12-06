@@ -140,9 +140,12 @@ impl ObservedWindow {
         if frame.duration <= Rational::ZERO {
             return Err(unsupported());
         }
-        if frame.pts.checked_add(frame.duration)? <= sample {
+        let end = frame.pts.checked_add(frame.duration)?;
+        if end <= sample {
             return Err(if index + 1 < self.frames.len() {
                 DomainError::new("UNSUPPORTED_SOURCE_CLOCK", DECODED_GAP)
+            } else if self.began_at_start && self.below_cap && end == sample {
+                DomainError::new("UNSUPPORTED_SOURCE_CLOCK", DECODED_END)
             } else {
                 unsupported()
             });

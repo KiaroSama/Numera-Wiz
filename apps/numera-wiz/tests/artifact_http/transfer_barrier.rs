@@ -175,8 +175,9 @@ impl TransferBarrier {
         }
     }
 
-    pub(super) fn is_holding(&self) -> bool {
-        self.relay.delivered.load(Ordering::Acquire) == self.relay.prefix
+    pub(super) fn held_bytes(&self) -> Option<u64> {
+        let delivered = self.relay.delivered.load(Ordering::Acquire);
+        (delivered == self.relay.prefix).then_some(delivered)
     }
 
     pub(super) fn stop(self) {

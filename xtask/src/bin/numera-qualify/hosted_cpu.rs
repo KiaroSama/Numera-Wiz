@@ -118,7 +118,7 @@ pub(super) async fn run(mut args: impl Iterator<Item = OsString>) -> Result<()> 
             "profile_sha256":candidate.manifest["owner_target"]["profile_sha256"],
             "harness_sha256":bundle["harness_sha256"], "decode_fixtures_sha256":bundle["decode_fixtures_sha256"],
             "device_policy_sha256":device_policy_sha256, "observation":observed,
-            "unsupported_gpu_profile":unsupported_gpu_profile,
+            "unsupported_gpu_profile":unsupported_gpu_profile.into_wire(),
         }),
         &bundle,
         &inputs,

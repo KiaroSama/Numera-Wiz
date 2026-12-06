@@ -437,18 +437,34 @@ impl Client {
             settlement: Settlement::Retained(self.shared.id),
         }
     }
+    fn take_preparation_failure(mailbox: &mut Mailbox) -> Option<SessionFailure> {
+        if mailbox
+            .finished
+            .as_ref()
+            .is_some_and(std::result::Result::is_err)
+            && let Some(Err(failure)) = mailbox.finished.take()
+        {
+            return Some(failure);
+        }
+        None
+    }
+
+    fn finish_at_preparation_deadline(&self) -> SessionFailure {
+        self.shared.fail(error(
+            "SESSION_PREPARATION_TIMEOUT",
+            "Preparation response deadline expired",
+        ));
+        let retained = self.retained();
+        Self::take_preparation_failure(&mut lock(&self.shared.mailbox)).unwrap_or(retained)
+    }
+
     async fn phase(&self, spawned: bool) -> SessionResult<()> {
         let stop = Instant::now() + self.shared.policy.preparation_deadline();
         loop {
             let _ = registry::reconcile();
             {
                 let mut mailbox = lock(&self.shared.mailbox);
-                if mailbox
-                    .finished
-                    .as_ref()
-                    .is_some_and(std::result::Result::is_err)
-                    && let Some(Err(failure)) = mailbox.finished.take()
-                {
+                if let Some(failure) = Self::take_preparation_failure(&mut mailbox) {
                     return Err(failure);
                 }
                 if if spawned {
@@ -460,11 +476,7 @@ impl Client {
                 }
             }
             if Instant::now() >= stop {
-                self.shared.fail(error(
-                    "SESSION_PREPARATION_TIMEOUT",
-                    "Preparation response deadline expired",
-                ));
-                return Err(self.retained());
+                return Err(self.finish_at_preparation_deadline());
             }
             tokio::time::sleep(Duration::from_millis(10)).await;
         }

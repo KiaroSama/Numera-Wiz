@@ -11,7 +11,7 @@ mod verification;
 mod windowed_stage;
 use super::video_cadence::{
     SampleWindow as PictureWindow, VideoCadence, WindowCadence, WindowTiming,
-    activation_expression, is_decoded_gap,
+    activation_expression, is_uncovered_sample,
 };
 use super::{
     BrowserSegment, Listing,
@@ -303,7 +303,7 @@ impl Engine {
                             Err(error)
                                 if required
                                     && error.code == "UNSUPPORTED_SOURCE_CLOCK"
-                                    && !is_decoded_gap(&error) =>
+                                    && !is_uncovered_sample(&error) =>
                             {
                                 fallback = true;
                             }

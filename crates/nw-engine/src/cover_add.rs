@@ -165,7 +165,7 @@ pub(super) async fn stage(
             source,
             staged,
             argument,
-            directory: directory,
+            directory,
         })
     })
     .await

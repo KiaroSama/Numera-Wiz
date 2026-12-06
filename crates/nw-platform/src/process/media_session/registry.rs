@@ -680,5 +680,11 @@ fn callback_cases() {
     assert_eq!(sibling_count.releases.load(Ordering::Acquire), 1);
     assert_eq!(sibling_count.drops.load(Ordering::Acquire), 1);
     assert_eq!(status().admitted(), 0);
+    assert!(matches!(second.finish_at_preparation_deadline(),
+            SessionFailure { cause, settlement: Settlement::Closed(closed) }
+            if cause.code == "CANCELLED"
+                && cause.message == "Finite callback ownership fixture"
+                && closed.id() == second.shared.id
+                && closed.coordinator_joined()));
     drop((first, second));
 }

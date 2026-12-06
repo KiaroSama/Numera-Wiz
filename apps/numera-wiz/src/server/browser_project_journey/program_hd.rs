@@ -2,7 +2,10 @@
 
 use super::{BrowserProjects, driver, shared, shared::Driver as _};
 use crate::server::browser::tests::{Fixture, pairing};
-use nw_domain::preview::{PROGRAM_SEGMENT_COMMAND, ProgramSegment, ProgramSegmentInput};
+use nw_domain::preview::{
+    MAX_SOURCE_SEGMENT_BYTES, MAX_SOURCE_SEGMENT_FRAGMENTS, PROGRAM_SEGMENT_COMMAND,
+    ProgramSegment, ProgramSegmentInput,
+};
 use serde_json::{Value, json};
 use std::{path::Path, time::Duration};
 use tokio::time::{Instant, timeout};
@@ -176,22 +179,92 @@ async fn wire(
     (reply.request_id, decoded)
 }
 
+const OBSERVE_APPENDS: &str = r#"
+const [byteLimit, unitLimit] = arguments;
+const mediaUrls = new Map();
+const buffers = new WeakMap();
+const create = URL.createObjectURL;
+const revoke = URL.revokeObjectURL;
+const add = MediaSource.prototype.addSourceBuffer;
+const append = SourceBuffer.prototype.appendBuffer;
+URL.createObjectURL = function(object) {
+    const url = create.call(this, object);
+    if (object instanceof MediaSource) mediaUrls.set(url, object);
+    return url;
+};
+URL.revokeObjectURL = function(url) {
+    const result = revoke.call(this, url);
+    mediaUrls.delete(url);
+    return result;
+};
+MediaSource.prototype.addSourceBuffer = function(...args) {
+    const buffer = add.apply(this, args);
+    const capture = {media: this, bytes: 0, parts: [], pending: null, invalid: false};
+    buffers.set(buffer, capture);
+    buffer.addEventListener('error', () => capture.invalid = true);
+    buffer.addEventListener('abort', () => capture.invalid = true);
+    buffer.addEventListener('updateend', () => {
+        if (!capture.pending) {
+            capture.invalid = true;
+            return;
+        }
+        capture.bytes += capture.pending.length;
+        capture.parts.push(capture.pending);
+        capture.pending = null;
+    });
+    return buffer;
+};
+SourceBuffer.prototype.appendBuffer = function(data) {
+    const capture = buffers.get(this);
+    if (!capture) return append.call(this, data);
+    const view = ArrayBuffer.isView(data)
+        ? new Uint8Array(data.buffer, data.byteOffset, data.byteLength) : new Uint8Array(data);
+    if (capture.invalid || capture.pending || !view.length || capture.parts.length >= unitLimit ||
+        view.length > byteLimit - capture.bytes) throw new Error('Unexpected Program append extent');
+    const snapshot = view.slice();
+    const result = append.call(this, data);
+    capture.pending = snapshot;
+    return result;
+};
+window.__nwHostedProgramAppends = async function(video) {
+    const media = mediaUrls.get(video.currentSrc);
+    if (!media || media.readyState !== 'ended' || media.sourceBuffers.length !== 1) return null;
+    const capture = buffers.get(media.sourceBuffers[0]);
+    if (!capture || capture.media !== media || capture.pending || capture.invalid || !capture.bytes) return null;
+    const stream = new Uint8Array(capture.bytes);
+    let offset = 0;
+    for (const part of capture.parts) {
+        stream.set(part, offset);
+        offset += part.length;
+    }
+    const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', stream));
+    const sha256 = Array.from(hash, value => value.toString(16).padStart(2, '0')).join('');
+    return {sha256, bytes: capture.bytes, units: capture.parts.length};
+};
+return true;
+"#;
+
 const READ_VIDEO: &str = r#"
 const [selector, segment, raster, xs, y, compact, done] = arguments;
 (async () => {
     const delivery = new URL(`/api/v1/previews/${segment}/mp4`, location.origin).href;
     const until = performance.now() + 4500;
     let video;
+    let appended;
     for (;;) {
         const nodes = document.querySelectorAll(selector);
         if (nodes.length > 1) throw new Error('Multiple Program video nodes');
         video = nodes[0];
         if (video && !video.hidden && video.readyState >= 2 &&
-            performance.getEntriesByName(delivery).some(entry => entry.initiatorType === 'fetch')) break;
+            performance.getEntriesByName(delivery).some(entry => entry.initiatorType === 'fetch')) {
+            appended = await window.__nwHostedProgramAppends(video);
+            if (appended) break;
+        }
         if (performance.now() >= until) throw new Error('Real Program delivery or raster did not settle');
         await new Promise(resolve => requestAnimationFrame(resolve));
     }
     if (video.videoWidth !== raster[0] || video.videoHeight !== raster[1]) throw new Error('Unexpected decoded Program raster');
+    const attachedSource = video.currentSrc;
     const former = window.__nwHostedCompactProgram;
     if (!compact && (!former || former === video || former.isConnected || former.hasAttribute('src'))) {
         throw new Error('The old Compact video survived selection');
@@ -201,7 +274,8 @@ const [selector, segment, raster, xs, y, compact, done] = arguments;
         video.addEventListener('seeked', () => { clearTimeout(timer); resolve(); }, {once: true});
         video.currentTime = 1.125;
     });
-    if (!video.isConnected || video.hidden || video.getVideoPlaybackQuality().totalVideoFrames < 1) {
+    if (!video.isConnected || video.hidden || video.currentSrc !== attachedSource ||
+        video.getVideoPlaybackQuality().totalVideoFrames < 1) {
         throw new Error('No decoded picture in the connected Program preview');
     }
     const canvas = document.createElement('canvas');
@@ -221,7 +295,7 @@ const [selector, segment, raster, xs, y, compact, done] = arguments;
         delete window.__nwHostedCompactProgram;
     }
     done({ok:true,width:video.videoWidth,height:video.videoHeight,at:video.currentTime,
-        decoded_frames:video.getVideoPlaybackQuality().totalVideoFrames,segment,detail,pixel,
+        decoded_frames:video.getVideoPlaybackQuality().totalVideoFrames,appended,detail,pixel,
         old_node_retired:!compact});
 })().catch(error => done({ok:false,error:error.message}));
 "#;
@@ -260,7 +334,12 @@ async fn actual_video(
     assert_eq!(readback["width"], raster[0]);
     assert_eq!(readback["height"], raster[1]);
     assert_eq!(readback["at"], 1.125);
-    assert_eq!(readback["segment"], segment.playback.segment_id);
+    assert_eq!(readback["appended"]["sha256"], segment.playback.sha256);
+    assert_eq!(readback["appended"]["bytes"], segment.playback.bytes);
+    assert_eq!(
+        readback["appended"]["units"],
+        segment.playback.fragments.len() + 1
+    );
     if compact {
         assert_eq!(
             readback["pixel"], *expected.compact_pixel,
@@ -278,6 +357,17 @@ async fn actual_video(
 
 async fn verify_playback(browser: &mut BrowserProjects<'_>, expected: &Expected<'_>) -> Value {
     open_fixture(browser).await;
+    assert_eq!(
+        evaluate(
+            browser,
+            false,
+            OBSERVE_APPENDS,
+            json!([MAX_SOURCE_SEGMENT_BYTES, MAX_SOURCE_SEGMENT_FRAGMENTS + 1]),
+        )
+        .await,
+        true,
+        "Could not observe the actual Program media appends"
+    );
     let compact_control = painted(browser, "program-compact-initial", COMPACT, INSPECTOR).await;
     // Put the painted selector above the eventual lower-right video overlay.
     if compact_control.1 > 420 {

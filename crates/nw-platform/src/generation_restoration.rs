@@ -408,10 +408,27 @@ pub(crate) fn mark_opened_windows_link_deleted(file: &File) -> Result<()> {
 }
 
 #[cfg(test)]
-pub(crate) fn exercise_restoration_primitives() {
+pub(crate) fn exercise_restoration_primitives() -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        let error = QualifiedDirectory::open(Path::new("/proc")).err().unwrap();
+        assert_eq!(error.code, "RESTORATION_UNAVAILABLE");
+    }
     let temporary = tempfile::tempdir().unwrap();
     let directory =
         crate::security::private_directory(&temporary.path().join("restoration")).unwrap();
+    #[cfg(any(unix, windows))]
+    {
+        let stamp = DirectoryStamp::capture_resolved(&directory).unwrap();
+        if let Err(error) = qualify_filesystem(stamp.held_file()) {
+            assert_eq!(error.code, "RESTORATION_UNAVAILABLE");
+            assert_eq!(
+                QualifiedDirectory::open(&directory).err().unwrap().code,
+                error.code
+            );
+            return false;
+        }
+    }
     let held = QualifiedDirectory::open(&directory).unwrap();
     let original = directory.join("0000000002.json");
     std::fs::write(&original, b"independent archived activation").unwrap();
@@ -462,6 +479,5 @@ pub(crate) fn exercise_restoration_primitives() {
         .unwrap();
     assert!(!original.exists());
     assert!(replacement.exists());
-    #[cfg(target_os = "linux")]
-    assert!(QualifiedDirectory::open(Path::new("/proc")).is_err());
+    true
 }

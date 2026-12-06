@@ -9,12 +9,8 @@ use crate::{
     windows::{hash_bytes, hash_file},
 };
 use anyhow::{Context, Result, ensure};
-use nw_domain::{
-    artifacts::ArtifactSummary,
-    views::{JobSummary, SnapshotPage},
-};
+use nw_domain::views::SnapshotPage;
 use nw_platform::security::{private_directory, write_private};
-use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     fs,
@@ -27,7 +23,6 @@ const SETTINGS: &str = "hosted-nvenc-profile-settings";
 const SOURCE_MESSAGE: &str = "The reviewed NVIDIA encoder takes a limited-range BT.709 H.264 source from 64×64 through 1920×1080";
 const SETTINGS_MESSAGE: &str = "The NVIDIA profile requires H.264 Matroska, the balanced preset, no audio, and at most horizontal mirroring. Its quality is fixed at CQP 18.";
 
-#[derive(Serialize)]
 pub(crate) struct ProfileRefusalObservation {
     schema_version: u8,
     scope: &'static str,
@@ -40,7 +35,6 @@ pub(crate) struct ProfileRefusalObservation {
     owner_job_closure: Value,
 }
 
-#[derive(Serialize)]
 struct Refusal {
     request_id: String,
     fixture: &'static str,
@@ -54,18 +48,66 @@ struct Refusal {
     destination_exists: bool,
 }
 
-#[derive(Serialize)]
 struct Inventory {
     jobs: usize,
     artifacts: usize,
 }
 
-#[derive(Serialize)]
 struct SourceIdentity {
     fixture: &'static str,
     codec: &'static str,
     encoded_bytes: u64,
     encoded_sha256: String,
+}
+
+impl ProfileRefusalObservation {
+    pub(crate) fn into_wire(self) -> Value {
+        json!({
+            "schema_version": self.schema_version,
+            "scope": self.scope,
+            "release_qualified": self.release_qualified,
+            "hardware_media_exercised": self.hardware_media_exercised,
+            "source_and_controls": self.source_and_controls.map(Refusal::into_wire),
+            "jobs_and_artifacts_before": self.jobs_and_artifacts_before.into_wire(),
+            "jobs_and_artifacts_after": self.jobs_and_artifacts_after.into_wire(),
+            "encoded_sources": self.encoded_sources.map(SourceIdentity::into_wire),
+            "owner_job_closure": self.owner_job_closure,
+        })
+    }
+}
+
+impl Refusal {
+    fn into_wire(self) -> Value {
+        json!({
+            "request_id": self.request_id,
+            "fixture": self.fixture,
+            "request_sha256": self.request_sha256,
+            "response_sha256": self.response_sha256,
+            "code": self.code,
+            "field": self.field,
+            "retryable": self.retryable,
+            "plan_result_present": self.plan_result_present,
+            "mutation_receipt_present": self.mutation_receipt_present,
+            "destination_exists": self.destination_exists,
+        })
+    }
+}
+
+impl Inventory {
+    fn into_wire(self) -> Value {
+        json!({"jobs":self.jobs,"artifacts":self.artifacts})
+    }
+}
+
+impl SourceIdentity {
+    fn into_wire(self) -> Value {
+        json!({
+            "fixture": self.fixture,
+            "codec": self.codec,
+            "encoded_bytes": self.encoded_bytes,
+            "encoded_sha256": self.encoded_sha256,
+        })
+    }
 }
 
 struct Source {
@@ -126,8 +168,8 @@ fn destination(directory: &Path, request_id: &str) -> PathBuf {
     directory.join(format!("{request_id}.mkv"))
 }
 
-fn empty_page<T: for<'de> Deserialize<'de>>(value: Value, projection: &str) -> Result<usize> {
-    let read: SnapshotPage<T> = serde_json::from_value(value)?;
+fn empty_page(value: Value, projection: &str) -> Result<usize> {
+    let read: SnapshotPage<Value> = serde_json::from_value(value)?;
     ensure!(
         read.schema_version == 1
             && read.projection == projection
@@ -146,8 +188,8 @@ async fn empty_inventory(owner: &Owner<'_>) -> Result<Inventory> {
         .required(&["artifacts", "list", "--limit", "1"])
         .await?;
     Ok(Inventory {
-        jobs: empty_page::<JobSummary>(jobs, "jobs.summary.v1")?,
-        artifacts: empty_page::<ArtifactSummary>(artifacts, "artifacts.summary.v1")?,
+        jobs: empty_page(jobs, "jobs.summary.v1")?,
+        artifacts: empty_page(artifacts, "artifacts.summary.v1")?,
     })
 }
 

@@ -22,6 +22,9 @@ use tokio_util::sync::CancellationToken;
 mod evidence;
 use evidence::RetainLogs;
 
+#[path = "artifact_http/client_staging.rs"]
+mod client_staging;
+
 #[path = "artifact_http/transfer_barrier.rs"]
 mod transfer_barrier;
 use transfer_barrier::TransferBarrier;
@@ -295,7 +298,9 @@ async fn journey() {
     );
     // A fresh CLI adapter with only this job's read grant saves through its private
     // authenticated byte route; it has no general read/write root permission.
-    let client_output = media.directory.path().join("large-client-copy.mkv");
+    let client_destination = media.directory.path().join("complete-client");
+    std::fs::create_dir(&client_destination).unwrap();
+    let client_output = client_destination.join("large-client-copy.mkv");
     let final_usage = media.directory.path().join("client-final-usage.txt");
     let cli_command = cli.command();
     let admitted = cli_command.as_std();
@@ -356,17 +361,7 @@ async fn journey() {
         client_copy_peak_kib > 0 && client_copy_peak_kib < 128 * 1024,
         "Actual client exceeded its selected 128 MiB RSS ceiling: {client_copy_peak_kib} KiB"
     );
-    assert!(
-        !std::fs::read_dir(media.directory.path())
-            .unwrap()
-            .any(|entry| {
-                entry
-                    .unwrap()
-                    .file_name()
-                    .to_string_lossy()
-                    .starts_with(".numera-wiz-save-")
-            })
-    );
+    client_staging::assert_complete(&client_output, &receipt["result"]["warnings"], total);
     cleaned_index(&workspace, &output).await;
     let client_checkpoint = json!({
         "schema_version":1, "status":"full_client_copy_passed",
@@ -383,7 +378,10 @@ async fn journey() {
     )
     .unwrap();
     println!("NW_CLIENT_COPY_REPORT:{client_checkpoint}");
-    let cancelled_output = media.directory.path().join("cancelled-client-copy.mkv");
+    let cancelled_destination = media.directory.path().join("cancelled-client");
+    std::fs::create_dir(&cancelled_destination).unwrap();
+    let cancelled_destination = cancelled_destination.canonicalize().unwrap();
+    let cancelled_output = cancelled_destination.join("cancelled-client-copy.mkv");
     let barrier = TransferBarrier::start(&cli.data, &artifact_id).await;
     let mut cancelling = cli
         .command()
@@ -407,29 +405,17 @@ async fn journey() {
         .unwrap();
     let cancel_pid = cancelling.id().unwrap();
     let started = Instant::now();
-    loop {
-        let partial = std::fs::read_dir(media.directory.path())
-            .unwrap()
-            .filter_map(Result::ok)
-            .map(|entry| entry.path())
-            .filter(|path| {
-                path.file_name()
-                    .unwrap()
-                    .to_string_lossy()
-                    .starts_with(".numera-wiz-save-")
-            })
-            .filter_map(|path| std::fs::read_dir(path).ok())
-            .flatten()
-            .filter_map(Result::ok)
-            .filter_map(|entry| entry.metadata().ok())
-            .any(|meta| meta.is_file() && meta.len() > 0 && meta.len() < total);
-        if partial && barrier.is_holding() {
-            break;
-        }
+    let cancelled_stage = loop {
         assert!(
             cancelling.try_wait().unwrap().is_none(),
             "Client finished before the cancellation boundary was observed"
         );
+        if let Some(bytes) = barrier.held_bytes()
+            && let Some(stage) =
+                client_staging::HeldStage::observe(cancel_pid, &cancelled_destination, bytes, total)
+        {
+            break stage;
+        }
         if started.elapsed() >= Duration::from_secs(100) {
             use std::io::Read as _;
             let mut bytes = Vec::new();
@@ -452,6 +438,7 @@ async fn journey() {
                 "NW_CLIENT_COPY_PREPARATION:{}",
                 json!({
                     "elapsed_ms":started.elapsed().as_millis().to_string(), "phases":phases,
+                    "held_relay_bytes":barrier.held_bytes(),
                     "scope":"Bounded safe preflight diagnostics; no headers, credentials or response bodies"
                 })
             );
@@ -460,7 +447,9 @@ async fn journey() {
             );
         }
         tokio::time::sleep(Duration::from_millis(10)).await;
-    }
+    };
+    assert_eq!(barrier.held_bytes(), Some(cancelled_stage.bytes()));
+    assert!(!cancelled_output.exists());
     let client_copy_cancel_setup_ms = started.elapsed().as_millis().to_string();
     assert!(
         tokio::process::Command::new("/bin/kill")
@@ -479,17 +468,7 @@ async fn journey() {
     barrier.stop();
     assert_eq!(cancelled_receipt["error"]["code"], "CANCELLED");
     assert!(!cancelled_output.exists());
-    assert!(
-        !std::fs::read_dir(media.directory.path())
-            .unwrap()
-            .any(|entry| {
-                entry
-                    .unwrap()
-                    .file_name()
-                    .to_string_lossy()
-                    .starts_with(".numera-wiz-save-")
-            })
-    );
+    cancelled_stage.assert_cancelled(&cancelled_destination);
     cleaned_index(&workspace, &output).await;
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
@@ -690,7 +669,7 @@ async fn journey() {
                 .expect("Hosted transfer requires the runner image version")
         )
     });
-    let report = json!({"schema_version":1,"status":"passed","runner_version":runner_version,"executable":executable,"registry":runtime_record["registry"],"components":{"ffmpeg":plan["ffmpeg"],"ffprobe":plan["ffprobe"]},"job_id":id,"plan_id":plan["id"],"plan_hash":plan["hash"],"artifact_id":artifact_id,"source":std::env::var("NW_SOURCE_SHA").or_else(|_| std::env::var("GITHUB_SHA")).ok(),"artifact_bytes":total.to_string(),"sha256":expected.sha256,"owner_process_id":pid,"client_copy_peak_kib":client_copy_peak_kib,"client_copy_bytes":client_identity.bytes,"client_copy_sha256":client_identity.sha256,"client_copy_profile":"job-read-only; no general filesystem roots","client_copy_cancelled_before_publication":true,"client_copy_elapsed_ms":client_copy_elapsed_ms,"client_copy_cancel_setup_ms":client_copy_cancel_setup_ms,"owner_before_high_kib":before,"owner_high_kib":high,"selected_owner_rss_ceiling_kib":131072,"job_revoked_delivered_bytes":job_revoked_bytes.to_string(),"credential_revoked_delivered_bytes":credential_revoked_bytes.to_string(),"cancelled_index_cleanup":true,"scope":"Actual CI-built Linux headless owner, real FFmpeg-created valid large container, reviewed byte-copy job, authenticated HTTP. This is not complete aggregate R20, other-platform or packaged qualification."});
+    let report = json!({"schema_version":1,"status":"passed","runner_version":runner_version,"executable":executable,"registry":runtime_record["registry"],"components":{"ffmpeg":plan["ffmpeg"],"ffprobe":plan["ffprobe"]},"job_id":id,"plan_id":plan["id"],"plan_hash":plan["hash"],"artifact_id":artifact_id,"source":std::env::var("NW_SOURCE_SHA").or_else(|_| std::env::var("GITHUB_SHA")).ok(),"artifact_bytes":total.to_string(),"sha256":expected.sha256,"owner_process_id":pid,"client_copy_peak_kib":client_copy_peak_kib,"client_copy_bytes":client_identity.bytes,"client_copy_sha256":client_identity.sha256,"client_copy_profile":"job-read-only; no general filesystem roots","client_copy_cancelled_before_publication":true,"client_copy_elapsed_ms":client_copy_elapsed_ms,"client_copy_cancel_setup_ms":client_copy_cancel_setup_ms,"client_copy_cancel_staged_bytes":cancelled_stage.bytes().to_string(),"client_copy_cancel_stage_backend":cancelled_stage.backend(),"owner_before_high_kib":before,"owner_high_kib":high,"selected_owner_rss_ceiling_kib":131072,"job_revoked_delivered_bytes":job_revoked_bytes.to_string(),"credential_revoked_delivered_bytes":credential_revoked_bytes.to_string(),"cancelled_index_cleanup":true,"scope":"Actual CI-built Linux headless owner, real FFmpeg-created valid large container, reviewed byte-copy job, authenticated HTTP. This is not complete aggregate R20, other-platform or packaged qualification."});
     let encoded = serde_json::to_vec_pretty(&report).unwrap();
     assert!(
         encoded.len() <= 16 * 1024,

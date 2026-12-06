@@ -157,6 +157,19 @@ impl<'a> Owner<'a> {
         args: &[&str],
         seconds: u64,
     ) -> Result<(Response, String)> {
+        let (response, digest) = self.call_response(args, seconds).await?;
+        ensure!(
+            response.receipt_id.is_none(),
+            "A packaged query acquired a mutation receipt"
+        );
+        Ok((response, digest))
+    }
+
+    pub(crate) async fn call_response(
+        &self,
+        args: &[&str],
+        seconds: u64,
+    ) -> Result<(Response, String)> {
         const RESPONSE_LIMIT: usize = 256 * 1024;
         self.check()?;
         let args = ["--data-dir", text(self.state)?]
@@ -191,11 +204,20 @@ impl<'a> Owner<'a> {
         )
         .await;
         self.check()?;
-        let succeeded = match process {
-            Ok(_) => true,
-            Err(cause) if cause.code == "PROCESS_FAILED" => false,
+        let exit = match process {
+            Ok(output) => output
+                .exit_code
+                .context("The packaged CLI returned no process exit")?,
+            Err(cause) if cause.code == "PROCESS_FAILED" => cause
+                .message
+                .strip_prefix("Child exit Some(")
+                .and_then(|status| status.split_once("); bounded diagnostics: "))
+                .and_then(|(status, _)| status.parse::<i32>().ok())
+                .filter(|status| *status != 0)
+                .context("The supervised packaged CLI returned no exact failed exit")?,
             Err(cause) => return Err(cause.into()),
         };
+        let succeeded = exit == 0;
         let bytes = Arc::try_unwrap(bytes)
             .map_err(|_| anyhow::anyhow!("The packaged query output did not settle"))?
             .into_inner()
@@ -203,11 +225,15 @@ impl<'a> Owner<'a> {
         let response: Response = serde_json::from_value(commands::decode_json(&bytes)?)?;
         ensure!(
             !response.request_id.is_empty()
-                && response.receipt_id.is_none()
+                && (succeeded || response.receipt_id.is_none())
                 && response.ok == succeeded
                 && response.result.is_some() == succeeded
-                && response.error.is_none() == succeeded,
-            "The packaged query exit and typed result differ"
+                && response
+                    .error
+                    .as_ref()
+                    .map_or(0, |error| i32::from(error.exit_code()))
+                    == exit,
+            "The packaged process exit and typed result differ"
         );
         Ok((response, hash_bytes(&bytes)))
     }

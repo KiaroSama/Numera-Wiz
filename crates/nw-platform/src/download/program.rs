@@ -71,7 +71,13 @@ impl ProgramPreviewCopy {
     pub fn finish_playback(mut self, control: &SaveControl) -> Result<VerifiedProgramInput> {
         let mut reader = self.verify(control)?;
         reader.rewind().map_err(io_error)?;
-        self.staging.settle()?;
+        if let Err(error) = self.staging.settle()
+            && !(cfg!(target_os = "macos")
+                && self.destination.is_none()
+                && error.code == "CLIENT_STAGING_CLEANUP_PENDING")
+        {
+            return Err(error);
+        }
         control.check()?;
         Ok(VerifiedProgramInput(reader))
     }
@@ -142,6 +148,8 @@ pub(super) mod tests {
         let mut copy = ProgramPreviewCopy::create_playback(&directory).unwrap();
         #[cfg(target_os = "linux")]
         assert!(copy.staging.preserved_name().is_none());
+        #[cfg(target_os = "macos")]
+        let retained = copy.staging.preserved_name().unwrap().to_owned();
         copy.write(b"verified playback bytes").unwrap();
         let mut playback = copy
             .finish_playback(&SaveControl::default())
@@ -153,6 +161,8 @@ pub(super) mod tests {
         assert_eq!(bytes, b"verified playback bytes");
         assert!(playback.write_all(b"not writable").is_err());
         drop(playback);
+        #[cfg(target_os = "macos")]
+        assert_eq!(std::fs::read(retained).unwrap(), b"verified playback bytes");
         #[cfg(any(target_os = "linux", windows))]
         assert_eq!(std::fs::read_dir(&directory).unwrap().count(), 1);
 

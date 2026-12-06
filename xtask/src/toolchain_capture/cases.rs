@@ -227,7 +227,7 @@ pub fn run() -> Result<()> {
         super::process::signal_target(42)? == 42,
         "owned numeric group framing"
     );
-    super::bootstrap::arm64_expat_transport_case()?;
+    super::bootstrap::archive_transport_cases()?;
     uri_identity_cases()?;
     index_target_cases()?;
     filesystem_cases()?;

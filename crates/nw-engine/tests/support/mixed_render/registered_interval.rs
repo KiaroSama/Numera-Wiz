@@ -1,6 +1,7 @@
 use super::*;
 
 const GAP_MESSAGE: &str = "Requested sample lies in a decoded picture gap";
+const END_MESSAGE: &str = "Requested sample lies at the exclusive end of the decoded pictures";
 
 #[derive(Clone, Copy)]
 enum ExpectedPictures<'a> {
@@ -252,7 +253,7 @@ async fn exercise_cases(
             End => {
                 let error = actual.err().expect("No covering picture at EOF");
                 assert_eq!(error.code, "UNSUPPORTED_SOURCE_CLOCK");
-                assert_ne!(error.message, GAP_MESSAGE);
+                assert_eq!(error.message, END_MESSAGE);
             }
         }
     }
@@ -333,6 +334,7 @@ async fn exercise_vfr(
                 ),
                 (rate(50, 1), ms(205), rate(2, 1), Frames(&[3, 4, 4])),
                 (rate(100, 1), ms(300), rate(1, 1), Frames(&[5, 5, 5])),
+                (rate(100, 1), ms(329), rate(1, 1), Frames(&[5])),
                 (rate(100, 1), ms(330), rate(1, 1), End),
             ]
         } else if name == "compact" {

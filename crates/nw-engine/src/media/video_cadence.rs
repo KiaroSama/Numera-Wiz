@@ -15,9 +15,11 @@ use tokio_util::sync::CancellationToken;
 const ENTRIES: &str = "frame=stream_index,pts,duration:frame_tags=:frame_side_data_list=:frame_side_data=:frame_side_data_components=:frame_side_data_component=:frame_side_data_pieces=:frame_side_data_piece=:stream=index,time_base:stream_disposition=:stream_tags=:stream_side_data_list=:stream_side_data=";
 const MAX_FRAME_ROWS: i64 = nw_domain::preview::MAX_FRAME as i64 + 1;
 const DECODED_GAP: &str = "Requested sample lies in a decoded picture gap";
+const DECODED_END: &str = "Requested sample lies at the exclusive end of the decoded pictures";
 
-pub(super) fn is_decoded_gap(error: &DomainError) -> bool {
-    error.code == "UNSUPPORTED_SOURCE_CLOCK" && error.message == DECODED_GAP
+pub(super) fn is_uncovered_sample(error: &DomainError) -> bool {
+    error.code == "UNSUPPORTED_SOURCE_CLOCK"
+        && matches!(error.message.as_str(), DECODED_GAP | DECODED_END)
 }
 
 #[derive(Clone, Copy)]

@@ -502,7 +502,7 @@ impl Engine {
             escape_option("FontName=DejaVu Sans,Encoding=-1")
         );
         Ok(StagedCaption {
-            directory: directory,
+            directory,
             originals,
             subtitle,
             font: files::SourceStamp::capture_resolved(&font)?,

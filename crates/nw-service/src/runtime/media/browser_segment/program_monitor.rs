@@ -5,6 +5,14 @@ use nw_domain::preview::program_delivery::PROGRAM_MONITOR_LEASE_SECONDS;
 const MAX_MONITORS: usize = 2;
 const CAPTURE_TIMEOUT: Duration = Duration::from_secs(PROGRAM_PLAYBACK_MAX_SECONDS as u64 + 65);
 const DISPLAY_LEASE: Duration = Duration::from_secs(PROGRAM_MONITOR_LEASE_SECONDS);
+const LOCAL_STAGING_LEASE: Duration = Duration::from_secs(15);
+
+#[derive(Clone, Copy)]
+enum MonitorPhase {
+    Delivering,
+    Staging,
+    Displaying { end: Instant },
+}
 
 pub(in crate::runtime) struct ProgramMonitorLease {
     context: Context,
@@ -13,7 +21,7 @@ pub(in crate::runtime) struct ProgramMonitorLease {
     listener: CancellationToken,
     expires: Instant,
     display_limit: Duration,
-    display_end: Option<Instant>,
+    phase: MonitorPhase,
 }
 
 impl ProgramMonitorLease {
@@ -40,7 +48,7 @@ impl BrowserProgramMonitorCapture {
         self.id
     }
 
-    /// Activate only after the encoder, final source recheck and response authority agree.
+    /// Allow local writes to settle after the encoder and final source recheck agree.
     pub fn delivered(&mut self) -> Result<()> {
         let now = Instant::now();
         let mut leases = self
@@ -50,10 +58,10 @@ impl BrowserProgramMonitorCapture {
             .map_err(|_| lock_error())?;
         let lease = leases
             .get_mut(&self.id)
-            .filter(|lease| lease.live(now) && lease.display_end.is_none())
+            .filter(|lease| lease.live(now) && matches!(lease.phase, MonitorPhase::Delivering))
             .ok_or_else(DomainError::object_not_found)?;
-        lease.display_end = Some(now + lease.display_limit);
-        lease.expires = now + DISPLAY_LEASE;
+        lease.phase = MonitorPhase::Staging;
+        lease.expires = lease.expires.min(now + LOCAL_STAGING_LEASE);
         self.complete = true;
         Ok(())
     }
@@ -116,7 +124,7 @@ impl BrowserProgramTransfer {
                 listener,
                 expires: now + CAPTURE_TIMEOUT,
                 display_limit,
-                display_end: None,
+                phase: MonitorPhase::Delivering,
             },
         );
         drop(leases);
@@ -165,7 +173,8 @@ impl Service {
             leases
                 .get(&id)
                 .filter(|lease| {
-                    lease.display_end.is_some() && lease.matches(context, binding, Instant::now())
+                    !matches!(lease.phase, MonitorPhase::Delivering)
+                        && lease.matches(context, binding, Instant::now())
                 })
                 .map(|lease| lease.authority.clone())
                 .ok_or_else(DomainError::object_not_found)?
@@ -182,13 +191,16 @@ impl Service {
             .get_mut(&id)
             .filter(|lease| lease.matches(context, binding, now))
             .ok_or_else(DomainError::object_not_found)?;
-        let end = lease
-            .display_end
-            .ok_or_else(DomainError::object_not_found)?;
+        let end = match lease.phase {
+            MonitorPhase::Delivering => return Err(DomainError::object_not_found()),
+            MonitorPhase::Staging => now + lease.display_limit,
+            MonitorPhase::Displaying { end } => end,
+        };
         if end.saturating_duration_since(now) < DISPLAY_LEASE {
             leases.remove(&id);
             return Err(DomainError::object_not_found());
         }
+        lease.phase = MonitorPhase::Displaying { end };
         lease.expires = now + DISPLAY_LEASE;
         Ok(())
     }

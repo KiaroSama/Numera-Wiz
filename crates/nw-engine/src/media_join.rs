@@ -339,7 +339,7 @@ pub(super) async fn stage(
             .map_err(|error| io_error(error.error))?;
         files.push(files::SourceStamp::capture_resolved(&path)?);
         Ok(StagedJoin {
-            directory: directory,
+            directory,
             files,
             originals,
             manifest: format!("file:{}", files::path_text(&path)?),

@@ -1,11 +1,12 @@
 //! Observations from the candidate's durable CPU export and cancellation commands.
 use crate::{
+    application_lifecycle::owner::Owner,
     decode::{HEIGHT, WIDTH},
     overlap::{QualificationCharge, witnessed_result},
     windows::{hash_file, run, run_app},
 };
 use anyhow::{Context, Result, ensure};
-use nw_domain::{capabilities::CapabilityReport, execution::DeadlinePolicy};
+use nw_domain::{capabilities::CapabilityReport, execution::DeadlinePolicy, records::JobState};
 use nw_platform::process::{
     ClosedSession, MediaProcessSession, SeekableInvocationSpec, SessionPolicy, StdoutMode,
 };
@@ -49,6 +50,12 @@ struct Queue<'a> {
     scope: &'a str,
     asset: &'a str,
     component: &'a str,
+}
+
+enum Cancellation {
+    Accepted(JobState),
+    AlreadyTerminal(JobState),
+    PublicationFenced,
 }
 
 struct Plan {
@@ -174,40 +181,60 @@ impl Queue<'_> {
             .await
     }
 
-    async fn cancel(&self, job: &str, key: &str) -> Result<Option<Value>> {
-        let args = [
-            "--data-dir",
-            text(self.state)?,
-            "jobs",
-            "cancel",
-            job,
-            "--replay-scope",
-            self.scope,
-            "--idempotency-key",
-            key,
-        ]
-        .map(String::from);
-        let response = nw_platform::process::run(
-            self.app,
-            &args,
-            Duration::from_secs(30),
-            JSON_LIMIT,
-            CancellationToken::new(),
-        )
-        .await;
-        let bytes = match response {
-            Ok(output) => output.stdout,
-            Err(error)
-                if error.code == "PROCESS_FAILED"
-                    && error.message.contains("CANCELLATION_TOO_LATE") =>
-            {
-                return Ok(None);
-            }
-            Err(error) => anyhow::bail!("Native cancellation command failed ({})", error.code),
-        };
-        let value: Value = serde_json::from_slice(&bytes)?;
-        ensure!(value["ok"] == true, "Native cancellation returned an error");
-        Ok(value.get("result").cloned())
+    async fn cancel(&self, owner: &Owner<'_>, job: &str, key: &str) -> Result<Cancellation> {
+        let (response, _) = owner
+            .call_response(
+                &[
+                    "jobs",
+                    "cancel",
+                    job,
+                    "--replay-scope",
+                    self.scope,
+                    "--idempotency-key",
+                    key,
+                ],
+                30,
+            )
+            .await?;
+        if let Some(error) = response.error {
+            ensure!(
+                error.code == "CANCELLATION_TOO_LATE" && !error.retryable,
+                "Native cancellation was refused ({})",
+                error.code
+            );
+            return Ok(Cancellation::PublicationFenced);
+        }
+        let result = response
+            .result
+            .context("Native cancellation omitted its typed result")?;
+        let state: JobState = serde_json::from_value(result["state"].clone())?;
+        let requested = result["cancel_requested"]
+            .as_bool()
+            .context("Native cancellation omitted its acceptance flag")?;
+        ensure!(
+            result["job_id"] == job
+                && result.as_object().is_some_and(|result| result.len() == 3)
+                && response
+                    .receipt_id
+                    .is_some_and(|receipt| !receipt.is_empty()),
+            "Native cancellation did not return a durable receipt for the exact job"
+        );
+        if requested {
+            ensure!(
+                matches!(
+                    state,
+                    JobState::Cancelled | JobState::Running | JobState::Verifying
+                ),
+                "Native cancellation returned an unexpected accepted phase"
+            );
+            Ok(Cancellation::Accepted(state))
+        } else {
+            ensure!(
+                state.terminal(),
+                "An unaccepted native cancellation returned an active phase"
+            );
+            Ok(Cancellation::AlreadyTerminal(state))
+        }
     }
 
     async fn observe_terminal(&self, id: &str) -> Result<Value> {
@@ -308,12 +335,15 @@ async fn register(app: &Path, state: &Path, fixture: &Path, key: &str) -> Result
 
 async fn run_cases(
     app: &Path,
+    application_sha256: [u8; 32],
     state: &Path,
     fixture: &Path,
     directory: &Path,
     ffprobe: &Path,
     component: &str,
 ) -> Result<Value> {
+    let executable_sha256 = hex::encode(application_sha256);
+    let owner = Owner::open(app, &executable_sha256, state)?;
     let registered = register(app, state, fixture, "cpu-source").await?;
     let queue = Queue {
         app,
@@ -337,35 +367,64 @@ async fn run_cases(
     );
 
     // A tiny real job may finish before the cancellation request reaches the owner.
-    let requested = queue.cancel(&job_b, "cancel-second").await?;
+    let requested = queue.cancel(&owner, &job_b, "cancel-second").await?;
     let first_job = queue.wait(&job_a).await?;
     let primary = queue
         .verify_export(&job_a, &first_job, &first, ffprobe)
         .await?;
     let finished = queue.observe_terminal(&job_b).await?;
-    let cancellation = if finished["state"] == "cancelled" {
-        let observed = requested.context("Cancellation receipt is missing")?;
-        ensure!(
-            observed["job_id"] == job_b
-                && finished["artifact"].is_null()
-                && !second.output.try_exists()?,
-            "Cancelled native job retained a published artifact"
-        );
-        json!({"status":"supported_and_passed","terminal":"cancelled","published":false})
-    } else {
-        let output = queue
-            .verify_export(&job_b, &finished, &second, ffprobe)
-            .await?;
-        json!({"status":"not_run","reason":"The real job completed before active cancellation was observed","terminal":"succeeded","output":output})
+    let cancellation = match requested {
+        Cancellation::Accepted(state) => {
+            ensure!(
+                finished["state"] == "cancelled"
+                    && finished["artifact"].is_null()
+                    && !second.output.try_exists()?,
+                "An accepted CPU cancellation did not settle without publication"
+            );
+            match state {
+                JobState::Cancelled => {
+                    json!({"status":"not_run","terminal":"cancelled","published":false,
+                    "native_cancellation":"queued","accepted_state":"cancelled"})
+                }
+                JobState::Running => {
+                    json!({"status":"not_run","terminal":"cancelled","published":false,
+                    "native_cancellation":"dispatcher_admitted","accepted_state":"running"})
+                }
+                JobState::Verifying => {
+                    let stages = finished["prepared_stages"]
+                        .as_array()
+                        .filter(|stages| !stages.is_empty())
+                        .context("The cancelled verification lost its real execution witness")?;
+                    ensure!(
+                        finished["error"]["code"] == "CANCELLED",
+                        "The active CPU verification did not settle as cancelled"
+                    );
+                    json!({"status":"supported_and_passed","terminal":"cancelled","published":false,
+                        "native_cancellation":"active_verification","accepted_state":"verifying",
+                        "terminal_code":finished["error"]["code"],"prepared_stage_count":stages.len()})
+                }
+                _ => anyhow::bail!("Unexpected accepted CPU cancellation phase"),
+            }
+        }
+        unaccepted @ (Cancellation::PublicationFenced
+        | Cancellation::AlreadyTerminal(JobState::Succeeded)) => {
+            let disposition = if matches!(unaccepted, Cancellation::PublicationFenced) {
+                "publication_fenced"
+            } else {
+                "already_completed"
+            };
+            let output = queue
+                .verify_export(&job_b, &finished, &second, ffprobe)
+                .await?;
+            json!({"status":"not_run","terminal":"succeeded","output":output,"native_cancellation":disposition})
+        }
+        Cancellation::AlreadyTerminal(_) => {
+            anyhow::bail!("CPU cancellation observed an unexpected terminal job")
+        }
     };
-    let after = queue
-        .cancel(&job_a, "cancel-completed")
-        .await?
-        .context("Completed job receipt is missing")?;
+    let after = queue.cancel(&owner, &job_a, "cancel-completed").await?;
     ensure!(
-        after["job_id"] == job_a
-            && after["state"] == "succeeded"
-            && after["cancel_requested"] == false
+        matches!(after, Cancellation::AlreadyTerminal(JobState::Succeeded))
             && primary["sha256"] == hash_file(&first.output)?.1,
         "Post-publication cancellation changed the completed CPU delivery"
     );
@@ -431,7 +490,15 @@ async fn exercise_controls(
         app,
         application_sha256,
         &state,
-        run_cases(app, &state, fixture, &directory, ffprobe, component),
+        run_cases(
+            app,
+            application_sha256,
+            &state,
+            fixture,
+            &directory,
+            ffprobe,
+            component,
+        ),
     )
     .await
 }

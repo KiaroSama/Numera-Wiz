@@ -491,7 +491,9 @@ pub(super) async fn run(client: &reqwest::Client, base: &str, route: &str, evide
         still_current,
     )
     .await;
-    use nw_domain::preview::program_delivery::{PROGRAM_MONITOR_HEADER, PROGRAM_MONITOR_REQUEST};
+    use nw_domain::preview::program_delivery::{
+        PROGRAM_MONITOR_HEADER, PROGRAM_MONITOR_LEASE_SECONDS, PROGRAM_MONITOR_REQUEST,
+    };
     let response = client
         .post(&playback_url)
         .bearer_auth(bearer)
@@ -505,6 +507,11 @@ pub(super) async fn run(client: &reqwest::Client, base: &str, route: &str, evide
     let monitor = response.headers()[PROGRAM_MONITOR_HEADER].to_str().unwrap();
     let monitor_url = format!("{playback_url}/{monitor}/monitor");
     assert_eq!(response.bytes().await.unwrap(), streamed);
+    // Local staging can finish after the former first display deadline.
+    tokio::time::sleep(Duration::from_millis(
+        PROGRAM_MONITOR_LEASE_SECONDS * 1000 + 100,
+    ))
+    .await;
     assert_eq!(
         client.head(&monitor_url).send().await.unwrap().status(),
         reqwest::StatusCode::UNAUTHORIZED

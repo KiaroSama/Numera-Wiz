@@ -9,7 +9,7 @@ use std::{fs::File, path::Path};
 enum StageObject {
     #[cfg(target_os = "linux")]
     Anonymous(File),
-    Named(RetainedStaging),
+    Named(Box<RetainedStaging>),
 }
 
 pub(super) struct ClientStaging(Option<StageObject>);
@@ -39,6 +39,8 @@ impl ClientStaging {
                 "The Program playback directories do not support anonymous staging",
             ))
         }
+        #[cfg(target_os = "macos")]
+        crate::security::verify_held_private_directory(parent)?;
         #[cfg(not(target_os = "linux"))]
         Self::named(parent)
     }
@@ -69,7 +71,7 @@ impl ClientStaging {
             .open(&path)
             .map_err(io_error)?;
         let staging = RetainedStaging::from_client_file(file, path, parent)?;
-        Ok(Self(Some(StageObject::Named(staging))))
+        Ok(Self(Some(StageObject::Named(Box::new(staging)))))
     }
 
     pub(super) fn writer(&mut self) -> Result<&mut File> {
@@ -101,7 +103,7 @@ impl ClientStaging {
     pub(super) fn settle(&mut self) -> Result<()> {
         if let Some(StageObject::Named(staging)) = self.0.take() {
             let path = staging.path().to_owned();
-            if let Err(error) = staging.finish_client_name() {
+            if let Err(error) = (*staging).finish_client_name() {
                 tracing::warn!(code = %error.code, staging = %path.display(), "Client staging retained for controlled recovery");
                 return Err(error);
             }

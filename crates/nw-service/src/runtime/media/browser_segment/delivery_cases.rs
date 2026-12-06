@@ -327,7 +327,22 @@ async fn program_delivery_grants(
     let mut monitor = transfer
         .begin_monitor(binding, CancellationToken::new())
         .unwrap();
+    assert_eq!(
+        service
+            .refresh_program_monitor(monitor.id(), &context, binding)
+            .unwrap_err()
+            .code,
+        "OBJECT_NOT_FOUND"
+    );
     monitor.delivered().unwrap();
+    assert_eq!(monitor.delivered().unwrap_err().code, "OBJECT_NOT_FOUND");
+    assert_eq!(
+        service
+            .refresh_program_monitor(monitor.id(), &context, [8; 32])
+            .unwrap_err()
+            .code,
+        "OBJECT_NOT_FOUND"
+    );
     service
         .refresh_program_monitor(monitor.id(), &context, binding)
         .unwrap();

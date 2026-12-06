@@ -146,22 +146,31 @@ impl NativeClient {
             .and_then(|value| value.to_str().ok())
             .and_then(|value| uuid::Uuid::parse_str(value).ok())
             .ok_or_else(|| invalid("The owner did not bind a program monitor to the stream"))?;
-        let parent = self.root.join("runtime").join("program-monitor");
-        let directory =
-            tokio::task::spawn_blocking(move || nw_platform::security::private_directory(&parent))
-                .await??;
-        let copy =
-            tokio::task::spawn_blocking(move || ProgramPreviewCopy::create_playback(&directory))
-                .await??;
-        let copy = stage_program_copy(body, copy, control).await?;
-        Ok((
-            copy,
-            ProgramMonitorConnection {
-                http: self.http.clone(),
-                url: format!("{origin}{PROGRAM_PATH}/{id}/monitor"),
-                bearer,
-            },
-        ))
+        let monitor = ProgramMonitorConnection {
+            http: self.http.clone(),
+            url: format!("{origin}{PROGRAM_PATH}/{id}/monitor"),
+            bearer,
+        };
+        let staged = async {
+            let parent = self.root.join("runtime").join("program-monitor");
+            let directory = tokio::task::spawn_blocking(move || {
+                nw_platform::security::private_directory(&parent)
+            })
+            .await??;
+            let copy = tokio::task::spawn_blocking(move || {
+                ProgramPreviewCopy::create_playback(&directory)
+            })
+            .await??;
+            stage_program_copy(body, copy, control).await
+        }
+        .await;
+        match staged {
+            Ok(copy) => Ok((copy, monitor)),
+            Err(error) => {
+                monitor.close().await;
+                Err(error)
+            }
+        }
     }
 }
 

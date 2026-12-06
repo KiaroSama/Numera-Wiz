@@ -1,4 +1,6 @@
 //! Shared actual-input journey. Adapters send OS/WebDriver input; queries only observe.
+#[path = "project_workbench/cleanup_focus.rs"]
+mod cleanup_focus;
 #[path = "project_workbench/clip_contribution.rs"]
 mod clip_contribution;
 #[path = "project_workbench/clip_groups.rs"]
@@ -436,6 +438,7 @@ pub async fn run<D: Driver>(driver: &mut D, name: &str) {
     assert_eq!(review.code, "OK");
     evidence.push(review.evidence("streams.clean"));
     driver.screenshot("retained-cleanup-plan").await;
+    evidence.push(cleanup_focus::verify(driver, &jobs).await);
     if driver.browser() {
         evidence.push(driver.policy(Policy::OlderCommands, None).await);
     }
@@ -461,7 +464,7 @@ pub async fn run<D: Driver>(driver: &mut D, name: &str) {
     driver.replace(name).await;
     driver.mark().await;
     driver.key(Key::CtrlEnter).await;
-    driver.screenshot("text-focus-shortcut-blocked").await;
+    driver.screenshot("projects-cleanup-shortcut-blocked").await;
     driver.no_cleanup_submission().await;
     assert_eq!(
         ids(&read(driver, "jobs.list", json!({"limit":PAGE}), None).await),

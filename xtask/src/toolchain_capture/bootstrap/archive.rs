@@ -174,7 +174,7 @@ fn archive_transports(url: &str, redirects: bool) -> Result<Vec<(String, bool)>>
     let nonce = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
     // The signed frozen lock determines the path, byte count and digest.
     // These are alternate transports for those exact bytes, not APT sources.
-    Ok(vec![
+    let mut routes = vec![
         (
             format!("https://archive.ubuntu.com/ubuntu/pool/{pool}"),
             false,
@@ -187,12 +187,66 @@ fn archive_transports(url: &str, redirects: bool) -> Result<Vec<(String, bool)>>
             format!("https://launchpad.net/ubuntu/+archive/primary/+files/{filename}"),
             true,
         ),
-        (url.to_owned(), false),
-        (format!("{url}?numera-ci-retry={nonce}"), false),
-    ])
+    ];
+    let snapshot = (url.to_owned(), false);
+    if filename.ends_with(".deb") {
+        // The frozen snapshot retains locked versions after the live pools supersede them.
+        routes.insert(0, snapshot);
+    } else {
+        routes.push(snapshot);
+    }
+    routes.push((format!("{url}?numera-ci-retry={nonce}"), false));
+    Ok(routes)
 }
 
-pub(in super::super) fn arm64_expat_transport_case() -> Result<()> {
+fn locked_linux_route_case() -> Result<()> {
+    for (pool, snapshot_first) in [
+        (
+            "main/b/binutils/libsframe1_2.42-4ubuntu2.10_amd64.deb",
+            true,
+        ),
+        ("main/e/expat/expat_2.6.1.orig.tar.gz", false),
+    ] {
+        let url = format!("{}/pool/{pool}", metadata::SNAPSHOT);
+        let filename = pool.rsplit('/').next().context("Missing test filename")?;
+        let snapshot = (url.clone(), false);
+        let archive = (
+            format!("https://archive.ubuntu.com/ubuntu/pool/{pool}"),
+            false,
+        );
+        let security = (
+            format!("https://security.ubuntu.com/ubuntu/pool/{pool}"),
+            false,
+        );
+        let launchpad = (
+            format!("https://launchpad.net/ubuntu/+archive/primary/+files/{filename}"),
+            true,
+        );
+        let expected = if snapshot_first {
+            [snapshot, archive, security, launchpad]
+        } else {
+            [archive, security, launchpad, snapshot]
+        };
+        let routes = archive_transports(&url, false)?;
+        let [(retry_url, redirects)] = routes
+            .strip_prefix(expected.as_slice())
+            .context("Frozen Linux package transport order differs")?
+        else {
+            bail!("Expected a single final frozen snapshot retry");
+        };
+        let nonce = retry_url
+            .strip_prefix(&format!("{url}?numera-ci-retry="))
+            .context("The final retry changed the locked snapshot path")?;
+        ensure!(
+            !*redirects && !nonce.is_empty() && nonce.bytes().all(|byte| byte.is_ascii_digit()),
+            "Expected a direct frozen snapshot retry with a decimal cache marker"
+        );
+    }
+    Ok(())
+}
+
+pub(in super::super) fn archive_transport_cases() -> Result<()> {
+    locked_linux_route_case()?;
     let original = "https://snapshot.ubuntu.com/ubuntu/20261129T000000Z/pool/main/e/expat/expat_2.6.1.orig.tar.gz";
     let routes = archive_transports(original, false)?;
     ensure!(

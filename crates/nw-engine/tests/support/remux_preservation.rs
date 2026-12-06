@@ -314,53 +314,76 @@ pub(super) async fn check_copy_and_remux(
     }
     assert!(observed_tag(&stripped_probe["format"]["tags"], "artist").is_none());
     assert!(observed_tag(&stripped_probe["format"]["tags"], "creation_time").is_none());
-    let changed_tag = directory.path().join("changed-tag.mkv");
-    let tag_plan = engine
-        .clean_plan(plan.source.clone(), &changed_tag, &clean, "fixture-owner")
-        .unwrap();
-    let staged_tag = std::sync::Arc::new(std::sync::Mutex::new(None::<std::path::PathBuf>));
-    let observer: nw_engine::Observer = std::sync::Arc::new(move |event| {
-        let staged = staged_tag.clone();
-        Box::pin(async move {
-            match event {
-                nw_engine::ExecutionEvent::Prepared(args) => {
-                    let mut path = staged.lock().unwrap();
-                    if path.is_none() {
-                        *path = args.last().map(std::path::PathBuf::from);
+    // Run independent controls for the held encoder replacement and the
+    // stream-only plan, where the preservation verifier examines the edit.
+    let mut stream_only = clean.clone();
+    stream_only.preservation.global_tags = false;
+    for (name, intent, held, code, detail) in [
+        ("held-tag", &clean, true, "SOURCE_CHANGED", "change stamp"),
+        (
+            "changed-tag",
+            &stream_only,
+            false,
+            "VERIFICATION_FAILED",
+            "review_note",
+        ),
+    ] {
+        let changed_tag = directory.path().join(format!("{name}.mkv"));
+        let tag_plan = engine
+            .clean_plan(plan.source.clone(), &changed_tag, intent, "fixture-owner")
+            .unwrap();
+        assert!(tag_plan.resolution.preservation.stream_tags);
+        assert_eq!(
+            tag_plan
+                .argv_template
+                .iter()
+                .any(|arg| arg.starts_with("nwencod=")),
+            held
+        );
+        let staged_tag = std::sync::Arc::new(std::sync::Mutex::new(None::<PathBuf>));
+        let observer: nw_engine::Observer = std::sync::Arc::new(move |event| {
+            let staged = staged_tag.clone();
+            Box::pin(async move {
+                match event {
+                    nw_engine::ExecutionEvent::Prepared(args) => {
+                        let mut path = staged.lock().unwrap();
+                        if path.is_none() {
+                            *path = args.last().map(PathBuf::from);
+                        }
                     }
+                    nw_engine::ExecutionEvent::Verifying => {
+                        let path = staged.lock().unwrap().clone().unwrap();
+                        let bytes = std::fs::read(&path).unwrap();
+                        let marker = b"PRESERVE-ME-STREAM-TAG";
+                        let position = bytes
+                            .windows(marker.len())
+                            .position(|bytes| bytes == marker)
+                            .unwrap();
+                        use std::io::{Seek, SeekFrom, Write};
+                        let mut file = std::fs::OpenOptions::new().write(true).open(path).unwrap();
+                        file.seek(SeekFrom::Start(position as u64)).unwrap();
+                        file.write_all(b"X").unwrap();
+                        file.sync_all().unwrap();
+                    }
+                    _ => {}
                 }
-                nw_engine::ExecutionEvent::Verifying => {
-                    let path = staged.lock().unwrap().clone().unwrap();
-                    let bytes = std::fs::read(&path).unwrap();
-                    let marker = b"PRESERVE-ME-STREAM-TAG";
-                    let position = bytes
-                        .windows(marker.len())
-                        .position(|bytes| bytes == marker)
-                        .unwrap();
-                    use std::io::{Seek, SeekFrom, Write};
-                    let mut file = std::fs::OpenOptions::new().write(true).open(path).unwrap();
-                    file.seek(SeekFrom::Start(position as u64)).unwrap();
-                    file.write_all(b"X").unwrap();
-                    file.sync_all().unwrap();
-                }
-                _ => {}
-            }
-            Ok(())
-        })
-    });
-    let rejected = engine
-        .execute_observed(&tag_plan, token.clone(), "tag-fixture", observer)
-        .await
-        .unwrap_err();
-    assert_eq!(rejected.code, "VERIFICATION_FAILED");
-    assert!(rejected.message.contains("review_note"));
-    assert!(
-        !changed_tag.exists(),
-        "A changed authored tag must fail even when every media packet is unchanged"
-    );
+                Ok(())
+            })
+        });
+        let rejected = engine
+            .execute_observed(&tag_plan, token.clone(), name, observer)
+            .await
+            .unwrap_err();
+        assert_eq!(rejected.code, code);
+        assert!(rejected.message.contains(detail), "{rejected}");
+        assert!(
+            !changed_tag.exists(),
+            "A changed authored tag must fail even when every media packet is unchanged"
+        );
+    }
     let corrupt = directory.path().join("corrupt.mkv");
     let corrupt_plan = engine
-        .clean_plan(plan.source.clone(), &corrupt, &clean, "fixture-owner")
+        .clean_plan(plan.source.clone(), &corrupt, &stream_only, "fixture-owner")
         .unwrap();
     let staging = std::sync::Arc::new(std::sync::Mutex::new(None::<std::path::PathBuf>));
     let probe = ffprobe.clone();

@@ -342,17 +342,23 @@ pub(super) async fn verify(
     let (base, route) = driver_route;
     let continuous = driver(client, base, reqwest::Method::POST, &format!("{route}/execute/async"),
         json!({"script":CHROME_CONTINUOUS,"args":[bearer,{"project_id":project,"selection":high_request.params},
-            {"positions":[1.125],"detail_x":DETAIL_X,"detail_y":DETAIL_Y}]})).await;
+            {"positions":[1.125,1.875],"detail_x":DETAIL_X,"detail_y":DETAIL_Y}]})).await;
     assert_eq!(continuous["ok"], true, "{continuous}");
     assert_eq!(continuous["width"], 1280);
     assert_eq!(continuous["height"], 720);
-    assert_eq!(continuous["at"], 1.125);
-    let observed: [u8; 8] =
-        serde_json::from_value(continuous["samples"][0]["detail"].clone()).unwrap();
-    assert!(
-        has_source_detail(observed),
-        "Chrome lost the source stripes: {observed:?}"
-    );
+    let duration = continuous["duration"].as_f64().unwrap();
+    assert!((duration - 2.0).abs() <= 1024.0 / 48_000.0, "{continuous}");
+    assert_eq!(continuous["at"], 1.875);
+    let samples = continuous["samples"].as_array().unwrap();
+    assert_eq!(samples.len(), 2);
+    for (sample, position) in samples.iter().zip([1.125, 1.875]) {
+        assert_eq!(sample["at"], position);
+        let observed: [u8; 8] = serde_json::from_value(sample["detail"].clone()).unwrap();
+        assert!(
+            has_source_detail(observed),
+            "Chrome lost the source stripes at {position}: {observed:?}"
+        );
+    }
 
     let saved = fixture.root.path().join("typed-cli-720p-preview.mp4");
     cli_save(fixture, project, sequence, &saved).await;

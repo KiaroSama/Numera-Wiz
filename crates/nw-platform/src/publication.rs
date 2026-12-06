@@ -7,6 +7,12 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 
+#[derive(Clone, Copy)]
+enum LinkScope {
+    PrivateProof,
+    FinalOutput,
+}
+
 mod reviewed;
 pub use reviewed::{
     REVIEWED_PREDECESSOR_NAME, confirm_reviewed_replacement_durability, inspect_replacement_target,
@@ -147,7 +153,7 @@ impl RetainedStaging {
     /// Creates the durable proof inside the retained, private staging directory.
     pub fn create_proof(&self, name: &OsStr) -> Result<PathBuf> {
         filename(Path::new(name))?;
-        self.link_into(&self.directory, name, || Ok(()))?;
+        self.link_into(&self.directory, name, LinkScope::PrivateProof, || Ok(()))?;
         Ok(self.directory.path().join(name))
     }
     /// Atomically adds an absent output name; an existing entry is never replaced.
@@ -159,12 +165,13 @@ impl RetainedStaging {
                 "Output does not belong to its held reviewed directory",
             ));
         }
-        self.link_into(parent, filename(output)?, || Ok(()))
+        self.link_into(parent, filename(output)?, LinkScope::FinalOutput, || Ok(()))
     }
     fn link_into(
         &self,
         parent: &DirectoryStamp,
         name: &OsStr,
+        scope: LinkScope,
         before_link: impl FnOnce() -> Result<()>,
     ) -> Result<()> {
         let path = Path::new(name);
@@ -199,17 +206,14 @@ impl RetainedStaging {
         #[cfg(not(unix))]
         std::fs::hard_link(&self.path, parent.path().join(name))
             .map_err(|error| publication_error(error, parent, name))?;
-        if native_object(&open_relative(parent, name)?)? != self.object {
-            return Err(DomainError::new(
-                "TARGET_CHANGED",
-                "Publication does not identify the verified staging object",
-            ));
-        }
-        #[cfg(unix)]
-        parent.held_file().sync_all().map_err(io_error)?;
-        self.revalidate()?;
-        parent.revalidate()?;
-        Ok(())
+        confirm_installed_link(
+            parent,
+            name,
+            &self.object,
+            scope,
+            || sync_publication_parent(parent),
+            || self.revalidate(),
+        )
     }
 
     #[cfg(windows)]
@@ -337,15 +341,66 @@ pub(crate) fn publish_anonymous_client(
     crate::files::validate_output_name(name)?;
     parent.revalidate()?;
     file.sync_all().map_err(io_error)?;
+    let expected = native_object(file)?;
     link_held_linux(file, parent, name)?;
-    if native_object(&open_relative(parent, name)?)? != native_object(file)? {
+    confirm_installed_link(
+        parent,
+        name,
+        &expected,
+        LinkScope::FinalOutput,
+        || sync_publication_parent(parent),
+        || Ok(()),
+    )
+}
+
+#[cfg(unix)]
+fn sync_publication_parent(parent: &DirectoryStamp) -> std::io::Result<()> {
+    parent.held_file().sync_all()
+}
+
+#[cfg(not(unix))]
+fn sync_publication_parent(_: &DirectoryStamp) -> std::io::Result<()> {
+    Ok(())
+}
+
+fn confirm_installed_link(
+    parent: &DirectoryStamp,
+    name: &OsStr,
+    expected: &NativeObjectIdentity,
+    scope: LinkScope,
+    sync: impl FnOnce() -> std::io::Result<()>,
+    validate_source: impl FnOnce() -> Result<()>,
+) -> Result<()> {
+    let verify_link = || {
+        if &native_object(&open_relative(parent, name)?)? != expected {
+            return Err(DomainError::new(
+                "TARGET_CHANGED",
+                "Publication does not identify the verified staging object",
+            ));
+        }
+        Ok(())
+    };
+    verify_link()?;
+    let durability = match scope {
+        LinkScope::PrivateProof => {
+            sync().map_err(io_error)?;
+            Ok(())
+        }
+        LinkScope::FinalOutput => sync(),
+    };
+    validate_source()?;
+    parent.revalidate()?;
+    if durability.is_err() {
+        verify_link()?;
         return Err(DomainError::new(
-            "TARGET_CHANGED",
-            "Publication does not identify the verified staging object",
+            "PUBLICATION_DURABILITY_UNCONFIRMED",
+            format!(
+                "Verified output was installed at {}. Directory durability could not be confirmed.",
+                parent.path().join(name).display()
+            ),
         ));
     }
-    parent.held_file().sync_all().map_err(io_error)?;
-    parent.revalidate()
+    Ok(())
 }
 
 fn publication_error(error: std::io::Error, parent: &DirectoryStamp, name: &OsStr) -> DomainError {
@@ -448,6 +503,32 @@ mod tests {
         file.publish_no_replace(&parent, &output).unwrap();
         assert!(crate::files::same_object(&proof, &output).unwrap());
         assert!(crate::files::same_object(file.path(), &output).unwrap());
+        let uncertainty = confirm_installed_link(
+            &parent,
+            output.file_name().unwrap(),
+            &file.object,
+            LinkScope::FinalOutput,
+            || Err(std::io::Error::other("Injected directory sync failure")),
+            || file.revalidate(),
+        )
+        .unwrap_err();
+        assert_eq!(uncertainty.code, "PUBLICATION_DURABILITY_UNCONFIRMED");
+        assert!(uncertainty.message.contains(output.to_str().unwrap()));
+        assert!(!uncertainty.retryable);
+        let failure = confirm_installed_link(
+            &parent,
+            proof.file_name().unwrap(),
+            &file.object,
+            LinkScope::PrivateProof,
+            || {
+                Err(std::io::Error::other(
+                    "Injected proof directory sync failure",
+                ))
+            },
+            || panic!("A failed proof sync precedes source revalidation"),
+        )
+        .unwrap_err();
+        assert_eq!(failure.code, "FILESYSTEM_ERROR");
         assert_eq!(
             std::fs::read(&output).unwrap(),
             b"independently verified bytes"
@@ -503,9 +584,11 @@ mod tests {
                 b"independently verified bytes"
             );
         }
-        crate::generation_restoration::exercise_restoration_primitives();
-        #[cfg(any(target_os = "linux", windows))]
-        reviewed::tests::exercise_reviewed_replacement();
+        let qualified = crate::generation_restoration::exercise_restoration_primitives();
+        if qualified {
+            #[cfg(any(target_os = "linux", windows))]
+            reviewed::tests::exercise_reviewed_replacement();
+        }
     }
     #[test]
     fn proof_names_cannot_escape_the_owned_directory() {
@@ -534,11 +617,16 @@ mod tests {
         }
         let file = retained(&staging);
         let parent = DirectoryStamp::capture_resolved(&output).unwrap();
-        let result = file.link_into(&parent, OsStr::new("result.mkv"), || {
-            std::fs::rename(&output, &moved).map_err(io_error)?;
-            std::os::unix::fs::symlink(&outside, &output).map_err(io_error)?;
-            Ok(())
-        });
+        let result = file.link_into(
+            &parent,
+            OsStr::new("result.mkv"),
+            LinkScope::FinalOutput,
+            || {
+                std::fs::rename(&output, &moved).map_err(io_error)?;
+                std::os::unix::fs::symlink(&outside, &output).map_err(io_error)?;
+                Ok(())
+            },
+        );
         assert_eq!(result.unwrap_err().code, "TARGET_CHANGED");
         assert!(!outside.join("result.mkv").exists());
         assert_eq!(

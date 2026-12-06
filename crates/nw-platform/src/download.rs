@@ -205,24 +205,77 @@ mod tests {
             max_chunk_bytes: ARTIFACT_CHUNK_BYTES as u32,
         }
     }
+    fn fixture_copy(output: &Path, manifest: &ArtifactManifest, named: bool) -> ClientCopy {
+        let mut copy = ClientCopy::create(output, manifest).unwrap();
+        if named && copy.staging.preserved_name().is_none() {
+            copy.staging = ClientStaging::named(&copy.parent).unwrap();
+        }
+        copy
+    }
+
+    fn retained_after_settlement(copy: &ClientCopy) -> Option<PathBuf> {
+        copy.staging
+            .preserved_name()
+            .filter(|_| !cfg!(windows))
+            .map(Path::to_owned)
+    }
+
+    fn assert_failed_stage(retained: Option<PathBuf>, bytes: &[u8], expected: &mut Vec<PathBuf>) {
+        if let Some(stage) = retained {
+            assert_eq!(std::fs::read(&stage).unwrap(), bytes);
+            expected.push(stage);
+        }
+    }
+
+    fn assert_entries(directory: &Path, expected: &[PathBuf]) {
+        let names = std::fs::read_dir(directory)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect::<std::collections::BTreeSet<_>>();
+        assert_eq!(
+            names,
+            expected
+                .iter()
+                .map(|path| path.file_name().unwrap().to_owned())
+                .collect(),
+        );
+    }
+
     #[test]
     fn real_client_copy_verifies_flushed_bytes_and_preserves_a_late_collision() {
         let _fixture = PUBLICATION_FIXTURE.lock().unwrap();
+        verify_copy_and_collision(false);
+        #[cfg(target_os = "linux")]
+        verify_copy_and_collision(true);
+    }
+
+    fn verify_copy_and_collision(named: bool) {
         let root = tempfile::tempdir().unwrap();
         let bytes = vec![37; ARTIFACT_CHUNK_BYTES * 2 + 17];
         let m = manifest(&bytes);
         let output = root.path().join("saved.bin");
-        let mut copy = ClientCopy::create(&output, &m).unwrap();
+        let mut copy = fixture_copy(&output, &m, named);
+        let stage = retained_after_settlement(&copy);
         for chunk in bytes.chunks(ARTIFACT_CHUNK_BYTES) {
             copy.write(chunk).unwrap();
         }
         let receipt = copy.finish(&SaveControl::default()).unwrap();
         assert_eq!(receipt.sha256, m.sha256);
-        assert!(receipt.warnings.is_empty());
+        assert_eq!(receipt.encoded_byte_count, bytes.len().to_string());
         assert_eq!(std::fs::read(&output).unwrap(), bytes);
-        assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 1);
+        let mut entries = vec![output.clone()];
+        if let Some(retained) = stage {
+            assert_eq!(receipt.warnings, ["CLIENT_STAGING_CLEANUP_PENDING"]);
+            assert!(crate::files::same_object(&retained, &output).unwrap());
+            entries.push(retained);
+        } else {
+            assert!(receipt.warnings.is_empty());
+        }
+        assert_entries(root.path(), &entries);
+
         let collision = root.path().join("collision.bin");
-        let mut copy = ClientCopy::create(&collision, &m).unwrap();
+        let mut copy = fixture_copy(&collision, &m, named);
+        let stage = retained_after_settlement(&copy);
         for chunk in bytes.chunks(ARTIFACT_CHUNK_BYTES) {
             copy.write(chunk).unwrap();
         }
@@ -232,23 +285,39 @@ mod tests {
             "OUTPUT_COLLISION"
         );
         assert_eq!(std::fs::read(&collision).unwrap(), b"original");
-        assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 2);
+        entries.push(collision);
+        assert_failed_stage(stage, &bytes, &mut entries);
+        assert_entries(root.path(), &entries);
     }
+
     #[test]
     fn truncated_changed_disk_and_cancelled_copies_never_publish() {
         let _fixture = PUBLICATION_FIXTURE.lock().unwrap();
+        verify_failed_copies(false);
+        #[cfg(target_os = "linux")]
+        verify_failed_copies(true);
+        super::program::tests::verify_program_copy();
+    }
+
+    fn verify_failed_copies(named: bool) {
         let root = tempfile::tempdir().unwrap();
         let m = manifest(b"abc");
+        let mut entries = Vec::new();
+
         let truncated = root.path().join("truncated");
-        let mut copy = ClientCopy::create(&truncated, &m).unwrap();
+        let mut copy = fixture_copy(&truncated, &m, named);
+        let stage = retained_after_settlement(&copy);
         copy.write(b"ab").unwrap();
         assert_eq!(
             copy.finish(&SaveControl::default()).unwrap_err().code,
             "ARTIFACT_CHANGED"
         );
         assert!(!truncated.exists());
+        assert_failed_stage(stage, b"ab", &mut entries);
+
         let changed = root.path().join("changed");
-        let mut copy = ClientCopy::create(&changed, &m).unwrap();
+        let mut copy = fixture_copy(&changed, &m, named);
+        let stage = retained_after_settlement(&copy);
         copy.write(b"abc").unwrap();
         let file = copy.staging.writer().unwrap();
         file.seek(SeekFrom::Start(0)).unwrap();
@@ -258,15 +327,18 @@ mod tests {
             "ARTIFACT_CHANGED"
         );
         assert!(!changed.exists());
+        assert_failed_stage(stage, b"abd", &mut entries);
+
         let cancelled = root.path().join("cancelled");
-        let mut copy = ClientCopy::create(&cancelled, &m).unwrap();
+        let mut copy = fixture_copy(&cancelled, &m, named);
+        let stage = retained_after_settlement(&copy);
         copy.write(b"abc").unwrap();
         let control = SaveControl::default();
         assert!(control.cancel());
         assert_eq!(copy.finish(&control).unwrap_err().code, "CANCELLED");
         assert!(!cancelled.exists());
-        assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 0);
-        super::program::tests::verify_program_copy();
+        assert_failed_stage(stage, b"abc", &mut entries);
+        assert_entries(root.path(), &entries);
     }
     #[cfg(target_os = "linux")]
     #[test]

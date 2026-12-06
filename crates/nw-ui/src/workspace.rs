@@ -190,7 +190,10 @@ impl eframe::App for WizApp {
                         receipt.encoded_byte_count, receipt.destination, warning
                     )
                 }
-                Err(error) => format!("Client copy did not finish: {error}"),
+                Err(error) => match error.strip_prefix("PUBLICATION_DURABILITY_UNCONFIRMED: ") {
+                    Some(installed) => installed.to_owned(),
+                    None => format!("Client copy did not finish: {error}"),
+                },
             };
         }
         #[cfg(all(windows, target_arch = "x86_64"))]
