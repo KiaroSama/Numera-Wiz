@@ -181,18 +181,23 @@ impl QualifiedDirectory {
         #[cfg(windows)]
         remove_windows(&self.stamp.path().join(name), expected, sha256)?;
         self.revalidate()?;
-        if self
-            .stamp
-            .path()
-            .join(name)
-            .try_exists()
-            .map_err(files::io_error)?
-        {
-            return Err(unavailable(
+        self.require_activation_absent(name)
+    }
+
+    fn require_activation_absent(&self, name: &str) -> Result<()> {
+        #[cfg(unix)]
+        let entry = rustix::fs::statat(&self.handle, name, rustix::fs::AtFlags::SYMLINK_NOFOLLOW)
+            .map_err(std::io::Error::from);
+        #[cfg(not(unix))]
+        let entry = std::fs::symlink_metadata(self.stamp.path().join(name));
+
+        match entry {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(files::io_error(error)),
+            Ok(_) => Err(unavailable(
                 "Activation deletion remains pending after handle close",
-            ));
+            )),
         }
-        Ok(())
     }
 }
 fn unavailable(message: &str) -> DomainError {
@@ -478,6 +483,31 @@ pub(crate) fn exercise_restoration_primitives() -> bool {
     held.remove_activation("0000000002.json", &expected, &digest)
         .unwrap();
     assert!(!original.exists());
+    held.require_activation_absent("0000000002.json").unwrap();
+    assert_eq!(
+        held.require_activation_absent("replacement.json")
+            .unwrap_err()
+            .code,
+        "RESTORATION_UNAVAILABLE"
+    );
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink("missing-activation-target", &original).unwrap();
+        assert!(!original.try_exists().unwrap());
+        assert_eq!(
+            held.require_activation_absent("0000000002.json")
+                .unwrap_err()
+                .code,
+            "RESTORATION_UNAVAILABLE"
+        );
+        assert!(std::fs::symlink_metadata(&original).unwrap().is_symlink());
+        assert_eq!(
+            held.require_activation_absent("replacement.json/0000000002.json")
+                .unwrap_err()
+                .code,
+            "FILESYSTEM_ERROR"
+        );
+    }
     assert!(replacement.exists());
     true
 }

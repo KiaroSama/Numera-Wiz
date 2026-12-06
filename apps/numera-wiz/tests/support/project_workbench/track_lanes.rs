@@ -1,4 +1,6 @@
 //! Real native and WebDriver inputs for the shared multitrack timeline.
+#[path = "track_lanes/edge_trim.rs"]
+mod edge_trim;
 use super::*;
 
 fn observed_edit(observation: &Observation, command: &str) -> Value {
@@ -203,4 +205,5 @@ pub(super) async fn run<D: Driver>(driver: &mut D, graph: &mut Graph, first: &Va
         }),
     );
     super::painted_gaps::verify(driver, graph, &restored_relocation).await;
+    edge_trim::verify(driver, graph, &first_id, (undo_x, undo_y)).await;
 }

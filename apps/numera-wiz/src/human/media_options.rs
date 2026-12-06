@@ -60,7 +60,11 @@ pub enum Media {
         #[arg(long)]
         drop_audio: bool,
     },
-    /// Review SDR video export from a typed encode document with CPU or required NVIDIA settings.
+    /// Review SDR video export from a typed encode document.
+    ///
+    /// The Windows x64 profile h264_nvenc_cqp18_cuda_transpose requires ordered
+    /// filter and encode stages, clockwise rotation and a 192×128 progressive
+    /// H.264 High Matroska source at 24 fps.
     Encode {
         #[arg(long)]
         file: PathBuf,

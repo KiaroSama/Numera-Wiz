@@ -1,6 +1,9 @@
 //! Compose the shared workspace and handle frame input.
 use super::*;
 
+const CLEANUP_TEXT_SHORTCUT_HINT: &str =
+    "Finish editing the text field before using Cleanup shortcuts.";
+
 #[cfg(all(windows, target_arch = "x86_64"))]
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -86,12 +89,12 @@ impl WizApp {
 }
 
 impl WizApp {
-    pub(super) fn consume_cleanup_shortcuts(&mut self, ctx: &egui::Context) {
-        if self.projects.active
-            || self.command_workspace.open
-            || ctx.text_edit_focused()
-            || self.folder.open
-        {
+    pub(super) fn consume_cleanup_shortcuts(
+        &mut self,
+        ctx: &egui::Context,
+        text_was_focused: bool,
+    ) {
+        if self.projects.active || self.command_workspace.open || self.folder.open {
             return;
         }
         let review = egui::KeyboardShortcut::new(
@@ -102,9 +105,23 @@ impl WizApp {
             egui::Key::Enter,
         );
         let run = egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::Enter);
-        if ctx.input_mut(|input| input.consume_shortcut(&review)) {
+        let (review_pressed, run_pressed) = ctx.input_mut(|input| {
+            let review_pressed = input.consume_shortcut(&review);
+            let run_pressed = !review_pressed && input.consume_shortcut(&run);
+            (review_pressed, run_pressed)
+        });
+        if !review_pressed && !run_pressed {
+            return;
+        }
+        let text_focused = ctx.text_edit_focused();
+        if text_was_focused || text_focused {
+            if text_focused {
+                self.status = CLEANUP_TEXT_SHORTCUT_HINT.into();
+                ctx.request_repaint();
+            }
+        } else if review_pressed {
             self.review_cleanup(ctx);
-        } else if ctx.input_mut(|input| input.consume_shortcut(&run)) {
+        } else {
             self.run_reviewed(ctx);
         }
     }
@@ -234,8 +251,9 @@ impl eframe::App for WizApp {
             frame.workspace_drawn.store(false, Ordering::Release);
         }
         self.consume_file_drop(ui.ctx());
-        // Consume keyboard input in the input-bearing UI pass, never in timer-only logic ticks.
-        self.consume_cleanup_shortcuts(ui.ctx());
+        let cleanup_was_active =
+            !self.projects.active && !self.command_workspace.open && !self.folder.open;
+        let text_was_focused = ui.ctx().text_edit_focused();
         if self.folder.open
             && ui
                 .ctx()
@@ -352,6 +370,9 @@ impl eframe::App for WizApp {
                     self.query("media.probe", json!({"path": self.source}), Action::ProbePath, ui.ctx());
                 }
             });
+            if self.status == CLEANUP_TEXT_SHORTCUT_HINT && !self.waiting {
+                ui.label(CLEANUP_TEXT_SHORTCUT_HINT);
+            }
             if let Some(probe) = &self.source_probe {
                 ui.collapsing("Probe report", |ui| {
                     ui.label(&probe.path);
@@ -363,7 +384,11 @@ impl eframe::App for WizApp {
             if let Some(asset) = self.selected_asset() { self.cleanup(ui,&asset); }
             else { ui.add_space(30.0); ui.label("Choose a file, drop media here, or enter an authorized engine path."); }
             ui.separator();
-            ui.label(if self.waiting { "Working with the local engine…" } else { &self.status });
+            if self.waiting {
+                ui.label("Working with the local engine…");
+            } else if self.status != CLEANUP_TEXT_SHORTCUT_HINT {
+                ui.label(&self.status);
+            }
             if let Some(error) = &self.error { ui.colored_label(egui::Color32::from_rgb(237,143,112),error); }
             if !self.waiting && let Some(pending) = &self.pending {
                 let request = pending.request.clone(); let action = pending.action;
@@ -396,6 +421,10 @@ impl eframe::App for WizApp {
             self.batch_window(ui.ctx());
         }
         self.folder_window(ui.ctx());
+        if cleanup_was_active {
+            // Widgets can acquire text focus during this input pass.
+            self.consume_cleanup_shortcuts(ui.ctx(), text_was_focused);
+        }
         #[cfg(all(windows, target_arch = "x86_64"))]
         if self.native_startup_frame.is_some() {
             self.capture_native_startup_frame(ui.ctx());

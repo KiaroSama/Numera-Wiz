@@ -8,7 +8,7 @@ mod media_session;
 mod settlement;
 #[cfg(all(windows, target_arch = "x86_64", feature = "wddm-preflight"))]
 pub mod wddm_probe;
-pub use gpu_device::{NvidiaDeviceObservation, observe_nvidia_device};
+pub use gpu_device::{NvidiaDeviceObservation, observe_nvidia_ada_device, observe_nvidia_device};
 pub use launch_admission::{
     NvidiaLateSettlement, OwnerLaunchAdmission, owner_process_quarantined,
     owner_process_recovery_pending, with_owner_launch_admission,

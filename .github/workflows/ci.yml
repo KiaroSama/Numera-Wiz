@@ -312,6 +312,7 @@ jobs:
         if: ${{ !cancelled() && steps.native-portable.outcome == 'success' }}
         env:
           NW_NATIVE_EVIDENCE_DIR: ${{ github.workspace }}/target/native-portable-evidence
+          NW_PACKAGED_CLAUDE_MAIN: ${{ github.repository == 'KiaroSama/Numera-Wiz' && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
           NW_PACKAGED_QUICKSTART_UPLOAD_ID: ${{ needs.media.outputs.portable_artifact_id }}
           NW_PACKAGED_QUICKSTART_UPLOAD_SHA256: ${{ needs.media.outputs.portable_artifact_digest }}
           NW_PACKAGED_QUICKSTART_PRODUCER_ATTEMPT: ${{ needs.media.outputs.portable_producer_attempt }}
@@ -335,7 +336,14 @@ jobs:
           unset GH_TOKEN
           package="$RUNNER_TEMP/numera-portable-native"
           trial=$(mktemp -d "${RUNNER_TEMP}/numera-native-ui.XXXXXX")
-          trap 'rm -f -- "$trial/receipt-paths" "$trial/bin/numera-wiz" "$trial/clip.mkv" "$trial/package.json"; rmdir -- "$trial/bin" "$trial" 2>/dev/null || true' EXIT
+          retain_trial=false
+          cleanup_trial() {
+            if [[ "$retain_trial" == false ]]; then
+              rm -f -- "$trial/receipt-paths" "$trial/bin/numera-wiz" "$trial/clip.mkv" "$trial/package.json"
+              rmdir -- "$trial/bin" "$trial" 2>/dev/null || true
+            fi
+          }
+          trap cleanup_trial EXIT
           find "$package" -type f -name linux-portable-package.json -print0 > "$trial/receipt-paths"
           mapfile -d '' -t receipts < "$trial/receipt-paths"
           test "${#receipts[@]}" -eq 1
@@ -366,6 +374,10 @@ jobs:
           chmod 0400 -- "$NW_PACKAGED_QUICKSTART_FIXTURE"
           install -m 0600 -- "$receipt" "$NW_PACKAGED_QUICKSTART_RECEIPT"
           xvfb-run -a -s '-screen 0 1600x1000x24 -nolisten tcp' dbus-run-session -- cargo test --locked -p numera-wiz --test native_ui -- --ignored --nocapture
+          if [[ "$NW_PACKAGED_CLAUDE_MAIN" == true ]]; then
+            printf 'trial=%s\narchive=%s\n' "$trial" "$archive" >> "$GITHUB_OUTPUT"
+            retain_trial=true
+          fi
       - name: Retain packaged native track lane results
         if: ${{ !cancelled() && steps.native-portable-journey.outcome == 'success' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -395,6 +407,92 @@ jobs:
           name: native-portable-ui-evidence-linux-x64
           path: target/native-portable-evidence/
           if-no-files-found: warn
+      - name: Verify exact-main packaged named Claude Code HTTP and scoped SDK media
+        id: packaged-claude-http
+        if: ${{ !cancelled() && github.repository == 'KiaroSama/Numera-Wiz' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.native-portable-journey.outcome == 'success' }}
+        env:
+          PACKAGE_TRIAL: ${{ steps.native-portable-journey.outputs.trial }}
+          PACKAGE_ARCHIVE: ${{ steps.native-portable-journey.outputs.archive }}
+          NW_PACKAGED_QUICKSTART_UPLOAD_ID: ${{ needs.media.outputs.portable_artifact_id }}
+          NW_PACKAGED_QUICKSTART_UPLOAD_SHA256: ${{ needs.media.outputs.portable_artifact_digest }}
+          NW_PACKAGED_QUICKSTART_PRODUCER_ATTEMPT: ${{ needs.media.outputs.portable_producer_attempt }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          [[ "$GITHUB_ACTIONS" == true && "$GITHUB_REPOSITORY" == KiaroSama/Numera-Wiz &&
+             "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF" == refs/heads/main &&
+             "$GITHUB_SHA" == "$NW_SOURCE_SHA" && "$(git rev-parse HEAD)" == "$NW_SOURCE_SHA" ]]
+          trial=$PACKAGE_TRIAL
+          archive=$PACKAGE_ARCHIVE
+          [[ "$trial" == "$RUNNER_TEMP"/numera-native-ui.* && -d "$trial" && -O "$trial" &&
+             "$(realpath -e -- "$trial")" == "$trial" &&
+             "$archive" == "$RUNNER_TEMP"/numera-portable-native/* && -f "$archive" && ! -L "$archive" ]]
+          trap 'rm -rf -- "$trial"' EXIT
+          [[ "$(id -u)" -gt 0 && "$(id -g)" -gt 0 ]]
+          host_network=$(readlink /proc/self/ns/net)
+          sudo -n /usr/bin/unshare --net --fork --kill-child -- /usr/bin/true
+
+          archive_identity=$(jq -er '.application_archive.sha256' "$trial/package.json")
+          test "$(stat -c '%s' -- "$archive")" = "$(jq -er '.application_archive.bytes' "$trial/package.json")"
+          printf '%s  %s\n' "$archive_identity" "$archive" | sha256sum --check --status
+          config=integrations/claude-http/mcp.json
+          manual=docs/agents/CLAUDE-HTTP.md
+          tar --extract --gzip --to-stdout --file "$archive" -- "./$config" | head -c 4097 > "$trial/claude-config.json"
+          tar --extract --gzip --to-stdout --file "$archive" -- "./$manual" | head -c 32769 > "$trial/claude-manual.md"
+          test "$(stat -c '%s' -- "$trial/claude-config.json")" -le 4096
+          test "$(stat -c '%s' -- "$trial/claude-manual.md")" -le 32768
+          cmp -s -- "$config" "$trial/claude-config.json"
+          cmp -s -- "$manual" "$trial/claude-manual.md"
+          chmod 0400 -- "$trial/claude-config.json" "$trial/claude-manual.md"
+
+          vendor_size=428306920
+          vendor_sha=e102f5752019657477a0f39f9c8eed2bab7bf99e6adbbe4be10f939a8990e282
+          curl --fail --silent --show-error --proto '=https' --max-time 120 --max-filesize "$vendor_size" \
+            --output "$trial/bin/claude" \
+            https://storage.googleapis.com/claude-code-dist-86c565f3-f756-42ad-8dfa-d59b1c096819/claude-code-releases/2.1.337/linux-x64/claude
+          test "$(stat -c '%s' -- "$trial/bin/claude")" = "$vendor_size"
+          printf '%s  %s\n' "$vendor_sha" "$trial/bin/claude" | sha256sum --check --status
+          chmod 0500 -- "$trial/bin/claude"
+
+          cargo test --locked --offline -p numera-wiz --test native_ui --no-run --message-format=json > "$trial/harness.jsonl"
+          harness=$(jq -esr '
+            [.[] | select(.reason == "compiler-artifact" and .target.name == "native_ui"
+                and (.target.kind | index("test")) and .executable != null) | .executable]
+            | if length == 1 then .[0] else error("Exact compiled native harness missing") end
+          ' "$trial/harness.jsonl")
+          [[ "$harness" == "$GITHUB_WORKSPACE"/target/* && -x "$harness" && ! -L "$harness" ]]
+          mkdir -m 0700 -- "$trial/home" "$trial/temp"
+          evidence="$GITHUB_WORKSPACE/target/packaged-claude-http-evidence"
+          mkdir -m 0700 -- "$evidence"
+          sudo -n /usr/bin/unshare --net --fork --kill-child -- /usr/bin/bash -euc '
+            /usr/sbin/ip link set dev lo up
+            [[ $(/usr/bin/readlink /proc/self/ns/net) != "$1" ]]
+            uid=$2 gid=$3
+            shift 3
+            exec /usr/bin/setpriv --reuid "$uid" --regid "$gid" --clear-groups --no-new-privs -- /usr/bin/env -i "$@"
+          ' _ "$host_network" "$(id -u)" "$(id -g)" \
+            HOME="$trial/home" TMPDIR="$trial/temp" PATH=/usr/bin:/bin LANG=C.UTF-8 \
+            GITHUB_ACTIONS=true GITHUB_REPOSITORY="$GITHUB_REPOSITORY" GITHUB_EVENT_NAME="$GITHUB_EVENT_NAME" \
+            GITHUB_REF="$GITHUB_REF" GITHUB_SHA="$GITHUB_SHA" GITHUB_RUN_ID="$GITHUB_RUN_ID" GITHUB_RUN_ATTEMPT="$GITHUB_RUN_ATTEMPT" \
+            NW_SOURCE_SHA="$NW_SOURCE_SHA" NW_NATIVE_EVIDENCE_DIR="$evidence" NW_DESKTOP_EXE="$trial/bin/numera-wiz" \
+            NW_DESKTOP_PORTABLE_SHA256="$(jq -er '.executable.sha256' "$trial/package.json")" \
+            NW_PACKAGED_QUICKSTART_FIXTURE="$trial/clip.mkv" NW_PACKAGED_QUICKSTART_RECEIPT="$trial/package.json" \
+            NW_PACKAGED_QUICKSTART_PRODUCER_ATTEMPT="$NW_PACKAGED_QUICKSTART_PRODUCER_ATTEMPT" \
+            NW_PACKAGED_QUICKSTART_UPLOAD_ID="$NW_PACKAGED_QUICKSTART_UPLOAD_ID" \
+            NW_PACKAGED_QUICKSTART_UPLOAD_SHA256="${NW_PACKAGED_QUICKSTART_UPLOAD_SHA256#sha256:}" \
+            NW_PACKAGED_CLAUDE_EXE="$trial/bin/claude" NW_PACKAGED_CLAUDE_HOST_NET="$host_network" \
+            NW_PACKAGED_CLAUDE_CONFIG="$trial/claude-config.json" NW_PACKAGED_CLAUDE_MANUAL="$trial/claude-manual.md" \
+            "$harness" --ignored --exact native_window_imports_real_media_through_the_human_controls --nocapture
+          test -s "$evidence/packaged-claude-http.json"
+      - name: Retain the actual exact-main packaged Claude HTTP receipt
+        if: ${{ success() && steps.packaged-claude-http.outcome == 'success' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: numera-packaged-claude-http-linux-x64-${{ github.run_attempt }}
+          path: target/packaged-claude-http-evidence/packaged-claude-http.json
+          if-no-files-found: error
+          retention-days: 30
   checks:
     needs: web
     outputs:

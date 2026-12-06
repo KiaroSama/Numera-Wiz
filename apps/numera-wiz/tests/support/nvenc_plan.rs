@@ -4,7 +4,7 @@ mod av1;
 
 use super::{Cli, accepted};
 use nw_domain::{
-    avc_export::{ComputePolicy, HevcProfile, NvencProfile, VideoCodec},
+    avc_export::{ComputePolicy, HevcProfile, NativeNvencProfile, NvencProfile, VideoCodec},
     commands::Request,
     records::{Job, JobState, Plan},
 };
@@ -94,9 +94,14 @@ pub(super) async fn strict_nvenc_plan(cli: &Cli, scope: &str, directory: &Path) 
     assert_ne!(code, 0);
     assert_eq!(typed_denied["error"], denied["error"]);
 
+    let expected_compute = request["settings"]["compute"].clone();
     let settings = serde_json::from_value::<nw_domain::avc_export::EncodeInput>(request)
         .unwrap()
         .settings;
+    assert_eq!(
+        serde_json::to_value(&settings).unwrap()["compute"],
+        expected_compute
+    );
     let engine = nw_engine::Engine::new(ffmpeg, cli.components.join("ffprobe"))
         .await
         .unwrap();
@@ -150,6 +155,7 @@ pub(super) async fn strict_nvenc_plan(cli: &Cli, scope: &str, directory: &Path) 
         "GPU_ROUTE_UNAVAILABLE"
     );
     assert!(!destination.exists());
+    cuda_transpose_review(cli, scope, &engine, &plan, directory, token.clone()).await;
     hevc_main_review(&engine, &plan, directory, token.clone()).await;
     av1::review(cli, scope, &engine, &plan, directory, token.clone()).await;
     hevc_main10_review(
@@ -161,6 +167,145 @@ pub(super) async fn strict_nvenc_plan(cli: &Cli, scope: &str, directory: &Path) 
     )
     .await;
     reopened_owner_retains_gpu_charge(directory, plan).await;
+}
+
+async fn cuda_transpose_review(
+    cli: &Cli,
+    scope: &str,
+    engine: &nw_engine::Engine,
+    legacy: &Plan,
+    directory: &Path,
+    cancel: CancellationToken,
+) {
+    let source = directory.join("cuda-transpose-source.mkv");
+    let output = directory.join("cuda-transpose-output.mkv");
+    let fixture = [
+        "-v",
+        "error",
+        "-f",
+        "lavfi",
+        "-i",
+        "testsrc2=size=192x128:rate=24",
+        "-frames:v",
+        "6",
+        "-vf",
+        "setsar=1,setparams=range=limited:color_primaries=bt709:color_trc=bt709:colorspace=bt709",
+        "-c:v",
+        "libx264",
+        "-profile:v",
+        "high",
+        "-bf",
+        "0",
+        "-threads",
+        "1",
+        "-pix_fmt",
+        "yuv420p",
+        "-color_range",
+        "tv",
+        "-colorspace",
+        "bt709",
+        "-color_trc",
+        "bt709",
+        "-color_primaries",
+        "bt709",
+        source.to_str().unwrap(),
+    ]
+    .map(str::to_owned);
+    nw_platform::process::run(
+        &cli.components.join("ffmpeg"),
+        &fixture,
+        Duration::from_secs(30),
+        4096,
+        cancel.clone(),
+    )
+    .await
+    .unwrap();
+    let registered = accepted(
+        cli,
+        scope,
+        "register-cuda-transpose-planner",
+        "assets.register",
+        json!({"path":source}),
+    )
+    .await;
+    let request = json!({"asset_id":registered["id"],"output":output,"settings":{
+        "video_stream":0,"container":"matroska","preset":"balanced","audio":{"kind":"drop"},
+        "picture":{"rotation":"clockwise"},
+        "compute":{"mode":"gpu_required","device":"GPU-8932f937-d72c-4106-c12f-20bd9faed9f6",
+            "stages":["filter","encode"],"profile":"h264_nvenc_cqp18_cuda_transpose"}
+    }});
+    let typed = |value| {
+        serde_json::from_value::<nw_domain::avc_export::EncodeInput>(value)
+            .unwrap()
+            .settings
+    };
+    let asset = engine
+        .register(source, "owner".into(), cancel.clone())
+        .await
+        .unwrap();
+    let now = nw_platform::epoch_seconds();
+    let plan = engine
+        .avc_plan_at(asset, &output, typed(request.clone()), "owner", now)
+        .unwrap();
+    engine.validate_plan(&plan).unwrap();
+    for pair in [
+        ["-filter:v", NativeNvencProfile::CUDA_TRANSPOSE_FILTER],
+        ["-c:v", "h264_nvenc"],
+        ["-enc_time_base:v", "1/1000"],
+        ["-qp", "18"],
+    ] {
+        assert!(
+            plan.argv_template.windows(2).any(|args| args == pair),
+            "{pair:?}"
+        );
+    }
+    let mut tampered = plan.clone();
+    let graph = tampered
+        .argv_template
+        .iter_mut()
+        .find(|arg| arg.as_str() == NativeNvencProfile::CUDA_TRANSPOSE_FILTER)
+        .unwrap();
+    *graph = "format=nv12,hwupload".into();
+    tampered.hash = nw_engine::plan_digest(&tampered).unwrap();
+    assert_eq!(
+        engine.validate_plan(&tampered).unwrap_err().code,
+        "INVALID_PLAN"
+    );
+    let mut reversed = request.clone();
+    reversed["settings"]["compute"]["stages"] = json!(["encode", "filter"]);
+    assert_eq!(
+        typed(reversed).validate().unwrap_err().code,
+        "GPU_PROFILE_UNSUPPORTED"
+    );
+    assert_eq!(
+        engine
+            .avc_plan_at(
+                legacy.source.clone(),
+                &output,
+                typed(request.clone()),
+                "owner",
+                now
+            )
+            .unwrap_err()
+            .code,
+        "GPU_PROFILE_UNSUPPORTED"
+    );
+    let denied = cli
+        .raw(&Request::query("media.encode", request.clone()))
+        .await;
+    assert_eq!(denied["error"]["code"], "GPU_ROUTE_UNAVAILABLE", "{denied}");
+    let file = directory.join("cuda-transpose-review.json");
+    std::fs::write(&file, serde_json::to_vec(&request).unwrap()).unwrap();
+    let (typed_denied, code) = cli
+        .human(&["media", "encode", "--file", file.to_str().unwrap()])
+        .await;
+    assert_ne!(code, 0);
+    assert_eq!(typed_denied["error"], denied["error"]);
+    assert_eq!(
+        engine.execute(&plan, cancel).await.unwrap_err().code,
+        "GPU_ROUTE_UNAVAILABLE"
+    );
+    assert!(!output.exists());
 }
 
 async fn hevc_main_review(

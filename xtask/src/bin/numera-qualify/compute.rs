@@ -6,7 +6,10 @@ use crate::{
     windows::{hash_file, run, run_app},
 };
 use anyhow::{Context, Result, ensure};
-use nw_domain::{capabilities::CapabilityReport, execution::DeadlinePolicy, records::JobState};
+use nw_domain::{
+    artifacts::ArtifactManifest, capabilities::CapabilityReport, execution::DeadlinePolicy,
+    media_execution::exact, records::JobState,
+};
 use nw_platform::process::{
     ClosedSession, MediaProcessSession, SeekableInvocationSpec, SessionPolicy, StdoutMode,
 };
@@ -63,6 +66,16 @@ struct Plan {
     hash: String,
     output: PathBuf,
     reviewed: Value,
+}
+
+impl Plan {
+    fn verify_job(&self, job_id: &str, job: &Value) -> Result<()> {
+        ensure!(
+            job["id"] == job_id && job["plan"]["id"] == self.id && job["plan"]["hash"] == self.hash,
+            "Native job does not match the exact reviewed plan"
+        );
+        Ok(())
+    }
 }
 
 impl Queue<'_> {
@@ -261,17 +274,23 @@ impl Queue<'_> {
         plan: &Plan,
         ffprobe: &Path,
     ) -> Result<Value> {
-        ensure!(job["id"] == job_id, "Native export job identity differs");
+        plan.verify_job(job_id, job)?;
         let resource = format!("job-{job_id}");
-        let manifest = self
-            .request(&["artifacts", "manifest", "--artifact-id", &resource])
-            .await?;
+        let manifest: ArtifactManifest = serde_json::from_value(
+            self.request(&["artifacts", "manifest", "--artifact-id", &resource])
+                .await?,
+        )?;
         let (bytes, digest) = hash_file(&plan.output)?;
         ensure!(
             job["state"] == "succeeded"
                 && job["artifact"]["sha256"] == digest
-                && manifest["sha256"] == digest
-                && manifest["plan_id"] == plan.id,
+                && job["artifact"]["bytes"].as_str().map(exact).transpose()? == Some(bytes)
+                && manifest.availability == "retained_published_object"
+                && manifest.artifact_id == resource
+                && manifest.job_id == job_id
+                && manifest.plan_id == plan.id
+                && exact(&manifest.encoded_byte_count)? == bytes
+                && manifest.sha256 == digest,
             "Published CPU output does not match the exact reviewed job and artifact"
         );
         let args = [
@@ -373,6 +392,7 @@ async fn run_cases(
         .verify_export(&job_a, &first_job, &first, ffprobe)
         .await?;
     let finished = queue.observe_terminal(&job_b).await?;
+    second.verify_job(&job_b, &finished)?;
     let cancellation = match requested {
         Cancellation::Accepted(state) => {
             ensure!(

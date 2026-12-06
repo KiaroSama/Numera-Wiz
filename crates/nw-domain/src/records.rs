@@ -123,6 +123,18 @@ pub struct Plan {
     pub verification_scope: String,
 }
 impl Plan {
+    pub fn required_nvidia_encode(
+        &self,
+    ) -> Option<(
+        &crate::avc_export::NvidiaDeviceId,
+        crate::avc_export::NvencProfile,
+    )> {
+        self.avc_export
+            .as_ref()
+            .and_then(|encode| encode.required_gpu().zip(encode.nvenc_profile()))
+            .or_else(|| self.subtitle_burn.as_ref()?.required_nvidia())
+    }
+
     pub fn external_sources(&self) -> impl Iterator<Item = &Asset> {
         self.added_tracks
             .iter()

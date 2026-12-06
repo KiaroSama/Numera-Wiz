@@ -677,20 +677,6 @@ impl NativeClient {
         summary.elapsed_ms = started.elapsed().as_millis();
         summary
     }
-    pub async fn internal(
-        &self,
-        route: &str,
-        body: serde_json::Value,
-    ) -> Result<serde_json::Value> {
-        if self.profile.is_some() {
-            return Err(nw_domain::DomainError::new(
-                "PERMISSION_DENIED",
-                "Internal owner controls are not available to a scoped adapter",
-            )
-            .into());
-        }
-        self.scoped_post(route, &body).await
-    }
 }
 pub async fn bounded_json(mut response: reqwest::Response) -> Result<serde_json::Value> {
     let status = response.status();

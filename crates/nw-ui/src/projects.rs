@@ -39,6 +39,7 @@ mod subsequence;
 #[cfg(test)]
 pub(super) mod tests;
 mod through_edits;
+mod track_exchange;
 mod track_removal;
 mod viewport;
 mod widgets;
@@ -66,6 +67,7 @@ use std::{
     sync::Arc,
     time::Duration,
 };
+use track_exchange::TrackDocument;
 use web_time::Instant;
 
 const PAGE: usize = 128;
@@ -90,11 +92,6 @@ impl TrackExchange {
     fn is_binary(self) -> bool {
         matches!(self, Self::Aaf | Self::Omf)
     }
-}
-
-struct TrackDocument {
-    document: String,
-    sources: Vec<nw_domain::interchange::OtioSource>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

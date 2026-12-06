@@ -307,7 +307,7 @@ impl Engine {
                             {
                                 fallback = true;
                             }
-                            Err(error) if !required && error.code == "PROCESS_TIMEOUT" => {
+                            Err(error) if !required && optional_clock_unavailable(&error) => {
                                 identities(self, cancel.clone()).await?;
                                 stage.revalidate(cancel).await?;
                             }
@@ -405,12 +405,13 @@ fn clock_probe_time(started: Instant, budget: Duration) -> Result<Duration> {
 }
 
 fn optional_clock_unavailable(error: &DomainError) -> bool {
-    // Failed observation preserves the existing integral route. Custody,
-    // cancellation, resource quarantine and unsettled launches still fail.
-    matches!(
-        error.code.as_str(),
-        "UNSUPPORTED_SOURCE_CLOCK" | "PROCESS_TIMEOUT" | "INVALID_PROBE"
-    )
+    // Incomplete observation preserves the existing integral route. A proved
+    // gap or endpoint is a source result, and custody failures still propagate.
+    !is_uncovered_sample(error)
+        && matches!(
+            error.code.as_str(),
+            "UNSUPPORTED_SOURCE_CLOCK" | "PROCESS_TIMEOUT" | "INVALID_PROBE"
+        )
 }
 
 async fn validate_staged_inputs(

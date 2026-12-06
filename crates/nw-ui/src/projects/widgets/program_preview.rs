@@ -488,6 +488,7 @@ impl WizApp {
                 }
             }
         }
+        self.poll_project_track_document_saves();
         if let Some(track) = &group.view.track {
             for format in [
                 TrackExchange::Otio,
@@ -496,79 +497,81 @@ impl WizApp {
                 TrackExchange::Aaf,
                 TrackExchange::Omf,
             ] {
-                let (heading, copy, hint, export_command, import_command) = match format {
+                let (heading, copy, hint, import_command) = match format {
                     TrackExchange::Otio => (
                         "OpenTimelineIO",
                         "Copy OTIO",
                         "OpenTimelineIO JSON",
-                        "interchange.otio.export",
                         "interchange.otio.import",
                     ),
                     TrackExchange::Fcp7 => (
                         "Final Cut Pro 7 XML",
                         "Copy XML",
                         "Final Cut Pro 7 XML",
-                        "interchange.fcp7.export",
                         "interchange.fcp7.import",
                     ),
                     TrackExchange::Fcpxml => (
                         "Final Cut Pro XML",
                         "Copy FCPXML",
                         "Final Cut Pro XML",
-                        "interchange.fcpxml.export",
                         "interchange.fcpxml.import",
                     ),
                     TrackExchange::Aaf => (
                         "AAF",
                         "Copy Base64 document",
                         "Linked AAF document in Base64",
-                        "interchange.aaf.export",
                         "interchange.aaf.import",
                     ),
                     TrackExchange::Omf => (
                         "OMF 2",
                         "Copy Base64 document",
                         "Linked OMF 2 document in Base64",
-                        "interchange.omf.export",
                         "interchange.omf.import",
                     ),
                 };
                 ui.collapsing(heading, |ui| {
                     let ready = self.project_ready();
-                    if ui.add_enabled(ready, egui::Button::new("Prepare track export")).clicked() {
-                        self.projects.track_documents.remove(&format);
-                        self.query_with_project(
-                            export_command,
-                            json!({"sequence_id":sequence,"track_id":track,"revision":group.key.revision,"range":group.view.range}),
-                            Some(ProjectRef { id: group.key.project.clone(), expected_revision: None }),
-                            self.project_action(Phase::TrackExport(format)),
-                            ui.ctx(),
-                        );
+                    let saving = self
+                        .projects
+                        .track_documents
+                        .values()
+                        .any(TrackDocument::saving);
+                    if ui
+                        .add_enabled(ready && !saving, egui::Button::new("Prepare track export"))
+                        .clicked()
+                    {
+                        self.submit_project_track_export(format, group, ui.ctx());
                     }
-                    if let Some(document) = self.projects.track_documents.get(&format) {
-                        ui.horizontal_wrapped(|ui| {
-                            if ui.button(copy).clicked() {
-                                ui.ctx().copy_text(document.document.clone());
-                            }
-                            if ui.button("Copy media bindings").clicked() {
-                                match serde_json::to_string_pretty(&document.sources) {
-                                    Ok(text) => ui.ctx().copy_text(text),
-                                    Err(error) => self.error = Some(error.to_string()),
-                                }
-                            }
-                        });
-                    }
+                    self.project_track_document_controls(format, copy, ready && !saving, ui);
                     use nw_domain::interchange::{MAX_BINARY_IMPORT_BASE64_BYTES, MAX_OTIO_BYTES};
-                    let (document, bindings) = self.projects.forms.track_imports.entry(format).or_default();
-                    let document_limit = if format.is_binary() { MAX_BINARY_IMPORT_BASE64_BYTES } else { MAX_OTIO_BYTES };
-                    ui.add(egui::TextEdit::multiline(document)
-                        .hint_text(hint).desired_rows(5).char_limit(document_limit));
-                    ui.add(egui::TextEdit::multiline(bindings)
-                        .hint_text("JSON media bindings for external clips").desired_rows(3).char_limit(MAX_OTIO_BYTES));
+                    let (document, bindings) =
+                        self.projects.forms.track_imports.entry(format).or_default();
+                    let document_limit = if format.is_binary() {
+                        MAX_BINARY_IMPORT_BASE64_BYTES
+                    } else {
+                        MAX_OTIO_BYTES
+                    };
+                    ui.add(
+                        egui::TextEdit::multiline(document)
+                            .hint_text(hint)
+                            .desired_rows(5)
+                            .char_limit(document_limit),
+                    );
+                    ui.add(
+                        egui::TextEdit::multiline(bindings)
+                            .hint_text("JSON media bindings for external clips")
+                            .desired_rows(3)
+                            .char_limit(MAX_OTIO_BYTES),
+                    );
                     let can_apply = ready && !document.trim().is_empty();
-                    if ui.add_enabled(can_apply, egui::Button::new("Import at range start")).clicked() {
+                    if ui
+                        .add_enabled(can_apply, egui::Button::new("Import at range start"))
+                        .clicked()
+                    {
                         if document.len() > document_limit || bindings.len() > MAX_OTIO_BYTES {
-                            self.error = Some(format!("{heading} document or media bindings exceed the size limit"));
+                            self.error = Some(format!(
+                                "{heading} document or media bindings exceed the size limit"
+                            ));
                             return;
                         }
                         let sources = if bindings.trim().is_empty() {
@@ -578,7 +581,11 @@ impl WizApp {
                         };
                         match sources {
                             Ok(sources) => {
-                                let field = if format.is_binary() { "document_base64" } else { "document" };
+                                let field = if format.is_binary() {
+                                    "document_base64"
+                                } else {
+                                    "document"
+                                };
                                 let mut input = json!({"sequence_id":sequence,"track_id":track,
                                     "start":group.view.range.start,"sources":sources});
                                 input[field] = json!(document.as_str());

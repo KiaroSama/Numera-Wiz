@@ -80,6 +80,9 @@ impl WizApp {
                         "Picture {} to {codec} · {:?} preset",
                         encode.video_stream, encode.preset
                     ));
+                    for reason in &plan.resolution.reasons {
+                        ui.label(reason);
+                    }
                     if let Some(crf) = encode.crf {
                         ui.label(format!("Quality CRF {crf}"));
                     }
@@ -173,6 +176,15 @@ impl WizApp {
                         "Burn into picture {} with DejaVu Sans",
                         burn.video_stream
                     ));
+                    ui.label(match burn.quality {
+                        nw_domain::subtitle_burn::Quality::LosslessFfv1 => "Lossless FFV1 on CPU",
+                        nw_domain::subtitle_burn::Quality::H264CpuCrf18 => {
+                            "CPU subtitles and H.264 CRF 18 encode"
+                        }
+                        nw_domain::subtitle_burn::Quality::H264NvencCqp18 => {
+                            "CPU subtitles and required NVIDIA H.264 CQP 18 encode"
+                        }
+                    });
                     if let Some(index) = burn.embedded_subtitle_stream {
                         ui.label(format!("Original subtitle stream {index}"));
                     }

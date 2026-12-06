@@ -17,7 +17,10 @@ use cancellation_fixture::{
 };
 use cleanup::CleanupOwner;
 use nw_domain::{
-    DomainError, Result, avc_export::NvidiaBinding, preview::nvdec, projects::validate_id,
+    DomainError, Result,
+    avc_export::{NativeNvencProfile, NvidiaBinding},
+    preview::nvdec,
+    projects::validate_id,
 };
 use sha2::{Digest, Sha256};
 use std::{
@@ -36,10 +39,11 @@ pub struct NvidiaReservationIdentity {
     pub plan_sha256: String,
     pub executable_sha256: [u8; 32],
     pub device: NvidiaBinding,
+    pub profile: NativeNvencProfile,
 }
 
 impl NvidiaReservationIdentity {
-    pub const PROFILE_ID: &str = "h264-nvenc-cqp18-v1";
+    pub const PROFILE_ID: &str = NativeNvencProfile::H264Cqp18.id();
 }
 
 #[derive(Clone, Copy)]
@@ -78,6 +82,7 @@ pub enum NvidiaReservationRequest {
 enum Scope {
     Encode {
         binding: NvidiaBinding,
+        profile: NativeNvencProfile,
         executable_sha256: [u8; 32],
         job_id: String,
         plan_sha256: String,
@@ -140,11 +145,12 @@ impl NvidiaReservationRequest {
                     binding.driver,
                     binding.memory_mib,
                     hex::encode(identity.executable_sha256),
-                    NvidiaReservationIdentity::PROFILE_ID,
+                    identity.profile.id(),
                 );
                 Ok((
                     Scope::Encode {
                         binding,
+                        profile: identity.profile,
                         executable_sha256: identity.executable_sha256,
                         job_id: identity.job_id,
                         plan_sha256: identity.plan_sha256,
@@ -236,6 +242,7 @@ impl NvidiaReservation {
                 Scope::Encode {
                     binding,
                     executable_sha256,
+                    profile: expected_profile,
                     ..
                 },
                 true,
@@ -243,7 +250,7 @@ impl NvidiaReservation {
             ) => {
                 binding.device.as_str() == device
                     && executable_sha256 == component
-                    && profile == NvidiaReservationIdentity::PROFILE_ID
+                    && profile == expected_profile.id()
             }
             (
                 Scope::DecodePreview {
@@ -269,6 +276,29 @@ impl NvidiaReservation {
             ) => executable_sha256 == component && encoder.profile() == profile,
             _ => false,
         }
+    }
+
+    pub(crate) fn requires_ada_device(&self) -> bool {
+        matches!(
+            &self.scope,
+            Scope::Encode {
+                profile: NativeNvencProfile::H264Cqp18CudaTranspose,
+                ..
+            }
+        )
+    }
+
+    pub(crate) fn matches_cuda_transpose_graph(&self, args: &[String]) -> bool {
+        if !self.requires_ada_device() {
+            return true;
+        }
+        let mut filters = args
+            .windows(2)
+            .filter(|pair| pair[0] == "-filter:v")
+            .map(|pair| pair[1].as_str());
+        filters.next() == Some(NativeNvencProfile::CUDA_TRANSPOSE_FILTER)
+            && filters.next().is_none()
+            && args.windows(2).any(|pair| pair == ["-c:v", "h264_nvenc"])
     }
 
     pub(crate) fn matches_decode_graph(&self, args: &[String]) -> bool {
@@ -416,6 +446,7 @@ pub(crate) fn reservation_cases(device: &str) {
             job_id: "ef08fec3-6eb5-43ef-9a9c-68461fbfb112".into(),
             plan_sha256: "e".repeat(64),
             executable_sha256: component,
+            profile: NativeNvencProfile::H264Cqp18,
             device: NvidiaBinding {
                 device: NvidiaDeviceId::parse(device).unwrap(),
                 driver: "570.00".into(),
@@ -456,6 +487,19 @@ pub(crate) fn reservation_cases(device: &str) {
     let claim = NvidiaReservation::acquire_in_directory(identity(root_a), &token, &path).unwrap();
     let profile = NvidiaReservationIdentity::PROFILE_ID;
     assert!(claim.matches_invocation(true, Some(device), &component, profile));
+    let transpose = NativeNvencProfile::H264Cqp18CudaTranspose;
+    assert!(!claim.matches_invocation(true, Some(device), &component, transpose.id()));
+    let mut reviewed = identity(root_a);
+    let NvidiaReservationRequest::Encode(reviewed_identity) = &mut reviewed else {
+        unreachable!("Fixture creates an encode reservation")
+    };
+    reviewed_identity.profile = transpose;
+    let (_, marker) = reviewed.into_record().unwrap();
+    assert!(
+        String::from_utf8(marker)
+            .unwrap()
+            .ends_with(&format!("profile={}\n", transpose.id()))
+    );
     assert!(!claim.matches_invocation(true, Some(device), &[18; 32], profile));
     assert!(!claim.matches_invocation(true, Some(device), &component, "h264-nvenc-cqp19-v1"));
     assert!(!claim.matches_invocation(false, Some(device), &component, profile));

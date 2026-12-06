@@ -1,4 +1,6 @@
-//! Run the packaged agent guide through the generated stdio configuration.
+//! Run the packaged agent guide with exact scoped configurations.
+#[path = "packaged_quickstart/claude_http.rs"]
+mod claude_http;
 use anyhow::{Context as _, Result, anyhow, ensure};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use nw_domain::{artifacts::ArtifactManifest, commands};
@@ -420,7 +422,7 @@ async fn drain(root: &Path) -> Result<()> {
     .context("The isolated packaged owner retained its data root")?
 }
 
-async fn observe(expected: String) -> Result<()> {
+async fn observe(expected: String, named_http: bool) -> Result<()> {
     ensure!(
         std::env::consts::ARCH == "x86_64",
         "This fixture requires the Linux x64 package"
@@ -477,8 +479,15 @@ async fn observe(expected: String) -> Result<()> {
         root: &root,
         empty_path: &empty,
     };
-    let observation = timeout(Duration::from_secs(120), async {
+    let deadline = Duration::from_secs(if named_http { 180 } else { 120 });
+    let observation = timeout(deadline, async {
         app.grant(&input, &output, &private).await?;
+        if named_http {
+            let (media, named) =
+                claude_http::run(&app, &private, &sample, &denied, &output.join("output.mp4"))
+                    .await?;
+            return Ok((media, Some(named)));
+        }
         let command = app.generated_command(&private.join("mcp.json")).await?;
         let transport = TokioChildProcess::new(command).map_err(|_| {
             anyhow!("The official MCP SDK could not launch the generated configuration")
@@ -490,11 +499,11 @@ async fn observe(expected: String) -> Result<()> {
         timeout(Duration::from_secs(8), peer.cancel())
             .await?
             .map_err(|_| anyhow!("The packaged MCP session did not close orderly"))?;
-        result
+        Ok::<_, anyhow::Error>((result?, None))
     })
     .await;
     drain(&root).await?;
-    let observation =
+    let (observation, named) =
         observation.context("The whole packaged agent journey exceeded its deadline")??;
     for helper in ["ffmpeg", "ffprobe"] {
         let launched = &proof["first_launch"]["result"][helper];
@@ -508,20 +517,34 @@ async fn observe(expected: String) -> Result<()> {
             "The reviewed CPU job used a different media helper than the package smoke"
         );
     }
-    let report = serde_json::to_vec_pretty(&json!({
+    let mut report = json!({
         "schema_version":1,"source_sha":source,"rust_ci_run_id":run,"rust_ci_attempt":attempt,
         "scope":"linux_x64_packaged_agent_quickstart","supported_surfaces":["stdio_mcp","typed_cli"],
         "source_contract":"scenario:D6-J04","release_qualified":false,
         "candidate_package":proof["application_archive"],"executable":proof["executable"],
         "source_ci_artifact":{"id":upload_id,"zip_sha256":upload_sha256,"producer_run_attempt":producer_attempt},
         "fixture":fixture,"declared_config":"generic_stdio","observation":observation,
-    }))?;
+    });
+    let filename = if let Some(named) = named {
+        report["scope"] = json!("linux_x64_packaged_claude_http_diagnostic");
+        report["supported_surfaces"] = json!([
+            "named_claude_http_diagnostic",
+            "official_http_sdk_media",
+            "typed_cli"
+        ]);
+        report["declared_config"] = json!("packaged_claude_loopback_http");
+        report["named_diagnostic"] = named;
+        "packaged-claude-http.json"
+    } else {
+        "packaged-agent-quickstart.json"
+    };
+    let report = serde_json::to_vec_pretty(&report)?;
     ensure!(
         report.len() <= 8192,
         "Packaged quickstart evidence exceeded its bound"
     );
     let directory = env_path("NW_NATIVE_EVIDENCE_DIR")?;
-    std::fs::write(directory.join("packaged-agent-quickstart.json"), report)?;
+    std::fs::write(directory.join(filename), report)?;
     Ok(())
 }
 
@@ -535,7 +558,20 @@ pub(super) async fn exercise() {
         }
         Err(_) => panic!("The packaged agent fixture requires a portable executable identity"),
     };
-    if let Err(error) = observe(expected).await {
+    if let Err(error) = observe(expected, false).await {
         panic!("Packaged agent quickstart failed: {error}");
     }
+}
+
+pub(super) async fn exercise_named_if_requested() -> bool {
+    if std::env::var_os("NW_PACKAGED_CLAUDE_EXE").is_none() {
+        return false;
+    }
+    claude_http::require_isolated_main().expect("No isolated main namespace for the named witness");
+    let expected = std::env::var("NW_DESKTOP_PORTABLE_SHA256")
+        .expect("The named client requires an exact packaged executable identity");
+    if let Err(error) = observe(expected, true).await {
+        panic!("Packaged Claude HTTP diagnostic failed: {error}");
+    }
+    true
 }

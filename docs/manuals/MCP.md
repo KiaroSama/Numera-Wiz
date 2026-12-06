@@ -415,6 +415,8 @@ API. Configure the client's supported `Authorization: Bearer ...` facility using
 the protected exported token; a token-file path is not a universal MCP option.
 The file is created once and never overwritten. Current Windows ACL creation and
 verification have real hosted evidence; no blanket Windows HTTP block remains.
+For Claude Code, use the [packaged PowerShell setup](../agents/README.md#claude-code-over-local-http)
+with the same scoped token file and the standard port.
 
 Every request checks exact Host, optional exact Origin, origin/owner-epoch/current
 audience binding, token expiry/idle limit, profile revocation and bounded admission.
@@ -726,9 +728,20 @@ Inspect each range and its outcome, then submit the plan ID and hash through
 
 `subtitles.burn` reviews a registered FFV1 picture, an embedded SubRip
 track or registered UTF-8 SRT, the offline font, explicit audio selection,
-and a source color policy. The current request profile is
-`quality: "lossless_ffv1"` with a new Matroska destination. Use
-`commands.schema` for the complete typed request and submit the returned
+and a source color policy. The lossless Matroska profile uses
+`quality: "lossless_ffv1"`. A progressive, square-pixel BT.709 H.264
+Matroska source without B frames can use `quality: "h264_cpu_crf18"` or
+`quality: "h264_nvenc_cqp18"`. Both H.264 profiles require a registered
+external UTF-8 SRT, `audio.kind: "none"`, and `color.kind: "preserve_sdr"`.
+Libass renders the captions on CPU with the bundled DejaVu Sans font.
+
+The NVIDIA profile requires the Windows x64 local owner and
+`compute: {"mode":"gpu_required","stages":["encode"],"profile":"h264_nvenc_cqp18","device":"<verified NVIDIA GPU UUID>"}`.
+Its reviewed GPU encodes the composited picture. A GPU refusal or failure
+does not start a CPU job. To use CPU encoding, request a fresh CRF 18 plan
+and approve its output and destination separately.
+
+Use `commands.schema` for the full typed request and submit the returned
 ID and hash with `jobs.submit`. Execution checks the staged cues and returns
 `SUBTITLE_STYLE_UNSUPPORTED` for inline formatting or positioning overrides.
 

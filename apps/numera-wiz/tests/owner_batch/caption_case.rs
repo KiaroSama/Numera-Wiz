@@ -1,5 +1,7 @@
 //! Verify native caption and style rendering with authentic output.
 use super::*;
+#[path = "caption_h264.rs"]
+mod h264;
 
 pub(super) async fn caption_burn(parent: &Path) -> Value {
     let components = std::path::PathBuf::from(
@@ -293,5 +295,6 @@ pub(super) async fn caption_burn(parent: &Path) -> Value {
         )
         .await,
     );
+    h264::exercise(parent, &components, &cli, &scope).await;
     json!(cases)
 }

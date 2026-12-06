@@ -1,12 +1,12 @@
 //! Local-owner review and restart boundaries for required NVIDIA routes.
 use super::*;
-use nw_domain::avc_export::{Encode, EncodeInput, NvencProfile, NvidiaBinding, NvidiaDeviceId};
+use nw_domain::avc_export::{EncodeInput, NvencProfile, NvidiaBinding, NvidiaDeviceId};
 
 #[cfg(test)]
 mod recovery_cases;
 
 pub(super) fn required_device(plan: &Plan) -> Option<&NvidiaDeviceId> {
-    plan.avc_export.as_ref().and_then(Encode::required_gpu)
+    plan.required_nvidia_encode().map(|(device, _)| device)
 }
 
 fn unavailable_submission() -> DomainError {
@@ -83,11 +83,8 @@ impl Service {
         {
             return false;
         }
-        matches!(
-            (plan.argv_template.split_last(), prepared.split_last()),
-            (Some((placeholder, reviewed)), Some((payload, captured)))
-                if placeholder == "@owned_staging@" && payload == &staging.payload && reviewed == captured
-        )
+        nw_engine::expected_native_encode_argv(plan, directory, &staging.payload)
+            .is_ok_and(|expected| &expected == prepared)
     }
 
     fn settled_nvidia_encode_phase(&self, job: &Job) -> bool {
@@ -135,7 +132,7 @@ impl Service {
         Ok(())
     }
 
-    fn require_nvidia_owner(&self, context: &Context) -> Result<()> {
+    pub(super) fn require_nvidia_owner(&self, context: &Context) -> Result<()> {
         if self.policy(context)?.is_some() {
             return Err(DomainError::new(
                 "PERMISSION_DENIED",
@@ -148,12 +145,31 @@ impl Service {
     fn observe_required_nvidia(
         &self,
         device: &NvidiaDeviceId,
+        profile: NvencProfile,
         cancel: &CancellationToken,
     ) -> Result<nw_platform::process::NvidiaDeviceObservation> {
-        let observed =
-            tokio::runtime::Handle::current().block_on(self.with_dispatch_launch_admission(
-                nw_platform::process::observe_nvidia_device(device.as_str(), cancel.clone()),
-            ));
+        let observed = tokio::runtime::Handle::current().block_on(
+            self.with_dispatch_launch_admission(async {
+                if profile == NvencProfile::H264NvencCqp18CudaTranspose {
+                    #[cfg(all(windows, target_arch = "x86_64"))]
+                    {
+                        self.engine()?
+                            .require_cuda_transpose_component(cancel.clone())
+                            .await?;
+                        nw_platform::process::observe_nvidia_ada_device(
+                            device.as_str(),
+                            cancel.clone(),
+                        )
+                        .await
+                    }
+                    #[cfg(not(all(windows, target_arch = "x86_64")))]
+                    Err(unavailable_submission())
+                } else {
+                    nw_platform::process::observe_nvidia_device(device.as_str(), cancel.clone())
+                        .await
+                }
+            }),
+        );
         if observed
             .as_ref()
             .is_err_and(scheduler::process_lifetime_uncertain)
@@ -199,11 +215,34 @@ impl Service {
         if requested.is_some() {
             self.require_nvidia_owner(context)?;
         }
-        let mut plan = self.compile_encode(context, input, now)?;
-        let _retain_guard = if let Some(device) = requested {
+        let plan = self.compile_encode(context, input, now)?;
+        self.retain_nvidia_review(context, request_id, plan, cancel)
+    }
+
+    pub(super) fn retain_nvidia_review(
+        &self,
+        context: &Context,
+        request_id: &str,
+        mut plan: Plan,
+        cancel: &CancellationToken,
+    ) -> Result<Response> {
+        let requested = plan
+            .required_nvidia_encode()
+            .map(|(device, profile)| (device.clone(), profile));
+        let _retain_guard = if let Some((device, profile)) = requested {
             // This query has no mutation guard. Device I/O must finish before
             // taking the short lock used to retain the observed review.
-            let observation = self.observe_required_nvidia(&device, cancel)?;
+            let observation = self
+                .observe_required_nvidia(&device, profile, cancel)
+                .map_err(|error| {
+                    if plan.subtitle_burn.is_some()
+                        && error.field.as_deref() == Some("settings.compute.device")
+                    {
+                        error.field("compute.device")
+                    } else {
+                        error
+                    }
+                })?;
             let binding = NvidiaBinding {
                 device: NvidiaDeviceId::parse(&observation.uuid)?,
                 driver: observation.driver,
@@ -219,6 +258,10 @@ impl Service {
             }
             self.require_nvidia_owner(context)?;
             self.plan_source_path(context, &plan)?;
+            for source in plan.external_sources() {
+                self.object(context, &source.id, &source.creator)?;
+                self.path(context, Path::new(&source.identity.path), false)?;
+            }
             self.path(context, Path::new(&plan.output), true)?;
             nw_engine::output_parent_stamp(&plan)?.revalidate()?;
             plan.nvidia_binding = Some(binding);
@@ -246,7 +289,7 @@ impl Service {
         plan: &Plan,
         cancel: &CancellationToken,
     ) -> Result<()> {
-        let Some(device) = required_device(plan) else {
+        let Some((device, profile)) = plan.required_nvidia_encode() else {
             return Ok(());
         };
         let approved = plan
@@ -254,7 +297,7 @@ impl Service {
             .as_ref()
             .ok_or_else(unavailable_submission)?;
         approved.validate_for(device)?;
-        let current = self.observe_required_nvidia(device, cancel)?;
+        let current = self.observe_required_nvidia(device, profile, cancel)?;
         if current.uuid != approved.device.as_str()
             || current.driver != approved.driver
             || current.memory_mib != approved.memory_mib
@@ -268,14 +311,11 @@ impl Service {
     }
 
     pub(super) fn guard_nvidia_submission(&self, context: &Context, plan: &Plan) -> Result<()> {
-        let Some(device) = required_device(plan) else {
+        let Some((device, profile)) = plan.required_nvidia_encode() else {
             return Ok(());
         };
         self.require_nvidia_owner(context)?;
-        if !cfg!(all(windows, target_arch = "x86_64"))
-            || plan.avc_export.as_ref().and_then(Encode::nvenc_profile)
-                != Some(NvencProfile::H264NvencCqp18)
-        {
+        if !cfg!(all(windows, target_arch = "x86_64")) || profile.native_profile().is_none() {
             return Err(unavailable_submission());
         }
         let rights = nw_domain::plans::validate_requirements(plan)?;

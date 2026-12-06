@@ -57,12 +57,7 @@ impl Engine {
         observer: Observer,
     ) -> Result<(Option<FileIdentity>, String, Option<Vec<String>>)> {
         self.validate_plan(plan)?;
-        if plan
-            .avc_export
-            .as_ref()
-            .and_then(nw_domain::avc_export::Encode::required_gpu)
-            .is_some()
-        {
+        if plan.required_nvidia_encode().is_some() {
             return Err(nw_domain::avc_export::unavailable_gpu_route());
         }
         self.execute_validated(plan, cancel, job_id, observer, RemuxExecutor::Software)
@@ -267,14 +262,7 @@ impl Engine {
             None
         };
         let mut caption = if plan.subtitle_burn.is_some() {
-            Some(
-                self.stage_caption(
-                    plan,
-                    staging.path().parent().expect("Owned staging directory"),
-                    cancel.clone(),
-                )
-                .await?,
-            )
+            Some(self.stage_caption(plan, &staging, cancel.clone()).await?)
         } else {
             None
         };
@@ -355,14 +343,14 @@ impl Engine {
             return ticket.finish(Err(error));
         }
         let deadline = plan.execution_limits.clone().unwrap_or_default().operation;
-        let mut retain_inputs = |retain| {
+        let mut retain_inputs = |caption: &mut Option<subtitle_burn::StagedCaption>, retain| {
             for addition in &mut additions {
                 addition.retain_on_drop(retain);
             }
             if let Some(join) = &mut join {
                 join.retain_on_drop(retain);
             }
-            if let Some(caption) = &mut caption {
+            if let Some(caption) = caption {
                 caption.retain_on_drop(retain);
             }
             if let Some(sidecar) = &mut sidecar {
@@ -375,7 +363,7 @@ impl Engine {
         match executor {
             RemuxExecutor::Software => {
                 // Keep every named child input if supervision ends before custody settles.
-                retain_inputs(true);
+                retain_inputs(&mut caption, true);
                 staging.disable_cleanup(true);
                 let process = progress::run(
                     Path::new(&self.ffmpeg.path),
@@ -388,7 +376,7 @@ impl Engine {
                 .await;
                 let settled = ticket.finish(process);
                 if !settled.as_ref().is_err_and(process_lifetime_uncertain) {
-                    retain_inputs(false);
+                    retain_inputs(&mut caption, false);
                 }
                 if let Err(error) = settled {
                     if let Some(workspace) =
@@ -426,7 +414,22 @@ impl Engine {
             }
             #[cfg(all(windows, target_arch = "x86_64"))]
             RemuxExecutor::Nvidia(process) => {
-                let pinned = match strict_gpu::pin_source(
+                let expected = subtitle_burn::expected_native_encode_argv(
+                    plan,
+                    staging.path().parent().expect("Owned staging directory"),
+                    &staging_name,
+                );
+                match expected {
+                    Ok(expected) if expected == args => {}
+                    Err(error) => return ticket.finish(Err(error)),
+                    Ok(_) => {
+                        return ticket.finish(Err(DomainError::new(
+                            "INVALID_PLAN",
+                            "Prepared NVIDIA arguments differ from the exact reviewed staging",
+                        )));
+                    }
+                }
+                let mut pinned = match strict_gpu::pin_source(
                     &plan.source,
                     frozen_demuxer,
                     cancel.clone(),
@@ -436,6 +439,15 @@ impl Engine {
                     Ok(source) => source,
                     Err(error) => return ticket.finish(Err(error)),
                 };
+                if let Some(caption) = &caption {
+                    pinned = match caption
+                        .native_paths()
+                        .and_then(|paths| pinned.with_caption(paths))
+                    {
+                        Ok(source) => source,
+                        Err(error) => return ticket.finish(Err(error)),
+                    };
+                }
                 let invocation = match process.invocation(&plan.ffmpeg, &args) {
                     Ok(invocation) => invocation,
                     Err(error) => return ticket.finish(Err(error)),
@@ -445,7 +457,7 @@ impl Engine {
                 }
                 // A dropped request may outlive this future in the native
                 // registry. Keep the journaled payload until receipt or recovery.
-                retain_inputs(true);
+                retain_inputs(&mut caption, true);
                 staging.disable_cleanup(true);
                 let settled = progress::run_seekable(
                     invocation,
@@ -457,7 +469,7 @@ impl Engine {
                 )
                 .await;
                 if !settled.as_ref().is_err_and(process_lifetime_uncertain) {
-                    retain_inputs(false);
+                    retain_inputs(&mut caption, false);
                 }
                 settled.inspect_err(|error| {
                     tracing::warn!(target: "nw_engine", code=%error.code, staging=%staging.path().display(), "Owned NVIDIA staging retained for recovery");

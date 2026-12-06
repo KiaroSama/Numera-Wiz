@@ -1,6 +1,6 @@
 ---
 name: numera-wiz
-description: Inspect media, edit timelines, grade clips and adjust solid alpha with Curves, review audio peaks, prepare reports and subtitles, and save verified Numera Wiz output.
+description: Inspect media, edit timelines, grade clips and adjust solid alpha with Curves, review audio peaks, prepare reports and subtitles, and save verified Numera Wiz output. Claude Code can also connect over loopback HTTP with the optional PowerShell setup.
 license: GPL-3.0-or-later
 compatibility: Requires a Numera Wiz executable on the same machine. MCP use requires a client that can launch local stdio servers or connect to a configured local HTTP bridge.
 metadata:

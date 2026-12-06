@@ -36,6 +36,15 @@ outputs:
   preflight_bundle_job_id:
     description: Exact protected Windows bundle producer job ID
     value: ${{ steps.evidence.outputs.preflight_bundle_job_id }}
+  owner_plan_bundle_artifact:
+    description: Independently confirmed protected Windows owner bundle artifact ID
+    value: ${{ steps.evidence.outputs.owner_plan_bundle_artifact }}
+  owner_plan_contender_artifact:
+    description: Independently confirmed protected contender artifact ID
+    value: ${{ steps.evidence.outputs.owner_plan_contender_artifact }}
+  owner_plan_contender_sha256:
+    description: Independently confirmed protected contender archive SHA-256
+    value: ${{ steps.evidence.outputs.owner_plan_contender_sha256 }}
   lifecycle_fixture_artifact:
     description: Verified contender fixture archive ID
     value: ${{ steps.evidence.outputs.lifecycle_fixture_artifact }}
@@ -241,6 +250,71 @@ runs:
             '
         }
 
+        select_owner_plan_inputs() {
+          local work=$1 attempt=$OWNER_PLAN_BUNDLE_ATTEMPT latest snapshot started job job_id bundle_window contender_window
+          local bundle_id contender_id bundle_sha contender_sha CANDIDATE_RUN_ID BUNDLE_RUN_ID CANDIDATE_MANIFEST_ARTIFACT
+          require_owner_main
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$GITHUB_EVENT_NAME" = workflow_dispatch
+          test "$GITHUB_WORKFLOW_REF" = "$GITHUB_REPOSITORY/.github/workflows/owner-plan-preparation.yml@refs/heads/main"
+          [[ "$GITHUB_ACTOR_ID" == 106400900 && "$GITHUB_REPOSITORY_OWNER_ID" == 106400900 ]]
+          CANDIDATE_RUN_ID=$OWNER_PLAN_CANDIDATE_RUN
+          BUNDLE_RUN_ID=$OWNER_PLAN_BUNDLE_RUN
+          [[ "$CANDIDATE_RUN_ID" =~ ^[1-9][0-9]{0,19}$ && "$BUNDLE_RUN_ID" =~ ^[1-9][0-9]{0,19}$
+             && "$GITHUB_RUN_ID" =~ ^[1-9][0-9]{0,19}$ && "$attempt" =~ ^[1-9][0-9]{0,9}$
+             && "$CANDIDATE_RUN_ID" != "$BUNDLE_RUN_ID" && "$CANDIDATE_RUN_ID" != "$GITHUB_RUN_ID"
+             && "$BUNDLE_RUN_ID" != "$GITHUB_RUN_ID" ]]
+          latest=$(protected_plan_run_state "$attempt" "")
+          snapshot=$(protected_plan_run_state "$attempt" "/attempts/$attempt")
+          test "$latest" = "$snapshot" || fail 'Protected candidate run and exact attempt disagree.'
+          started=${snapshot%%$'\t'*}
+          job=$(protected_preflight_job "$attempt")
+          job_id=$(jq -er '.id | tostring | select(test("^[1-9][0-9]{0,19}$"))' <<< "$job")
+          bundle_window=$(protected_upload_window "$job" 'Retain the prebuilt preflight bundle')
+          contender_window=$(protected_upload_window "$job" 'Retain the separately bounded CPU-prepared contender fixture')
+          bundle_id=$(select_plan_artifact "$BUNDLE_RUN_ID" numera-owner-hardware-preflight 33554432 "$started" "$bundle_window")
+          contender_id=$(select_plan_artifact "$BUNDLE_RUN_ID" numera-owner-application-fixtures 67108864 "$started" "$contender_window")
+          [[ "$bundle_id" =~ ^[1-9][0-9]{0,19}$ && "$contender_id" =~ ^[1-9][0-9]{0,19}$ && "$bundle_id" != "$contender_id" ]]
+          bundle_sha=$(protected_upload_digest "$BUNDLE_RUN_ID" "$bundle_id" numera-owner-hardware-preflight "$bundle_window")
+          contender_sha=$(protected_upload_digest "$BUNDLE_RUN_ID" "$contender_id" numera-owner-application-fixtures "$contender_window")
+          CANDIDATE_MANIFEST_ARTIFACT=$(select_artifact "$CANDIDATE_RUN_ID" .github/workflows/initial-release.yml \
+            numera-release-candidate-manifest 1048576)
+          [[ "$CANDIDATE_MANIFEST_ARTIFACT" != "$bundle_id" && "$CANDIDATE_MANIFEST_ARTIFACT" != "$contender_id" ]]
+          select_verified_package_inputs "$work"
+          jq -en --arg run "$BUNDLE_RUN_ID" --argjson attempt "$attempt" --arg job "$job_id" \
+            --arg bundle "$bundle_id" --arg bundle_sha "$bundle_sha" \
+            --arg contender "$contender_id" --arg contender_sha "$contender_sha" --arg source "$GITHUB_SHA" '
+              {source_sha:$source, run_id:$run, attempt:$attempt, job_id:$job,
+               bundle:{id:$bundle, archive_sha256:$bundle_sha},
+               contender:{id:$contender, archive_sha256:$contender_sha}}
+            ' > "$work/trusted-owner-plan-bundle.json"
+          printf 'owner_plan_bundle_artifact=%s\nowner_plan_contender_artifact=%s\nowner_plan_contender_sha256=%s\n' \
+            "$bundle_id" "$contender_id" "$contender_sha" >> "$GITHUB_OUTPUT"
+        }
+
+        protected_plan_run_state() {
+          local attempt=$1 suffix=$2
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$BUNDLE_RUN_ID$suffix" |
+            jq -er --arg run "$BUNDLE_RUN_ID" --argjson attempt "$attempt" --arg sha "$GITHUB_SHA" \
+              --arg repository "$GITHUB_REPOSITORY" '
+                select((.id | tostring) == $run and .run_attempt == $attempt and .head_sha == $sha
+                  and .head_branch == "main" and .path == ".github/workflows/candidate.yml" and .event == "workflow_dispatch"
+                  and .repository.full_name == $repository and .head_repository.full_name == $repository
+                  and .actor.id == 106400900 and .actor.login == "KiaroSama"
+                  and .triggering_actor.id == 106400900 and .triggering_actor.login == "KiaroSama"
+                  and .status == "completed" and (.conclusion == "success" or .conclusion == "failure"))
+                | [(.run_started_at | strings | select(test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T"))), .conclusion] | @tsv
+              '
+        }
+
+        select_plan_artifact() {
+          local run=$1 name=$2 limit=$3 since=$4 window=$5 start end
+          start=$(jq -er '.started_at' <<< "$window")
+          end=$(jq -er '.completed_at' <<< "$window")
+          [[ ! "$start" < "$since" ]] || fail 'Protected upload predates the current attempt.'
+          select_artifact_in_window "$run" "$name" "$limit" "$start" "$end"
+        }
+
         select_lifecycle_fixture() {
           local bundle_id=$1 job=$2 job_id=$3 fixture_id window fixture_sha
           [[ "$OWNER_LIFECYCLE_SHA256" =~ ^[0-9a-f]{64}$ ]] || fail 'A pinned lifecycle report SHA-256 is required.'
@@ -306,12 +380,16 @@ runs:
         }
 
         select_package_intake() {
-          local work=$1 run=$CANDIDATE_RUN_ID manifest=$CANDIDATE_MANIFEST_ARTIFACT smoke attempt job
-          local manifest_window smoke_window manifest_sha smoke_sha
           require_owner_main
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           test "$GITHUB_EVENT_NAME" = workflow_dispatch
           test "$GITHUB_WORKFLOW_REF" = "$GITHUB_REPOSITORY/.github/workflows/candidate.yml@refs/heads/main"
+          select_verified_package_inputs "$1"
+        }
+
+        select_verified_package_inputs() {
+          local work=$1 run=$CANDIDATE_RUN_ID manifest=$CANDIDATE_MANIFEST_ARTIFACT smoke attempt job
+          local manifest_window smoke_window manifest_sha smoke_sha
           [[ "$manifest" =~ ^[1-9][0-9]{0,19}$ ]]
           smoke=$(select_artifact "$run" .github/workflows/initial-release.yml numera-candidate-package-smoke 131072)
           [[ "$smoke" =~ ^[1-9][0-9]{0,19}$ && "$manifest" != "$smoke" ]]
@@ -685,6 +763,7 @@ runs:
           select) select_runs ;;
           select-preflight) select_preflight ;;
           select-preflight-import) select_preflight_import ;;
+          select-owner-plan-inputs) select_owner_plan_inputs "$2" ;;
           select-client-package) select_client_package ;;
           select-package-intake) select_package_intake "$2" ;;
           fetch-preflight-receipt) fetch_preflight_receipt "$2" ;;

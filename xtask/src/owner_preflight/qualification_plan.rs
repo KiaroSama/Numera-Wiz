@@ -17,7 +17,8 @@ use std::{
 };
 
 const CASE_POLICY: &[u8] = include_bytes!("../../../ci/qualification/owner-gpu-cases.json");
-const WORKFLOW: &str = "KiaroSama/Numera-Wiz/.github/workflows/candidate.yml@refs/heads/main";
+const WORKFLOW: &str =
+    "KiaroSama/Numera-Wiz/.github/workflows/owner-plan-preparation.yml@refs/heads/main";
 const SCOPE: &str = "owner_gpu_product_qualification";
 const PREPARATION_SCOPE: &str = "owner_gpu_product_qualification_preparation";
 const PLAN_FILE: &str = "owner-qualification-plan.json";
@@ -139,6 +140,22 @@ fn verify_qualification_inputs(work: &Path, family: &PreparedFamily) -> Result<(
             && identities["device_policy_sha256"] == family.bundle["device_policy_sha256"],
         "The prepared owner plan identities differ from authenticated bytes"
     );
+    if let Some(caption) = family
+        .fixtures
+        .get(crate::owner_case_inputs::caption_parity::CORPUS_FIELD)
+    {
+        for (path, key) in [
+            ("bin/ffmpeg.exe", "ffmpeg_sha256"),
+            ("bin/ffprobe.exe", "ffprobe_sha256"),
+            ("fonts/DejaVuSans.ttf", "font_sha256"),
+        ] {
+            let expected = one(&component["files"], "path", path)?;
+            ensure!(
+                digest(caption, key)? == digest(expected, "sha256")?,
+                "Caption preparation did not measure the authenticated package component {path}"
+            );
+        }
+    }
     // authenticate_preparation already rebuilt all case recipes and their settings hash.
     if family.case_inputs["product_plan_preparation"]["prepared_cases"]
         .as_array()
@@ -183,7 +200,7 @@ pub(crate) fn prepare_qualification_plan() -> Result<()> {
             && env::var("GITHUB_WORKFLOW_REF").as_deref() == Ok(WORKFLOW)
             && env::var("GITHUB_ACTOR").as_deref() == Ok("KiaroSama")
             && env::var("GITHUB_TRIGGERING_ACTOR").as_deref() == Ok("KiaroSama"),
-        "The owner qualification plan belongs to the protected exact-main candidate workflow"
+        "The owner qualification plan belongs to the protected exact-main owner-plan workflow"
     );
     let mut args = env::args_os().skip(2);
     let work = PathBuf::from(
@@ -312,5 +329,36 @@ pub(super) fn self_check() -> Result<()> {
             "Changed preparation must be refused: {pointer}"
         );
     }
+
+    let canonical = policy["cases"].as_array().context("Required owner cases")?;
+    let submitted = canonical
+        .iter()
+        .map(|row| {
+            let id = text(row, "id", 96)?;
+            Ok(json!({"id":id, "input_sha256":sha256(id.as_bytes())}))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let mut complete = document;
+    complete["product_plan_preparation"]["prepared_cases"] = json!(submitted);
+    complete["unresolved_product_input_ids"] = json!([]);
+    let inspected = inspect_inventory(&policy, &complete)?;
+    let cases = inspected
+        .complete_cases
+        .context("Complete case inventory did not yield the canonical plan")?;
+    ensure!(
+        inspected.missing.is_empty()
+            && cases.len() == CASE_COUNT
+            && cases.iter().zip(canonical).all(|(actual, expected)| {
+                let id = actual["id"].as_str().unwrap_or_default();
+                [
+                    "id", "required", "suite", "platform", "surface", "backend", "scope",
+                ]
+                .into_iter()
+                .all(|field| actual[field] == expected[field])
+                    && actual["input_sha256"] == sha256(id.as_bytes())
+                    && actual.get("source_obligations").is_none()
+            }),
+        "Complete case inventory did not preserve the canonical plan axes and inputs"
+    );
     Ok(())
 }

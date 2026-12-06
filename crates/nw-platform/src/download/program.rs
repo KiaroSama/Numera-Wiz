@@ -144,7 +144,9 @@ pub(super) mod tests {
         assert_eq!(copy.finish(&control).unwrap_err().code, "CANCELLED");
         assert!(!unavailable.exists());
 
-        let directory = std::fs::canonicalize(root.path()).unwrap();
+        let directory =
+            crate::security::private_directory(&root.path().join("program-monitor")).unwrap();
+        assert_eq!(std::fs::read_dir(&directory).unwrap().count(), 0);
         let mut copy = ProgramPreviewCopy::create_playback(&directory).unwrap();
         #[cfg(target_os = "linux")]
         assert!(copy.staging.preserved_name().is_none());
@@ -162,11 +164,19 @@ pub(super) mod tests {
         assert!(playback.write_all(b"not writable").is_err());
         drop(playback);
         #[cfg(target_os = "macos")]
-        assert_eq!(std::fs::read(retained).unwrap(), b"verified playback bytes");
+        {
+            assert_eq!(
+                std::fs::read(&retained).unwrap(),
+                b"verified playback bytes"
+            );
+            assert_eq!(std::fs::read_dir(&directory).unwrap().count(), 1);
+        }
         #[cfg(any(target_os = "linux", windows))]
-        assert_eq!(std::fs::read_dir(&directory).unwrap().count(), 1);
+        assert_eq!(std::fs::read_dir(&directory).unwrap().count(), 0);
 
         let mut copy = ProgramPreviewCopy::create_playback(&directory).unwrap();
+        #[cfg(target_os = "macos")]
+        let cancelled_stage = copy.staging.preserved_name().unwrap().to_owned();
         copy.write(b"cancelled playback bytes").unwrap();
         let control = SaveControl::default();
         assert!(control.cancel());
@@ -174,7 +184,18 @@ pub(super) mod tests {
             copy.finish_playback(&control).err().unwrap().code,
             "CANCELLED"
         );
+        #[cfg(target_os = "macos")]
+        {
+            assert_ne!(retained, cancelled_stage);
+            assert_eq!(
+                std::fs::read(cancelled_stage).unwrap(),
+                b"cancelled playback bytes"
+            );
+            assert_eq!(std::fs::read_dir(&directory).unwrap().count(), 2);
+        }
         #[cfg(any(target_os = "linux", windows))]
-        assert_eq!(std::fs::read_dir(&directory).unwrap().count(), 1);
+        assert_eq!(std::fs::read_dir(&directory).unwrap().count(), 0);
+        assert_eq!(std::fs::read(&output).unwrap(), b"initializationfragment");
+        assert!(!unavailable.exists());
     }
 }

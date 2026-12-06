@@ -82,7 +82,7 @@ pub enum ComputePolicy {
     CpuOnly {},
     GpuRequired {
         device: NvidiaDeviceId,
-        stages: [GpuStage; 1],
+        stages: GpuStages,
         profile: NvencProfile,
     },
 }
@@ -90,13 +90,32 @@ pub enum ComputePolicy {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum GpuStage {
+    Filter,
     Encode,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(untagged)]
+pub enum GpuStages {
+    Encode([GpuStage; 1]),
+    FilterEncode([GpuStage; 2]),
+}
+
+impl GpuStages {
+    pub fn for_profile(profile: NvencProfile) -> Self {
+        if profile == NvencProfile::H264NvencCqp18CudaTranspose {
+            Self::FilterEncode([GpuStage::Filter, GpuStage::Encode])
+        } else {
+            Self::Encode([GpuStage::Encode])
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum NvencProfile {
     H264NvencCqp18,
+    H264NvencCqp18CudaTranspose,
     HevcMainNvencCqp18,
     HevcMain10NvencCqp18,
     Av1MainNvencCqp {
@@ -112,7 +131,7 @@ pub enum NvencProfile {
 impl NvencProfile {
     pub fn codec(self) -> VideoCodec {
         match self {
-            Self::H264NvencCqp18 => VideoCodec::H264,
+            Self::H264NvencCqp18 | Self::H264NvencCqp18CudaTranspose => VideoCodec::H264,
             Self::HevcMainNvencCqp18 | Self::HevcMain10NvencCqp18 => VideoCodec::Hevc,
             Self::Av1MainNvencCqp { .. } | Self::Av1Main10NvencCqp { .. } => VideoCodec::Av1,
         }
@@ -120,7 +139,9 @@ impl NvencProfile {
 
     pub fn source_codec(self) -> &'static str {
         match self {
-            Self::H264NvencCqp18 | Self::HevcMainNvencCqp18 => "h264",
+            Self::H264NvencCqp18 | Self::H264NvencCqp18CudaTranspose | Self::HevcMainNvencCqp18 => {
+                "h264"
+            }
             Self::HevcMain10NvencCqp18 => "hevc",
             Self::Av1MainNvencCqp { .. } | Self::Av1Main10NvencCqp { .. } => "av1",
         }
@@ -128,10 +149,37 @@ impl NvencProfile {
 
     pub fn source_pixel_format(self) -> &'static str {
         match self {
-            Self::H264NvencCqp18 | Self::HevcMainNvencCqp18 | Self::Av1MainNvencCqp { .. } => {
-                "yuv420p"
-            }
+            Self::H264NvencCqp18
+            | Self::H264NvencCqp18CudaTranspose
+            | Self::HevcMainNvencCqp18
+            | Self::Av1MainNvencCqp { .. } => "yuv420p",
             Self::HevcMain10NvencCqp18 | Self::Av1Main10NvencCqp { .. } => "yuv420p10le",
+        }
+    }
+
+    pub fn native_profile(self) -> Option<NativeNvencProfile> {
+        match self {
+            Self::H264NvencCqp18 => Some(NativeNvencProfile::H264Cqp18),
+            Self::H264NvencCqp18CudaTranspose => Some(NativeNvencProfile::H264Cqp18CudaTranspose),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum NativeNvencProfile {
+    H264Cqp18,
+    H264Cqp18CudaTranspose,
+}
+
+impl NativeNvencProfile {
+    pub const CUDA_TRANSPOSE_FILTER: &str =
+        "setsar=1/1:max=65535,format=nv12,hwupload,transpose_cuda=dir=clock:passthrough=none";
+
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::H264Cqp18 => "h264-nvenc-cqp18-v1",
+            Self::H264Cqp18CudaTranspose => "h264-nvenc-cqp18-cuda-transpose-v1",
         }
     }
 }
@@ -425,8 +473,35 @@ impl Encode {
         }
     }
 
-    fn validate_nvenc(&self, device: &NvidiaDeviceId, profile: NvencProfile) -> Result<()> {
+    fn validate_nvenc(
+        &self,
+        device: &NvidiaDeviceId,
+        stages: GpuStages,
+        profile: NvencProfile,
+    ) -> Result<()> {
         device.validate()?;
+        if stages != GpuStages::for_profile(profile) {
+            return Err(DomainError::new(
+                "GPU_PROFILE_UNSUPPORTED",
+                "The selected NVIDIA profile requires its exact ordered compute stages",
+            )
+            .field("settings.compute.stages"));
+        }
+        let transpose = profile == NvencProfile::H264NvencCqp18CudaTranspose;
+        let unsupported_picture = self.picture.is_some_and(|picture| {
+            picture.crop.is_some()
+                || picture.rotation
+                    != if transpose {
+                        Rotation::Clockwise
+                    } else {
+                        Rotation::None
+                    }
+                || (transpose && picture.flip_horizontal)
+                || picture.flip_vertical
+                || picture.resize.is_some()
+                || picture.look.is_some()
+        }) || (transpose
+            && (self.picture.is_none() || self.video_stream != 0));
         if self.codec != profile.codec()
             || self.container != Container::Matroska
             || self.preset != Preset::Balanced
@@ -434,18 +509,13 @@ impl Encode {
             || self.crf.is_some()
             || self.quantizer.is_some()
             || self.bitrate.is_some()
-            || self.picture.is_some_and(|picture| {
-                picture.crop.is_some()
-                    || picture.rotation != Rotation::None
-                    || picture.flip_vertical
-                    || picture.resize.is_some()
-                    || picture.look.is_some()
-            })
+            || unsupported_picture
         {
             return Err(DomainError::new(
                 "GPU_PROFILE_UNSUPPORTED",
                 match profile {
                     NvencProfile::H264NvencCqp18 => "The NVIDIA profile requires H.264 Matroska, the balanced preset, no audio, and at most horizontal mirroring. Its quality is fixed at CQP 18.",
+                    NvencProfile::H264NvencCqp18CudaTranspose => "CUDA transpose requires H.264 Matroska, balanced CQP 18, picture stream 0, no audio, and only clockwise rotation.",
                     NvencProfile::HevcMainNvencCqp18 => "The NVIDIA profile requires HEVC Main 8-bit Matroska, the balanced preset, no audio, and at most horizontal mirroring. Its quality is fixed at CQP 18.",
                     NvencProfile::HevcMain10NvencCqp18 => "The NVIDIA profile requires HEVC Main 10 Matroska, the balanced preset, no audio, and at most horizontal mirroring. Its quality is fixed at CQP 18.",
                     NvencProfile::Av1MainNvencCqp { .. } => "The NVIDIA profile requires AV1 Main 8-bit Matroska, the balanced preset, no audio, at most horizontal mirroring, and an explicit AV1 qindex.",
@@ -459,10 +529,12 @@ impl Encode {
 
     pub fn validate(&self) -> Result<()> {
         if let Some(ComputePolicy::GpuRequired {
-            device, profile, ..
+            device,
+            stages,
+            profile,
         }) = &self.compute
         {
-            return self.validate_nvenc(device, *profile);
+            return self.validate_nvenc(device, *stages, *profile);
         }
         let mpeg4 = self.codec == VideoCodec::Mpeg4;
         match (self.crf, self.quantizer, self.bitrate) {

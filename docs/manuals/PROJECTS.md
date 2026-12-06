@@ -511,10 +511,17 @@ Open a sequence and select **Track lanes**. The shared time rail displays the
 captured video and audio tracks against the same visible range. Click a track
 name or clip to inspect it. Shift-click a clip to add it to the group selection.
 
-Drag a clip along its track to move it on that track's exact frame or sample grid.
+Drag the body of a clip along its track to move it on that track's exact frame
+or sample grid.
 Dragging a member of the group moves the captured selection by one common delta.
 The owner checks the current revision, linked clips, locks and collisions before
 one history edit commits. **Undo** restores the original positions.
+
+Select an unlocked clip and drag its left handle right or its right handle left
+to shorten it on the track's exact grid. Only visible ends of the inspected
+clip have handles. The owner applies the same trim to its linked clips when
+they can all accept the edit. Use **Undo** to restore their source windows and
+placement. For an exact numeric trim, use the inspector or `clips trim`.
 
 Drag an individual clip into another unlocked track of the same media kind to
 change tracks. The clip keeps its identity, duration and source window. Its
@@ -812,9 +819,12 @@ the receiving editor. Each document admits up to 63 cuts and 96 KiB.
 
 ## Exchange linked AAF and OMF 2 tracks
 
-Choose **AAF** or **OMF 2** on the selected track in Projects and copy the
-Base64 document and its media bindings. Use the CLI to store an actual binary
-file and apply it to an empty range.
+Choose **AAF** or **OMF 2** on the selected track in Projects. Set the
+timeline range, choose **Prepare track export**, then use **Save AAF…** or
+**Save OMF 2…** to save the verified binary file from the desktop or browser.
+Use **Copy media bindings** to keep the linked-source JSON with the file.
+**Copy Base64 document** is available for pasting the export into an import
+panel.
 
 ```text
 numera-wiz timeline export-aaf --project PROJECT --revision REVISION --sequence SEQUENCE --track TRACK --start 0 --end 1 --out cuts.aaf

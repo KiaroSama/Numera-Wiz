@@ -745,10 +745,25 @@ impl Service {
                 self.plan_output_path(&context, &plan)?;
                 return self.retain_copy_review(&context, &request.request_id, plan);
             }
+            "subtitles.burn" => {
+                let input: nw_domain::subtitle_burn::BurnInput = commands::parse(params)?;
+                if input.required_gpu().is_some() {
+                    self.require_nvidia_owner(&context)?;
+                    drop(guard);
+                    let plan = self.compile_subtitle_burn(&context, input, now)?;
+                    return self.retain_nvidia_review(
+                        &context,
+                        &request.request_id,
+                        plan,
+                        &cancellation,
+                    );
+                }
+                let plan = self.compile_subtitle_burn(&context, input, now)?;
+                return self.retain_copy_review(&context, &request.request_id, plan);
+            }
             "streams.add"
             | "streams.replace"
             | "streams.extract"
-            | "subtitles.burn"
             | "chapters.remove"
             | "chapters.import"
             | "disposition.patch"

@@ -21,7 +21,7 @@ pub use directory::{
 };
 pub(crate) use native::native_object;
 #[cfg(all(windows, target_arch = "x86_64"))]
-pub use pinned_media::PinnedMediaSource;
+pub use pinned_media::{PinnedCaptionPaths, PinnedMediaSource};
 pub use source::{
     SourceStamp, identity, open_regular_read, revalidate, revalidate_source_object, same_object,
     source_object, source_path,

@@ -434,6 +434,7 @@ mod windows {
             &output.canonicalize()?,
             &expected,
             contender_manifest.as_deref(),
+            (&candidate, &state),
         )
         .await?;
         case_inputs::prepare(

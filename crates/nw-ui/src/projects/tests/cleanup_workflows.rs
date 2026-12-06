@@ -36,6 +36,7 @@ fn exercise_cleanup_actions(app: &mut WizApp, ctx: &egui::Context) {
 }
 
 pub(super) fn cleanup_guards() {
+    same_pass_text_focus_blocks_shortcut();
     let (mut app, port, ctx) = reviewed_cleanup();
     assert!(app.intake_allowed(&ctx));
     app.batch.open = true;
@@ -398,8 +399,8 @@ pub(super) fn focused_button_actions() {
     }
 }
 
-fn cleanup_run_shortcut(app: &mut WizApp, ctx: &egui::Context) {
-    let events = [true, false]
+fn cleanup_shortcut_events() -> Vec<egui::Event> {
+    [true, false]
         .into_iter()
         .map(|pressed| egui::Event::Key {
             key: egui::Key::Enter,
@@ -408,8 +409,32 @@ fn cleanup_run_shortcut(app: &mut WizApp, ctx: &egui::Context) {
             repeat: false,
             modifiers: egui::Modifiers::COMMAND,
         })
-        .collect();
-    widget_frame(ctx, events, |ui| app.consume_cleanup_shortcuts(ui.ctx()));
+        .collect()
+}
+
+fn cleanup_run_shortcut(app: &mut WizApp, ctx: &egui::Context) {
+    widget_frame(ctx, cleanup_shortcut_events(), |ui| {
+        app.consume_cleanup_shortcuts(ui.ctx(), false);
+    });
+}
+
+fn same_pass_text_focus_blocks_shortcut() {
+    let (mut app, port, ctx) = reviewed_cleanup();
+    let original_plan = app.plan.clone().unwrap();
+    let mut input = String::new();
+    widget_frame(&ctx, cleanup_shortcut_events(), |ui| {
+        let text_was_focused = ui.ctx().text_edit_focused();
+        assert!(!text_was_focused);
+        ui.text_edit_singleline(&mut input).request_focus();
+        assert!(ui.ctx().text_edit_focused());
+        app.consume_cleanup_shortcuts(ui.ctx(), text_was_focused);
+    });
+    assert_eq!(
+        app.status,
+        "Finish editing the text field before using Cleanup shortcuts."
+    );
+    assert!(port.empty() && app.request_idle());
+    assert!(Arc::ptr_eq(app.plan.as_ref().unwrap(), &original_plan));
 }
 
 pub(super) fn malformed_submit_retries_the_exact_plan() {

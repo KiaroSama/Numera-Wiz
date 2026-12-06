@@ -56,6 +56,7 @@ use publication::{
 };
 pub use publication::{output_parent_stamp, revalidate_plan_output};
 use std::{future::Future, path::PathBuf, pin::Pin, sync::Arc};
+pub use subtitle_burn::expected_native_encode_argv;
 use tokio_util::sync::CancellationToken;
 pub use wave_cues::inspect_original as inspect_wave_cues;
 

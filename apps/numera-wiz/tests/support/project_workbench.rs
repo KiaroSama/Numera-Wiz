@@ -7,6 +7,8 @@ mod clip_contribution;
 mod clip_groups;
 #[path = "project_workbench/forward_match.rs"]
 mod forward_match;
+#[path = "project_workbench/linked_interchange.rs"]
+mod linked_interchange;
 #[path = "project_workbench/painted_gaps.rs"]
 pub(super) mod painted_gaps;
 #[path = "project_workbench/track_input.rs"]
@@ -112,7 +114,7 @@ pub trait Driver {
     fn observed(&mut self, command: &str) -> impl Future<Output = Observation>;
     fn loaded(&mut self, reads: usize) -> impl Future<Output = ()>;
     fn loaded_after_redo(&mut self, edit: &Observation, clip: &str) -> impl Future<Output = ()>;
-    fn no_cleanup_submission(&mut self) -> impl Future<Output = ()>;
+    fn no_cleanup_submission(&mut self, barrier: &Observation) -> impl Future<Output = ()>;
     fn request(&mut self, request: Request, external: bool) -> impl Future<Output = Response>;
     fn policy(&mut self, phase: Policy, project: Option<&str>) -> impl Future<Output = Value>;
     fn reopen(&mut self) -> impl Future<Output = Value>;
@@ -340,13 +342,12 @@ async fn catalog_open<D: Driver>(driver: &mut D, project: &str, name: &str, capt
     driver.observed("projects.list").await;
     driver.loaded(8).await;
 }
-async fn source_picker<D: Driver>(driver: &mut D, expected_assets: &[String]) -> (String, u32) {
-    driver.click(318, TIMELINE_TOOLBAR_Y).await;
-    driver.reveal_sources().await;
-    driver.click(420, SOURCE_TABS_Y).await;
-    driver.mark().await;
-    driver.click(363, 200).await;
-    assert_eq!(driver.observed("assets.list").await.code, "OK");
+async fn source_picker<D: Driver>(
+    driver: &mut D,
+    expected_assets: &[String],
+    shortcut_jobs: Option<&[String]>,
+) -> ((String, u32), Option<Value>) {
+    let isolation = cleanup_focus::source_picker_barrier(driver, shortcut_jobs).await;
     let assets = read(driver, "assets.list", json!({"limit":PAGE}), None).await;
     assert_eq!(ids(&assets), expected_assets);
     let rows = assets["items"].as_array().unwrap();
@@ -374,7 +375,7 @@ async fn source_picker<D: Driver>(driver: &mut D, expected_assets: &[String]) ->
     // First real video stream follows the three inspected-source rows.
     driver.click(330, 370).await;
     driver.screenshot("registered-source-picker").await;
-    (asset_id, physical)
+    ((asset_id, physical), isolation)
 }
 async fn place_registered<D: Driver>(driver: &mut D) -> Observation {
     driver.mark().await;
@@ -464,19 +465,16 @@ pub async fn run<D: Driver>(driver: &mut D, name: &str) {
     driver.replace(name).await;
     driver.mark().await;
     driver.key(Key::CtrlEnter).await;
-    driver.screenshot("projects-cleanup-shortcut-blocked").await;
-    driver.no_cleanup_submission().await;
-    assert_eq!(
-        ids(&read(driver, "jobs.list", json!({"limit":PAGE}), None).await),
-        jobs
-    );
-    driver.mark().await;
+    driver.screenshot("projects-cleanup-isolation").await;
+    // Keep the chord's watermark until the normal Create action comes back
+    // through the same request slot, even if a hidden submission was rejected.
     driver.key(Key::Tab).await;
     driver.key(Key::Space).await;
     let created = driver.observed("projects.create").await;
     assert_eq!(created.code, "OK");
     assert_eq!(created.revision.as_deref(), Some("0"));
     driver.loaded(2).await;
+    evidence.push(cleanup_focus::catalog_isolation(driver, &created, &jobs).await);
     let mut graph = Graph {
         project: created.project.clone().unwrap(),
         revision: "0".into(),
@@ -636,13 +634,9 @@ pub async fn run<D: Driver>(driver: &mut D, name: &str) {
     driver.screenshot("edited-timeline").await;
     driver.mark().await;
     driver.key(Key::CtrlEnter).await;
-    driver.screenshot("project-focus-shortcut-blocked").await;
-    driver.no_cleanup_submission().await;
-    assert_eq!(
-        ids(&read(driver, "jobs.list", json!({"limit":PAGE}), None).await),
-        jobs
-    );
-    let (asset, physical) = source_picker(driver, &assets).await;
+    driver.screenshot("timeline-cleanup-isolation").await;
+    let ((asset, physical), timeline_isolation) = source_picker(driver, &assets, Some(&jobs)).await;
+    evidence.push(timeline_isolation.expect("Same-UI registered source refresh barrier"));
     driver.key(Key::Escape).await;
     let mut left_start = 2;
     if driver.browser() {
@@ -687,7 +681,7 @@ pub async fn run<D: Driver>(driver: &mut D, name: &str) {
         );
         refresh(driver, 6).await;
     }
-    let inspected = source_picker(driver, &assets).await;
+    let (inspected, _) = source_picker(driver, &assets, None).await;
     assert_eq!(inspected, (asset.clone(), physical));
     let registered = place_registered(driver).await;
     graph.accept(&registered);
@@ -787,6 +781,7 @@ pub async fn run<D: Driver>(driver: &mut D, name: &str) {
     evidence.push(json!({"initial_solid":initial,"split_right_restored_by_undo":right,"final_solid":final_solid,"final_history":final_summary["history"]}));
     assert!(evidence.len() <= 64);
     driver.write("journey",&json!({"schema_version":1,"identity":driver.metadata(),"elapsed_ms":started.elapsed().as_millis().to_string(),"project_id":graph.project,"revision":graph.revision,"sequence_id":graph.sequence,"solid_track":graph.solid_track,"source_track":graph.source_track,"left_clip":graph.left,"right_clip":graph.right,"registered_clip":registered_id,"asset_id":asset,"physical_stream":physical,"assets":assets,"jobs":jobs,"producer_job_count":3,"observations":evidence,"oracle":"Actual pointer/keyboard controls; independent canonical queries reuse the selected UI bindings; external editor and owner policy updates are explicitly labeled fixture setup","not_qualified":["transport-loss replay","OS IME","Windows/macOS human input","GPU","decoded preview/export","full v1"]}));
+    linked_interchange::verify(driver, &graph, &asset, physical).await;
     // Append topology qualification only after every original journey assertion
     // and its original evidence write. The aggregate HOST deadline is unchanged.
     clip_group_journey(driver, &mut graph, name).await;

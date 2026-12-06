@@ -126,6 +126,9 @@ pub(super) fn authenticate_preparation(
         "The fixture corpus does not belong to the immutable candidate"
     );
     observations::validate_fixtures(&fixtures_root, &fixtures)?;
+    if let Some(cuda) = fixtures.get(owner_case_inputs::cuda_filter::CORPUS_FIELD) {
+        verify_cuda_fixture(cuda, &fixtures_root, &candidate, &package, profile)?;
+    }
     let case_inputs = owner_case_inputs::authenticate(&candidate_root, &candidate, &bundle)?;
     Ok(PreparedFamily {
         candidate,
@@ -136,4 +139,50 @@ pub(super) fn authenticate_preparation(
         candidate_sha,
         bundle_sha,
     })
+}
+
+fn verify_cuda_fixture(
+    record: &Value,
+    root: &Path,
+    candidate: &Value,
+    package: &Value,
+    profile: &str,
+) -> Result<()> {
+    use owner_case_inputs::cuda_filter::{FIXTURE, MAX_FILE, source_archive};
+    let source = &record["source"];
+    let bytes = read_file(&root.join(FIXTURE), MAX_FILE)?;
+    ensure!(
+        source["file"] == FIXTURE
+            && source["bytes"] == bytes.len() as u64
+            && digest(source, "sha256")? == sha256(&bytes),
+        "The protected CUDA fixture differs from its recorded media bytes"
+    );
+    let mut component = package["component"].clone();
+    ensure!(
+        component.is_object(),
+        "Missing CUDA preparation component profile"
+    );
+    component.sort_all_objects();
+    let mut canonical = serde_json::to_vec(&component)?;
+    canonical.push(b'\n');
+    let archive = source_archive(candidate)?;
+    ensure!(
+        sha256(&canonical) == profile
+            && digest(record, "profile_sha256")? == profile
+            && record["source_archive"] == archive
+            && package["source_archive"]["sha256"] == archive["sha256"]
+            && package["source_archive"]["bytes"] == archive["bytes"],
+        "CUDA preparation does not identify the authenticated component and source archive"
+    );
+    for (path, key) in [
+        ("bin/ffmpeg.exe", "ffmpeg_sha256"),
+        ("bin/ffprobe.exe", "ffprobe_sha256"),
+    ] {
+        let expected = one(&component["files"], "path", path)?;
+        ensure!(
+            digest(record, key)? == digest(expected, "sha256")?,
+            "CUDA preparation did not measure the authenticated package component {path}"
+        );
+    }
+    Ok(())
 }

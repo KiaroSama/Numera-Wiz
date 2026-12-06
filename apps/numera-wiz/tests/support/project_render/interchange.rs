@@ -580,14 +580,21 @@ async fn linked_audio_round_trip(
         let out = &out["result"];
         let raw = std::fs::read(&path).unwrap();
         assert_eq!(out["document_sha256"], nw_domain::projects::hash(&raw));
-        assert_eq!(
-            nw_domain::interchange::decode_binary_document(
-                out["document_base64"].as_str().unwrap(),
-                nw_domain::interchange::MAX_BINARY_BYTES
-            )
-            .unwrap(),
-            raw,
+        // Join the CLI's physical file and reimport with the Projects save adapter's bytes.
+        let captured = nw_domain::commands::Request::query(
+            &format!("interchange.{format}.export"),
+            json!({"sequence_id":sequence,"track_id":audio,"revision":base,
+            "range":nw_domain::time::TimeRange {
+                start:nw_domain::time::Rational::ZERO,
+                end:nw_domain::time::Rational::new(1,24).unwrap(),
+            }}),
         );
+        let document = nw_domain::download::inline_document_for_request(&captured, out)
+            .unwrap()
+            .unwrap();
+        assert_eq!(document.filename, format!("timeline.{format}"));
+        assert_eq!(document.bytes, raw);
+        assert_eq!(out["document_sha256"], document.sha256);
         assert!(if format == "aaf" {
             raw.starts_with(&[0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1])
         } else {

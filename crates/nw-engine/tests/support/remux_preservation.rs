@@ -2,7 +2,7 @@
 use super::{fixture, rules};
 use nw_domain::{mux::*, records::Plan};
 use nw_engine::Engine;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use tokio_util::sync::CancellationToken;
 
 fn observed_tag<'a>(value: &'a serde_json::Value, name: &str) -> Option<&'a str> {
@@ -105,6 +105,32 @@ async fn check_foreign_matroska_encoder(
         Some("MkVx")
     );
     assert_eq!(observed_tag(&observed["format"]["tags"], "nwencod"), None);
+}
+
+async fn demux_packets(probe: &Path, path: &Path) -> Vec<serde_json::Value> {
+    let result = nw_platform::process::run(
+        probe,
+        &[
+            "-v".into(),
+            "error".into(),
+            "-show_packets".into(),
+            "-show_data_hash".into(),
+            "sha256".into(),
+            "-show_entries".into(),
+            "packet=stream_index,pos,size,pts,dts,duration,flags,data_hash".into(),
+            "-of".into(),
+            "json".into(),
+            path.to_str().unwrap().into(),
+        ],
+        std::time::Duration::from_secs(30),
+        1024 * 1024,
+        CancellationToken::new(),
+    )
+    .await
+    .expect("Independent demux must finish");
+    assert!(result.stderr_tail.is_empty(), "{}", result.stderr_tail);
+    let mut observed: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+    std::mem::take(observed["packets"].as_array_mut().unwrap())
 }
 
 pub(super) async fn check_copy_and_remux(
@@ -385,6 +411,7 @@ pub(super) async fn check_copy_and_remux(
     let corrupt_plan = engine
         .clean_plan(plan.source.clone(), &corrupt, &stream_only, "fixture-owner")
         .unwrap();
+    assert_eq!(corrupt_plan.resolution.streams[1].index, 2);
     let staging = std::sync::Arc::new(std::sync::Mutex::new(None::<std::path::PathBuf>));
     let probe = ffprobe.clone();
     let observer: nw_engine::Observer = std::sync::Arc::new(move |event| {
@@ -407,31 +434,11 @@ pub(super) async fn check_copy_and_remux(
                 }
                 nw_engine::ExecutionEvent::Verifying => {
                     let path = staging.lock().unwrap().clone().unwrap();
-                    let result = nw_platform::process::run(
-                        &probe,
-                        &[
-                            "-v".into(),
-                            "error".into(),
-                            "-show_packets".into(),
-                            "-show_entries".into(),
-                            "packet=stream_index,pos,size".into(),
-                            "-of".into(),
-                            "json".into(),
-                            path.to_str().unwrap().into(),
-                        ],
-                        std::time::Duration::from_secs(30),
-                        1024 * 1024,
-                        CancellationToken::new(),
-                    )
-                    .await
-                    .unwrap();
-                    let observed: serde_json::Value =
-                        serde_json::from_slice(&result.stdout).unwrap();
-                    let packet = observed["packets"]
-                        .as_array()
-                        .unwrap()
+                    let before = demux_packets(&probe, &path).await;
+                    let (index, packet) = before
                         .iter()
-                        .find(|packet| packet["stream_index"] == 1)
+                        .enumerate()
+                        .find(|(_, packet)| packet["stream_index"] == 1)
                         .unwrap();
                     let number = |value: &serde_json::Value| {
                         value
@@ -444,7 +451,7 @@ pub(super) async fn check_copy_and_remux(
                     let mut file = std::fs::OpenOptions::new()
                         .read(true)
                         .write(true)
-                        .open(path)
+                        .open(&path)
                         .unwrap();
                     file.seek(SeekFrom::Start(offset)).unwrap();
                     let mut byte = [0u8];
@@ -453,6 +460,17 @@ pub(super) async fn check_copy_and_remux(
                     file.seek(SeekFrom::Start(offset)).unwrap();
                     file.write_all(&byte).unwrap();
                     file.sync_all().unwrap();
+                    drop(file);
+                    let mut after = demux_packets(&probe, &path).await;
+                    assert!(
+                        after[index]["data_hash"]
+                            .as_str()
+                            .unwrap()
+                            .starts_with("SHA256:")
+                    );
+                    assert_ne!(after[index]["data_hash"], packet["data_hash"]);
+                    after[index]["data_hash"] = packet["data_hash"].clone();
+                    assert_eq!(after, before, "Only the selected packet payload changed");
                 }
                 _ => {}
             }
@@ -464,7 +482,10 @@ pub(super) async fn check_copy_and_remux(
         .await
         .unwrap_err();
     assert_eq!(rejected.code, "VERIFICATION_FAILED");
-    assert!(rejected.message.contains("packet"));
+    assert_eq!(
+        rejected.message,
+        "Input 0 stream 2 packet payload, timing, flags or exposed side data changed"
+    );
     assert!(
         !corrupt.exists(),
         "Structurally valid changed packet bytes must never publish"

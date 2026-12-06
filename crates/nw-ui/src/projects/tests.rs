@@ -10,10 +10,11 @@ mod project_capture;
 mod selection_recovery;
 mod source_controls;
 mod timeline_controls;
+mod track_exchange;
 use super::*;
 use crate::client::DocumentReply;
 use crate::{CommandClient, Preservation, Reply, Response, SaveReply};
-use nw_domain::download::SaveControl;
+use nw_domain::download::{InlineDocument, SaveControl};
 use std::{collections::VecDeque, sync::Mutex};
 
 const PROJECT: &str = "10000000-0000-4000-8000-000000000001";
@@ -38,6 +39,7 @@ struct MockJsonClient {
     native_programs: Mutex<Vec<NativeProgramCall>>,
     program_saves: Mutex<Vec<ProgramSaveCall>>,
     source_saves: Mutex<Vec<SourceSaveCall>>,
+    inline_saves: Mutex<Vec<(InlineDocument, DocumentReply)>>,
     intake: Mutex<Option<Reply>>,
 }
 impl CommandClient for MockJsonClient {
@@ -55,6 +57,9 @@ impl CommandClient for MockJsonClient {
         _: SaveReply,
     ) {
         panic!("Controller fixture must not invoke artifact delivery");
+    }
+    fn save_inline_document(&self, document: InlineDocument, reply: DocumentReply) {
+        self.inline_saves.lock().unwrap().push((document, reply));
     }
     fn save_source_preview(
         &self,
@@ -228,6 +233,7 @@ pub(crate) fn controller_cases() {
     };
     use timeline_controls::structured_shortcuts_use_the_cli_request;
 
+    track_exchange::saves_only_verified_documents_for_the_current_track();
     creation_and_terminal_denial();
     captured_scope_and_retry();
     malformed_scope_retains_intent();

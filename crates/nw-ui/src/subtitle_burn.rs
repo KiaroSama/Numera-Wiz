@@ -1,7 +1,8 @@
-//! Review lossless caption burn with explicit source, audio and color choices.
+//! Review caption burn with explicit source, color and encoder choices.
 use super::{Action, WizApp};
 use eframe::egui;
 use nw_domain::{
+    avc_export::{ComputePolicy, GpuStage, GpuStages, NvencProfile, NvidiaDeviceId},
     mux::StreamKind,
     records::Asset,
     subtitle_burn::{Audio, BurnInput, Color, Quality, SubtitleInput},
@@ -17,6 +18,8 @@ pub(super) struct CaptionBurnUi {
     audio: BTreeSet<u32>,
     tone_map: bool,
     peak_nits: u16,
+    nvidia_encode: bool,
+    nvidia_uuid: String,
 }
 impl Default for CaptionBurnUi {
     fn default() -> Self {
@@ -29,6 +32,8 @@ impl Default for CaptionBurnUi {
             audio: BTreeSet::new(),
             tone_map: false,
             peak_nits: 1000,
+            nvidia_encode: false,
+            nvidia_uuid: String::new(),
         }
     }
 }
@@ -41,7 +46,7 @@ impl WizApp {
             .iter()
             .filter(|stream| {
                 stream.kind == StreamKind::Video
-                    && stream.codec == "ffv1"
+                    && matches!(stream.codec.as_str(), "ffv1" | "h264")
                     && !stream.attached_picture()
             })
             .collect();
@@ -56,16 +61,22 @@ impl WizApp {
         }
         let idle = self.request_idle();
         let state = &mut self.caption_burn;
-        let video = state.video.get_or_insert(pictures[0].index);
+        let first_picture = pictures[0].index;
+        let video = state.video.get_or_insert(first_picture);
+        if !pictures.iter().any(|picture| picture.index == *video) {
+            *video = first_picture;
+        }
         let output = &self.output;
         let mut changed = false;
         let mut review = false;
+        let mut quality = Quality::LosslessFfv1;
+        let mut compute = None;
         ui.collapsing("Burn text subtitles into video", |ui| {
             ui.add_enabled_ui(idle, |ui| {
                 egui::ComboBox::from_id_salt("caption-picture")
                     .selected_text(format!("Picture {video}"))
                     .show_ui(ui, |ui| {
-                        for stream in pictures {
+                        for stream in &pictures {
                             changed |= ui
                                 .selectable_value(
                                     video,
@@ -75,10 +86,13 @@ impl WizApp {
                                 .changed();
                         }
                     });
-                changed |= ui
-                    .checkbox(&mut state.use_external, "Use a registered SRT file")
-                    .changed();
-                if state.use_external {
+                let h264 = pictures.iter().any(|picture| picture.index == *video && picture.codec == "h264");
+                if !h264 {
+                    changed |= ui
+                        .checkbox(&mut state.use_external, "Use a registered SRT file")
+                        .changed();
+                }
+                if h264 || state.use_external {
                     let title = state
                         .external_id
                         .as_ref()
@@ -121,7 +135,32 @@ impl WizApp {
                             }
                         });
                 }
-                changed |= ui
+                if h264 {
+                    changed |= ui
+                        .radio_value(&mut state.nvidia_encode, false, "CPU H.264 · CRF 18")
+                        .changed();
+                    changed |= ui
+                        .radio_value(&mut state.nvidia_encode, true, "NVIDIA H.264 · CQP 18")
+                        .changed();
+                    ui.small("Subtitles render on the CPU. Both H.264 profiles output a new SDR Matroska file without audio.");
+                    if state.nvidia_encode {
+                        quality = Quality::H264NvencCqp18;
+                        ui.horizontal_wrapped(|ui| {
+                            let label = ui.label("NVIDIA GPU UUID");
+                            let field = ui.add(egui::TextEdit::singleline(&mut state.nvidia_uuid).char_limit(40));
+                            changed |= field.labelled_by(label.id).changed();
+                        });
+                        compute = NvidiaDeviceId::parse(&state.nvidia_uuid).ok().map(|device| ComputePolicy::GpuRequired {
+                            device,
+                            stages: GpuStages::Encode([GpuStage::Encode]),
+                            profile: NvencProfile::H264NvencCqp18,
+                        });
+                    } else {
+                        quality = Quality::H264CpuCrf18;
+                        compute = Some(ComputePolicy::CpuOnly {});
+                    }
+                } else {
+                    changed |= ui
                     .checkbox(&mut state.copy_all_audio, "Copy every original audio track")
                     .changed();
                 if !state.copy_all_audio {
@@ -157,15 +196,16 @@ impl WizApp {
                         )
                         .changed();
                 }
-                ui.small("Output is Matroska with lossless FFV1 and the bundled DejaVu Sans font.");
-                let has_caption = if state.use_external {
+                    ui.small("Output is Matroska with lossless FFV1 and the bundled DejaVu Sans font.");
+                }
+                let has_caption = if h264 || state.use_external {
                     state.external_id.is_some()
                 } else {
                     state.embedded.is_some()
                 };
                 review = ui
                     .add_enabled(
-                        has_caption && !output.trim().is_empty(),
+                        has_caption && (!h264 || compute.is_some()) && !output.trim().is_empty(),
                         egui::Button::new("Review subtitle burn"),
                     )
                     .clicked();
@@ -175,7 +215,7 @@ impl WizApp {
             asset_id: asset.id.clone(),
             output: output.clone(),
             video_stream: *video,
-            subtitle: if state.use_external {
+            subtitle: if quality != Quality::LosslessFfv1 || state.use_external {
                 SubtitleInput::External {
                     asset_id: state.external_id.clone().expect("Selected registered SRT"),
                 }
@@ -184,7 +224,9 @@ impl WizApp {
                     stream_index: state.embedded.expect("Selected embedded subtitle"),
                 }
             },
-            audio: if state.copy_all_audio {
+            audio: if quality != Quality::LosslessFfv1 {
+                Audio::None {}
+            } else if state.copy_all_audio {
                 Audio::CopyAll {}
             } else if state.audio.is_empty() {
                 Audio::None {}
@@ -193,14 +235,15 @@ impl WizApp {
                     indices: state.audio.iter().copied().collect(),
                 }
             },
-            color: if state.tone_map {
+            color: if quality == Quality::LosslessFfv1 && state.tone_map {
                 Color::ToneMapBt709 {
                     peak_nits: state.peak_nits,
                 }
             } else {
                 Color::PreserveSdr {}
             },
-            quality: Quality::LosslessFfv1,
+            quality,
+            compute,
         });
         if changed || review {
             self.changed();

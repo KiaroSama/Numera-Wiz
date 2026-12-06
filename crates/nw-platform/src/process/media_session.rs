@@ -396,7 +396,14 @@ impl Shared {
     }
     fn fail(&self, cause: DomainError) {
         let mut mailbox = lock(&self.mailbox);
-        super::input_relay::record_failure(&mut mailbox.cause, &cause);
+        let late_execution_deadline = cause.code == "PROCESS_TIMEOUT"
+            && mailbox
+                .cause
+                .as_ref()
+                .is_some_and(|recorded| recorded.code == "CANCELLED");
+        if !late_execution_deadline {
+            super::input_relay::record_failure(&mut mailbox.cause, &cause);
+        }
         self.cancel.cancel();
     }
     fn cause(&self) -> DomainError {

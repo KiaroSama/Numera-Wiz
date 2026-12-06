@@ -31,6 +31,21 @@ pub async fn observe_nvidia_device(
     device: &str,
     cancel: CancellationToken,
 ) -> Result<NvidiaDeviceObservation> {
+    observe_selected_device(device, false, cancel).await
+}
+
+pub async fn observe_nvidia_ada_device(
+    device: &str,
+    cancel: CancellationToken,
+) -> Result<NvidiaDeviceObservation> {
+    observe_selected_device(device, true, cancel).await
+}
+
+async fn observe_selected_device(
+    device: &str,
+    require_ada: bool,
+    cancel: CancellationToken,
+) -> Result<NvidiaDeviceObservation> {
     validate_gpu_uuid(device)?;
     if cancel.is_cancelled() {
         return Err(DomainError::new(
@@ -41,19 +56,27 @@ pub async fn observe_nvidia_device(
 
     #[cfg(all(windows, target_arch = "x86_64"))]
     {
-        MediaProcessSession::query_nvidia_device(device, cancel).await
+        MediaProcessSession::query_nvidia_device(device, require_ada, cancel).await
     }
     #[cfg(not(all(windows, target_arch = "x86_64")))]
-    Err(unavailable(
-        "Only Windows x64 can observe the selected NVIDIA device",
-    ))
+    {
+        let _ = require_ada;
+        Err(unavailable(
+            "Only Windows x64 can observe the selected NVIDIA device",
+        ))
+    }
 }
 
 #[cfg(all(windows, target_arch = "x86_64"))]
-pub(super) fn device_arguments(device: &str) -> [String; 3] {
+pub(super) fn device_arguments(device: &str, require_ada: bool) -> [String; 3] {
     [
         format!("--id={device}"),
-        "--query-gpu=uuid,driver_version,memory.total".into(),
+        if require_ada {
+            "--query-gpu=uuid,driver_version,memory.total,compute_cap"
+        } else {
+            "--query-gpu=uuid,driver_version,memory.total"
+        }
+        .into(),
         "--format=csv,noheader,nounits".into(),
     ]
 }
@@ -121,6 +144,21 @@ pub(super) fn parse_observation(
 }
 
 #[cfg(any(test, all(windows, target_arch = "x86_64")))]
+pub(super) fn parse_ada_observation(
+    expected_uuid: &str,
+    stdout: &[u8],
+) -> Result<NvidiaDeviceObservation> {
+    let invalid =
+        || unavailable("The selected NVIDIA device did not report compute capability 8.9");
+    let row = std::str::from_utf8(stdout).map_err(|_| invalid())?.trim();
+    let (identity, capability) = row.rsplit_once(',').ok_or_else(invalid)?;
+    if row.contains(['\r', '\n']) || capability.trim() != "8.9" {
+        return Err(invalid());
+    }
+    parse_observation(expected_uuid, identity.as_bytes())
+}
+
+#[cfg(any(test, all(windows, target_arch = "x86_64")))]
 fn decimal_driver_part(value: &str) -> bool {
     (1..=4).contains(&value.len()) && value.bytes().all(|byte| byte.is_ascii_digit())
 }
@@ -159,6 +197,24 @@ pub(super) fn observation_cases(gpu: &str) {
     assert_eq!(identity.uuid, gpu);
     assert_eq!(identity.driver, "594.48");
     assert_eq!(identity.memory_mib, 12282);
+    assert_eq!(
+        parse_ada_observation(gpu, format!("{gpu}, 594.48, 12282, 8.9\r\n").as_bytes()).unwrap(),
+        identity
+    );
+    for invalid in [
+        format!("{gpu}, 594.48, 12282, 8.6"),
+        format!("{gpu}, 594.48, 12282, N/A"),
+        format!("{gpu}, 594.48, 12282, 08.9"),
+        format!("{gpu}, 594.48, 12282, 8.9\n{gpu}, 594.48, 12282, 8.9"),
+        "GPU-00000000-0000-0000-0000-000000000000, 594.48, 12282, 8.9".into(),
+    ] {
+        assert_eq!(
+            parse_ada_observation(gpu, invalid.as_bytes())
+                .unwrap_err()
+                .code,
+            "COMPUTE_UNAVAILABLE"
+        );
+    }
     for invalid in [
         format!("{lines}{lines}"),
         format!("{gpu}, 594., 12282"),

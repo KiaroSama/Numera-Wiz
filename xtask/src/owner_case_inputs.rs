@@ -10,8 +10,15 @@ use nw_domain::{
 };
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use std::{collections::BTreeMap, fs, fs::File, io::Read, path::Path};
+use std::{fs, fs::File, io::Read, path::Path};
 
+#[path = "owner_case_inputs/caption_parity.rs"]
+pub(crate) mod caption_parity;
+#[path = "owner_case_inputs/cuda_filter.rs"]
+pub(crate) mod cuda_filter;
+#[path = "owner_case_inputs/product_summary.rs"]
+mod product_summary;
+use product_summary::product_plan_preparation;
 #[path = "owner_case_inputs/lifecycle_review.rs"]
 pub(crate) mod lifecycle_review;
 #[path = "owner_case_inputs/packaged_nvdec.rs"]
@@ -71,6 +78,17 @@ impl PreparedEncode {
         supplemental: &Value,
         recipe: Value,
     ) -> Result<Self> {
+        Self::for_backend(case, "nvidia-nvenc", version, scope, supplemental, recipe)
+    }
+
+    fn for_backend(
+        case: &'static str,
+        backend: &'static str,
+        version: u64,
+        scope: &str,
+        supplemental: &Value,
+        recipe: Value,
+    ) -> Result<Self> {
         let input = json!({
             "schema_version":version,
             "scope":scope,
@@ -79,7 +97,7 @@ impl PreparedEncode {
         });
         Ok(Self {
             case,
-            backend: "nvidia-nvenc",
+            backend,
             binding: json!({
                 "input_sha256":sha256(&serde_json::to_vec(&input)?),
                 "status":"owner_run_pending",
@@ -428,6 +446,20 @@ fn build_preparation(
             .retain(|case| case != lifecycle_review::CASE);
         encode_products.push(lifecycle);
     }
+    caption_parity::add_if_present(
+        &mut document,
+        &policy,
+        fixtures,
+        summary_version,
+        &mut encode_products,
+    )?;
+    cuda_filter::add_if_present(
+        &mut document,
+        &policy,
+        fixtures,
+        summary_version,
+        &mut encode_products,
+    )?;
     document["product_plan_preparation"] =
         product_plan_preparation(&document, &policy, cases, &encode_products, summary_version)?;
     document[NATIVE_FRAME_INPUT] = native_frame_input(&document)?;
@@ -497,99 +529,6 @@ fn native_frame_input(document: &Value) -> Result<Value> {
         "id":NATIVE_FRAME_CASE, "input":input,
         "input_sha256":sha256(&serde_json::to_vec(&input)?), "status":"owner_run_pending"
     }))
-}
-
-fn product_plan_preparation(
-    document: &Value,
-    policy: &Value,
-    nvdec_cases: &[PackagedNvdecCase],
-    encode_products: &[PreparedEncode],
-    summary_version: u64,
-) -> Result<Value> {
-    let mut entries = ["cpu_reference", GPU_REJECTION_INPUT]
-        .map(|section| {
-            let prepared = &document[section];
-            (&prepared["input"]["policy"], prepared, None)
-        })
-        .to_vec();
-    for case in nvdec_cases {
-        entries.push((
-            product_case(policy, case.product_case_id, "nvidia-nvdec")?,
-            &document[NVDEC_INPUTS][case.product_case_id],
-            Some(packaged_nvdec::recipe(case)),
-        ));
-    }
-    if let Some(prepared) = document.get(packaged_nvenc::INPUT) {
-        entries.push((
-            product_case(policy, packaged_nvenc::CASE, "nvidia-nvenc")?,
-            prepared,
-            Some(packaged_nvenc::recipe()),
-        ));
-    }
-    if let Some(prepared) = document.get(DESKTOP_CPU_INPUT) {
-        entries.push((&prepared["input"]["policy"], prepared, None));
-    }
-    for prepared in encode_products {
-        entries.push((
-            product_case(policy, prepared.case, prepared.backend)?,
-            &prepared.binding,
-            Some(prepared.recipe.clone()),
-        ));
-    }
-    let mut recipes = BTreeMap::new();
-    let mut prepared_cases = Vec::new();
-    for (policy, prepared, recipe) in entries {
-        let input = &prepared["input"];
-        let case = policy["id"]
-            .as_str()
-            .context("Missing prepared product case")?;
-        let recipe = recipe.unwrap_or_else(|| input["recipe"].clone());
-        ensure!(
-            recipes.insert(case, recipe).is_none(),
-            "A prepared product case appears twice"
-        );
-        let row = if summary_version == COMPACT_PRODUCT_SUMMARY {
-            json!({"id":case,"input_sha256":prepared["input_sha256"]})
-        } else {
-            let mut row = json!({
-                "id":case,"required":policy["required"],"suite":policy["suite"],
-                "platform":policy["platform"],"surface":policy["surface"],"backend":policy["backend"],
-                "scope":policy["scope"],"input_sha256":prepared["input_sha256"],
-            });
-            if matches!(case, hevc_main8_review::CASE | hevc_main10_review::CASE) {
-                row["status"] = prepared["status"].clone();
-            }
-            row
-        };
-        prepared_cases.push(row);
-    }
-    let identities = &document["cpu_reference"]["input"]["identities"];
-    let mut preparation = json!({
-        "schema_version":summary_version,"scope":"owner_gpu_product_qualification_preparation",
-        "case_policy_sha256":identities["product_case_policy_sha256"],
-        "identities":{
-            "application_sha256":identities["application_sha256"],
-            "profile_sha256":identities["profile_sha256"],
-            "harness_sha256":identities["harness_sha256"],
-            "fixture_manifest_sha256":identities["fixture_manifest_sha256"],
-            "settings_sha256":sha256(&serde_json::to_vec(&recipes)?),
-            "device_policy_sha256":identities["device_policy_sha256"],
-        },
-        "prepared_cases":prepared_cases,
-    });
-    if summary_version == COMPACT_PRODUCT_SUMMARY {
-        preparation["case_scope"] = json!("packaged_application");
-        preparation["case_status"] = json!("owner_run_pending");
-    } else if encode_products
-        .iter()
-        .any(|prepared| prepared.case == hevc_main10_review::CASE)
-    {
-        preparation
-            .as_object_mut()
-            .context("Expected protected product preparation")?
-            .remove("case_policy_sha256");
-    }
-    Ok(preparation)
 }
 
 fn case_inputs(
@@ -749,6 +688,8 @@ pub(crate) fn verify(
                 .iter()
                 .any(|control| control.present(&fixtures))
             && fixtures.get(lifecycle_review::CORPUS_FIELD).is_none()
+            && fixtures.get(caption_parity::CORPUS_FIELD).is_none()
+            && fixtures.get(cuda_filter::CORPUS_FIELD).is_none()
             && fixtures.get(PRODUCT_SUMMARY_EPOCH).is_none())
             || (document.get("product_plan_preparation").is_some()
                 && document.get(DESKTOP_CPU_INPUT).is_some()),

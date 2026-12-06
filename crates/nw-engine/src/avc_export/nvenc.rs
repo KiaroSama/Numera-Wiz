@@ -3,7 +3,9 @@ use super::{Raster, append_output_clock, lower_remux, picture_filter, raster, st
 use crate::output_profile::OutputProfile;
 use nw_domain::{
     DomainError, Result,
-    avc_export::{Encode, H264Profile, HevcProfile, NvencProfile, unavailable_gpu_route},
+    avc_export::{
+        Encode, H264Profile, HevcProfile, NativeNvencProfile, NvencProfile, unavailable_gpu_route,
+    },
     preview::nvdec::Profile as NvdecProfile,
     records::Plan,
     time::Rational,
@@ -16,6 +18,9 @@ const MAX_DECODER_WIDTH_ALIGNMENT: u64 = 64;
 pub(super) fn review_reason(profile: NvencProfile) -> String {
     let (codec, surface) = match profile {
         NvencProfile::H264NvencCqp18 => ("H.264", "NV12"),
+        NvencProfile::H264NvencCqp18CudaTranspose => {
+            return "Decode the 192×128 picture on CPU, upload NV12, rotate clockwise to 128×192 on CUDA, encode H.264 with NVENC CQP 18, and mux on CPU".into();
+        }
         NvencProfile::HevcMainNvencCqp18 => ("HEVC Main 8-bit", "NV12"),
         NvencProfile::HevcMain10NvencCqp18 => ("HEVC Main 10", "P010"),
         NvencProfile::Av1MainNvencCqp { qindex } => {
@@ -36,7 +41,7 @@ pub(super) fn review_reason(profile: NvencProfile) -> String {
 
 pub(super) fn verify_output_profile(profile: Option<NvencProfile>, facts: &Value) -> Result<()> {
     let (matches, name) = match profile {
-        Some(NvencProfile::H264NvencCqp18) => (
+        Some(NvencProfile::H264NvencCqp18 | NvencProfile::H264NvencCqp18CudaTranspose) => (
             H264Profile::from_probe(&facts["profile"]) == Some(H264Profile::High),
             "H.264 High",
         ),
@@ -135,6 +140,11 @@ impl NvencFrameLayout {
                 .into_iter()
                 .all(|field| frame[field] == "bt709")
     }
+
+    pub(crate) fn transpose_square_pixels(mut self) -> Self {
+        std::mem::swap(&mut self.raster.width, &mut self.raster.height);
+        self
+    }
 }
 
 fn admit_decode_raster(original: &Value) -> Result<()> {
@@ -151,21 +161,55 @@ fn admit_decode_raster(original: &Value) -> Result<()> {
     Ok(())
 }
 
+fn admit_cuda_transpose(
+    plan: &Plan,
+    original: &Value,
+    clock: Rational,
+    caption_filter: Option<&str>,
+) -> Result<()> {
+    if caption_filter.is_some()
+        || plan.source.probe.streams.len() != 1
+        || crate::admission::frozen_demuxer(&plan.source.probe.format)? != "matroska"
+        || H264Profile::from_probe(&original["profile"]) != Some(H264Profile::High)
+        || original["width"] != 192
+        || original["height"] != 128
+        || original["pix_fmt"] != "yuv420p"
+        || original["field_order"] != "progressive"
+        || original["sample_aspect_ratio"] != "1:1"
+        || original["r_frame_rate"] != "24/1"
+        || clock != Rational::new(1, 1000)?
+    {
+        return Err(DomainError::new(
+            "GPU_PROFILE_UNSUPPORTED",
+            "CUDA transpose requires a single progressive 192×128 H.264 High Matroska picture at 24 fps with square pixels, yuv420p and a 1 ms source clock",
+        )
+        .field("settings.compute.profile"));
+    }
+    Ok(())
+}
+
 pub(super) fn invocation(
     plan: &Plan,
     output_profile: OutputProfile,
     settings: &Encode,
     clock: Rational,
+    caption_filter: Option<&'static str>,
 ) -> Result<Vec<String>> {
     let profile = settings.nvenc_profile().ok_or_else(unavailable_gpu_route)?;
     let (encoder, output_codec_profile, upload) = match profile {
-        NvencProfile::H264NvencCqp18 => ("h264_nvenc", Some("high"), "format=nv12"),
+        NvencProfile::H264NvencCqp18 | NvencProfile::H264NvencCqp18CudaTranspose => {
+            ("h264_nvenc", Some("high"), "format=nv12")
+        }
         NvencProfile::HevcMainNvencCqp18 => ("hevc_nvenc", Some("main"), "format=nv12"),
         NvencProfile::HevcMain10NvencCqp18 => ("hevc_nvenc", Some("main10"), "format=p010le"),
         NvencProfile::Av1MainNvencCqp { .. } => ("av1_nvenc", None, "format=nv12"),
         NvencProfile::Av1Main10NvencCqp { .. } => ("av1_nvenc", None, "format=p010le"),
     };
     let original = stream(&plan.source.probe, settings.video_stream)?;
+    let transpose = profile == NvencProfile::H264NvencCqp18CudaTranspose;
+    if transpose {
+        admit_cuda_transpose(plan, original, clock, caption_filter)?;
+    }
     admit_decode_raster(original)?;
     let (raster, mut filters) = picture_filter(original, settings)?;
     let hevc_main10 = profile == NvencProfile::HevcMain10NvencCqp18;
@@ -213,6 +257,11 @@ pub(super) fn invocation(
         .iter()
         .position(|flag| flag == "-i")
         .expect("Reviewed held source");
+    let max_decode_pixels = if transpose {
+        192 * 128
+    } else {
+        MAX_NVENC_DECODE_PIXELS
+    };
     let mut source_args = [
         "-init_hw_device",
         "cuda=qualified:0",
@@ -226,16 +275,22 @@ pub(super) fn invocation(
         "-hwaccel",
         "none",
         "-max_pixels",
-        &MAX_NVENC_DECODE_PIXELS.to_string(),
+        &max_decode_pixels.to_string(),
         "-noautorotate",
         "-threads",
         "2",
     ]
     .map(str::to_owned)
     .to_vec();
+    if caption_filter.is_some() {
+        source_args.extend([
+            format!("-reinit_filter:{}", settings.video_stream),
+            "0".into(),
+        ]);
+    }
     source_args.extend([
         format!("-drop_changed:{}", settings.video_stream),
-        "1".into(),
+        if caption_filter.is_some() { "0" } else { "1" }.into(),
         format!("-c:{}", settings.video_stream),
         if av1.is_some() {
             "libdav1d"
@@ -297,7 +352,14 @@ pub(super) fn invocation(
         .map(str::to_owned),
     );
     append_output_clock(&mut output_args, clock);
-    output_args.extend(["-filter:v".into(), filters.join(",")]);
+    output_args.extend([
+        "-filter:v".into(),
+        if transpose {
+            NativeNvencProfile::CUDA_TRANSPOSE_FILTER.into()
+        } else {
+            caption_filter.map_or_else(|| filters.join(","), str::to_owned)
+        },
+    ]);
     let end = args.len() - 3;
     args.splice(end..end, output_args);
     Ok(args)

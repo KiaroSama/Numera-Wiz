@@ -2,7 +2,7 @@
 use super::{Engine, Observer, RemuxExecutor, admission, blocking, registered_object};
 use nw_domain::{
     DomainError, Result,
-    avc_export::{Encode, NvencProfile, unavailable_gpu_route},
+    avc_export::unavailable_gpu_route,
     records::{Asset, FileIdentity, Plan},
 };
 use nw_platform::{
@@ -33,7 +33,7 @@ impl AuthorizedProcess {
                 program: component.path.clone().into(),
                 args: args.to_owned(),
                 executable_sha256: self.reservation.executable_sha256,
-                profile_id: NvidiaReservationIdentity::PROFILE_ID.into(),
+                profile_id: self.reservation.profile.id().into(),
                 compute: Some(ComputeEnvironment::nvidia(device.device.as_str())?),
             },
             reservation: self.reservation,
@@ -74,6 +74,26 @@ pub(crate) async fn pin_source(
 }
 
 impl Engine {
+    pub async fn require_cuda_transpose_component(&self, cancel: CancellationToken) -> Result<()> {
+        crate::media::identities(self, cancel.clone()).await?;
+        let filters = crate::media::listing(
+            self,
+            "-filters",
+            crate::media::Listing::Filters,
+            cancel.clone(),
+        )
+        .await?;
+        crate::media::identities(self, cancel.clone()).await?;
+        if !filters.contains("transpose_cuda") {
+            return Err(DomainError::new(
+                "GPU_ROUTE_UNAVAILABLE",
+                "This FFmpeg component does not register the required CUDA transpose filter",
+            )
+            .field("settings.compute.profile"));
+        }
+        Ok(())
+    }
+
     /// Execute a retained GPU plan once the owner admits the selected device.
     /// The caller holds its durable device charge until actual settlement.
     pub async fn execute_nvidia_observed(
@@ -85,15 +105,9 @@ impl Engine {
     ) -> Result<(Option<FileIdentity>, String, Option<Vec<String>>)> {
         self.validate_plan(plan)?;
         nw_domain::projects::validate_id(job_id)?;
-        if plan.avc_export.as_ref().and_then(Encode::nvenc_profile)
-            != Some(NvencProfile::H264NvencCqp18)
-        {
-            return Err(unavailable_gpu_route());
-        }
-        let device = plan
-            .avc_export
-            .as_ref()
-            .and_then(Encode::required_gpu)
+        let (device, profile) = plan
+            .required_nvidia_encode()
+            .and_then(|(device, profile)| profile.native_profile().map(|profile| (device, profile)))
             .ok_or_else(unavailable_gpu_route)?;
         let binding = plan
             .nvidia_binding
@@ -130,6 +144,7 @@ impl Engine {
                     plan_sha256: plan.hash.clone(),
                     executable_sha256,
                     device: binding.clone(),
+                    profile,
                 },
             }),
         )

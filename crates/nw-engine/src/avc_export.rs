@@ -333,12 +333,11 @@ fn resolution(streams: &[Stream], settings: &Encode) -> Result<CleanResolution> 
     };
     resolved.reasons = vec![match &settings.compute {
         Some(ComputePolicy::GpuRequired { profile, .. }) => nvenc::review_reason(*profile),
-        Some(ComputePolicy::Auto {}) => format!(
+        Some(ComputePolicy::Auto {}) | None => format!(
             "{}. No equivalent GPU export route has been qualified for these settings.",
             cpu()
         ),
         Some(ComputePolicy::CpuOnly {}) => format!("{}. The request requires CPU only.", cpu()),
-        None => cpu(),
     }];
     Ok(resolved)
 }
@@ -561,7 +560,18 @@ pub(super) fn exercise_cpu_hevc_raster() {
     assert!(admit_cpu_hevc_raster(picture(64, 14)).is_err());
 }
 
-fn append_output_clock(args: &mut Vec<String>, clock: Rational) {
+pub(super) fn caption_nvenc_invocation(
+    plan: &Plan,
+    profile: OutputProfile,
+    settings: &Encode,
+    clock: Rational,
+    filter: &'static str,
+) -> Result<Vec<String>> {
+    settings.validate()?;
+    nvenc::invocation(plan, profile, settings, clock, Some(filter))
+}
+
+pub(super) fn append_output_clock(args: &mut Vec<String>, clock: Rational) {
     args.extend(
         [
             "-threads:v",
@@ -604,7 +614,7 @@ pub(super) fn invocation(plan: &Plan, output_profile: OutputProfile) -> Result<V
         ));
     }
     if settings.required_gpu().is_some() {
-        return nvenc::invocation(plan, output_profile, settings, clock);
+        return nvenc::invocation(plan, output_profile, settings, clock, None);
     }
     let preset = match (settings.codec, settings.preset) {
         (VideoCodec::Av1, Preset::Fast) => "10",

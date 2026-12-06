@@ -390,8 +390,10 @@ fn confirm_installed_link(
     };
     validate_source()?;
     parent.revalidate()?;
-    if durability.is_err() {
+    if matches!(scope, LinkScope::FinalOutput) {
         verify_link()?;
+    }
+    if durability.is_err() {
         return Err(DomainError::new(
             "PUBLICATION_DURABILITY_UNCONFIRMED",
             format!(
@@ -529,6 +531,38 @@ mod tests {
         )
         .unwrap_err();
         assert_eq!(failure.code, "FILESYSTEM_ERROR");
+        for (sync_succeeds, replace) in [(false, true), (true, true), (true, false)] {
+            let target = root.join(format!("moved-during-sync-{sync_succeeds}-{replace}.mkv"));
+            let displaced = root.join(format!("verified-moved-{sync_succeeds}-{replace}.mkv"));
+            file.publish_no_replace(&parent, &target).unwrap();
+            let failure = confirm_installed_link(
+                &parent,
+                target.file_name().unwrap(),
+                &file.object,
+                LinkScope::FinalOutput,
+                || {
+                    std::fs::rename(&target, &displaced)?;
+                    if replace {
+                        std::fs::write(&target, b"unrelated replacement")?;
+                    }
+                    if sync_succeeds {
+                        sync_publication_parent(&parent)
+                    } else {
+                        Err(std::io::Error::other("Injected directory sync failure"))
+                    }
+                },
+                || file.revalidate(),
+            )
+            .unwrap_err();
+            if replace {
+                assert_eq!(failure.code, "TARGET_CHANGED");
+                assert_eq!(std::fs::read(&target).unwrap(), b"unrelated replacement");
+            } else {
+                assert_eq!(failure.code, "FILESYSTEM_ERROR");
+                assert!(!target.exists());
+            }
+            assert!(crate::files::same_object(&proof, &displaced).unwrap());
+        }
         assert_eq!(
             std::fs::read(&output).unwrap(),
             b"independently verified bytes"

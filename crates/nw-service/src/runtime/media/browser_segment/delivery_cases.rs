@@ -66,14 +66,14 @@ pub(in crate::runtime) async fn browser_delivery_cases(
     cancel.cancel();
     let settled = tokio::time::timeout(Duration::from_secs(2), waiting).await;
 
+    let waiting_request = timeline.clone();
     let timeline_cancel = CancellationToken::new();
     let shared = service.clone();
     let context = owner.clone();
     let caller = timeline_cancel.clone();
     let frame = tokio::task::spawn_blocking(move || {
-        let input = commands::parse(timeline.params.clone()).unwrap();
-        // Exercise the final frame gate without the dispatcher's earlier cancellation check.
-        shared.timeline_frame(&context, &timeline, input, caller)
+        let input = commands::parse(waiting_request.params.clone()).unwrap();
+        shared.timeline_frame(&context, &waiting_request, input, caller)
     });
     timeline_cancel.cancel();
     let cancelled_frame = tokio::time::timeout(Duration::from_secs(2), frame).await;
@@ -94,9 +94,43 @@ pub(in crate::runtime) async fn browser_delivery_cases(
     holder.join().unwrap();
     assert!(pending);
     assert_eq!(settled.unwrap().err().unwrap().code, "CANCELLED");
+    let wait_error = cancelled_frame.unwrap().unwrap().unwrap_err();
+    assert_eq!(wait_error.code, "CANCELLED");
+    assert_eq!(wait_error.message, "Media delivery stopped");
+
+    let shared = service.clone();
+    let context = owner.clone();
+    let late_error = tokio::time::timeout(
+        Duration::from_secs(2),
+        tokio::task::spawn_blocking(move || {
+            let input = commands::parse(timeline.params.clone()).unwrap();
+            let project = &timeline.project.as_ref().unwrap().id;
+            let cancel = CancellationToken::new();
+            let error = shared
+                .timeline_frame_delivery_for_test(&context, project, input, cancel.clone(), || {
+                    assert!(matches!(
+                        shared.mutation.try_lock(),
+                        Err(std::sync::TryLockError::WouldBlock)
+                    ));
+                    assert!(!cancel.is_cancelled());
+                    cancel.cancel();
+                })
+                .unwrap_err();
+            let control_input = commands::parse(timeline.params.clone()).unwrap();
+            let control = shared
+                .timeline_frame(&context, &timeline, control_input, CancellationToken::new())
+                .unwrap();
+            assert!(!control.rgba_base64.is_empty());
+            error
+        }),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(late_error.code, "CANCELLED");
     assert_eq!(
-        cancelled_frame.unwrap().unwrap().unwrap_err().code,
-        "CANCELLED"
+        late_error.message,
+        "Timeline preview cancelled before delivery"
     );
     assert_eq!(
         expired.unwrap().unwrap().unwrap_err().code,

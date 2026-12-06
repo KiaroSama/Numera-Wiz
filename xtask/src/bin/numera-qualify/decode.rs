@@ -21,6 +21,10 @@ use tokio_util::sync::CancellationToken;
 
 #[path = "decode/av1_cpu_control.rs"]
 mod av1_cpu_control;
+#[path = "decode/caption_parity.rs"]
+mod caption_parity;
+#[path = "decode/cuda_filter.rs"]
+mod cuda_filter;
 #[path = "decode/hevc_cpu_control.rs"]
 mod hevc_cpu_control;
 
@@ -264,6 +268,7 @@ pub(super) async fn prepare(
     output: &Path,
     candidate: &str,
     contender_manifest: Option<&str>,
+    admission: (&crate::windows::Candidate, &Path),
 ) -> Result<()> {
     let mut fixtures = Vec::with_capacity(CASES.len());
     let mut hevc_main8_proof = None;
@@ -383,6 +388,16 @@ pub(super) async fn prepare(
     if let Some(contender_manifest) = contender_manifest {
         manifest[lifecycle_review::CORPUS_FIELD] =
             lifecycle_review::corpus_record(contender_manifest)?;
+    }
+    if let Some(observed) =
+        caption_parity::prepare(ffmpeg, ffprobe, output, candidate, admission, &manifest).await?
+    {
+        manifest[crate::owner_case_inputs::caption_parity::CORPUS_FIELD] = observed;
+    }
+    if let Some(observed) =
+        cuda_filter::prepare(ffmpeg, ffprobe, output, candidate, admission).await?
+    {
+        manifest[crate::owner_case_inputs::cuda_filter::CORPUS_FIELD] = observed;
     }
     fs::write(
         output.join("decode-fixtures.json"),

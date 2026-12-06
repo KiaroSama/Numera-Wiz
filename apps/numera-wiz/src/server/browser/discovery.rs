@@ -72,7 +72,12 @@ impl painted::Surface for Chrome<'_> {
         .await;
     }
     async fn before_send(&mut self) {
-        self.fixture.observed_reports.lock().await.clear();
+        let mut reports = self.fixture.observed_reports.lock().await;
+        if reports.capabilities {
+            assert!(reports.is_empty(), "Unclaimed capability completion");
+        } else {
+            reports.clear();
+        }
     }
     async fn output(&mut self, expected: &str, _copy: (u32, u32)) -> (String, Value) {
         let started = Instant::now();
@@ -96,6 +101,71 @@ impl painted::Surface for Chrome<'_> {
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
     }
+}
+
+impl painted::capability_clear::CapabilitySurface for Chrome<'_> {
+    fn owner_root(&self) -> &Path {
+        self.fixture.root.path()
+    }
+
+    async fn complete(
+        &mut self,
+        command: &str,
+        params: Value,
+    ) -> painted::capability_clear::Completion {
+        let started = Instant::now();
+        loop {
+            if let Some(observed) = self.fixture.observed_reports.lock().await.pop_front() {
+                assert_eq!(observed.command_id, command);
+                assert_eq!(observed.capability_params.as_ref(), Some(&params));
+                assert!(observed.succeeded(), "Paired capability command refused");
+                assert_eq!(observed.response["request_id"], observed.request_id);
+                assert!(observed.response["receipt_id"].is_null());
+                assert!(observed.project_id.is_none() && observed.expected_revision.is_none());
+                let report = observed.response["result"].clone();
+                if command == "capabilities.clear" {
+                    assert_eq!(report, json!({"cleared":true}));
+                }
+                return painted::capability_clear::Completion {
+                    request_id: observed.request_id,
+                    report: Some(report),
+                };
+            }
+            assert!(
+                started.elapsed() < Duration::from_secs(10),
+                "Missing paired Chrome completion for {command}"
+            );
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    }
+}
+
+async fn paired_authority(fixture: &Fixture, profile: &AccessProfile) -> Value {
+    let owner = &fixture.owner;
+    assert_eq!(owner.record.root_id, owner.service.store.root_id());
+    assert_eq!(owner.record.epoch, owner.service.epoch);
+    assert_eq!(
+        owner.record.registry,
+        nw_domain::commands::registry_fingerprint()
+    );
+    assert_eq!(profile.id, "browser");
+    let leases = owner.leases.lock().await;
+    assert_eq!(
+        leases.len(),
+        1,
+        "Capability evidence needs the sole paired Chrome lease"
+    );
+    let (id, lease) = leases.iter().next().unwrap();
+    assert!(uuid::Uuid::parse_str(id).is_ok());
+    assert!(lease.public && lease.expires > Instant::now());
+    assert!(lease.listener_id.is_none() && lease.launcher_phase.is_none());
+    assert_eq!(lease.profile.as_deref(), Some(profile.id.as_str()));
+    assert_eq!(lease.principal, profile.principal);
+    json!({
+        "root_id":owner.record.root_id,"owner_epoch":owner.record.epoch,"registry":owner.record.registry,
+        "principal":lease.principal,"profile":profile.id,"policy_revision":profile.revision.to_string(),
+        "public_lease_id":id,"wire_parameters_observed":true,"wire_response_observed":true
+    })
 }
 
 pub(super) async fn run(
@@ -152,7 +222,32 @@ pub(super) async fn run(
         before,
         "Discovery must not change the paired profile"
     );
+    {
+        let mut observed = fixture.observed_reports.lock().await;
+        observed.discovery = false;
+        observed.clear();
+        observed.capabilities = true;
+    }
+    let authorization = paired_authority(fixture, &profile()).await;
+    let clear_receipt = painted::capability_clear::run(
+        &mut chrome,
+        json!({
+            "source":crate::web_assets::UI_SOURCE,"surface":"browser-gui","profile":"browser",
+            "wasm":{"bytes":wasm.bytes.len(),"sha256":hex::encode(Sha256::digest(wasm.bytes))},
+            "authorization":authorization,
+            "observation":"painted_paired_chrome_and_canonical_request_response"
+        }),
+    )
+    .await;
+    let profile_after = profile();
+    assert_eq!(serde_json::to_value(&profile_after).unwrap(), before);
+    assert_eq!(
+        paired_authority(fixture, &profile_after).await,
+        authorization
+    );
     let mut observed = fixture.observed_reports.lock().await;
-    observed.discovery = false;
-    observed.clear();
+    observed.capabilities = false;
+    assert!(observed.is_empty());
+    drop(observed);
+    std::fs::write(evidence.join("capability-clear.json"), clear_receipt).unwrap();
 }

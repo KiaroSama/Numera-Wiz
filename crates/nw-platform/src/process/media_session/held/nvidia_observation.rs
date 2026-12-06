@@ -7,7 +7,8 @@ use crate::process::gpu_device::{NvidiaFreeMemory, parse_free_memory};
 use crate::{
     files::DirectoryStamp,
     process::gpu_device::{
-        NvidiaDeviceObservation, device_arguments, parse_observation, system_nvidia_smi,
+        NvidiaDeviceObservation, device_arguments, parse_ada_observation, parse_observation,
+        system_nvidia_smi,
     },
 };
 use nw_domain::{avc_export::NvidiaBinding, execution::DeadlinePolicy};
@@ -207,9 +208,10 @@ async fn checked_invocation(
 impl MediaProcessSession {
     pub(in crate::process) async fn query_nvidia_device(
         device: &str,
+        require_ada: bool,
         cancel: CancellationToken,
     ) -> Result<NvidiaDeviceObservation> {
-        Self::observe_device(device, cancel)
+        Self::observe_device(device, require_ada, cancel)
             .await
             .map(|(device, _)| device)
             .map_err(query_error)
@@ -220,7 +222,7 @@ impl MediaProcessSession {
         expected: &NvidiaBinding,
         cancel: CancellationToken,
     ) -> Result<NvidiaFreeMemory> {
-        let mut args = device_arguments(expected.device.as_str());
+        let mut args = device_arguments(expected.device.as_str(), false);
         args[1] = "--query-gpu=uuid,driver_version,memory.total,memory.free".into();
         let (stdout, _) = Self::run_device_query(args, cancel)
             .await
@@ -234,7 +236,8 @@ impl MediaProcessSession {
         charge: Box<dyn SessionCharge>,
         cancel: CancellationToken,
     ) -> Result<ReservationCharge> {
-        let args = device_arguments(expected.device.as_str());
+        let require_ada = reservation.requires_ada_device();
+        let args = device_arguments(expected.device.as_str(), require_ada);
         let ((reservation, charge), prepared) =
             prepare_reserved_custody((reservation, charge), prepare_query(args, &cancel)).await?;
         let (preparation, policy) = match prepared {
@@ -250,7 +253,11 @@ impl MediaProcessSession {
             }
         };
         Self::run_reserved_observation(preparation, policy, reservation, charge, cancel, |stdout| {
-            let actual = parse_observation(expected.device.as_str(), stdout)?;
+            let actual = if require_ada {
+                parse_ada_observation(expected.device.as_str(), stdout)?
+            } else {
+                parse_observation(expected.device.as_str(), stdout)?
+            };
             if actual.driver != expected.driver || actual.memory_mib != expected.memory_mib {
                 return Err(error(
                     "GPU_DEVICE_CHANGED",
@@ -301,10 +308,17 @@ impl MediaProcessSession {
 
     async fn observe_device(
         device: &str,
+        require_ada: bool,
         cancel: CancellationToken,
     ) -> SessionResult<(NvidiaDeviceObservation, ClosedSession)> {
-        let (stdout, closed) = Self::run_device_query(device_arguments(device), cancel).await?;
-        match parse_observation(device, &stdout) {
+        let (stdout, closed) =
+            Self::run_device_query(device_arguments(device, require_ada), cancel).await?;
+        let observed = if require_ada {
+            parse_ada_observation(device, &stdout)
+        } else {
+            parse_observation(device, &stdout)
+        };
+        match observed {
             Ok(observation) => Ok((observation, closed)),
             Err(cause) => Err(SessionFailure {
                 cause,

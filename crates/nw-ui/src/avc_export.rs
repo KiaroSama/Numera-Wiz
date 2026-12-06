@@ -3,7 +3,7 @@ use super::{Action, WizApp};
 use eframe::egui;
 use nw_domain::{
     avc_export::{
-        Audio, Bitrate, ComputePolicy, Container, Crop, Detail, Encode, EncodeInput, GpuStage,
+        Audio, Bitrate, ComputePolicy, Container, Crop, Detail, Encode, EncodeInput, GpuStages,
         NvencProfile, NvidiaDeviceId, PictureAdjustment, PictureLook, PictureTransform, Preset,
         RateMode, Resize, ResizeAspect, Rotation, Strength, VideoCodec,
     },
@@ -113,7 +113,7 @@ impl WizApp {
                     for (choice, label) in [
                         (ComputeChoice::Auto, "Automatic"),
                         (ComputeChoice::CpuOnly, "CPU only"),
-                        (ComputeChoice::RequireNvidia, "Require NVIDIA encode"),
+                        (ComputeChoice::RequireNvidia, "Require NVIDIA"),
                     ] {
                         changed |= ui
                             .radio_value(&mut self.avc_export.compute, choice, label)
@@ -159,6 +159,10 @@ impl WizApp {
                     ui.horizontal_wrapped(|ui| {
                         for (profile, label) in [
                             (Fixed(NvencProfile::H264NvencCqp18), "H.264"),
+                            (
+                                Fixed(NvencProfile::H264NvencCqp18CudaTranspose),
+                                "H.264 with CUDA clockwise rotation",
+                            ),
                             (Fixed(NvencProfile::HevcMainNvencCqp18), "HEVC Main 8-bit"),
                             (Fixed(NvencProfile::HevcMain10NvencCqp18), "HEVC Main 10-bit"),
                             (Av1Main, "AV1 Main 8-bit"),
@@ -210,11 +214,15 @@ impl WizApp {
                         );
                         changed |= field.labelled_by(label.id).changed();
                     });
-                    changed |= ui
-                        .checkbox(&mut self.avc_export.nvidia_mirror, "Mirror horizontally")
-                        .changed();
+                    if profile != Some(NvencProfile::H264NvencCqp18CudaTranspose) {
+                        changed |= ui
+                            .checkbox(&mut self.avc_export.nvidia_mirror, "Mirror horizontally")
+                            .changed();
+                    }
                     selected_nvidia = NvidiaDeviceId::parse(&self.avc_export.nvidia_uuid).ok().zip(profile);
                     ui.small(match self.avc_export.nvidia_profile {
+                        Fixed(NvencProfile::H264NvencCqp18CudaTranspose) =>
+                            "Requires Windows x64 with NVIDIA compute capability 8.9. Select a 192×128 progressive H.264 High Matroska source at 24 fps and a new .mkv destination.",
                         Fixed(NvencProfile::HevcMain10NvencCqp18) =>
                             "Select an SDR HEVC Main 10 Matroska source and a new .mkv destination.",
                         Fixed(_) => "Select an SDR H.264 source and a new .mkv destination.",
@@ -420,6 +428,17 @@ impl WizApp {
             },
         };
         if let Some((device, profile)) = selected_nvidia {
+            let picture = if profile == NvencProfile::H264NvencCqp18CudaTranspose {
+                Some(PictureTransform {
+                    rotation: Rotation::Clockwise,
+                    ..PictureTransform::default()
+                })
+            } else {
+                self.avc_export.nvidia_mirror.then_some(PictureTransform {
+                    flip_horizontal: true,
+                    ..PictureTransform::default()
+                })
+            };
             settings = Encode {
                 codec: profile.codec(),
                 crf: None,
@@ -427,13 +446,10 @@ impl WizApp {
                 bitrate: None,
                 preset: Preset::Balanced,
                 audio: Audio::Drop {},
-                picture: self.avc_export.nvidia_mirror.then_some(PictureTransform {
-                    flip_horizontal: true,
-                    ..PictureTransform::default()
-                }),
+                picture,
                 compute: Some(ComputePolicy::GpuRequired {
                     device,
-                    stages: [GpuStage::Encode],
+                    stages: GpuStages::for_profile(profile),
                     profile,
                 }),
                 ..settings
@@ -735,6 +751,31 @@ pub(super) fn exercise_exact_color_review(
     assert_eq!(look["gamma"], json!({"num": "11", "den": "7"}));
     let input: EncodeInput = serde_json::from_value(request.params).unwrap();
     input.settings.validate().unwrap();
+    app.receive(ctx);
+    app.avc_export.picture = Some(0);
+    app.avc_export.nvidia_mirror = true;
+    let device = NvidiaDeviceId::parse("GPU-8932f937-d72c-4106-c12f-20bd9faed9f6").unwrap();
+    app.review_video_encode(
+        source,
+        Container::Matroska,
+        Some((device, NvencProfile::H264NvencCqp18CudaTranspose)),
+        ctx,
+    );
+    let request = port.complete(json!({}));
+    assert_eq!(request.command.id, "media.encode");
+    let wire = &request.params["settings"];
+    assert_eq!(wire["compute"]["stages"], json!(["filter", "encode"]));
+    assert_eq!(
+        wire["compute"]["profile"],
+        "h264_nvenc_cqp18_cuda_transpose"
+    );
+    assert_eq!(wire["picture"]["rotation"], "clockwise");
+    assert_eq!(wire["picture"]["flip_horizontal"], false);
+    serde_json::from_value::<EncodeInput>(request.params)
+        .unwrap()
+        .settings
+        .validate()
+        .unwrap();
     app.receive(ctx);
     app.error = None;
     app.output = original_output;

@@ -516,16 +516,21 @@ pub(super) async fn run(client: &reqwest::Client, base: &str, route: &str, evide
         client.head(&monitor_url).send().await.unwrap().status(),
         reqwest::StatusCode::UNAUTHORIZED
     );
-    assert_eq!(
-        client
+    use super::super::program_preview::TEST_MONITOR_DECISION;
+    for refresh in 1..=2 {
+        let current = client
             .head(&monitor_url)
             .bearer_auth(bearer)
             .send()
             .await
-            .unwrap()
-            .status(),
-        reqwest::StatusCode::NO_CONTENT
-    );
+            .unwrap();
+        assert_eq!(
+            current.status(),
+            reqwest::StatusCode::NO_CONTENT,
+            "Authenticated monitor refresh {refresh} at revision 4"
+        );
+        assert!(!current.headers().contains_key(TEST_MONITOR_DECISION));
+    }
     let revision = project_edit(
         service,
         &browser,
@@ -545,25 +550,29 @@ pub(super) async fn run(client: &reqwest::Client, base: &str, route: &str, evide
     )
     .await;
     assert_eq!(revision["revision"], "5", "{revision}");
+    let invalidated = client
+        .head(&monitor_url)
+        .bearer_auth(bearer)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(invalidated.status(), reqwest::StatusCode::BAD_REQUEST);
     assert_eq!(
-        client
-            .head(&monitor_url)
-            .bearer_auth(bearer)
-            .send()
-            .await
-            .unwrap()
-            .status(),
-        reqwest::StatusCode::BAD_REQUEST
+        invalidated.headers()[TEST_MONITOR_DECISION]
+            .to_str()
+            .unwrap(),
+        "STALE_REVISION"
     );
+    let removed = client
+        .head(&monitor_url)
+        .bearer_auth(bearer)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(removed.status(), reqwest::StatusCode::NOT_FOUND);
     assert_eq!(
-        client
-            .head(&monitor_url)
-            .bearer_auth(bearer)
-            .send()
-            .await
-            .unwrap()
-            .status(),
-        reqwest::StatusCode::NOT_FOUND
+        removed.headers()[TEST_MONITOR_DECISION].to_str().unwrap(),
+        "OBJECT_NOT_FOUND"
     );
     let stale = client
         .get(live_program)
@@ -637,7 +646,8 @@ pub(super) async fn run(client: &reqwest::Client, base: &str, route: &str, evide
                     "typed_cli":cli_saves,"scene_edits":scene_edits,"fractional_program":fractional,
                     "program":{"chrome":program_report,"decoded_audio_window_peaks":peaks,"stale_revision_denied":true,
                         "continuous":{"bytes":streamed.len(),"verified_frame_index":132,"stale_revision_denied":true,
-                            "monitor_bearer_and_revision_checked":true,"chrome":long_browser,"retained_native_decoder":native_stream}}}),
+                            "monitor_bearer_and_revision_checked":true,"monitor_current_authenticated_refreshes":2,
+                            "monitor_invalidation":"STALE_REVISION","monitor_removed":true,"chrome":long_browser,"retained_native_decoder":native_stream}}}),
         )
         .unwrap(),
     )

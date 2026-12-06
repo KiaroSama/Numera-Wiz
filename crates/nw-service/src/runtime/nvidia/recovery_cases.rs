@@ -1,7 +1,7 @@
 //! Exercise the durable settlement record across a real owner restart.
 use super::*;
 use nw_domain::{
-    avc_export::ComputePolicy,
+    avc_export::{ComputePolicy, Encode},
     execution::{DeadlinePolicy, NativeNvidiaClosure},
     records::StagingIntent,
 };
@@ -117,6 +117,47 @@ fn check_admission(service: &Service, owner: &Context, plan: &Plan) {
             .code,
         "INVALID_PLAN"
     );
+}
+
+// The native arguments are controlled source facts. This fixture models the
+// join witness only and does not execute or claim an NVIDIA session.
+fn check_caption_preparation(service: &Service, fixture: &Job, directory: &Path) {
+    use nw_domain::subtitle_burn::{Audio, Burn, Color, Quality, SubtitleSource};
+
+    let mut retained = fixture.clone();
+    let compute = retained.plan.avc_export.take().unwrap().compute;
+    retained.plan.subtitle_burn = Some(Burn {
+        video_stream: 0,
+        subtitle: SubtitleSource::External {
+            source: Box::new(retained.plan.source.clone()),
+        },
+        audio: Audio::None {},
+        color: Color::PreserveSdr {},
+        quality: Quality::H264NvencCqp18,
+        compute,
+        font: retained.plan.ffmpeg.clone(),
+        font_object: retained.plan.source.source_object.clone().unwrap(),
+    });
+    let template = &mut retained.plan.argv_template;
+    let filter = template.iter().position(|arg| arg == "-filter:v").unwrap() + 1;
+    template[filter] = "@owned_subtitle_filter@".into();
+    retained.plan.hash = nw_engine::plan_digest(&retained.plan).unwrap();
+    retained.native_nvidia_closure.as_mut().unwrap().plan_sha256 = retained.plan.hash.clone();
+    let expected = nw_engine::expected_native_encode_argv(
+        &retained.plan,
+        directory,
+        &retained.owned_staging.as_ref().unwrap().payload,
+    )
+    .unwrap();
+    assert!(expected[filter].contains("captions.srt"));
+    assert!(expected[filter].contains("caption-input"));
+    assert!(expected[filter].ends_with("format=nv12,hwupload"));
+    retained.prepared_argv = Some(expected.clone());
+    retained.prepared_stages[0] = expected;
+    assert!(service.matches_nvidia_encode_closure(&retained));
+    retained.prepared_stages[0][filter] = "arbitrary recorded filter".into();
+    retained.prepared_argv = Some(retained.prepared_stages[0].clone());
+    assert!(!service.matches_nvidia_encode_closure(&retained));
 }
 
 async fn restart_after(mutate: fn(&mut Job), expected_state: JobState) {
@@ -246,6 +287,9 @@ async fn restart_from(phase: JobState, mutate: fn(&mut Job), expected_state: Job
     if matches!(phase, JobState::Verifying | JobState::Publishing) {
         let probe = cpu_probe(&fixture);
         fixture.prepared_stages.push(probe);
+    }
+    if phase == JobState::Running && expected_state == JobState::Interrupted {
+        check_caption_preparation(&service, &fixture, &directory);
     }
     mutate(&mut fixture);
     if phase == JobState::Running && expected_state == JobState::Interrupted {

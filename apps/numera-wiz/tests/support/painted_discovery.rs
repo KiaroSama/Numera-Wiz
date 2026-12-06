@@ -1,5 +1,8 @@
 //! Exercise the public Commands workspace using only actual pointer and text input.
 
+#[path = "painted_capability_clear.rs"]
+pub(super) mod capability_clear;
+
 #[path = "painted_discovery/words.rs"]
 mod words;
 
@@ -27,8 +30,18 @@ async fn target(
     label: &str,
     rows: std::ops::RangeInclusive<u32>,
 ) -> words::Rect {
+    target_with_budget(surface, file, label, rows, Duration::from_secs(20)).await
+}
+
+async fn target_with_budget(
+    surface: &mut impl Surface,
+    file: &str,
+    label: &str,
+    rows: std::ops::RangeInclusive<u32>,
+    budget: Duration,
+) -> words::Rect {
     let path = surface.evidence().join(format!("commands-{file}.png"));
-    tokio::time::timeout(Duration::from_secs(20), async {
+    tokio::time::timeout(budget, async {
         loop {
             surface.capture(&path).await;
             if let Some(hit) = words::find(&path, label, &rows).await {

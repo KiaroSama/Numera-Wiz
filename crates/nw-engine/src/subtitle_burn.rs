@@ -1,4 +1,5 @@
 //! Burn a held text subtitle into video using FFmpeg's libass filter.
+mod h264;
 mod plain_text;
 
 use super::{Engine, Result, blocking, io_error, lower_remux, plan_digest, registered_object};
@@ -8,7 +9,7 @@ use nw_domain::{
     execution::DeadlinePolicy,
     mux::{CleanAction, CleanResolution, Preservation, Stream, StreamKind, StreamOutcome},
     records::{Asset, FileIdentity, MediaProbe, Plan},
-    subtitle_burn::{Audio, Burn, BurnInput, Color, SubtitleSource},
+    subtitle_burn::{Audio, Burn, BurnInput, Color, Quality, SubtitleSource},
 };
 use nw_platform::{files, process};
 use serde_json::Value;
@@ -20,6 +21,7 @@ use tokio_util::sync::CancellationToken;
 
 pub(super) const SCOPE: &str = "Libass renders registered SubRip and the reviewed offline font into lossless FFV1. Output picture geometry, frame presentation times and color signaling are checked. Retained audio uses independently verified original packets.";
 pub(super) const FILTER: &str = "@owned_subtitle_filter@";
+const GPU_STAGED_CAPTION: &str = "caption-input";
 const FONT: &str = "DejaVuSans.ttf";
 const MAX_SUBTITLE_BYTES: usize = 4 * 1024 * 1024;
 const MAX_FONT_BYTES: u64 = 4 * 1024 * 1024;
@@ -58,10 +60,13 @@ fn selected<'a>(streams: &'a [Stream], burn: &Burn) -> Result<Vec<&'a Stream>> {
                 && !stream.attached_picture()
         })
         .ok_or_else(|| unavailable("Choose a registered ordinary picture stream"))?;
-    if picture.codec != "ffv1" {
-        return Err(unavailable(
-            "The lossless original-clock caption route requires an FFV1 picture",
-        ));
+    if picture.codec != burn.quality.caption_codec() {
+        return Err(unavailable(match burn.quality {
+            Quality::LosslessFfv1 => {
+                "The lossless original-clock caption route requires an FFV1 picture"
+            }
+            _ => "The selected H.264 subtitle profile requires an original H.264 picture",
+        }));
     }
     let mut output = vec![picture];
     match &burn.audio {
@@ -107,20 +112,36 @@ fn resolution(streams: &[Stream], burn: &Burn) -> Result<CleanResolution> {
             }
         })
         .collect();
+    let mut streams = output.into_iter().cloned().collect::<Vec<_>>();
+    let mut preservation = Preservation {
+        additional_video: false,
+        attached_pictures: false,
+        attachments: false,
+        data: false,
+        unknown: false,
+        ..Default::default()
+    };
+    let reason = match burn.quality {
+        Quality::LosslessFfv1 => "Render SubRip through libass and encode lossless FFV1",
+        Quality::H264CpuCrf18 => {
+            "Render SubRip on CPU through libass and encode H.264 on CPU at CRF 18"
+        }
+        Quality::H264NvencCqp18 => {
+            "Render SubRip on CPU through libass, upload the composited picture and encode H.264 on the required NVIDIA device at CQP 18"
+        }
+    };
+    if burn.quality != Quality::LosslessFfv1 {
+        // Keep authored stream metadata without claiming the original encoder wrote the new picture.
+        streams[0].tags.remove("encoder");
+        preservation.stream_tags = false;
+    }
     Ok(CleanResolution {
         action: CleanAction::Remux,
-        streams: output.into_iter().cloned().collect(),
+        streams,
         outcomes,
-        reasons: vec!["Render SubRip through libass and encode lossless FFV1".into()],
+        reasons: vec![reason.into()],
         warnings: Vec::new(),
-        preservation: Preservation {
-            additional_video: false,
-            attached_pictures: false,
-            attachments: false,
-            data: false,
-            unknown: false,
-            ..Default::default()
-        },
+        preservation,
         metadata_patch: None,
         chapter_import: None,
     })
@@ -258,9 +279,11 @@ impl Engine {
             audio: request.audio,
             color: request.color,
             quality: request.quality,
+            compute: request.compute,
             font,
             font_object: font_stamp.object_identity()?,
         };
+        burn.validate_profile()?;
         verify_text_source(&source, &burn)?;
         let mut plan = self.review_stream_copy(
             source,
@@ -270,12 +293,20 @@ impl Engine {
             now,
             |streams| resolution(streams, &burn),
         )?;
+        plan.verification_scope = scope(burn.quality).into();
         plan.subtitle_burn = Some(burn);
-        plan.verification_scope = SCOPE.into();
         plan.argv_template = invocation(&plan, OutputProfile::Matroska)?;
         plan.hash = plan_digest(&plan)?;
         self.validate_plan(&plan)?;
         Ok(plan)
+    }
+}
+
+pub(super) fn scope(quality: Quality) -> &'static str {
+    match quality {
+        Quality::LosslessFfv1 => SCOPE,
+        Quality::H264CpuCrf18 => h264::CPU_SCOPE,
+        Quality::H264NvencCqp18 => h264::NVIDIA_SCOPE,
     }
 }
 
@@ -311,6 +342,9 @@ pub(super) fn invocation(plan: &Plan, profile: OutputProfile) -> Result<Vec<Stri
     }
     let details = source_picture(&plan.source.probe, burn)?;
     color_filter(details, burn.color)?;
+    if burn.quality != Quality::LosslessFfv1 {
+        return h264::invocation(plan, profile, burn, details);
+    }
     let mut args = lower_remux(&plan.source, &plan.resolution, profile)?;
     let input = args
         .iter()
@@ -350,6 +384,9 @@ pub(super) fn invocation(plan: &Plan, profile: OutputProfile) -> Result<Vec<Stri
 
 pub(super) struct StagedCaption {
     directory: tempfile::TempDir,
+    retain_for_recovery: bool,
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    native_paths: Option<std::sync::Arc<files::PinnedCaptionPaths>>,
     subtitle: files::SourceStamp,
     font: files::SourceStamp,
     originals: Vec<files::SourceStamp>,
@@ -357,13 +394,18 @@ pub(super) struct StagedCaption {
 }
 impl StagedCaption {
     pub(super) fn retain_on_drop(&mut self, retain: bool) {
-        self.directory.disable_cleanup(retain);
+        self.directory
+            .disable_cleanup(retain || self.retain_for_recovery);
     }
 
     pub fn filter(&self) -> &str {
         &self.filter
     }
     pub fn revalidate(&self) -> Result<()> {
+        #[cfg(all(windows, target_arch = "x86_64"))]
+        if let Some(paths) = &self.native_paths {
+            paths.revalidate()?;
+        }
         self.subtitle.revalidate()?;
         self.font.revalidate()?;
         for original in &self.originals {
@@ -371,6 +413,13 @@ impl StagedCaption {
         }
         Ok(())
     }
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    pub(super) fn native_paths(&self) -> Result<std::sync::Arc<files::PinnedCaptionPaths>> {
+        self.native_paths
+            .clone()
+            .ok_or_else(|| unavailable("Missing retained native caption paths"))
+    }
+
     pub fn into_sources(self) -> Vec<files::SourceStamp> {
         self.originals
     }
@@ -452,19 +501,42 @@ impl Engine {
     pub(super) async fn stage_caption(
         &self,
         plan: &Plan,
-        parent: &Path,
+        staging: &tempfile::NamedTempFile,
         cancel: CancellationToken,
     ) -> Result<StagedCaption> {
         let burn = plan.subtitle_burn.as_ref().expect("Reviewed caption");
-        let prefix = color_filter(source_picture(&plan.source.probe, burn)?, burn.color)?;
+        let parent = staging.path().parent().expect("Owned staging directory");
+        let strict = burn.required_nvidia().is_some();
+        if strict && !cfg!(all(windows, target_arch = "x86_64")) {
+            return Err(nw_domain::avc_export::unavailable_gpu_route());
+        }
+        let mut retained_workspace = Vec::new();
         let mut builder = tempfile::Builder::new();
-        builder.prefix("caption-input-");
+        if strict {
+            let workspace = files::DirectoryStamp::capture_resolved(parent)?;
+            let payload = files::SourceStamp::capture_open_resolved(
+                staging.path(),
+                staging.as_file().try_clone().map_err(io_error)?,
+            )?;
+            payload.revalidate()?;
+            retained_workspace.push(workspace);
+            // The job owns this uniquely created slot through journal-aware cleanup.
+            builder
+                .prefix(GPU_STAGED_CAPTION)
+                .rand_bytes(0)
+                .disable_cleanup(true);
+        } else {
+            builder.prefix("caption-input-");
+        }
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
             builder.permissions(std::fs::Permissions::from_mode(0o700));
         }
         let directory = builder.tempdir_in(parent).map_err(io_error)?;
+        if strict {
+            retained_workspace.push(files::DirectoryStamp::capture_resolved(directory.path())?);
+        }
         let mut originals = Vec::new();
         let output = directory.path().join("captions.srt");
         let original = match &burn.subtitle {
@@ -485,8 +557,13 @@ impl Engine {
         };
         originals.extend(original);
         let subtitle = files::SourceStamp::capture_resolved(&output)?;
-        plain_text::verify(&subtitle)?;
+        if !strict {
+            plain_text::verify(&subtitle)?;
+        }
         let font_dir = nw_platform::security::private_directory(&directory.path().join("fonts"))?;
+        if strict {
+            retained_workspace.push(files::DirectoryStamp::capture_resolved(&font_dir)?);
+        }
         let font = font_dir.join(FONT);
         originals.push(stage_dependency(
             &burn.font,
@@ -495,20 +572,93 @@ impl Engine {
             &cancel,
             DeadlinePolicy::Finite { seconds: 30 },
         )?);
-        let filter = format!(
-            "{prefix}subtitles=filename={}:fontsdir={}:force_style={}:wrap_unicode=1",
-            escape_option(&files::path_text(&output)?),
-            escape_option(&files::path_text(&font_dir)?),
-            escape_option("FontName=DejaVu Sans,Encoding=-1")
-        );
+        #[cfg(all(windows, target_arch = "x86_64"))]
+        let native_paths = if strict {
+            let held = retained_workspace
+                .try_into()
+                .map_err(|_| unavailable("Missing exact native caption directories"))?;
+            let pins = files::PinnedCaptionPaths::capture(held, &output, &font)?;
+            let SubtitleSource::External { source } = &burn.subtitle else {
+                return Err(unavailable(
+                    "The native caption profile requires the reviewed external cue",
+                ));
+            };
+            pins.verify_bytes(
+                &source.identity,
+                &burn.font,
+                MAX_FONT_BYTES.min(MAX_SUBTITLE_BYTES as u64),
+                &cancel,
+            )?;
+            subtitle.revalidate()?;
+            plain_text::verify(&subtitle)?;
+            Some(std::sync::Arc::new(pins))
+        } else {
+            None
+        };
+        let filter = caption_filter(plan, directory.path())?;
         Ok(StagedCaption {
             directory,
+            retain_for_recovery: strict,
+            #[cfg(all(windows, target_arch = "x86_64"))]
+            native_paths,
             originals,
             subtitle,
             font: files::SourceStamp::capture_resolved(&font)?,
             filter,
         })
     }
+}
+
+fn caption_filter(plan: &Plan, directory: &Path) -> Result<String> {
+    let burn = plan
+        .subtitle_burn
+        .as_ref()
+        .ok_or_else(|| unavailable("Missing reviewed caption filter"))?;
+    let prefix = color_filter(source_picture(&plan.source.probe, burn)?, burn.color)?;
+    let subtitle = directory.join("captions.srt");
+    let fonts = directory.join("fonts");
+    let upload = if burn.required_nvidia().is_some() {
+        ",setsar=1/1:max=65535,format=nv12,hwupload"
+    } else {
+        ""
+    };
+    Ok(format!(
+        "{prefix}subtitles=filename={}:fontsdir={}:force_style={}:wrap_unicode=1{upload}",
+        escape_option(&files::path_text(&subtitle)?),
+        escape_option(&files::path_text(&fonts)?),
+        escape_option("FontName=DejaVu Sans,Encoding=-1"),
+    ))
+}
+
+/// Rebuild the only permitted owned substitutions without trusting the recorded arguments.
+pub fn expected_native_encode_argv(
+    plan: &Plan,
+    directory: &Path,
+    payload: &str,
+) -> Result<Vec<String>> {
+    let invalid = || DomainError::new("INVALID_PLAN", "Missing exact NVIDIA staging arguments");
+    if plan.required_nvidia_encode().is_none() {
+        return Err(invalid());
+    }
+    let (last, reviewed) = plan.argv_template.split_last().ok_or_else(invalid)?;
+    if last != "@owned_staging@" || directory.join("payload.mkv").to_str() != Some(payload) {
+        return Err(invalid());
+    }
+    let mut expected = reviewed.to_vec();
+    if plan.subtitle_burn.is_some() {
+        let indices = reviewed
+            .windows(2)
+            .enumerate()
+            .filter(|(_, pair)| pair[0] == "-filter:v" && pair[1] == FILTER)
+            .map(|(index, _)| index + 1)
+            .collect::<Vec<_>>();
+        let [index] = indices.as_slice() else {
+            return Err(invalid());
+        };
+        expected[*index] = caption_filter(plan, &directory.join(GPU_STAGED_CAPTION))?;
+    }
+    expected.push(payload.to_owned());
+    Ok(expected)
 }
 
 pub(super) fn verify_picture(plan: &Plan, probe: &MediaProbe, output: u32) -> Result<()> {
@@ -524,7 +674,8 @@ pub(super) fn verify_picture(plan: &Plan, probe: &MediaProbe, output: u32) -> Re
             "Caption rendering changed the original geometry or missed the reviewed SDR signaling",
         )
     };
-    if result["codec_name"] != "ffv1"
+    if result["codec_name"] != burn.quality.caption_codec()
+        || (burn.quality != Quality::LosslessFfv1 && !h264::is_reviewed_output(result))
         || result["pix_fmt"] != "yuv420p"
         || ["width", "height", "sample_aspect_ratio"]
             .into_iter()

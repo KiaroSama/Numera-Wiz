@@ -81,6 +81,18 @@ impl project_workbench::Driver for NativeProjects<'_> {
         input(&["mousemove", "--window", self.window, "600", "300"]).await;
         input(&["click", "--repeat", "12", "--delay", "20", "4"]).await;
     }
+    async fn scroll_inspector(&mut self, delta: i32) {
+        assert!(matches!(delta, -900 | -400 | 400 | 900));
+        let clicks = if delta.unsigned_abs() == 900 {
+            "16"
+        } else {
+            "7"
+        };
+        let direction = if delta < 0 { "4" } else { "5" };
+        input(&["mousemove", "--window", self.window, "1320", "742"]).await;
+        input(&["click", "--repeat", clicks, "--delay", "22", direction]).await;
+        tokio::time::sleep(Duration::from_millis(180)).await;
+    }
     async fn drag(&mut self, from: (u32, u32), to: (u32, u32)) {
         input(&[
             "mousemove",
@@ -299,17 +311,27 @@ impl project_workbench::Driver for NativeProjects<'_> {
     async fn loaded_after_redo(&mut self, _: &project_workbench::Observation, _: &str) {
         self.loaded(8).await;
     }
-    async fn no_cleanup_submission(&mut self) {
+    async fn no_cleanup_submission(&mut self, barrier: &project_workbench::Observation) {
+        let events = self.events();
         assert!(
-            !self
-                .events()
-                .iter()
-                .any(|event| event["fields"]["message"] == "command.completed"
+            events.iter().any(|event| {
+                let fields = &event["fields"];
+                fields["message"] == "command.completed"
+                    && fields["request_id"] == barrier.request_id
+                    && fields["code"] == "OK"
+            }),
+            "The later UI response must be in the same native owner audit suffix"
+        );
+        assert!(
+            !events.iter().any(|event| {
+                let fields = &event["fields"];
+                fields["message"] == "command.completed"
                     && matches!(
-                        event["fields"]["command"].as_str(),
+                        fields["command"].as_str(),
                         Some("jobs.submit" | "batches.submit")
-                    )),
-            "Projects input dispatched a hidden Cleanup submission"
+                    )
+            }),
+            "The shortcut dispatched a hidden Cleanup submission"
         );
     }
     async fn request(

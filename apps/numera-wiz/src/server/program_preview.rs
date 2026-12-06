@@ -37,6 +37,9 @@ type PartFuture = Pin<
     >,
 >;
 
+#[cfg(test)]
+pub(super) const TEST_MONITOR_DECISION: &str = "x-numera-test-monitor-decision";
+
 struct ProgramBody {
     initialization: Option<Bytes>,
     transfer: Option<BrowserProgramTransfer>,
@@ -269,7 +272,22 @@ async fn check_monitor(
             StatusCode::NO_CONTENT,
         )
             .into_response(),
-        Ok(Err(error)) => rejected(error),
+        Ok(Err(error)) => {
+            // A HEAD response drops its error body. Keep the exact owner decision
+            // observable only in the hosted test binary.
+            #[cfg(test)]
+            let decision = HeaderValue::from_str(&error.code).ok().filter(|_| refresh);
+            let response = rejected(error);
+            #[cfg(test)]
+            let response = if let Some(code) = decision {
+                let mut response = response;
+                response.headers_mut().insert(TEST_MONITOR_DECISION, code);
+                response
+            } else {
+                response
+            };
+            response
+        }
         Err(_) => rejected(DomainError::new(
             "WORKER_FAILED",
             "Program monitor authority worker failed",

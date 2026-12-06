@@ -45,7 +45,16 @@ impl Engine {
     ) -> Result<Plan> {
         let cover = Cover::from_source(image)?;
         cover.validate(&source, &files::path_text(output)?)?;
-        let _image_stamp = hold_image(&cover)?;
+        let image_stamp = hold_image(&cover)?;
+        let bytes = cover.payload_bytes()?;
+        if image_stamp.byte_len()? != bytes
+            || image_stamp.identity_with_limit(cancel, bytes)? != cover.source.identity
+        {
+            return Err(DomainError::new(
+                "SOURCE_CHANGED",
+                "The held cover image no longer matches the registered bytes",
+            ));
+        }
         let profile = profile(&source, output)?;
         if profile == OutputProfile::IsoMp4Cover {
             mp4::review_source(&source, None, cancel)?;
@@ -69,6 +78,7 @@ impl Engine {
         plan.argv_template = invocation(&plan, profile)?;
         plan.hash = plan_digest(&plan)?;
         self.validate_plan(&plan)?;
+        image_stamp.revalidate()?;
         Ok(plan)
     }
 }

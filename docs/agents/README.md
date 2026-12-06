@@ -20,7 +20,7 @@ your x64 or ARM64 system. Set
 the executable's actual absolute path, or make `numera-wiz` available in the
 client's launch PATH (`numera-wiz.exe` on Windows). GUI clients can have a
 different PATH from a terminal. No package-manager runner such as `npx`, `uvx`,
-Python or a shell launcher is part of this integration.
+Python or a shell launcher is needed for stdio.
 
 The configs intentionally omit host-specific plugin-root expansion: current
 Cursor does not expand the standard's `PLUGIN_ROOT`/`PLUGIN_DATA` in `mcp.json`.
@@ -79,6 +79,40 @@ claude plugin install numera-wiz@numera-wiz
 
 Open a fresh session, invoke `/numera-wiz:numera-wiz`, and check `/mcp` for
 the connected server. Use `commands.list` to confirm discovery.
+
+### Claude Code over local HTTP
+
+Use an already reviewed operating profile with read permission for the sample,
+write permission for a fresh output directory, and only the commands and object
+actions needed by the [first export](#first-export-through-mcp). Keep the
+existing native-owner app and its data directory separate from the agent's
+project. The following example uses the standard loopback port 1578.
+
+Start the listener as the local owner in a separate terminal. Create or use a
+private directory for the new token file. Use the actual absolute executable,
+data and token paths and select the profile you granted.
+
+```powershell
+& $app --data-dir $data serve --port 1578 --access-profile operator --token-file $token
+```
+
+Use the [PowerShell launch command](CLAUDE-HTTP.md) from the extracted package
+with your native Claude Code executable and the new token file.
+
+The launcher uses the [bundled loopback config](../../integrations/claude-http/mcp.json)
+for this session. Claude Code expands its literal bearer header from the
+credential provided to the child process. Keep the token file outside shared
+project settings. Missing, empty or invalid files stop the launch. If the
+listener or owner restarted, issue a fresh token for the same profile and
+reopen Claude Code using that new file. Keep any original durable request
+identity when checking for a lost submission response.
+
+Open `/mcp` and confirm that `numera-wiz-http` reports a connection before using
+media tools. Claude Code 2.1.336 on Linux performed an authenticated no-login
+health check against an isolated loopback responder using the same server
+shape and literal header through a disposable local configuration. That
+diagnostic checked header expansion and protocol startup. Packaged application
+and interactive Claude Code verification still require their own runtime checks.
 
 ## Codex
 

@@ -9,7 +9,7 @@ use crate::{
     windows::{hash_bytes, hash_file},
 };
 use anyhow::{Context, Result, ensure};
-use nw_domain::views::SnapshotPage;
+use nw_domain::{media_execution::exact, views::SnapshotPage};
 use nw_platform::security::{private_directory, write_private};
 use serde_json::{Value, json};
 use std::{
@@ -136,7 +136,8 @@ impl Source {
                 && stream["pix_fmt"] == "yuv420p"
                 && stream["width"] == WIDTH
                 && stream["height"] == HEIGHT
-                && stream["nb_read_packets"] == FRAMES.to_string()
+                && stream["nb_read_packets"].as_str().map(exact).transpose()?
+                    == Some(FRAMES as u64)
                 && stream["color_range"] == "tv"
                 && ["color_space", "color_transfer", "color_primaries"]
                     .into_iter()

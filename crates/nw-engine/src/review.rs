@@ -380,8 +380,8 @@ impl Engine {
             video_retime::SCOPE
         } else if plan.media_join.is_some() {
             media_join::SCOPE
-        } else if plan.subtitle_burn.is_some() {
-            subtitle_burn::SCOPE
+        } else if let Some(burn) = &plan.subtitle_burn {
+            subtitle_burn::scope(burn.quality)
         } else if plan.audio_edit.is_some() {
             audio_edit::scope(Path::new(&plan.output))
         } else if plan.audio_normalization.is_empty() {

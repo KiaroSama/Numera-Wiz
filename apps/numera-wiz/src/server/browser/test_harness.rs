@@ -11,6 +11,7 @@ pub(super) struct ObservedReport {
     pub(super) contribution_input: Option<Value>,
     pub(super) projection_request: Option<Value>,
     pub(super) program_request: Option<Value>,
+    pub(super) capability_params: Option<Value>,
 }
 impl ObservedReport {
     pub(super) fn is_project_read(&self) -> bool {
@@ -33,6 +34,7 @@ pub(super) struct ObservedState {
     pub(super) project_reads: u64,
     pub(super) project_overflow: bool,
     pub(super) discovery: bool,
+    pub(super) capabilities: bool,
 }
 
 impl ObservedState {
@@ -79,14 +81,19 @@ async fn observe_reports(
     let bytes = axum::body::to_bytes(body, nw_domain::commands::MAX_COMMAND_BYTES)
         .await
         .expect("Observed command request exceeds the production bound");
-    let (projects_enabled, discovery) = {
+    let (projects_enabled, discovery, capabilities) = {
         let observed = reports.lock().await;
-        (observed.projects, observed.discovery)
+        (observed.projects, observed.discovery, observed.capabilities)
     };
     let report_id = nw_domain::commands::decode_json(&bytes)
         .ok()
         .and_then(|value| {
             let command = value["command"]["id"].as_str()?;
+            let capability = capabilities
+                && matches!(
+                    command,
+                    "capabilities.inspect" | "capabilities.refresh" | "capabilities.clear"
+                );
             if [
                 "streams.clean.report",
                 "assets.register_folder",
@@ -95,6 +102,7 @@ async fn observe_reports(
             ]
             .contains(&command)
                 || (discovery && matches!(command, "commands.list" | "commands.schema"))
+                || capability
                 || (projects_enabled
                     && (project_journey::project_command(command)
                         || matches!(
@@ -133,6 +141,7 @@ async fn observe_reports(
                                 "revision":value["params"]["revision"],
                             })
                         }),
+                        capability.then(|| value["params"].clone()),
                     )
                 })
             } else {
@@ -149,6 +158,7 @@ async fn observe_reports(
         contribution_input,
         program_request,
         projection_request,
+        capability_params,
     )) = report_id
     else {
         return response;
@@ -198,6 +208,7 @@ async fn observe_reports(
                 contribution_input,
                 projection_request,
                 program_request,
+                capability_params,
             });
         }
     }

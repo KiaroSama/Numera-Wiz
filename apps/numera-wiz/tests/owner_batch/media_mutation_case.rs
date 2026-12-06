@@ -47,11 +47,9 @@ async fn assert_pcm_frequency(media: &fixture::Media, file: &Path, index: u64, h
     )
     .await
     .unwrap();
-    let pcm = result.stdout.chunks_exact(2);
-    assert!(pcm.remainder().is_empty());
-    let samples: Vec<_> = pcm
-        .map(|bytes| i16::from_le_bytes([bytes[0], bytes[1]]))
-        .collect();
+    let (pcm, trailing) = result.stdout.as_chunks::<2>();
+    assert!(trailing.is_empty());
+    let samples: Vec<_> = pcm.iter().copied().map(i16::from_le_bytes).collect();
     assert_eq!(samples.len(), 5 * 48_000);
     let positive_crossings = samples
         .windows(2)

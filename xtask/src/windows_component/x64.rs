@@ -1,4 +1,6 @@
 //! Build the reviewed Windows x64 UCRT64 FFmpeg profile and corresponding sources.
+mod cuda_llvm;
+
 use super::{
     APPS, Delivery, LOCK, asset_folder, bundle_app, execute, field, filename, input, stage, unpack,
 };
@@ -68,6 +70,11 @@ const OPTIONS: &[&str] = &[
     "--enable-ffnvcodec",
     "--enable-nvenc",
     "--enable-nvdec",
+    "--enable-cuda-llvm",
+    "--nvcc=/ucrt64/bin/clang.exe",
+    "--nvccflags=--cuda-gpu-arch=sm_89",
+    "--disable-filter=bilateral_cuda,bwdif_cuda,chromakey_cuda,colorspace_cuda,libvmaf_cuda,overlay_cuda,pad_cuda,scale_cuda,thumbnail_cuda,yadif_cuda",
+    "--enable-filter=transpose_cuda",
     "--pkg-config=/ucrt64/bin/pkgconf",
     "--cc=/ucrt64/bin/gcc",
     "--cxx=/ucrt64/bin/g++",
@@ -124,26 +131,29 @@ fn collect_deps(kit: &Path, directory: &Path, system32: &Path) -> Result<Vec<Str
                 continue;
             }
         }
-        let imports = execute(
-            Command::new(tools.join("objdump.exe"))
-                .arg("--private-headers")
-                .arg(&dest)
-                .env("PATH", env::join_paths([tools.as_path(), system32])?),
-        )?;
-        let imports = std::str::from_utf8(&imports.stdout)?;
-        ensure!(
-            imports.contains("file format pei-x86-64"),
-            "Unexpected PE architecture"
-        );
-        queue.extend(
-            imports
-                .lines()
-                .filter_map(|line| line.trim().strip_prefix("DLL Name:").map(str::trim))
-                .map(str::to_owned),
-        );
+        queue.extend(pe_imports(&tools, &dest, system32)?);
         files.insert(key, dest);
     }
     Ok(system.into_iter().collect())
+}
+
+fn pe_imports(tools: &Path, executable: &Path, system32: &Path) -> Result<Vec<String>> {
+    let imports = execute(
+        Command::new(tools.join("objdump.exe"))
+            .arg("--private-headers")
+            .arg(executable)
+            .env("PATH", env::join_paths([tools, system32])?),
+    )?;
+    let imports = std::str::from_utf8(&imports.stdout)?;
+    ensure!(
+        imports.contains("file format pei-x86-64"),
+        "Unexpected PE architecture"
+    );
+    Ok(imports
+        .lines()
+        .filter_map(|line| line.trim().strip_prefix("DLL Name:").map(str::trim))
+        .map(str::to_owned)
+        .collect())
 }
 
 fn git_path(canonical_root: &Path, subject: &Path) -> Result<String> {
@@ -209,6 +219,10 @@ fn source_build_recipe() -> String {
          `.INSTALL` and `.CHANGELOG` from the packages and omit the `usr`\n\
          hooks from UCRT packages. The `windows-standard-source-lock.json`\n\
          file identifies the matching Windows libraries and NVIDIA header sources.\n\n\
+         Verify and extract the four build-only UCRT64 packages from\n\
+         `windows-x64-cuda-llvm-input-lock.json` into the same private toolkit.\n\
+         Use the staged Clang for device-only Ada PTX compilation. Do not\n\
+         place the compiler or its libraries in the portable media payload.\n\n\
          Extract the `ffmpeg-source` archive to create `{FFMPEG_ROOT}`. From\n\
          its parent, apply the included patch with Git for Windows.\n\n\
          ```text\n\
@@ -338,6 +352,15 @@ fn corresponding_sources(
         SOURCE_LOCK,
     )?;
     fs::write(archive_root.join("windows-standard-input-lock.json"), LOCK)?;
+    fs::write(archive_root.join(cuda_llvm::LOCK_NAME), cuda_llvm::LOCK)?;
+    fs::copy(
+        work.join(cuda_llvm::RECEIPT),
+        archive_root.join(cuda_llvm::RECEIPT),
+    )?;
+    fs::copy(
+        work.join("profile/configure.txt"),
+        archive_root.join("windows-x64-ffmpeg-configure.txt"),
+    )?;
     fs::write(
         archive_root.join("BUILD-WINDOWS-X64-FFMPEG.md"),
         source_build_recipe(),
@@ -408,6 +431,7 @@ fn assemble(root: &Path, work: &Path, lock: &Value, app_source: &str) -> Result<
     unpack(&tar, &ffmpeg_source, work, FFMPEG_ROOT)?;
     let source_dir = work.join(FFMPEG_ROOT);
     let media_patch = prepare_nvenc_source(root, work, &source_dir)?;
+    let cuda_compiler = cuda_llvm::prepare(work, &kit, &tar, &system32)?;
     let configured = execute(
         compiler(&kit, &source_dir, &system32)?
             .arg(CONFIGURE)
@@ -439,7 +463,16 @@ fn assemble(root: &Path, work: &Path, lock: &Value, app_source: &str) -> Result<
         "Unexpected hosted portable font identity"
     );
     fs::copy(font, fonts.join("DejaVuSans.ttf"))?;
-    fs::write(output.join("configure.txt"), configured.stdout)?;
+    let configure_log = output.join("configure.txt");
+    fs::write(&configure_log, configured.stdout)?;
+    cuda_llvm::record_build(
+        work,
+        &source_dir,
+        &configure_log,
+        &bin.join("ffmpeg.exe"),
+        &system32,
+        cuda_compiler,
+    )?;
     let mut files = Vec::new();
     for group in [&bin, &fonts] {
         for path in fs::read_dir(group)? {

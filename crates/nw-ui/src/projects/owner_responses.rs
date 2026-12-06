@@ -374,64 +374,7 @@ impl WizApp {
                 return Ok(());
             }
             Phase::TrackExport(format) => {
-                use nw_domain::interchange::{
-                    BinaryTrackExport, MAX_BINARY_BYTES, OtioExport, decode_binary_document,
-                };
-                let (project, sequence, track, revision, range, digest, expected, document) =
-                    if format.is_binary() {
-                        let result: BinaryTrackExport =
-                            serde_json::from_value(result).map_err(|error| error.to_string())?;
-                        let raw = decode_binary_document(&result.document_base64, MAX_BINARY_BYTES)
-                            .map_err(|error| error.message)?;
-                        (
-                            result.project_id,
-                            result.sequence_id,
-                            result.track_id,
-                            result.revision,
-                            result.range,
-                            nw_domain::projects::hash(&raw),
-                            result.document_sha256,
-                            TrackDocument {
-                                document: result.document_base64,
-                                sources: result.sources,
-                            },
-                        )
-                    } else {
-                        let result: OtioExport =
-                            serde_json::from_value(result).map_err(|error| error.to_string())?;
-                        (
-                            result.project_id,
-                            result.sequence_id,
-                            result.track_id,
-                            result.revision,
-                            result.range,
-                            nw_domain::projects::hash(result.document.as_bytes()),
-                            result.document_sha256,
-                            TrackDocument {
-                                document: result.document,
-                                sources: result.sources,
-                            },
-                        )
-                    };
-                let group = self
-                    .projects
-                    .group
-                    .as_ref()
-                    .ok_or("No displayed sequence for the track export")?;
-                if project.as_str() != group.key.project
-                    || group.view.sequence.as_deref() != Some(sequence.as_str())
-                    || group.view.track.as_deref() != Some(track.as_str())
-                    || revision.to_string() != group.key.revision
-                    || range != group.view.range
-                    || digest != expected
-                {
-                    return Err(
-                        "Track document differs from the displayed revision, track, range or accepted digest"
-                            .into(),
-                    );
-                }
-                self.projects.track_documents.insert(format, document);
-                return Ok(());
+                return self.accept_project_track_export(format, request, result, receipt);
             }
             Phase::ExportReview => return self.accept_timeline_export(result, request),
             Phase::SourceAvailability => {

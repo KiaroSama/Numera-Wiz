@@ -272,6 +272,19 @@ pub(super) async fn journey(parent: &Path) -> Value {
                 )
                 .await;
             let mut changed = bytes.clone();
+            let object = nw_platform::files::source_object(&image).unwrap();
+            *changed.last_mut().unwrap() ^= 1;
+            std::fs::write(&image, &changed).unwrap();
+            assert_eq!(nw_platform::files::source_object(&image).unwrap(), object);
+            assert_eq!(std::fs::metadata(&image).unwrap().len(), bytes.len() as u64);
+            let rejected = cli
+                .raw(&Request::query(
+                    COMMAND,
+                    json!({"asset_id":id,"image_asset_id":registered,"output":stale_output}),
+                ))
+                .await;
+            assert_eq!(rejected["error"]["code"], "SOURCE_CHANGED", "{rejected}");
+            assert!(rejected["result"].is_null(), "{rejected}");
             changed.push(0);
             std::fs::write(&image, changed).unwrap();
             let rejected = cli

@@ -1,13 +1,75 @@
 //! Keep the reviewed Windows media object read-only until its native Job closes.
-use super::{SourceStamp, diagnostic_io_error, source_path};
-use nw_domain::{DomainError, Result};
-use std::{fs::OpenOptions, os::windows::fs::OpenOptionsExt, path::Path};
+use super::{DirectoryStamp, SourceStamp, diagnostic_io_error, source_path};
+use nw_domain::{DomainError, Result, records::FileIdentity};
+use std::{fs::OpenOptions, os::windows::fs::OpenOptionsExt, path::Path, sync::Arc};
+use tokio_util::sync::CancellationToken;
 use windows_sys::Win32::{
     Foundation::ERROR_SHARING_VIOLATION,
     Storage::FileSystem::{FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ},
 };
 
-pub struct PinnedMediaSource(SourceStamp);
+pub struct PinnedMediaSource {
+    stamp: SourceStamp,
+    caption: Option<Arc<PinnedCaptionPaths>>,
+}
+
+/// Exact ordinary names and read-only bytes used by the native caption filter.
+pub struct PinnedCaptionPaths {
+    directories: [DirectoryStamp; 3],
+    subtitle: SourceStamp,
+    font: SourceStamp,
+}
+
+impl PinnedCaptionPaths {
+    pub fn capture(directories: [DirectoryStamp; 3], subtitle: &Path, font: &Path) -> Result<Self> {
+        let [workspace, captions, fonts] = &directories;
+        if captions.path().parent() != Some(workspace.path())
+            || fonts.path().parent() != Some(captions.path())
+            || subtitle.parent() != Some(captions.path())
+            || font.parent() != Some(fonts.path())
+        {
+            return Err(DomainError::new(
+                "PATH_DENIED",
+                "Caption files must belong to their retained owned directories",
+            ));
+        }
+        let pins = Self {
+            subtitle: PinnedMediaSource::capture_resolved(subtitle)?.stamp,
+            font: PinnedMediaSource::capture_resolved(font)?.stamp,
+            directories,
+        };
+        pins.revalidate()?;
+        Ok(pins)
+    }
+
+    pub fn verify_bytes(
+        &self,
+        subtitle: &FileIdentity,
+        font: &FileIdentity,
+        maximum_bytes: u64,
+        cancel: &CancellationToken,
+    ) -> Result<()> {
+        self.revalidate()?;
+        for (stamp, expected) in [(&self.subtitle, subtitle), (&self.font, font)] {
+            let actual = stamp.identity_with_limit(cancel, maximum_bytes)?;
+            if actual.bytes != expected.bytes || actual.sha256 != expected.sha256 {
+                return Err(DomainError::new(
+                    "SOURCE_CHANGED",
+                    "The held caption dependency differs from the reviewed bytes",
+                ));
+            }
+        }
+        self.revalidate()
+    }
+
+    pub fn revalidate(&self) -> Result<()> {
+        for directory in &self.directories {
+            directory.revalidate()?;
+        }
+        self.subtitle.revalidate()?;
+        self.font.revalidate()
+    }
+}
 
 impl PinnedMediaSource {
     pub fn capture_resolved(path: &Path) -> Result<Self> {
@@ -36,11 +98,28 @@ impl PinnedMediaSource {
                     diagnostic_io_error("gpu_source.open", error)
                 }
             })?;
-        Ok(Self(SourceStamp::capture_open_resolved(path, file)?))
+        Ok(Self {
+            stamp: SourceStamp::capture_open_resolved(path, file)?,
+            caption: None,
+        })
     }
 
     pub fn stamp(&self) -> &SourceStamp {
-        &self.0
+        &self.stamp
+    }
+
+    pub fn with_caption(mut self, caption: Arc<PinnedCaptionPaths>) -> Result<Self> {
+        caption.revalidate()?;
+        self.caption = Some(caption);
+        Ok(self)
+    }
+
+    pub(crate) fn revalidate(&self) -> Result<()> {
+        self.stamp.revalidate()?;
+        if let Some(caption) = &self.caption {
+            caption.revalidate()?;
+        }
+        Ok(())
     }
 }
 
@@ -67,4 +146,46 @@ pub(super) fn exercise_sharing() {
     pinned.stamp().revalidate().unwrap();
     drop(pinned);
     std::fs::rename(&source, &renamed).unwrap();
+
+    let workspace = parent.join("owned-job");
+    let captions = workspace.join("caption-input");
+    let fonts = captions.join("fonts");
+    std::fs::create_dir_all(&fonts).unwrap();
+    let subtitle = captions.join("captions.srt");
+    let font = fonts.join("contained-font");
+    std::fs::write(&subtitle, b"fixed subtitle").unwrap();
+    std::fs::write(&font, b"fixed font").unwrap();
+    let lease = Arc::new(
+        PinnedCaptionPaths::capture(
+            [workspace, captions, fonts]
+                .map(|path| DirectoryStamp::capture_resolved(&path).unwrap()),
+            &subtitle,
+            &font,
+        )
+        .unwrap(),
+    );
+    let expected_subtitle = super::identity(&subtitle, &token).unwrap();
+    let expected_font = super::identity(&font, &token).unwrap();
+    lease
+        .verify_bytes(&expected_subtitle, &expected_font, 32, &token)
+        .unwrap();
+    let wrong_subtitle = FileIdentity {
+        sha256: nw_domain::projects::hash(b"other content!"),
+        ..expected_subtitle
+    };
+    let changed = lease
+        .verify_bytes(&wrong_subtitle, &expected_font, 32, &token)
+        .unwrap_err();
+    assert_eq!(changed.code, "SOURCE_CHANGED");
+    let native_input = PinnedMediaSource::capture_resolved(&renamed)
+        .unwrap()
+        .with_caption(lease.clone())
+        .unwrap();
+    drop(lease);
+    assert!(OpenOptions::new().write(true).open(&subtitle).is_err());
+    assert!(OpenOptions::new().write(true).open(&font).is_err());
+    native_input.revalidate().unwrap();
+    drop(native_input);
+    std::fs::rename(&subtitle, subtitle.with_extension("after-settlement")).unwrap();
+    std::fs::rename(&font, font.with_extension("after-settlement")).unwrap();
 }

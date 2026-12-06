@@ -53,7 +53,15 @@ impl Service {
             })?
             .id;
         let (revision, at) = (input.revision, input.at);
-        let data = self.timeline_frame_data(context, project, input, FrameOutput::Rgba, cancel)?;
+        let data = self.timeline_frame_data(
+            context,
+            project,
+            input,
+            FrameOutput::Rgba,
+            cancel,
+            #[cfg(test)]
+            || {},
+        )?;
         Ok(TimelineFrame {
             project_id: data.project_id,
             sequence_id: data.sequence_id,
@@ -73,8 +81,15 @@ impl Service {
         input: TimelineFrameInput,
         cancel: CancellationToken,
     ) -> Result<StillFile> {
-        let data =
-            self.timeline_frame_data(context, project.as_str(), input, FrameOutput::Png, cancel)?;
+        let data = self.timeline_frame_data(
+            context,
+            project.as_str(),
+            input,
+            FrameOutput::Png,
+            cancel,
+            #[cfg(test)]
+            || {},
+        )?;
         let encoded = data.encoded.expect("Encoded timeline frame");
         let range = encoded.observation.interval;
         let duration = range.end.checked_sub(range.start)?;
@@ -97,6 +112,26 @@ impl Service {
         })
     }
 
+    #[cfg(test)]
+    pub(in crate::runtime) fn timeline_frame_delivery_for_test(
+        &self,
+        context: &Context,
+        project: &str,
+        input: TimelineFrameInput,
+        cancel: CancellationToken,
+        after_delivery_lock: impl FnOnce(),
+    ) -> Result<()> {
+        self.timeline_frame_data(
+            context,
+            project,
+            input,
+            FrameOutput::Rgba,
+            cancel,
+            after_delivery_lock,
+        )
+        .map(|_| ())
+    }
+
     fn timeline_frame_data(
         &self,
         context: &Context,
@@ -104,6 +139,7 @@ impl Service {
         input: TimelineFrameInput,
         output: FrameOutput,
         cancel: CancellationToken,
+        #[cfg(test)] after_delivery_lock: impl FnOnce(),
     ) -> Result<TimelineFrameData> {
         let read = self.read_project(context, project, ObjectAction::Read)?;
         let capture = capture_mixed_frame(&read, &input.sequence_id, input.revision, input.at)?;
@@ -300,6 +336,8 @@ impl Service {
             )
         };
         let _guard = lock_media_mutation(&self.mutation, &cancel, || Ok(()))?;
+        #[cfg(test)]
+        after_delivery_lock();
         if cancel.is_cancelled() {
             return Err(DomainError::new(
                 "CANCELLED",

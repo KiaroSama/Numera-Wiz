@@ -50,6 +50,7 @@ credentials use `access tokens issue --for-access-profile operator --port 1578
 `access tokens revoke --token-id TOKEN_ID --json`; profile identity stays stable.
 Do not use internal `access.credentials.issue` as a credential-export shortcut.
 Named profiles cannot administer profiles, tokens or protected owner logs.
+For Claude Code on port 1578, follow the PowerShell launcher instructions in the packaged `docs/agents/README.md`.
 
 Finite media deadlines remain required for scoped callers. An explicit disabled
 deadline is protected-owner-only; never request it under an operating profile.

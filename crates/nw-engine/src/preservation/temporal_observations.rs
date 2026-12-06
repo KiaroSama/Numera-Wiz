@@ -355,6 +355,13 @@ pub(crate) async fn verify_avc_timing(
             deadline,
         )
         .await?;
+        let nvenc_layout = if encode.nvenc_profile()
+            == Some(nw_domain::avc_export::NvencProfile::H264NvencCqp18CudaTranspose)
+        {
+            nvenc_layout.map(NvencFrameLayout::transpose_square_pixels)
+        } else {
+            nvenc_layout
+        };
         let rendered = decoded_picture_clock(
             engine,
             path,

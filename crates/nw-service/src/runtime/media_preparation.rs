@@ -225,42 +225,11 @@ impl Service {
                 };
             }
             "subtitles.burn" => {
-                use nw_domain::subtitle_burn::{BurnInput, SubtitleInput, SubtitleSource};
-                let input: BurnInput = commands::parse(params)?;
-                let subtitle = match &input.subtitle {
-                    SubtitleInput::Embedded { stream_index } => SubtitleSource::Embedded {
-                        stream_index: *stream_index,
-                    },
-                    SubtitleInput::External { asset_id } => {
-                        let source: Asset = self
-                            .store
-                            .get(&named("asset", asset_id)?)?
-                            .ok_or_else(DomainError::object_not_found)?;
-                        self.object(context, &source.id, &source.creator)?;
-                        self.path(context, Path::new(&source.identity.path), false)?;
-                        SubtitleSource::External {
-                            source: Box::new(source),
-                        }
-                    }
-                };
-                let asset = input.asset_id.clone();
-                let output_path = input.output.clone();
-                return self.prepare_native_copy(
-                    context,
-                    &asset,
-                    &output_path,
-                    Default::default(),
-                    |engine, source, output| {
-                        engine.subtitle_burn_plan_at(
-                            source,
-                            output,
-                            input,
-                            subtitle,
-                            &context.principal,
-                            now,
-                        )
-                    },
-                );
+                let input: nw_domain::subtitle_burn::BurnInput = commands::parse(params)?;
+                if input.required_gpu().is_some() {
+                    return Err(nw_domain::avc_export::unavailable_gpu_route());
+                }
+                return self.compile_subtitle_burn(context, input, now);
             }
             "streams.add" => {
                 let input: nw_domain::track_append::AppendInput = commands::parse(params)?;
@@ -502,6 +471,49 @@ impl Service {
                 Ok(source)
             })
             .collect()
+    }
+
+    pub(super) fn compile_subtitle_burn(
+        &self,
+        context: &Context,
+        input: nw_domain::subtitle_burn::BurnInput,
+        now: u64,
+    ) -> Result<Plan> {
+        use nw_domain::subtitle_burn::{SubtitleInput, SubtitleSource};
+        let subtitle = match &input.subtitle {
+            SubtitleInput::Embedded { stream_index } => SubtitleSource::Embedded {
+                stream_index: *stream_index,
+            },
+            SubtitleInput::External { asset_id } => {
+                let source: Asset = self
+                    .store
+                    .get(&named("asset", asset_id)?)?
+                    .ok_or_else(DomainError::object_not_found)?;
+                self.object(context, &source.id, &source.creator)?;
+                self.path(context, Path::new(&source.identity.path), false)?;
+                SubtitleSource::External {
+                    source: Box::new(source),
+                }
+            }
+        };
+        let asset = input.asset_id.clone();
+        let output_path = input.output.clone();
+        self.prepare_native_copy(
+            context,
+            &asset,
+            &output_path,
+            Default::default(),
+            |engine, source, output| {
+                engine.subtitle_burn_plan_at(
+                    source,
+                    output,
+                    input,
+                    subtitle,
+                    &context.principal,
+                    now,
+                )
+            },
+        )
     }
 
     pub(super) fn prepare_native_copy(

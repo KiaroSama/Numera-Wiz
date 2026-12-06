@@ -102,7 +102,7 @@ impl Input {
     pub(super) fn revalidate_source(&self) -> Result<()> {
         #[cfg(target_arch = "x86_64")]
         if let Some(StandardInput::Frozen(source)) = &self.file {
-            source.stamp().revalidate()?;
+            source.revalidate()?;
         }
         Ok(())
     }
@@ -286,6 +286,7 @@ impl MediaProcessSession {
             &invocation.executable_sha256,
             &invocation.profile_id,
         ) || !reservation.matches_decode_graph(&invocation.args)
+            || !reservation.matches_cuda_transpose_graph(&invocation.args)
         {
             return abandon_before_run(
                 reservation,
@@ -358,7 +359,9 @@ impl MediaProcessSession {
         let input = input.map(|source| StandardInput::Frozen(Box::new(source)));
         // The reservation, held source, executable digest and reviewed device
         // were all checked in run_reserved_nvidia before reaching this path.
-        let observe = invocation.profile_id == crate::claims::NvidiaReservationIdentity::PROFILE_ID
+        let observe = (invocation.profile_id
+            == crate::claims::NvidiaReservationIdentity::PROFILE_ID
+            || reservation.requires_ada_device())
             && invocation
                 .args
                 .windows(2)

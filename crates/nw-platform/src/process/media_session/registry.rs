@@ -90,6 +90,7 @@ fn admit_preparation(
     let free = entries.slots.iter().position(Option::is_none);
     if next.is_none() || free.is_none() {
         drop(entries);
+        drop(preparation);
         let closed = ClosedSession::empty(id);
         let released =
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| charge.release(&closed)));
@@ -328,6 +329,27 @@ pub(super) fn foundation_cases() {
             self.0.store(0, Ordering::Release);
         }
     }
+    struct RejectedCharge {
+        charge: Arc<AtomicUsize>,
+        source: PathBuf,
+    }
+    impl SessionCharge for RejectedCharge {
+        fn mark_uncertain(&mut self) {
+            panic!("A rejected preparation has no pending lifetime");
+        }
+        fn release(self: Box<Self>, closed: &ClosedSession) {
+            assert!(registry().try_lock().is_ok());
+            assert!(!closed.child_spawned());
+            let observer = std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(&self.source)
+                .unwrap();
+            fs2::FileExt::try_lock_exclusive(&observer)
+                .expect("The rejected preparation must already have closed its inputs");
+            self.charge.store(0, Ordering::Release);
+        }
+    }
     struct Gate(Arc<AtomicBool>);
     impl Drop for Gate {
         fn drop(&mut self) {
@@ -460,13 +482,36 @@ pub(super) fn foundation_cases() {
     assert_eq!(status().admitted(), 2);
     assert_eq!(status().charged_bytes(), 50 * 1024 * 1024);
     let rejected_charge = Arc::new(AtomicUsize::new(1));
+    let rejected_source = root_path.join("rejected-custody-source");
+    std::fs::write(&rejected_source, b"x").unwrap();
+    let open_rejected_source = || {
+        std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&rejected_source)
+            .unwrap()
+    };
+    let locked_source = open_rejected_source();
+    fs2::FileExt::try_lock_exclusive(&locked_source).unwrap();
+    let [_, second] = inputs();
+    let rejected_first = ByteInput::new(
+        RelayInputId(0),
+        SourceStamp::capture_open_resolved(&rejected_source, locked_source).unwrap(),
+        1,
+        Sha256::digest(b"x").into(),
+    )
+    .unwrap();
+    assert!(fs2::FileExt::try_lock_exclusive(&open_rejected_source()).is_err());
     let rejected = admit(
         Preparation::Relays(
-            Box::new(inputs()),
+            Box::new([rejected_first, second]),
             DirectoryStamp::capture_resolved(&parent_path).unwrap(),
         ),
         SessionPolicy::byte_fixture(),
-        Box::new(TestCharge(rejected_charge.clone())),
+        Box::new(RejectedCharge {
+            charge: rejected_charge.clone(),
+            source: rejected_source,
+        }),
         CancellationToken::new(),
     );
     assert!(
@@ -475,11 +520,27 @@ pub(super) fn foundation_cases() {
     assert_eq!(rejected_charge.load(Ordering::Acquire), 0);
     assert_eq!(status().admitted(), 2);
     let (first, first_charge, first_gate) = owners.remove(0);
-    let first_cancel = first.shared.cancel.clone();
+    let first_shared = first.shared.clone();
+    let first_cancel = first_shared.cancel.clone();
     uncertain(first.shared.id);
     uncertain(first.shared.id);
     drop(first);
     assert!(first_cancel.is_cancelled());
+    let timed_out = &owners[0].0.shared;
+    first_shared.fail(error("CANCELLED", "Cancellation recorded during cleanup"));
+    first_shared.fail(error("PROCESS_TIMEOUT", "Late execution deadline"));
+    assert_eq!(first_shared.cause().code, "CANCELLED");
+    timed_out.fail(error(
+        "PROCESS_TIMEOUT",
+        "Execution deadline recorded first",
+    ));
+    timed_out.fail(error(
+        "CANCELLED",
+        "A worker observed cancellation afterward",
+    ));
+    assert_eq!(timed_out.cause().code, "PROCESS_TIMEOUT");
+    first_shared.fail(error("PROCESS_CAPTURE_FAILED", "Specific cleanup failure"));
+    assert_eq!(first_shared.cause().code, "PROCESS_CAPTURE_FAILED");
     assert_eq!(reconcile().unwrap(), 0);
     assert_eq!(first_charge.load(Ordering::Acquire), 2);
     assert_eq!(status().coordinator_threads(), 2);

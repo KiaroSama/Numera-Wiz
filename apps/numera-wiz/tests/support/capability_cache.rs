@@ -1,4 +1,4 @@
-//! Candidate-bound observations of the owner capability cache and one CPU review.
+//! Candidate-bound observations of the owner capability cache and software encode reviews.
 use super::Cli;
 use nw_domain::commands::Request;
 use serde_json::{Value, json};
@@ -14,6 +14,7 @@ mod hosted_fixture_receipt;
 
 const LOG_LIMIT: u64 = 2 * 1024 * 1024;
 const CPU_PLAN_REQUEST: &str = "hosted-f14-explicit-cpu-review";
+const AUTO_PLAN_REQUEST: &str = "hosted-default-auto-review";
 const SENTINELS: [&[u8]; 2] = [b"unrelated owner setting\n", b"unrelated external cache\n"];
 
 #[derive(serde::Deserialize)]
@@ -129,10 +130,10 @@ async fn loss_counters(cli: &Cli) -> [String; 3] {
         .map(|name| status[name].as_str().unwrap().to_owned())
 }
 
-fn completion(fields: &Value) -> bool {
+fn completion(fields: &Value, request_id: &str) -> bool {
     fields["message"] == "command.completed"
         && fields["command"] == "media.encode"
-        && fields["request_id"] == CPU_PLAN_REQUEST
+        && fields["request_id"] == request_id
         && fields["ok"] == true
 }
 
@@ -210,40 +211,43 @@ impl LogBoundary {
         assert!(codec(&argv, "mpeg4") && !gpu_preparation(&Value::Null, &argv));
         assert!(!output.exists());
 
-        // The completion marker follows this request's child preparations in
-        // the owner log. Reject evidence on queue loss or log replacement.
         let (software_probe_stages, observed_process_preparations) =
-            tokio::time::timeout(Duration::from_secs(5), async {
-                loop {
-                    let bytes = log(cli);
-                    let window = bytes.strip_prefix(self.prefix.as_slice()).unwrap();
-                    let mut prepared = 0;
-                    let mut software = 0;
-                    for line in window
-                        .split(|byte| *byte == b'\n')
-                        .filter(|line| !line.is_empty())
-                    {
-                        let row: Value = serde_json::from_slice(line).unwrap();
-                        let fields = &row["fields"];
-                        if completion(fields) {
-                            return (software, prepared);
-                        }
-                        if fields["message"] == "stage.prepared" {
-                            let args: Vec<String> =
-                                serde_json::from_str(fields["argv"].as_str().unwrap()).unwrap();
-                            assert!(!gpu_preparation(fields, &args));
-                            prepared += 1;
-                            software += usize::from(codec(&args, "ffv1"));
-                        }
-                    }
-                    tokio::time::sleep(Duration::from_millis(20)).await;
-                }
-            })
-            .await
-            .expect("Observe the CPU plan completion in the protected owner log");
+            self.observe_review(cli, CPU_PLAN_REQUEST).await;
         assert_eq!(software_probe_stages, 2);
         assert!(observed_process_preparations >= software_probe_stages);
-        assert_eq!(loss_counters(cli).await, self.loss_counters);
+
+        let auto_boundary = Self::begin(cli).await;
+        let auto_output = directory.join("default-auto-review.mp4");
+        let mut request = Request::query(
+            "media.encode",
+            json!({
+                "asset_id":asset, "output":auto_output,
+                "settings":{
+                    "video_stream":0, "codec":"mpeg4", "container":"mp4", "quantizer":4,
+                    "preset":"balanced", "audio":{"kind":"drop"}
+                }
+            }),
+        );
+        request.request_id = AUTO_PLAN_REQUEST.into();
+        let response = cli.raw(&request).await;
+        assert_eq!(response["ok"], true, "{response}");
+        assert!(response["receipt_id"].is_null());
+        let auto_plan = &response["result"];
+        assert!(auto_plan["avc_export"].get("compute").is_none());
+        assert!(auto_plan["nvidia_binding"].is_null());
+        for key in ["source_sha256", "ffmpeg", "ffprobe"] {
+            assert_eq!(auto_plan[key], plan[key]);
+        }
+        assert_eq!(
+            auto_plan["resolution"]["reasons"],
+            json!([
+                "Encode an original SDR picture using mpeg4 and the reviewed CPU preset. No equivalent GPU export route has been qualified for these settings."
+            ])
+        );
+        let argv: Vec<String> = serde_json::from_value(auto_plan["argv_template"].clone()).unwrap();
+        assert!(codec(&argv, "mpeg4") && !gpu_preparation(&Value::Null, &argv));
+        assert!(!auto_output.exists());
+        auto_boundary.observe_review(cli, AUTO_PLAN_REQUEST).await;
 
         let wrong_namespace = cli
             .raw(&Request::query(
@@ -263,6 +267,41 @@ impl LogBoundary {
             observed_process_preparations,
             rejected_namespace_code,
         }
+    }
+
+    async fn observe_review(&self, cli: &Cli, request_id: &str) -> (usize, usize) {
+        // The completion marker follows this request's child preparations in
+        // the owner log. Reject evidence on queue loss or log replacement.
+        let observed = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let bytes = log(cli);
+                let window = bytes.strip_prefix(self.prefix.as_slice()).unwrap();
+                let mut prepared = 0;
+                let mut software = 0;
+                for line in window
+                    .split(|byte| *byte == b'\n')
+                    .filter(|line| !line.is_empty())
+                {
+                    let row: Value = serde_json::from_slice(line).unwrap();
+                    let fields = &row["fields"];
+                    if completion(fields, request_id) {
+                        return (software, prepared);
+                    }
+                    if fields["message"] == "stage.prepared" {
+                        let args: Vec<String> =
+                            serde_json::from_str(fields["argv"].as_str().unwrap()).unwrap();
+                        assert!(!gpu_preparation(fields, &args));
+                        prepared += 1;
+                        software += usize::from(codec(&args, "ffv1"));
+                    }
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("Observe the encode review completion in the protected owner log");
+        assert_eq!(loss_counters(cli).await, self.loss_counters);
+        observed
     }
 }
 

@@ -31,6 +31,8 @@ impl Service {
             },
             FrameOutput::Statistics,
             cancel,
+            #[cfg(test)]
+            || {},
         )?;
         let unavailable = || {
             DomainError::new(
@@ -80,6 +82,8 @@ impl Service {
             },
             FrameOutput::Scope(input.kind),
             cancel,
+            #[cfg(test)]
+            || {},
         )?;
         let encoded = data.encoded.ok_or_else(|| {
             DomainError::new("FRAME_UNAVAILABLE", "Signal scope metadata is missing")

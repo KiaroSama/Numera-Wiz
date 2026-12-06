@@ -25,6 +25,7 @@ pub(super) fn project_command(command: &str) -> bool {
             nw_domain::projects::gap_navigation::COMMAND
                 | nw_domain::projects::frame_match::COMMAND
                 | "media.preview_frame"
+                | "interchange.aaf.export"
                 | nw_domain::preview::PROGRAM_SEGMENT_COMMAND
         )
 }
@@ -179,7 +180,7 @@ impl BrowserProjects<'_> {
             );
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
-        assert_eq!(self.observed("jobs.list").await.code, "OK");
+        assert_eq!(shared::Driver::observed(self, "jobs.list").await.code, "OK");
         let location = driver(
             self.client,
             self.base,
@@ -348,7 +349,7 @@ impl shared::Driver for BrowserProjects<'_> {
         self.painted().await;
     }
     async fn scroll_inspector(&mut self, delta: i32) {
-        assert!(matches!(delta, -900 | 900));
+        assert!(matches!(delta, -900 | -400 | 400 | 900));
         self.scroll_viewport((1320, 743), delta).await;
     }
     async fn key(&mut self, key: shared::Key) {
@@ -573,19 +574,21 @@ impl shared::Driver for BrowserProjects<'_> {
     async fn loaded_after_redo(&mut self, edit: &shared::Observation, clip: &str) {
         self.wait_for_project_load(8, Some((edit, clip))).await;
     }
-    async fn no_cleanup_submission(&mut self) {
+    async fn no_cleanup_submission(&mut self, barrier: &shared::Observation) {
+        let observed = self.fixture.observed_reports.lock().await;
+        observed.assert_project_evidence_complete();
         assert!(
-            !self
-                .fixture
-                .observed_reports
-                .lock()
-                .await
+            !observed
                 .iter()
-                .any(|response| matches!(
-                    response.command_id.as_str(),
-                    "jobs.submit" | "batches.submit"
-                )),
-            "Projects input dispatched a hidden Cleanup submission"
+                .any(|response| response.request_id == barrier.request_id),
+            "The proof must consume the later browser wire response before the absence check"
+        );
+        assert!(
+            !observed.iter().any(|response| matches!(
+                response.command_id.as_str(),
+                "jobs.submit" | "batches.submit"
+            )),
+            "The shortcut dispatched a hidden Cleanup submission"
         );
     }
     async fn request(&mut self, request: Request, external: bool) -> Response {

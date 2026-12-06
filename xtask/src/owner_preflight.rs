@@ -338,6 +338,8 @@ pub(crate) fn self_check() -> Result<()> {
     packaged_nvdec::self_check()?;
     required_rejection::self_check()?;
     nvdec_preparation::self_check()?;
+    crate::owner_case_inputs::caption_parity::self_check()?;
+    crate::owner_case_inputs::cuda_filter::self_check()?;
     qualification_plan::self_check()?;
     check_native_nvidia_closure()?;
     check_case_inputs()

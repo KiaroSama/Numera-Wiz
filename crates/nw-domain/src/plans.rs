@@ -167,12 +167,10 @@ pub fn validate_requirements(plan: &Plan) -> Result<&RequiredRights> {
         }
     }
     if let Some(binding) = &plan.nvidia_binding {
-        let requested = plan
-            .avc_export
-            .as_ref()
-            .and_then(crate::avc_export::Encode::required_gpu)
+        let (device, _) = plan
+            .required_nvidia_encode()
             .ok_or_else(|| invalid("Only a required NVIDIA route can bind a GPU device"))?;
-        binding.validate_for(requested)?;
+        binding.validate_for(device)?;
     }
     if let Some(encode) = &plan.avc_export {
         encode.validate()?;
@@ -241,8 +239,7 @@ pub fn validate_requirements(plan: &Plan) -> Result<&RequiredRights> {
         }
     }
     if let Some(burn) = &plan.subtitle_burn {
-        burn.color.validate()?;
-        burn.audio.validate()?;
+        burn.validate_profile()?;
         if plan.resolution.action != crate::mux::CleanAction::Remux
             || !plan.added_tracks.is_empty()
             || !plan.audio_normalization.is_empty()
