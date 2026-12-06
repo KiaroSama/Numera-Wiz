@@ -230,8 +230,12 @@ impl Service {
         let service = self.clone();
         let late = required_nvidia
             .then(|| Arc::new(nw_platform::process::NvidiaLateSettlement::default()));
+        let mut reviewed_plan_sha256 = None;
         let outcome = match self.start_legacy_with_read_retry(&id, &token).await {
             Ok(Some(job)) => {
+                if late.is_some() {
+                    reviewed_plan_sha256 = Some(job.plan.hash.clone());
+                }
                 let observer_service = service.clone();
                 let observer_id = id.clone();
                 let observer: Observer = Arc::new(move |event| {
@@ -282,7 +286,13 @@ impl Service {
             Err(LegacyStartFailure::Rejected(error)) => Err(error),
         };
         if service
-            .finish_legacy_outcome(id, required_nvidia, outcome, pending, late.as_deref())
+            .finish_legacy_outcome(
+                id,
+                required_nvidia,
+                outcome,
+                pending,
+                late.zip(reviewed_plan_sha256),
+            )
             .await
         {
             DispatchOutcome::Quarantined
@@ -296,27 +306,35 @@ impl Service {
         required_nvidia: bool,
         mut outcome: Result<()>,
         pending: Pending,
-        late: Option<&nw_platform::process::NvidiaLateSettlement>,
+        late: Option<(Arc<nw_platform::process::NvidiaLateSettlement>, String)>,
     ) -> bool {
         let mut recovered = false;
-        if let Some(late) = late
+        if let Some((late, plan_sha256)) = late
+            && required_nvidia
             && outcome
                 .as_ref()
                 .is_err_and(|error| error.code == "SESSION_SETTLEMENT_UNCERTAIN")
             && late.has_retained()
             && self.hold_late_nvidia_quarantine().await
         {
-            let failure = match late.wait().await {
-                Ok(true) => Some(DomainError::new(
-                    "PROCESS_FAILED",
-                    "NVIDIA execution failed before late process settlement was confirmed",
-                )),
-                Err(error) if error.code == "GPU_MARKER_CLEANUP_FAILED" => Some(error),
-                Ok(false) | Err(_) => None,
-            };
-            if let Some(error) = failure {
+            if let Some(error) = late_nvidia_failure(late.wait().await) {
                 recovered = true;
                 outcome = Err(error);
+            } else {
+                let service = self.clone();
+                let cause = outcome.err().expect("Matched uncertain native outcome");
+                tokio::spawn(async move {
+                    service
+                        .finish_expired_nvidia(
+                            id,
+                            plan_sha256,
+                            cause,
+                            pending,
+                            late.wait_for_retained_outcome(),
+                        )
+                        .await;
+                });
+                return false;
             }
         }
         let uncertain = outcome
@@ -337,6 +355,70 @@ impl Service {
         }
         uncertain
     }
+    async fn finish_expired_nvidia(
+        self: &Arc<Self>,
+        id: String,
+        plan_sha256: String,
+        original: DomainError,
+        pending: Pending,
+        proof: impl std::future::Future<Output = Result<bool>>,
+    ) {
+        let owner = self.clone();
+        let (job_id, reviewed, uncertain) = (id.clone(), plan_sha256.clone(), original.clone());
+        let retained = tokio::task::spawn_blocking(move || -> Result<()> {
+            let _mutation = owner.mutation.lock().map_err(|_| lock_error())?;
+            owner.store.update_job(&job_id, |job| {
+                if job.id != job_id
+                    || job.plan.hash != reviewed
+                    || !matches!(job.state, JobState::Running | JobState::Verifying)
+                    || job.artifact.is_some()
+                    || job.native_nvidia_closure.is_some()
+                {
+                    return Err(DomainError::new(
+                        "INVALID_RECORD",
+                        "Retained NVIDIA job no longer matches its exact admitted attempt",
+                    ));
+                }
+                job.error = Some(uncertain);
+                Ok(())
+            })?;
+            Ok(())
+        })
+        .await;
+        if !matches!(retained, Ok(Ok(()))) {
+            self.quarantine_execution_async().await;
+            return;
+        }
+
+        // Keep the provisional error nonterminal until native proof settles.
+        // Cold recovery still sees the uncertainty if this owner exits first.
+        let Some(failure) = late_nvidia_failure(proof.await) else {
+            self.quarantine_execution_async().await;
+            self.finish_joined_legacy(id, true, Err(original), true, pending, false)
+                .await;
+            return;
+        };
+        let settled = self
+            .finish_joined_legacy(id.clone(), true, Err(failure.clone()), false, pending, true)
+            .await;
+        let owner = self.clone();
+        let readback = tokio::task::spawn_blocking(move || {
+            owner.store.inspect_job(&id).is_ok_and(|job| {
+                job.id == id
+                    && job.plan.hash == plan_sha256
+                    && job.state == JobState::Failed
+                    && same_late_error(job.error.as_ref(), &failure)
+                    && job.artifact.is_none()
+            })
+        })
+        .await;
+        if settled && matches!(readback, Ok(true)) && self.release_late_nvidia_quarantine().await {
+            self.request_dispatch_recovery();
+        } else {
+            self.quarantine_execution_async().await;
+        }
+    }
+
     pub(super) fn cancel_revoked(&self) -> Result<()> {
         let tokens = self
             .cancellations
@@ -381,6 +463,26 @@ impl Service {
     }
 }
 
+fn same_late_error(actual: Option<&DomainError>, expected: &DomainError) -> bool {
+    actual.is_some_and(|error| {
+        error.code == expected.code
+            && error.message == expected.message
+            && error.field == expected.field
+            && error.retryable == expected.retryable
+    })
+}
+
+fn late_nvidia_failure(proof: Result<bool>) -> Option<DomainError> {
+    match proof {
+        Ok(true) => Some(DomainError::new(
+            "PROCESS_FAILED",
+            "NVIDIA execution failed before late process settlement was confirmed",
+        )),
+        Err(error) if error.code == "GPU_MARKER_CLEANUP_FAILED" => Some(error),
+        Ok(false) | Err(_) => None,
+    }
+}
+
 #[cfg(test)]
 pub(super) async fn exercise_process_quarantine() {
     for (phase, code, state, uncertain) in [
@@ -395,6 +497,12 @@ pub(super) async fn exercise_process_quarantine() {
             "PROCESS_CAPTURE_FAILED",
             JobState::Publishing,
             true,
+        ),
+        (
+            JobState::Running,
+            "SESSION_SETTLEMENT_UNCERTAIN",
+            JobState::Failed,
+            false,
         ),
         (JobState::Running, "PROCESS_FAILED", JobState::Failed, false),
         (JobState::Running, "CANCELLED", JobState::Cancelled, false),
@@ -433,17 +541,56 @@ pub(super) async fn exercise_process_quarantine() {
         let permit = service.heavy.clone().acquire_owned().await.unwrap();
         service.pending.fetch_add(1, Ordering::AcqRel);
         // Supply typed outcomes to the actual worker settlement without launching a process.
-        let failure =
+        let mut failure =
             DomainError::new(code, "Exact retained Legacy process fixture").field("outcome");
-        let joined = service
-            .finish_legacy_outcome(
-                id.clone(),
-                false,
-                Err(failure.clone()),
-                Pending(service.pending.clone()),
-                None,
-            )
-            .await;
+        let joined = if code == "SESSION_SETTLEMENT_UNCERTAIN" {
+            assert!(service.hold_late_nvidia_quarantine().await);
+            let (prove, proof) = tokio::sync::oneshot::channel();
+            let owner = service.clone();
+            let job_id = id.clone();
+            let original = failure.clone();
+            let reviewed_plan = record.plan.hash.clone();
+            let deferred = tokio::spawn(async move {
+                owner
+                    .finish_expired_nvidia(
+                        job_id,
+                        reviewed_plan,
+                        original,
+                        Pending(owner.pending.clone()),
+                        async { proof.await.unwrap() },
+                    )
+                    .await
+            });
+            tokio::time::timeout(Duration::from_secs(5), async {
+                loop {
+                    let provisional = service.store.inspect_job(&id).unwrap();
+                    assert_eq!(provisional.state, JobState::Running);
+                    if same_late_error(provisional.error.as_ref(), &failure) {
+                        assert!(provisional.artifact.is_none());
+                        break;
+                    }
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .unwrap();
+            assert!(service.execution_quarantined.load(Ordering::Acquire));
+            assert!(!service.heavy.is_closed());
+            prove.send(Ok(true)).unwrap();
+            deferred.await.unwrap();
+            failure = late_nvidia_failure(Ok(true)).unwrap();
+            false
+        } else {
+            service
+                .finish_legacy_outcome(
+                    id.clone(),
+                    false,
+                    Err(failure.clone()),
+                    Pending(service.pending.clone()),
+                    None,
+                )
+                .await
+        };
         assert_eq!(joined, uncertain);
         if joined {
             permit.forget();
@@ -452,6 +599,15 @@ pub(super) async fn exercise_process_quarantine() {
         }
         assert_legacy_process_custody(&service, &id, &state, &failure, uncertain).await;
         assert_eq!(std::fs::read(&output).unwrap(), bytes);
+        if code == "SESSION_SETTLEMENT_UNCERTAIN" {
+            tokio::time::timeout(Duration::from_secs(5), async {
+                while service.dispatch_recovery_active() || Arc::strong_count(&service) != 1 {
+                    tokio::time::sleep(Duration::from_millis(1)).await;
+                }
+            })
+            .await
+            .unwrap();
+        }
         drop(service);
 
         let reopened = Service::open(root.path().join("data"), None).await.unwrap();

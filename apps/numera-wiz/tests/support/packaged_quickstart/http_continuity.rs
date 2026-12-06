@@ -1,9 +1,11 @@
 //! Prove actual packaged cancellation and durable response-loss continuity.
+#[path = "http_continuity_hold.rs"]
+mod http_continuity_hold;
 use super::scoped_http::{COMMAND_URL, ScopedHttp};
 use super::{
     FIXTURE_SHA256, LocalApp, Peer, call, digest, env_path, file_identity, result, string, text,
 };
-use anyhow::{Context as _, Result, anyhow, ensure};
+use anyhow::{Context as _, Result, ensure};
 use axum::{
     Router,
     body::{Body, Bytes},
@@ -15,6 +17,7 @@ use base64::{
     Engine as _,
     engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
 };
+use http_continuity_hold::EncoderHold;
 use nw_domain::commands::{self, Request};
 use nw_platform::security;
 use serde_json::{Value, json};
@@ -183,6 +186,7 @@ async fn cancel_running(
         "slow",
     )
     .await?;
+    let mut encoder = EncoderHold::start(app, scope, &plan, source, output).await?;
     let submit = call(peer, "jobs.submit",
         json!({"plan_id":plan["id"],"plan_hash":plan["hash"]}),
         json!({"request_id":"continuity-submit-active","replay_scope":scope,"idempotency_key":"continuity-submit-active"})).await?;
@@ -192,6 +196,7 @@ async fn cancel_running(
     );
     let accepted = string(&submit, "receipt_id")?;
     let id = string(&submit["result"], "job_id")?;
+    encoder.stopped().await?;
     let before = observe_job(peer, id, &plan, "running").await?;
     let stop = durable(
         "jobs.cancel",
@@ -216,6 +221,7 @@ async fn cancel_running(
         accepted != stopped,
         "Submission and cancellation receipts are distinct"
     );
+    encoder.release().await?;
     let terminal = observe_job(peer, id, &plan, "cancelled").await?;
     let cli = app.typed(&["jobs", "inspect", id], true).await?;
     ensure!(
@@ -241,6 +247,7 @@ async fn cancel_running(
         json!({"job_id":id,"plan_id":plan["id"],"plan_hash":plan["hash"],
         "accept_receipt":accepted,"state_before_cancel":before["state"],
         "cancel_receipt":stopped,"state_after_cancel":terminal["state"],
+        "exact_reviewed_encoder_was_held":true,
         "artifact_denial":unavailable["error"]["code"],"output_absent":true,
         "fixture":file_identity(source)?,
         "reviewed_helpers":{"ffmpeg":plan["ffmpeg"],"ffprobe":plan["ffprobe"]}}),

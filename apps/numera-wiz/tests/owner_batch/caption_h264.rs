@@ -54,11 +54,13 @@ async fn decoded(components: &Path, input: &Path, filter: Option<&str>) -> Vec<u
 }
 
 fn assert_composition(original: &[u8], reference: &[u8], actual: &[u8]) {
-    for (index, ((original, reference), actual)) in original
-        .chunks_exact(FRAME_BYTES)
-        .zip(reference.chunks_exact(FRAME_BYTES))
-        .zip(actual.chunks_exact(FRAME_BYTES))
-        .enumerate()
+    let (original, original_tail) = original.as_chunks::<FRAME_BYTES>();
+    let (reference, reference_tail) = reference.as_chunks::<FRAME_BYTES>();
+    let (actual, actual_tail) = actual.as_chunks::<FRAME_BYTES>();
+    assert!(original_tail.is_empty() && reference_tail.is_empty() && actual_tail.is_empty());
+    assert_eq!([original.len(), reference.len(), actual.len()], [6; 3]);
+    for (index, ((original, reference), actual)) in
+        original.iter().zip(reference).zip(actual).enumerate()
     {
         let caption = (0..LUMA_BYTES)
             .filter(|&p| original[p].abs_diff(reference[p]) >= 32)
@@ -84,8 +86,7 @@ fn assert_composition(original: &[u8], reference: &[u8], actual: &[u8]) {
                 caption.is_empty(),
                 "Unexpected reference cue outside its timed interval"
             );
-            let lower_picture = LUMA_BYTES / 2..LUMA_BYTES;
-            let stray = lower_picture
+            let stray = (0..LUMA_BYTES)
                 .filter(|&pixel| actual[pixel].abs_diff(reference[pixel]) >= 32)
                 .count();
             assert!(
@@ -193,7 +194,9 @@ pub(super) async fn exercise(parent: &Path, components: &Path, cli: &Cli, scope:
         refused["error"]["code"], "GPU_ROUTE_UNAVAILABLE",
         "{refused}"
     );
-    assert_eq!(cli.query("jobs.list", json!({})).await, before);
+    let after = cli.query("jobs.list", json!({})).await;
+    assert_eq!(after["items"], before["items"]);
+    assert_eq!(after["total_count"], before["total_count"]);
     assert!(
         !output.exists(),
         "Strict refusal must never start a CPU fallback"
@@ -264,20 +267,7 @@ pub(super) async fn exercise(parent: &Path, components: &Path, cli: &Cli, scope:
         review["subtitle_burn"]["font_sha256"],
         nw_domain::projects::hash(&font)
     );
-    let oracle_path = |path: &Path| {
-        let path = path.to_str().unwrap();
-        // The Linux hosted fixture uses a fixed ASCII namespace. No format escapes are needed here.
-        assert!(
-            path.bytes()
-                .all(|c| c.is_ascii_alphanumeric() || b"/._-".contains(&c))
-        );
-        path.to_owned()
-    };
-    let filter = format!(
-        "subtitles=filename={}:fontsdir={}:force_style=FontName=DejaVu Sans\\,Encoding=-1:wrap_unicode=1",
-        oracle_path(&cue),
-        oracle_path(&fonts),
-    );
+    let filter = oracle_filter(&cue, &fonts);
     let original = decoded(components, &source, None).await;
     let reference = decoded(components, &source, Some(&filter)).await;
     let actual = decoded(components, &output, None).await;

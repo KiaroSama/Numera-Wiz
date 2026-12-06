@@ -16,17 +16,17 @@ pub(super) enum Control {
     Main10,
 }
 
-async fn check_clock(
+pub(super) async fn check_clock(
     ffprobe: &Path,
     input: &Path,
     case: &Case,
     expected_profile: HevcProfile,
-) -> Result<()> {
+) -> Result<Value> {
     let decoder = case.cpu_decoder;
     let args = [
-        "-v", "error", "-threads", "1", "-c:v", decoder, "-show_streams", "-show_frames",
+        "-v", "error", "-threads", "1", "-c:v", decoder, "-show_streams", "-show_frames", "-show_format",
         "-show_entries",
-        "stream=codec_name,codec_type,profile,time_base,field_order,sample_aspect_ratio,width,height,pix_fmt,color_range,color_space,color_transfer,color_primaries:frame=pts,interlaced_frame,width,height,pix_fmt,color_range,color_space,color_transfer,color_primaries",
+        "format=format_name:stream=codec_name,codec_type,profile,time_base,field_order,sample_aspect_ratio,width,height,pix_fmt,color_range,color_space,color_transfer,color_primaries:frame=pts,interlaced_frame,width,height,pix_fmt,color_range,color_space,color_transfer,color_primaries",
         "-of", "json", "-i", path_text(input)?,
     ].map(str::to_owned);
     let probe: Value = serde_json::from_slice(&run(ffprobe, &args, 15, 16 * 1024).await?)?;
@@ -49,7 +49,10 @@ async fn check_clock(
                 .all(|name| picture[name] == "bt709")
     };
     ensure!(
-        stream["codec_name"] == decoder
+        probe["format"]["format_name"]
+            .as_str()
+            .is_some_and(|formats| formats.split(',').any(|name| name == "matroska"))
+            && stream["codec_name"] == decoder
             && stream["codec_type"] == "video"
             && stream["time_base"] == "1/1000"
             && stream["sample_aspect_ratio"] == "1:1"
@@ -65,7 +68,7 @@ async fn check_clock(
             }),
         "The HEVC CPU control changed the admitted picture layout or exact presentation clock"
     );
-    Ok(())
+    Ok(stream.clone())
 }
 
 pub(super) fn reflected_planar(reference: &[u8], case: &Case) -> Result<Vec<u8>> {

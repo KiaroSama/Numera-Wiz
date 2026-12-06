@@ -70,6 +70,7 @@ pub(crate) fn expose_prefix(lease: &RootLease, authority: &Authority) -> Result<
         let identity = files::source_object(&directory.join(&entry.name))?;
         held.remove_activation(&entry.name, &identity, &entry.sha256)?;
     }
+    held.flush_activation_removals()?;
     let selected = lease.selection()?;
     if selected.activation_id.as_deref()
         != Some(authority.record.plan.source_activation_id.as_str())

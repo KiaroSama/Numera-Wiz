@@ -12,6 +12,7 @@ use nw_domain::{
 };
 
 mod adjustment;
+mod verified_quality;
 
 pub(super) struct AvcUi {
     picture: Option<u32>,
@@ -37,6 +38,7 @@ pub(super) struct AvcUi {
 enum ComputeChoice {
     Auto,
     CpuOnly,
+    VerifiedCpu,
     RequireNvidia,
 }
 
@@ -113,6 +115,7 @@ impl WizApp {
                     for (choice, label) in [
                         (ComputeChoice::Auto, "Automatic"),
                         (ComputeChoice::CpuOnly, "CPU only"),
+                        (ComputeChoice::VerifiedCpu, "Verified CPU mirror"),
                         (ComputeChoice::RequireNvidia, "Require NVIDIA"),
                     ] {
                         changed |= ui
@@ -121,7 +124,8 @@ impl WizApp {
                     }
                 });
                 let nvidia = self.avc_export.compute == ComputeChoice::RequireNvidia;
-                if !nvidia {
+                let verified = self.avc_export.compute == ComputeChoice::VerifiedCpu;
+                if !nvidia && !verified {
                     ui.horizontal_wrapped(|ui| {
                         changed |= ui
                             .radio_value(&mut self.avc_export.codec, VideoCodec::H264, "H.264")
@@ -154,6 +158,11 @@ impl WizApp {
                                 .changed();
                         }
                     });
+                if verified {
+                    let h264 = pictures.iter().any(|picture| picture.index == *chosen && picture.codec == "h264");
+                    review = verified_quality::review_button(ui, h264 && container == Some(Container::Matroska));
+                    return;
+                }
                 if nvidia {
                     use NvidiaProfileChoice::{Av1Main, Av1Main10, Fixed};
                     ui.horizontal_wrapped(|ui| {
@@ -223,6 +232,8 @@ impl WizApp {
                     ui.small(match self.avc_export.nvidia_profile {
                         Fixed(NvencProfile::H264NvencCqp18CudaTranspose) =>
                             "Requires Windows x64 with NVIDIA compute capability 8.9. Select a 192×128 progressive H.264 High Matroska source at 24 fps and a new .mkv destination.",
+                        Fixed(NvencProfile::HevcMainNvencCqp18) =>
+                            "Requires Windows x64 and NVIDIA compute capability 8.9. Select a progressive SDR square-pixel H.264 source and a new .mkv destination.",
                         Fixed(NvencProfile::HevcMain10NvencCqp18) =>
                             "Select an SDR HEVC Main 10 Matroska source and a new .mkv destination.",
                         Fixed(_) => "Select an SDR H.264 source and a new .mkv destination.",
@@ -394,6 +405,14 @@ impl WizApp {
         selected_nvidia: Option<(NvidiaDeviceId, NvencProfile)>,
         ctx: &egui::Context,
     ) {
+        if self.avc_export.compute == ComputeChoice::VerifiedCpu {
+            let settings = verified_quality::settings(
+                self.avc_export.picture.expect("Registered picture stream"),
+                container,
+            );
+            self.request_encode_review(source, settings, ctx);
+            return;
+        }
         if selected_nvidia.is_none()
             && let Some(error) = self.avc_export.color_errors.iter().flatten().next()
         {
@@ -424,7 +443,7 @@ impl WizApp {
             compute: match self.avc_export.compute {
                 ComputeChoice::Auto => None,
                 ComputeChoice::CpuOnly => Some(ComputePolicy::CpuOnly {}),
-                ComputeChoice::RequireNvidia => None,
+                ComputeChoice::RequireNvidia | ComputeChoice::VerifiedCpu => None,
             },
         };
         if let Some((device, profile)) = selected_nvidia {
@@ -455,6 +474,10 @@ impl WizApp {
                 ..settings
             };
         }
+        self.request_encode_review(source, settings, ctx);
+    }
+
+    fn request_encode_review(&mut self, source: &Asset, settings: Encode, ctx: &egui::Context) {
         let request = EncodeInput {
             asset_id: source.id.clone(),
             output: self.output.clone(),
@@ -682,102 +705,6 @@ fn dimension(
 }
 
 #[cfg(test)]
-pub(super) fn exercise_exact_color_review(
-    app: &mut WizApp,
-    port: &crate::root_test_cases::Port,
-    ctx: &egui::Context,
-    source: &Asset,
-) {
-    use PictureAdjustment::{Brightness, Contrast, Gamma, Saturation};
-    use nw_domain::time::Rational;
-    use serde_json::json;
-
-    let parse = adjustment::parse;
-    assert_eq!(
-        parse("0.0625", Brightness).unwrap(),
-        parse("1/16", Brightness).unwrap()
-    );
-    assert_eq!(
-        parse("6.25e-2", Brightness).unwrap(),
-        parse("1/16", Brightness).unwrap()
-    );
-    assert_eq!(
-        parse(" −1/16 ", Brightness).unwrap(),
-        Some(Rational::new(-1, 16).unwrap())
-    );
-    for (text, field) in [
-        ("1/0", Brightness),
-        ("4/1", Contrast),
-        ("-1/3", Saturation),
-        ("1/100", Gamma),
-    ] {
-        assert!(parse(text, field).is_err());
-    }
-    assert_eq!(parse("", Gamma).unwrap(), None);
-    assert_eq!(parse("0", Brightness).unwrap(), Some(Rational::ZERO));
-    let threshold = "9223372036854775807/9223372036854775806";
-    assert!(parse(threshold, Brightness).is_err());
-
-    app.select_asset(source, ctx);
-    let original_output = std::mem::replace(&mut app.output, "/controller-unit/exact.mkv".into());
-    let original_controls = std::mem::take(&mut app.avc_export);
-    app.avc_export.picture = Some(2);
-    app.avc_export.picture_transform = Some(PictureTransform {
-        look: Some(PictureLook {
-            brightness: parse("1/16", Brightness).unwrap(),
-            contrast: parse("9/8", Contrast).unwrap(),
-            saturation: parse("1/3", Saturation).unwrap(),
-            gamma: parse("11/7", Gamma).unwrap(),
-            ..PictureLook::default()
-        }),
-        ..PictureTransform::default()
-    });
-    app.avc_export.color_errors[Brightness as usize] = parse("1/0", Brightness).err();
-    app.review_video_encode(source, Container::Matroska, None, ctx);
-    assert!(app.request_idle());
-    assert!(
-        app.error
-            .as_deref()
-            .is_some_and(|error| error.contains("Brightness"))
-    );
-    app.avc_export.color_errors[Brightness as usize] = None;
-    app.review_video_encode(source, Container::Matroska, None, ctx);
-    let request = port.complete(json!({}));
-    assert_eq!(request.command.id, "media.encode");
-    let look = &request.params["settings"]["picture"]["look"];
-    assert_eq!(look["brightness"], json!({"num": "1", "den": "16"}));
-    assert_eq!(look["contrast"], json!({"num": "9", "den": "8"}));
-    assert_eq!(look["saturation"], json!({"num": "1", "den": "3"}));
-    assert_eq!(look["gamma"], json!({"num": "11", "den": "7"}));
-    let input: EncodeInput = serde_json::from_value(request.params).unwrap();
-    input.settings.validate().unwrap();
-    app.receive(ctx);
-    app.avc_export.picture = Some(0);
-    app.avc_export.nvidia_mirror = true;
-    let device = NvidiaDeviceId::parse("GPU-8932f937-d72c-4106-c12f-20bd9faed9f6").unwrap();
-    app.review_video_encode(
-        source,
-        Container::Matroska,
-        Some((device, NvencProfile::H264NvencCqp18CudaTranspose)),
-        ctx,
-    );
-    let request = port.complete(json!({}));
-    assert_eq!(request.command.id, "media.encode");
-    let wire = &request.params["settings"];
-    assert_eq!(wire["compute"]["stages"], json!(["filter", "encode"]));
-    assert_eq!(
-        wire["compute"]["profile"],
-        "h264_nvenc_cqp18_cuda_transpose"
-    );
-    assert_eq!(wire["picture"]["rotation"], "clockwise");
-    assert_eq!(wire["picture"]["flip_horizontal"], false);
-    serde_json::from_value::<EncodeInput>(request.params)
-        .unwrap()
-        .settings
-        .validate()
-        .unwrap();
-    app.receive(ctx);
-    app.error = None;
-    app.output = original_output;
-    app.avc_export = original_controls;
-}
+mod review_fixture;
+#[cfg(test)]
+pub(super) use review_fixture::exercise_exact_color_review;

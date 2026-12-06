@@ -22,10 +22,9 @@ pub(super) fn run(root: &Path) -> Result<()> {
         "The producer dropped source obligations"
     );
 
-    let commands = [
-        "C:filmcraft:timeline.toggleTargetV1",
-        "C:filmcraft:timeline.toggleTargetV8",
-    ];
+    specialized_evidence_policy(&requirements, entries)?;
+
+    let commands = ["C:filmcraft:clip.rename", "C:filmcraft:clip.enable"];
     let mut selected = BTreeMap::new();
     for obligation in commands {
         selected.insert(obligation.to_owned(), requirements[obligation].clone());
@@ -41,7 +40,7 @@ pub(super) fn run(root: &Path) -> Result<()> {
     }).collect();
     ensure!(
         claims.len() == 5,
-        "The approved target toggles require five actual command surfaces"
+        "The canonical clip route requires all five command surfaces"
     );
     verify_claims(&selected, &json!({"cases": claims}))
         .context("Aliases with one canonical operation must be able to share each surface case")?;
@@ -87,6 +86,89 @@ pub(super) fn run(root: &Path) -> Result<()> {
         );
     }
     effect_ledger_policy(root, &requirements)
+}
+
+fn specialized_evidence_policy(scope: &Scope, report: &[Value]) -> Result<()> {
+    let targets = [
+        "C:filmcraft:timeline.toggleTargetV1",
+        "C:filmcraft:timeline.toggleTargetV8",
+    ];
+    let entry_at = |id: &str| {
+        report
+            .iter()
+            .find(|row| row["id"] == id)
+            .context("Missing pinned source obligation")
+    };
+    for (id, ordinal) in targets.into_iter().zip([1, 8]) {
+        let row = entry_at(id)?;
+        let binding = format!("visible_track_ordinal={ordinal}");
+        ensure!(
+            row["canonical_parameters"]
+                .as_str()
+                .is_some_and(|parameters| {
+                    parameters
+                        .split(';')
+                        .any(|parameter| parameter.trim() == binding)
+                })
+                && row["required_source_proof"]["kind"] == "observed_command_bindings"
+                && row["required_source_proof"]["canonical_assignments"]
+                    .as_array()
+                    .is_some_and(|bindings| bindings.contains(&json!(binding))),
+            "The fixed numbered targeting binding was dropped"
+        );
+    }
+    let target_scope = targets
+        .into_iter()
+        .map(|id| (id.to_owned(), scope[id].clone()))
+        .collect();
+    let rule = &scope[targets[0]];
+    let cases: Vec<_> = rule.surfaces.iter().map(|surface| json!({
+        "key":{"subject_id":rule.subjects[0],"variant":rule.variant,"surface":surface,"platform":"linux-x64"},
+        "required_outcome":"pass","source_obligations":targets,
+        "observed_command_parameters":{"visible_track_ordinal":1},
+    })).collect();
+    ensure!(
+        verify_claims(&target_scope, &json!({"cases":cases})).is_err_and(|error| {
+            error
+                .to_string()
+                .contains("authenticated command-parameter execution")
+        }),
+        "Generic surface assertions accepted fixed command bindings without an authenticated producer"
+    );
+
+    let parity = "D:MUX-M05:MX7-J11";
+    let parity_rule = &scope[parity];
+    let parity_report = &entry_at(parity)?["required_source_proof"];
+    ensure!(
+        parity_report["kind"] == "observed_cleanup_surface_parity"
+            && parity_report["direct_http_ports"] == json!(["default", "nondefault"])
+            && parity_report["compare_generated_plan_or_job_ids"] == false
+            && parity_report["verify_same_scope_retry_receipt"] == true,
+        "The pinned cleanup parity proof requirements were dropped"
+    );
+    let parity_scope = BTreeMap::from([(parity.into(), parity_rule.clone())]);
+    let cases: Vec<_> = parity_rule
+        .surfaces
+        .iter()
+        .enumerate()
+        .map(|(index, surface)| {
+            json!({
+                "key":{"subject_id":parity_rule.subjects[0],"variant":"MX7-J11","surface":surface,
+                    "platform":"linux-x64","input_sha256":format!("{index:064x}")},
+                "required_outcome":"pass","source_obligations":[parity],
+                "claimed_parity":{"http_ports":["default"],"normalized":true},
+            })
+        })
+        .collect();
+    ensure!(
+        verify_claims(&parity_scope, &json!({"cases":cases})).is_err_and(|error| {
+            error
+                .to_string()
+                .contains("authenticated normalized cleanup parity")
+        }),
+        "Separate surface cases or a self-declared parity field closed the cleanup obligation"
+    );
+    Ok(())
 }
 
 fn effect_ledger_policy(root: &Path, scope: &Scope) -> Result<()> {

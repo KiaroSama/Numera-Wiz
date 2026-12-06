@@ -9,6 +9,9 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 mod collision;
+#[cfg(test)]
+mod compatibility_cases;
+mod legacy;
 pub use collision::{CollisionPolicy, OutputCreate, ReviewedReplacement};
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
@@ -87,11 +90,7 @@ pub fn digest(plan: &Plan) -> Result<String> {
             && plan.execution_limits.is_none()
             && plan.source.probe.probe_timeout.is_none() =>
         {
-            let mut legacy = plan.clone();
-            legacy.hash.clear();
-            let bytes =
-                serde_json::to_vec(&legacy).map_err(|_| invalid("Cannot encode legacy plan"))?;
-            Ok(hex::encode(Sha256::digest(bytes)))
+            legacy::digest(plan)
         }
         2 => {
             if let Some(deadline) = plan.source.probe.probe_timeout {
@@ -311,6 +310,10 @@ pub fn validate_requirements(plan: &Plan) -> Result<&RequiredRights> {
         && (source.snapshot_id.is_empty()
             || source.snapshot_id.len() > 128
             || source.index as usize >= crate::ingest::MAX_FOLDER_ENTRIES
+            || source
+                .snapshot_creator
+                .as_ref()
+                .is_some_and(|creator| creator.is_empty() || creator != &plan.source.creator)
             || plan.source.probe.format != crate::ingest::FOLDER_COMPANION_FORMAT
             || !plan.source.probe.streams.is_empty()
             || plan.resolution.action != crate::mux::CleanAction::CopyUnchanged
@@ -453,27 +456,22 @@ pub fn decode(value: Value) -> Result<Plan> {
         .get("schema_version")
         .and_then(Value::as_u64)
         .unwrap_or(1);
-    if version != 1 && version != 2 {
+    if version == 1 {
+        return legacy::decode(value);
+    }
+    if version != 2 {
         return Err(invalid("Unsupported stored execution plan version"));
     }
-    let raw_digest = if version == 2 {
-        Some(digest_value(value.clone())?)
-    } else {
-        None
-    };
-    if let Some(raw) = &raw_digest
-        && value.get("hash").and_then(Value::as_str) != Some(raw.as_str())
-    {
+    let raw_digest = digest_value(value.clone())?;
+    if value.get("hash").and_then(Value::as_str) != Some(raw_digest.as_str()) {
         return Err(invalid("Stored raw semantic plan hash does not match"));
     }
     let plan: Plan = serde_json::from_value(value)
         .map_err(|_| invalid("Stored execution plan shape is invalid"))?;
-    if digest(&plan)? != raw_digest.as_deref().unwrap_or(&plan.hash) {
-        return Err(invalid(if version == 1 {
-            "Stored legacy plan hash does not match"
-        } else {
-            "Stored semantic fields cannot be represented without loss"
-        }));
+    if digest(&plan)? != raw_digest {
+        return Err(invalid(
+            "Stored semantic fields cannot be represented without loss",
+        ));
     }
     Ok(plan)
 }
@@ -789,5 +787,7 @@ mod tests {
         assert!(validate_requirements(&legacy).is_err());
         plan.schema_version = 3;
         assert!(digest(&plan).is_err());
+        compatibility_cases::exercise_legacy_layouts();
+        compatibility_cases::exercise_companion_creator(fixture());
     }
 }

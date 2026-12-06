@@ -88,6 +88,7 @@ pub struct Service {
     root: PathBuf,
     code_roots: Vec<PathBuf>,
     mutation: Mutex<()>,
+    program_project_generation: AtomicU64,
     maintenance: std::sync::RwLock<()>,
     root_lease: Arc<nw_store::generations::RootLease>,
     credentials: Mutex<Arc<()>>,

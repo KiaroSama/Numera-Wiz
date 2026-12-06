@@ -373,7 +373,7 @@ impl Engine {
         ) {
             "retained_folder_companion_verified_bytes"
         } else if let Some(settings) = &plan.avc_export {
-            avc_export::scope(settings.codec)
+            avc_export::scope(settings)
         } else if plan.cover_add.is_some() {
             cover_add::scope(profile)
         } else if plan.cover_edit.is_some() {

@@ -130,13 +130,6 @@ async fn loss_counters(cli: &Cli) -> [String; 3] {
         .map(|name| status[name].as_str().unwrap().to_owned())
 }
 
-fn completion(fields: &Value, request_id: &str) -> bool {
-    fields["message"] == "command.completed"
-        && fields["command"] == "media.encode"
-        && fields["request_id"] == request_id
-        && fields["ok"] == true
-}
-
 fn codec(args: &[String], name: &str) -> bool {
     args.windows(2).any(|pair| pair == ["-c:v", name])
 }
@@ -224,8 +217,9 @@ impl LogBoundary {
         assert!(codec(&argv, "mpeg4") && !gpu_preparation(&Value::Null, &argv));
         assert!(!output.exists());
 
-        let (software_probe_stages, observed_process_preparations) =
-            self.observe_review(cli, CPU_PLAN_REQUEST).await;
+        let (software_probe_stages, observed_process_preparations) = self
+            .observe_preparations(cli, CPU_PLAN_REQUEST, "media.encode", "OK")
+            .await;
         assert_eq!(software_probe_stages, 2);
         assert!(observed_process_preparations >= software_probe_stages);
 
@@ -260,31 +254,29 @@ impl LogBoundary {
         let argv: Vec<String> = serde_json::from_value(auto_plan["argv_template"].clone()).unwrap();
         assert!(codec(&argv, "mpeg4") && !gpu_preparation(&Value::Null, &argv));
         assert!(!auto_output.exists());
-        auto_boundary.observe_review(cli, AUTO_PLAN_REQUEST).await;
-
-        let wrong_namespace = cli
-            .raw(&Request::query(
-                "capabilities.clear",
-                json!({"namespace":"unrelated","fingerprint":capability["fingerprint"]}),
-            ))
+        auto_boundary
+            .observe_preparations(cli, AUTO_PLAN_REQUEST, "media.encode", "OK")
             .await;
+
+        let mut refusal = Request::query(
+            "capabilities.clear",
+            json!({"namespace":"unrelated","fingerprint":capability["fingerprint"]}),
+        );
+        refusal.request_id = format!("hosted-f14-namespace-{}", uuid::Uuid::new_v4());
+        let wrong_namespace = cli.raw(&refusal).await;
         assert_eq!(wrong_namespace["error"]["code"], "VALIDATION_ERROR");
         let rejected_namespace_code = wrong_namespace["error"]["code"]
             .as_str()
             .unwrap()
             .to_owned();
-        // The caller has not submitted its explicit device query. Check the
-        // whole window, including the default and namespace refusal checkpoints.
-        let bytes = log(cli);
-        let window = bytes.strip_prefix(self.prefix.as_slice()).unwrap();
-        for line in window
-            .split(|byte| *byte == b'\n')
-            .filter(|line| !line.is_empty())
-        {
-            let row: Value = serde_json::from_slice(line).unwrap();
-            let _ = observed_stage(&row["fields"]);
-        }
-        assert_eq!(loss_counters(cli).await, self.loss_counters);
+        // Scan through the persisted refusal before the separate explicit device query.
+        self.observe_preparations(
+            cli,
+            &refusal.request_id,
+            "capabilities.clear",
+            "VALIDATION_ERROR",
+        )
+        .await;
         Reviewed {
             plan,
             unrelated,
@@ -294,7 +286,13 @@ impl LogBoundary {
         }
     }
 
-    async fn observe_review(&self, cli: &Cli, request_id: &str) -> (usize, usize) {
+    async fn observe_preparations(
+        &self,
+        cli: &Cli,
+        request_id: &str,
+        command: &str,
+        code: &str,
+    ) -> (usize, usize) {
         // The completion marker follows this request's child preparations in
         // the owner log. Reject evidence on queue loss or log replacement.
         let observed = tokio::time::timeout(Duration::from_secs(5), async {
@@ -309,7 +307,12 @@ impl LogBoundary {
                 {
                     let row: Value = serde_json::from_slice(line).unwrap();
                     let fields = &row["fields"];
-                    if completion(fields, request_id) {
+                    if fields["message"] == "command.completed"
+                        && fields["request_id"] == request_id
+                    {
+                        assert_eq!(fields["command"], command);
+                        assert_eq!(fields["code"], code);
+                        assert_eq!(fields["ok"], code == "OK");
                         return (software, prepared);
                     }
                     if let Some(args) = observed_stage(fields) {
@@ -321,7 +324,7 @@ impl LogBoundary {
             }
         })
         .await
-        .expect("Observe the encode review completion in the protected owner log");
+        .expect("Observe the exact request completion in the protected owner log");
         assert_eq!(loss_counters(cli).await, self.loss_counters);
         observed
     }

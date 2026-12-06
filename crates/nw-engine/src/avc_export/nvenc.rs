@@ -46,7 +46,8 @@ pub(super) fn verify_output_profile(profile: Option<NvencProfile>, facts: &Value
             "H.264 High",
         ),
         Some(NvencProfile::HevcMainNvencCqp18) => (
-            HevcProfile::from_probe(&facts["profile"]) == Some(HevcProfile::Main),
+            HevcProfile::from_probe(&facts["profile"]) == Some(HevcProfile::Main)
+                && facts["pix_fmt"] == "yuv420p",
             "HEVC Main",
         ),
         Some(NvencProfile::HevcMain10NvencCqp18) => (
@@ -85,6 +86,17 @@ pub(crate) fn exercise_h264_nvenc_readback() {
     }
     assert!(verify_output_profile(profile, &serde_json::json!({})).is_err());
     assert!(verify_output_profile(None, &serde_json::json!({})).is_ok());
+
+    let profile = Some(NvencProfile::HevcMainNvencCqp18);
+    let hevc =
+        |profile, pixel_format| serde_json::json!({"profile":profile,"pix_fmt":pixel_format});
+    assert!(verify_output_profile(profile, &hevc("Main", "yuv420p")).is_ok());
+    for wrong in [hevc("Main 10", "yuv420p"), hevc("Main", "yuv420p10le")] {
+        assert_eq!(
+            verify_output_profile(profile, &wrong).unwrap_err().code,
+            "VERIFICATION_FAILED"
+        );
+    }
 
     let facts = |width, height| serde_json::json!({"width": width, "height": height});
     assert!(admit_decode_raster(&facts(1920, 1080)).is_ok());
@@ -212,6 +224,7 @@ pub(super) fn invocation(
     }
     admit_decode_raster(original)?;
     let (raster, mut filters) = picture_filter(original, settings)?;
+    let hevc_main8 = profile == NvencProfile::HevcMainNvencCqp18;
     let hevc_main10 = profile == NvencProfile::HevcMain10NvencCqp18;
     let av1 = match profile {
         NvencProfile::Av1MainNvencCqp { qindex } => Some((NvdecProfile::Av1MainMatroska, qindex)),
@@ -227,6 +240,10 @@ pub(super) fn invocation(
         || ["color_space", "color_primaries", "color_transfer"]
             .into_iter()
             .any(|field| original[field] != "bt709")
+        || hevc_main8
+            && (caption_filter.is_some()
+                || original["field_order"] != "progressive"
+                || original["sample_aspect_ratio"] != "1:1")
         || hevc_main10
             && (HevcProfile::from_probe(&original["profile"]) != Some(HevcProfile::Main10)
                 || original["field_order"] != "progressive")
@@ -243,6 +260,8 @@ pub(super) fn invocation(
                     "The reviewed AV1 NVIDIA encoder takes progressive AV1 Main 10-bit Matroska, limited-range BT.709, and a raster from 64×64 through 1920×1080",
                 NvencProfile::Av1MainNvencCqp { .. } =>
                     "The reviewed AV1 NVIDIA encoder takes progressive AV1 Main 8-bit Matroska, limited-range BT.709, and a raster from 64×64 through 1920×1080",
+                NvencProfile::HevcMainNvencCqp18 =>
+                    "The reviewed HEVC Main NVIDIA encoder takes progressive, square-pixel, limited-range BT.709 H.264 from 64×64 through 1920×1080",
                 NvencProfile::HevcMain10NvencCqp18 =>
                     "The reviewed Main 10 NVIDIA encoder takes progressive HEVC Main 10 Matroska, limited-range BT.709, and a raster from 64×64 through 1920×1080",
                 _ => "The reviewed NVIDIA encoder takes a limited-range BT.709 H.264 source from 64×64 through 1920×1080",

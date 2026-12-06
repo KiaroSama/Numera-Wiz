@@ -45,10 +45,34 @@ pub(in crate::runtime) async fn browser_delivery_cases(
         worker: None,
         cancel: cancel.clone(),
         monitored: false,
+        handoff_generation: None,
     };
     assert!(send.try_send(BrowserMp4Part::Fragment(vec![1])).is_ok());
-    assert!(
-        matches!(transfer.next_part().await.unwrap(), Some(BrowserMp4Part::Fragment(bytes)) if bytes == [1])
+    let Some(BrowserMp4Part::Fragment(buffered)) = transfer.next_part().await.unwrap() else {
+        panic!("Expected the first program fragment");
+    };
+    {
+        let publication = service.mutation.lock().unwrap();
+        service
+            .advance_program_project_generation(&publication)
+            .unwrap();
+    }
+    let retained = transfer
+        .try_handoff(
+            buffered,
+            |_| -> Result<std::result::Result<usize, Vec<u8>>> {
+                panic!("An old capture generation must not hand off media");
+            },
+        )
+        .unwrap()
+        .unwrap_err();
+    assert_eq!(retained, [1]);
+    transfer.authorize_handoff().await.unwrap();
+    assert_eq!(
+        transfer
+            .try_handoff(retained, |part| Ok(Ok(part.len())))
+            .unwrap(),
+        Ok(1)
     );
     assert!(send.try_send(BrowserMp4Part::Fragment(vec![2])).is_ok());
     let (ready, held) = tokio::sync::oneshot::channel();
@@ -71,12 +95,21 @@ pub(in crate::runtime) async fn browser_delivery_cases(
     let shared = service.clone();
     let context = owner.clone();
     let caller = timeline_cancel.clone();
+    let (contended, contention) = tokio::sync::oneshot::channel();
+    let first_wait = Mutex::new(Some(contended));
+    *service.preflight_hook.lock().unwrap() = Some(Arc::new(move || {
+        if let Some(observed) = first_wait.lock().unwrap().take() {
+            let _ = observed.send(());
+        }
+    }));
     let frame = tokio::task::spawn_blocking(move || {
         let input = commands::parse(waiting_request.params.clone()).unwrap();
         shared.timeline_frame(&context, &waiting_request, input, caller)
     });
+    let contended = tokio::time::timeout(Duration::from_secs(2), contention).await;
     timeline_cancel.cancel();
     let cancelled_frame = tokio::time::timeout(Duration::from_secs(2), frame).await;
+    *service.preflight_hook.lock().unwrap() = None;
 
     let shared = service.clone();
     let expired = tokio::time::timeout(
@@ -94,6 +127,7 @@ pub(in crate::runtime) async fn browser_delivery_cases(
     holder.join().unwrap();
     assert!(pending);
     assert_eq!(settled.unwrap().err().unwrap().code, "CANCELLED");
+    contended.unwrap().unwrap();
     let wait_error = cancelled_frame.unwrap().unwrap().unwrap_err();
     assert_eq!(wait_error.code, "CANCELLED");
     assert_eq!(wait_error.message, "Media delivery stopped");
@@ -353,6 +387,7 @@ async fn program_delivery_grants(
         worker: None,
         cancel: CancellationToken::new(),
         monitored: false,
+        handoff_generation: None,
     };
     let expiry_binding = [7; 32];
     let mut expiry = expiry_transfer
@@ -386,6 +421,7 @@ async fn program_delivery_grants(
         worker: None,
         cancel: CancellationToken::new(),
         monitored: false,
+        handoff_generation: None,
     };
     assert!(send.try_send(BrowserMp4Part::Fragment(vec![1])).is_ok());
     assert!(matches!(

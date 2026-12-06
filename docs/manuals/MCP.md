@@ -117,8 +117,10 @@ this automatically. Each JSON-RPC page fits within the 256 KiB response budget.
 The `commands.list` tool returns the complete catalog of active command IDs,
 metadata and the registry fingerprint in one bounded response. Call
 `commands.schema` with an ID for its generated parameter and result schemas.
-The `documented_unavailable_effects` list explains why DeReverb is unavailable.
-Its entry has `runnable: false` and it does not appear in `tools/list`.
+The `documented_unavailable_effects` list contains the 20 unsupported primary
+effects identified in Annex B. Each record gives its exact boundary and reason
+and has `runnable: false`. These IDs are absent from `tools/list`. A design
+alternative mentioned in a reason needs its own admission.
 Tool input uses
 `{"params":{...}}` and optional `context`. For example, discovery is
 `{"params":{}}`. A durable call has this shape:

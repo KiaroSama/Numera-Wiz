@@ -198,6 +198,7 @@ impl Service {
             epoch: Uuid::new_v4().to_string(),
             engine,
             mutation: Mutex::new(()),
+            program_project_generation: AtomicU64::new(0),
             maintenance: std::sync::RwLock::new(()),
             root_lease,
             credentials: Mutex::new(Arc::new(())),

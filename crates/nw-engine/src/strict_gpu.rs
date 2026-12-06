@@ -94,6 +94,26 @@ impl Engine {
         Ok(())
     }
 
+    pub async fn require_hevc_main8_component(&self, cancel: CancellationToken) -> Result<()> {
+        crate::media::identities(self, cancel.clone()).await?;
+        let encoders = crate::media::listing(
+            self,
+            "-encoders",
+            crate::media::Listing::Codecs,
+            cancel.clone(),
+        )
+        .await?;
+        crate::media::identities(self, cancel).await?;
+        if !encoders.contains("hevc_nvenc") {
+            return Err(DomainError::new(
+                "GPU_ROUTE_UNAVAILABLE",
+                "This FFmpeg component does not register the required HEVC NVIDIA encoder",
+            )
+            .field("settings.compute.profile"));
+        }
+        Ok(())
+    }
+
     /// Execute a retained GPU plan once the owner admits the selected device.
     /// The caller holds its durable device charge until actual settlement.
     pub async fn execute_nvidia_observed(

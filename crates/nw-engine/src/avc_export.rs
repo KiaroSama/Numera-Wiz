@@ -1,5 +1,6 @@
 //! Encode a reviewed SDR source using a typed offline encoder profile.
 mod nvenc;
+pub(super) mod verified_quality;
 #[cfg(test)]
 pub(super) use nvenc::exercise_h264_nvenc_readback;
 pub(super) use nvenc::{MAX_NVENC_DECODE_PIXELS, NvencFrameLayout};
@@ -25,8 +26,11 @@ const AV1_SCOPE: &str = "Verify source and AV1 output picture counts and present
 const VP9_SCOPE: &str = "Verify source and VP9 output picture counts and presentation clocks, raster, aspect and observed SDR signaling. MP4 verifies vp09 signaling. Optional AAC output verifies original rate, channel count and bounded coded audio timing.";
 const MPEG4_SCOPE: &str = "Verify source and MPEG-4 Part 2 output picture counts, presentation clocks, raster, aspect and observed SDR signaling. MP4 verifies mp4v signaling. Optional AAC output verifies original rate, channel count and bounded coded audio timing.";
 
-pub(super) fn scope(codec: VideoCodec) -> &'static str {
-    match codec {
+pub(super) fn scope(settings: &Encode) -> &'static str {
+    if settings.verified_quality() {
+        return verified_quality::SCOPE;
+    }
+    match settings.codec {
         VideoCodec::H264 => SCOPE,
         VideoCodec::Hevc => HEVC_SCOPE,
         VideoCodec::Av1 => AV1_SCOPE,
@@ -338,6 +342,7 @@ fn resolution(streams: &[Stream], settings: &Encode) -> Result<CleanResolution> 
             cpu()
         ),
         Some(ComputePolicy::CpuOnly {}) => format!("{}. The request requires CPU only.", cpu()),
+        Some(ComputePolicy::CpuVerified { .. }) => verified_quality::REASON.into(),
     }];
     Ok(resolved)
 }
@@ -403,6 +408,7 @@ impl Engine {
     ) -> Result<Plan> {
         settings.validate()?;
         let output_profile = profile(&settings, output)?;
+        let registered_duration = asset.probe.container_duration;
         let mut plan = self.review_resolved_output(
             asset,
             output,
@@ -411,7 +417,11 @@ impl Engine {
             now,
             |streams| resolution(streams, &settings).map(|outcome| (outcome, Some(output_profile))),
         )?;
-        plan.verification_scope = scope(settings.codec).into();
+        if settings.verified_quality() {
+            // This objective binds the registered duration to its bounded review and readback.
+            plan.source.probe.container_duration = registered_duration;
+        }
+        plan.verification_scope = scope(&settings).into();
         plan.avc_export = Some(settings);
         plan.argv_template = invocation(&plan, output_profile)?;
         plan.hash = plan_digest(&plan)?;
@@ -631,7 +641,11 @@ pub(super) fn invocation(plan: &Plan, output_profile: OutputProfile) -> Result<V
         (_, Preset::Slow) => "slow",
     };
     let original = stream(&plan.source.probe, settings.video_stream)?;
-    let (raster, filters) = picture_filter(original, settings)?;
+    let (raster, mut filters) = picture_filter(original, settings)?;
+    if settings.verified_quality() {
+        verified_quality::admit(&plan.source, original)?;
+        filters.push(verified_quality::COLOR.into());
+    }
     let mut args = lower_remux(&plan.source, &plan.resolution, output_profile)?;
     let input = args
         .iter()
@@ -641,6 +655,12 @@ pub(super) fn invocation(plan: &Plan, output_profile: OutputProfile) -> Result<V
         input..input,
         ["-noautorotate", "-threads", "2"].map(str::to_owned),
     );
+    if settings.verified_quality() {
+        args.splice(
+            input..input,
+            verified_quality::source_options(settings.video_stream),
+        );
+    }
     let end = args.len() - 3;
     let mut export = ["-c:v", settings.codec.encoder()]
         .map(str::to_owned)
@@ -672,6 +692,9 @@ pub(super) fn invocation(plan: &Plan, output_profile: OutputProfile) -> Result<V
         export.extend(["-bf".into(), "0".into()]);
     }
     append_output_clock(&mut export, clock);
+    if settings.verified_quality() {
+        export.extend(verified_quality::OUTPUT_OPTIONS.map(str::to_owned));
+    }
     if settings.codec == VideoCodec::Hevc {
         admit_cpu_hevc_raster(raster)?;
         export.extend([

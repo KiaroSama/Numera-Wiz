@@ -318,11 +318,11 @@ fn observe_pixels(original: &[u8], reference: &[u8], actual: &[u8]) -> Result<Va
             .all(|bytes| bytes.len() == FRAME_BYTES * TICKS_MS.len()),
         "Caption reference is not the complete six-frame planar picture"
     );
+    let (original, _) = original.as_chunks::<FRAME_BYTES>();
+    let (reference, _) = reference.as_chunks::<FRAME_BYTES>();
+    let (actual, _) = actual.as_chunks::<FRAME_BYTES>();
     let mut cue_mask = vec![false; LUMA_BYTES];
-    for (original, reference) in original
-        .chunks_exact(FRAME_BYTES)
-        .zip(reference.chunks_exact(FRAME_BYTES))
-    {
+    for (original, reference) in original.iter().zip(reference) {
         for (selected, (original, reference)) in
             cue_mask.iter_mut().zip(original.iter().zip(reference))
         {
@@ -330,11 +330,8 @@ fn observe_pixels(original: &[u8], reference: &[u8], actual: &[u8]) -> Result<Va
         }
     }
     let mut measurements = Vec::new();
-    for (index, ((original, reference), actual)) in original
-        .chunks_exact(FRAME_BYTES)
-        .zip(reference.chunks_exact(FRAME_BYTES))
-        .zip(actual.chunks_exact(FRAME_BYTES))
-        .enumerate()
+    for (index, ((original, reference), actual)) in
+        original.iter().zip(reference).zip(actual).enumerate()
     {
         let mut active = 0;
         let mut matching = 0;

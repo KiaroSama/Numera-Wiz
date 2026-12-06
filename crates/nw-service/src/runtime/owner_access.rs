@@ -2,7 +2,12 @@
 use super::*;
 use std::{sync::TryLockError, time::Instant};
 
-pub struct ArtifactFrameGrant(Arc<()>);
+const CREDENTIAL_IDLE_SECONDS: u64 = 7_200;
+
+pub struct ArtifactFrameGrant {
+    generation: Arc<()>,
+    valid_until: u64,
+}
 
 impl Service {
     pub fn owner(&self) -> Context {
@@ -197,13 +202,20 @@ impl Service {
                 "Artifact transport authority changed",
             ));
         }
-        Ok(ArtifactFrameGrant(generation.clone()))
+        Ok(ArtifactFrameGrant {
+            generation: generation.clone(),
+            valid_until: credential.expires.min(
+                credential
+                    .last_active
+                    .saturating_add(CREDENTIAL_IDLE_SECONDS),
+            ),
+        })
     }
 
     /// Hand off the frame under the same lock as durable credential revocation.
     ///
     /// The callback only constructs the transport frame. If another operation holds
-    /// the lock, or the grant changed, return the original frame for reauthentication.
+    /// the lock, or the grant changed or expired, return the frame for reauthentication.
     pub fn try_handoff_artifact_frame<T, R>(
         &self,
         grant: &ArtifactFrameGrant,
@@ -215,7 +227,12 @@ impl Service {
             Err(TryLockError::WouldBlock) => return Ok(Err(frame)),
             Err(TryLockError::Poisoned(_)) => return Err(lock_error()),
         };
-        if Arc::ptr_eq(&generation, &grant.0) {
+        if Arc::ptr_eq(&generation, &grant.generation)
+            && self
+                .clock
+                .try_now()?
+                .is_some_and(|now| now < grant.valid_until)
+        {
             Ok(Ok(handoff(frame)))
         } else {
             Ok(Err(frame))
@@ -248,7 +265,7 @@ impl Service {
         if credential.revoked
             || credential.epoch != self.epoch
             || now >= credential.expires
-            || now.saturating_sub(credential.last_active) >= 7200
+            || now.saturating_sub(credential.last_active) >= CREDENTIAL_IDLE_SECONDS
             || credential.origin.as_deref() != origin
             || credential.audience != self.origin_generation(origin)?
         {

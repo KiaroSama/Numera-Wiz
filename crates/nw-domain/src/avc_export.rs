@@ -80,11 +80,21 @@ pub struct Encode {
 pub enum ComputePolicy {
     Auto {},
     CpuOnly {},
+    CpuVerified {
+        objective: VerifiedQualityObjective,
+    },
     GpuRequired {
         device: NvidiaDeviceId,
         stages: GpuStages,
         profile: NvencProfile,
     },
+}
+
+/// An explicit decoded-picture requirement with its own fixed CPU encoder settings.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub enum VerifiedQualityObjective {
+    #[serde(rename = "h264_sdr_mirror_v1")]
+    H264SdrMirrorV1,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -161,6 +171,7 @@ impl NvencProfile {
         match self {
             Self::H264NvencCqp18 => Some(NativeNvencProfile::H264Cqp18),
             Self::H264NvencCqp18CudaTranspose => Some(NativeNvencProfile::H264Cqp18CudaTranspose),
+            Self::HevcMainNvencCqp18 => Some(NativeNvencProfile::HevcMainCqp18),
             _ => None,
         }
     }
@@ -170,6 +181,7 @@ impl NvencProfile {
 pub enum NativeNvencProfile {
     H264Cqp18,
     H264Cqp18CudaTranspose,
+    HevcMainCqp18,
 }
 
 impl NativeNvencProfile {
@@ -180,6 +192,7 @@ impl NativeNvencProfile {
         match self {
             Self::H264Cqp18 => "h264-nvenc-cqp18-v1",
             Self::H264Cqp18CudaTranspose => "h264-nvenc-cqp18-cuda-transpose-v1",
+            Self::HevcMainCqp18 => "hevc-main-nvenc-cqp18-v1",
         }
     }
 }
@@ -527,7 +540,42 @@ impl Encode {
         Ok(())
     }
 
+    pub fn verified_quality(&self) -> bool {
+        matches!(
+            &self.compute,
+            Some(ComputePolicy::CpuVerified {
+                objective: VerifiedQualityObjective::H264SdrMirrorV1,
+            })
+        )
+    }
+
     pub fn validate(&self) -> Result<()> {
+        if self.verified_quality() {
+            let mirror_only = self.picture.is_some_and(|picture| {
+                picture.flip_horizontal
+                    && !picture.flip_vertical
+                    && picture.rotation == Rotation::None
+                    && picture.crop.is_none()
+                    && picture.resize.is_none()
+                    && picture.look.is_none()
+            });
+            return if self.codec == VideoCodec::H264
+                && self.container == Container::Matroska
+                && self.preset == Preset::Balanced
+                && matches!(self.audio, Audio::Drop {})
+                && mirror_only
+                && self.crf.is_none()
+                && self.quantizer.is_none()
+                && self.bitrate.is_none()
+            {
+                Ok(())
+            } else {
+                Err(DomainError::new(
+                    "VALIDATION_ERROR",
+                    "Verified CPU mirror requires H.264 Matroska, the balanced preset, horizontal mirror only, no audio and no manual rate settings",
+                ).field("settings.compute.objective"))
+            };
+        }
         if let Some(ComputePolicy::GpuRequired {
             device,
             stages,

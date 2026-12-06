@@ -5,19 +5,15 @@ use super::{
 };
 use crate::{
     application_lifecycle::owner::Owner,
-    application_nvenc::Route,
+    application_nvenc::{Route, owner_proof},
     compute::owner_outcome,
-    overlap::closure_receipt,
     owner_case_inputs::{COMPACT_PRODUCT_SUMMARY, caption_parity::CORPUS_FIELD},
-    preflight_contract::{FRAMES, require_native_nvidia_closure},
-    windows::{hash_bytes, hash_file, read_document, write_report},
+    preflight_contract::FRAMES,
+    windows::{hash_bytes, hash_file, write_report},
 };
 use anyhow::{Context, Result, ensure};
 use nw_domain::{
-    artifacts::ArtifactManifest,
     capabilities::Observation,
-    commands::decode_json,
-    records::JobState,
     subtitle_burn::{Audio, Color, Quality},
     views::{JobView, PlanReview},
 };
@@ -30,15 +26,6 @@ const REPORT: &str = "owner-application-caption-parity-observation.json";
 const MAX_REPORT: usize = 16 * 1024;
 const MAX_TWIN_MSE_MILLI: u64 = 32_000;
 const UPLOAD: &str = ",setsar=1/1:max=65535,format=nv12,hwupload";
-
-fn verified_document(path: &Path, expected: &Value, limit: usize) -> Result<Value> {
-    let bytes = read_document(path)?;
-    ensure!(
-        !bytes.is_empty() && bytes.len() <= limit && expected == &hash_bytes(&bytes),
-        "Caption observer read a changed or oversized authenticated document"
-    );
-    Ok(decode_json(&bytes)?)
-}
 
 fn is_digest(value: &str) -> bool {
     value.len() == 64
@@ -118,21 +105,10 @@ fn reviewed_gpu_argv(args: &[String]) -> bool {
 }
 
 fn matches_native(reviewed: &[String], actual: &[String], work: &Path) -> Result<bool> {
-    let payload = Path::new(actual.last().context("Missing native caption payload")?);
-    let staging = payload
-        .parent()
-        .context("Missing native caption workspace")?;
-    let job_name = staging
-        .file_name()
-        .and_then(|name| name.to_str())
-        .and_then(|name| name.strip_prefix(".numera-job-"));
-    if staging.parent() != Some(work)
-        || !job_name.is_some_and(|name| uuid::Uuid::parse_str(name).is_ok())
-        || payload.file_name().is_none_or(|name| name != "payload.mkv")
-    {
+    let Some(payload) = owner_proof::owned_payload(actual, work) else {
         return Ok(false);
-    }
-    let directory = staging.join("caption-input");
+    };
+    let directory = payload.with_file_name("caption-input");
     let cue = escaped_option(path_text(&directory.join("captions.srt"))?);
     let fonts = escaped_option(path_text(&directory.join("fonts"))?);
     let style = escaped_option("FontName=DejaVu Sans,Encoding=-1");
@@ -148,43 +124,6 @@ fn matches_native(reviewed: &[String], actual: &[String], work: &Path) -> Result
                 "@owned_staging@" => payload == Path::new(after),
                 _ => before == after,
             }))
-}
-
-async fn submit(owner: &Owner<'_>, review: &PlanReview, scope: &str) -> Result<(String, String)> {
-    let command = [
-        "jobs",
-        "submit",
-        "--plan",
-        &review.id,
-        "--plan-hash",
-        &review.hash,
-        "--replay-scope",
-        scope,
-        "--idempotency-key",
-        "caption-owner-nvenc-accept",
-    ];
-    let (first, _) = owner.call_response(&command, 30).await?;
-    let id = field(
-        first
-            .result
-            .as_ref()
-            .context("Missing accepted NVIDIA caption job")?,
-        "job_id",
-    )?;
-    nw_domain::projects::validate_id(id)?;
-    let receipt = first
-        .receipt_id
-        .context("Missing NVIDIA caption approval receipt")?;
-    nw_domain::projects::validate_id(&receipt)?;
-    let (replay, _) = owner.call_response(&command, 30).await?;
-    ensure!(
-        first.ok
-            && replay.ok
-            && replay.receipt_id.as_deref() == Some(receipt.as_str())
-            && replay.result == first.result,
-        "The NVIDIA caption approval did not replay the exact accepted job and receipt"
-    );
-    Ok((id.into(), receipt))
 }
 
 async fn gpu_export(
@@ -260,77 +199,26 @@ async fn gpu_export(
             && reviewed_gpu_argv(args),
         "Retained caption review differs from the fixed selected NVIDIA route"
     );
-    let (id, receipt) = submit(owner, &review, scope).await?;
+    let approval = owner_proof::submit(owner, &review, scope, "caption-owner-nvenc-accept").await?;
+    let id = approval.job_id.as_str();
     let (finished, _) = owner
-        .call_query(&["jobs", "wait", &id, "--timeout-seconds", "45"], 55)
+        .call_query(&["jobs", "wait", id, "--timeout-seconds", "45"], 55)
         .await?;
     let job: JobView = serde_json::from_value(
         finished
             .result
             .context("Missing settled NVIDIA caption job")?,
     )?;
-    let closure = require_native_nvidia_closure(
-        job.native_nvidia_closure.as_ref(),
-        &id,
-        &review.hash,
-        false,
-    )?;
-    let stages = job
-        .prepared_stages
-        .as_deref()
-        .context("Missing exact NVIDIA caption execution stages")?;
-    let (stage, verifies) = stages
-        .split_first()
-        .context("Missing NVIDIA caption encoder")?;
+    let (stage, closure) = owner_proof::settled_stage(route, fixture.root, &review, &job, id)?;
     ensure!(
-        job.id == id
-            && job.state == JobState::Succeeded
-            && job.error.is_none()
-            && job.plan.id == review.id
-            && job.plan.hash == review.hash
-            && job.plan.nvidia_binding.as_ref() == Some(&route.device)
-            && job
-                .verification
-                .as_ref()
-                .is_some_and(|value| !value.is_empty())
-            && matches_native(args, stage, fixture.work)?
-            && !verifies.is_empty()
-            && verifies.iter().all(|arguments| {
-                arguments.first().is_some_and(|program| {
-                    Path::new(program).starts_with(fixture.root.join("embedded-media"))
-                        && Path::new(program)
-                            .file_name()
-                            .is_some_and(|name| name == "ffprobe.exe")
-                        && hash_file(Path::new(program))
-                            .is_ok_and(|(_, digest)| digest == route.ffprobe_sha256)
-                })
-            }),
-        "Finished caption work did not exercise its exact reviewed and verified native route"
+        matches_native(args, stage, fixture.work)?,
+        "Finished caption work differs from the exact reviewed native caption graph"
     );
-    let artifact = format!("job-{id}");
-    let (document, _) = owner
-        .call_query(&["artifacts", "manifest", "--artifact-id", &artifact], 15)
-        .await?;
-    let manifest: ArtifactManifest = serde_json::from_value(
-        document
-            .result
-            .context("Missing verified caption asset manifest")?,
-    )?;
-    let (bytes, digest) = bounded_identity(output)?;
-    ensure!(
-        job.artifact.as_ref().is_some_and(
-            |entry| entry.sha256 == digest && entry.bytes.parse::<u64>().ok() == Some(bytes)
-        ) && manifest.job_id == id
-            && manifest.plan_id == review.id
-            && manifest.artifact_id == artifact
-            && manifest.sha256 == digest
-            && manifest.encoded_byte_count.parse::<u64>()? == bytes
-            && manifest.availability == "retained_published_object",
-        "Published NVIDIA caption output differs from its durable artifact identity"
-    );
+    let (bytes, digest) =
+        owner_proof::artifact(owner, id, &review, &job, output, 1024 * 1024).await?;
     Ok(json!({
         "plan_sha256":review.hash,"reviewed_argv_sha256":hash_bytes(&serde_json::to_vec(args)?),
-        "job_id":id,"approval_receipt_id":receipt,"replay_verified":true,
+        "job_id":id,"approval_receipt_id":approval.receipt_id,"replay_verified":true,
         "bound_device_sha256":hash_bytes(&serde_json::to_vec(&route.device)?),
         "native_closure":closure,"bytes":bytes,"sha256":digest,"verified_publisher":true,
     }))
@@ -445,15 +333,7 @@ async fn exercise(route: &Route<'_>, directory: &Path, prepared: &Value) -> Resu
         }))
     }).await?;
     let mut observation = result?;
-    ensure!(
-        closed.child_spawned()
-            && closed.child_reaped()
-            && closed.outputs_joined()
-            && closed.namespace_cleaned()
-            && closed.coordinator_joined(),
-        "The physical caption application owner did not settle"
-    );
-    observation["application_owner_closure"] = closure_receipt(&closed);
+    observation["application_owner_closure"] = owner_proof::owner_closed(&closed)?;
     Ok(observation)
 }
 
@@ -468,7 +348,7 @@ pub(crate) async fn record(
         .fixture
         .parent()
         .context("Missing authenticated caption source root")?;
-    let corpus = verified_document(
+    let corpus = owner_proof::verified_document(
         &fixtures_root.join("decode-fixtures.json"),
         &bundle["decode_fixtures_sha256"],
         128 * 1024,
@@ -478,43 +358,9 @@ pub(crate) async fn record(
     };
     let root = route.output;
     self_check()?;
-    let receipt = verified_document(
-        &root.join("owner-preflight-receipt.json"),
-        &family["owner_preflight_receipt_sha256"],
-        MAX_REPORT,
-    )?;
-    let report = verified_document(
-        &root.join("owner-preflight.json"),
-        &family["owner_preflight_report_sha256"],
-        256 * 1024,
-    )?;
-    let invocation = field(&receipt, "invocation_id")?;
-    let parsed = uuid::Uuid::parse_str(invocation)?;
+    let parent = owner_proof::verify_parent(route, bundle, family)?;
     ensure!(
-        parsed.get_version() == Some(uuid::Version::Random)
-            && parsed.get_variant() == uuid::Variant::RFC4122
-            && parsed.simple().to_string() == invocation,
-        "The caption parent did not identify the exact v2 owner invocation"
-    );
-    let device_sha = hash_bytes(&serde_json::to_vec(&report["device"])?);
-    ensure!(
-        receipt["schema_version"] == 2
-            && report["schema_version"] == 2
-            && receipt["report"]["sha256"] == family["owner_preflight_report_sha256"]
-            && receipt["candidate_sha256"] == family["candidate_sha256"]
-            && report["invocation_id"] == invocation
-            && report["candidate_sha256"] == family["candidate_sha256"]
-            && report["bundle_manifest_sha256"] == family["bundle_manifest_sha256"]
-            && report["application_sha256"] == family["application_sha256"]
-            && report["profile_sha256"] == family["profile_sha256"]
-            && report["harness_sha256"] == family["harness_sha256"]
-            && report["decode_fixtures_sha256"] == bundle["decode_fixtures_sha256"]
-            && report["device_sha256"] == device_sha
-            && report["device"]["driver"] == route.device.driver
-            && report["device"]["reported_vram_mib"] == route.device.memory_mib
-            && report["ffmpeg"]["sha256"] == route.ffmpeg_sha256
-            && report["ffprobe"]["sha256"] == route.ffprobe_sha256
-            && prepared["candidate_sha256"] == family["candidate_sha256"]
+        prepared["candidate_sha256"] == family["candidate_sha256"]
             && prepared["application_sha256"] == family["application_sha256"]
             && prepared["profile_sha256"] == family["profile_sha256"]
             && prepared["fixture_sha256"] == route.fixture_sha256
@@ -533,14 +379,14 @@ pub(crate) async fn record(
     };
     let observation = json!({
         "schema_version":1, "case_id":CASE, "scope":"owner_packaged_caption_nvenc_observation",
-        "identity":family, "invocation_id":invocation, "device_sha256":device_sha,
+        "identity":family, "invocation_id":parent.invocation, "device_sha256":parent.device_sha256,
         "owner_case_inputs_sha256":bundle["owner_case_inputs_sha256"],
         "case_input_sha256":case["input_sha256"], "corpus_sha256":bundle["decode_fixtures_sha256"],
         "prepared_caption_sha256":hash_bytes(&serde_json::to_vec(prepared)?),
         "fixture_sha256":route.fixture_sha256, "observation":observed, "release_qualified":false,
     });
     ensure!(
-        serde_json::to_vec_pretty(&observation)?.len() + 1 <= MAX_REPORT,
+        serde_json::to_vec_pretty(&observation)?.len() < MAX_REPORT,
         "Physical caption evidence exceeds its bounded report size"
     );
     write_report(&root.join(REPORT), &observation)

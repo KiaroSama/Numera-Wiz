@@ -184,6 +184,14 @@ impl QualifiedDirectory {
         self.require_activation_absent(name)
     }
 
+    /// Settle a prior removal even when its original name was absent on retry.
+    pub fn flush_activation_removals(&self) -> Result<()> {
+        self.revalidate()?;
+        #[cfg(unix)]
+        self.handle.sync_all().map_err(files::io_error)?;
+        self.revalidate()
+    }
+
     fn require_activation_absent(&self, name: &str) -> Result<()> {
         #[cfg(unix)]
         let entry = rustix::fs::statat(&self.handle, name, rustix::fs::AtFlags::SYMLINK_NOFOLLOW)

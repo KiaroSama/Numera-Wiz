@@ -689,9 +689,6 @@ mod windows {
             "bundle_manifest_sha256":bundle_digest, "application_sha256":candidate.manifest["owner_target"]["application_sha256"],
             "profile_sha256":candidate.manifest["owner_target"]["profile_sha256"], "harness_sha256":harness,
         });
-        route
-            .record_caption(nvenc.h264_nvenc, &bundle, &inputs, &receipt_family)
-            .await?;
         if crate::wddm_report::record(
             &output,
             receipt_family.clone(),
@@ -749,12 +746,15 @@ mod windows {
         crate::proof_files::record_desktop_cpu(
             &report_root,
             invocation_id,
-            receipt_family,
+            receipt_family.clone(),
             &bundle,
             &inputs,
             &device_sha256,
             (&window_report, &cpu_report),
         )?;
+        route
+            .record_supplementals(nvenc, &bundle, &inputs, &receipt_family)
+            .await?;
         ensure!(
             passed,
             "A preflight route did not pass; observations are in owner-preflight.json"

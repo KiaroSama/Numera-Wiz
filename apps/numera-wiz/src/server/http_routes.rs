@@ -372,11 +372,29 @@ pub(super) async fn handler_timeout_keeps_its_json_body() {
     assert_eq!(active.load(Ordering::Acquire), 0);
 }
 
+#[cfg(test)]
+#[derive(Clone)]
+pub(super) struct ObserveCommand;
+
+#[cfg(test)]
+#[derive(Clone)]
+pub(super) struct AdmittedCommand(pub(super) Value);
+
 async fn dispatch(
     State(owner): State<Arc<Owner>>,
     axum::Extension(context): axum::Extension<Context>,
+    #[cfg(test)] observe: Option<axum::Extension<ObserveCommand>>,
     Json(request): Json<commands::Request>,
 ) -> Response {
+    #[cfg(test)]
+    let observed = observe.map(|_| {
+        AdmittedCommand(json!({
+            "command":{"id":request.command.id},
+            "request_id":request.request_id,
+            "project":request.project,
+            "params":request.params,
+        }))
+    });
     let substantive = command_counts_as_activity(&request.command.id);
     let response = owner.service.dispatch(context, request).await;
     match serde_json::to_vec(&response) {
@@ -384,6 +402,10 @@ async fn dispatch(
             let mut reply = ([(header::CONTENT_TYPE, "application/json")], bytes).into_response();
             if substantive && response.ok {
                 reply.extensions_mut().insert(CommandCompleted);
+            }
+            #[cfg(test)]
+            if let Some(observed) = observed {
+                reply.extensions_mut().insert(observed);
             }
             reply
         }

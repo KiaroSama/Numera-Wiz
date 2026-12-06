@@ -383,7 +383,12 @@ pub(super) fn invocation(plan: &Plan, profile: OutputProfile) -> Result<Vec<Stri
         }
     }
     args.splice(offset..offset, video);
-    Ok(args)
+    Ok(crate::muxing::apply_matroska_encoder(
+        args,
+        &plan.source,
+        &plan.resolution,
+        profile,
+    ))
 }
 
 pub(super) struct StagedCaption {

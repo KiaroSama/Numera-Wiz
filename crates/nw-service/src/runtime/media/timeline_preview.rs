@@ -334,7 +334,15 @@ impl Service {
                 }),
             )
         };
-        let _guard = lock_media_mutation(&self.mutation, &cancel, || Ok(()))?;
+        let _guard = browser_segment::lock_media_mutation_observing(
+            &self.mutation,
+            &cancel,
+            || Ok(()),
+            || {
+                #[cfg(test)]
+                self.preflight_started();
+            },
+        )?;
         #[cfg(test)]
         after_delivery_lock();
         if cancel.is_cancelled() {

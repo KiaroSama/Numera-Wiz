@@ -7,6 +7,24 @@ pub struct Media {
     pub source: PathBuf,
     pub bin: PathBuf,
 }
+
+#[allow(dead_code, reason = "Used in the metadata-only media mutation journey")]
+pub async fn assert_authored_tags_stripped(media: &Media, output: &Path) {
+    let source = probe(&media.bin, &media.source).await;
+    let authored = source["format"]["tags"]
+        .as_object()
+        .expect("The source fixture carries authored global tags");
+    let result = probe(&media.bin, output).await;
+    let retained = result["format"]["tags"].as_object();
+    for removed in ["title", "artist", "creation_time"] {
+        assert!(authored.keys().any(|key| key.eq_ignore_ascii_case(removed)));
+        assert!(
+            retained.is_none_or(|tags| !tags.keys().any(|key| key.eq_ignore_ascii_case(removed))),
+            "Metadata-only remux retained the source's {removed} tag"
+        );
+    }
+}
+
 pub fn rules() -> CleanIntent {
     CleanIntent {
         audio_selection: Selection {

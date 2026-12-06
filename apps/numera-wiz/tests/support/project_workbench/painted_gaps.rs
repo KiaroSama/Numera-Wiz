@@ -129,6 +129,31 @@ pub(super) async fn verify<D: Driver>(driver: &mut D, graph: &Graph, viewport: &
         "keyboard":keyboard, "project_unchanged":true, "producer_job_count_unchanged":jobs_before.len(),
         "current_head_catalog_snapshots":{"before":head_after,"after":head_after_shortcuts},
     }));
+
+    // Restore the lane geometry before the next trim gesture. An open range
+    // panel places the Close gap command at the clip selection point.
+    click_label(
+        driver,
+        "gap-before-range-restore",
+        range_header,
+        SPARSE_TEXT,
+    )
+    .await;
+    let collapsed = Rect {
+        left: 267,
+        top: 158,
+        right: 518,
+        bottom: 247,
+    };
+    wait_for_label(
+        driver,
+        "gap-range-restored",
+        "Captured range",
+        collapsed,
+        SPARSE_TEXT,
+        Some(collapsed),
+    )
+    .await;
 }
 
 async fn verify_shortcuts<D: Driver>(
@@ -378,6 +403,15 @@ pub(in super::super) async fn painted_control<D: Driver>(
     labels: &[&str],
     bounds: [u32; 4],
 ) -> Option<(u32, u32)> {
+    driver.screenshot(name).await;
+    picture_control(&driver.screenshot_path(name), labels, bounds).await
+}
+
+pub(in super::super) async fn picture_control(
+    path: &Path,
+    labels: &[&str],
+    bounds: [u32; 4],
+) -> Option<(u32, u32)> {
     let [left, top, right, bottom] = bounds;
     assert!(left < right && right <= WIDTH && top < bottom && bottom <= HEIGHT);
     // Bound each resized tile by the existing 239×300 screenshot locator.
@@ -385,8 +419,6 @@ pub(in super::super) async fn painted_control<D: Driver>(
     const ROW_OVERLAP: u32 = 32;
     let tile_height = MAX_TILE_PIXELS / (right - left);
     assert!(tile_height > ROW_OVERLAP);
-    driver.screenshot(name).await;
-    let path = driver.screenshot_path(name);
     let mut found: Option<Rect> = None;
     let mut tile_top = top;
     loop {
@@ -396,7 +428,7 @@ pub(in super::super) async fn painted_control<D: Driver>(
             right,
             bottom: (tile_top + tile_height).min(bottom),
         };
-        let words = picture_words(&path, SPARSE_TEXT, Some(crop)).await;
+        let words = picture_words(path, SPARSE_TEXT, Some(crop)).await;
         match label_match(&words, crop, labels, Some(crop)) {
             LabelMatch::Missing => {}
             LabelMatch::Unique(candidate) => {

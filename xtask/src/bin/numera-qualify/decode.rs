@@ -27,6 +27,8 @@ pub(super) mod caption_parity;
 mod cuda_filter;
 #[path = "decode/hevc_cpu_control.rs"]
 mod hevc_cpu_control;
+#[path = "decode/hevc_owner.rs"]
+pub(super) mod hevc_owner;
 
 const FILE_LIMIT: u64 = 1024 * 1024;
 const VIDEO_SOURCE: &str = "testsrc2=size=256x256:rate=24:duration=1";

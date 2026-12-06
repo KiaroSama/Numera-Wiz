@@ -1,7 +1,7 @@
 //! Credential time is sampled under one lock and advances while the wall clock stalls.
 use nw_domain::{DomainError, Result};
 use std::{
-    sync::Mutex,
+    sync::{Mutex, TryLockError},
     time::{Duration, Instant},
 };
 
@@ -58,10 +58,20 @@ impl SessionClock {
     }
 
     pub(super) fn now(&self) -> Result<u64> {
-        let mut state = self
-            .reading
-            .lock()
-            .map_err(|_| DomainError::new("INTERNAL_ERROR", "Credential clock lock poisoned"))?;
+        let mut state = self.reading.lock().map_err(|_| clock_lock_error())?;
+        self.sample(&mut state)
+    }
+
+    pub(super) fn try_now(&self) -> Result<Option<u64>> {
+        let mut state = match self.reading.try_lock() {
+            Ok(state) => state,
+            Err(TryLockError::WouldBlock) => return Ok(None),
+            Err(TryLockError::Poisoned(_)) => return Err(clock_lock_error()),
+        };
+        self.sample(&mut state).map(Some)
+    }
+
+    fn sample(&self, state: &mut Reading) -> Result<u64> {
         // Sample inside the lock: an older request's captured time is never a rollback proof.
         let wall = (self.source)();
         let measured = Instant::now();
@@ -70,6 +80,10 @@ impl SessionClock {
         state.measured = measured;
         result
     }
+}
+
+fn clock_lock_error() -> DomainError {
+    DomainError::new("INTERNAL_ERROR", "Credential clock lock poisoned")
 }
 
 #[cfg(test)]

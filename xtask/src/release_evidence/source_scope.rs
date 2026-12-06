@@ -42,12 +42,50 @@ enum EffectOutcome {
 }
 
 #[derive(Clone)]
+enum RequiredSourceProof {
+    CommandBindings(Vec<String>),
+    CleanupParity,
+}
+
+impl RequiredSourceProof {
+    fn describe(&self) -> Value {
+        match self {
+            Self::CommandBindings(bindings) => json!({
+                "kind":"observed_command_bindings", "canonical_assignments":bindings,
+            }),
+            Self::CleanupParity => json!({
+                "kind":"observed_cleanup_surface_parity",
+                "matching":["normalized_intent","immutable_source_snapshot","immutable_target_snapshot",
+                    "equivalent_principals_and_grants","normalized_semantic_plan"],
+                "plan_checks":["selectors_and_defaults","stream_maps","warnings","command_inspection","events","expected_outcomes"],
+                "direct_http_ports":["default","nondefault"],
+                "machine_modes_headless":true,
+                "compare_generated_plan_or_job_ids":false,
+                "verify_same_scope_retry_receipt":true,
+                "verify_reconnect_and_cancellation_continuity":true,
+            }),
+        }
+    }
+
+    fn missing_observation(&self) -> &'static str {
+        match self {
+            Self::CommandBindings(_) => "authenticated command-parameter execution",
+            Self::CleanupParity => {
+                "authenticated normalized cleanup parity across all surfaces and both HTTP ports"
+            }
+        }
+    }
+}
+
+#[derive(Clone)]
 struct Obligation {
     subjects: Vec<String>,
     variant: String,
     surfaces: &'static [&'static str],
     platforms: &'static [&'static str],
     effect_outcome: Option<EffectOutcome>,
+    command_parameters: Option<String>,
+    required_proof: Option<RequiredSourceProof>,
 }
 
 impl Obligation {
@@ -58,6 +96,8 @@ impl Obligation {
             surfaces: &[],
             platforms: &[],
             effect_outcome: None,
+            command_parameters: None,
+            required_proof: None,
         }
     }
 
@@ -295,12 +335,21 @@ fn load(root: &Path) -> Result<Scope> {
             "source_id",
             "domain_id",
             "target_operation_id",
+            "canonical_parameters",
             "surface_contract",
         ],
         942,
-        |[donor, source, domain, targets, surface]| {
+        |[donor, source, domain, targets, parameters, surface]| {
             let variant = split(targets).collect::<Vec<_>>().join(";");
             let mut rule = Obligation::route(domain, &variant);
+            rule.command_parameters = Some(parameters.into());
+            let assignments = split(parameters)
+                .filter(|parameter| parameter.contains('='))
+                .map(str::to_owned)
+                .collect::<Vec<_>>();
+            if !assignments.is_empty() {
+                rule.required_proof = Some(RequiredSourceProof::CommandBindings(assignments));
+            }
             rule.surfaces = if surface.starts_with("P:") || surface.starts_with("S:") {
                 SURFACES
             } else {
@@ -326,6 +375,7 @@ fn load(root: &Path) -> Result<Scope> {
                 let mut rule = Obligation::route("F08", journey);
                 if journey == "MX7-J11" {
                     rule.surfaces = SURFACES;
+                    rule.required_proof = Some(RequiredSourceProof::CleanupParity);
                 }
                 if journey == "MX7-J12" {
                     rule.platforms = DESKTOP_TARGETS;
@@ -367,11 +417,20 @@ fn load(root: &Path) -> Result<Scope> {
 
 fn obligation_report(scope: &Scope) -> Value {
     let pins = SOURCES.into_iter().collect::<BTreeMap<_, _>>();
-    let obligations = scope.iter().map(|(id, route)| json!({
-        "id": id, "eligible_subject_ids": route.subjects, "canonical_variant": route.variant,
-        "surfaces": route.surfaces, "platforms": route.platforms,
-        "must_assert_unavailable": route.must_assert_unavailable(),
-    })).collect::<Vec<_>>();
+    let obligations = scope.iter().map(|(id, route)| {
+        let mut row = json!({
+            "id": id, "eligible_subject_ids": route.subjects, "canonical_variant": route.variant,
+            "surfaces": route.surfaces, "platforms": route.platforms,
+            "must_assert_unavailable": route.must_assert_unavailable(),
+        });
+        if let Some(parameters) = &route.command_parameters {
+            row["canonical_parameters"] = json!(parameters);
+        }
+        if let Some(proof) = &route.required_proof {
+            row["required_source_proof"] = proof.describe();
+        }
+        row
+    }).collect::<Vec<_>>();
     json!({"schema_version": 1, "revision": "7.0", "source_sha256": pins, "obligations": obligations})
 }
 
@@ -461,6 +520,12 @@ fn case_claims<'a>(scope: &Scope, case: &'a Value) -> Result<Option<CaseClaims<'
             route_matches(rule, subject, semantic),
             "Evidence case uses a different canonical route for source obligation: {id}"
         );
+        if let Some(proof) = &rule.required_proof {
+            anyhow::bail!(
+                "Source obligation needs {}. Generic case evidence cannot close {id}",
+                proof.missing_observation()
+            );
+        }
         match &rule.effect_outcome {
             Some(EffectOutcome::Pass) => ensure!(
                 case["required_outcome"] == "pass" && case.get("unavailability").is_none(),

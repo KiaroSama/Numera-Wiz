@@ -475,22 +475,6 @@ pub(super) async fn run(client: &reqwest::Client, base: &str, route: &str, evide
             .all(|channel| channel.as_u64().unwrap() <= 8)
     );
 
-    // Refresh the 45-second segment before opening the shorter monitor lease.
-    // Earlier transfers may age out or be replaced by the intervening captures.
-    let mut still_current = Request::query(
-        nw_domain::preview::PROGRAM_SEGMENT_COMMAND,
-        selected.request.params.clone(),
-    );
-    still_current.project = selected.request.project.clone();
-    let live_program = retained::checked_segment_url(
-        client,
-        service,
-        &browser,
-        &fixture.endpoint,
-        bearer,
-        still_current,
-    )
-    .await;
     use nw_domain::preview::program_delivery::{
         PROGRAM_MONITOR_HEADER, PROGRAM_MONITOR_LEASE_SECONDS, PROGRAM_MONITOR_REQUEST,
     };
@@ -533,6 +517,21 @@ pub(super) async fn run(client: &reqwest::Client, base: &str, route: &str, evide
         );
         assert!(!current.headers().contains_key(TEST_MONITOR_DECISION));
     }
+    // Capture the retained revision immediately before the edit and stale GET.
+    let mut still_current = Request::query(
+        nw_domain::preview::PROGRAM_SEGMENT_COMMAND,
+        selected.request.params.clone(),
+    );
+    still_current.project = selected.request.project.clone();
+    let live_program = retained::checked_segment_url(
+        client,
+        service,
+        &browser,
+        &fixture.endpoint,
+        bearer,
+        still_current,
+    )
+    .await;
     let revision = project_edit(
         service,
         &browser,
@@ -552,6 +551,16 @@ pub(super) async fn run(client: &reqwest::Client, base: &str, route: &str, evide
     )
     .await;
     assert_eq!(revision["revision"], "5", "{revision}");
+    let stale = client
+        .get(live_program)
+        .bearer_auth(bearer)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        stale.json::<Value>().await.unwrap()["error"]["code"],
+        "STALE_REVISION"
+    );
     let invalidated = client
         .head(&monitor_url)
         .bearer_auth(bearer)
@@ -577,16 +586,6 @@ pub(super) async fn run(client: &reqwest::Client, base: &str, route: &str, evide
         "OBJECT_NOT_FOUND"
     );
     drop(fixed_monitor_time);
-    let stale = client
-        .get(live_program)
-        .bearer_auth(bearer)
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(
-        stale.json::<Value>().await.unwrap()["error"]["code"],
-        "STALE_REVISION"
-    );
     let stale_stream = client
         .post(&playback_url)
         .bearer_auth(bearer)

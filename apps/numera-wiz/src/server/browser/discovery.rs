@@ -68,7 +68,7 @@ impl Chrome<'_> {
             return text;
         "#;
         assert_eq!(self.script(START).await, true);
-        self.click(copy.0, copy.1).await;
+        browser_click(self.client, self.base, self.route, copy.0, copy.1).await;
         let started = Instant::now();
         loop {
             let copied = self.script(TAKE).await;
@@ -134,20 +134,27 @@ impl painted::Surface for Chrome<'_> {
         .await;
     }
     async fn before_send(&mut self) {
-        let bootstrap = {
+        let reports = self.fixture.observed_reports.lock().await;
+        assert!(reports.capabilities && reports.is_empty());
+    }
+    async fn before_reviewed_send(&mut self, selected: &str) {
+        let (catalogue, schema) = {
             let mut reports = self.fixture.observed_reports.lock().await;
-            if reports.capabilities {
-                assert!(reports.is_empty(), "Unclaimed capability completion");
-                return;
-            }
             assert_eq!(
                 reports.len(),
-                1,
-                "Expected one automatic Commands catalogue on open"
+                2,
+                "Expected the automatic Commands catalogue and selected schema"
             );
-            reports.pop_front().expect("Automatic Commands catalogue")
+            (reports.pop_front().unwrap(), reports.pop_front().unwrap())
         };
-        self.accept_discovery("commands.list", bootstrap);
+        let (_, catalogue) = self.accept_discovery("commands.list", catalogue);
+        assert_eq!(
+            catalogue["registry_fingerprint"],
+            nw_domain::commands::registry_fingerprint()
+        );
+        assert_eq!(schema.discovery_target.as_deref(), Some(selected));
+        let (_, schema) = self.accept_discovery("commands.schema", schema);
+        assert_eq!(schema["id"], selected);
     }
     async fn output(&mut self, expected: &str, copy: (u32, u32)) -> (String, Value) {
         let started = Instant::now();
@@ -299,7 +306,7 @@ pub(super) async fn run(
             observed.is_empty(),
             "Unclaimed Chrome discovery completion at exit"
         );
-        assert_eq!(chrome.discovery_requests.len(), 4);
+        assert_eq!(chrome.discovery_requests.len(), 6);
         observed.discovery = false;
         observed.capabilities = true;
     }

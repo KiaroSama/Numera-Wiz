@@ -91,7 +91,7 @@ pub(crate) fn job() -> Job {
         metadata_patch: None,
         chapter_import: None,
     };
-    let plan = Plan {
+    let mut plan = Plan {
         cover_add: None,
         cover_edit: None,
         video_signaling: None,
@@ -112,7 +112,7 @@ pub(crate) fn job() -> Job {
         creation_audit: None,
         id: "test-plan".into(),
         creator: "alice".into(),
-        hash: "unit-plan-hash".into(),
+        hash: String::new(),
         source: asset,
         output: "unit-output".into(),
         ffmpeg: identity.clone(),
@@ -123,6 +123,7 @@ pub(crate) fn job() -> Job {
         expires_at: "1000".into(),
         verification_scope: "unit-only".into(),
     };
+    plan.hash = nw_domain::plans::digest(&plan).unwrap();
     Job {
         native_nvidia_closure: None,
         remux_progress: None,
@@ -151,7 +152,7 @@ fn request(scope: String) -> Request {
         project: None,
         replay_scope: Some(scope),
         idempotency_key: Some("unit-key".into()),
-        params: serde_json::json!({"plan_id":"test-plan","plan_hash":"unit-plan-hash"}),
+        params: serde_json::json!({"plan_id":"test-plan","plan_hash":job().plan.hash}),
     }
 }
 // Synthetic queue facts exercise storage only; these are never media/runtime evidence.

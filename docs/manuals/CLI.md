@@ -498,7 +498,10 @@ fingerprint in one bounded response. Run `commands schema <id>` for the current
 parameter schema and any published result schema. The [shared GUI command
 workspace](GUI.md#shared-commands) uses the same catalog and envelope for
 media and project operations. The `documented_unavailable_effects` list
-explains why DeReverb is unavailable. Its entry has `runnable: false`.
+contains the 20 unsupported primary effects identified in Annex B. Each record
+gives the exact effect boundary and why it has no admitted route in the pinned
+FFmpeg profile. Each has `runnable: false`. The reasons may mention separate
+design alternatives. Use the active command catalog to check current availability.
 
 A query has the following envelope:
 
@@ -1302,6 +1305,27 @@ The default codec is H.264. Set `"codec":"hevc"` for `libx265`,
 second. Choose `quantizer` from 1 to 31 for MPEG-4 quality mode. For folder
 jobs, place `codec` next to `container` and provide `crf` or `quantizer` as
 appropriate.
+
+For **Verified CPU mirror**, use the same command with a new `.mkv` output.
+Select the picture in a registered H.264 High Matroska clip of at most
+1 MiB. The profile takes six progressive 192×128 square-pixel pictures
+at 25 fps with a zero-based millisecond clock, limited BT.709 and no B-frames.
+Set `container` to `matroska`, `preset` to `balanced`, `audio` to
+`{"kind":"drop"}`, `picture` to `{"flip_horizontal":true}`, and `compute`
+to `{"mode":"cpu_verified","objective":"h264_sdr_mirror_v1"}`. Omit
+`crf`, `quantizer`, and `bitrate`. The review fixes CRF 18 and checks
+the selected picture's clock, signaling and decoded fidelity before publication.
+
+For a strict NVIDIA HEVC Main 8-bit export, use a progressive, square-pixel
+8-bit H.264 source (64 × 64 through 1920 × 1080, limited-range BT.709) and a
+new `.mkv` destination. Select **HEVC Main 8-bit** in the desktop export panel,
+or set `"codec":"hevc"`, `"container":"matroska"`, `"preset":"balanced"`,
+and `"audio":{"kind":"drop"}` in the typed `media.encode` settings. Omit
+`crf`, `quantizer`, and `bitrate`. Under `compute`, set
+`"mode":"gpu_required"`, the full NVIDIA GPU UUID in `device`, `"stages":["encode"]`,
+and `"profile":"hevc_main_nvenc_cqp18"`. The export uses fixed CQP 18 and
+allows horizontal mirroring. Review the returned plan before submitting.
+This path requires Windows x64 and NVIDIA compute capability 8.9.
 
 For an owner NVIDIA review of AV1 Main 8-bit, use a progressive SDR AV1 Main
 Matroska source with limited-range BT.709 and a new `.mkv` destination. Set

@@ -34,6 +34,19 @@ pub fn output_parent_stamp(plan: &Plan) -> Result<files::DirectoryStamp> {
     Ok(stamp)
 }
 
+pub(super) fn require_replacement_fence(
+    tracked: bool,
+    replacement: Option<&ReviewedReplacement>,
+) -> Result<()> {
+    if !tracked && replacement.is_some() {
+        return Err(DomainError::new(
+            "INVALID_PLAN",
+            "Reviewed replacement requires a tracked publication fence",
+        ));
+    }
+    Ok(())
+}
+
 pub fn revalidate_plan_output(plan: &Plan, cancel: &CancellationToken) -> Result<()> {
     let rights = nw_domain::plans::validate_requirements(plan)?;
     if let Some(target) = &rights.output_create.reviewed_replacement {
@@ -342,6 +355,10 @@ pub(super) async fn publish_output(
         parent_object,
         replacement,
     } = destination;
+    require_replacement_fence(
+        !matches!(&staging, PublicationStaging::Standalone(_)),
+        replacement.as_ref(),
+    )?;
     let destination =
         nw_platform::claims::Destination::reviewed(Path::new(&output_path), &parent_object)?;
     let claims =

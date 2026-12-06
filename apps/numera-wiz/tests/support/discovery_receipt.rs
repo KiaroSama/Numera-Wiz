@@ -189,6 +189,7 @@ fn compare_tool_inputs(catalog: &[Value], tools: &BTreeMap<String, Value>) -> St
         assert_eq!(params, descriptor["params_schema"], "{id} params");
         assert_eq!(wire["additionalProperties"], false, "{id} input boundary");
         let context = &fields["context"];
+        assert_eq!(context["type"], "object", "{id} context type");
         assert_eq!(
             context["additionalProperties"], false,
             "{id} context boundary"
@@ -204,6 +205,7 @@ fn compare_tool_inputs(catalog: &[Value], tools: &BTreeMap<String, Value>) -> St
                 required.push("context");
                 let mut project_fields = vec!["id"];
                 let project = project.expect("MCP project context");
+                assert_eq!(project["type"], "object", "{id} project type");
                 assert_eq!(project["properties"]["id"]["format"], "uuid", "{id} ID");
                 assert_eq!(
                     project["additionalProperties"], false,
@@ -221,6 +223,17 @@ fn compare_tool_inputs(catalog: &[Value], tools: &BTreeMap<String, Value>) -> St
                         "{id} unexpected revision input"
                     );
                 }
+                let project_properties = project["properties"]
+                    .as_object()
+                    .expect("MCP project properties")
+                    .keys()
+                    .map(String::as_str)
+                    .collect::<BTreeSet<_>>();
+                assert_eq!(
+                    project_properties,
+                    project_fields.iter().copied().collect::<BTreeSet<_>>(),
+                    "{id} declared project fields"
+                );
                 assert_eq!(
                     project["required"],
                     json!(project_fields),
@@ -272,8 +285,22 @@ pub(super) async fn compare_and_retain(
         unavailable_effects,
         effect_availability::observe(&http.catalog)
     );
-    assert!(!stdio.tools.contains_key(effect_availability::DEREVERB));
-    assert!(!http.tools.contains_key(effect_availability::DEREVERB));
+    for unavailable in unavailable_effects
+        .as_array()
+        .expect("Unavailable effect records")
+    {
+        let id = unavailable["capability_id"]
+            .as_str()
+            .expect("Effect capability ID");
+        assert!(
+            !stdio.tools.contains_key(id),
+            "{id} appeared in stdio tools/list"
+        );
+        assert!(
+            !http.tools.contains_key(id),
+            "{id} appeared in HTTP tools/list"
+        );
+    }
     assert!(
         stdio.tools == http.tools,
         "MCP transport tool contracts differ"

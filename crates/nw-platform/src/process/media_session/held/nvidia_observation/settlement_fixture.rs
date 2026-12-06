@@ -137,11 +137,7 @@ fn delayed_marker_case(
     if blocked {
         assert_eq!(proof.unwrap_err().code, "GPU_MARKER_CLEANUP_FAILED");
         assert_eq!(std::fs::read(&marker).unwrap(), original);
-        drop(deny_delete);
-        assert_eq!(
-            acquire(directory).map(drop).unwrap_err().code,
-            "GPU_RESERVATION_UNCERTAIN"
-        );
+        finish_deferred_marker(directory, &marker, acquire, deny_delete);
     } else {
         assert!(proof.unwrap());
         assert!(!marker.exists());
@@ -229,11 +225,15 @@ impl MediaProcessSession {
             );
             assert_eq!(pool.available_permits(), usize::from(complete));
             assert_eq!(std::fs::read(&marker).unwrap(), original);
-            drop(deny_delete);
-            assert_eq!(
-                acquire(&directory).map(drop).unwrap_err().code,
-                "GPU_RESERVATION_UNCERTAIN"
-            );
+            if complete {
+                finish_deferred_marker(&directory, &marker, &acquire, Some(deny_delete));
+            } else {
+                drop(deny_delete);
+                assert_eq!(
+                    acquire(&directory).map(drop).unwrap_err().code,
+                    "GPU_RESERVATION_UNCERTAIN"
+                );
+            }
         }
         for (name, blocked) in [("unsubmitted-query", false), ("unsubmitted-marker", true)] {
             let unsubmitted = crate::security::private_directory(&root.join(name)).unwrap();
@@ -276,13 +276,14 @@ fn dropped_preparation_case(
     let reservation = acquire(directory).unwrap();
     let marker = directory.join("nvidia-device-v1.active");
     let original = std::fs::read(&marker).unwrap();
-    let _deny_delete = blocked.then(|| deny_marker_delete(&marker));
+    let deny_delete = blocked.then(|| deny_marker_delete(&marker));
     let pool = Arc::new(Semaphore::new(1));
+    let released = Arc::new(AtomicU64::new(u64::MAX));
     let charge = Box::new(ProcessPermit {
         permit: Some(pool.clone().try_acquire_owned().unwrap()),
         uncertain: false,
         expected_closure: ExpectedClosure::Unsubmitted,
-        released: Arc::new(AtomicU64::new(u64::MAX)),
+        released: released.clone(),
     });
     let mut caller = Box::pin(prepare_reserved_custody(
         (reservation, charge),
@@ -297,6 +298,7 @@ fn dropped_preparation_case(
     });
     assert_eq!(std::fs::read(&marker).unwrap(), original);
     assert_eq!(pool.available_permits(), 0);
+    assert_eq!(released.load(Ordering::Acquire), u64::MAX);
     drop(caller);
     let deadline = Instant::now() + Duration::from_secs(5);
     while ((!blocked && marker.exists()) || pool.available_permits() != 1)
@@ -305,23 +307,41 @@ fn dropped_preparation_case(
         std::thread::sleep(Duration::from_millis(10));
     }
     assert_eq!(pool.available_permits(), 1);
+    assert_eq!(released.load(Ordering::Acquire), 0);
     if blocked {
         assert_eq!(std::fs::read(&marker).unwrap(), original);
-        loop {
-            let failure = acquire(directory).map(drop).unwrap_err();
-            if failure.code == "GPU_RESERVATION_UNCERTAIN" {
-                break;
-            }
-            assert_eq!(failure.code, "GPU_DEVICE_BUSY");
-            assert!(
-                Instant::now() < deadline,
-                "The unsubmitted cleanup never released its lock"
-            );
-            std::thread::sleep(Duration::from_millis(10));
-        }
+        finish_deferred_marker(directory, &marker, acquire, deny_delete);
     } else {
         assert!(!marker.exists());
     }
+}
+
+fn finish_deferred_marker(
+    directory: &Path,
+    marker: &Path,
+    acquire: &impl Fn(&Path) -> Result<NvidiaReservation>,
+    obstructing_reader: Option<File>,
+) {
+    let obstructing_reader = obstructing_reader.expect("Expected a real deny-delete handle");
+    assert_eq!(
+        acquire(directory).map(drop).unwrap_err().code,
+        "GPU_DEVICE_BUSY"
+    );
+    drop(obstructing_reader);
+    let stop = Instant::now() + Duration::from_secs(5);
+    loop {
+        match acquire(directory) {
+            Ok(claim) => {
+                claim.discard_unsubmitted().unwrap();
+                break;
+            }
+            Err(error) if error.code == "GPU_DEVICE_BUSY" && Instant::now() < stop => {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            Err(error) => panic!("The verified deferred marker did not settle: {error}"),
+        }
+    }
+    assert!(!marker.exists());
 }
 
 fn deny_marker_delete(marker: &Path) -> File {
@@ -352,7 +372,7 @@ fn retained_case(
     let reservation = acquire(directory).unwrap();
     let marker = directory.join("nvidia-device-v1.active");
     let original = std::fs::read(&marker).unwrap();
-    let _deny_delete = blocked.then(|| deny_marker_delete(&marker));
+    let deny_delete = blocked.then(|| deny_marker_delete(&marker));
     let gate = OpenOnDrop(Arc::default());
     let pool = Arc::new(Semaphore::new(1));
     let released = Arc::new(AtomicU64::new(0));
@@ -462,17 +482,16 @@ fn retained_case(
         .build()
         .unwrap();
     let outcome = reader
-        .block_on(async { tokio::time::timeout(Duration::from_secs(1), proof.wait()).await })
+        .block_on(async {
+            tokio::time::timeout(Duration::from_secs(1), proof.wait_for_retained_outcome()).await
+        })
         .unwrap();
     if blocked {
         let failure = outcome.unwrap_err();
         assert_eq!(failure.code, "GPU_MARKER_CLEANUP_FAILED");
         assert!(!nw_domain::execution::process_lifetime_uncertain(&failure));
         assert_eq!(std::fs::read(&marker).unwrap(), original);
-        assert_eq!(
-            acquire(directory).map(drop).unwrap_err().code,
-            "GPU_RESERVATION_UNCERTAIN"
-        );
+        finish_deferred_marker(directory, &marker, acquire, deny_delete);
         return;
     }
     assert!(outcome.unwrap());

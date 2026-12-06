@@ -57,7 +57,7 @@ fn pending_part(
 ) -> PartFuture {
     Box::pin(async move {
         let part = match retained {
-            Some(part) => Ok(part),
+            Some(part) => transfer.authorize_handoff().await.map(|()| part),
             None => match check_authority(authority.clone()).await {
                 Err(error) => Err(error),
                 Ok(()) => match transfer.next_part().await {
@@ -183,26 +183,26 @@ impl http_body::Body for ProgramBody {
             Ok(value) => value,
             Err(error) => return self.fail(error),
         };
-        let frame = match grant {
-            Some(grant) => {
-                let authority = &self.authority;
-                match authority
+        let authority = &self.authority;
+        let frame = match transfer.try_handoff(part, |part| {
+            if let Some(grant) = grant {
+                authority
                     .owner
                     .service
                     .try_handoff_artifact_frame(&grant, part, |part| {
                         frame_under_authority(authority, part)
-                    }) {
-                    Ok(Ok(frame)) => frame,
-                    Ok(Err(part)) => {
-                        self.next =
-                            Some(pending_part(self.authority.clone(), transfer, Some(part)));
-                        context.waker().wake_by_ref();
-                        return Poll::Pending;
-                    }
-                    Err(error) => return self.fail(error),
-                }
+                    })
+            } else {
+                Ok(Ok(frame_under_authority(authority, part)))
             }
-            None => frame_under_authority(&self.authority, part),
+        }) {
+            Ok(Ok(frame)) => frame,
+            Ok(Err(part)) => {
+                self.next = Some(pending_part(self.authority.clone(), transfer, Some(part)));
+                context.waker().wake_by_ref();
+                return Poll::Pending;
+            }
+            Err(error) => return self.fail(error),
         };
         match frame {
             Ok(Some(frame)) => {

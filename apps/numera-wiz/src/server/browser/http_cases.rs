@@ -3,6 +3,45 @@ use super::{
     test_harness::{fixture, pairing},
     *,
 };
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+async fn observed_router_body_limits(fixture: &test_harness::Fixture, bearer: &str) {
+    let command_path = "/api/v1/commands";
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let oversized = client
+        .post(format!("{}{command_path}", fixture.endpoint))
+        .bearer_auth(bearer)
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(vec![b' '; nw_domain::commands::MAX_COMMAND_BYTES + 1])
+        .timeout(Duration::from_secs(15))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(oversized.status(), StatusCode::PAYLOAD_TOO_LARGE);
+    assert_eq!(
+        oversized.json::<Value>().await.unwrap()["error"]["code"],
+        "RESOURCE_LIMIT"
+    );
+
+    let authority = fixture.endpoint.strip_prefix("http://").unwrap();
+    let mut socket = tokio::net::TcpStream::connect(authority).await.unwrap();
+    let request = format!(
+        "POST {command_path} HTTP/1.1\r\nHost: {authority}\r\nAuthorization: Bearer {bearer}\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{",
+    );
+    socket.write_all(request.as_bytes()).await.unwrap();
+    let mut response = Vec::new();
+    tokio::time::timeout(
+        Duration::from_secs(15),
+        socket.take(4096).read_to_end(&mut response),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    let response = std::str::from_utf8(&response).unwrap();
+    assert!(response.starts_with("HTTP/1.1 408 "));
+    assert!(response.contains(r#""code":"REQUEST_TIMEOUT""#));
+    assert!(fixture.observed_reports.lock().await.is_empty());
+}
 
 pub(super) async fn embedded_namespace_pairing_and_leases_enforce_the_actual_http_boundary() {
     let fixture = fixture().await;
@@ -62,6 +101,7 @@ pub(super) async fn embedded_namespace_pairing_and_leases_enforce_the_actual_htt
     assert!(response.status().is_success());
     let credential: Value = response.json().await.unwrap();
     let bearer = credential["bearer"].as_str().unwrap();
+    observed_router_body_limits(&fixture, bearer).await;
     assert_eq!(
         client
             .post(&route)

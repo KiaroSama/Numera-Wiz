@@ -71,6 +71,29 @@ pub(super) async fn screenshot(window: &str, path: &Path) {
     .unwrap();
     assert!(status.success(), "Native screenshot failed");
 }
+
+pub(super) async fn observe_opened_source(window: &str, path: &Path, display_name: &str) {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            screenshot(window, path).await;
+            // The center pane paints the selected source. The adjacent
+            // catalog also lists the registered file before the Open action.
+            if super::project_workbench::painted_gaps::picture_control(
+                path,
+                &[display_name],
+                [263, 151, 418, 181],
+            )
+            .await
+            .is_some()
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(125)).await;
+        }
+    })
+    .await
+    .expect("Folder Open selected the registered source in the workspace");
+}
 pub(super) async fn query(root: &Path, id: &str) -> Option<Value> {
     query_params(root, id, json!({})).await
 }

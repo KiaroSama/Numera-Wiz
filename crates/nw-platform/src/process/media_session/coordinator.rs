@@ -24,6 +24,7 @@ pub(super) struct CoordinatorState {
     nvenc_failure_before_deadline: bool,
     stdout_started: bool,
     stderr_started: bool,
+    relay_launch_deadline: Option<Instant>,
 }
 pub(super) struct CoordinatorDone {
     pub(super) output: Result<RunOutput>,
@@ -60,6 +61,7 @@ pub(super) fn coordinator(shared: Arc<Shared>) -> CoordinatorDone {
         nvenc_failure_before_deadline: false,
         stdout_started: false,
         stderr_started: false,
+        relay_launch_deadline: None,
     });
     let runtime = ManuallyDrop::new(match runtime {
         Ok(runtime) => runtime,
@@ -244,14 +246,10 @@ async fn drive(shared: &Arc<Shared>, state: &mut CoordinatorState) -> Result<()>
             return direct_drive(shared, state).await;
         }
         if let Some(command) = lock(&shared.mailbox).invocation.take() {
+            check_preparation_deadline(Some(stop))?;
             break command;
         }
-        if Instant::now() >= stop {
-            return Err(error(
-                "SESSION_PREPARATION_TIMEOUT",
-                "Prepared session was not launched",
-            ));
-        }
+        check_preparation_deadline(Some(stop))?;
         tokio::time::sleep(Duration::from_millis(10)).await;
     };
     let relays = state
@@ -259,6 +257,7 @@ async fn drive(shared: &Arc<Shared>, state: &mut CoordinatorState) -> Result<()>
         .as_mut()
         .ok_or_else(|| error("SESSION_STATE_FAILED", "Relay owner missing"))?;
     let invocation = PreparedInvocation::new(command.0, &relays.endpoints()?, shared)?;
+    state.relay_launch_deadline = Some(stop);
     drive_invocation(
         shared,
         state,
@@ -269,6 +268,20 @@ async fn drive(shared: &Arc<Shared>, state: &mut CoordinatorState) -> Result<()>
         held::NativeFixture::default(),
     )
     .await
+}
+
+fn preparation_timeout() -> DomainError {
+    error(
+        "SESSION_PREPARATION_TIMEOUT",
+        "Prepared session was not launched",
+    )
+}
+
+fn check_preparation_deadline(deadline: Option<Instant>) -> Result<()> {
+    match deadline {
+        Some(stop) if Instant::now() >= stop => Err(preparation_timeout()),
+        _ => Ok(()),
+    }
 }
 
 pub(super) async fn drive_invocation(
@@ -291,11 +304,19 @@ pub(super) async fn drive_invocation(
         }
         _ => {}
     }
-    let launch =
+    let deadline = state.relay_launch_deadline;
+    check_preparation_deadline(deadline)?;
+    let admission =
         launch_admission::acquire(shared.launch_admission.as_ref(), &shared.cancel, || {
             shared.cause()
-        })
-        .await?;
+        });
+    let launch = if let Some(stop) = deadline {
+        tokio::time::timeout_at(tokio::time::Instant::from_std(stop), admission)
+            .await
+            .map_err(|_| preparation_timeout())??
+    } else {
+        admission.await?
+    };
     invocation.executable.revalidate()?;
     let check_cancelled = || {
         if shared.cancel.is_cancelled() {
@@ -305,6 +326,7 @@ pub(super) async fn drive_invocation(
         }
     };
     check_cancelled()?;
+    check_preparation_deadline(deadline)?;
     state.executable = Some(invocation.executable);
     // Install the complete native owner before launch can create a process,
     // pending output operation or partially assigned suspended child.
@@ -314,14 +336,17 @@ pub(super) async fn drive_invocation(
         .as_mut()
         .ok_or_else(|| error("SESSION_STATE_FAILED", "Child owner missing"))?;
     #[cfg(windows)]
-    let launched = match &state.held {
-        Some(held) => child.launch_seekable(
-            &invocation.program,
-            &invocation.args,
-            held,
-            &check_cancelled,
-        ),
-        None => child.launch(&invocation.program, &invocation.args, &check_cancelled),
+    let launched = {
+        let check_launch = || {
+            check_cancelled()?;
+            check_preparation_deadline(deadline)
+        };
+        match &state.held {
+            Some(held) => {
+                child.launch_seekable(&invocation.program, &invocation.args, held, &check_launch)
+            }
+            None => child.launch(&invocation.program, &invocation.args, &check_launch),
+        }
     };
     #[cfg(not(windows))]
     let launched = child.launch(&invocation.program, &invocation.args);
@@ -661,6 +686,13 @@ pub(super) fn preparation_cases() {
         .enable_all()
         .build()
         .unwrap();
+    assert_eq!(
+        check_preparation_deadline(Some(Instant::now()))
+            .unwrap_err()
+            .code,
+        "SESSION_PREPARATION_TIMEOUT"
+    );
+    check_preparation_deadline(None).unwrap();
     for case in 0..3 {
         assert_eq!(registry::status().admitted(), 0);
         let root = tempfile::tempdir().unwrap();

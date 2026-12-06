@@ -169,7 +169,7 @@ async fn launch_deadline_while_owner_gate_is_busy() {
     let started = directory.path().join("started");
     let args = vec![
         "-c".into(),
-        "printf '%s' spawned > "$1"".into(),
+        r#"printf '%s' spawned > "$1""#.into(),
         "fixture".into(),
         started.to_str().unwrap().into(),
     ];
@@ -212,6 +212,59 @@ async fn launch_deadline_while_owner_gate_is_busy() {
     assert_eq!(std::fs::read(started).unwrap(), b"spawned");
 }
 
+async fn synchronous_callback_does_not_block_process_timeout() {
+    let (program, args) = emitter();
+    let (started, active) = oneshot::channel();
+    let mut started = Some(started);
+    let (release, released) = std::sync::mpsc::channel();
+    let callback = Box::new(move |bytes: &[u8]| {
+        let pid = std::str::from_utf8(bytes).unwrap().parse().unwrap();
+        started.take().unwrap().send(pid).unwrap();
+        released.recv_timeout(Duration::from_secs(3)).unwrap();
+        Ok(())
+    });
+    let job = tokio::spawn(async move {
+        run_with_stdin(
+            &program,
+            &args,
+            Some(Duration::from_millis(250)),
+            CaptureLimits::standard(0),
+            Stdio::null().into(),
+            Some(StreamedOutput::legacy(callback)),
+            CancellationToken::new(),
+        )
+        .await
+    });
+    let pid = Pid::from_raw(
+        tokio::time::timeout(Duration::from_secs(2), active)
+            .await
+            .unwrap()
+            .unwrap(),
+    )
+    .unwrap();
+    tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            match waitid(
+                WaitId::Pid(pid),
+                WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT,
+            ) {
+                Err(rustix::io::Errno::CHILD) => break,
+                Err(cause) => panic!("Cannot observe the fixture child: {cause}"),
+                Ok(_) => tokio::time::sleep(Duration::from_millis(2)).await,
+            }
+        }
+    })
+    .await
+    .expect("The native process must be reaped while the callback is still blocked");
+    assert!(
+        !job.is_finished(),
+        "The owner must still join the running callback"
+    );
+    release.send(()).unwrap();
+    let failure = job.await.unwrap().unwrap_err();
+    assert_eq!(failure.code, "PROCESS_TIMEOUT");
+}
+
 pub(super) fn run_cases() {
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -219,6 +272,7 @@ pub(super) fn run_cases() {
         .unwrap()
         .block_on(async {
             launch_deadline_while_owner_gate_is_busy().await;
+            synchronous_callback_does_not_block_process_timeout().await;
             for case in [
                 Case::Complete,
                 Case::Deadline,

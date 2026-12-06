@@ -693,6 +693,8 @@ async fn journey() {
         after_open,
     )
     .await;
+    let opened_selection = evidence.join("native-folder-opened-media.png");
+    native_window::observe_opened_source(&window, &opened_selection, "a-registered.mkv").await;
     let opened = query_params(&root, "assets.inspect", json!({"id":asset_id}))
         .await
         .unwrap();
@@ -723,7 +725,6 @@ async fn journey() {
         "Retained inspection and Open must not rescan or duplicate registration"
     );
     tokio::time::sleep(Duration::from_millis(700)).await;
-    screenshot(&window, &evidence.join("native-folder-opened-media.png")).await;
     // Open closes the dialog after the real asset response. Reopening retains
     // its immutable snapshot; scroll only that window to expose every outcome.
     click(&window, "276", "680").await;
@@ -753,6 +754,7 @@ async fn journey() {
         "source":std::env::var("NW_SOURCE_SHA").or_else(|_| std::env::var("GITHUB_SHA")).ok(),
         "registration_event":folder_event,"inspect_event":inspect_event,"open_event":open_event,
         "snapshot":snapshot,"independent_source_identity":source_identity,"opened_asset":opened,
+        "opened_selection_png":opened_selection.file_name().unwrap(),
         "producer_job_count":3,
         "oracle":"Actual folder-header pointer input, keyboard path/Scan/Inspect/Open input; committed audit identity before independent authorized snapshot/source checks; no duplicate registration or media producer",
         "not_qualified":["companion copying","replacement","full F08","other native platforms"]

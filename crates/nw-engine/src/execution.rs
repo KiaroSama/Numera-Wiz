@@ -2,11 +2,14 @@
 #[cfg(all(windows, target_arch = "x86_64"))]
 use super::strict_gpu;
 use super::{
-    Engine, ExecutionEvent, Observer, RemuxExecutor, admission, blocking, cover_add, media_join,
+    Engine, ExecutionEvent, Observer, RemuxExecutor, admission,
+    avc_export::verified_quality,
+    blocking, cover_add, media_join,
     muxing::verify_structure,
     output_parent_stamp, preservation, progress,
     publication::{
-        VerifiedStaging, apply_file_times, prepare_staging, publish, stage_chapter_sidecar,
+        VerifiedStaging, apply_file_times, prepare_staging, publish, require_replacement_fence,
+        stage_chapter_sidecar,
     },
     registered_object, subtitle_burn, track_append, video_signaling,
 };
@@ -57,6 +60,7 @@ impl Engine {
         observer: Observer,
     ) -> Result<(Option<FileIdentity>, String, Option<Vec<String>>)> {
         self.validate_plan(plan)?;
+        require_replacement_fence(job_id.is_some(), plan.reviewed_output_replacement())?;
         if plan.required_nvidia_encode().is_some() {
             return Err(nw_domain::avc_export::unavailable_gpu_route());
         }
@@ -191,6 +195,10 @@ impl Engine {
                 == crate::output_profile::OutputProfile::IsoMp4AvcAppend;
         let verify_held_mp4 = avc_append
             || ((plan.cover_add.is_some() || plan.cover_edit.is_some()) && frozen_demuxer == "mov");
+        let verified_mirror = plan
+            .avc_export
+            .as_ref()
+            .is_some_and(nw_domain::avc_export::Encode::verified_quality);
         let original_cover = if verify_held_mp4 && plan.cover_edit.is_some() {
             Some(cover_add::mp4::original_format(&plan.source)?)
         } else {
@@ -223,6 +231,9 @@ impl Engine {
                         }
                     },
                 )?;
+            } else if verified_mirror {
+                verified_quality::verify_source_identity(&stamp, &source, &token)?;
+                input.file.rewind().map_err(io_error)?;
             } else {
                 files::revalidate(&source, &token)?;
             }
@@ -342,6 +353,11 @@ impl Engine {
             return ticket.finish(Err(error));
         }
         let deadline = plan.execution_limits.clone().unwrap_or_default().operation;
+        let deadline = if verified_mirror {
+            verified_quality::deadline(deadline)
+        } else {
+            deadline
+        };
         let mut retain_inputs = |caption: &mut Option<subtitle_burn::StagedCaption>, retain| {
             for addition in &mut additions {
                 addition.retain_on_drop(retain);
@@ -520,6 +536,34 @@ impl Engine {
                     .await?,
                 Some(stamp),
             )
+        } else if verified_mirror {
+            let held = staging.as_file().try_clone().map_err(io_error)?;
+            let path = staging.path().to_owned();
+            let token = cancel.clone();
+            let (input, stamp) = blocking(move || {
+                let stamp = files::SourceStamp::capture_open_resolved(&path, held)?;
+                if stamp.byte_len()? > verified_quality::MEDIA_BYTES {
+                    return Err(DomainError::new(
+                        "VERIFICATION_FAILED",
+                        "Verified CPU mirror exceeded the staging byte limit",
+                    ));
+                }
+                let input = admission::from_file(stamp.try_clone_file()?, &token)?;
+                Ok((input, stamp))
+            })
+            .await?;
+            staging.disable_cleanup(true);
+            let probe = self
+                .probe_input(
+                    input,
+                    verified_quality::deadline(probe_deadline),
+                    cancel.clone(),
+                )
+                .await;
+            if !probe.as_ref().is_err_and(process_lifetime_uncertain) {
+                staging.disable_cleanup(false);
+            }
+            (probe?, Some(stamp))
         } else if verify_held_mp4 {
             let expected = cover_add::mp4::expected_cover(plan)?;
             let held = staging.as_file().try_clone().map_err(io_error)?;
@@ -563,7 +607,24 @@ impl Engine {
         } else {
             None
         };
-        let mut verification = if plan.avc_export.is_some() {
+        let mut verification = if verified_mirror {
+            let staged = held_stage.as_ref().expect("Verified CPU mirror staging");
+            staging.disable_cleanup(true);
+            let verified = verified_quality::verify(
+                self,
+                plan,
+                &source_stamp,
+                staged,
+                &observed,
+                cancel.clone(),
+                &observer,
+            )
+            .await;
+            if !verified.as_ref().is_err_and(process_lifetime_uncertain) {
+                staging.disable_cleanup(false);
+            }
+            verified?
+        } else if plan.avc_export.is_some() {
             self.verify_avc(plan, staging.path(), &observed, cancel.clone(), &observer)
                 .await?
         } else if plan.video_retime.is_some() {
@@ -653,6 +714,8 @@ impl Engine {
         let source_stamp = blocking(move || {
             if verify_held_mp4 {
                 cover_add::mp4::verify_source_identity(&source_stamp, &source, &token)?;
+            } else if verified_mirror {
+                verified_quality::verify_source_identity(&source_stamp, &source, &token)?;
             } else {
                 files::revalidate(&source, &token)?;
             }

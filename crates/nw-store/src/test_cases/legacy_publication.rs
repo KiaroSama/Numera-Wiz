@@ -20,6 +20,7 @@ pub(crate) fn additive_policy_revisions_preserve_accepted_work_but_revocation_bl
     let mut job = job();
     job.plan.source.identity.path = root.path().join("source.mkv").to_str().unwrap().into();
     job.plan.output = root.path().join("result.mkv").to_str().unwrap().into();
+    job.plan.hash = nw_domain::plans::digest(&job.plan).unwrap();
     job.state = JobState::Verifying;
     let auth = ExecutionAuthorization {
         principal: "alice".into(),

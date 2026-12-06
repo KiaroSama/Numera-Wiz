@@ -11,7 +11,7 @@ use anyhow::{Context, Result, ensure};
 use nw_domain::{
     artifacts::ArtifactManifest,
     avc_export::NvidiaBinding,
-    capabilities::Observation,
+    capabilities::{NvencObservations, Observation},
     records::JobState,
     views::{JobView, PlanReview},
 };
@@ -22,6 +22,9 @@ use std::{
     time::{Duration, Instant},
 };
 use tokio_util::sync::CancellationToken;
+
+#[path = "application_nvenc/owner_proof.rs"]
+pub(super) mod owner_proof;
 
 #[path = "application_nvenc/precursor.rs"]
 mod precursor;
@@ -73,15 +76,31 @@ pub(super) struct Reviewed {
 }
 
 impl Route<'_> {
-    pub(super) async fn record_caption(
+    pub(super) async fn record_supplementals(
         &self,
-        prerequisite: Observation,
+        prerequisite: &NvencObservations,
         bundle: &Value,
         inputs: &Value,
         family: &Value,
     ) -> Result<()> {
-        crate::decode::caption_parity::record_owner(self, prerequisite, bundle, inputs, family)
-            .await
+        let caption = crate::decode::caption_parity::record_owner(
+            self,
+            prerequisite.h264_nvenc,
+            bundle,
+            inputs,
+            family,
+        )
+        .await;
+        let hevc = crate::decode::hevc_owner::record(
+            self,
+            prerequisite.hevc_nvenc,
+            bundle,
+            inputs,
+            family,
+        )
+        .await;
+        caption?;
+        hevc
     }
 
     pub(super) async fn observe(

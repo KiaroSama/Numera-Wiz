@@ -101,7 +101,7 @@ pub(super) async fn run<D: Driver>(driver: &mut D, graph: &mut Graph, first: &Va
     driver.click(318, TIMELINE_TOOLBAR_Y).await;
     driver.reveal_sources().await;
     focus_finite_rgba(driver).await;
-    driver.replace("0.7, 0.3, 0.2, 1").await;
+    driver.replace("0.125, 0.625, 0.375, 1").await;
     for value in ["1", "1", "0", "1", "1", "1", "0", "1"] {
         field(driver, value).await;
     }
@@ -165,6 +165,9 @@ pub(super) async fn run<D: Driver>(driver: &mut D, graph: &mut Graph, first: &Va
     );
     assert_eq!(placed_clip["source_range"], range(0, 1));
     assert_eq!(placed_clip["duration"], rational(1));
+    let placed_source = entity(driver, graph, &id(&placed_clip["source_id"])).await;
+    assert_eq!(placed_source["source_kind"], "solid_color");
+    assert_eq!(placed_source["rgba"], json!([0.125, 0.625, 0.375, 1.0]));
     driver.screenshot("multitrack-source-placed").await;
     driver.mark().await;
     driver.drag(from, (609, 298)).await;
@@ -200,6 +203,11 @@ pub(super) async fn run<D: Driver>(driver: &mut D, graph: &mut Graph, first: &Va
     let rows = after_relocation["items"].as_array().unwrap();
     assert_eq!(rows.len(), placed_page["items"].as_array().unwrap().len());
     assert_eq!(rows.iter().filter(|row| row["id"] == first_id).count(), 1);
+    assert_eq!(
+        other_rows(&after_relocation),
+        other_rows(&placed_page),
+        "Relocation preserves the geometry of every unrelated clip"
+    );
     driver.screenshot("multitrack-clip-relocated").await;
     let undo_relocation = activate(driver, undo_x, undo_y, "history.undo", 8).await;
     graph.accept(&undo_relocation);

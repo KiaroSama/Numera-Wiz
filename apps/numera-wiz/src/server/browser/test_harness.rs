@@ -1,4 +1,5 @@
 //! Hosted browser fixture, unchanged canonical wire observer and WebDriver inputs.
+use super::super::http_routes::{AdmittedCommand, ObserveCommand};
 use super::*;
 
 pub(super) struct ObservedReport {
@@ -12,6 +13,7 @@ pub(super) struct ObservedReport {
     pub(super) projection_request: Option<Value>,
     pub(super) program_request: Option<Value>,
     pub(super) capability_params: Option<Value>,
+    pub(super) discovery_target: Option<String>,
 }
 impl ObservedReport {
     pub(super) fn is_project_read(&self) -> bool {
@@ -71,22 +73,22 @@ impl std::ops::DerefMut for ObservedState {
 pub(super) type ObservedReports = Arc<Mutex<ObservedState>>;
 async fn observe_reports(
     State(reports): State<ObservedReports>,
-    request: Request,
+    mut request: Request,
     next: Next,
 ) -> Response {
     if request.method() != axum::http::Method::POST || request.uri().path() != "/api/v1/commands" {
         return next.run(request).await;
     }
-    let (parts, body) = request.into_parts();
-    let bytes = axum::body::to_bytes(body, nw_domain::commands::MAX_COMMAND_BYTES)
-        .await
-        .expect("Observed command request exceeds the production bound");
     let (projects_enabled, discovery, capabilities) = {
         let observed = reports.lock().await;
         (observed.projects, observed.discovery, observed.capabilities)
     };
-    let report_id = nw_domain::commands::decode_json(&bytes)
-        .ok()
+    request.extensions_mut().insert(ObserveCommand);
+    let mut response = next.run(request).await;
+    let report_id = response
+        .extensions_mut()
+        .remove::<AdmittedCommand>()
+        .map(|observed| observed.0)
         .and_then(|value| {
             let command = value["command"]["id"].as_str()?;
             let capability = capabilities
@@ -142,14 +144,15 @@ async fn observe_reports(
                             })
                         }),
                         capability.then(|| value["params"].clone()),
+                        (discovery && command == "commands.schema")
+                            .then(|| value["params"]["id"].as_str().map(str::to_owned))
+                            .flatten(),
                     )
                 })
             } else {
                 None
             }
         });
-    let request = Request::from_parts(parts, axum::body::Body::from(bytes));
-    let response = next.run(request).await;
     let Some((
         command_id,
         request_id,
@@ -159,6 +162,7 @@ async fn observe_reports(
         program_request,
         projection_request,
         capability_params,
+        discovery_target,
     )) = report_id
     else {
         return response;
@@ -209,6 +213,7 @@ async fn observe_reports(
                 projection_request,
                 program_request,
                 capability_params,
+                discovery_target,
             });
         }
     }

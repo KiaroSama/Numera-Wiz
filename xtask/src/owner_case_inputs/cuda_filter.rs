@@ -54,7 +54,7 @@ pub(crate) fn source_pixels() -> Vec<u8> {
 
 fn rotate(source: &[u8], clockwise: bool) -> Vec<u8> {
     let mut output = Vec::with_capacity(DECODED_BYTES);
-    for frame in source.chunks_exact(FRAME_BYTES) {
+    for frame in source.as_chunks::<FRAME_BYTES>().0 {
         let mut offset = 0;
         for (width, height) in PLANES {
             let plane = &frame[offset..offset + width * height];
@@ -92,7 +92,7 @@ pub(crate) fn observe_pixels(source: &[u8], cpu: &[u8]) -> Result<(String, Value
     let oracle = rotate(source, true);
     let wrong = rotate(source, false);
     let mut observed = Vec::new();
-    for (index, frame) in oracle.chunks_exact(FRAME_BYTES).enumerate() {
+    for (index, frame) in oracle.as_chunks::<FRAME_BYTES>().0.iter().enumerate() {
         let range = index * FRAME_BYTES..(index + 1) * FRAME_BYTES;
         let (sum, max) = differences(frame, &cpu[range.clone()]);
         observed.push(json!({

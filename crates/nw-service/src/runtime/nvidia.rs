@@ -163,23 +163,32 @@ impl Service {
     ) -> Result<nw_platform::process::NvidiaDeviceObservation> {
         let observed = tokio::runtime::Handle::current().block_on(
             self.with_dispatch_launch_admission(async {
-                if profile == NvencProfile::H264NvencCqp18CudaTranspose {
-                    #[cfg(all(windows, target_arch = "x86_64"))]
-                    {
-                        self.engine()?
-                            .require_cuda_transpose_component(cancel.clone())
-                            .await?;
-                        nw_platform::process::observe_nvidia_ada_device(
-                            device.as_str(),
-                            cancel.clone(),
-                        )
-                        .await
+                match profile {
+                    NvencProfile::H264NvencCqp18CudaTranspose
+                    | NvencProfile::HevcMainNvencCqp18 => {
+                        #[cfg(all(windows, target_arch = "x86_64"))]
+                        {
+                            let engine = self.engine()?;
+                            if profile == NvencProfile::H264NvencCqp18CudaTranspose {
+                                engine
+                                    .require_cuda_transpose_component(cancel.clone())
+                                    .await?;
+                            } else {
+                                engine.require_hevc_main8_component(cancel.clone()).await?;
+                            }
+                            nw_platform::process::observe_nvidia_ada_device(
+                                device.as_str(),
+                                cancel.clone(),
+                            )
+                            .await
+                        }
+                        #[cfg(not(all(windows, target_arch = "x86_64")))]
+                        Err(unavailable_submission())
                     }
-                    #[cfg(not(all(windows, target_arch = "x86_64")))]
-                    Err(unavailable_submission())
-                } else {
-                    nw_platform::process::observe_nvidia_device(device.as_str(), cancel.clone())
-                        .await
+                    _ => {
+                        nw_platform::process::observe_nvidia_device(device.as_str(), cancel.clone())
+                            .await
+                    }
                 }
             }),
         );

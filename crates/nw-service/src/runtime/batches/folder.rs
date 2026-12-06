@@ -159,6 +159,7 @@ fn captured_companion(
         source: FolderCompanionSource {
             snapshot_id: snapshot.id.clone(),
             index: entry.index,
+            snapshot_creator: Some(snapshot.creator.clone()),
         },
         asset: Asset {
             source_object: Some(entry.source_object.clone().ok_or_else(invalid)?),

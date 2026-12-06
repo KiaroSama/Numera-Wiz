@@ -130,6 +130,8 @@ pub enum FolderEntryOutcome {
 pub struct FolderCompanionSource {
     pub snapshot_id: String,
     pub index: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub snapshot_creator: Option<String>,
 }
 
 pub const FOLDER_COMPANION_FORMAT: &str = "folder_companion";

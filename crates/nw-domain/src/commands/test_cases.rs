@@ -217,12 +217,13 @@ fn rgb_arithmetic_wire_and_schema_are_closed() {
 
     let mut held = recipe.clone();
     held["enable_keys"] = json!([
-        {"id":"11111111-1111-4111-8111-111111111111","source_time":{"num":"0","den":"1"},"enabled":false},
+        {"id":"11111111-1111-4111-8111-111111111111","source_time":{"num":"1","den":"2"},"enabled":false},
         {"id":"22222222-2222-4222-8222-222222222222","source_time":{"num":"1","den":"1"},"enabled":true}
     ]);
     let effect: PictureEffect = parse(held.clone()).unwrap();
     effect.validate().unwrap();
-    assert!(!effect.enabled_at(Rational::ZERO));
+    assert!(effect.enabled_at(Rational::ZERO));
+    assert!(!effect.enabled_at(Rational::new(1, 2).unwrap()));
     assert!(effect.enabled_at(Rational::new(1, 1).unwrap()));
     held["bypass"] = json!(true);
     assert!(
@@ -230,7 +231,7 @@ fn rgb_arithmetic_wire_and_schema_are_closed() {
             .unwrap()
             .enabled_at(Rational::new(1, 1).unwrap())
     );
-    held["enable_keys"][1]["source_time"] = json!({"num":"0","den":"1"});
+    held["enable_keys"][1]["source_time"] = json!({"num":"1","den":"2"});
     assert!(parse::<PictureEffect>(held).unwrap().validate().is_err());
 
     for (key, replacement) in [

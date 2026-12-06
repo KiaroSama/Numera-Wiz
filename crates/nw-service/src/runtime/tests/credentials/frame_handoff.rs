@@ -60,4 +60,47 @@ pub(super) async fn verify_final_frame(first: &Arc<Service>, context: &Context, 
             .authenticate_artifact_frame(token, origin, context)
             .is_ok()
     );
+
+    let expiry = first.clock.now().unwrap() + 2;
+    let mut expiring = Vec::new();
+    for idle in [false, true] {
+        let token = first
+            .credential_for_origin("agent", origin.map(str::to_owned))
+            .unwrap();
+        let key = format!(
+            "credential/{}",
+            hex::encode(Sha256::digest(token.as_bytes()))
+        );
+        let mut row = first.store.get::<Credential>(&key).unwrap().unwrap();
+        if idle {
+            row.last_active = expiry - 7_200;
+        } else {
+            row.expires = expiry;
+        }
+        first.store.put(&key, &row).unwrap();
+        let grant = first
+            .authenticate_artifact_frame(&token, origin, context)
+            .unwrap();
+        expiring.push((token, grant));
+    }
+    tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        while first.clock.now().unwrap() < expiry {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    for (token, grant) in expiring {
+        assert_eq!(
+            first
+                .try_handoff_artifact_frame(&grant, frame, |_| panic!("Expired credential emitted"))
+                .unwrap(),
+            Err::<(), _>(frame)
+        );
+        assert!(
+            first
+                .authenticate_artifact_frame(&token, origin, context)
+                .is_err()
+        );
+    }
 }

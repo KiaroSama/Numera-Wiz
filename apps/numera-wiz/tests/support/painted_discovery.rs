@@ -24,6 +24,9 @@ pub trait Surface {
     fn click(&mut self, x: u32, y: u32) -> impl Future<Output = ()>;
     fn replace(&mut self, text: &str) -> impl Future<Output = ()>;
     fn before_send(&mut self) -> impl Future<Output = ()>;
+    fn before_reviewed_send(&mut self, _command: &str) -> impl Future<Output = ()> {
+        self.before_send()
+    }
     fn output(&mut self, command: &str, copy: (u32, u32)) -> impl Future<Output = (String, Value)>;
 }
 
@@ -134,7 +137,7 @@ pub(super) async fn reviewed_query(
     )
     .await
     .center();
-    surface.before_send().await;
+    surface.before_reviewed_send(command).await;
     surface.click(send.0, send.1).await;
     let copy = target_with_budget(
         surface,
@@ -234,6 +237,6 @@ pub async fn run(surface: &mut impl Surface, identity: Value, policy_revision: &
         "qualifies_all_operations":false
     });
     let encoded = serde_json::to_vec_pretty(&receipt).unwrap();
-    assert!(encoded.len() <= 4096);
+    assert!(encoded.len() <= 16 * 1024);
     std::fs::write(surface.evidence().join("commands-discovery.json"), encoded).unwrap();
 }

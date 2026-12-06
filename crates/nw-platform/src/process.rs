@@ -1,4 +1,5 @@
 //! Bounded leaf execution; arguments are never executed as shell text.
+mod blocking_consumer;
 #[cfg(all(test, unix))]
 mod drain_cases;
 mod gpu_device;
@@ -522,14 +523,33 @@ pub async fn stream_readonly_with_compute(
     .await
 }
 
+fn reviewed_stream_bytes(total: u64, count: usize, maximum: u64) -> Result<u64> {
+    let total = total
+        .checked_add(count as u64)
+        .ok_or_else(|| DomainError::new("RESOURCE_LIMIT", "Streamed stdout counter overflow"))?;
+    if total > maximum {
+        return Err(DomainError::new(
+            "RESOURCE_LIMIT",
+            "Streamed verification stdout exceeded the reviewed byte budget",
+        ));
+    }
+    Ok(total)
+}
+
 async fn consume<R: AsyncRead + Unpin>(
     mut reader: R,
     StreamedOutput {
         max_bytes,
-        mut consumer,
+        consumer,
     }: StreamedOutput,
     cancel: CancellationToken,
 ) -> Result<(Vec<u8>, u64)> {
+    let mut sink = match consumer {
+        StreamConsumer::Synchronous(callback) => {
+            return blocking_consumer::consume(reader, max_bytes, callback, cancel).await;
+        }
+        StreamConsumer::Asynchronous(sink) => sink,
+    };
     let mut buffer = [0; 8192];
     let mut total = 0u64;
     loop {
@@ -538,31 +558,16 @@ async fn consume<R: AsyncRead + Unpin>(
             .await
             .map_err(crate::files::io_error)?;
         if count == 0 {
-            if let StreamConsumer::Asynchronous(sink) = &mut consumer {
-                tokio::select! {
-                    result = sink.finish() => result?,
-                    _ = cancel.cancelled() => return Err(DomainError::new("CANCELLED", "Stream consumption was cancelled")),
-                }
+            tokio::select! {
+                result = sink.finish() => result?,
+                _ = cancel.cancelled() => return Err(DomainError::new("CANCELLED", "Stream consumption was cancelled")),
             }
             return Ok((Vec::new(), total));
         }
-        total = total.checked_add(count as u64).ok_or_else(|| {
-            DomainError::new("RESOURCE_LIMIT", "Streamed stdout counter overflow")
-        })?;
-        if total > max_bytes {
-            return Err(DomainError::new(
-                "RESOURCE_LIMIT",
-                "Streamed verification stdout exceeded the reviewed byte budget",
-            ));
-        }
-        match &mut consumer {
-            StreamConsumer::Synchronous(handle) => handle(&buffer[..count])?,
-            StreamConsumer::Asynchronous(sink) => {
-                tokio::select! {
-                    result = sink.write(&buffer[..count]) => result?,
-                    _ = cancel.cancelled() => return Err(DomainError::new("CANCELLED", "Stream consumption was cancelled")),
-                }
-            }
+        total = reviewed_stream_bytes(total, count, max_bytes)?;
+        tokio::select! {
+            result = sink.write(&buffer[..count]) => result?,
+            _ = cancel.cancelled() => return Err(DomainError::new("CANCELLED", "Stream consumption was cancelled")),
         }
     }
 }

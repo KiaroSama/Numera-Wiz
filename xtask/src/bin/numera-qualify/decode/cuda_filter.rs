@@ -286,7 +286,12 @@ impl CpuControl<'_> {
         let source_id = string(&registered, "id")?;
         ensure!(
             registered["identity"]["sha256"] == self.source.1
-                && registered["identity"]["bytes"] == self.source.0.to_string(),
+                && registered["identity"]["bytes"]
+                    .as_str()
+                    .is_some_and(|text| {
+                        nw_domain::media_execution::exact(text)
+                            .is_ok_and(|bytes| bytes == self.source.0)
+                    }),
             "Packaged CUDA CPU control registered different fixture bytes"
         );
         let request = self.work.join("cuda-transpose-cpu-request.json");

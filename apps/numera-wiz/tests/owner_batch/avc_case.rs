@@ -1,7 +1,7 @@
 //! Verify real CPU AVC media and configured output plans.
 use super::*;
 
-fn video_milliseconds(stream: &Value, rows: &[Value]) -> Vec<i64> {
+pub(super) fn video_milliseconds(stream: &Value, rows: &[Value]) -> Vec<i64> {
     let time_base = stream["time_base"].as_str().unwrap();
     let (numerator, denominator) = time_base.split_once('/').unwrap();
     let numerator: i64 = numerator.parse().unwrap();
@@ -89,6 +89,7 @@ pub(super) async fn cpu_avc_export(parent: &Path) -> Value {
         .unwrap()
         .to_owned();
     nvenc_plan::strict_nvenc_plan(&cli, &scope, &directory).await;
+    super::verified_cpu_case::verify(&cli, &scope, &components, &directory).await;
     let path = directory.join("original-vfr-export.mkv");
     let generate = [
         "-v",

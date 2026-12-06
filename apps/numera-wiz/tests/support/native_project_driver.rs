@@ -209,6 +209,7 @@ impl project_workbench::Driver for NativeProjects<'_> {
                 .collect();
             let overflow = mutations.len() > 8;
             if overflow
+                || mutations.len() > 1
                 || mutations
                     .iter()
                     .any(|event| event["fields"]["command"] != command)
@@ -250,7 +251,7 @@ impl project_workbench::Driver for NativeProjects<'_> {
                 );
                 self.screenshot("unexpected-project-mutation").await;
                 panic!(
-                    "Native input completed an unexpected project mutation or exceeded eight completions while awaiting {command}; inspect the bounded diagnostic JSON and PNG"
+                    "Native input completed an unexpected or repeated project mutation while awaiting {command}; inspect the bounded diagnostic JSON and PNG"
                 );
             }
             if let Some(completed) = events.iter().find(|event| {

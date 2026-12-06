@@ -420,14 +420,60 @@ jobs:
           }
           verify_assets() {
             gh api --paginate "$repo_api/releases/$release_id/assets?per_page=100" | jq -ces 'add | arrays' > "$remote"
-            jq -e --slurpfile expected "$expected" --argjson complete "$1" '
+            jq -e --slurpfile expected "$expected" --argjson complete "$1" --arg recovery_name "${2:-}" '
+              def upload_placeholder:
+                .state == "starter" and .size == 0 and (.digest == null or .digest == "")
+                and (.label == null or .label == "") and .uploader.login == "github-actions[bot]"
+                and (.id | numbers | . > 0 and . == floor);
               $expected[0] as $want |
               (map(.name) | length == (unique | length))
               and (if $complete then length == ($want | length) else true end)
               and all(.[]; . as $asset | $want[.name] as $identity |
-                $identity != null and .state == "uploaded"
-                and ($asset | {digest, size}) == $identity)
+                $identity != null and (
+                  (.state == "uploaded" and ($asset | {digest, size}) == $identity)
+                  or (($complete | not) and .name == $recovery_name and upload_placeholder)))
             ' "$remote" >/dev/null || fail 'The draft contains unexpected, incomplete, or altered assets.'
+          }
+          recover_failed_upload() {
+            local name=$1 id
+            require_main
+            require_same_draft
+            gh api "$repo_api/git/ref/tags/$RELEASE_TAG" | require_tag
+            verify_assets false "$name"
+            id=$(jq -r --arg name "$name" '.[] | select(.name == $name and .state == "starter") | .id' "$remote")
+            if [[ -n "$id" ]]; then
+              [[ "$id" =~ ^[1-9][0-9]{0,19}$ ]] || fail 'The failed upload has an invalid asset ID.'
+              gh api "$repo_api/releases/assets/$id" |
+                jq -e --arg id "$id" --arg name "$name" '
+                  (.id | tostring) == $id and .name == $name and .state == "starter"
+                  and .size == 0 and (.digest == null or .digest == "")
+                  and (.label == null or .label == "") and .uploader.login == "github-actions[bot]"
+                ' >/dev/null || fail 'The draft upload placeholder changed before recovery.'
+              gh api --method DELETE "$repo_api/releases/assets/$id" >/dev/null
+              verify_assets false
+            fi
+          }
+          already_uploaded() {
+            jq -e --arg name "$1" 'any(.[]; .name == $name and .state == "uploaded")' "$remote" >/dev/null
+          }
+          upload_asset() {
+            local name=$1 reply="$work/release-upload-reply.json" http_code curl_status=0
+            require_main
+            require_same_draft || fail 'The authorized release draft changed before asset upload.'
+            gh api "$repo_api/git/ref/tags/$RELEASE_TAG" | require_tag || fail 'The qualified release tag changed before asset upload.'
+            http_code=$(printf 'header = "Authorization: Bearer %s"\n' "$GH_TOKEN" |
+              curl --disable --config - --proto '=https' --silent --show-error --fail --max-time 900 \
+                --header 'Content-Type: application/octet-stream' --header 'Accept: application/vnd.github+json' \
+                --header 'X-GitHub-Api-Version: 2022-11-28' --output "$reply" --write-out '%{http_code}' \
+                --request POST --upload-file "$assets/$name" \
+                "https://uploads.github.com/$repo_api/releases/$release_id/assets?name=$name") || curl_status=$?
+            if [[ "$curl_status" == 22 && "$http_code" == 502 ]]; then
+              return 75
+            fi
+            [[ "$curl_status" == 0 && "$http_code" == 201 ]] || fail 'No successful release asset upload response.'
+            jq -e --arg name "$name" --slurpfile expected "$expected" '
+              .name == $name and .state == "uploaded" and {digest, size} == $expected[0][$name]
+            ' "$reply" >/dev/null || fail 'Upload response did not match the qualified bytes.'
           }
 
           candidate_sha=$(sha256 "$manifest")
@@ -492,19 +538,14 @@ jobs:
 
           verify_assets false
           for name in "${filenames[@]}"; do
-            if jq -e --arg name "$name" 'any(.[]; .name == $name)' "$remote" >/dev/null; then
-              continue
-            fi
-            require_same_draft
-            printf 'header = "Authorization: Bearer %s"\n' "$GH_TOKEN" |
-              curl --disable --config - --proto '=https' --silent --show-error --fail --max-time 900 \
-                --header 'Content-Type: application/octet-stream' --header 'Accept: application/vnd.github+json' \
-                --header 'X-GitHub-Api-Version: 2022-11-28' \
-                --request POST --upload-file "$assets/$name" \
-                "https://uploads.github.com/$repo_api/releases/$release_id/assets?name=$name" |
-              jq -e --arg name "$name" --slurpfile expected "$expected" '
-                .name == $name and .state == "uploaded" and {digest, size} == $expected[0][$name]
-              ' >/dev/null
+            if already_uploaded "$name"; then continue; fi
+            if upload_asset "$name"; then continue; fi
+            # Only our own completed HTTP 502 authorizes recovery of this asset name.
+            recover_failed_upload "$name"
+            if already_uploaded "$name"; then continue; fi
+            if upload_asset "$name"; then continue; fi
+            recover_failed_upload "$name"
+            already_uploaded "$name" || fail 'The qualified release asset did not finish uploading.'
           done
 
           require_same_draft

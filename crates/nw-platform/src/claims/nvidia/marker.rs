@@ -82,16 +82,17 @@ impl NvidiaReservation {
         } = self;
         // A successful file disposition can stay pending until a shared reader exits.
         drop(stamp);
-        if absent(&directory, &marker, &object)? {
-            return Ok(scope);
-        }
+        let cause = match absent(&directory, &marker, &object) {
+            Ok(true) => return Ok(scope),
+            Ok(false) => uncertain("NVIDIA reservation marker remains after verified deletion"),
+            Err(cause) => cause,
+        };
         cleanup.defer(move || {
-            report(wait_until_missing(&directory, &marker, &object));
+            wait_until_missing(&directory, &marker, &object);
             drop(guard);
+            report(Ok(()));
         });
-        Err(uncertain(
-            "NVIDIA reservation marker remains after verified deletion",
-        ))
+        Err(cause)
     }
 }
 
@@ -113,15 +114,19 @@ fn absent(
     }
 }
 
-fn wait_until_missing(
-    directory: &DirectoryStamp,
-    marker: &Path,
-    object: &NativeObjectIdentity,
-) -> Result<()> {
-    while !absent(directory, marker, object)? {
+fn wait_until_missing(directory: &DirectoryStamp, marker: &Path, object: &NativeObjectIdentity) {
+    let mut reported = false;
+    loop {
+        match absent(directory, marker, object) {
+            Ok(true) => return,
+            Err(cause) if !reported => {
+                tracing::error!(code=%cause.code, "Retaining NVIDIA reservation because deletion remains unconfirmed");
+                reported = true;
+            }
+            Ok(false) | Err(_) => {}
+        }
         thread::sleep(RETAINED_RETRY);
     }
-    Ok(())
 }
 
 fn report(result: Result<()>) {

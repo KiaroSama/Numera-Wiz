@@ -1,5 +1,6 @@
 //! Verify native caption and style rendering with authentic output.
 use super::*;
+use std::collections::BTreeSet;
 #[path = "caption_h264.rs"]
 mod h264;
 
@@ -244,6 +245,10 @@ pub(super) async fn caption_burn(parent: &Path) -> Value {
         "color=black:s=320x160:r=8:d=2",
         "-c:v",
         "ffv1",
+        "-fflags",
+        "+bitexact",
+        "-write_crc32",
+        "0",
         black.to_str().unwrap(),
     ]
     .map(str::to_owned);
@@ -256,6 +261,15 @@ pub(super) async fn caption_burn(parent: &Path) -> Value {
     )
     .await
     .unwrap();
+    set_test_muxing_app(&black);
+    let original_probe = fixture::probe(&components, &black).await;
+    assert_eq!(original_probe["format"]["tags"]["encoder"], "MkVx");
+    let blank = caption_frame(&components, &black, "0.5").await;
+    let oracle_directory = parent.join("caption-punctuation-oracle");
+    std::fs::create_dir(&oracle_directory).unwrap();
+    let fonts = components.parent().unwrap().join("fonts");
+    let font = std::fs::read(fonts.join("DejaVuSans.ttf")).unwrap();
+    let font_sha = nw_domain::projects::hash(&font);
     let picture = accepted(
         &cli,
         &scope,
@@ -264,11 +278,13 @@ pub(super) async fn caption_burn(parent: &Path) -> Value {
         json!({"path":black}),
     )
     .await;
-    for (language, caption, mark) in [
-        ("fa", "سلام این آزمون است؟", '\u{200f}'),
-        ("he", "שלום זה מבחן?", '\u{200f}'),
-        ("en", "Hello, is 2 < 3?", '\u{200e}'),
+    for (language, sentence, punctuation, mark, right) in [
+        ("fa", "سلام این آزمون است", "؟", '\u{200f}', false),
+        ("he", "שלום זה מבחן", "?", '\u{200f}', false),
+        ("en", "Hello, is 2 < 3", "?", '\u{200e}', true),
     ] {
+        // Keep terminal punctuation separated from the nearest word for the visual oracle.
+        let caption = format!("{sentence}  {punctuation}");
         let sidecar = directory.join(format!("reading-order-{language}.srt"));
         let content = format!(
             "1\n00:00:00,000 --> 00:00:00,950\n{caption}\n\n2\n00:00:01,000 --> 00:00:01,950\n{mark}{caption}{mark}\n"
@@ -287,6 +303,7 @@ pub(super) async fn caption_burn(parent: &Path) -> Value {
             "subtitle":{"kind":"external","asset_id":captions["id"]},"audio":{"kind":"none"},
             "color":{"kind":"preserve_sdr"},"quality":"lossless_ffv1"});
         let plan = cli.query("subtitles.burn", params).await;
+        assert_eq!(plan["subtitle_burn"]["font_sha256"], font_sha);
         let job = accepted(
             &cli,
             &scope,
@@ -298,10 +315,36 @@ pub(super) async fn caption_burn(parent: &Path) -> Value {
         succeeded(&cli, &job).await;
         let plain = caption_frame(&components, &output, "0.5").await;
         let explicit = caption_frame(&components, &output, "1.5").await;
-        let black_frame = caption_frame(&components, &black, "0.5").await;
         assert!(
-            plain != black_frame && plain == explicit,
-            "Punctuation placement differs in {language}"
+            plain != blank && plain == explicit,
+            "Direction marks changed {language} cue"
+        );
+        let observed = fixture::probe(&components, &output).await;
+        let tags = &observed["format"]["tags"];
+        let tags = tags.as_object().unwrap();
+        assert!(
+            tags.iter()
+                .any(|(key, value)| key.eq_ignore_ascii_case("encoder") && value == "MkVx")
+        );
+        assert!(tags.keys().all(|key| !key.eq_ignore_ascii_case("nwencod")));
+
+        let isolated = oracle_directory.join(format!("{language}.srt"));
+        std::fs::write(
+            &isolated,
+            format!("1\n00:00:00,000 --> 00:00:00,950\n{punctuation}\n"),
+        )
+        .unwrap();
+        let reference = render_glyph(&components, &black, &oracle_filter(&isolated, &fonts)).await;
+        let reference = edge_ink(&reference, false);
+        let expected = edge_ink(&plain, right)
+            .symmetric_difference(&reference)
+            .count();
+        let opposite = edge_ink(&plain, !right)
+            .symmetric_difference(&reference)
+            .count();
+        assert!(
+            expected <= 11 && expected + 4 <= opposite,
+            "Terminating punctuation is on the wrong side in {language}: expected {expected}, opposite {opposite}"
         );
         cases.push(json!({"language":language,"reading_order":"whole_event","matched_direction_mark_reference":true}));
     }
@@ -318,6 +361,119 @@ pub(super) async fn caption_burn(parent: &Path) -> Value {
     );
     h264::exercise(parent, &components, &cli, &scope).await;
     json!(cases)
+}
+
+fn set_test_muxing_app(path: &Path) {
+    let mut bytes = std::fs::read(path).unwrap();
+    let field = b"\x4d\x80\x84Lavf";
+    let mut offsets = bytes
+        .windows(field.len())
+        .enumerate()
+        .filter(|(_, bytes)| *bytes == field);
+    let (offset, _) = offsets.next().unwrap();
+    assert!(offsets.next().is_none());
+    bytes[offset + 3..offset + field.len()].copy_from_slice(b"MkVx");
+    std::fs::write(path, bytes).unwrap();
+}
+
+fn oracle_filter(cue: &Path, fonts: &Path) -> String {
+    fn path_text(path: &Path) -> &str {
+        let path = path.to_str().unwrap();
+        assert!(
+            path.bytes()
+                .all(|c| c.is_ascii_alphanumeric() || b"/._-".contains(&c))
+        );
+        path
+    }
+    format!(
+        "subtitles=filename={}:fontsdir={}:force_style=FontName=DejaVu Sans\\,Encoding=-1:wrap_unicode=1",
+        path_text(cue),
+        path_text(fonts),
+    )
+}
+
+const GLYPH_WIDTH: usize = 320;
+const GLYPH_HEIGHT: usize = 160;
+
+fn edge_ink(frame: &[u8], right: bool) -> BTreeSet<(usize, usize)> {
+    assert_eq!(frame.len(), GLYPH_WIDTH * GLYPH_HEIGHT * 3);
+    let (pixels, tail) = frame.as_chunks::<3>();
+    assert!(tail.is_empty());
+    let ink: Vec<_> = pixels
+        .iter()
+        .enumerate()
+        .filter_map(|(index, pixel)| {
+            (pixel[0] >= 64).then_some((index % GLYPH_WIDTH, index / GLYPH_WIDTH))
+        })
+        .collect();
+    let mut columns = [false; GLYPH_WIDTH];
+    for &(x, _) in &ink {
+        columns[x] = true;
+    }
+    let (left, end) = if right {
+        let end = columns.iter().rposition(|&drawn| drawn).unwrap() + 1;
+        (
+            columns[..end]
+                .iter()
+                .rposition(|&drawn| !drawn)
+                .map_or(0, |gap| gap + 1),
+            end,
+        )
+    } else {
+        let left = columns.iter().position(|&drawn| drawn).unwrap();
+        let end = columns[left..]
+            .iter()
+            .position(|&drawn| !drawn)
+            .map_or(GLYPH_WIDTH, |gap| left + gap);
+        (left, end)
+    };
+    let glyph: Vec<_> = ink
+        .into_iter()
+        .filter(|(x, _)| (left..end).contains(x))
+        .collect();
+    let top = glyph.iter().map(|&(_, y)| y).min().unwrap();
+    glyph
+        .into_iter()
+        .map(|(x, y)| (x - left, y - top))
+        .collect()
+}
+
+async fn render_glyph(components: &Path, source: &Path, filter: &str) -> Vec<u8> {
+    let args = [
+        "-v",
+        "error",
+        "-xerror",
+        "-filter_threads",
+        "1",
+        "-i",
+        source.to_str().unwrap(),
+        "-map",
+        "0:v:0",
+        "-vf",
+        filter,
+        "-frames:v",
+        "1",
+        "-pix_fmt",
+        "rgb24",
+        "-c:v",
+        "rawvideo",
+        "-threads:v",
+        "1",
+        "-f",
+        "rawvideo",
+        "pipe:1",
+    ]
+    .map(str::to_owned);
+    nw_platform::process::run(
+        &components.join("ffmpeg"),
+        &args,
+        Duration::from_secs(30),
+        GLYPH_WIDTH * GLYPH_HEIGHT * 3,
+        CancellationToken::new(),
+    )
+    .await
+    .unwrap()
+    .stdout
 }
 
 async fn render_tone_map_reference(

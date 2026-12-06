@@ -46,39 +46,46 @@ pub struct BrowserProgramTransfer {
     worker: Option<tokio::task::JoinHandle<Result<()>>>,
     cancel: CancellationToken,
     monitored: bool,
+    handoff_generation: Option<u64>,
 }
 
 impl BrowserProgramTransfer {
     pub async fn next_part(&mut self) -> Result<Option<BrowserMp4Part>> {
+        self.handoff_generation = None;
         let part = tokio::select! {
             biased;
             _ = self.cancel.cancelled() => return Err(DomainError::new("CANCELLED", "Program playback stopped")),
             part = self.receive.recv() => part,
         };
-        if part.is_none() {
-            if let Some(worker) = self.worker.take() {
-                worker.await.map_err(|_| {
-                    DomainError::new("WORKER_FAILED", "Program playback worker failed")
-                })??;
-            }
-            if !self.monitored {
-                return Ok(None);
-            }
+        if part.is_none()
+            && let Some(worker) = self.worker.take()
+        {
+            worker.await.map_err(|_| {
+                DomainError::new("WORKER_FAILED", "Program playback worker failed")
+            })??;
         }
+        self.authorize_handoff().await?;
+        Ok(part)
+    }
+
+    /// Revalidate an already buffered part without consuming media from its decoder.
+    pub async fn authorize_handoff(&mut self) -> Result<()> {
+        self.handoff_generation = None;
         let service = Arc::clone(&self.service);
         let context = self.context.clone();
         let authority = self.authority.clone();
         let cancel = self.cancel.clone();
         let recheck = tokio::task::spawn_blocking(move || {
             let _publication = lock_media_mutation(&service.mutation, &cancel, || Ok(()))?;
-            service.recheck_program_capture(&context, &authority)
+            service.recheck_program_capture(&context, &authority)?;
+            Ok::<_, DomainError>(service.program_project_generation.load(Ordering::Relaxed))
         });
         let authorized = tokio::select! {
             biased;
             _ = self.cancel.cancelled() => return Err(DomainError::new("CANCELLED", "Program playback stopped")),
             result = recheck => result,
         };
-        authorized.map_err(|_| {
+        let generation = authorized.map_err(|_| {
             DomainError::new(
                 "WORKER_FAILED",
                 "Program playback authorization worker failed",
@@ -87,7 +94,39 @@ impl BrowserProgramTransfer {
         if self.cancel.is_cancelled() {
             return Err(DomainError::new("CANCELLED", "Program playback stopped"));
         }
-        Ok(part)
+        self.handoff_generation = Some(generation);
+        Ok(())
+    }
+
+    /// Hand the original part to the transport while project edits are excluded.
+    /// Contention and intervening edits return it intact for worker revalidation.
+    pub fn try_handoff<T, R>(
+        &mut self,
+        part: T,
+        handoff: impl FnOnce(T) -> Result<std::result::Result<R, T>>,
+    ) -> Result<std::result::Result<R, T>> {
+        use std::sync::TryLockError;
+        let Some(authorized) = self.handoff_generation.take() else {
+            return Ok(Err(part));
+        };
+        let _publication = match self.service.mutation.try_lock() {
+            Ok(guard) => guard,
+            Err(TryLockError::WouldBlock) => return Ok(Err(part)),
+            Err(TryLockError::Poisoned(_)) => return Err(lock_error()),
+        };
+        if self.cancel.is_cancelled() {
+            return Err(DomainError::new("CANCELLED", "Program playback stopped"));
+        }
+        if self
+            .service
+            .program_project_generation
+            .load(Ordering::Relaxed)
+            == authorized
+        {
+            handoff(part)
+        } else {
+            Ok(Err(part))
+        }
     }
 }
 
@@ -95,6 +134,15 @@ pub(in crate::runtime) fn lock_media_mutation<'a>(
     mutation: &'a std::sync::Mutex<()>,
     cancel: &CancellationToken,
     within_deadline: impl Fn() -> Result<()>,
+) -> Result<std::sync::MutexGuard<'a, ()>> {
+    lock_media_mutation_observing(mutation, cancel, within_deadline, || {})
+}
+
+pub(super) fn lock_media_mutation_observing<'a>(
+    mutation: &'a std::sync::Mutex<()>,
+    cancel: &CancellationToken,
+    within_deadline: impl Fn() -> Result<()>,
+    mut on_contention: impl FnMut(),
 ) -> Result<std::sync::MutexGuard<'a, ()>> {
     use std::sync::TryLockError;
     loop {
@@ -105,7 +153,10 @@ pub(in crate::runtime) fn lock_media_mutation<'a>(
         match mutation.try_lock() {
             Ok(guard) => return Ok(guard),
             Err(TryLockError::Poisoned(_)) => return Err(lock_error()),
-            Err(TryLockError::WouldBlock) => std::thread::sleep(Duration::from_millis(5)),
+            Err(TryLockError::WouldBlock) => {
+                on_contention();
+                std::thread::sleep(Duration::from_millis(5));
+            }
         }
     }
 }
@@ -165,6 +216,18 @@ fn no_space() -> DomainError {
 }
 
 impl Service {
+    pub(in crate::runtime) fn advance_program_project_generation(
+        &self,
+        _guard: &std::sync::MutexGuard<'_, ()>,
+    ) -> Result<()> {
+        self.program_project_generation
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |latest| {
+                latest.checked_add(1)
+            })
+            .map(|_| ())
+            .map_err(|_| DomainError::new("RESOURCE_LIMIT", "Program project generation exhausted"))
+    }
+
     pub(in crate::runtime) fn browser_playback_manifest(
         &self,
         context: &Context,
@@ -266,6 +329,7 @@ impl Service {
             worker: Some(worker),
             cancel: startup.disarm(),
             monitored: false,
+            handoff_generation: None,
         })
     }
 

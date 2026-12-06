@@ -9,6 +9,7 @@ use std::collections::BTreeSet;
 mod arithmetic;
 mod channel_matrix;
 mod curves;
+mod documented_unavailable;
 mod luma_range;
 mod minimax;
 pub use arithmetic::{ArithmeticOperation, ArithmeticOverflow, CHANNEL_ARITHMETIC_CAPABILITY};
@@ -17,6 +18,7 @@ pub use curves::{
     CURVES_CAPABILITY, CurveInterpolation, CurvePoint, CurvesSettings, MAX_CURVE_POINTS,
     MIN_CURVE_POINTS,
 };
+pub use documented_unavailable::DOCUMENTED_UNAVAILABLE_EFFECTS;
 pub use luma_range::{LUMA_RANGE_CAPABILITY, LumaRangeSettings, MAX_LUMA_SOFTNESS_BASIS_POINTS};
 pub use minimax::{
     MAX_MINIMAX_RADIUS_PIXELS, MINIMAX_CAPABILITY, MinimaxDirection, MinimaxOperation,
@@ -33,17 +35,6 @@ pub struct DocumentedUnavailableEffect {
     reason: &'static str,
     runnable: bool,
 }
-
-pub const DOCUMENTED_UNAVAILABLE_EFFECTS: &[DocumentedUnavailableEffect] = &[
-    DocumentedUnavailableEffect {
-        capability_id: "nw.audio.cleanup.dereverb",
-        label: "DeReverb",
-        category: "unsupported_semantics",
-        boundary: "Late-reverberation suppression using a delayed spectral reverberation model.",
-        reason: "No admitted route for the specifically identified semantic function in the pinned FFmpeg profile.",
-        runnable: false,
-    },
-];
 
 pub const CLIP_EFFECTS_EXTENSION: &str = "numera_clip_effects_v1";
 pub const MAX_EFFECTS: usize = 4;
@@ -559,8 +550,8 @@ impl PictureEffect {
         }
         let enable_keys = self.enable_keys();
         let next = enable_keys.partition_point(|key| key.source_time <= at);
-        enable_keys
-            .get(next.saturating_sub(1))
+        next.checked_sub(1)
+            .and_then(|index| enable_keys.get(index))
             .is_none_or(|key| key.enabled)
     }
 }

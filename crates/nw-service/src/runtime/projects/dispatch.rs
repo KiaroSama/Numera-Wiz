@@ -74,6 +74,7 @@ impl Service {
                     "Project creation cancelled before acceptance",
                 ));
             }
+            self.advance_program_project_generation(&initial_guard)?;
             let response = self.store.commit_project_with_clock(
                 &context.principal,
                 request,
@@ -748,6 +749,7 @@ impl Service {
                 "Project edit cancelled before acceptance",
             ));
         }
+        self.advance_program_project_generation(&guard)?;
         let response = if let Some(media) = imported {
             self.store.commit_import_and_place_with_clock(
                 &context.principal,

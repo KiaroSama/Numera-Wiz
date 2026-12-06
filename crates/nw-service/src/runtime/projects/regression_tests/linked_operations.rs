@@ -265,6 +265,13 @@ pub(super) async fn linked_edits() {
     let input = |head, tail| json!({"clip_ids":[right_ids[0]],"head":head,"tail":tail,"link_policy":"expand"});
     let quarter = nw_domain::time::Rational::new(1, 4).unwrap();
     let zero = nw_domain::time::Rational::ZERO;
+    let mut unrelated = fixture.entity(&fixture.sources[0]);
+    assert_ne!(unrelated.kind, "clip");
+    unrelated.references.push(EntityReference {
+        role: "semantic_input".into(),
+        target: right_group,
+    });
+    fixture.install_future_envelope(unrelated);
     fixture
         .reject_unchanged(
             fixture.request(

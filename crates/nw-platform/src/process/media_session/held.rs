@@ -295,7 +295,8 @@ impl MediaProcessSession {
             &invocation.profile_id,
         ) || !reservation.matches_decode_graph(&invocation.args)
             || !reservation.matches_cuda_transpose_graph(&invocation.args)
-            || (reservation.requires_ada_device()
+            || !reservation.matches_hevc_main8_graph(&invocation.args)
+            || (reservation.uses_cuda_transpose()
                 && !filter_reconfiguration::matches_reviewed_options(&invocation.args))
         {
             return abandon_before_run(
@@ -371,14 +372,14 @@ impl MediaProcessSession {
         // were all checked in run_reserved_nvidia before reaching this path.
         let observe = (invocation.profile_id
             == crate::claims::NvidiaReservationIdentity::PROFILE_ID
-            || reservation.requires_ada_device())
+            || reservation.uses_cuda_transpose())
             && invocation
                 .args
                 .windows(2)
                 .any(|pair| pair[0] == "-c:v" && pair[1] == "h264_nvenc");
         let mut preparation = native_preparation(input, invocation, stdout, true);
         preparation.nvenc_diagnostic = observe.then(Arc::default);
-        preparation.filter_diagnostic = reservation.requires_ada_device().then(Arc::default);
+        preparation.filter_diagnostic = reservation.uses_cuda_transpose().then(Arc::default);
         Self::run_nvidia_preparation(
             preparation,
             policy,

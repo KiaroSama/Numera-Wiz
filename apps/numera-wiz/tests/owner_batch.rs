@@ -196,6 +196,8 @@ mod media_mutation_case;
 mod output_replacement;
 #[path = "owner_batch/subrip_case.rs"]
 mod subrip_case;
+#[path = "owner_batch/verified_cpu_case.rs"]
+mod verified_cpu_case;
 
 type Peer = RunningService<RoleClient, ()>;
 

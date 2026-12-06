@@ -93,10 +93,19 @@ fn check_admission(service: &Service, owner: &Context, plan: &Plan) {
         |plan| {
             let settings = plan.avc_export.as_mut().unwrap();
             if let Some(ComputePolicy::GpuRequired { profile, .. }) = &mut settings.compute {
-                *profile = NvencProfile::HevcMainNvencCqp18;
+                *profile = NvencProfile::HevcMain10NvencCqp18;
             }
         },
         "GPU_ROUTE_UNAVAILABLE",
+    );
+    refused(
+        |plan| {
+            let settings = plan.avc_export.as_mut().unwrap();
+            if let Some(ComputePolicy::GpuRequired { profile, .. }) = &mut settings.compute {
+                *profile = NvencProfile::HevcMainNvencCqp18;
+            }
+        },
+        "GPU_PROFILE_UNSUPPORTED",
     );
     refused(
         |plan| plan.ffmpeg.sha256 = "b".repeat(64),
@@ -314,12 +323,12 @@ async fn restart_from(phase: JobState, mutate: fn(&mut Job), expected_state: Job
     assert_eq!(service.store.inspect_job(&id).unwrap().state, phase);
     let publication_key = named("publication", &id).unwrap();
     let publication = (phase == JobState::Publishing).then(|| {
-        let output = Path::new(&fixture.plan.output);
+        let output = PathBuf::from(&fixture.plan.output);
         let proof = directory.join("publication-proof.mkv");
         let verified = if exercise_fence {
             payload.as_path()
         } else {
-            output
+            output.as_path()
         };
         std::fs::hard_link(verified, &proof).unwrap();
         let mut identity = files::identity(verified, &CancellationToken::new()).unwrap();
@@ -445,6 +454,31 @@ fn verify_file_time_fence(
     );
 
     if cfg!(all(windows, target_arch = "x86_64")) {
+        service.store.put(key, &verifying).unwrap();
+        let mut wrong = stage.clone();
+        wrong[1] = "different-payload.mkv".into();
+        service
+            .execution_event(&fixture.id, ExecutionEvent::Prepared(wrong))
+            .unwrap();
+        assert_eq!(
+            service
+                .execution_event(&fixture.id, ExecutionEvent::Fence(publication.clone()))
+                .unwrap_err()
+                .code,
+            "GPU_RESERVATION_UNCERTAIN"
+        );
+        assert_eq!(
+            service.store.inspect_job(&fixture.id).unwrap().state,
+            JobState::Verifying
+        );
+        assert!(
+            service
+                .store
+                .get::<Publication>(&named("publication", &fixture.id).unwrap())
+                .unwrap()
+                .is_none()
+        );
+
         service.store.put(key, &verifying).unwrap();
         service
             .execution_event(&fixture.id, ExecutionEvent::Prepared(stage))

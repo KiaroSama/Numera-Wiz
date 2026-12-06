@@ -84,18 +84,25 @@ impl NvidiaLateSettlement {
     /// Wait one native cleanup interval for the exact retained phase.
     /// Marker failure after native closure is reported independently of expiry.
     pub async fn wait(&self) -> Result<bool> {
+        tokio::time::timeout(
+            SessionPolicy::byte_fixture().cleanup_deadline(),
+            self.wait_for_retained_outcome(),
+        )
+        .await
+        .unwrap_or(Ok(false))
+    }
+
+    /// Observe final proof for this exact phase after a request's wait expires.
+    /// Use only from an owner task that keeps the same admission fence.
+    pub async fn wait_for_retained_outcome(&self) -> Result<bool> {
         if !self.has_retained() {
             return Ok(false);
         }
         let mut outcome = self.outcome.subscribe();
-        let observed = tokio::time::timeout(
-            SessionPolicy::byte_fixture().cleanup_deadline(),
-            outcome.wait_for(Option::is_some),
-        )
-        .await;
+        let observed = outcome.wait_for(Option::is_some).await;
         match observed {
-            Ok(Ok(proof)) => proof.as_ref().cloned().unwrap_or(Ok(false)),
-            _ => Ok(false),
+            Ok(proof) => proof.as_ref().cloned().unwrap_or(Ok(false)),
+            Err(_) => Ok(false),
         }
     }
 }

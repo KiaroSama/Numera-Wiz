@@ -607,7 +607,7 @@ pub(super) async fn run(
         json!({"replay_scope":http_scope,"idempotency_key":"verified-metadata-only"})
     );
     require_succeeded(cli, &strip_job).await;
-    assert!(fixture::probe(&media.bin, &strip_output).await["format"]["tags"]["title"].is_null());
+    fixture::assert_authored_tags_stripped(media, &strip_output).await;
     assert_eq!(packets(&media.bin, &strip_output).await, *original_packets);
 
     let normalize_source = media.directory.path().join("different-loudness.mkv");

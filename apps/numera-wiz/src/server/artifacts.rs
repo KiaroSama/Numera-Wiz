@@ -380,7 +380,7 @@ pub(super) async fn receive(
         }
         value => value.map(Result::unwrap).map(str::to_owned),
     };
-    let cancel = owner.stop.child_token();
+    let cancel = authority.listener_stop.child_token();
     let guard = CancelOnDrop(cancel.clone());
     let service = owner.service.clone();
     let context = authority.context.clone();

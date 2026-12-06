@@ -343,6 +343,17 @@ async fn hevc_main_review(
     let wire = serde_json::to_value(&settings).unwrap();
     assert_eq!(wire["codec"], "hevc");
     assert_eq!(wire["compute"]["profile"], "hevc_main_nvenc_cqp18");
+    assert!(
+        NvencProfile::HevcMainNvencCqp18.native_profile()
+            == Some(NativeNvencProfile::HevcMainCqp18)
+    );
+    for unmapped in [
+        NvencProfile::HevcMain10NvencCqp18,
+        NvencProfile::Av1MainNvencCqp { qindex: 18 },
+        NvencProfile::Av1Main10NvencCqp { qindex: 18 },
+    ] {
+        assert!(unmapped.native_profile().is_none());
+    }
     assert_gpu_mp4_refused(&settings);
     let destination = directory.join("required-hevc-main.mkv");
     let plan = engine
@@ -354,6 +365,27 @@ async fn hevc_main_review(
             nw_platform::epoch_seconds(),
         )
         .unwrap();
+    for (field, rejected) in [
+        ("field_order", json!("unknown")),
+        ("sample_aspect_ratio", json!("2:1")),
+        ("color_range", json!("pc")),
+    ] {
+        let mut original = h264.source.clone();
+        original.probe.stream_details.get_mut(&0).unwrap()[field] = rejected;
+        assert_eq!(
+            engine
+                .avc_plan_at(
+                    original,
+                    &destination,
+                    settings.clone(),
+                    &h264.creator,
+                    nw_platform::epoch_seconds(),
+                )
+                .unwrap_err()
+                .code,
+            "GPU_PROFILE_UNSUPPORTED"
+        );
+    }
     let mut expected = h264.argv_template.clone();
     for (flag, original, replacement) in [
         ("-c:v", "h264_nvenc", "hevc_nvenc"),
@@ -664,7 +696,13 @@ fn assert_gpu_mp4_refused(settings: &nw_domain::avc_export::Encode) {
 async fn reopened_owner_retains_gpu_charge(directory: &Path, mut plan: Plan) {
     let root = directory.join("retained-gpu-state");
     let first = Service::open(root.clone(), None).await.unwrap();
-    plan.creator = first.owner().principal;
+    let creator = first.owner().principal;
+    plan.creator.clone_from(&creator);
+    plan.creation_audit
+        .as_mut()
+        .unwrap()
+        .principal
+        .clone_from(&creator);
     plan.required_rights.as_mut().unwrap().data_root = first.store.root_id().to_owned();
     plan.hash = nw_engine::plan_digest(&plan).unwrap();
     let job = Job {
@@ -673,7 +711,7 @@ async fn reopened_owner_retains_gpu_charge(directory: &Path, mut plan: Plan) {
         progress: None,
         file_times: None,
         id: uuid::Uuid::new_v4().to_string(),
-        creator: first.owner().principal,
+        creator,
         plan,
         state: JobState::Running,
         prepared_argv: None,

@@ -135,6 +135,53 @@ pub(super) async fn check_reviewed_sources_and_destinations(
         std::fs::read(&parent_output).unwrap()
     );
 
+    let original_output = reviewed_parent.join("standalone-replacement.mkv");
+    std::fs::write(&original_output, b"existing reviewed output").unwrap();
+    let canonical_parent = std::fs::canonicalize(&reviewed_parent).unwrap();
+    let held_parent =
+        nw_platform::files::DirectoryStamp::capture_resolved(&canonical_parent).unwrap();
+    let canonical_output = canonical_parent.join("standalone-replacement.mkv");
+    let cancel = CancellationToken::new();
+    let observe_original = || {
+        nw_platform::publication::inspect_replacement_target(
+            &held_parent,
+            &canonical_output,
+            &cancel,
+        )
+        .unwrap()
+        .unwrap()
+    };
+    let (original_identity, original_object) = observe_original();
+    let replacement = nw_domain::plans::ReviewedReplacement {
+        identity: original_identity.clone(),
+        object: original_object.clone(),
+        parent: held_parent.object_identity().unwrap(),
+    };
+    let reviewed_replacement = engine
+        .clean_plan_replacing_at(
+            plan.source.clone(),
+            replacement,
+            &rules(),
+            Default::default(),
+            "fixture-owner",
+            nw_platform::epoch_seconds(),
+        )
+        .unwrap();
+    let entries = || {
+        std::fs::read_dir(&reviewed_parent)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect::<std::collections::BTreeSet<_>>()
+    };
+    let existing_entries = entries();
+    let rejected = engine
+        .execute(&reviewed_replacement, cancel.clone())
+        .await
+        .unwrap_err();
+    assert_eq!(rejected.code, "INVALID_PLAN");
+    assert_eq!(observe_original(), (original_identity, original_object));
+    assert_eq!(entries(), existing_entries);
+
     let claim_output = reviewed_parent.join("claim-race.mkv");
     let claim_plan = engine
         .clean_plan(

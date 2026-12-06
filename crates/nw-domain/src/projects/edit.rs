@@ -370,6 +370,7 @@ fn expand_links<R: ProjectRead>(read: &R, ids: &[EntityId]) -> Result<Vec<Entity
     }
     let mut pending: VecDeque<_> = ids.iter().cloned().collect();
     let mut seen = BTreeSet::new();
+    let mut expanded_groups = BTreeSet::new();
     let mut clips = Vec::new();
     while let Some(id) = pending.pop_front() {
         if !seen.insert(id.clone()) {
@@ -380,8 +381,17 @@ fn expand_links<R: ProjectRead>(read: &R, ids: &[EntityId]) -> Result<Vec<Entity
         }
         let entity = read.entity(&id)?;
         let clip: Clip = entity.payload("clip")?;
-        if let Some(group) = &clip.link_group_id {
-            pending.extend(read.dependents(group, MAX_CLOSURE)?);
+        if let Some(group) = &clip.link_group_id
+            && expanded_groups.insert(group.clone())
+        {
+            for dependent in read.dependents(group, MAX_CLOSURE)? {
+                let member = read.entity(&dependent)?;
+                if member.kind == "clip"
+                    && member.payload::<Clip>("clip")?.link_group_id.as_ref() == Some(group)
+                {
+                    pending.push_back(dependent);
+                }
+            }
         }
         pending.extend(
             entity

@@ -549,6 +549,12 @@ MPEG-4, the picture, optional AAC audio, quality and CPU preset. MPEG-4
 quality mode uses a quantizer from 1 to 31. Enter a new MP4 or Matroska
 destination, then review and run the job.
 
+Choose **Verified CPU mirror** in the same panel to review a horizontal mirror
+with no audio. Use a new Matroska destination and a registered H.264 High
+Matroska clip of at most 1 MiB with six 192×128 progressive, square-pixel
+BT.709 pictures at 25 fps and no B-frames. The review shows the exact bounds
+for the decoded comparison required before the output can be published.
+
 Enable **Transform the picture** for crop, rotation, horizontal or vertical
 flip and resize. For resize, choose preserve display aspect, square-pixel
 stretch or square-pixel fit with padding. **Adjust color and detail**

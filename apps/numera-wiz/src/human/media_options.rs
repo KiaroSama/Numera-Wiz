@@ -62,6 +62,9 @@ pub enum Media {
     },
     /// Review SDR video export from a typed encode document.
     ///
+    /// For verified CPU mirror select compute.mode=cpu_verified and
+    /// compute.objective=h264_sdr_mirror_v1. See the CLI manual for input limits.
+    ///
     /// The Windows x64 profile h264_nvenc_cqp18_cuda_transpose requires ordered
     /// filter and encode stages, clockwise rotation and a 192×128 progressive
     /// H.264 High Matroska source at 24 fps.
