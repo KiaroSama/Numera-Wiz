@@ -493,9 +493,9 @@ impl Service {
         let proof_name = Path::new(&publication.proof)
             .file_name()
             .ok_or_else(invalid)?;
-        let predecessor = OsStr::new(nw_platform::publication::REVIEWED_PREDECESSOR_NAME);
+        let predecessor = std::ffi::OsStr::new(nw_platform::publication::REVIEWED_PREDECESSOR_NAME);
         let proof = staging.open_child_source(proof_name)?;
-        let payload = staging.open_child_source(OsStr::new("payload.mkv"))?;
+        let payload = staging.open_child_source(std::ffi::OsStr::new("payload.mkv"))?;
         proof.require_object(staged)?;
         payload.require_object(staged)?;
         let proof_identity = proof.identity_with_limit(

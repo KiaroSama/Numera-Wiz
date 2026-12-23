@@ -55,7 +55,25 @@ jobs:
 
       - uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2.91.5
         with:
-          tool: actionlint,zizmor
+          tool: zizmor
+
+      - name: Install verified actionlint binary
+        shell: bash
+        env:
+          ACTIONLINT_SHA256: 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
+        run: |
+          set -euo pipefail
+          install -d -m 700 "$RUNNER_TEMP/actionlint-bin"
+          cd "$RUNNER_TEMP/actionlint-bin"
+          curl --fail --silent --show-error --location --max-time 180 \
+            --proto '=https' --proto-redir '=https' \
+            https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz \
+            --output actionlint.tar.gz
+          printf '%s  actionlint.tar.gz\n' "$ACTIONLINT_SHA256" | sha256sum --check --strict
+          tar --extract --gzip --file actionlint.tar.gz --no-same-owner -- actionlint
+          rm -f actionlint.tar.gz
+          echo "$RUNNER_TEMP/actionlint-bin" >> "$GITHUB_PATH"
+          ./actionlint -version
 
       - name: Check formatting
         shell: bash

@@ -284,10 +284,7 @@ fn bundle_app(
         notice.join("DejaVuSans.LICENSE.txt"),
     )?;
     fs::copy(root.join("LICENSE"), notice.join("Numera-Wiz.LICENSE.txt"))?;
-    fs::copy(
-        root.join("THIRD-PARTY-NOTICES.md"),
-        notice.join("THIRD-PARTY-NOTICES.md"),
-    )?;
+    fs::copy(root.join("NOTICE"), notice.join("NOTICE"))?;
     let manifest = json!({"source":profile_manifest["app_source"], "target":package.target,
         "executable":digest(&executable)?,"source_archive":digest(&delivery.join(archive))?,
         "component":profile_manifest,"cpu_first_launch":smoke["result"]["cpu_round_trip"],

@@ -26,18 +26,16 @@ impl Element {
     }
 }
 
-fn node(start: &BytesStart<'_>, reader: &Reader<&[u8]>) -> std::result::Result<Element, ()> {
+fn node(start: &BytesStart<'_>) -> std::result::Result<Element, ()> {
     let mut node = Element {
-        name: std::str::from_utf8(start.name().as_ref())
-            .map_err(|_| ())?
-            .into(),
+        name: start.name().as_ref().into(),
         ..Element::default()
     };
     for attr in start.attributes() {
         let attr = attr.map_err(|_| ())?;
-        let key = std::str::from_utf8(attr.key.as_ref()).map_err(|_| ())?;
+        let key = attr.key.as_ref();
         let value = attr
-            .decoded_and_normalized_value(XmlVersion::Implicit1_0, reader.decoder())
+            .normalized_value(XmlVersion::Implicit1_0)
             .map_err(|_| ())?;
         node.attrs.insert(key.into(), value.into_owned());
     }
@@ -64,18 +62,14 @@ pub(super) fn parse(text: &str, doctype: &str) -> std::result::Result<Element, (
                 if count > MAX_NODES || stack.len() >= MAX_DEPTH {
                     return Err(());
                 }
-                stack.push(node(&start, &reader)?);
+                stack.push(node(&start)?);
             }
             Event::Empty(start) => {
                 count += 1;
                 if count > MAX_NODES || stack.len() >= MAX_DEPTH {
                     return Err(());
                 }
-                stack
-                    .last_mut()
-                    .ok_or(())?
-                    .elements
-                    .push(node(&start, &reader)?);
+                stack.last_mut().ok_or(())?.elements.push(node(&start)?);
             }
             Event::End(_) => {
                 let finished = stack.pop().ok_or(())?;
@@ -85,26 +79,23 @@ pub(super) fn parse(text: &str, doctype: &str) -> std::result::Result<Element, (
                 .last_mut()
                 .ok_or(())?
                 .text
-                .push_str(&text.xml10_content().map_err(|_| ())?),
+                .push_str(&text.xml10_content()),
             Event::CData(text) => stack
                 .last_mut()
                 .ok_or(())?
                 .text
-                .push_str(&text.xml10_content().map_err(|_| ())?),
+                .push_str(&text.xml10_content()),
             Event::GeneralRef(value) => {
                 let text = &mut stack.last_mut().ok_or(())?.text;
                 if let Some(character) = value.resolve_char_ref().map_err(|_| ())? {
                     text.push(character);
                 } else {
-                    let name = std::str::from_utf8(value.as_ref()).map_err(|_| ())?;
+                    let name = value.as_ref();
                     text.push_str(quick_xml::escape::resolve_predefined_entity(name).ok_or(())?);
                 }
             }
             Event::DocType(name) => {
-                if seen_doctype
-                    || stack.len() != 1
-                    || count != 0
-                    || std::str::from_utf8(name.as_ref()).map_err(|_| ())?.trim() != doctype
+                if seen_doctype || stack.len() != 1 || count != 0 || name.as_ref().trim() != doctype
                 {
                     return Err(());
                 }
@@ -118,7 +109,7 @@ pub(super) fn parse(text: &str, doctype: &str) -> std::result::Result<Element, (
                         .encoding()
                         .transpose()
                         .map_err(|_| ())?
-                        .is_some_and(|encoding| !encoding.as_ref().eq_ignore_ascii_case(b"utf-8"))
+                        .is_some_and(|encoding| !encoding.as_ref().eq_ignore_ascii_case("utf-8"))
                 {
                     return Err(());
                 }

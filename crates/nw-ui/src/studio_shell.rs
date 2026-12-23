@@ -416,11 +416,7 @@ fn fallback_logo_monogram() -> Option<egui::ColorImage> {
             }
         }
     }
-    Some(egui::ColorImage {
-        size: [size, size],
-        source_size: Vec2::splat(size as f32),
-        pixels,
-    })
+    Some(egui::ColorImage::new([size, size], pixels))
 }
 
 #[cfg(test)]
@@ -438,6 +434,6 @@ mod tests {
     fn decodes_embedded_studio_logo_png() {
         let png = include_bytes!("../../../assets/branding/numera-wiz-256.png");
         let image = decode_logo_rgba(png).expect("embedded PNG logo must decode");
-        assert_eq!(image.size, [256, 256]);
+        assert_eq!(image.resolution(), [256, 256]);
     }
 }

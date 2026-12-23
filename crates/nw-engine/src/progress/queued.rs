@@ -442,7 +442,8 @@ fn control_program() -> (std::path::PathBuf, Vec<String>) {
     #[cfg(windows)]
     let (program, args) = (
         std::path::PathBuf::from(std::env::var_os("SystemRoot").expect("Windows system root"))
-            .join("System32/cmd.exe"),
+            .join("System32")
+            .join("cmd.exe"),
         ["/D", "/Q", "/C", "echo", "frame=1"].into_iter(),
     );
     (program, args.map(String::from).collect())

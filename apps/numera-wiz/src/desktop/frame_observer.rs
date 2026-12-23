@@ -39,7 +39,7 @@ impl FrameObserver {
 }
 
 fn frame_summary(image: &ColorImage) -> Option<(u32, u32, [u8; 32])> {
-    let [width, height] = image.size;
+    let [width, height] = image.resolution();
     if width.checked_mul(height)? != image.pixels.len() {
         return None;
     }

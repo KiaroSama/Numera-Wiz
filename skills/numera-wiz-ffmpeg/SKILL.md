@@ -94,4 +94,4 @@ than assuming a single monolithic `render.py` runner exists.
 
 Recipe concepts and platform templates in `templates/` are adapted from
 `kajisho5/ffmpeg-skill` (Copyright (c) 2026 kajisho5, MIT License). See the
-repository root `NOTICE` and `THIRD_PARTY_NOTICES.md`.
+repository root `NOTICE`.

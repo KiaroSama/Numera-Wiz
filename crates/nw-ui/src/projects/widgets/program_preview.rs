@@ -267,7 +267,7 @@ impl WizApp {
             }
             if let Some((at, texture)) = &view.picture {
                 ui.small(format!("Sequence time {} s", exact(*at)));
-                let [decoded_width, decoded_height] = texture.size();
+                let [decoded_width, decoded_height] = texture.resolution();
                 let width = ui.available_width().clamp(1.0, 640.0);
                 ui.image((
                     texture.id(),

@@ -678,10 +678,7 @@ fn deliver(
         root.join("LICENSE"),
         resources.join("Numera-Wiz.LICENSE.txt"),
     )?;
-    fs::copy(
-        root.join("THIRD-PARTY-NOTICES.md"),
-        resources.join("THIRD-PARTY-NOTICES.md"),
-    )?;
+    fs::copy(root.join("NOTICE"), resources.join("NOTICE"))?;
     fs::copy(
         source_dir.join("COPYING.GPLv3"),
         resources.join("FFmpeg.GPLv3.txt"),

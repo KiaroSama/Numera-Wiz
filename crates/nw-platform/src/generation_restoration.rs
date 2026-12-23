@@ -428,7 +428,7 @@ fn mark_opened_windows_link_deleted_native(file: &File) -> std::io::Result<()> {
     use windows_sys::Win32::Storage::FileSystem::{
         FILE_DISPOSITION_INFO, FileDispositionInfo, SetFileInformationByHandle,
     };
-    let information = FILE_DISPOSITION_INFO { DeleteFile: true };
+    let information = FILE_DISPOSITION_INFO { DeleteFile: 1 };
     // SAFETY: File retains the verified DELETE handle. The input is the exact
     // initialized repr(C) disposition structure and is borrowed only for this call.
     let okay = unsafe {

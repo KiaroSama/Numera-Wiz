@@ -485,7 +485,7 @@ pub fn development(root: &Path) -> Result<()> {
     fs::copy(&binary, &binary_destination)?;
     for file in [
         "LICENSE",
-        "THIRD-PARTY-NOTICES.md",
+        "NOTICE",
         "README.md",
         "SECURITY.md",
         "Cargo.lock",

@@ -6,9 +6,7 @@ the terms of the GNU General Public License as published by the Free Software
 Foundation, either version 3 of the License, or (at your option) any later
 version. The full text is in LICENSE.
 
-Detailed third-party licenses and full license texts are listed in
-THIRD_PARTY_NOTICES.md (and the packaging-referenced copy
-THIRD-PARTY-NOTICES.md).
+Detailed third-party attributions are summarized below alongside the GPL-3.0-or-later license in LICENSE.
 
 
 THIRD-PARTY ATTRIBUTIONS SUMMARY
@@ -19,7 +17,6 @@ THIRD-PARTY ATTRIBUTIONS SUMMARY
    Used for: Workflow contract concepts and 9 adapted platform delivery
    templates under skills/numera-wiz-ffmpeg/. No Python runtime scripts from
    upstream are shipped or required.
-   Full MIT license text: see THIRD_PARTY_NOTICES.md.
 
 2. storytold/filmcraft (MIT OR Apache-2.0)
    Copyright (c) 2026 ArtCraft Team and the FilmCraft contributors.
@@ -47,7 +44,6 @@ THIRD-PARTY ATTRIBUTIONS SUMMARY
    Copyright 2015 The Vazirmatn Project Authors
    (https://github.com/rastikerdar/vazirmatn)
    Upstream release v33.003 (assets/fonts/Vazirmatn-*.ttf).
-   Full SIL OFL 1.1 text: see THIRD_PARTY_NOTICES.md.
 
 6. Additional Donor & Runtime References
    - FFmWiz (GPLv3): workflow baseline F01-F15.

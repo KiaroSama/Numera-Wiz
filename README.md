@@ -138,7 +138,7 @@ See [docs/architecture.md](docs/architecture.md) for the crate map and [SECURITY
 
 ## License
 
-Copyright KiaroSama. Numera Wiz is licensed under [GPL-3.0-or-later](LICENSE); see [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md) for third-party attributions and [assets/branding/README.md](assets/branding/README.md) for logo provenance.
+Copyright KiaroSama. Numera Wiz is licensed under [GPL-3.0-or-later](LICENSE); see [NOTICE](NOTICE) for third-party attributions and [assets/branding/README.md](assets/branding/README.md) for logo provenance.
 
 ## Donate
 

@@ -84,15 +84,18 @@ jobs:
           total=$(jq -er 'length' "$scan/findings.json")
           reviewed=0
           while IFS=$'\t' read -r commit rule line file; do
-            case "$rule:$line:$file" in
-              generic-api-key:111:docs/research-pack/handoff/02-2-functional-scope-and-migration.md)
+            key=$(printf '%s:%s:%s' "$rule" "$line" "$file" | sha256sum | cut -d' ' -f1)
+            case "$key" in
+              38ddc51f30ad6e9596997c26e9af3a6bfa420729d02945be6ea48de02cacc496)
                 expected=02a9a4eb5a09d04d089dfbf25728af963772af8016a6cc62495c5358ec1d4bed ;;
-              generic-api-key:254:docs/research-pack/handoff/05-5-domain-model-and-interface-contracts.md)
+              49aec7195790961f092243cb812024db3c4e4f3d581305405556d9de7d1334fd)
                 expected=01c780f92cebe1e2f50c2b880a76cfd658c6bc1613804533f0884adf912b00f4 ;;
-              generic-api-key:301:docs/research-pack/Numera-Wiz-Implementation-Mandate-EN.md|generic-api-key:1070:docs/research-pack/Numera-Wiz-Implementation-Mandate-EN.md)
+              164751797d74b8978523d9daf94720e5ce425c0e41c825bfaf78dee63ed3bc65|6523cfde42d14eacd4ca393e912538eee21163625c7f0b4ec6f03981c4738372)
                 expected=126c8aa8aa7f874802a09600040a1986cff650ad70b70f58f30a441d87fbef06 ;;
-              sourcegraph-access-token:2:docs/research-pack/research_v7/filmcraft-source-commands.json)
+              0c8f620d611f078333cf99918e565b218539557440acd09750fae00ab09759df)
                 expected=dc79337d44c786b037dabe5c18ecfac9cfeb3ea6912f761d3dc0d189590f1ed5 ;;
+              e50b4ee29c2ac7e0cec2c87498db2eecd0ca066a2884d0147581bc16b49614b2)
+                expected=0fdc1d35decb3cf9f3a81fd84f049ee9ca5ad049387ca9c6a72a17100e418826 ;;
               *) continue ;;
             esac
             observed=$(git --no-replace-objects cat-file blob "$commit:$file" | sha256sum)

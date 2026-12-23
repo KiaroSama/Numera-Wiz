@@ -81,5 +81,5 @@ On 2026-11-30 the FFmWiz and MuxCls default branches had advanced to
 remained at the mandate's source commit. FilmCraft and EffectCraft were at
 `431d5df1b1d0` and `3e98b2377c86`. Their recent commits concern nightly
 startup and CI. The upstream licence and attribution terms for dependencies
-are recorded in [third-party notices](../../THIRD-PARTY-NOTICES.md). The
+are recorded in [NOTICE](../../NOTICE). The
 [completion ledger](../development/completion.json) tracks runtime evidence.

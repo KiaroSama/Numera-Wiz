@@ -193,7 +193,7 @@ jobs:
           $null = New-Item -ItemType Directory -Force (Join-Path $stage 'bin'), (Join-Path $stage 'assets/branding')
           Copy-Item -LiteralPath $binary -Destination (Join-Path $stage "bin/numera-wiz$suffix")
           Copy-Item -LiteralPath 'assets/branding/*' -Destination (Join-Path $stage 'assets/branding') -Recurse
-          foreach ($f in @('README.md', 'LICENSE', 'NOTICE', 'THIRD-PARTY-NOTICES.md')) {
+          foreach ($f in @('README.md', 'LICENSE', 'NOTICE')) {
             if (Test-Path -LiteralPath $f -PathType Leaf) { Copy-Item -LiteralPath $f -Destination $stage }
           }
           if (Test-Path -LiteralPath 'docs/manuals' -PathType Container) {
@@ -397,7 +397,7 @@ jobs:
           $null = New-Item -ItemType Directory -Force (Join-Path $stage 'bin'), (Join-Path $stage 'assets/branding')
           Copy-Item -LiteralPath "unsigned/bin/numera-wiz$suffix" -Destination (Join-Path $stage "bin/numera-wiz$suffix")
           Copy-Item -LiteralPath 'assets/branding/*' -Destination (Join-Path $stage 'assets/branding') -Recurse
-          foreach ($f in @('README.md', 'LICENSE', 'NOTICE', 'THIRD-PARTY-NOTICES.md')) {
+          foreach ($f in @('README.md', 'LICENSE', 'NOTICE')) {
             if (Test-Path -LiteralPath $f -PathType Leaf) { Copy-Item -LiteralPath $f -Destination $stage }
           }
           if (Test-Path -LiteralPath 'docs/manuals' -PathType Container) {
