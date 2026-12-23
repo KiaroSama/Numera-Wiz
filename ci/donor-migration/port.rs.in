@@ -1,0 +1,111 @@
+//! Text and language selection behavior from the pinned MuxCls sources.
+
+#![forbid(unsafe_code)]
+
+fn trim_python(value: &str) -> &str {
+    // Python treats these four information separators as whitespace in addition
+    // to the Unicode whitespace property.
+    value.trim_matches(|character: char| {
+        character.is_whitespace() || matches!(character, '\u{1c}'..='\u{1f}')
+    })
+}
+
+pub fn prompt_label(prompt: String) -> Result<String, String> {
+    Ok(trim_python(trim_python(&prompt).trim_end_matches(':')).into())
+}
+
+pub fn normalize_language_code(value: String) -> Result<String, String> {
+    let normalized = trim_python(&value).to_lowercase();
+    Ok(match normalized.as_str() {
+        "" | "und" | "unk" | "unknown" | "undefined" | "uknown" | "*uknown" => "und".into(),
+        _ => normalized,
+    })
+}
+
+pub fn is_unknown_language(value: String) -> Result<bool, String> {
+    Ok(normalize_language_code(value)? == "und")
+}
+
+pub fn parse_csv_text(raw: String) -> Result<Vec<String>, String> {
+    Ok(raw
+        .split(',')
+        .map(trim_python)
+        .filter(|value| !value.is_empty())
+        .map(str::to_lowercase)
+        .collect())
+}
+
+pub fn format_index_list(indexes: Vec<i64>) -> Result<String, String> {
+    if indexes.is_empty() {
+        return Ok("none".into());
+    }
+    Ok(indexes
+        .into_iter()
+        .map(|index| index.to_string())
+        .collect::<Vec<_>>()
+        .join(", "))
+}
+
+pub fn language_label(value: String) -> Result<String, String> {
+    let normalized = normalize_language_code(value)?;
+    let label = match normalized.as_str() {
+        "und" => "UKNOWN",
+        "ja" | "jpn" | "japanese" => "JA",
+        "en" | "eng" | "english" => "EN",
+        "fa" | "fas" | "per" | "persian" => "FA",
+        _ => return Ok(normalized.to_uppercase()),
+    };
+    Ok(label.into())
+}
+
+pub fn compact_labels(values: Vec<String>, max_items: i64) -> Result<String, String> {
+    let mut labels = Vec::new();
+    for value in values {
+        let label = language_label(value)?;
+        if !labels.contains(&label) {
+            labels.push(label);
+        }
+    }
+    if labels.is_empty() {
+        return Ok(String::new());
+    }
+    let limit = if max_items < 0 {
+        let from_end = usize::try_from(max_items.unsigned_abs()).unwrap_or(usize::MAX);
+        labels.len().saturating_sub(from_end)
+    } else {
+        usize::try_from(max_items).unwrap_or(usize::MAX)
+    };
+    if limit < labels.len() {
+        labels.truncate(limit);
+        Ok(format!("{}+...", labels.join("+")))
+    } else {
+        Ok(labels.join("+"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn exact_matching_uses_donor_aliases_and_python_boundaries() {
+        assert_eq!(
+            normalize_language_code("\u{1c}*UKNOWN\u{1f}".into()).as_deref(),
+            Ok("und")
+        );
+        assert_eq!(
+            normalize_language_code(" NULL ".into()).as_deref(),
+            Ok("null")
+        );
+        assert_eq!(normalize_language_code("ΟΣ".into()).as_deref(), Ok("ος"));
+        assert_eq!(language_label("persian".into()).as_deref(), Ok("FA"));
+    }
+
+    #[test]
+    fn negative_compaction_limits_slice_from_the_end_after_deduplication() {
+        let labels = || vec!["jpn".into(), "ja".into(), "English".into(), "fa".into()];
+        assert_eq!(compact_labels(labels(), 2).as_deref(), Ok("JA+EN+..."));
+        assert_eq!(compact_labels(labels(), -1).as_deref(), Ok("JA+EN+..."));
+        assert_eq!(compact_labels(labels(), i64::MIN).as_deref(), Ok("+..."));
+    }
+}

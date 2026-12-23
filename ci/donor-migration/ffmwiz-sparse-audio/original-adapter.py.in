@@ -1,0 +1,83 @@
+"""Provide admitted packet size, duration and bitrate facts to FFmWiz's sparse classifier."""
+
+from math import isfinite
+from types import SimpleNamespace
+from typing import Any
+
+services = SimpleNamespace(stream_duration_seconds=lambda stream, fmt: stream["duration"])
+
+
+def stream_size_bytes(stream, fmt, packet_sizes):
+    return packet_sizes.get(stream["index"]), False
+
+
+def stream_bitrate_kbps(stream, fmt, packet_sizes):
+    return stream["rate"]
+
+
+EMPTY_AUDIO_MAX_BYTES = 4096
+NEAR_EMPTY_AUDIO_MAX_BYTES = 1024 * 1024
+NEAR_EMPTY_AUDIO_RATIO = 0.03
+NEAR_EMPTY_AUDIO_MAX_KBPS = 12
+
+
+def classify_sparse_audio_tracks(
+    audio_streams: list[dict[str, Any]],
+    fmt: dict[str, Any],
+    packet_sizes: dict[int, int],
+) -> tuple[set[int], set[int]]:
+    sizes: list[int] = []
+    stream_sizes: dict[int, int] = {}
+    for idx, stream in enumerate(audio_streams):
+        size, _ = stream_size_bytes(stream, fmt, packet_sizes)
+        if size is None:
+            continue
+        stream_sizes[idx] = size
+        sizes.append(size)
+
+    typical_size = max(sizes) if sizes else None
+    empty_tracks: set[int] = set()
+    near_empty_tracks: set[int] = set()
+
+    for idx, stream in enumerate(audio_streams):
+        size = stream_sizes.get(idx)
+        duration = services.stream_duration_seconds(stream, fmt)
+        rate = stream_bitrate_kbps(stream, fmt, packet_sizes)
+        long_enough = duration is None or duration >= 10
+
+        if size is not None and size <= EMPTY_AUDIO_MAX_BYTES:
+            empty_tracks.add(idx)
+            continue
+
+        much_smaller_than_peers = (
+            size is not None
+            and typical_size is not None
+            and typical_size > NEAR_EMPTY_AUDIO_MAX_BYTES
+            and size <= max(EMPTY_AUDIO_MAX_BYTES, round(typical_size * NEAR_EMPTY_AUDIO_RATIO))
+        )
+        very_low_bitrate = rate is not None and rate <= NEAR_EMPTY_AUDIO_MAX_KBPS and long_enough
+        tiny_long_track = size is not None and size <= 64 * 1024 and long_enough
+
+        if much_smaller_than_peers or very_low_bitrate or tiny_long_track:
+            near_empty_tracks.add(idx)
+
+    return empty_tracks, near_empty_tracks
+
+
+def classify_config_audio(
+    packet_bytes: list[int], durations: list[float], kbps: list[int]
+) -> list[int]:
+    if len(packet_bytes) > 16 or len(packet_bytes) != len(durations) or len(kbps) != len(durations):
+        return []
+    if any(n < -1 for n in (*packet_bytes, *kbps)):
+        return []
+    if any(not isfinite(n) or (n < 0 and n != -1) for n in durations):
+        return []
+    streams = [
+        {"index": i, "duration": None if duration == -1 else duration,
+         "rate": None if rate == -1 else rate}
+        for i, (duration, rate) in enumerate(zip(durations, kbps, strict=True))
+    ]
+    sizes = {i: size for i, size in enumerate(packet_bytes) if size != -1}
+    empty, near = classify_sparse_audio_tracks(streams, {}, sizes)
+    return [1 if i in empty else 2 if i in near else 0 for i in range(len(streams))]

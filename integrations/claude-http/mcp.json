@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "numera-wiz-http": {
+      "type": "http",
+      "url": "http://127.0.0.1:1578/mcp",
+      "headers": {
+        "Authorization": "Bearer ${NUMERA_WIZ_MCP_TOKEN}"
+      }
+    }
+  }
+}

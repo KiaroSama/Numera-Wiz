@@ -1,0 +1,39 @@
+{
+  "schema_version": 1,
+  "target": "linux-arm64",
+  "snapshot": "https://snapshot.ubuntu.com/ubuntu/20261129T000000Z",
+  "signer": "F6ECB3762474EDA9D21B7022871920D1991BC93C",
+  "inrelease": {
+    "bytes": 126125,
+    "sha256": "9cbda1d9f46930f08664421bf29ef4b9fa79fed0e6db6fe46c4ab4b067e6b322"
+  },
+  "source_packages": [
+    {
+      "name": "expat",
+      "version": "2.6.1-2ubuntu0.7",
+      "pocket": "noble-updates",
+      "directory": "pool/main/e/expat",
+      "files": [
+        {
+          "filename": "expat_2.6.1.orig.tar.gz",
+          "bytes": 8414649,
+          "sha256": "14113ed69357172a0bf5a268793c8b5b01afc77c7a2e5fb8dd0b06cb87c02c4a"
+        },
+        {
+          "filename": "expat_2.6.1-2ubuntu0.7.debian.tar.xz",
+          "bytes": 96280,
+          "sha256": "9bafc4ed1cb32b10cd5b136544596f4ea5a6808addd11020c461c0b64312f906"
+        },
+        {
+          "filename": "expat_2.6.1-2ubuntu0.7.dsc",
+          "bytes": 2079,
+          "sha256": "05412fbe9a7740f68da981474fea4872f632096e08c93bf7e72777cadcfad593"
+        }
+      ],
+      "signed_index": {
+        "bytes": 607832,
+        "sha256": "d1cddbf12dacb04e55d30a399af2972192696e249ef282f8117a322cccbf368a"
+      }
+    }
+  ]
+}

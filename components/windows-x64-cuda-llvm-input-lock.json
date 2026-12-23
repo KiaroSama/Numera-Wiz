@@ -1,0 +1,65 @@
+{
+  "schema_version": 1,
+  "target": "x86_64-pc-windows-msvc",
+  "llvm_version": "23.1.6",
+  "source_attestations": {
+    "ucrt_database_sha256": "3297dc5b09efe8fd3d8311c937a4fed6cedbd3f5c2020c9b2f64f10835d49899",
+    "ucrt_database_signature_sha256": "c4ac8f03b3f09f10b1e7deae391631b18a4ed16fc405b298511bc10e11efe17b",
+    "database_signer": "5F944B027F7FE2091985AA2EFA11531AA0AA7F57",
+    "keyring_commit": "5d249077a0cfeec9dbf51515e5e01da413d28859",
+    "llvm_recipe_commit": "500b3bebc80e1de9e7e9c35c113016e2f70fda39",
+    "llvm_upstream_tag": "llvmorg-23.1.6"
+  },
+  "total_bytes": 89582280,
+  "installed_bytes": 611572638,
+  "archives": [
+    {
+      "role": "ucrt-package",
+      "name": "mingw-w64-ucrt-x86_64-clang",
+      "version": "23.1.6-3",
+      "filename": "mingw-w64-ucrt-x86_64-clang-23.1.6-3-any.pkg.tar.zst",
+      "base_url": "https://repo.msys2.org/mingw/ucrt64/",
+      "size": 32085911,
+      "installed_bytes": 354444080,
+      "sha256": "6436f22c383c1a299bbd901c5a1b091810d0fa40ddae8a61157c9ce5d3d04bd7",
+      "license": "Apache-2.0 WITH LLVM-exception",
+      "source_package": "mingw-w64-llvm"
+    },
+    {
+      "role": "ucrt-package",
+      "name": "mingw-w64-ucrt-x86_64-clang-libs",
+      "version": "23.1.6-3",
+      "filename": "mingw-w64-ucrt-x86_64-clang-libs-23.1.6-3-any.pkg.tar.zst",
+      "base_url": "https://repo.msys2.org/mingw/ucrt64/",
+      "size": 23931159,
+      "installed_bytes": 98717358,
+      "sha256": "f31fb97b4949cb3a623a579f0a686da48949ae2d105afec385b050e3a365d6ed",
+      "license": "Apache-2.0 WITH LLVM-exception",
+      "source_package": "mingw-w64-llvm"
+    },
+    {
+      "role": "ucrt-package",
+      "name": "mingw-w64-ucrt-x86_64-libxml2",
+      "version": "2.15.4-3",
+      "filename": "mingw-w64-ucrt-x86_64-libxml2-2.15.4-3-any.pkg.tar.zst",
+      "base_url": "https://repo.msys2.org/mingw/ucrt64/",
+      "size": 1003188,
+      "installed_bytes": 5879869,
+      "sha256": "e774c85139c004ce9b4085474d6b3450526c718d2e8c555a87e47adc11f376b1",
+      "license": "MIT",
+      "source_package": "mingw-w64-libxml2"
+    },
+    {
+      "role": "ucrt-package",
+      "name": "mingw-w64-ucrt-x86_64-llvm-libs",
+      "version": "23.1.6-3",
+      "filename": "mingw-w64-ucrt-x86_64-llvm-libs-23.1.6-3-any.pkg.tar.zst",
+      "base_url": "https://repo.msys2.org/mingw/ucrt64/",
+      "size": 32562022,
+      "installed_bytes": 152531331,
+      "sha256": "1862e85e3493c2e94e460609b653e9b4118f810a3f8a81797b11ebaadf7c86ba",
+      "license": "Apache-2.0 WITH LLVM-exception",
+      "source_package": "mingw-w64-llvm"
+    }
+  ]
+}

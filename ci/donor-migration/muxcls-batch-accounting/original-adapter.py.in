@@ -1,0 +1,112 @@
+"""Record original batch accounting through bounded media and companion fixtures."""
+
+from contextlib import redirect_stderr, redirect_stdout
+from io import StringIO
+from pathlib import Path
+from subprocess import CompletedProcess
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
+
+from ffmwiz.muxcleanup import constants as embedded_constants
+from ffmwiz.muxcleanup import copying as embedded_copy
+from ffmwiz.muxcleanup import models as embedded_models
+from ffmwiz.muxcleanup import processing as embedded_process
+from muxcls import constants as standalone_constants
+from muxcls import copying as standalone_copy
+from muxcls import models as standalone_models
+from muxcls import processing as standalone_process
+
+
+def batch_accounting(
+    media_outcomes: list[int], input_bytes: list[int], output_bytes: list[int],
+    companion_outcomes: list[int], embedded: bool,
+) -> list[int]:
+    """Record unchanged, remux, skip, no-audio, remux failure or invalid video."""
+    if len(media_outcomes) > 8 or len(companion_outcomes) > 8:
+        return []
+    if len(media_outcomes) != len(input_bytes) or len(media_outcomes) != len(output_bytes):
+        return []
+    if any(not 0 <= code <= 5 for code in media_outcomes) or any(
+        not 0 <= code <= 2 for code in companion_outcomes
+    ):
+        return []
+    if any(not 1 <= size <= 120 for size in (*input_bytes, *output_bytes)):
+        return []
+
+    processing = embedded_process if embedded else standalone_process
+    copying = embedded_copy if embedded else standalone_copy
+    models = embedded_models if embedded else standalone_models
+    constants = embedded_constants if embedded else standalone_constants
+    rules = models.SelectionRules(
+        audio_mode=constants.AUDIO_ALL, audio_languages=[], audio_titles=[], audio_indexes=[],
+        subtitle_mode=constants.SUBTITLE_NONE, subtitle_languages=[], subtitle_titles=[], subtitle_indexes=[],
+        keep_attachments=True, keep_metadata=True, keep_chapters=True, overwrite=False,
+        copy_non_video_files=True,
+    )
+    with TemporaryDirectory(prefix="muxcls-measured-sizes-") as directory:
+        source_root = Path(directory) / "input"
+        output_root = Path(directory) / "output"
+        source_root.mkdir()
+        output_root.mkdir()
+        media = []
+        outputs = {}
+        existing = set()
+        for index, (code, size, output_size) in enumerate(
+            zip(media_outcomes, input_bytes, output_bytes, strict=True)
+        ):
+            path = source_root / f"media-{index}.mkv"
+            path.write_bytes(b"i" * size)
+            streams = []
+            if code != 5:
+                streams.append(models.StreamInfo(0, "video", "ffv1"))
+            if code != 3:
+                streams.append(models.StreamInfo(1, "audio", "pcm_s16le"))
+            if code in (1, 4):
+                streams.append(models.StreamInfo(2, "subtitle", "subrip"))
+                outputs[path] = (code, output_size)
+            if code == 2:
+                existing.add(path)
+            media.append(models.MediaFile(path, streams))
+        failed_companions = set()
+        for index, code in enumerate(companion_outcomes):
+            path = source_root / f"companion-{index}.txt"
+            path.write_bytes(b"retained companion")
+            if code == 1:
+                (output_root / path.name).write_bytes(b"pre-existing companion")
+            if code == 2:
+                failed_companions.add(path)
+        plan_output = processing.make_output_path
+        copy_bytes = copying.copy_file_with_progress
+
+        def create_racing_destination(input_root, destination_root, source, requested_rules):
+            destination = plan_output(input_root, destination_root, source, requested_rules)
+            if source in existing:
+                destination.write_bytes(b"pre-existing video")
+            return destination
+
+        def execute_remux(argv, *_args, **_kwargs):
+            source = Path(argv[argv.index("-i") + 1])
+            code, size = outputs[source]
+            if code == 4:
+                return CompletedProcess(argv, 1, "", "bounded fixture media failure")
+            Path(argv[-1]).write_bytes(b"o" * size)
+            return CompletedProcess(argv, 0, "", "")
+
+        def copy_with_fixture_failure(source, target, *args, **kwargs):
+            if source in failed_companions:
+                raise OSError("bounded fixture companion failure")
+            return copy_bytes(source, target, *args, **kwargs)
+
+        with (
+            redirect_stdout(StringIO()), redirect_stderr(StringIO()),
+            patch.object(processing, "make_output_path", create_racing_destination),
+            patch.object(processing, "run_with_progress", execute_remux),
+            patch.object(copying, "robocopy_available", return_value=False),
+            patch.object(copying, "copy_file_with_progress", copy_with_fixture_failure),
+        ):
+            summary = processing.process_files(media, source_root, output_root, rules)
+        return [
+            summary.total, summary.succeeded, summary.remuxed, summary.copied_unchanged,
+            summary.skipped, summary.no_audio, summary.failed, summary.extra_copied,
+            summary.extra_skipped, summary.extra_failed, summary.size_delta,
+        ]

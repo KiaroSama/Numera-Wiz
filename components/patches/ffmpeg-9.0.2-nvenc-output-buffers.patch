@@ -1,0 +1,13 @@
+diff --git a/libavcodec/nvenc.c b/libavcodec/nvenc.c
+--- a/libavcodec/nvenc.c
++++ b/libavcodec/nvenc.c
+@@ -1971,5 +1971,9 @@
+     if (res2 < 0)
+         return res2;
+
++    if (res >= 0 && avctx->codec_id == AV_CODEC_ID_H264 && avctx->pix_fmt == AV_PIX_FMT_CUDA)
++        av_log(avctx, AV_LOG_INFO, "numera_nvenc_output_buffers_v1 slots=%d async_depth=%d\n",
++               ctx->nb_surfaces, ctx->async_depth);
++
+     return res;
+ }

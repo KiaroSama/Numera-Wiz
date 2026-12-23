@@ -1,0 +1,49 @@
+# Architecture
+
+Numera Wiz is organized as a single Pure Rust Cargo workspace (`resolver = "3"`, edition `2024`, Rust `1.100.1`). All media decoding, probing, filtering, remuxing, and encoding run in external FFmpeg and ffprobe subprocesses controlled by the Rust engine.
+
+## Workspace crate boundaries
+
+| Crate / Path | Role | Key boundaries |
+| --- | --- | --- |
+| [crates/nw-domain](../crates/nw-domain) | Domain types, command registry, schemas, access grants, and validation | Pure data and contracts; no OS or subprocess I/O |
+| [crates/nw-platform](../crates/nw-platform) | OS filesystem locking, private file reads, process supervision, and logging | Isolates Windows/Linux differences and rotating `owner.jsonl` writer |
+| [crates/nw-engine](../crates/nw-engine) | FFmpeg/ffprobe inspection, MuxCls rule planning, GPU/CPU profile lowering, and execution | Spawns bounded subprocesses; verifies outputs before publication |
+| [crates/nw-store](../crates/nw-store) | Durable local state powered by `redb` (`5.0.1`) | Atomic transactions, replay/idempotency records, generations, and migrations |
+| [crates/nw-service](../crates/nw-service) | Local owner service, access enforcement, project revisions, plans, jobs, and batches | Single authoritative execution port used by every surface |
+| [crates/nw-ui](../crates/nw-ui) | Shared `eframe`/`egui` Studio interface compiled for native desktop and WASM | Calls the owner API with typed requests; no direct FFmpeg execution |
+| [apps/numera-wiz](../apps/numera-wiz) | Composition binary for Desktop GUI, Browser server, CLI, and MCP (`stdio`/HTTP) | Thin adapter over `nw-service` and `nw-ui` |
+| [xtask](../xtask) | Build, WASM bundling, packaging, research checks, and `security-scan` Gitleaks helper | Repository automation kept in Rust |
+
+## Five-surface parity
+
+Every user-facing surface invokes the same command descriptors in `nw-domain` and routes through the same local owner in `nw-service`:
+
+1. **Desktop GUI:** native `eframe`/`egui` (`glow`) window launched with `numera-wiz`.
+2. **Browser UI:** the same `nw-ui` crate compiled to `wasm32-unknown-unknown` and served from `127.0.0.1:1578` with pairing.
+3. **CLI:** typed subcommands (`media`, `projects`, `clips`, `assets`, `plans`, `jobs`, `batches`, `logs`, `agents`, `access`) plus canonical `request --file` or stdin JSON.
+4. **MCP stdio:** `numera-wiz bridge --transport stdio` using `rmcp` (`3.11.0`) with clean protocol stdout and stderr diagnostics.
+5. **MCP / API HTTP:** loopback `127.0.0.1:1578/mcp` via `axum` (`0.8.9`) requiring exact `Host`/`Origin` checks and an owner-issued scoped bearer token.
+
+Because discovery, schemas, access checks, plan hashes, and job records live in the shared core, a command behaves identically whether triggered from a button, terminal script, or MCP client.
+
+## Execution model and GPU fallback policy
+
+1. **Probe and plan:** commands register inputs, inspect streams via `ffprobe`, and return an immutable plan with a deterministic SHA-256 hash before changing media.
+2. **Submit and verify:** job submission requires the matching plan hash, replay scope, and idempotency key. Outputs are staged and checked against expected container, stream, and digest rules before publication.
+3. **Auto GPU with CPU baseline:** CPU FFmpeg/ffprobe execution is always the baseline fallback. Reviewed hardware profiles (`h264_nvenc`, `hevc_nvenc` Main/Main10, `av1_nvenc` Main/Main10, and CUDA transpose) are selected only when the local device matches the admitted capability claim and pixel/bit-depth limits (CPU decode capped at `2,073,600` pixels on reviewed NVENC routes). Unqualified or missing GPU routes return a typed error or stay on CPU.
+
+## Durable state and logging
+
+- **State database:** `nw-store` persists projects, assets, plans, jobs, batches, profiles, and replay ledgers in `redb` inside `--data-dir` on NTFS (Windows) or ext4 (Linux).
+- **Single writer:** root locks enforce one active owner per `--data-dir`; incompatible versions return `OWNER_VERSION_CONFLICT` instead of mutating live data.
+- **Logging:** `nw-platform::logging` formats UTC RFC 3339 diagnostics to stderr and writes bounded JSON Lines to `<data-dir>/logs/owner.jsonl` (rotated across 5 files × 2 MiB, 16 KiB per record, 32-record queue). Sensitive field names are redacted to `<redacted>`.
+
+## Workspace safety lints
+
+`Cargo.toml` enforces two workspace-wide lints across every crate:
+
+- `unsafe_code = "deny"` (any audited OS FFI requires a local expectation with its safety contract)
+- `clippy::await_holding_lock = "deny"`
+
+All source files follow an 800-line ceiling to keep modules cohesive and reviewable.

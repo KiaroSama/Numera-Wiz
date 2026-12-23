@@ -1,0 +1,335 @@
+{
+  "schema_version": 1,
+  "scope": "owner_gpu_product_qualification",
+  "mandate_sha256": "126c8aa8aa7f874802a09600040a1986cff650ad70b70f58f30a441d87fbef06",
+  "cases": [
+    {
+      "id": "application_desktop_startup_cpu_baseline",
+      "required": true,
+      "suite": "owner-gpu-qualification",
+      "platform": "windows-x64",
+      "surface": "native-gui",
+      "backend": "software",
+      "scope": "packaged_application",
+      "source_obligations": [
+        "R05",
+        "R17",
+        "D6-J07",
+        "section-8:200"
+      ]
+    },
+    {
+      "id": "application_cpu_only_reference",
+      "required": true,
+      "suite": "owner-gpu-qualification",
+      "platform": "windows-x64",
+      "surface": "cli",
+      "backend": "software",
+      "scope": "packaged_application",
+      "source_obligations": [
+        "R22",
+        "F14-D",
+        "section-6:346;356",
+        "section-8:200"
+      ]
+    },
+    {
+      "id": "application_nvdec_h264_8bit",
+      "required": true,
+      "suite": "owner-gpu-qualification",
+      "platform": "windows-x64",
+      "surface": "cli",
+      "backend": "nvidia-nvdec",
+      "scope": "packaged_application",
+      "source_obligations": [
+        "R17",
+        "R22",
+        "section-6:350",
+        "section-8:270"
+      ]
+    },
+    {
+      "id": "application_nvdec_hevc_8bit",
+      "required": true,
+      "suite": "owner-gpu-qualification",
+      "platform": "windows-x64",
+      "surface": "cli",
+      "backend": "nvidia-nvdec",
+      "scope": "packaged_application",
+      "source_obligations": [
+        "R17",
+        "R22",
+        "section-6:350",
+        "section-8:270"
+      ]
+    },
+    {
+      "id": "application_nvdec_hevc_10bit",
+      "required": true,
+      "suite": "owner-gpu-qualification",
+      "platform": "windows-x64",
+      "surface": "cli",
+      "backend": "nvidia-nvdec",
+      "scope": "packaged_application",
+      "source_obligations": [
+        "R17",
+        "R22",
+        "section-6:350",
+        "section-8:270"
+      ]
+    },
+    {
+      "id": "application_nvdec_av1_8bit",
+      "required": true,
+      "suite": "owner-gpu-qualification",
+      "platform": "windows-x64",
+      "surface": "cli",
+      "backend": "nvidia-nvdec",
+      "scope": "packaged_application",
+      "source_obligations": [
+        "R17",
+        "R22",
+        "section-6:350",
+        "section-8:270"
+      ]
+    },
+    {
+      "id": "application_nvdec_av1_10bit",
+      "required": true,
+      "suite": "owner-gpu-qualification",
+      "platform": "windows-x64",
+      "surface": "cli",
+      "backend": "nvidia-nvdec",
+      "scope": "packaged_application",
+      "source_obligations": [
+        "R17",
+        "R22",
+        "section-6:350",
+        "section-8:270"
+      ]
+    },
+    {
+      "id": "application_nvenc_h264_8bit",
+      "required": true,
+      "suite": "owner-gpu-qualification",
+      "platform": "windows-x64",
+      "surface": "cli",
+      "backend": "nvidia-nvenc",
+      "scope": "packaged_application",
+      "source_obligations": [
+        "R17",
+        "R22",
+        "F01-H",
+        "section-6:350",
+        "section-8:270"
+      ]
+    },
+    {
+      "id": "application_nvenc_hevc_8bit",
+      "required": true,
+      "suite": "owner-gpu-qualification",
+      "platform": "windows-x64",
+      "surface": "cli",
+      "backend": "nvidia-nvenc",
+      "scope": "packaged_application",
+      "source_obligations": [
+        "R17",
+        "R22",
+        "F01-H",
+        "section-6:350",
+        "section-8:270"
+      ]
+    },
+    {
+      "id": "application_nvenc_hevc_10bit",
+      "required": true,
+      "suite": "owner-gpu-qualification",
+      "platform": "windows-x64",
+      "surface": "cli",
+      "backend": "nvidia-nvenc",
+      "scope": "packaged_application",
+      "source_obligations": [
+        "R17",
+        "R22",
+        "F01-H",
+        "section-6:350",
+        "section-8:270"
+      ]
+    },
+    {
+      "id": "application_nvenc_av1_8bit",
+      "required": true,
+      "suite": "owner-gpu-qualification",
+      "platform": "windows-x64",
+      "surface": "cli",
+      "backend": "nvidia-nvenc",
+      "scope": "packaged_application",
+      "source_obligations": [
+        "R17",
+        "R22",
+        "F01-H",
+        "section-6:350",
+        "section-8:270"
+      ]
+    },
+    {
+      "id": "application_nvenc_av1_10bit",
+      "required": true,
+      "suite": "owner-gpu-qualification",
+      "platform": "windows-x64",
+      "surface": "cli",
+      "backend": "nvidia-nvenc",
+      "scope": "packaged_application",
+      "source_obligations": [
+        "R17",
+        "R22",
+        "F01-H",
+        "section-6:350",
+        "section-8:270"
+      ]
+    },
+    {
+      "id": "application_gpu_filter_render",
+      "required": true,
+      "suite": "owner-gpu-qualification",
+      "platform": "windows-x64",
+      "surface": "cli",
+      "backend": "nvidia-cuda",
+      "scope": "packaged_application",
+      "source_obligations": [
+        "R17",
+        "R22",
+        "section-6:346;356",
+        "section-8:270"
+      ]
+    },
+    {
+      "id": "application_gpu_required_rejection",
+      "required": true,
+      "suite": "owner-gpu-qualification",
+      "platform": "windows-x64",
+      "surface": "cli",
+      "backend": "nvidia-cuda",
+      "scope": "packaged_application",
+      "source_obligations": [
+        "R22",
+        "F14-E",
+        "section-6:346;358",
+        "section-8:270"
+      ]
+    },
+    {
+      "id": "application_auto_prefers_qualified_gpu",
+      "required": true,
+      "suite": "owner-gpu-qualification",
+      "platform": "windows-x64",
+      "surface": "cli",
+      "backend": "nvidia-cuda",
+      "scope": "packaged_application",
+      "source_obligations": [
+        "R20",
+        "R22",
+        "section-6:346",
+        "section-8:35;270"
+      ]
+    },
+    {
+      "id": "application_auto_gpu_to_cpu",
+      "required": true,
+      "suite": "owner-gpu-qualification",
+      "platform": "windows-x64",
+      "surface": "cli",
+      "backend": "nvidia-cuda",
+      "scope": "packaged_application",
+      "source_obligations": [
+        "R20",
+        "R22",
+        "F14-A",
+        "F14-E",
+        "section-6:358",
+        "section-8:270"
+      ]
+    },
+    {
+      "id": "application_gpu_concurrency_and_cancel",
+      "required": true,
+      "suite": "owner-gpu-qualification",
+      "platform": "windows-x64",
+      "surface": "cli",
+      "backend": "nvidia-cuda",
+      "scope": "packaged_application",
+      "source_obligations": [
+        "R17",
+        "R18",
+        "R20",
+        "R22",
+        "D6-J08",
+        "section-8:270"
+      ]
+    },
+    {
+      "id": "application_gpu_failure_policy",
+      "required": true,
+      "suite": "owner-gpu-qualification",
+      "platform": "windows-x64",
+      "surface": "cli",
+      "backend": "nvidia-cuda",
+      "scope": "packaged_application",
+      "source_obligations": [
+        "R18",
+        "R22",
+        "section-6:358",
+        "section-8:270"
+      ]
+    },
+    {
+      "id": "application_gpu_resources",
+      "required": true,
+      "suite": "owner-gpu-qualification",
+      "platform": "windows-x64",
+      "surface": "cli",
+      "backend": "nvidia-cuda",
+      "scope": "packaged_application",
+      "source_obligations": [
+        "R04",
+        "R18",
+        "R20",
+        "R22",
+        "WP10",
+        "D6-J08",
+        "section-8:35;41;47;270"
+      ]
+    },
+    {
+      "id": "application_gpu_reconfiguration_retention",
+      "required": true,
+      "suite": "owner-gpu-qualification",
+      "platform": "windows-x64",
+      "surface": "cli",
+      "backend": "nvidia-cuda",
+      "scope": "packaged_application",
+      "source_obligations": [
+        "R18",
+        "R21",
+        "R22",
+        "MF7-J04",
+        "section-6:45–55;410",
+        "section-11:176"
+      ]
+    },
+    {
+      "id": "application_cpu_subtitles_nvenc_parity",
+      "required": true,
+      "suite": "owner-gpu-qualification",
+      "platform": "windows-x64",
+      "surface": "cli",
+      "backend": "nvidia-nvenc",
+      "scope": "packaged_application",
+      "source_obligations": [
+        "F09-E",
+        "Annex-A:306–318",
+        "R22"
+      ]
+    }
+  ]
+}

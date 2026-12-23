@@ -1,0 +1,29 @@
+{
+  "version": 1,
+  "exceptions": [
+    {
+      "path": "assets/fonts/Vazirmatn-Regular.ttf",
+      "encoding": "utf-16be",
+      "reason": "Bundled SIL OFL TrueType font binary containing binary SFNT tables detected as UTF-16 BE.",
+      "verification": "Validated as TrueType font binary embedded via include_bytes! in nw-ui."
+    },
+    {
+      "path": "assets/fonts/Vazirmatn-Medium.ttf",
+      "encoding": "utf-16be",
+      "reason": "Bundled SIL OFL TrueType font binary containing binary SFNT tables detected as UTF-16 BE.",
+      "verification": "Validated as TrueType font binary embedded via include_bytes! in nw-ui."
+    },
+    {
+      "path": "assets/fonts/Vazirmatn-SemiBold.ttf",
+      "encoding": "utf-16be",
+      "reason": "Bundled SIL OFL TrueType font binary containing binary SFNT tables detected as UTF-16 BE.",
+      "verification": "Validated as TrueType font binary embedded via include_bytes! in nw-ui."
+    },
+    {
+      "path": "assets/fonts/Vazirmatn-Bold.ttf",
+      "encoding": "utf-16be",
+      "reason": "Bundled SIL OFL TrueType font binary containing binary SFNT tables detected as UTF-16 BE.",
+      "verification": "Validated as TrueType font binary embedded via include_bytes! in nw-ui."
+    }
+  ]
+}

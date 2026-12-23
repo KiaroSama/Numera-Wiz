@@ -1,0 +1,385 @@
+name: CI
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  NW_SOURCE_SHA: ${{ github.sha }}
+  CARGO_BUILD_JOBS: "2"
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_PROFILE_TEST_DEBUG: "0"
+
+concurrency:
+  group: ci-${{ github.ref_name }}
+  cancel-in-progress: true
+
+jobs:
+  quality:
+    name: Format, lint, WASM, and repo gates
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: '1.100.1'
+          components: rustfmt, clippy
+          targets: wasm32-unknown-unknown
+
+      - name: Cache Cargo dependencies
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/cache
+            ~/.cargo/registry/index
+            ~/.cargo/git/db
+          key: cargo-quality-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: |
+            cargo-quality-${{ runner.os }}-${{ runner.arch }}-
+
+      - name: Install Linux desktop build dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libasound2-dev pkg-config libgtk-3-dev libxcb-render0-dev libxcb-shape0-dev \
+            libxcb-xfixes0-dev libxkbcommon-dev libwayland-dev libegl1-mesa-dev libgl1-mesa-dev
+
+      - uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2.91.5
+        with:
+          tool: actionlint,zizmor
+
+      - name: Check formatting
+        shell: bash
+        run: cargo fmt --all -- --check
+
+      - name: Run Clippy with warnings denied
+        shell: bash
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
+
+      - name: Check browser WASM UI crate
+        shell: bash
+        run: cargo check --locked --target wasm32-unknown-unknown -p nw-ui
+
+      - name: Enforce 800-line ceiling, manifest version parity, and UTF-8
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import json
+          import pathlib
+          import subprocess
+          import sys
+          import tomllib
+
+          root = pathlib.Path(".")
+          tracked = subprocess.check_output(["git", "ls-files", "-z"], text=False).split(b"\0")
+          paths = [pathlib.Path(p.decode("utf-8")) for p in tracked if p]
+
+          errors = []
+
+          # 1. 800-line hard ceiling for tracked .rs and .github/workflows/*.yml
+          for p in paths:
+              is_rs = p.suffix == ".rs"
+              is_wf = p.parts[:2] == (".github", "workflows") and p.suffix in {".yml", ".yaml"}
+              if (is_rs or is_wf) and p.is_file():
+                  text = p.read_bytes()
+                  lines = text.splitlines()
+                  if len(lines) > 800:
+                      errors.append(f"line ceiling (>800): {p} has {len(lines)} lines")
+
+          # 2. UTF-8 check for tracked text files
+          text_suffixes = {".rs", ".toml", ".md", ".json", ".yml", ".yaml"}
+          for p in paths:
+              if p.suffix in text_suffixes and p.is_file():
+                  try:
+                      p.read_bytes().decode("utf-8")
+                  except UnicodeDecodeError as exc:
+                      errors.append(f"invalid UTF-8: {p}: {exc}")
+
+          # 3. Manifest version parity against Cargo.toml [workspace.package].version
+          cargo = tomllib.loads((root / "Cargo.toml").read_text(encoding="utf-8"))
+          expected_version = cargo["workspace"]["package"]["version"]
+          manifest_paths = [
+              "plugin.json",
+              ".antigravity-plugin/plugin.json",
+              ".claude-plugin/plugin.json",
+              ".claude-plugin/marketplace.json",
+              ".codex-plugin/plugin.json",
+              ".cursor-plugin/plugin.json",
+              ".cursor-plugin/marketplace.json",
+              ".agents/plugins/marketplace.json",
+              ".copilot-plugin/plugin.json",
+              ".devin-plugin/plugin.json",
+              ".kimi-plugin/plugin.json",
+              ".muse-plugin/plugin.json",
+              ".muse-plugin/marketplace.json",
+              "gemini-extension.json",
+          ]
+          checked = 0
+          for rel in manifest_paths:
+              mp = root / rel
+              if not mp.is_file():
+                  errors.append(f"missing manifest: {rel}")
+                  continue
+              data = json.loads(mp.read_text(encoding="utf-8"))
+              checked += 1
+              if "version" in data:
+                  if data["version"] != expected_version:
+                      errors.append(
+                          f"version mismatch in {rel}: {data['version']} != {expected_version}"
+                      )
+              elif isinstance(data.get("plugins"), list):
+                  for entry in data["plugins"]:
+                      if entry.get("version") != expected_version:
+                          errors.append(
+                              f"version mismatch in {rel} plugin entry {entry.get('name')}: "
+                              f"{entry.get('version')} != {expected_version}"
+                          )
+              else:
+                  errors.append(f"no version field found in {rel}")
+
+          if errors:
+              for err in errors:
+                  print(f"::error::{err}")
+              sys.exit(1)
+
+          print(
+              f"Checks passed: <=800 lines, UTF-8 valid, "
+              f"and {checked} plugin/marketplace manifests match v{expected_version}."
+          )
+          PY
+
+      - name: Lint GitHub Actions workflows
+        shell: bash
+        run: |
+          set -euo pipefail
+          actionlint .github/workflows/*.yml
+          zizmor --offline .github/workflows
+
+  test:
+    name: Test (${{ matrix.platform }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux-x64
+            os: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
+          - platform: windows-x64
+            os: windows-2025
+            target: x86_64-pc-windows-msvc
+          - platform: linux-arm64
+            os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+          - platform: windows-arm64
+            os: windows-11-arm
+            target: aarch64-pc-windows-msvc
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: '1.100.1-${{ matrix.target }}'
+          targets: ${{ matrix.target }}
+
+      - name: Select native MSVC and ARM64 LLVM
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
+          $installation = (& $vswhere -latest -products '*' -property installationPath).Trim()
+          if ($LASTEXITCODE -ne 0 -or -not $installation) { throw 'Visual Studio installation required.' }
+          $vcvars = Join-Path $installation 'VC/Auxiliary/Build/vcvarsall.bat'
+          if (-not (Test-Path -LiteralPath $vcvars -PathType Leaf)) { throw 'vcvarsall.bat is missing.' }
+          $arch = if ($env:RUNNER_ARCH -eq 'ARM64') { 'arm64' } else { 'x64' }
+          $bootstrap = Join-Path $env:RUNNER_TEMP 'ci-msvc.cmd'
+          [IO.File]::WriteAllText($bootstrap, "@call `"$vcvars`" $arch >nul`r`n@if errorlevel 1 exit /b 1`r`n@set`r`n")
+          try {
+            $lines = & $env:ComSpec /d /c $bootstrap
+            if ($LASTEXITCODE -ne 0) { throw 'Cannot initialize MSVC developer environment.' }
+            foreach ($line in $lines) {
+              if ($line -match '^(PATH|INCLUDE|LIB|LIBPATH|VCINSTALLDIR|VSINSTALLDIR|VCToolsInstallDir|VSCMD_ARG_HOST_ARCH|VSCMD_ARG_TGT_ARCH)=(.*)$') {
+                "$($Matches[1])=$($Matches[2])" | Out-File $env:GITHUB_ENV -Encoding utf8 -Append
+              }
+            }
+          } finally { Remove-Item -LiteralPath $bootstrap -Force }
+          if ($env:RUNNER_ARCH -eq 'ARM64') {
+            $candidates = @(
+              (Join-Path $installation 'VC/Tools/Llvm/ARM64/bin'),
+              (Join-Path $env:ProgramFiles 'LLVM/bin')
+            )
+            $llvm = $candidates | Where-Object {
+              (Test-Path (Join-Path $_ 'clang.exe') -PathType Leaf) -and
+              (Test-Path (Join-Path $_ 'clang-cl.exe') -PathType Leaf)
+            } | Select-Object -First 1
+            if ($llvm) { $llvm | Out-File $env:GITHUB_PATH -Encoding utf8 -Append }
+          }
+
+      - name: Cache Cargo dependencies
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/cache
+            ~/.cargo/registry/index
+            ~/.cargo/git/db
+          key: cargo-test-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: |
+            cargo-test-${{ runner.os }}-${{ runner.arch }}-
+
+      - name: Install Linux FFmpeg and desktop dependencies
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            ffmpeg libasound2-dev pkg-config libgtk-3-dev libxcb-render0-dev libxcb-shape0-dev \
+            libxcb-xfixes0-dev libxkbcommon-dev libwayland-dev libegl1-mesa-dev libgl1-mesa-dev
+          ffmpeg -version
+          ffprobe -version
+
+      - name: Verify or install Windows FFmpeg
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Continue'
+          if (Get-Command ffmpeg -ErrorAction SilentlyContinue) {
+            ffmpeg -version | Select-Object -First 1
+            exit 0
+          }
+          if ($env:RUNNER_ARCH -ne 'ARM64' -and (Get-Command choco -ErrorAction SilentlyContinue)) {
+            choco install ffmpeg --no-progress -y
+          }
+          if (Get-Command ffmpeg -ErrorAction SilentlyContinue) {
+            ffmpeg -version | Select-Object -First 1
+          } else {
+            Write-Warning 'ffmpeg is not preinstalled on this Windows runner; FFmpeg-dependent integration tests are skipped in --lib --bins.'
+          }
+
+      - name: Run workspace unit and binary tests
+        shell: pwsh
+        env:
+          TARGET_TRIPLE: ${{ matrix.target }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $version = & rustc -vV
+          if ($LASTEXITCODE -ne 0 -or $version -notcontains "host: $env:TARGET_TRIPLE") {
+            throw "Expected Rust host $env:TARGET_TRIPLE."
+          }
+          cargo test --locked --workspace --lib --bins -- --test-threads=2
+          if ($LASTEXITCODE -ne 0) { throw 'Workspace tests failed.' }
+
+  coverage:
+    name: Rust line coverage gate (>85%)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    outputs:
+      badge_ready: ${{ steps.measure.outputs.badge_ready }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: '1.100.1'
+          components: llvm-tools-preview
+
+      - name: Cache Cargo dependencies
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/cache
+            ~/.cargo/registry/index
+            ~/.cargo/git/db
+          key: cargo-cov-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: |
+            cargo-cov-${{ runner.os }}-${{ runner.arch }}-
+
+      - uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2.91.5
+        with:
+          tool: cargo-llvm-cov
+
+      - name: Install Linux FFmpeg and desktop dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            ffmpeg libasound2-dev pkg-config libgtk-3-dev libxcb-render0-dev libxcb-shape0-dev \
+            libxcb-xfixes0-dev libxkbcommon-dev libwayland-dev libegl1-mesa-dev libgl1-mesa-dev
+          ffmpeg -version
+          ffprobe -version
+
+      - name: Measure owned Rust line coverage and verify >85% gate
+        id: measure
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo llvm-cov --locked --workspace --lib \
+            --ignore-filename-regex '(^|/)(\.cargo/|rustc/|target/|vendor/|tests/|build\.rs$|xtask/)' \
+            --json --output-path "$RUNNER_TEMP/coverage-raw.json" \
+            -- --test-threads=2
+          covered="$(jq -r '.data[0].totals.lines.covered' "$RUNNER_TEMP/coverage-raw.json")"
+          count="$(jq -r '.data[0].totals.lines.count' "$RUNNER_TEMP/coverage-raw.json")"
+          pct="$(jq -r '.data[0].totals.lines.percent | (. * 100 | round / 100)' "$RUNNER_TEMP/coverage-raw.json")"
+          echo "Owned Rust line coverage: ${covered}/${count} (${pct}%)"
+          printf '### Rust line coverage\n\nOwned first-party lines: **%s/%s (%s%%)** (required: >85%%).\n\n' \
+            "$covered" "$count" "$pct" >> "$GITHUB_STEP_SUMMARY"
+          jq -r '.data[0].files | sort_by(.summary.lines.percent) | .[:15][] | "\(.summary.lines.percent | (. * 100 | round / 100))% (\(.summary.lines.covered)/\(.summary.lines.count)) \(.filename)"' \
+            "$RUNNER_TEMP/coverage-raw.json"
+          if (( covered * 100 > count * 85 )); then
+            color="brightgreen"
+          else
+            color="red"
+          fi
+          mkdir -p coverage-badge
+          touch coverage-badge/.nojekyll
+          jq -n --arg msg "${pct}%" --arg color "$color" \
+            '{schemaVersion: 1, label: "coverage", message: $msg, color: $color}' \
+            > coverage-badge/coverage-badge.json
+          cat coverage-badge/coverage-badge.json
+          echo "badge_ready=true" >> "$GITHUB_OUTPUT"
+          if (( covered * 100 <= count * 85 )); then
+            echo "::error::Owned Rust line coverage (${pct}%) must exceed 85%"
+            exit 1
+          fi
+
+      - name: Upload live coverage badge artifact for GitHub Pages
+        if: ${{ always() && steps.measure.outputs.badge_ready == 'true' }}
+        uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
+        with:
+          path: coverage-badge
+
+  publish-coverage-badge:
+    name: Publish live CI coverage badge
+    needs: [coverage]
+    if: ${{ always() && needs.coverage.outputs.badge_ready == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pages: write # deploy live coverage badge to GitHub Pages
+      id-token: write # OIDC token required by actions/deploy-pages
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy live coverage badge to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1

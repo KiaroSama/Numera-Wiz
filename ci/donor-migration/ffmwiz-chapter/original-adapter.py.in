@@ -1,0 +1,31 @@
+"""Typed inputs for the pinned FFmWiz chapter remapping function."""
+
+from math import isfinite
+
+def copy_cut_remap_chapter(
+    chapter_start: float,
+    chapter_end: float,
+    keep_ranges: list[tuple[float, float]],
+) -> tuple[float, float] | None:
+    output_offset = 0.0
+    for keep_start, keep_end in keep_ranges:
+        if chapter_start >= keep_start - 1e-6 and chapter_end <= keep_end + 1e-6:
+            new_start = output_offset + max(0.0, chapter_start - keep_start)
+            new_end = output_offset + max(0.0, chapter_end - keep_start)
+            if new_end > new_start:
+                return new_start, new_end
+            return None
+        output_offset += max(0.0, keep_end - keep_start)
+    return None
+
+
+def chapter_offset(
+    start: float, end: float, keep_ranges: list[float]
+) -> list[float]:
+    if len(keep_ranges) % 2 or not all(isfinite(value) for value in (
+        start, end, *keep_ranges
+    )):
+        return []
+    keeps = list(zip(keep_ranges[::2], keep_ranges[1::2], strict=True))
+    chapter = copy_cut_remap_chapter(start, end, keeps)
+    return list(chapter) if chapter is not None else []

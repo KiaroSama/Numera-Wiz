@@ -1,0 +1,25 @@
+{
+  "name": "numera-wiz-local",
+  "description": "Numera Wiz v1.0.0 media editing, FFmWiz F01-F15, MuxCls cleanup, and FFmpeg workflow catalog for Muse.",
+  "owner": {
+    "name": "KiaroSama",
+    "email": "Kiaro.Sama.Dev@gmail.com",
+    "url": "https://github.com/KiaroSama"
+  },
+  "plugins": [
+    {
+      "name": "numera-wiz",
+      "version": "1.0.0",
+      "description": "Pure Rust + FFmpeg media editor and utility suite with FFmWiz F01-F15 workflows, MuxCls stream cleanup, NLE timeline and effects, CLI, and MCP bridge (stdio and Streamable HTTP on port 1578).",
+      "license": "GPL-3.0-or-later",
+      "homepage": "https://github.com/KiaroSama/Numera-Wiz",
+      "repository": "https://github.com/KiaroSama/Numera-Wiz",
+      "source": "./",
+      "author": {
+        "name": "KiaroSama",
+        "email": "Kiaro.Sama.Dev@gmail.com",
+        "url": "https://github.com/KiaroSama"
+      }
+    }
+  ]
+}

@@ -1,0 +1,18 @@
+"""Deterministic arguments for the FFmWiz folder output format decision."""
+
+from pathlib import PurePosixPath
+
+
+def folder_output_extension(
+    source_name: str, configured: str, has_video: bool, keep_source: bool
+) -> str:
+    job = {
+        "input_path": PurePosixPath(source_name),
+        "output_ext": configured,
+        "video_streams": [0] if has_video else [],
+    }
+    settings_answers = {"output_format_keep_input": keep_source}
+    if settings_answers.get("output_format_keep_input"):
+        input_ext = job["input_path"].suffix.lstrip(".") or ("mp4" if job.get("video_streams") else "mp3")
+        job["output_ext"] = input_ext.lower()
+    return job["output_ext"]

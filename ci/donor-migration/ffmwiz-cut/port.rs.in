@@ -1,0 +1,149 @@
+//! The pinned FFmWiz interval planner, projected through the recording adapter.
+
+#![forbid(unsafe_code)]
+
+const MERGE_EPSILON_SECONDS: f64 = 0.000_001;
+
+#[derive(Clone, Copy)]
+struct Interval {
+    start: f64,
+    end: f64,
+}
+
+fn nonnegative(value: f64) -> f64 {
+    if value > 0.0 { value } else { 0.0 }
+}
+
+fn normalize(ranges: impl IntoIterator<Item = Interval>, duration: f64) -> Vec<Interval> {
+    let mut cleaned: Vec<_> = ranges
+        .into_iter()
+        .filter_map(|mut interval| {
+            interval.start = nonnegative(interval.start);
+            if duration > 0.0 {
+                interval.start = interval.start.min(duration);
+                interval.end = interval.end.min(duration);
+            }
+            (interval.end > interval.start).then_some(interval)
+        })
+        .collect();
+    cleaned.sort_by(|left, right| {
+        left.start
+            .total_cmp(&right.start)
+            .then(left.end.total_cmp(&right.end))
+    });
+
+    let mut merged: Vec<Interval> = Vec::new();
+    for interval in cleaned {
+        if let Some(previous) = merged.last_mut()
+            && interval.start <= previous.end + MERGE_EPSILON_SECONDS
+        {
+            previous.end = previous.end.max(interval.end);
+        } else {
+            merged.push(interval);
+        }
+    }
+    merged
+}
+
+fn invert(normalized: &[Interval], duration: f64) -> Vec<Interval> {
+    let mut kept = Vec::new();
+    let mut cursor = 0.0;
+    for interval in normalized {
+        if interval.start > cursor {
+            kept.push(Interval {
+                start: cursor,
+                end: interval.start,
+            });
+        }
+        cursor = cursor.max(interval.end);
+    }
+    if cursor < duration {
+        kept.push(Interval {
+            start: cursor,
+            end: duration,
+        });
+    }
+    kept
+}
+
+fn intersection(keeps: &[Interval], segment: Interval, duration: f64) -> Vec<Interval> {
+    let normalized = normalize(keeps.iter().copied(), duration);
+    let candidates = if normalized.is_empty() {
+        std::slice::from_ref(&segment)
+    } else {
+        &normalized
+    };
+    let clipped = candidates.iter().filter_map(|interval| {
+        let start = interval.start.max(segment.start);
+        let end = interval.end.min(segment.end);
+        (end > start + MERGE_EPSILON_SECONDS).then_some(Interval { start, end })
+    });
+    normalize(clipped, duration)
+}
+
+/// Record the original cut normalization, complement and segment intersection.
+pub fn plan_cut_intervals(
+    cuts: Vec<f64>,
+    duration: f64,
+    segment_start: f64,
+    segment_end: f64,
+) -> Result<Vec<Vec<f64>>, String> {
+    if !cuts.len().is_multiple_of(2)
+        || [duration, segment_start, segment_end]
+            .into_iter()
+            .chain(cuts.iter().copied())
+            .any(|value| !value.is_finite())
+    {
+        return Ok(Vec::new());
+    }
+
+    let duration = nonnegative(duration);
+    let pairs = cuts
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|&[start, end]| Interval { start, end });
+    let normalized = normalize(pairs, duration);
+    let kept = invert(&normalized, duration);
+    let segment = Interval {
+        start: segment_start,
+        end: segment_end,
+    };
+    let intersections = intersection(&kept, segment, duration);
+    Ok([normalized, kept, intersections]
+        .into_iter()
+        .map(|ranges| {
+            ranges
+                .into_iter()
+                .flat_map(|interval| [interval.start, interval.end])
+                .collect()
+        })
+        .collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn disjoint_cuts_keep_segment_intersections_in_source_order() {
+        let want = vec![
+            vec![2.0, 4.0, 6.0, 8.0],
+            vec![0.0, 2.0, 4.0, 6.0, 8.0, 10.0],
+            vec![4.0, 6.0],
+        ];
+        assert_eq!(
+            plan_cut_intervals(vec![6.0, 8.0, 2.0, 4.0], 10.0, 3.0, 7.0),
+            Ok(want)
+        );
+    }
+
+    #[test]
+    fn legacy_intersection_falls_back_to_the_segment_after_full_removal() {
+        let want = vec![vec![0.0, 10.0], Vec::new(), vec![2.0, 8.0]];
+        assert_eq!(
+            plan_cut_intervals(vec![0.0, 10.0], 10.0, 2.0, 8.0),
+            Ok(want)
+        );
+    }
+}

@@ -1,0 +1,744 @@
+//! Pure bounded resolvers over indexed project facts; no service or filesystem authority here.
+use super::*;
+use crate::interchange::CutTrack;
+use serde_json::json;
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+#[path = "edit/asset_labels.rs"]
+mod asset_label_edit;
+#[path = "edit/asset_log.rs"]
+mod asset_log_edit;
+mod clipboard;
+pub use clipboard::capture_clipboard;
+#[path = "edit/add_edit.rs"]
+mod add_edit_resolver;
+mod apply;
+mod compatibility;
+pub use apply::resolve_edit;
+use compatibility::{check_affected_closure, unchanged_patch, validate_unchanged};
+pub use compatibility::{check_compatibility, validate_patch_clips};
+mod captions;
+mod clip_effects;
+#[path = "edit/clip_gain.rs"]
+mod clip_gain_edit;
+#[path = "edit/clip_participation.rs"]
+mod clip_participation_edit;
+#[path = "edit/clip_rename.rs"]
+mod clip_rename_edit;
+mod dip_to_black;
+mod scene_apply;
+mod source_patch;
+#[path = "edit/source_timecode.rs"]
+mod source_timecode_edit;
+#[path = "edit/subsequence.rs"]
+mod subsequence_edit;
+#[path = "edit/through_edit_join.rs"]
+mod through_edit_join;
+#[path = "edit/track_remove.rs"]
+mod track_removal;
+
+pub trait ProjectRead {
+    fn header(&self) -> &ProjectHeader;
+    fn raw_entity(&self, id: &EntityId) -> Result<Option<String>>;
+    fn has_dependency_target(&self, id: &EntityId) -> Result<bool>;
+    fn dependents(&self, id: &EntityId, limit: usize) -> Result<Vec<EntityId>>;
+    fn source_clip_ids(&self, id: &EntityId, limit: usize) -> Result<Vec<EntityId>>;
+    fn intersecting(
+        &self,
+        sequence: &EntityId,
+        track: &EntityId,
+        start: Rational,
+        end: Rational,
+        limit: usize,
+    ) -> Result<Vec<EntityEnvelope>>;
+    fn following(
+        &self,
+        sequence: &EntityId,
+        track: &EntityId,
+        from: Rational,
+        limit: usize,
+    ) -> Result<Vec<EntityEnvelope>>;
+    fn entity(&self, id: &EntityId) -> Result<EntityEnvelope> {
+        let raw = self
+            .raw_entity(id)?
+            .ok_or_else(DomainError::object_not_found)?;
+        let entity: EntityEnvelope =
+            serde_json::from_str(&raw).map_err(|e| invalid(e.to_string()))?;
+        if entity.id != *id || entity.project_id != self.header().id {
+            return Err(DomainError::new(
+                "PROJECT_CORRUPT",
+                "Entity key identity differs",
+            ));
+        }
+        entity.validate()?;
+        Ok(entity)
+    }
+}
+pub enum ProjectEditIntent {
+    Sequence(SequenceInput),
+    ExtractSubsequence(super::subsequence::Input),
+    CreateBin(CreateBinInput),
+    RenameBin(RenameBinInput),
+    RenameClip(clip_rename::Input),
+    Marker(SequenceMarkerInput),
+    UpdateMarker(UpdateMarkerInput),
+    RemoveMarker(SequenceMarkerTarget),
+    Place(Box<PlaceInput>, SourceBinding),
+    PlacePatched(PlacePatchedInput, Vec<SourceBinding>),
+    ImportCuts {
+        target: CutTrack,
+        document_sha256: String,
+        placements: Vec<(PlaceInput, SourceBinding)>,
+    },
+    Move(MoveInput),
+    Duplicate(super::clipboard::DuplicateInput),
+    Link(LinkInput),
+    Unlink(UnlinkInput),
+    SetClipLocked(SetClipLockedInput),
+    UpdateClip(clip_participation::Input),
+    Split(SplitInput),
+    AddEdit(super::add_edit::Input),
+    ApplyScenes(crate::scene_analysis::Mode, EntityId, Vec<Rational>),
+    PlaceSceneSubclip(crate::scene_analysis::PlaceSubclip),
+    UpdateNotes(notes::UpdateInput),
+    UpdateCaptions(super::captions::UpdateInput),
+    SplitCaption(super::captions::SplitInput),
+    RetimeCaption(super::captions::RetimeInput),
+    MergeCaptions(super::captions::MergeInput),
+    RemoveCaptions(super::captions::RemoveInput),
+    AddCaption(super::captions::AddInput),
+    MoveCaptions(super::captions::MoveInput),
+    UpdateAssetLog(super::asset_log::UpdateInput),
+    UpdateAssetLabels(super::asset_labels::UpdateInput),
+    UpdateSourceTimecode(super::source_timecode::UpdateInput),
+    Relink(relink::ApplyInput, SourceBinding, String),
+    JoinThroughEdit(JoinThroughEditInput),
+    JoinThroughEdits(super::through_edits::JoinInput),
+    Roll(RollInput),
+    Slide(SlideInput),
+    Trim(TrimInput),
+    Slip(SlipInput),
+    RemoveGap(RemoveGapInput),
+    SetTrackEnabled(SetTrackEnabledInput),
+    RemoveTrack(super::track_remove::Input),
+    SetTrackLocked(SetTrackLockedInput),
+    SetTrackGain(SetTrackGainInput),
+    SetClipGain(super::clip_gain::Input),
+    ApplyPictureAttributes(super::clipboard::ApplyPictureAttributes),
+    AddEffect(effects::AddInput),
+    UpdateEffect(effects::UpdateInput),
+    RemoveEffect(effects::RemoveInput),
+    AddDip(transitions::AddDip),
+    RemoveDip(transitions::RemoveDip),
+    Remove(RemoveInput),
+}
+pub struct AllocatedIds(pub VecDeque<EntityId>);
+impl AllocatedIds {
+    fn next(&mut self) -> Result<EntityId> {
+        self.0
+            .pop_front()
+            .ok_or_else(|| limit("Allocated edit ID budget exceeded"))
+    }
+}
+struct Edit<'a, R: ProjectRead> {
+    read: &'a R,
+    changes: BTreeMap<EntityId, EntityChange>,
+    sources: Vec<SourceBinding>,
+}
+impl<R: ProjectRead> Edit<'_, R> {
+    fn get(&self, id: &EntityId) -> Result<EntityEnvelope> {
+        if let Some(change) = self.changes.get(id) {
+            return change
+                .after
+                .as_ref()
+                .ok_or_else(DomainError::object_not_found)
+                .and_then(|raw| serde_json::from_str(raw).map_err(|e| invalid(e.to_string())));
+        }
+        self.read.entity(id)
+    }
+    fn insert(&mut self, entity: EntityEnvelope) -> Result<()> {
+        if self.changes.contains_key(&entity.id) || self.read.raw_entity(&entity.id)?.is_some() {
+            return Err(DomainError::new(
+                "OBJECT_CONFLICT",
+                "Allocated entity ID is already present",
+            ));
+        }
+        self.set(entity)
+    }
+    fn set(&mut self, entity: EntityEnvelope) -> Result<()> {
+        let before = match self.changes.get(&entity.id) {
+            Some(c) => c.before.clone(),
+            None => self.read.raw_entity(&entity.id)?,
+        };
+        if entity.kind == "clip"
+            && let Some(previous) = &before
+        {
+            dip_to_black::keep_dip_geometry(previous, Some(&entity))?;
+        }
+        let after = Some(entity.bytes()?);
+        if before == after {
+            self.changes.remove(&entity.id);
+        } else {
+            self.changes.insert(
+                entity.id.clone(),
+                EntityChange {
+                    id: entity.id.clone(),
+                    before,
+                    after,
+                },
+            );
+        }
+        if self.changes.len() > MAX_CHANGES {
+            return Err(limit("Edit closure exceeds 128 changes"));
+        }
+        Ok(())
+    }
+    fn delete(&mut self, id: &EntityId) -> Result<()> {
+        let before = self
+            .read
+            .raw_entity(id)?
+            .ok_or_else(DomainError::object_not_found)?;
+        dip_to_black::keep_dip_geometry(&before, None)?;
+        self.changes.insert(
+            id.clone(),
+            EntityChange {
+                id: id.clone(),
+                before: Some(before),
+                after: None,
+            },
+        );
+        Ok(())
+    }
+    fn count(&mut self, id: &EntityId, delta: i32) -> Result<()> {
+        let mut entity = self.get(id)?;
+        if entity.kind == "bin" {
+            let mut b: Bin = entity.payload("bin")?;
+            b.member_count = change_count(b.member_count, delta)?;
+            entity.update(&b)?;
+        } else {
+            let mut t: Track = entity.payload("track")?;
+            t.clip_count = change_count(t.clip_count, delta)?;
+            entity.update(&t)?;
+        }
+        self.set(entity)
+    }
+    fn clip_context(&self, clip: &Clip) -> Result<Track> {
+        let sequence: Sequence = self.get(&clip.sequence_id)?.payload("sequence")?;
+        let track: Track = self.get(&clip.track_id)?.payload("track")?;
+        if sequence.locked || track.locked || clip.locked {
+            return Err(DomainError::new(
+                "ENTITY_LOCKED",
+                "Edit touches a locked clip, track or sequence",
+            ));
+        }
+        if track.sequence_id != clip.sequence_id
+            || clip.rate != Rational::new(1, 1)?
+            || clip.duration != clip.source_range.duration()?
+        {
+            return Err(invalid(
+                "Clip must use unit forward source mapping in its containing sequence",
+            ));
+        }
+        grid_tick(clip.sequence_start, track.grid)?;
+        grid_tick(clip.end()?, track.grid)?;
+        let source_entity = self.get(&clip.source_id)?;
+        source_entity.semantics()?;
+        let source: SourceBinding = source_entity.payload("source_binding")?;
+        source_valid(&source, &clip.source_range, track.kind)?;
+        Ok(track)
+    }
+    fn place(
+        &mut self,
+        input: PlaceInput,
+        source: SourceBinding,
+        root: &EntityId,
+        ids: &mut AllocatedIds,
+    ) -> Result<(EntityId, EntityId)> {
+        if input.collision != "reject" {
+            return Err(invalid("Only collision:reject is supported"));
+        }
+        let duration = input.source_range.duration()?;
+        let source_id = ids.next()?;
+        let clip_id = ids.next()?;
+        let clip = Clip {
+            sequence_id: input.sequence_id,
+            track_id: input.track_id,
+            source_id: source_id.clone(),
+            occurrence_id: ids.next()?,
+            source_range: input.source_range,
+            sequence_start: input.sequence_start,
+            duration,
+            rate: Rational::new(1, 1)?,
+            link_group_id: None,
+            locked: false,
+        };
+        let source_label = match &source {
+            SourceBinding::SolidColor { .. } => "Solid color".to_owned(),
+            SourceBinding::Registered { .. } => "Registered source".to_owned(),
+        };
+        self.insert(EntityEnvelope::new(
+            &self.read.header().id,
+            source_id.clone(),
+            "source_binding",
+            Some(root.clone()),
+            source_label,
+            &source,
+        )?)?;
+        self.insert_occurrence(clip_id.clone(), &clip)?;
+        self.count(root, 1)?;
+        self.sources.push(source);
+        Ok((source_id, clip_id))
+    }
+    fn insert_occurrence(&mut self, id: EntityId, clip: &Clip) -> Result<()> {
+        self.clip_context(clip)?;
+        let mut entity = EntityEnvelope::new(
+            &self.read.header().id,
+            id,
+            "clip",
+            Some(clip.track_id.clone()),
+            "Clip".into(),
+            clip,
+        )?;
+        entity.references.push(EntityReference {
+            role: "source".into(),
+            target: clip.source_id.clone(),
+        });
+        self.count(&clip.track_id, 1)?;
+        self.insert(entity)
+    }
+    fn finish(self, created: serde_json::Value) -> Result<ResolvedEdit> {
+        let forward = ProjectPatch {
+            changes: self.changes.into_values().collect(),
+        };
+        forward.validate()?;
+        check_compatibility(self.read, &forward)?;
+        validate_patch_clips(self.read, &forward)?;
+        let changed_ids = forward.changes.iter().map(|c| c.id.clone()).collect();
+        Ok(ResolvedEdit {
+            base_revision: self.read.header().revision,
+            inverse: forward.inverse(),
+            forward,
+            changed_ids,
+            created,
+            source_requirements: self.sources,
+            compatibility_report: "supported_affected_closure".into(),
+        })
+    }
+}
+fn change_count(value: usize, delta: i32) -> Result<usize> {
+    value
+        .checked_add_signed(delta as isize)
+        .ok_or_else(|| DomainError::new("PROJECT_CORRUPT", "Container count overflow/underflow"))
+}
+pub fn source_valid(source: &SourceBinding, span: &SourceSpan, kind: TrackKind) -> Result<()> {
+    span.duration()?;
+    match source {
+        SourceBinding::SolidColor { rgba, duration } => {
+            if kind != TrackKind::Video
+                || rgba
+                    .iter()
+                    .any(|v| !v.is_finite() || !(0.0..=1.0).contains(v))
+                || *duration <= Rational::ZERO
+                || span.start < Rational::ZERO
+                || span.end > *duration
+            {
+                return Err(invalid(
+                    "Solid color requires finite normalized RGBA, video track and a contained positive source range",
+                ));
+            }
+        }
+        SourceBinding::Registered { media_kind, .. } if *media_kind != kind => {
+            return Err(invalid("Source stream media kind differs from the track"));
+        }
+        SourceBinding::Registered {
+            scene_range: Some(range),
+            ..
+        } => {
+            range.duration()?;
+            if span.start < range.start || span.end > range.end {
+                return Err(invalid(
+                    "Occurrence extends past the retained scene subclip",
+                ));
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+fn expand_links<R: ProjectRead>(read: &R, ids: &[EntityId]) -> Result<Vec<EntityEnvelope>> {
+    if ids.is_empty() || ids.len() > MAX_CHANGES {
+        return Err(limit("Select 1-128 clips"));
+    }
+    let mut pending: VecDeque<_> = ids.iter().cloned().collect();
+    let mut seen = BTreeSet::new();
+    let mut expanded_groups = BTreeSet::new();
+    let mut clips = Vec::new();
+    while let Some(id) = pending.pop_front() {
+        if !seen.insert(id.clone()) {
+            continue;
+        }
+        if seen.len() > MAX_CHANGES {
+            return Err(limit("Linked edit exceeds 128 clips"));
+        }
+        let entity = read.entity(&id)?;
+        let clip: Clip = entity.payload("clip")?;
+        if let Some(group) = &clip.link_group_id
+            && expanded_groups.insert(group.clone())
+        {
+            for dependent in read.dependents(group, MAX_CLOSURE)? {
+                let member = read.entity(&dependent)?;
+                if member.kind == "clip"
+                    && member.payload::<Clip>("clip")?.link_group_id.as_ref() == Some(group)
+                {
+                    pending.push_back(dependent);
+                }
+            }
+        }
+        pending.extend(
+            entity
+                .references
+                .iter()
+                .filter(|r| r.role == "link")
+                .map(|r| r.target.clone()),
+        );
+        for dependent in read.dependents(&id, MAX_CLOSURE)? {
+            let linked = read.entity(&dependent)?;
+            if linked.kind == "clip"
+                && linked
+                    .references
+                    .iter()
+                    .any(|r| r.role == "link" && r.target == id)
+            {
+                pending.push_back(dependent);
+            }
+        }
+        clips.push(entity);
+    }
+    Ok(clips)
+}
+/// Return the exact track grids reached by the canonical linked trim edit.
+pub fn linked_trim_grids<R: ProjectRead>(read: &R, clip: &EntityId) -> Result<BTreeSet<Rational>> {
+    expand_links(read, std::slice::from_ref(clip))?
+        .into_iter()
+        .map(|entity| {
+            let clip = entity.payload::<Clip>("clip")?;
+            let track = read.entity(&clip.track_id)?.payload::<Track>("track")?;
+            Ok(track.grid)
+        })
+        .collect()
+}
+
+// New topology authoring is stricter than the frozen legacy edit expansion.
+fn link_selection<R: ProjectRead>(
+    read: &R,
+    ids: &[EntityId],
+    minimum: usize,
+) -> Result<Vec<EntityEnvelope>> {
+    if ids.is_empty() {
+        return Err(invalid("Select at least one clip"));
+    }
+    if ids.len() > MAX_CHANGES {
+        return Err(limit("Select at most 128 clips"));
+    }
+    if ids.iter().collect::<BTreeSet<_>>().len() != ids.len() {
+        return Err(invalid("Duplicate clip IDs are not allowed"));
+    }
+    let mut pending: VecDeque<_> = ids.iter().cloned().collect();
+    let mut selected = BTreeMap::new();
+    let mut expanded_groups = BTreeSet::new();
+    while let Some(id) = pending.pop_front() {
+        if selected.contains_key(&id) {
+            continue;
+        }
+        if selected.len() >= MAX_CHANGES {
+            return Err(limit("Linked edit exceeds 128 clips"));
+        }
+        let entity = read.entity(&id)?;
+        entity.semantics()?;
+        if entity.known() && entity.kind != "clip" {
+            return Err(invalid("Link relations require clips"));
+        }
+        let clip: Clip = entity.payload("clip")?;
+        if let Some(group) = &clip.link_group_id
+            && expanded_groups.insert(group.clone())
+        {
+            for dependent in read.dependents(group, MAX_CLOSURE)? {
+                let member = read.entity(&dependent)?;
+                member.semantics()?;
+                // The dependency namespace also holds semantic_input and explicit link rows.
+                if member.known()
+                    && member.kind == "clip"
+                    && member.payload::<Clip>("clip")?.link_group_id.as_ref() == Some(group)
+                {
+                    pending.push_back(dependent);
+                }
+            }
+        }
+        for reference in entity
+            .references
+            .iter()
+            .filter(|reference| reference.role == "link")
+        {
+            let target = read.entity(&reference.target)?;
+            target.semantics()?;
+            if target.known() && target.kind != "clip" {
+                return Err(invalid("Link relations require clips"));
+            }
+            target.payload::<Clip>("clip")?;
+            pending.push_back(reference.target.clone());
+        }
+        for dependent in read.dependents(&id, MAX_CLOSURE)? {
+            let incoming = read.entity(&dependent)?;
+            incoming.semantics()?;
+            if incoming
+                .references
+                .iter()
+                .any(|reference| reference.role == "link" && reference.target == id)
+            {
+                if incoming.known() && incoming.kind != "clip" {
+                    return Err(invalid("Link relations require clips"));
+                }
+                incoming.payload::<Clip>("clip")?;
+                pending.push_back(dependent);
+            }
+        }
+        selected.insert(id, entity);
+    }
+    if selected.len() < minimum {
+        return Err(invalid("Link requires at least two resolved clips"));
+    }
+    let mut sequence = None;
+    for entity in selected.values() {
+        let clip: Clip = entity.payload("clip")?;
+        if sequence.as_ref().is_some_and(|id| id != &clip.sequence_id) {
+            return Err(invalid("Linked clips must belong to the same sequence"));
+        }
+        sequence = Some(clip.sequence_id);
+    }
+    Ok(selected.into_values().collect())
+}
+fn validate_link_group_candidate<R: ProjectRead>(read: &R, candidate: &EntityId) -> Result<()> {
+    if read.raw_entity(candidate)?.is_some() || read.has_dependency_target(candidate)? {
+        return Err(DomainError::new(
+            "OBJECT_CONFLICT",
+            "Allocated link group ID is already present",
+        ));
+    }
+    Ok(())
+}
+fn slide_boundaries_required() -> DomainError {
+    DomainError::new(
+        "SLIDE_BOUNDARIES_REQUIRED",
+        "Select a clip and its two adjacent neighbors, with a complete linked triplet on every affected track",
+    )
+}
+
+fn slide<R: ProjectRead>(edit: &mut Edit<'_, R>, input: SlideInput) -> Result<()> {
+    let read = edit.read;
+    let anchor: Clip = read.entity(&input.clip_id)?.payload("clip")?;
+    let side = |seed: &EntityId| -> Result<BTreeMap<EntityId, (EntityEnvelope, Clip)>> {
+        let mut tracks = BTreeMap::new();
+        let selected = match input.link_policy {
+            LinkPolicy::Expand => link_selection(read, std::slice::from_ref(seed), 1)?,
+        };
+        for entity in selected {
+            let clip: Clip = entity.payload("clip")?;
+            if tracks
+                .insert(clip.track_id.clone(), (entity, clip))
+                .is_some()
+            {
+                return Err(slide_boundaries_required());
+            }
+        }
+        if tracks
+            .get(&anchor.track_id)
+            .is_none_or(|(entity, _)| entity.id != *seed)
+        {
+            return Err(slide_boundaries_required());
+        }
+        Ok(tracks)
+    };
+    let left = side(&input.left_id)?;
+    let mut middle = side(&input.clip_id)?;
+    let mut right = side(&input.right_id)?;
+    if left.keys().ne(middle.keys()) || left.keys().ne(right.keys()) {
+        return Err(slide_boundaries_required());
+    }
+    if left.len() > MAX_CHANGES / 3 {
+        return Err(limit("Slide exceeds its clip change budget"));
+    }
+    let mut unchanged = Vec::new();
+    for (track, (mut left_entity, mut left)) in left {
+        let (mut middle_entity, middle) = middle
+            .remove(&track)
+            .ok_or_else(slide_boundaries_required)?;
+        let (mut right_entity, mut right) =
+            right.remove(&track).ok_or_else(slide_boundaries_required)?;
+        if left.sequence_id != middle.sequence_id
+            || right.sequence_id != middle.sequence_id
+            || left.end()? != middle.sequence_start
+            || middle.end()? != right.sequence_start
+        {
+            return Err(slide_boundaries_required());
+        }
+        edit.clip_context(&left)?;
+        edit.clip_context(&middle)?;
+        edit.clip_context(&right)?;
+        if input.delta == Rational::ZERO {
+            unchanged.extend([left_entity, middle_entity, right_entity]);
+            continue;
+        }
+        left.source_range.end = left.source_range.end.checked_add(input.delta)?;
+        left.duration = left.source_range.duration()?;
+        let middle_start = middle.sequence_start.checked_add(input.delta)?;
+        right.sequence_start = right.sequence_start.checked_add(input.delta)?;
+        right.source_range.start = right.source_range.start.checked_add(input.delta)?;
+        right.duration = right.source_range.duration()?;
+        left_entity.update(&json!({
+            "source_range":left.source_range,"duration":left.duration
+        }))?;
+        middle_entity.update(&json!({"sequence_start":middle_start}))?;
+        right_entity.update(&json!({
+            "sequence_start":right.sequence_start,"source_range":right.source_range,"duration":right.duration
+        }))?;
+        edit.set(left_entity)?;
+        edit.set(middle_entity)?;
+        edit.set(right_entity)?;
+    }
+    if input.delta == Rational::ZERO {
+        validate_unchanged(read, &unchanged)?;
+    }
+    Ok(())
+}
+
+fn writable_marker_sequence<R: ProjectRead>(
+    edit: &Edit<'_, R>,
+    sequence_id: &EntityId,
+) -> Result<Sequence> {
+    let sequence = edit.get(sequence_id)?;
+    sequence.semantics()?;
+    let sequence = sequence.payload::<Sequence>("sequence")?;
+    if sequence.locked {
+        return Err(DomainError::new(
+            "ENTITY_LOCKED",
+            "Sequence marker owner is locked",
+        ));
+    }
+    Ok(sequence)
+}
+
+fn marker_record<R: ProjectRead>(
+    edit: &Edit<'_, R>,
+    target: &SequenceMarkerTarget,
+) -> Result<(EntityEnvelope, SequenceMarker)> {
+    let entity = edit.get(&target.marker_id)?;
+    let marker = entity.payload("sequence_marker")?;
+    if entity.owner_id.as_ref() != Some(&target.sequence_id)
+        || entity.semantic_scope != "annotation"
+    {
+        return Err(DomainError::object_not_found());
+    }
+    Ok((entity, marker))
+}
+
+fn insert_marker<R: ProjectRead>(
+    edit: &mut Edit<'_, R>,
+    ids: &mut AllocatedIds,
+    input: SequenceMarkerInput,
+) -> Result<EntityId> {
+    let sequence = writable_marker_sequence(edit, &input.sequence_id)?;
+    let marker = SequenceMarker {
+        at: input.at,
+        length: input.length,
+        color: input.color,
+        kind: input.kind,
+        comment: input.comment.filter(|text| !text.is_empty()),
+    };
+    marker.position_on(sequence.settings.frame_rate)?;
+    let marker_id = ids.next()?;
+    let mut entity = EntityEnvelope::new(
+        &edit.read.header().id,
+        marker_id.clone(),
+        "sequence_marker",
+        Some(input.sequence_id),
+        input.name,
+        &marker,
+    )?;
+    entity.semantic_scope = "annotation".into();
+    edit.insert(entity)?;
+    Ok(marker_id)
+}
+
+fn split_at<R: ProjectRead>(
+    edit: &mut Edit<'_, R>,
+    ids: &mut AllocatedIds,
+    clip_id: &EntityId,
+    at: Rational,
+) -> Result<Vec<EntityId>> {
+    let closure = expand_links(edit.read, std::slice::from_ref(clip_id))?;
+    split_closure(edit, ids, closure, at)
+}
+
+fn split_closure<R: ProjectRead>(
+    edit: &mut Edit<'_, R>,
+    ids: &mut AllocatedIds,
+    closure: Vec<EntityEnvelope>,
+    at: Rational,
+) -> Result<Vec<EntityId>> {
+    let mut right_ids = Vec::new();
+    let mut right_entities = Vec::new();
+    let mut right_mapping = BTreeMap::new();
+    let mut right_groups: BTreeMap<EntityId, EntityId> = BTreeMap::new();
+    for seed in closure {
+        let mut entity = edit.get(&seed.id)?;
+        let mut left: Clip = entity.payload("clip")?;
+        let track = edit.clip_context(&left)?;
+        grid_tick(at, track.grid)?;
+        if at <= left.sequence_start || at >= left.end()? {
+            return Err(invalid("Split must be interior to every linked clip"));
+        }
+        let cut = at.checked_sub(left.sequence_start)?;
+        let mut right = left.clone();
+        right.sequence_start = at;
+        right.source_range.start = left.source_range.start.checked_add(cut)?;
+        right.duration = left.duration.checked_sub(cut)?;
+        right.occurrence_id = ids.next()?;
+        if let Some(group) = &left.link_group_id {
+            let right_group = match right_groups.get(group) {
+                Some(id) => id.clone(),
+                None => {
+                    let id = ids.next()?;
+                    validate_link_group_candidate(edit.read, &id)?;
+                    right_groups.insert(group.clone(), id.clone());
+                    id
+                }
+            };
+            right.link_group_id = Some(right_group);
+        }
+        left.source_range.end = right.source_range.start;
+        left.duration = cut;
+        entity.update(&left)?;
+        edit.set(entity.clone())?;
+        let left_id = entity.id.clone();
+        entity.id = ids.next()?;
+        entity.update(&right)?;
+        right_mapping.insert(left_id, entity.id.clone());
+        right_ids.push(entity.id.clone());
+        right_entities.push(entity);
+        edit.count(&left.track_id, 1)?;
+    }
+    for mut entity in right_entities {
+        for reference in &mut entity.references {
+            if reference.role == "link" {
+                reference.target =
+                    right_mapping
+                        .get(&reference.target)
+                        .cloned()
+                        .ok_or_else(|| {
+                            invalid("Split cannot retain a link outside its complete right closure")
+                        })?;
+            }
+        }
+        edit.insert(entity)?;
+    }
+    Ok(right_ids)
+}

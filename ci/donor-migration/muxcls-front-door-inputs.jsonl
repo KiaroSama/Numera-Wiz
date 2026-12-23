@@ -1,0 +1,4 @@
+{"name": "quit-from-input", "args": [], "stdin": "quit\n"}
+{"name": "missing-source-then-quit", "args": ["fixtures/absent.mkv"], "stdin": "quit\n"}
+{"name": "reject-nonmedia", "args": ["fixtures/note.txt"], "stdin": "quit\n"}
+{"name": "inspect-video-then-quit", "args": ["fixtures/picture.mkv"], "stdin": "quit\n"}

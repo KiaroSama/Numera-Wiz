@@ -1,0 +1,25 @@
+"""Typed boundary for recording the pinned FFmWiz interval planner."""
+
+from math import isfinite
+
+
+def plan_cut_intervals(
+    cuts: list[float], duration: float, segment_start: float, segment_end: float
+) -> list[list[float]]:
+    """Return normalized cuts, retained intervals and segment intersections.
+
+    Cut coordinates are successive start/end pairs. An invalid pair count or
+    nonfinite coordinate returns an empty list at this recording boundary.
+    """
+    if len(cuts) % 2 or not all(isfinite(value) for value in (
+        *cuts, duration, segment_start, segment_end
+    )):
+        return []
+
+    pairs = list(zip(cuts[::2], cuts[1::2], strict=True))
+    keeps = invert_cut_ranges_to_keep_ranges(pairs, duration)
+    results = (
+        normalize_cut_ranges(pairs, duration), keeps,
+        intersect_keep_ranges_with_segment(keeps, (segment_start, segment_end), duration),
+    )
+    return [[value for interval in result for value in interval] for result in results]

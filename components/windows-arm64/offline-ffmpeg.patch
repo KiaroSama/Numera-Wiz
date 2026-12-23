@@ -1,0 +1,10 @@
+diff --git a/ports/ffmpeg/portfile.cmake b/ports/ffmpeg/portfile.cmake
+--- a/ports/ffmpeg/portfile.cmake
++++ b/ports/ffmpeg/portfile.cmake
+@@ -23,0 +24,3 @@
++# Preserve the pinned release number when FFmpeg is unpacked inside the vcpkg Git checkout.
++file(WRITE "${SOURCE_PATH}/VERSION" "${VERSION}\n")
++
+@@ -36 +39 @@
+-set(OPTIONS "--enable-pic --disable-doc --enable-runtime-cpudetect --disable-autodetect")
++set(OPTIONS "--enable-pic --disable-doc --enable-runtime-cpudetect --disable-autodetect --disable-network --disable-protocols --enable-protocol=file,pipe,fd")

@@ -1,0 +1,576 @@
+name: Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing release tag (defaults to the selected tag ref or v<Cargo version>)
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+env:
+  NW_SOURCE_SHA: ${{ github.sha }}
+  RELEASE_TAG: ${{ inputs.tag || (github.ref_type == 'tag' && github.ref_name) || '' }}
+
+concurrency:
+  group: release-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build release (${{ matrix.platform }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: windows-x64
+            os: windows-2025
+            target: x86_64-pc-windows-msvc
+            extension: zip
+            expected_machine: "0x8664"
+          - platform: windows-arm64
+            os: windows-11-arm
+            target: aarch64-pc-windows-msvc
+            extension: zip
+            expected_machine: "0xAA64"
+          - platform: linux-x64
+            os: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
+            extension: tar.gz
+            expected_machine: "0x3E"
+          - platform: linux-arm64
+            os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+            extension: tar.gz
+            expected_machine: "0xB7"
+    env:
+      NATIVE_TARGET: ${{ matrix.target }}
+      EXPECTED_MACHINE: ${{ matrix.expected_machine }}
+      PLATFORM: ${{ matrix.platform }}
+      ARCHIVE_EXT: ${{ matrix.extension }}
+      RUSTUP_TOOLCHAIN: 1.100.1-${{ matrix.target }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: 1.100.1-${{ matrix.target }}
+          targets: ${{ matrix.target }}
+
+      - name: Cache Cargo dependencies
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/cache
+            ~/.cargo/registry/index
+            ~/.cargo/git/db
+          key: cargo-release-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: |
+            cargo-release-${{ runner.os }}-${{ runner.arch }}-
+
+      - name: Install Linux desktop build dependencies
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libasound2-dev pkg-config libgtk-3-dev libxcb-render0-dev libxcb-shape0-dev \
+            libxcb-xfixes0-dev libxkbcommon-dev libwayland-dev libegl1-mesa-dev libgl1-mesa-dev
+
+      - name: Select native MSVC and ARM64 LLVM
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
+          $installation = (& $vswhere -latest -products '*' -property installationPath).Trim()
+          if ($LASTEXITCODE -ne 0 -or -not $installation) { throw 'Visual Studio installation required.' }
+          $vcvars = Join-Path $installation 'VC/Auxiliary/Build/vcvarsall.bat'
+          if (-not (Test-Path -LiteralPath $vcvars -PathType Leaf)) { throw 'vcvarsall.bat is missing.' }
+          $arch = if ($env:RUNNER_ARCH -eq 'ARM64') { 'arm64' } else { 'x64' }
+          $bootstrap = Join-Path $env:RUNNER_TEMP 'release-msvc.cmd'
+          [IO.File]::WriteAllText($bootstrap, "@call `"$vcvars`" $arch >nul`r`n@if errorlevel 1 exit /b 1`r`n@set`r`n")
+          try {
+            $lines = & $env:ComSpec /d /c $bootstrap
+            if ($LASTEXITCODE -ne 0) { throw 'Cannot initialize MSVC developer environment.' }
+            foreach ($line in $lines) {
+              if ($line -match '^(PATH|INCLUDE|LIB|LIBPATH|VCINSTALLDIR|VSINSTALLDIR|VCToolsInstallDir|VSCMD_ARG_HOST_ARCH|VSCMD_ARG_TGT_ARCH)=(.*)$') {
+                "$($Matches[1])=$($Matches[2])" | Out-File $env:GITHUB_ENV -Encoding utf8 -Append
+              }
+            }
+          } finally { Remove-Item -LiteralPath $bootstrap -Force }
+          if ($env:RUNNER_ARCH -eq 'ARM64') {
+            $candidates = @(
+              (Join-Path $installation 'VC/Tools/Llvm/ARM64/bin'),
+              (Join-Path $env:ProgramFiles 'LLVM/bin')
+            )
+            $llvm = $candidates | Where-Object {
+              (Test-Path (Join-Path $_ 'clang.exe') -PathType Leaf) -and
+              (Test-Path (Join-Path $_ 'clang-cl.exe') -PathType Leaf)
+            } | Select-Object -First 1
+            if (-not $llvm) { throw 'Native Windows ARM64 requires clang and clang-cl.' }
+            $llvm | Out-File $env:GITHUB_PATH -Encoding utf8 -Append
+          }
+
+      - name: Build, verify architecture/logo, and stage unsigned package
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $versionOutput = & rustc -vV
+          if ($LASTEXITCODE -ne 0 -or $versionOutput -notcontains "host: $env:NATIVE_TARGET") {
+            throw "Rust compiler host does not match $env:NATIVE_TARGET."
+          }
+          cargo build --locked --release -p numera-wiz --features desktop --target $env:NATIVE_TARGET
+          if ($LASTEXITCODE -ne 0) { throw 'Locked release build failed.' }
+          $suffix = if ($IsWindows) { '.exe' } else { '' }
+          $binary = Join-Path $env:GITHUB_WORKSPACE "target/$env:NATIVE_TARGET/release/numera-wiz$suffix"
+          $bytes = [IO.File]::ReadAllBytes($binary)
+          $expectedMachine = [Convert]::ToUInt16($env:EXPECTED_MACHINE, 16)
+          if ($IsWindows) {
+            $peOff = [BitConverter]::ToInt32($bytes, 0x3C)
+            $machine = [BitConverter]::ToUInt16($bytes, $peOff + 4)
+            if ($machine -ne $expectedMachine) {
+              throw ("PE machine mismatch: got 0x{0:X4}, expected 0x{1:X4}" -f $machine, $expectedMachine)
+            }
+            $optOff = $peOff + 24
+            $optSize = [BitConverter]::ToUInt16($bytes, $peOff + 20)
+            $numSec = [BitConverter]::ToUInt16($bytes, $peOff + 6)
+            $secOff = $optOff + $optSize
+            $magic = [BitConverter]::ToUInt16($bytes, $optOff)
+            $ddOff = $optOff + $(if ($magic -eq 0x20B) { 112 } else { 96 })
+            $rsrcRva = [BitConverter]::ToUInt32($bytes, $ddOff + 16)
+            $rsrcSz = [BitConverter]::ToUInt32($bytes, $ddOff + 20)
+            if ($rsrcRva -eq 0 -or $rsrcSz -eq 0) { throw 'Missing PE .rsrc directory (logo icon).' }
+            $raw = -1
+            for ($i = 0; $i -lt $numSec; $i++) {
+              $o = $secOff + $i * 40
+              $vsz = [BitConverter]::ToUInt32($bytes, $o + 8)
+              $va = [BitConverter]::ToUInt32($bytes, $o + 12)
+              $rptr = [BitConverter]::ToUInt32($bytes, $o + 20)
+              if ($rsrcRva -ge $va -and $rsrcRva -lt ($va + [Math]::Max($vsz, [BitConverter]::ToUInt32($bytes, $o + 16)))) {
+                $raw = $rptr + ($rsrcRva - $va)
+                break
+              }
+            }
+            if ($raw -lt 0) { throw 'Cannot locate PE .rsrc section.' }
+            $cnt = [BitConverter]::ToUInt16($bytes, $raw + 12) + [BitConverter]::ToUInt16($bytes, $raw + 14)
+            $types = @(for ($i = 0; $i -lt $cnt; $i++) { [BitConverter]::ToUInt32($bytes, $raw + 16 + $i * 8) })
+            if (($types -notcontains 3) -or ($types -notcontains 14)) {
+              throw "Missing RT_ICON(3) or RT_GROUP_ICON(14) in PE resources: $($types -join ',')"
+            }
+            Write-Host "Verified Windows PE machine 0x$($machine.ToString('X4')) and embedded icon resources."
+          } else {
+            if ($bytes[0] -ne 0x7F -or $bytes[1] -ne 0x45 -or $bytes[2] -ne 0x4C -or $bytes[3] -ne 0x46) {
+              throw 'Output is not an ELF binary.'
+            }
+            $machine = [BitConverter]::ToUInt16($bytes, 18)
+            if ($machine -ne $expectedMachine) {
+              throw ("ELF e_machine mismatch: got 0x{0:X2}, expected 0x{1:X2}" -f $machine, $expectedMachine)
+            }
+            foreach ($asset in @('assets/branding/numera-wiz-256.png', 'assets/branding/numera-wiz.desktop')) {
+              if (-not (Test-Path -LiteralPath $asset -PathType Leaf)) { throw "Missing Linux asset: $asset" }
+            }
+            Write-Host "Verified Linux ELF e_machine 0x$($machine.ToString('X2')) and branding assets."
+          }
+          $help = (& $binary --help) -join "`n"
+          if ($LASTEXITCODE -ne 0 -or $help -notmatch '(?m)^Usage:') {
+            throw "numera-wiz --help smoke check failed for $env:NATIVE_TARGET."
+          }
+          $null = New-Item -ItemType Directory -Force 'unsigned/bin'
+          Copy-Item -LiteralPath $binary -Destination "unsigned/bin/numera-wiz$suffix"
+          $version = (Select-String -Path 'Cargo.toml' -Pattern '^version\s*=\s*"([^"]+)"' | Select-Object -First 1).Matches[0].Groups[1].Value
+          $tag = if ($env:RELEASE_TAG) { $env:RELEASE_TAG } else { "v$version" }
+          $stage = Join-Path $env:RUNNER_TEMP "stage-$env:PLATFORM"
+          $null = New-Item -ItemType Directory -Force (Join-Path $stage 'bin'), (Join-Path $stage 'assets/branding')
+          Copy-Item -LiteralPath $binary -Destination (Join-Path $stage "bin/numera-wiz$suffix")
+          Copy-Item -LiteralPath 'assets/branding/*' -Destination (Join-Path $stage 'assets/branding') -Recurse
+          foreach ($f in @('README.md', 'LICENSE', 'NOTICE', 'THIRD-PARTY-NOTICES.md')) {
+            if (Test-Path -LiteralPath $f -PathType Leaf) { Copy-Item -LiteralPath $f -Destination $stage }
+          }
+          if (Test-Path -LiteralPath 'docs/manuals' -PathType Container) {
+            $null = New-Item -ItemType Directory -Force (Join-Path $stage 'docs')
+            Copy-Item -LiteralPath 'docs/manuals' -Destination (Join-Path $stage 'docs/manuals') -Recurse
+          }
+          if (Test-Path -LiteralPath 'skills' -PathType Container) {
+            Copy-Item -LiteralPath 'skills' -Destination (Join-Path $stage 'skills') -Recurse
+          }
+          $null = New-Item -ItemType Directory -Force 'unsigned/archives'
+          $archive = "unsigned/archives/numera-wiz-$tag-$env:PLATFORM.$env:ARCHIVE_EXT"
+          if ($IsWindows) {
+            Compress-Archive -Path "$stage/*" -DestinationPath $archive -Force
+          } else {
+            & chmod 755 (Join-Path $stage 'bin/numera-wiz')
+            & tar -czf $archive -C $stage .
+            if ($LASTEXITCODE -ne 0) { throw 'Cannot create Linux tar.gz archive.' }
+          }
+          $hash = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  $(Split-Path -Leaf $archive)" | Set-Content -LiteralPath "$archive.sha256" -Encoding ascii -NoNewline
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: numera-wiz-unsigned-${{ matrix.platform }}
+          path: |
+            unsigned/bin/
+            unsigned/archives/
+          if-no-files-found: error
+          retention-days: 7
+
+  sign:
+    name: Sign release (${{ matrix.platform }})
+    needs: [build]
+    environment: numera-signing
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: windows-x64
+            os: windows-2025
+            extension: zip
+          - platform: windows-arm64
+            os: windows-11-arm
+            extension: zip
+          - platform: linux-x64
+            os: ubuntu-24.04
+            extension: tar.gz
+          - platform: linux-arm64
+            os: ubuntu-24.04-arm
+            extension: tar.gz
+    env:
+      PLATFORM: ${{ matrix.platform }}
+      ARCHIVE_EXT: ${{ matrix.extension }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Verify release tag matches Cargo.toml and workflow commit
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GIT_TERMINAL_PROMPT: '0'
+        run: |
+          set -euo pipefail
+          cargo_version="$(awk -F '"' '/^version = / {print $2; exit}' Cargo.toml)"
+          tag="${RELEASE_TAG:-v${cargo_version}}"
+          if [[ "$GITHUB_REF_TYPE" == "tag" ]]; then
+            test "$GITHUB_REF_NAME" = "v${cargo_version}"
+          fi
+          if [[ -n "$RELEASE_TAG" ]]; then
+            if [[ ! "$tag" =~ ^v[A-Za-z0-9._-]+$ ]] || ! git check-ref-format "refs/tags/$tag"; then
+              echo "::error::Invalid release tag format: $tag"
+              exit 1
+            fi
+            ref="refs/tags/$tag"
+            remote=$(git -c credential.helper= -c 'credential.helper=!gh auth git-credential' \
+              ls-remote --exit-code "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git" "$ref" "$ref^{}")
+            tagged_commit=$(awk -v ref="$ref" '$2 == ref { tag = $1 } $2 == ref "^{}" { commit = $1 } END { print (commit ? commit : tag) }' <<< "$remote")
+            if [[ "$tagged_commit" != "$GITHUB_SHA" ]]; then
+              echo "::error::Tag $tag does not point to workflow commit $GITHUB_SHA."
+              exit 1
+            fi
+          fi
+          echo "EFFECTIVE_TAG=$tag" >> "$GITHUB_ENV"
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: numera-wiz-unsigned-${{ matrix.platform }}
+          path: unsigned
+
+      - name: Open signing PFX and derive publisher certificate
+        shell: bash
+        env:
+          NUMERA_SIGNING_PFX_BASE64: ${{ secrets.NUMERA_SIGNING_PFX_BASE64 }}
+          NUMERA_SIGNING_PASSWORD: ${{ secrets.NUMERA_SIGNING_PASSWORD }}
+        run: |
+          set -euo pipefail
+          : "${NUMERA_SIGNING_PFX_BASE64:?Missing NUMERA_SIGNING_PFX_BASE64}"
+          : "${NUMERA_SIGNING_PASSWORD:?Missing NUMERA_SIGNING_PASSWORD}"
+          umask 077
+          pfx="$RUNNER_TEMP/signing.pfx"
+          key="$RUNNER_TEMP/signing-key.pem"
+          cert="$RUNNER_TEMP/signing-cert.pem"
+          pub="$RUNNER_TEMP/publisher-key.pem"
+          touch "$pfx" "$key" "$cert" "$pub"
+          chmod 600 "$pfx" "$key" "$cert" "$pub"
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            system32="$(cygpath -u "${SYSTEMROOT:-$SystemRoot}")/System32"
+            principal=$("$system32/whoami.exe" | tr -d '\r\n')
+            for file in "$pfx" "$key" "$cert" "$pub"; do
+              MSYS2_ARG_CONV_EXCL='*' "$system32/icacls.exe" "$(cygpath -aw "$file")" /inheritance:r /grant:r "${principal}:(F)" >/dev/null
+            done
+          fi
+          printf '%s' "$NUMERA_SIGNING_PFX_BASE64" | base64 --decode > "$pfx"
+          pkcs12_key=(-in "$pfx" -nocerts -nodes -passin env:NUMERA_SIGNING_PASSWORD -out "$key")
+          pkcs12_cert=(-in "$pfx" -clcerts -nokeys -passin env:NUMERA_SIGNING_PASSWORD -out "$cert")
+          openssl pkcs12 "${pkcs12_key[@]}" 2>/dev/null || openssl pkcs12 -legacy "${pkcs12_key[@]}"
+          openssl pkcs12 "${pkcs12_cert[@]}" 2>/dev/null || openssl pkcs12 -legacy "${pkcs12_cert[@]}"
+          openssl x509 -in "$cert" -pubkey -noout > "$pub"
+          if [[ -f docs/signing/publisher.json ]]; then
+            jq -erj '.public_key_pem' docs/signing/publisher.json > "$RUNNER_TEMP/pinned-key.pem"
+            openssl pkey -pubin -in "$pub" -outform DER > "$RUNNER_TEMP/pfx-pub.der"
+            openssl pkey -pubin -in "$RUNNER_TEMP/pinned-key.pem" -outform DER | cmp - "$RUNNER_TEMP/pfx-pub.der"
+          else
+            echo "::warning::docs/signing/publisher.json is not present; using certificate extracted from signing PFX."
+          fi
+
+      - name: Authenticode-sign and verify Windows executable
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          NUMERA_SIGNING_PASSWORD: ${{ secrets.NUMERA_SIGNING_PASSWORD }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $pfx = Join-Path $env:RUNNER_TEMP 'signing.pfx'
+          $sdk = Join-Path ${env:ProgramFiles(x86)} 'Windows Kits/10/bin'
+          $arch = $env:RUNNER_ARCH.ToLowerInvariant()
+          $signtool = Get-ChildItem -LiteralPath $sdk -Directory |
+            Where-Object { $_.Name -match '^\d+\.\d+\.\d+\.\d+$' } |
+            Sort-Object { [version]$_.Name } -Descending |
+            ForEach-Object { Join-Path $_.FullName "$arch/signtool.exe" } |
+            Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } |
+            Select-Object -First 1
+          if (-not $signtool) { throw "Windows SDK SignTool ($arch) is missing." }
+          $securePassword = ConvertTo-SecureString -String $env:NUMERA_SIGNING_PASSWORD -AsPlainText -Force
+          Remove-Item Env:NUMERA_SIGNING_PASSWORD
+          try {
+            $cert = Import-PfxCertificate -FilePath $pfx -CertStoreLocation 'Cert:\CurrentUser\My' -Password $securePassword | Select-Object -First 1
+          } finally { $securePassword.Dispose() }
+          try {
+            if (Test-Path -LiteralPath 'docs/signing/publisher.json' -PathType Leaf) {
+              $publisher = Get-Content -LiteralPath 'docs/signing/publisher.json' -Raw -Encoding utf8 | ConvertFrom-Json
+              if ($cert.Thumbprint -ne $publisher.certificate_thumbprint) {
+                throw 'Signing PFX does not match pinned docs/signing/publisher.json thumbprint.'
+              }
+            }
+            $untrustedRoot = [ComponentModel.Win32Exception]::new([int]0x800B0109).Message
+            $binary = 'unsigned/bin/numera-wiz.exe'
+            & $signtool sign /fd SHA256 /s My /sha1 $cert.Thumbprint /tr http://timestamp.digicert.com /td SHA256 $binary *> $null
+            if ($LASTEXITCODE -ne 0) { throw 'Authenticode signing or timestamping failed.' }
+            $sig = Get-AuthenticodeSignature -LiteralPath $binary
+            $valid = $sig.Status -eq 'Valid' -or ($sig.Status -eq 'UnknownError' -and $sig.StatusMessage -ceq $untrustedRoot)
+            if (-not $valid -or $sig.SignerCertificate.Thumbprint -ne $cert.Thumbprint -or -not $sig.TimeStamperCertificate) {
+              throw "Authenticode verification failed ($($sig.Status)): $($sig.StatusMessage)"
+            }
+            $tampered = Join-Path $env:RUNNER_TEMP 'tampered-numera-wiz.exe'
+            Copy-Item -LiteralPath $binary -Destination $tampered
+            try {
+              $stream = [IO.File]::Open($tampered, 'Open', 'ReadWrite')
+              try {
+                $reader = [IO.BinaryReader]::new($stream)
+                $stream.Position = 0x3C
+                $peOff = $reader.ReadUInt32()
+                $stream.Position = $peOff + 20
+                $optSize = $reader.ReadUInt16()
+                $stream.Position = $peOff + 24 + $optSize + 20
+                $offset = $reader.ReadUInt32()
+                $stream.Position = $offset
+                $val = $stream.ReadByte()
+                $stream.Position = $offset
+                $stream.WriteByte([byte]($val -bxor 1))
+              } finally { $stream.Dispose() }
+              if ((Get-AuthenticodeSignature -LiteralPath $tampered).Status -ne 'HashMismatch') {
+                throw 'Authenticode did not reject the one-byte tampered executable.'
+              }
+            } finally { Remove-Item -LiteralPath $tampered -Force }
+          } finally {
+            if ($cert) { Remove-Item -LiteralPath "Cert:\CurrentUser\My\$($cert.Thumbprint)" -Force -ErrorAction SilentlyContinue }
+          }
+
+      - name: Stage signed archive and verify structure
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $suffix = if ($IsWindows) { '.exe' } else { '' }
+          $stage = Join-Path $env:RUNNER_TEMP "signed-stage-$env:PLATFORM"
+          $null = New-Item -ItemType Directory -Force (Join-Path $stage 'bin'), (Join-Path $stage 'assets/branding')
+          Copy-Item -LiteralPath "unsigned/bin/numera-wiz$suffix" -Destination (Join-Path $stage "bin/numera-wiz$suffix")
+          Copy-Item -LiteralPath 'assets/branding/*' -Destination (Join-Path $stage 'assets/branding') -Recurse
+          foreach ($f in @('README.md', 'LICENSE', 'NOTICE', 'THIRD-PARTY-NOTICES.md')) {
+            if (Test-Path -LiteralPath $f -PathType Leaf) { Copy-Item -LiteralPath $f -Destination $stage }
+          }
+          if (Test-Path -LiteralPath 'docs/manuals' -PathType Container) {
+            $null = New-Item -ItemType Directory -Force (Join-Path $stage 'docs')
+            Copy-Item -LiteralPath 'docs/manuals' -Destination (Join-Path $stage 'docs/manuals') -Recurse
+          }
+          if (Test-Path -LiteralPath 'skills' -PathType Container) {
+            Copy-Item -LiteralPath 'skills' -Destination (Join-Path $stage 'skills') -Recurse
+          }
+          $null = New-Item -ItemType Directory -Force 'dist'
+          $archive = "dist/numera-wiz-$env:EFFECTIVE_TAG-$env:PLATFORM.$env:ARCHIVE_EXT"
+          if ($IsWindows) {
+            Compress-Archive -Path "$stage/*" -DestinationPath $archive -Force
+            $zip = [IO.Compression.ZipFile]::OpenRead((Resolve-Path -LiteralPath $archive).Path)
+            try { $entries = @($zip.Entries.FullName) } finally { $zip.Dispose() }
+          } else {
+            & chmod 755 (Join-Path $stage 'bin/numera-wiz')
+            & tar -czf $archive -C $stage .
+            if ($LASTEXITCODE -ne 0) { throw 'Cannot create signed Linux tar.gz archive.' }
+            $entries = @(& tar -tzf $archive)
+          }
+          $normalized = @($entries | ForEach-Object { $_.Replace([char]92, [char]47) -replace '^\./', '' })
+          $bins = @($normalized | Where-Object { $_ -match '^bin/' -and $_ -ne 'bin/' })
+          $expectedBin = "bin/numera-wiz$suffix"
+          if ($bins.Count -ne 1 -or $bins[0] -cne $expectedBin) {
+            throw "Archive must contain exactly $expectedBin under bin/."
+          }
+          if ($normalized -notcontains 'assets/branding/numera-wiz-256.png') {
+            throw 'Archive is missing assets/branding/numera-wiz-256.png.'
+          }
+
+      - name: Sign archive with detached RSA-SHA256 signature and verify tamper rejection
+        shell: bash
+        working-directory: dist
+        run: |
+          set -euo pipefail
+          archive="numera-wiz-${EFFECTIVE_TAG}-${PLATFORM}.${ARCHIVE_EXT}"
+          key="$RUNNER_TEMP/signing-key.pem"
+          pub="$RUNNER_TEMP/publisher-key.pem"
+          sha256sum --binary -- "$archive" > "${archive}.sha256"
+          openssl dgst -sha256 -sign "$key" -out "${archive}.sig" "$archive"
+          openssl dgst -sha256 -verify "$pub" -signature "${archive}.sig" "$archive"
+          tampered="$(mktemp)"
+          trap 'rm -f -- "$tampered"' EXIT
+          cp -- "$archive" "$tampered"
+          printf '\001' >> "$tampered"
+          if openssl dgst -sha256 -verify "$pub" -signature "${archive}.sig" "$tampered" >/dev/null 2>&1; then
+            echo "::error::Detached signature accepted a one-byte modified archive."
+            exit 1
+          fi
+
+      - name: Remove temporary signing material
+        if: always()
+        shell: bash
+        run: rm -f -- "$RUNNER_TEMP/signing.pfx" "$RUNNER_TEMP/signing-key.pem" "$RUNNER_TEMP/signing-cert.pem" "$RUNNER_TEMP/publisher-key.pem" "$RUNNER_TEMP/pinned-key.pem" "$RUNNER_TEMP/pfx-pub.der"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: numera-wiz-signed-${{ matrix.platform }}
+          path: |
+            dist/numera-wiz-${{ env.EFFECTIVE_TAG }}-${{ matrix.platform }}.${{ matrix.extension }}
+            dist/numera-wiz-${{ env.EFFECTIVE_TAG }}-${{ matrix.platform }}.${{ matrix.extension }}.sha256
+            dist/numera-wiz-${{ env.EFFECTIVE_TAG }}-${{ matrix.platform }}.${{ matrix.extension }}.sig
+          if-no-files-found: error
+          retention-days: 30
+
+  publish:
+    name: Attest and publish release
+    needs: [sign]
+    environment: numera-signing
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write # create release and upload signed assets
+      id-token: write # OIDC token required for build provenance attestation
+      attestations: write # publish GitHub artifact attestations
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Verify release tag matches Cargo.toml
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo_version="$(awk -F '"' '/^version = / {print $2; exit}' Cargo.toml)"
+          tag="${RELEASE_TAG:-v${cargo_version}}"
+          if [[ "$GITHUB_REF_TYPE" == "tag" ]]; then
+            test "$GITHUB_REF_NAME" = "v${cargo_version}"
+          fi
+          echo "EFFECTIVE_TAG=$tag" >> "$GITHUB_ENV"
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: numera-wiz-signed-*
+          path: dist
+          merge-multiple: true
+
+      - name: Verify all four signed archives, write SHA256SUMS, and sign SHA256SUMS
+        shell: bash
+        env:
+          NUMERA_SIGNING_PFX_BASE64: ${{ secrets.NUMERA_SIGNING_PFX_BASE64 }}
+          NUMERA_SIGNING_PASSWORD: ${{ secrets.NUMERA_SIGNING_PASSWORD }}
+        run: |
+          set -euo pipefail
+          : "${NUMERA_SIGNING_PFX_BASE64:?Missing NUMERA_SIGNING_PFX_BASE64}"
+          : "${NUMERA_SIGNING_PASSWORD:?Missing NUMERA_SIGNING_PASSWORD}"
+          umask 077
+          pfx="$RUNNER_TEMP/signing.pfx"
+          key="$RUNNER_TEMP/signing-key.pem"
+          printf '%s' "$NUMERA_SIGNING_PFX_BASE64" | base64 --decode > "$pfx"
+          pkcs12_key=(-in "$pfx" -nocerts -nodes -passin env:NUMERA_SIGNING_PASSWORD -out "$key")
+          pkcs12_cert=(-in "$pfx" -clcerts -nokeys -passin env:NUMERA_SIGNING_PASSWORD -out dist/publisher-cert.pem)
+          openssl pkcs12 "${pkcs12_key[@]}" 2>/dev/null || openssl pkcs12 -legacy "${pkcs12_key[@]}"
+          if [[ -f docs/signing/publisher.json ]]; then
+            jq -erj '.certificate_pem' docs/signing/publisher.json > dist/publisher-cert.pem
+            jq -erj '.public_key_pem' docs/signing/publisher.json > dist/publisher-key.pem
+          else
+            openssl pkcs12 "${pkcs12_cert[@]}" 2>/dev/null || openssl pkcs12 -legacy "${pkcs12_cert[@]}"
+            openssl x509 -in dist/publisher-cert.pem -pubkey -noout > dist/publisher-key.pem
+          fi
+          cd dist
+          archives=(
+            "numera-wiz-${EFFECTIVE_TAG}-windows-x64.zip"
+            "numera-wiz-${EFFECTIVE_TAG}-windows-arm64.zip"
+            "numera-wiz-${EFFECTIVE_TAG}-linux-x64.tar.gz"
+            "numera-wiz-${EFFECTIVE_TAG}-linux-arm64.tar.gz"
+          )
+          for archive in "${archives[@]}"; do
+            sha256sum --binary -- "$archive" | cmp - "${archive}.sha256"
+            openssl dgst -sha256 -verify publisher-key.pem -signature "${archive}.sig" "$archive"
+          done
+          sha256sum -- "${archives[@]}" > SHA256SUMS
+          sha256sum --strict --check SHA256SUMS
+          openssl dgst -sha256 -sign "$key" -out SHA256SUMS.sig SHA256SUMS
+          openssl dgst -sha256 -verify publisher-key.pem -signature SHA256SUMS.sig SHA256SUMS
+
+      - name: Remove temporary signing material
+        if: always()
+        shell: bash
+        run: rm -f -- "$RUNNER_TEMP/signing.pfx" "$RUNNER_TEMP/signing-key.pem"
+
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: |
+            dist/numera-wiz-${{ env.EFFECTIVE_TAG }}-windows-x64.zip
+            dist/numera-wiz-${{ env.EFFECTIVE_TAG }}-windows-arm64.zip
+            dist/numera-wiz-${{ env.EFFECTIVE_TAG }}-linux-x64.tar.gz
+            dist/numera-wiz-${{ env.EFFECTIVE_TAG }}-linux-arm64.tar.gz
+            dist/SHA256SUMS
+            dist/SHA256SUMS.sig
+
+      - name: Publish GitHub Release assets
+        shell: bash
+        working-directory: dist
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          archives=(
+            "numera-wiz-${EFFECTIVE_TAG}-windows-x64.zip"
+            "numera-wiz-${EFFECTIVE_TAG}-windows-arm64.zip"
+            "numera-wiz-${EFFECTIVE_TAG}-linux-x64.tar.gz"
+            "numera-wiz-${EFFECTIVE_TAG}-linux-arm64.tar.gz"
+          )
+          assets=(SHA256SUMS SHA256SUMS.sig publisher-cert.pem publisher-key.pem)
+          for archive in "${archives[@]}"; do
+            assets+=("$archive" "${archive}.sha256" "${archive}.sig")
+          done
+          if gh release view "$EFFECTIVE_TAG" >/dev/null 2>&1; then
+            gh release upload "$EFFECTIVE_TAG" "${assets[@]}" --clobber
+          else
+            gh release create "$EFFECTIVE_TAG" "${assets[@]}" --verify-tag --generate-notes
+          fi

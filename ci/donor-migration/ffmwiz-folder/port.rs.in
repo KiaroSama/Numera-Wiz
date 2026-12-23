@@ -1,0 +1,50 @@
+//! The pinned FFmWiz folder output format choice on normalized member paths.
+
+#![forbid(unsafe_code)]
+
+pub fn folder_output_extension(
+    source_name: String,
+    configured: String,
+    has_video: bool,
+    keep_source: bool,
+) -> Result<String, String> {
+    if !keep_source {
+        return Ok(configured);
+    }
+    let extension = source_name
+        .rsplit('/')
+        .find(|part| !part.is_empty() && *part != ".")
+        .and_then(|part| part.trim_start_matches('.').rsplit_once('.'))
+        .map(|(_, suffix)| suffix)
+        .filter(|suffix| !suffix.is_empty());
+    Ok(match extension {
+        Some(extension) => extension.to_lowercase(),
+        None if has_video => "mp4".into(),
+        None => "mp3".into(),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn preserves_actual_suffixes_and_uses_media_specific_defaults() {
+        assert_eq!(
+            folder_output_extension("گفتار.صحنه.MkV".into(), "mp4".into(), true, true).as_deref(),
+            Ok("mkv")
+        );
+        assert_eq!(
+            folder_output_extension("..MP4".into(), "mkv".into(), false, true).as_deref(),
+            Ok("mp3")
+        );
+        assert_eq!(
+            folder_output_extension("name.".into(), "mkv".into(), false, true).as_deref(),
+            Ok("mp3")
+        );
+        assert_eq!(
+            folder_output_extension("movie.mp4".into(), "mkv".into(), true, false).as_deref(),
+            Ok("mkv")
+        );
+    }
+}
