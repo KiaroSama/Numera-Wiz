@@ -458,6 +458,13 @@ jobs:
             if ($RequireLogo -and ($normalized -notcontains 'assets/branding/numera-wiz-256.png')) {
               throw "Archive $Archive is missing assets/branding/numera-wiz-256.png."
             }
+            if ($RequireLogo) {
+              foreach ($comp in @("components/ffmpeg$suffix", "components/ffprobe$suffix")) {
+                if ($normalized -notcontains $comp) {
+                  throw "Archive $Archive is missing bundled FFmpeg 9.1 component $comp."
+                }
+              }
+            }
           }
 
           function Copy-CommonDocs([string]$Stage, [bool]$IncludeManuals) {
@@ -474,7 +481,32 @@ jobs:
           }
 
           $portableStage = Join-Path $env:RUNNER_TEMP "signed-stage-$env:PLATFORM"
-          $null = New-Item -ItemType Directory -Force (Join-Path $portableStage 'bin'), (Join-Path $portableStage 'assets/branding')
+          $null = New-Item -ItemType Directory -Force (Join-Path $portableStage 'bin'), (Join-Path $portableStage 'assets/branding'), (Join-Path $portableStage 'components')
+          $ffMap = @{
+            'windows-x64'   = @('https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/autobuild-2026-12-23-12-40/ffmpeg-n9.1-56-ge31618adba-win64-gpl-9.1.zip', 'add4d9fbd87a03df124c1f91527dca35ea04281ec198a60bae65638927c09a11', 'zip')
+            'windows-arm64' = @('https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/autobuild-2026-12-23-12-40/ffmpeg-n9.1-56-ge31618adba-winarm64-gpl-9.1.zip', 'ac0263502cb7964f9e5652244749f1081b3fdf1be28993c1c45022e8e6379895', 'zip')
+            'linux-x64'     = @('https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/autobuild-2026-12-23-12-40/ffmpeg-n9.1-56-ge31618adba-linux64-gpl-9.1.tar.xz', '808e45cac2689b10ae7191263da9030b6b35d5e46c7551e4fa0b8d69dad7e6c3', 'tar.xz')
+            'linux-arm64'   = @('https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/autobuild-2026-12-23-12-40/ffmpeg-n9.1-56-ge31618adba-linuxarm64-gpl-9.1.tar.xz', 'd2dbeeb3c7011ed9a5628e97e02dc49589d3ce5ccb167279652c25b42f7f9f41', 'tar.xz')
+          }
+          $ffSpec = $ffMap[$env:PLATFORM]
+          if (-not $ffSpec) { throw "No FFmpeg 9.1 bundle configured for $env:PLATFORM" }
+          $ffArchive = Join-Path $env:RUNNER_TEMP "ffmpeg-9.1-$env:PLATFORM.$($ffSpec[2])"
+          $ffExtract = Join-Path $env:RUNNER_TEMP "ffmpeg-extract-$env:PLATFORM"
+          $null = New-Item -ItemType Directory -Force $ffExtract
+          Invoke-WebRequest -Uri $ffSpec[0] -OutFile $ffArchive
+          $ffHash = (Get-FileHash -Path $ffArchive -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($ffHash -ne $ffSpec[1]) { throw "FFmpeg 9.1 SHA-256 mismatch for ${env:PLATFORM}: $ffHash != $($ffSpec[1])" }
+          if ($ffSpec[2] -eq 'zip') {
+            Expand-Archive -Path $ffArchive -DestinationPath $ffExtract -Force
+          } else {
+            & tar -xJf $ffArchive -C $ffExtract --strip-components=1
+            if ($LASTEXITCODE -ne 0) { throw "Failed to extract FFmpeg 9.1 for $env:PLATFORM" }
+          }
+          $ffBin = if ($ffSpec[2] -eq 'zip') { (Get-ChildItem -Path $ffExtract -Directory | Select-Object -First 1).FullName + '/bin' } else { Join-Path $ffExtract 'bin' }
+          Copy-Item -LiteralPath (Join-Path $ffBin "ffmpeg$suffix") -Destination (Join-Path $portableStage "components/ffmpeg$suffix") -Force
+          Copy-Item -LiteralPath (Join-Path $ffBin "ffprobe$suffix") -Destination (Join-Path $portableStage "components/ffprobe$suffix") -Force
+          if (-not $IsWindows) { & chmod 755 (Join-Path $portableStage 'components/ffmpeg') (Join-Path $portableStage 'components/ffprobe') }
+          Remove-Item -LiteralPath $ffArchive, $ffExtract -Recurse -Force
           Copy-Item -LiteralPath "unsigned/bin/Numera-Wiz$suffix" -Destination (Join-Path $portableStage "bin/Numera-Wiz$suffix")
           Copy-Item -LiteralPath "unsigned/bin/Numera-Wiz-cli$suffix" -Destination (Join-Path $portableStage "bin/Numera-Wiz-cli$suffix")
           Copy-Item -LiteralPath 'assets/branding/*' -Destination (Join-Path $portableStage 'assets/branding') -Recurse

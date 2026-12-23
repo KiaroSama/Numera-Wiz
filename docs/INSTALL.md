@@ -4,7 +4,7 @@ Numera Wiz ships three synchronized release editions for 64-bit Windows and Linu
 
 | Release edition | Archive names | Binaries / contents |
 | --- | --- | --- |
-| **Portable Desktop + Web + CLI + MCP** | `Numera-Wiz-v1.0.0-{windows-x64.zip,windows-arm64.zip,linux-x64.tar.gz,linux-arm64.tar.gz}` | `bin/Numera-Wiz[.exe]` (Desktop GUI, embedded Web WASM UI, CLI, MCP) and `bin/Numera-Wiz-cli[.exe]` (headless agent CLI + MCP), plus bundled FFmpeg/ffprobe |
+| **Portable Desktop + Web + CLI + MCP** | `Numera-Wiz-v1.0.0-{windows-x64.zip,windows-arm64.zip,linux-x64.tar.gz,linux-arm64.tar.gz}` | `bin/Numera-Wiz[.exe]` (Desktop GUI, embedded Web WASM UI, CLI, MCP) and `bin/Numera-Wiz-cli[.exe]` (headless agent CLI + MCP), plus bundled FFmpeg/ffprobe 9.1 in `components/` |
 | **Dedicated Agent CLI + MCP** | `Numera-Wiz-cli-v1.0.0-{windows-x64.zip,windows-arm64.zip,linux-x64.tar.gz,linux-arm64.tar.gz}` | `Numera-Wiz-cli[.exe]` only (never opens a GUI window; prints help with no subcommand) |
 | **Standalone Web WASM** | `Numera-Wiz-v1.0.0-web.zip` | Static browser edition compiled from `nw-ui` |
 
@@ -21,7 +21,7 @@ Get the release edition and archive that match your OS and CPU architecture from
 | Linux x64 | `linux-x64.tar.gz` | `bin/Numera-Wiz` and `bin/Numera-Wiz-cli` | `./Numera-Wiz-cli` |
 | Linux ARM64 | `linux-arm64.tar.gz` | `bin/Numera-Wiz` and `bin/Numera-Wiz-cli` | `./Numera-Wiz-cli` |
 
-Standalone portable packages embed their validated FFmpeg, ffprobe, and browser WASM assets. Bare development executables require an explicit `--components-dir` containing both `ffmpeg` and `ffprobe` (`ffmpeg.exe` and `ffprobe.exe` on Windows).
+Standalone portable packages embed their validated FFmpeg 9.1 (`n9.1-56-ge31618adba`), ffprobe 9.1, and browser WASM assets inside `components/` (auto-discovered by both `bin/Numera-Wiz[.exe]` and `bin/Numera-Wiz-cli[.exe]`). Bare development executables require an explicit `--components-dir` containing both `ffmpeg` and `ffprobe` (`ffmpeg.exe` and `ffprobe.exe` on Windows).
 
 ### Filesystem requirement
 

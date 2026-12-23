@@ -18,7 +18,7 @@
 [![Documentation: guides and design](https://img.shields.io/badge/docs-guides%20%7C%20design-0284c7?style=flat-square)](docs/DESIGN.md)
 [![Repository size](https://img.shields.io/github/repo-size/KiaroSama/Numera-Wiz?style=flat-square&color=ca8a04&label=size)](https://github.com/KiaroSama/Numera-Wiz)
 [![UI: egui and WASM](https://img.shields.io/badge/UI-egui%20%7C%20WASM-0d9488?style=flat-square)](docs/DESIGN.md)
-[![Media engine: FFmpeg 9](https://img.shields.io/badge/media-FFmpeg%209-15803d?style=flat-square)](#requirements)
+[![Media engine: FFmpeg 9.1](https://img.shields.io/badge/media-FFmpeg%209.1-15803d?style=flat-square)](#requirements)
 [![MCP: stdio and HTTP port 1578](https://img.shields.io/badge/MCP-stdio%20%7C%20HTTP%201578-7c3aed?style=flat-square)](docs/agents/README.md)
 [![Agent plugins: 14 harnesses](https://img.shields.io/badge/plugins-14%20harnesses-c2410c?style=flat-square)](docs/agents/README.md)
 [![Support donations](https://img.shields.io/badge/Support-donations-d04a9a?style=flat-square)](#donate)
@@ -42,7 +42,7 @@ Numera Wiz edits timelines, inspects streams, cleans tracks, and runs FFmpeg job
 | --- | --- |
 | Operating systems | Windows x64, Windows ARM64, Linux x64, Linux ARM64 |
 | State filesystem | NTFS (Windows) or ext4 (Linux) for `--data-dir` |
-| Media engine | Bundled FFmpeg / ffprobe 9.0.2 profile in standalone releases; external FFmpeg 6.1+ / 9.x via `--components-dir` for bare dev builds |
+| Media engine | Bundled FFmpeg / ffprobe 9.1 (`n9.1-56-ge31618adba`) in portable releases; external FFmpeg 6.1+ / 9.x via `--components-dir` for bare dev builds |
 | Browser UI | Modern Chromium, Firefox, or Safari (served locally on `127.0.0.1:1578`) |
 
 GPU encoding routes (such as `h264_nvenc`, `hevc_nvenc`, and `av1_nvenc`) require a matching physical device and explicit owner capability check. CPU FFmpeg execution remains the default baseline.
@@ -64,7 +64,7 @@ Download the edition and archive for your platform from [GitHub Releases](https:
 
 | Release edition | Archive names | Contents |
 | --- | --- | --- |
-| Portable Desktop + Web + CLI + MCP | `Numera-Wiz-v1.0.0-{windows-x64.zip,windows-arm64.zip,linux-x64.tar.gz,linux-arm64.tar.gz}` | Both `bin/Numera-Wiz[.exe]` and `bin/Numera-Wiz-cli[.exe]`, embedded WASM UI, and bundled FFmpeg/ffprobe |
+| Portable Desktop + Web + CLI + MCP | `Numera-Wiz-v1.0.0-{windows-x64.zip,windows-arm64.zip,linux-x64.tar.gz,linux-arm64.tar.gz}` | Both `bin/Numera-Wiz[.exe]` and `bin/Numera-Wiz-cli[.exe]`, embedded WASM UI, and bundled FFmpeg/ffprobe 9.1 |
 | Dedicated Agent CLI + MCP | `Numera-Wiz-cli-v1.0.0-{windows-x64.zip,windows-arm64.zip,linux-x64.tar.gz,linux-arm64.tar.gz}` | Headless `Numera-Wiz-cli[.exe]` only (never opens a GUI window; prints help with no subcommand) |
 | Standalone Web WASM | `Numera-Wiz-v1.0.0-web.zip` | Static browser edition compiled from the same `nw-ui` crate |
 

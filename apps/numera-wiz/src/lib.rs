@@ -94,14 +94,33 @@ pub fn main_entry(entry: EntryKind) -> std::process::ExitCode {
     status
 }
 
+fn discover_portable_components_dir() -> Option<std::path::PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let candidate = exe.parent()?.parent()?.join("components");
+    let ffmpeg = if cfg!(windows) {
+        "ffmpeg.exe"
+    } else {
+        "ffmpeg"
+    };
+    let ffprobe = if cfg!(windows) {
+        "ffprobe.exe"
+    } else {
+        "ffprobe"
+    };
+    (candidate.join(ffmpeg).is_file() && candidate.join(ffprobe).is_file()).then_some(candidate)
+}
+
 async fn run(entry: EntryKind, args: Args) -> Result<()> {
     if entry == EntryKind::Cli && args.command.is_none() {
         return Ok(());
     }
+    let components_dir = args
+        .components_dir
+        .or_else(discover_portable_components_dir);
     if let Some(Mode::Agents { command }) = &args.command {
         return command.run(
             args.data_dir.as_deref(),
-            args.components_dir.as_deref(),
+            components_dir.as_deref(),
             args.access_profile.as_deref(),
         );
     }
@@ -142,7 +161,7 @@ async fn run(entry: EntryKind, args: Args) -> Result<()> {
         tracing::info!("Protected structured owner logging activated");
         let result = async {
             let (logging_scope, binding) = nw_platform::logging::owner_scope()?;
-            let result = server::run_owner(root, args.components_dir, binding).await;
+            let result = server::run_owner(root, components_dir, binding).await;
             let closed = logging_scope.finish();
             match result {
                 Err(error) => Err(error),
@@ -192,9 +211,9 @@ async fn run(entry: EntryKind, args: Args) -> Result<()> {
         None | Some(Mode::Owner | Mode::Bridge { .. } | Mode::Serve { .. })
     );
     let client = if one_shot {
-        NativeClient::new_one_shot(root, args.components_dir, profile).await?
+        NativeClient::new_one_shot(root, components_dir, profile).await?
     } else {
-        NativeClient::new(root, args.components_dir, profile).await?
+        NativeClient::new(root, components_dir, profile).await?
     };
     match args.command {
         Some(Mode::Owner) => unreachable!("owner was dispatched before frontend initialization"),
