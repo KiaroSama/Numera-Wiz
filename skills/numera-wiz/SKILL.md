@@ -315,6 +315,10 @@ schemas. Keep credentials in protected new files and out of transcripts/config
 commits. Preserve exact revision guards and retained migration/retry documents.
 There is no MCP permission to self-select the owner principal.
 
+## GPU acceleration across all surfaces
+
+Use `gpu.status` (`Numera-Wiz-cli gpu status --probe`), `gpu.configure` (`Numera-Wiz-cli gpu configure --mode max-throughput --zero-copy true`), and `gpu.benchmark` (`Numera-Wiz-cli gpu benchmark --codec h264 --frames 60`) to inspect, tune, and measure multi-vendor hardware acceleration (`CUDA`, `Vulkan`, `AMF`, `QSV`, `VAAPI`, `D3D11VA`) across playback, decode, filters, render, and encode. When a host has no verified GPU, Numera Wiz automatically falls back to CPU and reports the exact `fallback_reason`.
+
 ## Report the evidence boundary
 
 State the selected profile, plan/job/artifact identifiers, actual outcome,

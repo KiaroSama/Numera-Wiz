@@ -91,6 +91,11 @@ pub(crate) enum Mode {
         #[command(subcommand)]
         command: human::Media,
     },
+    /// Inspect, configure, and benchmark multi-vendor GPU acceleration.
+    Gpu {
+        #[command(subcommand)]
+        command: human::Gpu,
+    },
     Previews {
         #[command(subcommand)]
         command: human::Previews,

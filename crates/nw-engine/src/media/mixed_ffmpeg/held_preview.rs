@@ -100,15 +100,46 @@ impl Engine {
         let staged = self
             .verify_held_preview_extents(staged, audio_extents, remaining, &cancel)
             .await?;
-        let (sidecar, args) =
+        let (sidecar, mut args) =
             browser_program_invocation(workspace, &staged, script, None, resolution)?;
+        let cpu_fallback_args = args.clone();
+        let gpu_selected = self
+            .active_gpu_for_playback()
+            .and_then(|(backend, policy, _)| {
+                let status = self.cached_gpu_status()?;
+                let encoders = status
+                    .backends
+                    .iter()
+                    .find(|item| item.backend == backend)?
+                    .encoders
+                    .as_slice();
+                let encoder = crate::gpu_accel::encode::gpu_encoder_for_codec(
+                    backend,
+                    nw_domain::avc_export::VideoCodec::H264,
+                    encoders,
+                )?;
+                let out_len = args.len().saturating_sub(26);
+                if let Some(pos) = args.iter().position(|flag| flag == "-c:v")
+                    && pos >= out_len.min(args.len())
+                {
+                    args.truncate(pos.saturating_sub(4));
+                    crate::gpu_accel::encode::append_browser_gpu_output(
+                        &mut args,
+                        backend,
+                        encoder,
+                        policy.mode,
+                    );
+                    return Some(policy.allow_cpu_fallback);
+                }
+                None
+            });
         workspace.revalidate()?;
         identities(self, cancel.clone()).await?;
         let (ticket, left) = self
             .process_budget
             .acquire_with_time(&cancel, remaining)
             .await?;
-        let result = process::run(
+        let mut result = process::run(
             Path::new(&self.ffmpeg.path),
             &args,
             left,
@@ -116,6 +147,18 @@ impl Engine {
             cancel.clone(),
         )
         .await;
+        if result.is_err() && gpu_selected == Some(true) {
+            tracing::debug!("GPU program preview failed; falling back to CPU libx264");
+            let retry_left = remaining()?;
+            result = process::run(
+                Path::new(&self.ffmpeg.path),
+                &cpu_fallback_args,
+                retry_left,
+                limit,
+                cancel.clone(),
+            )
+            .await;
+        }
         let output = match ticket.finish(result) {
             Ok(output) => output,
             Err(error) => {

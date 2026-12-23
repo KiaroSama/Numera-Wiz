@@ -288,6 +288,7 @@ async fn exercise_preview_filter_deadline() {
         ffprobe: unused,
         process_budget: Default::default(),
         component_capabilities: Default::default(),
+        gpu: Default::default(),
     };
     let cancel = CancellationToken::new();
     let first = engine.process_budget.acquire(&cancel).await.unwrap();

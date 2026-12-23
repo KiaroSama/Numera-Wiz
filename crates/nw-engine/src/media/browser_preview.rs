@@ -461,6 +461,45 @@ impl Engine {
         // fragments, even if more than 60 pictures arrive between marks.
         args.extend(["-g", "2147483647"].map(str::to_owned));
         append_browser_output(&mut args);
+        let gpu_args = self
+            .active_gpu_for_playback()
+            .and_then(|(backend, policy, _)| {
+                let status = self.cached_gpu_status()?;
+                let encoders = status
+                    .backends
+                    .iter()
+                    .find(|item| item.backend == backend)?
+                    .encoders
+                    .as_slice();
+                let encoder = crate::gpu_accel::encode::gpu_encoder_for_codec(
+                    backend,
+                    nw_domain::avc_export::VideoCodec::H264,
+                    encoders,
+                )?;
+                let mut candidate = args.clone();
+                let src_codec = video["codec_name"].as_str().unwrap_or_default();
+                crate::gpu_accel::decode::splice_hwaccel_before_input(
+                    &mut candidate,
+                    backend,
+                    src_codec,
+                    &policy,
+                    false,
+                );
+                let out_len = candidate.len().saturating_sub(26);
+                if let Some(pos) = candidate.iter().position(|flag| flag == "-c:v")
+                    && pos >= out_len.min(candidate.len())
+                {
+                    candidate.truncate(pos.saturating_sub(4));
+                    crate::gpu_accel::encode::append_browser_gpu_output(
+                        &mut candidate,
+                        backend,
+                        encoder,
+                        policy.mode,
+                    );
+                    return Some((candidate, policy.allow_cpu_fallback));
+                }
+                None
+            });
         let ticket = self.process_budget.acquire(&cancel).await?;
         if let Err(error) = identities(self, cancel.clone())
             .await
@@ -468,15 +507,48 @@ impl Engine {
         {
             return ticket.finish(Err(error));
         }
-        let process = process::run_readonly(
-            Path::new(&self.ffmpeg.path),
-            &args,
-            Duration::from_secs(12),
-            MAX_SOURCE_SEGMENT_BYTES,
-            input.file,
-            cancel.clone(),
-        )
-        .await;
+        let process = if let Some((candidate, allow_fallback)) = gpu_args {
+            let retry_file = allow_fallback
+                .then(|| input.file.try_clone().ok())
+                .flatten();
+            let gpu_res = process::run_readonly(
+                Path::new(&self.ffmpeg.path),
+                &candidate,
+                Duration::from_secs(12),
+                MAX_SOURCE_SEGMENT_BYTES,
+                input.file,
+                cancel.clone(),
+            )
+            .await;
+            match (gpu_res, retry_file) {
+                (Ok(out), _) => Ok(out),
+                (Err(_), Some(mut cpu_file)) => {
+                    use std::io::Seek;
+                    let _ = cpu_file.rewind();
+                    tracing::debug!("GPU browser preview failed; falling back to CPU libx264");
+                    process::run_readonly(
+                        Path::new(&self.ffmpeg.path),
+                        &args,
+                        Duration::from_secs(12),
+                        MAX_SOURCE_SEGMENT_BYTES,
+                        cpu_file,
+                        cancel.clone(),
+                    )
+                    .await
+                }
+                (Err(err), None) => Err(err),
+            }
+        } else {
+            process::run_readonly(
+                Path::new(&self.ffmpeg.path),
+                &args,
+                Duration::from_secs(12),
+                MAX_SOURCE_SEGMENT_BYTES,
+                input.file,
+                cancel.clone(),
+            )
+            .await
+        };
         let output = ticket.finish(process)?;
         if output.diagnostic_bytes > 4096
             || output

@@ -337,6 +337,12 @@ fn resolution(streams: &[Stream], settings: &Encode) -> Result<CleanResolution> 
     };
     resolved.reasons = vec![match &settings.compute {
         Some(ComputePolicy::GpuRequired { profile, .. }) => nvenc::review_reason(*profile),
+        Some(ComputePolicy::GpuAuto {
+            backend, tuning, ..
+        }) => format!(
+            "Prefer verified GPU acceleration ({}, {tuning:?}) with automatic CPU fallback",
+            backend.label()
+        ),
         Some(ComputePolicy::Auto {}) | None => format!(
             "{}. No equivalent GPU export route has been qualified for these settings.",
             cpu()

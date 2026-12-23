@@ -85,7 +85,12 @@ impl Engine {
         validate_profile(&probe.stdout, profile)?;
         input.rewind().map_err(io_error)?;
 
-        let args = decode_args(profile, samples);
+        let mut args = decode_args(profile, samples);
+        if let Some((backend, policy, _)) = self.active_gpu_for_playback() {
+            crate::gpu_accel::decode::splice_hwaccel_before_input(
+                &mut args, backend, "h264", &policy, false,
+            );
+        }
         identities(self, cancel.clone()).await?;
         let ticket = self.process_budget.acquire(&cancel).await?;
         let whole_seconds = duration.numerator() / duration.denominator();

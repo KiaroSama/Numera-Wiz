@@ -114,7 +114,10 @@ impl ProbePolicy {
         Ok(())
     }
 }
+mod gpu_options;
+pub use gpu_options::Gpu;
 pub enum Command {
+    Gpu(Gpu),
     Projects(Projects),
     Bins(Bins),
     Sequences(Sequences),

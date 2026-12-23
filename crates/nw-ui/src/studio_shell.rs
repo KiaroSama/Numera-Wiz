@@ -171,6 +171,20 @@ impl WizApp {
                         };
                         theme::status_pill(ui, t, badge, tone);
                         ui.add_space(6.0);
+                        let (gpu_label, _gpu_tone) = self.gpu_ui.header_badge();
+                        if theme::nav_pill(
+                            ui,
+                            t,
+                            !self.projects.active
+                                && !self.effects_ui.open
+                                && self.studio_tool == MediaToolTab::System,
+                            true,
+                            gpu_label,
+                        ) {
+                            self.effects_ui.open = false;
+                            self.studio_tool = MediaToolTab::System;
+                        }
+                        ui.add_space(6.0);
                         let current = self.theme_kind;
                         let combo = egui::ComboBox::from_id_salt("studio-theme-kind")
                             .width(74.0)

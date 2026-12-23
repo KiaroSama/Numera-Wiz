@@ -374,12 +374,14 @@ impl Engine {
                 // Keep every named child input if supervision ends before custody settles.
                 retain_inputs(&mut caption, true);
                 staging.disable_cleanup(true);
-                let process = progress::run(
-                    Path::new(&self.ffmpeg.path),
+                let process = crate::gpu_accel::encode::run_export_with_gpu_fallback(
+                    self,
+                    plan,
                     &args,
                     deadline,
                     input.file,
-                    cancel.clone(),
+                    staging.as_file(),
+                    &cancel,
                     &observer,
                 )
                 .await;

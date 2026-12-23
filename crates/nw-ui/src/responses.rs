@@ -465,8 +465,22 @@ impl WizApp {
                         serde_json::to_string_pretty(&result).map_err(|error| error.to_string())?;
                 }
                 Action::Capabilities => {
-                    self.capability_report =
-                        Some(serde_json::from_value(result).map_err(|error| error.to_string())?);
+                    let report: nw_domain::capabilities::CapabilityReport =
+                        serde_json::from_value(result).map_err(|error| error.to_string())?;
+                    if let Some(gpu) = &report.gpu_acceleration {
+                        self.gpu_ui.accept_status(gpu.clone());
+                    }
+                    self.capability_report = Some(report);
+                }
+                Action::GpuStatus => {
+                    let report: nw_domain::gpu_accel::GpuStatusReport =
+                        serde_json::from_value(result).map_err(|error| error.to_string())?;
+                    self.gpu_ui.accept_status(report);
+                }
+                Action::GpuBenchmark => {
+                    let report: nw_domain::gpu_accel::GpuBenchmarkReport =
+                        serde_json::from_value(result).map_err(|error| error.to_string())?;
+                    self.gpu_ui.benchmark = Some(report);
                 }
                 Action::ImportConfig(generation) => {
                     if generation == self.config_import.generation {

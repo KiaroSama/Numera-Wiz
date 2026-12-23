@@ -176,16 +176,24 @@ impl Engine {
         } else {
             Observation::Unavailable
         };
+        let hw_vec: Vec<String> = hardware_accelerators.into_iter().collect();
+        let enc_vec: Vec<String> = encoders.into_iter().collect();
+        let dec_vec: Vec<String> = decoders.into_iter().collect();
+        let flt_vec: Vec<String> = filters.into_iter().collect();
+        let gpu_report = self
+            .gpu_status_from_advertised(&hw_vec, &enc_vec, &dec_vec, &flt_vec)
+            .await;
+        report.gpu_acceleration = Some(gpu_report);
         report.advertised = Some(AdvertisedComponents {
             license: self.observe_build_license(cancel.clone()).await?,
-            encoders: encoders.into_iter().collect(),
-            decoders: decoders.into_iter().collect(),
-            filters: filters.into_iter().collect(),
+            encoders: enc_vec,
+            decoders: dec_vec,
+            filters: flt_vec,
             demuxers: demuxers.into_iter().collect(),
             muxers: muxers.into_iter().collect(),
             pixel_formats: pixel_formats.into_iter().collect(),
             sample_formats: sample_formats.into_iter().collect(),
-            hardware_accelerators: hardware_accelerators.into_iter().collect(),
+            hardware_accelerators: hw_vec,
         });
         self.capability_identities(&cancel).await?;
         let mut cache = self.lock_capabilities(&cancel).await?;
@@ -333,6 +341,7 @@ impl Engine {
             hardware: Observation::Unknown,
             nvenc: None,
             h264_mirror_receipt: None,
+            gpu_acceleration: None,
         }
     }
 

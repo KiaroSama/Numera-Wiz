@@ -629,6 +629,7 @@ pub fn prepare(command: Command) -> Result<Request> {
             identity.apply(&mut request)?;
             request
         }
+        Command::Gpu(command) => command.prepare()?,
         Command::Maintenance(command) => command.prepare()?,
         Command::Logs(Logs::Status) => query("logs.status", json!({})),
         Command::Discovery(None | Some(Discovery::List)) => query("commands.list", json!({})),

@@ -304,6 +304,11 @@ impl Service {
                     &context,
                     cancellation.clone(),
                 )?,
+            nw_domain::gpu_accel::STATUS_COMMAND
+            | nw_domain::gpu_accel::CONFIGURE_COMMAND
+            | nw_domain::gpu_accel::BENCHMARK_COMMAND => {
+                self.gpu_command(&request.command.id, params, cancellation.clone())?
+            }
             "config.import.ffmwiz" => {
                 value(&nw_domain::config_import::import(commands::parse(params)?)?)?
             }

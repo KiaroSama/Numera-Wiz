@@ -463,6 +463,24 @@ pub(super) fn rows() -> Vec<Descriptor> {
             crate::capabilities::ClearInput
         ),
         row!(
+            crate::gpu_accel::STATUS_COMMAND,
+            "Inspect active GPU backend, zero-copy readiness, and hardware filter/encoder inventory",
+            Query,
+            crate::gpu_accel::GpuStatusInput
+        ),
+        row!(
+            crate::gpu_accel::CONFIGURE_COMMAND,
+            "Configure GPU acceleration policy across playback, decode, filters, render, and encode",
+            Query,
+            crate::gpu_accel::GpuConfigureInput
+        ),
+        row!(
+            crate::gpu_accel::BENCHMARK_COMMAND,
+            "Benchmark verified GPU encode pipeline versus CPU baseline on the local FFmpeg build",
+            Query,
+            crate::gpu_accel::GpuBenchmarkInput
+        ),
+        row!(
             "assets.register",
             "Register a native source or verified intake",
             DurableMutation,

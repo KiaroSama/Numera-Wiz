@@ -292,6 +292,9 @@ async fn run(entry: EntryKind, args: Args) -> Result<()> {
                     Some(Mode::Media { command }) => {
                         human::run(&client, human::Command::Media(command)).await
                     }
+                    Some(Mode::Gpu { command }) => {
+                        human::run(&client, human::Command::Gpu(command)).await
+                    }
                     Some(Mode::Previews { command }) => {
                         human::run(&client, human::Command::Previews(command)).await
                     }

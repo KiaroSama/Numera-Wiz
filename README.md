@@ -79,6 +79,9 @@ Numera-Wiz-cli doctor
 Numera-Wiz-cli commands list
 Numera-Wiz-cli commands schema media.encode
 Numera-Wiz-cli media capabilities inspect
+Numera-Wiz-cli gpu status --probe
+Numera-Wiz-cli gpu configure --mode max-throughput --zero-copy true
+Numera-Wiz-cli gpu benchmark --codec h264 --frames 60
 ```
 
 On Windows PowerShell 7:

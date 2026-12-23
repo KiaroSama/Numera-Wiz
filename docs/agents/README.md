@@ -93,5 +93,6 @@ For Claude Code over loopback HTTP, follow the verified PowerShell 7.4+ launcher
 - **Durable calls:** retain `command`, `params`, `replay_scope`, and `idempotency_key` across retries so a lost response recovers the same job. See [call envelopes](../../skills/numera-wiz/references/calls.md).
 - **Access & routes:** see [access workflow](../../skills/numera-wiz/references/access.md), [route map](../../skills/numera-wiz/references/operations.md), and [bounded folder intake](../../skills/numera-wiz/references/folders.md).
 - **FFmpeg workflow templates:** load [skills/numera-wiz-ffmpeg/SKILL.md](../../skills/numera-wiz-ffmpeg/SKILL.md) alongside `numera-wiz` for dry-run/verify recipes and 9 delivery templates (`youtube`, `youtube-shorts`, `reels`, `tiktok`, `podcast`, `linkedin`, `x`, `facebook`, `audiogram`) routed to native Pure Rust `Numera-Wiz-cli` / MCP commands.
+- **GPU acceleration commands:** `Numera-Wiz-cli gpu status --probe`, `Numera-Wiz-cli gpu configure --mode max-throughput --zero-copy true`, and `Numera-Wiz-cli gpu benchmark --codec h264 --frames 60` (MCP tools `gpu_status`, `gpu_configure`, `gpu_benchmark`) match the Studio UI GPU Acceleration panel one-for-one.
 
 See [docs/manuals/MCP.md](../manuals/MCP.md#stdio) for full transport, binding, revocation, and retry rules.

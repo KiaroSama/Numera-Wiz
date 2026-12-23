@@ -79,11 +79,25 @@ pub struct Encode {
     pub compute: Option<ComputePolicy>,
 }
 
+const fn default_gpu_true() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "mode", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ComputePolicy {
     Auto {},
     CpuOnly {},
+    GpuAuto {
+        #[serde(default)]
+        backend: crate::gpu_accel::GpuBackend,
+        #[serde(default)]
+        tuning: crate::gpu_accel::GpuTuningMode,
+        #[serde(default = "default_gpu_true")]
+        zero_copy: bool,
+        #[serde(default = "default_gpu_true")]
+        allow_cpu_fallback: bool,
+    },
     CpuVerified {
         objective: VerifiedQualityObjective,
     },
@@ -545,6 +559,18 @@ impl Encode {
         }) = &self.compute
         {
             return self.validate_nvenc(device, *stages, *profile);
+        }
+        if let Some(ComputePolicy::GpuAuto {
+            allow_cpu_fallback, ..
+        }) = &self.compute
+            && self.codec == VideoCodec::Mpeg4
+            && !*allow_cpu_fallback
+        {
+            return Err(DomainError::new(
+                "GPU_PROFILE_UNSUPPORTED",
+                "MPEG-4 Part 2 has no hardware GPU encoder; enable allow_cpu_fallback or select H.264, HEVC, AV1, or VP9",
+            )
+            .field("settings.compute.allow_cpu_fallback"));
         }
         let mpeg4 = self.codec == VideoCodec::Mpeg4;
         match (self.crf, self.quantizer, self.bitrate) {

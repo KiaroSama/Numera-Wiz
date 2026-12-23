@@ -141,6 +141,8 @@ pub struct CapabilityReport {
     pub nvenc: Option<NvencObservations>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub h264_mirror_receipt: Option<H264MirrorCapabilityReceipt>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gpu_acceleration: Option<crate::gpu_accel::GpuStatusReport>,
 }
 
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]

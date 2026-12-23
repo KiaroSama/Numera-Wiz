@@ -126,15 +126,71 @@ impl Engine {
         {
             return ticket.finish(Err(error));
         }
-        let decoded = process::run_readonly(
-            Path::new(&self.ffmpeg.path),
-            &args,
-            Duration::from_secs(12),
-            CAPTURE_BYTES,
-            input.file,
-            cancel.clone(),
-        )
-        .await;
+        let gpu_candidate = self
+            .active_gpu_for_decode()
+            .and_then(|(backend, policy, _)| {
+                let codec = asset
+                    .probe
+                    .streams
+                    .iter()
+                    .find(|s| s.index == selection.stream_index)
+                    .map(|s| s.codec.as_str())
+                    .unwrap_or_default();
+                let mut candidate = args.clone();
+                if crate::gpu_accel::decode::splice_hwaccel_before_input(
+                    &mut candidate,
+                    backend,
+                    codec,
+                    &policy,
+                    false,
+                ) {
+                    Some((candidate, policy.allow_cpu_fallback))
+                } else {
+                    None
+                }
+            });
+        let decoded = if let Some((candidate, allow_fallback)) = gpu_candidate {
+            let retry_file = allow_fallback
+                .then(|| input.file.try_clone().ok())
+                .flatten();
+            let gpu_res = process::run_readonly(
+                Path::new(&self.ffmpeg.path),
+                &candidate,
+                Duration::from_secs(12),
+                CAPTURE_BYTES,
+                input.file,
+                cancel.clone(),
+            )
+            .await;
+            match (gpu_res, retry_file) {
+                (Ok(out), _) => Ok(out),
+                (Err(_), Some(mut cpu_file)) => {
+                    use std::io::Seek;
+                    let _ = cpu_file.rewind();
+                    tracing::debug!("GPU contact sheet decode failed; falling back to CPU");
+                    process::run_readonly(
+                        Path::new(&self.ffmpeg.path),
+                        &args,
+                        Duration::from_secs(12),
+                        CAPTURE_BYTES,
+                        cpu_file,
+                        cancel.clone(),
+                    )
+                    .await
+                }
+                (Err(err), None) => Err(err),
+            }
+        } else {
+            process::run_readonly(
+                Path::new(&self.ffmpeg.path),
+                &args,
+                Duration::from_secs(12),
+                CAPTURE_BYTES,
+                input.file,
+                cancel.clone(),
+            )
+            .await
+        };
         let output = ticket.finish(decoded)?;
         if output.stdout.len() != CAPTURE_BYTES || output.diagnostic_bytes > 64 * 1024 {
             return Err(DomainError::new(

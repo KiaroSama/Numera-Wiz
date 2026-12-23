@@ -246,6 +246,12 @@ impl eframe::App for WizApp {
         }
     }
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        self.draw_ui(ui);
+    }
+}
+
+impl WizApp {
+    pub(super) fn draw_ui(&mut self, ui: &mut egui::Ui) {
         #[cfg(all(windows, target_arch = "x86_64"))]
         if let Some(frame) = &self.native_startup_frame {
             frame.workspace_drawn.store(false, Ordering::Release);
@@ -467,6 +473,7 @@ impl eframe::App for WizApp {
                                 }
                             }
                             studio_shell::MediaToolTab::System => {
+                                self.gpu_panel(ui);
                                 theme::card_frame(t).show(ui, |ui| {
                                     self.capability_panel(ui);
                                     self.config_import_panel(ui);

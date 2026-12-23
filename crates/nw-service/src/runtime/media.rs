@@ -514,6 +514,43 @@ impl Service {
         }
     }
 
+    pub(in crate::runtime) fn gpu_command(
+        &self,
+        command: &str,
+        params: Value,
+        cancel: CancellationToken,
+    ) -> Result<Value> {
+        let runtime = tokio::runtime::Handle::current();
+        match command {
+            nw_domain::gpu_accel::STATUS_COMMAND => {
+                let input: nw_domain::gpu_accel::GpuStatusInput = commands::parse(params)?;
+                let report = if input.probe {
+                    self.block_on_source_media(self.engine()?.gpu_status(true, cancel))?
+                } else {
+                    runtime.block_on(self.engine()?.gpu_status(false, cancel))?
+                };
+                value(&report)
+            }
+            nw_domain::gpu_accel::CONFIGURE_COMMAND => {
+                let input: nw_domain::gpu_accel::GpuConfigureInput = commands::parse(params)?;
+                let engine = self.engine()?;
+                engine.set_gpu_policy(&input)?;
+                let report = runtime.block_on(engine.gpu_status(false, cancel))?;
+                value(&report)
+            }
+            nw_domain::gpu_accel::BENCHMARK_COMMAND => {
+                let input: nw_domain::gpu_accel::GpuBenchmarkInput = commands::parse(params)?;
+                let report =
+                    self.block_on_source_media(self.engine()?.gpu_benchmark(&input, cancel))?;
+                value(&report)
+            }
+            _ => Err(DomainError::new(
+                "UNKNOWN_COMMAND",
+                "Unregistered GPU acceleration command",
+            )),
+        }
+    }
+
     pub(super) fn media_review(
         self: &Arc<Self>,
         context: &Context,

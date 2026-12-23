@@ -62,3 +62,20 @@ fn command_service_catalog_matches_active_commands() {
     let expected: BTreeSet<String> = ACTIVE_COMMANDS.iter().map(|id| (*id).to_owned()).collect();
     assert_eq!(returned, expected);
 }
+
+#[test]
+fn gpu_acceleration_commands_are_synced_across_all_surfaces() {
+    for id in [
+        nw_domain::gpu_accel::STATUS_COMMAND,
+        nw_domain::gpu_accel::CONFIGURE_COMMAND,
+        nw_domain::gpu_accel::BENCHMARK_COMMAND,
+    ] {
+        assert!(
+            ACTIVE_COMMANDS.contains(&id),
+            "missing from ACTIVE_COMMANDS: {id}"
+        );
+        assert!(mcp::tool(id).is_some(), "missing from MCP tools: {id}");
+    }
+    assert!(subcommand_names(EntryKind::App).contains(&"gpu".to_owned()));
+    assert!(subcommand_names(EntryKind::Cli).contains(&"gpu".to_owned()));
+}

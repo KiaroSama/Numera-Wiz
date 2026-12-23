@@ -37,6 +37,7 @@ pub(super) struct AvcUi {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ComputeChoice {
     Auto,
+    GpuAuto,
     CpuOnly,
     VerifiedCpu,
     VerifiedNvidia,
@@ -121,6 +122,7 @@ impl WizApp {
                 ui.horizontal_wrapped(|ui| {
                     for (choice, label) in [
                         (ComputeChoice::Auto, "Automatic"),
+                        (ComputeChoice::GpuAuto, "Auto GPU (Fastest)"),
                         (ComputeChoice::CpuOnly, "CPU only"),
                         (ComputeChoice::VerifiedCpu, "Verified CPU mirror"),
                         (ComputeChoice::VerifiedNvidia, "Verified NVIDIA mirror"),
@@ -461,6 +463,12 @@ impl WizApp {
             picture: self.avc_export.picture_transform,
             compute: match self.avc_export.compute {
                 ComputeChoice::Auto => None,
+                ComputeChoice::GpuAuto => Some(ComputePolicy::GpuAuto {
+                    backend: nw_domain::gpu_accel::GpuBackend::Auto,
+                    tuning: self.gpu_ui.draft.mode,
+                    zero_copy: self.gpu_ui.draft.zero_copy,
+                    allow_cpu_fallback: self.gpu_ui.draft.allow_cpu_fallback,
+                }),
                 ComputeChoice::CpuOnly => Some(ComputePolicy::CpuOnly {}),
                 ComputeChoice::RequireNvidia
                 | ComputeChoice::VerifiedCpu

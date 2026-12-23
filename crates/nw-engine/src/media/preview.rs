@@ -571,15 +571,73 @@ impl Engine {
         {
             return ticket.finish(Err(error));
         }
-        let result = process::run_readonly(
-            Path::new(&self.ffmpeg.path),
-            &args,
-            Duration::from_secs(7),
-            output_budget,
-            input.file,
-            cancel.clone(),
-        )
-        .await;
+        let gpu_candidate = if matches!(format, OutputKind::Raw) && !still_image {
+            self.active_gpu_for_playback()
+                .and_then(|(backend, policy, _)| {
+                    let codec = asset
+                        .probe
+                        .streams
+                        .iter()
+                        .find(|s| s.index == stream_index)
+                        .map(|s| s.codec.as_str())
+                        .unwrap_or_default();
+                    let mut candidate = args.clone();
+                    if crate::gpu_accel::decode::splice_hwaccel_before_input(
+                        &mut candidate,
+                        backend,
+                        codec,
+                        &policy,
+                        false,
+                    ) {
+                        Some((candidate, policy.allow_cpu_fallback))
+                    } else {
+                        None
+                    }
+                })
+        } else {
+            None
+        };
+        let result = if let Some((candidate, allow_fallback)) = gpu_candidate {
+            let retry_file = allow_fallback
+                .then(|| input.file.try_clone().ok())
+                .flatten();
+            let gpu_res = process::run_readonly(
+                Path::new(&self.ffmpeg.path),
+                &candidate,
+                Duration::from_secs(7),
+                output_budget,
+                input.file,
+                cancel.clone(),
+            )
+            .await;
+            match (gpu_res, retry_file) {
+                (Ok(out), _) => Ok(out),
+                (Err(_), Some(mut cpu_file)) => {
+                    let _ = cpu_file.rewind();
+                    tracing::debug!("GPU preview frame decode failed; falling back to CPU");
+                    process::run_readonly(
+                        Path::new(&self.ffmpeg.path),
+                        &args,
+                        Duration::from_secs(7),
+                        output_budget,
+                        cpu_file,
+                        cancel.clone(),
+                    )
+                    .await
+                }
+                (Err(err), None) => Err(err),
+            }
+        } else {
+            process::run_readonly(
+                Path::new(&self.ffmpeg.path),
+                &args,
+                Duration::from_secs(7),
+                output_budget,
+                input.file,
+                cancel.clone(),
+            )
+            .await
+        };
         let output = ticket.finish(result)?;
         match format {
             OutputKind::Raw if output.stdout.len() != preview::RGBA_BYTES => {

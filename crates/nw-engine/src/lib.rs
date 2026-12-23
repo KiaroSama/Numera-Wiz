@@ -8,6 +8,7 @@ mod capabilities;
 mod cover_add;
 mod cover_edit;
 mod execution;
+pub mod gpu_accel;
 mod intake;
 mod matroska_encoder;
 mod media;
@@ -97,6 +98,7 @@ pub struct Engine {
     pub ffprobe: FileIdentity,
     process_budget: budget::ProcessBudget,
     component_capabilities: Arc<capabilities::ComponentCapabilities>,
+    gpu: Arc<gpu_accel::GpuRuntime>,
 }
 async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Result<T> + Send + 'static) -> Result<T> {
     tokio::task::spawn_blocking(f)
@@ -123,6 +125,7 @@ impl Engine {
             ffprobe: pair.1,
             process_budget: budget::ProcessBudget::default(),
             component_capabilities: Arc::default(),
+            gpu: Arc::default(),
         })
     }
     pub fn media_process_capacity(&self) -> (usize, usize, usize) {

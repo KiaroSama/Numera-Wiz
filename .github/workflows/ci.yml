@@ -370,7 +370,7 @@ jobs:
   coverage:
     name: Rust line coverage gate (>85%)
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 60
     outputs:
       badge_ready: ${{ steps.measure.outputs.badge_ready }}
     steps:
@@ -405,10 +405,19 @@ jobs:
           set -euo pipefail
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            ffmpeg libasound2-dev pkg-config libgtk-3-dev libxcb-render0-dev libxcb-shape0-dev \
+            ffmpeg fonts-dejavu-core libasound2-dev pkg-config libgtk-3-dev libxcb-render0-dev libxcb-shape0-dev \
             libxcb-xfixes0-dev libxkbcommon-dev libwayland-dev libegl1-mesa-dev libgl1-mesa-dev
           ffmpeg -version
           ffprobe -version
+          components_dir="$RUNNER_TEMP/ffmpeg-components"
+          mkdir -p "$components_dir"
+          cp -L "$(command -v ffmpeg)" "$components_dir/ffmpeg"
+          cp -L "$(command -v ffprobe)" "$components_dir/ffprobe"
+          chmod 755 "$components_dir/ffmpeg" "$components_dir/ffprobe"
+          {
+            printf 'NW_FIXTURE_COMPONENTS=%s\n' "$components_dir"
+            printf 'NW_CAPTION_COMPONENTS=%s\n' "$components_dir"
+          } >> "$GITHUB_ENV"
 
       - name: Prepare schema validator for coverage suite
         shell: bash
@@ -436,18 +445,49 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          cargo llvm-cov --locked --workspace --lib \
-            --ignore-filename-regex '(^|/)(\.cargo/|rustc/|target/|vendor/|tests/|build\.rs$|xtask/)' \
-            --json --output-path "$RUNNER_TEMP/coverage-raw.json" \
-            -- --test-threads=2
+          cargo llvm-cov clean --workspace
+          cargo llvm-cov --no-report --locked --workspace --lib -- --test-threads=2
+          cargo llvm-cov --no-report --locked -p nw-platform --tests -- --test-threads=2
+          cargo llvm-cov --no-report --locked -p nw-engine --test media -- --ignored --test-threads=2
+          cargo llvm-cov --no-report --locked -p numera-wiz --test cli_binary --test interfaces -- --test-threads=2
+          cargo llvm-cov --no-report --locked -p numera-wiz --test owner_media --test owner_batch --test artifact_http -- --ignored --test-threads=1
+          cargo llvm-cov report \
+            --ignore-filename-regex '(^|/)(\.cargo/|rustc/|target/|vendor/|tests/|test-support/|build\.rs$|xtask/|.*_tests?\.rs$|.*_test_cases?\.rs$|.*/test_cases/|.*/regression_tests/|.*/contract_cases/|.*/catalog_tests/|accepted_reply_probe\.rs$|rotation_fixtures\.rs$|rollback_fixture\.rs$)' \
+            --json --output-path "$RUNNER_TEMP/coverage-raw.json"
           covered="$(jq -r '.data[0].totals.lines.covered' "$RUNNER_TEMP/coverage-raw.json")"
           count="$(jq -r '.data[0].totals.lines.count' "$RUNNER_TEMP/coverage-raw.json")"
           pct="$(jq -r '.data[0].totals.lines.percent | (. * 100 | round / 100)' "$RUNNER_TEMP/coverage-raw.json")"
           echo "Owned Rust line coverage: ${covered}/${count} (${pct}%)"
-          printf '### Rust line coverage\n\nOwned first-party lines: **%s/%s (%s%%)** (required: >85%%).\n\n' \
-            "$covered" "$count" "$pct" >> "$GITHUB_STEP_SUMMARY"
-          jq -r '.data[0].files | sort_by(.summary.lines.percent) | .[:15][] | "\(.summary.lines.percent | (. * 100 | round / 100))% (\(.summary.lines.covered)/\(.summary.lines.count)) \(.filename)"' \
-            "$RUNNER_TEMP/coverage-raw.json"
+          {
+            printf '### Rust line coverage\n\nOwned first-party lines: **%s/%s (%s%%)** (required: >85%%).\n\n' "$covered" "$count" "$pct"
+            printf '#### Per-crate breakdown\n\n| Crate | Covered | Total | Coverage |\n|---|---:|---:|---:|\n'
+            for crate in crates/nw-domain crates/nw-engine crates/nw-platform crates/nw-store crates/nw-service crates/nw-ui apps/numera-wiz; do
+              row="$(jq -r --arg p "$crate/" '
+                [.data[0].files[] | select(.filename | contains($p)) | .summary.lines] as $l
+                | ($l | map(.covered) | add // 0) as $cov
+                | ($l | map(.count) | add // 0) as $tot
+                | if $tot > 0 then "\($cov)|\($tot)|\(($cov * 10000 / $tot | round) / 100)%" else "0|0|n/a" end
+              ' "$RUNNER_TEMP/coverage-raw.json")"
+              IFS='|' read -r c_cov c_tot c_pct <<< "$row"
+              printf '| %s | %s | %s | %s |\n' "$crate" "$c_cov" "$c_tot" "$c_pct"
+            done
+            printf '\n#### Top 20 files by uncovered lines\n\n'
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "=== Per-crate breakdown ==="
+          for crate in crates/nw-domain crates/nw-engine crates/nw-platform crates/nw-store crates/nw-service crates/nw-ui apps/numera-wiz; do
+            jq -r --arg p "$crate/" '
+              [.data[0].files[] | select(.filename | contains($p)) | .summary.lines] as $l
+              | ($l | map(.covered) | add // 0) as $cov
+              | ($l | map(.count) | add // 0) as $tot
+              | if $tot > 0 then "\($p): \($cov)/\($tot) (\( ($cov * 10000 / $tot | round) / 100 )%)" else "\($p): 0/0 (n/a)" end
+            ' "$RUNNER_TEMP/coverage-raw.json"
+          done
+          echo "=== Top 20 files by uncovered lines ==="
+          jq -r '.data[0].files
+            | sort_by(-(.summary.lines.count - .summary.lines.covered))
+            | .[:20][]
+            | "\(.summary.lines.count - .summary.lines.covered) uncovered (\(.summary.lines.covered)/\(.summary.lines.count), \(.summary.lines.percent | (. * 100 | round / 100))%) \(.filename)"' \
+            "$RUNNER_TEMP/coverage-raw.json" | tee -a "$GITHUB_STEP_SUMMARY"
           if (( covered * 100 > count * 85 )); then
             color="brightgreen"
           else

@@ -14,6 +14,7 @@ pub mod cover_extract;
 pub mod dispositions;
 pub mod events;
 pub mod execution;
+pub mod gpu_accel;
 pub mod interchange;
 pub mod media;
 pub mod media_execution;

@@ -21,6 +21,7 @@ mod native_picture;
 #[cfg(not(target_arch = "wasm32"))]
 pub use native_picture::{NativePictureFrame, NativePictureMailbox};
 mod effects_panel;
+mod gpu_panel;
 mod normalize;
 mod observations;
 mod packet_cut;
@@ -77,6 +78,8 @@ enum Action {
     Cancel,
     Inspect,
     Capabilities,
+    GpuStatus,
+    GpuBenchmark,
     ImportConfig(u64),
     SourcePreview,
     ContactSheet,
@@ -181,6 +184,7 @@ pub struct WizApp {
     stream_page: usize,
     inspect: String,
     capability_report: Option<nw_domain::capabilities::CapabilityReport>,
+    gpu_ui: gpu_panel::GpuUi,
     #[cfg(all(windows, target_arch = "x86_64"))]
     h264_mirror_job: String,
     #[cfg(all(windows, target_arch = "x86_64"))]
@@ -311,6 +315,7 @@ impl WizApp {
             stream_page: 0,
             inspect: String::new(),
             capability_report: None,
+            gpu_ui: gpu_panel::GpuUi::default(),
             #[cfg(all(windows, target_arch = "x86_64"))]
             h264_mirror_job: String::new(),
             #[cfg(all(windows, target_arch = "x86_64"))]
@@ -367,6 +372,9 @@ mod web;
 
 #[cfg(test)]
 mod root_test_cases;
+
+#[cfg(test)]
+mod studio_ui_tests;
 
 #[cfg(test)]
 mod tests {

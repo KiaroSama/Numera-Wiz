@@ -239,16 +239,72 @@ impl Engine {
         {
             return ticket.finish(Err(error));
         }
+        let gpu_candidate = self
+            .active_gpu_for_decode()
+            .and_then(|(backend, policy, _)| {
+                let codec = asset
+                    .probe
+                    .streams
+                    .iter()
+                    .find(|s| s.index == stream_index)
+                    .map(|s| s.codec.as_str())
+                    .unwrap_or_default();
+                let mut candidate = args.clone();
+                if crate::gpu_accel::decode::splice_hwaccel_before_input(
+                    &mut candidate,
+                    backend,
+                    codec,
+                    &policy,
+                    false,
+                ) {
+                    Some((candidate, policy.allow_cpu_fallback))
+                } else {
+                    None
+                }
+            });
         tracing::info!(command = nw_domain::scene_analysis::COMMAND, argv = ?args, "stage.prepared");
-        let output = process::run_readonly(
-            Path::new(&self.ffmpeg.path),
-            &args,
-            Duration::from_secs(45),
-            2 * 1024 * 1024,
-            input.file,
-            cancel.clone(),
-        )
-        .await;
+        let output = if let Some((candidate, allow_fallback)) = gpu_candidate {
+            let retry_file = allow_fallback
+                .then(|| input.file.try_clone().ok())
+                .flatten();
+            let gpu_res = process::run_readonly(
+                Path::new(&self.ffmpeg.path),
+                &candidate,
+                Duration::from_secs(45),
+                2 * 1024 * 1024,
+                input.file,
+                cancel.clone(),
+            )
+            .await;
+            match (gpu_res, retry_file) {
+                (Ok(out), _) => Ok(out),
+                (Err(_), Some(mut cpu_file)) => {
+                    use std::io::Seek;
+                    let _ = cpu_file.rewind();
+                    tracing::debug!("GPU scene analysis decode failed; falling back to CPU");
+                    process::run_readonly(
+                        Path::new(&self.ffmpeg.path),
+                        &args,
+                        Duration::from_secs(45),
+                        2 * 1024 * 1024,
+                        cpu_file,
+                        cancel.clone(),
+                    )
+                    .await
+                }
+                (Err(err), None) => Err(err),
+            }
+        } else {
+            process::run_readonly(
+                Path::new(&self.ffmpeg.path),
+                &args,
+                Duration::from_secs(45),
+                2 * 1024 * 1024,
+                input.file,
+                cancel.clone(),
+            )
+            .await
+        };
         let output = ticket.finish(output)?;
         if output.diagnostic_bytes != 0 {
             return Err(DomainError::new(

@@ -149,6 +149,13 @@ pub(super) fn result_schema(id: &str) -> Option<Value> {
         "capabilities.clear" => Some(
             serde_json::to_value(schema_for!(crate::capabilities::ClearResult)).expect("schema"),
         ),
+        crate::gpu_accel::STATUS_COMMAND | crate::gpu_accel::CONFIGURE_COMMAND => Some(
+            serde_json::to_value(schema_for!(crate::gpu_accel::GpuStatusReport)).expect("schema"),
+        ),
+        crate::gpu_accel::BENCHMARK_COMMAND => Some(
+            serde_json::to_value(schema_for!(crate::gpu_accel::GpuBenchmarkReport))
+                .expect("schema"),
+        ),
         "chapters.inspect" => {
             Some(serde_json::to_value(schema_for!(crate::chapters::Inventory)).expect("schema"))
         }
