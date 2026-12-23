@@ -427,7 +427,7 @@ async fn unrelated_inventories() {
         let id = format!("inventory-{index}");
         let asset = super::tests::asset(&id, &owner.principal);
         f.service.store.put(&format!("asset/{id}"), &asset).unwrap();
-        let plan = Plan {
+        let mut plan = Plan {
             cover_add: None,
             cover_edit: None,
             video_signaling: None,
@@ -448,7 +448,7 @@ async fn unrelated_inventories() {
             creation_audit: None,
             id: id.clone(),
             creator: owner.principal.clone(),
-            hash: "00".repeat(32),
+            hash: String::new(),
             source: asset.clone(),
             output: format!("/private/{id}.mkv"),
             ffmpeg: asset.identity.clone(),
@@ -468,6 +468,7 @@ async fn unrelated_inventories() {
             expires_at: "0".into(),
             verification_scope: "Summary fixture only".into(),
         };
+        plan.hash = nw_engine::plan_digest(&plan).unwrap();
         let job = Job {
             native_nvidia_closure: None,
             remux_progress: None,
@@ -507,7 +508,7 @@ async fn unrelated_inventories() {
             id: id.clone(),
             creator: owner.principal.clone(),
             plan_id: id.clone(),
-            plan_hash: "00".repeat(32),
+            plan_hash: job.plan.hash.clone(),
             members: vec![nw_domain::batches::BatchMember {
                 index: 0,
                 job_id: Some(id.clone()),

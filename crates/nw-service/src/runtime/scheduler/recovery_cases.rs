@@ -417,6 +417,12 @@ mod reviewed_replacement {
         let jobs = [
             ("blocked", blocked.publication.job_id.as_str()),
             ("completed", completed_id.as_str()),
+            #[cfg(target_os = "linux")]
+            ("unproven", unproven.publication.job_id.as_str()),
+            #[cfg(target_os = "linux")]
+            ("rb0", rollbacks[0].publication.job_id.as_str()),
+            #[cfg(target_os = "linux")]
+            ("rb1", rollbacks[1].publication.job_id.as_str()),
         ];
         let first = cold_open(
             &data,
@@ -437,7 +443,10 @@ mod reviewed_replacement {
                     && expecting_recovery(completed.job(service))
                     && service.has_joined_media_settlement(completed_id).unwrap()
             },
-            |s| fmt_jobs(s, &jobs),
+            |s| {
+                let settled = s.has_joined_media_settlement(completed_id).unwrap_or(false);
+                format!("{} completed_settled={settled}", fmt_jobs(s, &jobs))
+            },
         )
         .await;
         let check_pending = |case: &Case| {
@@ -541,9 +550,7 @@ mod inaccessible_legacy_proof {
         reviewed_replacement::{cold_open, fmt_jobs, seed_common, write_new},
         *,
     };
-    use nw_domain::{plans::CollisionPolicy, records::StagingIntent};
-    use nw_platform::publication::RetainedStaging;
-    use std::{ffi::OsStr, fs, io::Write, os::unix::fs::symlink};
+    use std::{fs, os::unix::fs::symlink};
 
     struct PublishedCase {
         publication: Publication,

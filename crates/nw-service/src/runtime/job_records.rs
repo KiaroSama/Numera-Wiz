@@ -562,7 +562,14 @@ impl Service {
                     claims,
                     &staged,
                 )
-                .or_else(|error| self.defer_replacement_recovery(job, error));
+                .or_else(|error| {
+                    #[cfg(test)]
+                    eprintln!(
+                        "linux rollback settle error job_id={} code={} msg={}",
+                        job.id, error.code, error.message
+                    );
+                    self.defer_replacement_recovery(job, error)
+                });
         }
         let attempt = (|| {
             nw_domain::plans::validate_requirements(&job.plan)?;
