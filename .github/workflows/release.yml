@@ -468,7 +468,7 @@ jobs:
           }
 
           function Copy-CommonDocs([string]$Stage, [bool]$IncludeManuals) {
-            foreach ($f in @('README.md', 'LICENSE', 'NOTICE')) {
+            foreach ($f in @('README.md', 'LICENSE')) {
               if (Test-Path -LiteralPath $f -PathType Leaf) { Copy-Item -LiteralPath $f -Destination $Stage }
             }
             if ($IncludeManuals -and (Test-Path -LiteralPath 'docs/manuals' -PathType Container)) {
@@ -644,7 +644,7 @@ jobs:
                   sys.exit("missing web bundle assets/ directory")
               for p in sorted(f for f in assets.rglob("*") if f.is_file()):
                   zf.write(p, p.relative_to(web).as_posix())
-              for doc in ("README.md", "LICENSE", "NOTICE"):
+              for doc in ("README.md", "LICENSE"):
                   dp = pathlib.Path(doc)
                   if dp.is_file():
                       zf.write(dp, doc)

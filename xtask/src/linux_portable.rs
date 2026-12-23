@@ -185,7 +185,6 @@ fn assemble(root: &Path, work: &Path, app_source: &str) -> Result<()> {
     native_executable(&executable)?;
     fs::rename(profile.join("notices"), bundle.join("notices"))?;
     fs::copy(root.join("LICENSE"), bundle.join("LICENSE"))?;
-    fs::copy(root.join("NOTICE"), bundle.join("NOTICE"))?;
     crate::package::install_portable_guides(root, &bundle)?;
     let desktop = bundle.join("share/applications");
     let icons = bundle.join("share/icons/hicolor/256x256/apps");

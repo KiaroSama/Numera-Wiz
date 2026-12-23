@@ -80,6 +80,5 @@ On 2026-11-30 the FFmWiz and MuxCls default branches had advanced to
 `b4968cafb3dc` and `1269bd717124`. Both changes concern Gitleaks. Vidonex
 remained at the mandate's source commit. FilmCraft and EffectCraft were at
 `431d5df1b1d0` and `3e98b2377c86`. Their recent commits concern nightly
-startup and CI. The upstream licence and attribution terms for dependencies
-are recorded in [NOTICE](../../NOTICE). The
+startup and CI. The
 [completion ledger](../development/completion.json) tracks runtime evidence.

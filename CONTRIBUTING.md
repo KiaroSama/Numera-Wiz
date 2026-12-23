@@ -1,6 +1,6 @@
 # Contributing
 
-Thanks for helping improve Numera Wiz. First-party code is licensed under [GPL-3.0-or-later](LICENSE); preserve [NOTICE](NOTICE) when adapting or referencing third-party behavior.
+Thanks for helping improve Numera Wiz. First-party code is licensed under [GPL-3.0-or-later](LICENSE).
 
 ## Language and structure rules
 

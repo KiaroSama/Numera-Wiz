@@ -99,5 +99,4 @@ discovered via `commands.schema` rather than assuming a single monolithic
 ## Attribution
 
 Recipe concepts and platform templates in `templates/` are adapted from
-`kajisho5/ffmpeg-skill` (Copyright (c) 2026 kajisho5, MIT License). See the
-repository root `NOTICE`.
+`kajisho5/ffmpeg-skill` (Copyright (c) 2026 kajisho5, MIT License).

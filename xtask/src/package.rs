@@ -483,13 +483,7 @@ pub fn development(root: &Path) -> Result<()> {
         (package.join(executable), package.clone())
     };
     fs::copy(&binary, &binary_destination)?;
-    for file in [
-        "LICENSE",
-        "NOTICE",
-        "README.md",
-        "SECURITY.md",
-        "Cargo.lock",
-    ] {
+    for file in ["LICENSE", "README.md", "SECURITY.md", "Cargo.lock"] {
         fs::copy(root.join(file), resources.join(file))?;
     }
     for directory in ["docs", "integrations", "examples", "components"] {

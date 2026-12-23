@@ -142,7 +142,7 @@ See [docs/architecture.md](docs/architecture.md) for the crate map, [ADR-0001](d
 
 ## License
 
-Copyright KiaroSama. Numera Wiz is licensed under [GPL-3.0-or-later](LICENSE); see [NOTICE](NOTICE) for third-party attributions and [assets/branding/README.md](assets/branding/README.md) for logo provenance.
+Copyright KiaroSama. Numera Wiz is licensed under [GPL-3.0-or-later](LICENSE); see [assets/branding/README.md](assets/branding/README.md) for logo provenance.
 
 ## Donate
 
