@@ -297,8 +297,7 @@ mod reviewed_replacement {
         jobs.iter()
             .map(|(k, id)| {
                 let j = service.store.inspect_job(id).unwrap();
-                let err = j.error.map(|e| format!("{}:{}", e.code, e.message));
-                format!("{k}={:?}/{err:?}", j.state)
+                format!("{k}={:?}/{:?}", j.state, j.error.map(|e| e.code))
             })
             .collect::<Vec<_>>()
             .join(" ")
@@ -428,46 +427,69 @@ mod reviewed_replacement {
         let first = cold_open(
             &data,
             "reviewed_replacement.first",
-            |service| {
+            |s| {
                 #[cfg(target_os = "linux")]
-                if !expecting_recovery(unproven.job(service))
-                    || !rollbacks.iter().all(|rb| {
-                        let r = rb.job(service);
-                        r.state == JobState::Interrupted
-                            && r.error
-                                .is_some_and(|e| e.code == "REVIEWED_REPLACEMENT_ROLLED_BACK")
-                    })
-                {
+                if !expecting_recovery(unproven.job(s)) {
                     return false;
                 }
-                expecting_recovery(blocked.job(service))
-                    && expecting_recovery(completed.job(service))
-                    && service.has_joined_media_settlement(completed_id).unwrap()
+                expecting_recovery(blocked.job(s))
+                    && expecting_recovery(completed.job(s))
+                    && s.has_joined_media_settlement(completed_id).unwrap()
             },
-            |s| {
-                let settled = s.has_joined_media_settlement(completed_id).unwrap_or(false);
-                format!("{} completed_settled={settled}", fmt_jobs(s, &jobs))
-            },
+            |s| fmt_jobs(s, &jobs),
         )
         .await;
-        let check_pending = |case: &Case| {
-            let job = case.job(&first);
+        let check_pending = |service: &Service, case: &Case| {
+            let job = case.job(service);
             assert_eq!(job.state, JobState::Publishing);
             assert_eq!(job.error.unwrap().code, "REPLACEMENT_RECOVERY_REQUIRED");
             assert!(job.artifact.is_none());
-            case.check_journal(&first, false);
+            case.check_journal(service, false);
         };
-        check_pending(&blocked);
+        check_pending(&first, &blocked);
         blocked.check_original(&blocked.predecessor);
         assert_eq!(files::source_object(&blocked.output).unwrap(), blocker);
         assert_eq!(fs::read(&blocked.output).unwrap(), REPLACEMENT);
-        check_pending(&completed);
+        check_pending(&first, &completed);
         completed.check_original(&completed.predecessor);
         assert!(files::same_object(&completed.output, &completed.proof).unwrap());
+        drop(first);
+        tokio::task::yield_now().await;
+        drop(completed_claim);
+
+        // Remove only the exact blocker created by this fixture.
+        assert_eq!(files::source_object(&blocked.output).unwrap(), blocker);
+        assert_eq!(fs::read(&blocked.output).unwrap(), REPLACEMENT);
+        fs::remove_file(&blocked.output).unwrap();
+
+        #[cfg(target_os = "linux")]
+        let is_rb = |r: Job| {
+            r.state == JobState::Interrupted
+                && r.error
+                    .is_some_and(|e| e.code == "REVIEWED_REPLACEMENT_ROLLED_BACK")
+        };
+        let second = cold_open(
+            &data,
+            "reviewed_replacement.second",
+            |s| {
+                #[cfg(target_os = "linux")]
+                if !expecting_recovery(unproven.job(s))
+                    || !rollbacks.iter().all(|rb| is_rb(rb.job(s)))
+                {
+                    return false;
+                }
+                let r = blocked.job(s);
+                r.state == JobState::Interrupted
+                    && r.error.is_some_and(|e| e.code == "PUBLICATION_UNCONFIRMED")
+                    && completed.job(s).state == JobState::Succeeded
+            },
+            |s| fmt_jobs(s, &jobs),
+        )
+        .await;
         #[cfg(target_os = "linux")]
         {
             for rolled_back in &rollbacks {
-                let recovered = rolled_back.job(&first);
+                let recovered = rolled_back.job(&second);
                 assert!(recovered.artifact.is_none() && recovered.verification.is_none());
                 assert_eq!(
                     files::source_object(&rolled_back.output).unwrap(),
@@ -478,38 +500,15 @@ mod reviewed_replacement {
                     b"retained original edited before rollback"
                 );
                 assert!(!rolled_back.predecessor.exists());
-                rolled_back.check_journal(&first, false);
+                rolled_back.check_journal(&second, false);
             }
-            check_pending(&unproven);
+            check_pending(&second, &unproven);
             assert!(!unproven.predecessor.exists());
             assert_eq!(
                 fs::read(&unproven.output).unwrap(),
                 b"original edited in place"
             );
         }
-        drop(first);
-        tokio::task::yield_now().await;
-        drop(completed_claim);
-
-        // Remove only the exact blocker created by this fixture.
-        assert_eq!(files::source_object(&blocked.output).unwrap(), blocker);
-        assert_eq!(fs::read(&blocked.output).unwrap(), REPLACEMENT);
-        fs::remove_file(&blocked.output).unwrap();
-
-        let second = cold_open(
-            &data,
-            "reviewed_replacement.second",
-            |service| {
-                let restored = blocked.job(service);
-                restored.state == JobState::Interrupted
-                    && restored
-                        .error
-                        .is_some_and(|e| e.code == "PUBLICATION_UNCONFIRMED")
-                    && completed.job(service).state == JobState::Succeeded
-            },
-            |s| fmt_jobs(s, &jobs),
-        )
-        .await;
         let restored = blocked.job(&second);
         assert_eq!(restored.state, JobState::Interrupted);
         assert_eq!(restored.error.unwrap().code, "PUBLICATION_UNCONFIRMED");

@@ -369,7 +369,7 @@ impl Service {
         let parent = match nw_engine::output_parent_stamp(&job.plan) {
             Ok(parent) => parent,
             Err(error) if replacement.is_some() => {
-                return self.defer_replacement_recovery(job, "parent", error);
+                return self.defer_replacement_recovery(job, error);
             }
             Err(error) => {
                 self.store.update_job(&job.id, |job| {
@@ -391,7 +391,7 @@ impl Service {
         let claims = match claims {
             Ok(claims) => claims,
             Err(error) if replacement.is_some() => {
-                return self.defer_replacement_recovery(job, "claims", error);
+                return self.defer_replacement_recovery(job, error);
             }
             Err(error) => return Err(error),
         };
@@ -400,7 +400,7 @@ impl Service {
             let Some(publication) = &publication else {
                 let error =
                     DomainError::new("PUBLICATION_UNCONFIRMED", "Replacement fence is missing");
-                return self.defer_replacement_recovery(job, "no_pub", error);
+                return self.defer_replacement_recovery(job, error);
             };
             return self.reconcile_reviewed_output(job, target, publication, &parent, &claims);
         }
@@ -562,7 +562,7 @@ impl Service {
                     claims,
                     &staged,
                 )
-                .or_else(|error| self.defer_replacement_recovery(job, "rollback_settle", error));
+                .or_else(|error| self.defer_replacement_recovery(job, error));
         }
         let attempt = (|| {
             nw_domain::plans::validate_requirements(&job.plan)?;
@@ -603,7 +603,7 @@ impl Service {
         match attempt {
             Ok(Some(verified)) => {
                 if let Err(error) = verified.check() {
-                    return self.defer_replacement_recovery(job, "verify_check", error);
+                    return self.defer_replacement_recovery(job, error);
                 }
                 self.record_recovered_publication(
                     job,
@@ -622,17 +622,12 @@ impl Service {
                     Ok(())
                 })?;
             }
-            Err(error) => self.defer_replacement_recovery(job, "attempt", error)?,
+            Err(error) => self.defer_replacement_recovery(job, error)?,
         }
         Ok(())
     }
 
-    fn defer_replacement_recovery(
-        &self,
-        job: &Job,
-        #[cfg_attr(not(test), expect(unused_variables))] site: &'static str,
-        error: DomainError,
-    ) -> Result<()> {
+    fn defer_replacement_recovery(&self, job: &Job, error: DomainError) -> Result<()> {
         let retry = scheduler::recovery_retryable(&error);
         if retry && error.code != "PUBLICATION_BUSY" {
             return Err(error);
@@ -640,17 +635,13 @@ impl Service {
         tracing::warn!(job_id=%job.id, code=%error.code, "Replacement custody needs recovery");
         const CODE: &str = "REPLACEMENT_RECOVERY_REQUIRED";
         const MESSAGE: &str = "Replacement custody is retained; keep the output and its staging proof available for recovery";
-        #[cfg(not(test))]
-        let message = MESSAGE.to_owned();
-        #[cfg(test)]
-        let message = format!("{MESSAGE} [{site}:{}:{}]", error.code, error.message);
         if !job
             .error
             .as_ref()
-            .is_some_and(|error| error.code == CODE && error.message == message)
+            .is_some_and(|error| error.code == CODE && error.message == MESSAGE)
         {
             self.store.update_job(&job.id, |job| {
-                job.error = Some(DomainError::new(CODE, message));
+                job.error = Some(DomainError::new(CODE, MESSAGE));
                 Ok(())
             })?;
         }
