@@ -393,7 +393,7 @@ impl Engine {
             Ok(true) => Ok(Observation::Exercised),
             Ok(false) => Ok(Observation::Failed),
             Err(error)
-                if probe.nvidia_encoder().is_some()
+                if matches!(probe, VideoProbe::H264Nvenc | VideoProbe::HevcNvenc)
                     && error.code == "PROCESS_FAILED"
                     && is_missing_nvidia_driver(&error.message) =>
             {
