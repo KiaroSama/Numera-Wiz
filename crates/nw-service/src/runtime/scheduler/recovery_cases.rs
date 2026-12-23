@@ -297,7 +297,8 @@ mod reviewed_replacement {
         jobs.iter()
             .map(|(k, id)| {
                 let j = service.store.inspect_job(id).unwrap();
-                format!("{k}={:?}/{:?}", j.state, j.error.map(|e| e.code))
+                let err = j.error.map(|e| format!("{}:{}", e.code, e.message));
+                format!("{k}={:?}/{err:?}", j.state)
             })
             .collect::<Vec<_>>()
             .join(" ")
