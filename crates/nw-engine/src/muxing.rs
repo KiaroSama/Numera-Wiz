@@ -396,7 +396,30 @@ pub(super) fn verify_structure(plan: &Plan, actual: &MediaProbe) -> Result<()> {
                 .get("creation_time")
                 .map(String::as_str)
         };
-        verify_output_stream_tags(expected, observed, profile, primary_time)?;
+        let reencoded_ffv1_caption = input_slot == 0
+            && observed.index == 0
+            && plan.subtitle_burn.as_ref().is_some_and(|burn| {
+                burn.quality == nw_domain::subtitle_burn::Quality::LosslessFfv1
+            });
+        if reencoded_ffv1_caption
+            && observed
+                .tags
+                .get("encoder")
+                .is_some_and(|value| is_ffv1_lavc_encoder(value))
+        {
+            let mut normalized = observed.clone();
+            match expected.tags.get("encoder") {
+                Some(frozen) => {
+                    normalized.tags.insert("encoder".into(), frozen.clone());
+                }
+                None => {
+                    normalized.tags.remove("encoder");
+                }
+            }
+            verify_output_stream_tags(expected, &normalized, profile, primary_time)?;
+        } else {
+            verify_output_stream_tags(expected, observed, profile, primary_time)?;
+        }
     }
     if matches!(
         profile,
@@ -533,4 +556,18 @@ pub(super) fn verify_tags(
         }
     }
     Ok(())
+}
+
+pub(super) fn is_ffv1_lavc_encoder(value: &str) -> bool {
+    value == "Lavc ffv1"
+        || value
+            .strip_prefix("Lavc")
+            .and_then(|rest| rest.strip_suffix(" ffv1"))
+            .is_some_and(|ver| {
+                !ver.is_empty()
+                    && ver.split('.').count() == 3
+                    && ver
+                        .split('.')
+                        .all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()))
+            })
 }

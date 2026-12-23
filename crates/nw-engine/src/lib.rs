@@ -20,6 +20,7 @@ mod preservation;
 mod progress;
 mod publication;
 mod review;
+mod streamhash;
 #[cfg(all(windows, target_arch = "x86_64"))]
 mod strict_gpu;
 mod subrip_extract;
@@ -384,5 +385,16 @@ mod tag_tests {
             );
             assert!(stream(expected, actual).is_ok());
         }
+    }
+
+    #[test]
+    fn recognizes_only_ffv1_lavc_stream_encoder_tags() {
+        use crate::muxing::is_ffv1_lavc_encoder;
+        assert!(is_ffv1_lavc_encoder("Lavc ffv1"));
+        assert!(is_ffv1_lavc_encoder("Lavc63.24.101 ffv1"));
+        assert!(!is_ffv1_lavc_encoder("Lavc63.24.101 libx264"));
+        assert!(!is_ffv1_lavc_encoder("Lavc63.24 ffv1"));
+        assert!(!is_ffv1_lavc_encoder("MkVx"));
+        assert!(!is_ffv1_lavc_encoder(""));
     }
 }

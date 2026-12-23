@@ -23,24 +23,12 @@ fn unavailable() -> DomainError {
 }
 
 fn track_signatures(asset: &Asset, indices: &[u32], stdout: &[u8]) -> Result<Vec<AudioSignature>> {
-    let observations = std::str::from_utf8(stdout).map_err(|_| unavailable())?;
-    if observations.lines().count() != indices.len() {
-        return Err(unavailable());
-    }
-    observations
-        .lines()
+    let digests = crate::streamhash::parse_sha256_streams(stdout, indices.len(), 'a')
+        .ok_or_else(unavailable)?;
+    digests
+        .into_iter()
         .zip(indices)
-        .enumerate()
-        .map(|(output_index, (row, index))| {
-            let checksum = row
-                .strip_prefix(&format!("{output_index},a,SHA256="))
-                .filter(|value| {
-                    value.len() == 64
-                        && value.bytes().all(|byte| byte.is_ascii_hexdigit())
-                        && *value
-                            != "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
-                })
-                .ok_or_else(unavailable)?;
+        .map(|(checksum, index)| {
             let format = asset
                 .probe
                 .stream_details
@@ -86,7 +74,7 @@ fn track_signatures(asset: &Asset, indices: &[u32], stdout: &[u8]) -> Result<Vec
                 channels,
                 sample_rate,
                 channel_layout,
-                decoded_pcm_sha256: checksum.to_ascii_lowercase(),
+                decoded_pcm_sha256: checksum,
             })
         })
         .collect()
@@ -214,7 +202,7 @@ impl Engine {
             Path::new(&self.ffmpeg.path),
             &args,
             Duration::from_secs(45),
-            4096,
+            16 * 1024,
             input.file,
             cancel.clone(),
         )

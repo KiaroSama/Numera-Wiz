@@ -136,6 +136,15 @@ async fn picture(components: &Path, path: &Path, codec: &str) -> Vec<u8> {
     bytes
 }
 
+fn strip_derived_rate(row: &Value) -> Value {
+    let mut normalized = row.clone();
+    if let Some(map) = normalized.as_object_mut() {
+        map.remove("avg_frame_rate");
+        map.remove("bit_rate");
+    }
+    normalized
+}
+
 async fn assert_output(
     components: &Path,
     output: &Path,
@@ -148,7 +157,9 @@ async fn assert_output(
     let retained = original_probe["streams"].as_array().unwrap();
     let index = retained.len();
     assert_eq!(rows.len(), index + usize::from(cover.is_some()));
-    assert_eq!(&rows[..index], retained.as_slice());
+    let got: Vec<Value> = rows[..index].iter().map(strip_derived_rate).collect();
+    let want: Vec<Value> = retained.iter().map(strip_derived_rate).collect();
+    assert_eq!(got, want);
     assert_eq!(result["format"]["tags"], original_probe["format"]["tags"]);
     assert_eq!(result["chapters"], original_probe["chapters"]);
     let mut written = packets(components, output).await;

@@ -1,6 +1,7 @@
 //! Full packet reads use bounded record framing and per-stream incremental digests.
 mod codec;
 mod normalized_pcm;
+mod skip_samples;
 
 pub(super) use codec::verify_codec;
 use codec::{CodecChange, verify_codec_fields};
@@ -45,6 +46,7 @@ struct StreamDigest {
     first: Option<(Rational, bool)>,
     last_pts: Option<Rational>,
     last_end: Option<Rational>,
+    frame_duration: Option<Rational>,
     irregular_clock: bool,
     missing_presentation: bool,
     normalized_pcm: normalized_pcm::Clock,
@@ -167,18 +169,20 @@ impl Ledger {
             |time: Option<Rational>| time.map(|time| time.checked_add(shift)).transpose();
         let pts = shift_timestamp(pts)?;
         let dts = shift_timestamp(dts)?;
+        let stream = streams.entry(index).or_default();
+        let hash_duration =
+            skip_samples::canonical_duration(value, clock, duration, &mut stream.frame_duration);
         let record = canonical(json!([
             hash,
             size.to_string(),
             flags,
             pts,
             dts,
-            duration,
+            hash_duration,
             value.get("side_data_list")
         ]));
         let bytes =
             serde_json::to_vec(&record).map_err(|_| invalid("Packet digest encoding failed"))?;
-        let stream = streams.entry(index).or_default();
         if let Some(&layout) = normalized_pcm.get(&index) {
             stream.normalized_pcm.observe(
                 layout,

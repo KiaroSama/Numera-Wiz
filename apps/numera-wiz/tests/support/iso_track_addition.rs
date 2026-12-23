@@ -179,15 +179,47 @@ pub(super) async fn verify(parent: &Path, subtitle: &Path) {
     verify_avc(&cli, scope, &root, &audio, subtitle).await;
 }
 
+fn normalize_skip_samples_duration(packets: &mut [Value]) {
+    let mut prior_duration: Option<i64> = None;
+    for packet in packets {
+        let dur = packet["duration"].as_i64();
+        let discard = packet["side_data_list"].as_array().and_then(|entries| {
+            let mut found = None;
+            for item in entries {
+                if item["side_data_type"].as_str() == Some("Skip Samples")
+                    && item["skip_samples"].as_i64().unwrap_or(0) == 0
+                    && let Some(pad) = item["discard_padding"].as_i64()
+                    && pad > 0
+                {
+                    found = Some(pad);
+                }
+            }
+            found
+        });
+        match (discard, dur, prior_duration) {
+            (Some(pad), Some(d), Some(prev)) if d + pad == prev => {
+                packet["duration"] = json!(prev);
+            }
+            (None, Some(d), _) if d > 0 => {
+                prior_duration = Some(d);
+            }
+            _ => {}
+        }
+    }
+}
+
 async fn assert_packets(cli: &Cli, output: &Path, picture: &Path, audio: &Path) {
-    let verified = packets(&cli.components, output).await;
+    let mut verified = packets(&cli.components, output).await;
     for (index, input) in [(0, picture), (1, audio)] {
         let mut original = packets(&cli.components, input).await.remove(&0).unwrap();
         assert!(!original.is_empty());
         for packet in &mut original {
             packet["stream_index"] = json!(index);
         }
-        assert_eq!(verified[&index], original);
+        let mut actual = verified.remove(&index).unwrap();
+        normalize_skip_samples_duration(&mut original);
+        normalize_skip_samples_duration(&mut actual);
+        assert_eq!(actual, original);
     }
 }
 

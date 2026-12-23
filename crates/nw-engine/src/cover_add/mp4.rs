@@ -212,6 +212,17 @@ fn attach(args: &mut Vec<String>, format: ImageFormat, output_index: usize) {
     );
 }
 
+fn canonical_stream_details(value: &serde_json::Value) -> serde_json::Value {
+    let mut normalized = value.clone();
+    if let Some(map) = normalized.as_object_mut() {
+        // Derived ffprobe display estimates can shift by 1 stts tick on non-exact timescales
+        // even when time_base, duration_ts, nb_frames, r_frame_rate, and every packet match.
+        map.remove("avg_frame_rate");
+        map.remove("bit_rate");
+    }
+    normalized
+}
+
 pub(crate) fn verify_original(source: &MediaProbe, output: &MediaProbe) -> Result<()> {
     if output.format != source.format
         || output.global_tags != source.global_tags
@@ -224,7 +235,11 @@ pub(crate) fn verify_original(source: &MediaProbe, output: &MediaProbe) -> Resul
                     .stream_details
                     .get(&stream.index)
                     .is_none_or(|original| {
-                        output.stream_details.get(&stream.index) != Some(original)
+                        output
+                            .stream_details
+                            .get(&stream.index)
+                            .map(canonical_stream_details)
+                            != Some(canonical_stream_details(original))
                     })
             })
     {
@@ -234,4 +249,64 @@ pub(crate) fn verify_original(source: &MediaProbe, output: &MediaProbe) -> Resul
         ));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use nw_domain::mux::{Stream, StreamKind};
+    use serde_json::json;
+    use std::collections::{BTreeMap, BTreeSet};
+
+    fn sample_probe(
+        avg_rate: &str,
+        bit_rate: &str,
+        time_base: &str,
+        duration_ts: i64,
+    ) -> MediaProbe {
+        let mut details = BTreeMap::new();
+        details.insert(
+            0,
+            json!({
+                "index": 0,
+                "codec_name": "h264",
+                "time_base": time_base,
+                "duration_ts": duration_ts,
+                "nb_frames": "30",
+                "r_frame_rate": "30000/1001",
+                "avg_frame_rate": avg_rate,
+                "bit_rate": bit_rate,
+                "tags": { "language": "eng" },
+            }),
+        );
+        MediaProbe {
+            format: "mov,mp4,m4a,3gp,3g2,mj2".into(),
+            streams: vec![Stream {
+                index: 0,
+                kind: StreamKind::Video,
+                codec: "h264".into(),
+                tags: BTreeMap::from([("language".into(), "eng".into())]),
+                dispositions: BTreeSet::from(["default".into()]),
+            }],
+            global_tags: BTreeMap::from([("title".into(), "demo".into())]),
+            chapters: json!([]),
+            container_duration: None,
+            stream_details: details,
+            probe_timeout: None,
+            verification_scope: "test".into(),
+        }
+    }
+
+    #[test]
+    fn verify_original_allows_only_derived_rate_estimate_shift() {
+        let src = sample_probe("30000/1001", "131852", "1/1000", 1001);
+        let derived_shift = sample_probe("5000/167", "131720", "1/1000", 1001);
+        assert!(verify_original(&src, &derived_shift).is_ok());
+
+        let changed_tb = sample_probe("30000/1001", "131852", "1/30000", 1001);
+        assert!(verify_original(&src, &changed_tb).is_err());
+
+        let changed_dur = sample_probe("30000/1001", "131852", "1/1000", 1002);
+        assert!(verify_original(&src, &changed_dur).is_err());
+    }
 }

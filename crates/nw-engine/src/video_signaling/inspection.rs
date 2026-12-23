@@ -153,19 +153,16 @@ pub(super) async fn inspect_signal<T>(
             Path::new(&engine.ffmpeg.path),
             &args,
             deadline,
-            1024,
+            4096,
             decode_input,
             cancel.clone(),
         )
         .await,
     )?;
-    let digest = std::str::from_utf8(&result.stdout)
-        .ok()
-        .and_then(|text| text.trim().strip_prefix("0,v,SHA256="))
-        .filter(|text| text.len() == 64 && text.bytes().all(|byte| byte.is_ascii_hexdigit()))
-        .filter(|text| *text != "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855")
+    let digest = crate::streamhash::parse_sha256_streams(&result.stdout, 1, 'v')
+        .and_then(|mut hashes| hashes.pop())
         .ok_or_else(|| failed("Expected one non-empty native AVC decoded sample inventory"))?;
-    Ok((properties, digest.to_owned()))
+    Ok((properties, digest))
 }
 
 fn parse_range(bytes: &[u8]) -> Result<Range> {
