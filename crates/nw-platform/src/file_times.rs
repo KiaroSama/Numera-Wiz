@@ -178,9 +178,10 @@ mod tests {
             FileTimePlan::RequireReviewed { times } => times.clone(),
             _ => unreachable!(),
         };
-        let input = std::fs::canonicalize(root.path().join("source.bin")).unwrap();
+        let directory = std::fs::canonicalize(root.path()).unwrap();
+        let input = directory.join("source.bin");
         let identity = crate::files::identity(&input, &CancellationToken::new()).unwrap();
-        let staging = tempfile::NamedTempFile::new_in(root.path()).unwrap();
+        let staging = tempfile::NamedTempFile::new_in(&directory).unwrap();
         let (staging, actual, held) = crate::files::copy_into_staging_bound_held(
             &identity,
             &original.object_identity().unwrap(),
@@ -189,7 +190,6 @@ mod tests {
         )
         .unwrap();
         assert_eq!(actual.sha256, identity.sha256);
-        let directory = std::fs::canonicalize(root.path()).unwrap();
         let parent = crate::files::DirectoryStamp::capture_resolved(&directory).unwrap();
         let staging = crate::publication::RetainedStaging::new(staging).unwrap();
         let cancel = CancellationToken::new();

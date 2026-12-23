@@ -288,6 +288,40 @@ jobs:
             Write-Warning 'ffmpeg is not preinstalled on this Windows runner; FFmpeg-dependent integration tests are skipped in --lib --bins.'
           }
 
+      - name: Prepare schema validator and process custody fixtures
+        shell: pwsh
+        env:
+          TARGET_TRIPLE: ${{ matrix.target }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $lockSha = (Get-FileHash -Path 'xtask/schema-validator/Cargo.lock' -Algorithm SHA256).Hash.ToLowerInvariant()
+          $evidenceDir = Join-Path $env:RUNNER_TEMP 'schema-validator-evidence'
+          New-Item -ItemType Directory -Path $evidenceDir -Force | Out-Null
+          $exeName = if ($IsWindows) { 'nw-schema-validator.exe' } else { 'nw-schema-validator' }
+          $exePath = Join-Path (Get-Location).Path "target/schema-validator/debug/$exeName"
+          $env:NW_SCHEMA_VALIDATOR_REQUIRED = '1'
+          $env:NW_SCHEMA_VALIDATOR_SOURCE = $env:NW_SOURCE_SHA
+          $env:NW_SCHEMA_VALIDATOR_TARGET = $env:TARGET_TRIPLE
+          $env:NW_SCHEMA_VALIDATOR_LOCK_SHA256 = $lockSha
+          $env:NW_SCHEMA_VALIDATOR_EVIDENCE_DIR = $evidenceDir
+          $env:NW_SCHEMA_VALIDATOR_EXE = $exePath
+          cargo build --locked --manifest-path xtask/schema-validator/Cargo.toml --target-dir target/schema-validator
+          if ($LASTEXITCODE -ne 0) { throw 'Failed to build nw-schema-validator.' }
+          @(
+            "NW_SCHEMA_VALIDATOR_REQUIRED=1"
+            "NW_SCHEMA_VALIDATOR_SOURCE=$env:NW_SOURCE_SHA"
+            "NW_SCHEMA_VALIDATOR_TARGET=$env:TARGET_TRIPLE"
+            "NW_SCHEMA_VALIDATOR_LOCK_SHA256=$lockSha"
+            "NW_SCHEMA_VALIDATOR_EVIDENCE_DIR=$evidenceDir"
+            "NW_SCHEMA_VALIDATOR_EXE=$exePath"
+          ) | Out-File $env:GITHUB_ENV -Encoding utf8 -Append
+          if ($IsWindows) {
+            cargo build --locked -p nw-platform --bin nw-process-fixture
+            if ($LASTEXITCODE -ne 0) { throw 'Failed to build nw-process-fixture.' }
+            $fixturePath = Join-Path (Get-Location).Path 'target\debug\nw-process-fixture.exe'
+            "NW_WDDM_CUSTODY_FIXTURE=$fixturePath" | Out-File $env:GITHUB_ENV -Encoding utf8 -Append
+          }
+
       - name: Run workspace unit and binary tests
         shell: pwsh
         env:
@@ -343,6 +377,27 @@ jobs:
             libxcb-xfixes0-dev libxkbcommon-dev libwayland-dev libegl1-mesa-dev libgl1-mesa-dev
           ffmpeg -version
           ffprobe -version
+
+      - name: Prepare schema validator for coverage suite
+        shell: bash
+        run: |
+          set -euo pipefail
+          lock_sha="$(sha256sum xtask/schema-validator/Cargo.lock | cut -d' ' -f1)"
+          evidence_dir="$RUNNER_TEMP/schema-validator-evidence"
+          mkdir -p "$evidence_dir"
+          exe_path="$GITHUB_WORKSPACE/target/schema-validator/debug/nw-schema-validator"
+          NW_SCHEMA_VALIDATOR_SOURCE="$NW_SOURCE_SHA" \
+          NW_SCHEMA_VALIDATOR_TARGET="x86_64-unknown-linux-gnu" \
+          NW_SCHEMA_VALIDATOR_LOCK_SHA256="$lock_sha" \
+            cargo build --locked --manifest-path xtask/schema-validator/Cargo.toml --target-dir target/schema-validator
+          {
+            printf 'NW_SCHEMA_VALIDATOR_REQUIRED=1\n'
+            printf 'NW_SCHEMA_VALIDATOR_SOURCE=%s\n' "$NW_SOURCE_SHA"
+            printf 'NW_SCHEMA_VALIDATOR_TARGET=x86_64-unknown-linux-gnu\n'
+            printf 'NW_SCHEMA_VALIDATOR_LOCK_SHA256=%s\n' "$lock_sha"
+            printf 'NW_SCHEMA_VALIDATOR_EVIDENCE_DIR=%s\n' "$evidence_dir"
+            printf 'NW_SCHEMA_VALIDATOR_EXE=%s\n' "$exe_path"
+          } >> "$GITHUB_ENV"
 
       - name: Measure owned Rust line coverage and verify >85% gate
         id: measure

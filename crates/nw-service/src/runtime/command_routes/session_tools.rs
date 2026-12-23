@@ -288,6 +288,9 @@ impl Service {
                     value(&profile)?,
                     &[(key, value(&profile)?)],
                 )?;
+                if let Some(mutation_guard) = guard.as_ref() {
+                    self.advance_program_project_generation(mutation_guard)?;
+                }
                 drop(generation);
                 if let Err(error) = self.cancel_revoked() {
                     tracing::error!(target: crate::runtime::LOG_TARGET, code=%error.code,"Accepted policy change retained; active authority checks will fail closed");

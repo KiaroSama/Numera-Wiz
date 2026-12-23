@@ -165,6 +165,10 @@ impl ClipReader<'_> {
         let mut announced = vec![tool.path.clone()];
         announced.extend_from_slice(arguments);
         (self.observer)(ExecutionEvent::Prepared(announced)).await?;
+        #[cfg_attr(
+            not(all(windows, target_arch = "x86_64")),
+            expect(clippy::infallible_destructuring_match)
+        )]
         let stamp = match input {
             Readback::Held(stamp) => stamp,
             #[cfg(all(windows, target_arch = "x86_64"))]

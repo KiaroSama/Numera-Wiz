@@ -4,7 +4,10 @@ use super::{mutate, preflight_fixture};
 
 mod batch_source;
 mod cancellation;
+mod component_paths;
 mod plan_inspect;
+
+pub(super) use component_paths::broad_owner_authority_cannot_publish_media_into_component_namespaces;
 
 pub(super) async fn selection_report_requires_current_asset_and_path_rights_and_rejects_mixed_disclosure()
  {
@@ -270,8 +273,17 @@ pub(super) async fn delegated_metadata_read_hides_native_paths_and_does_not_gran
         tags: [("title".into(), "PRIVATE-SOURCE-STREAM".into())].into(),
         dispositions: Default::default(),
     };
+    let make_obj = |id: &str| nw_domain::records::NativeObjectIdentity {
+        schema_version: 1,
+        kind: nw_domain::records::NativeObjectKind::UnixDeviceInode,
+        volume: "1".into(),
+        object: id.into(),
+        created_ns: None,
+    };
+    let primary_object = make_obj("100");
+    let secondary_object = make_obj("200");
     let asset = Asset {
-        source_object: None,
+        source_object: Some(primary_object.clone()),
         id: "private-asset".into(),
         creator: owner.principal.clone(),
         display_name: "source.mkv".into(),
@@ -289,11 +301,13 @@ pub(super) async fn delegated_metadata_read_hides_native_paths_and_does_not_gran
     };
     let secondary_id = "secondary-asset";
     let mut secondary = asset.clone();
+    secondary.source_object = Some(secondary_object);
     secondary.id = secondary_id.into();
     secondary.creator = reader.principal.clone();
     secondary.identity.path = files::path_text(&secondary_path).unwrap();
     let duration = Rational::new(1, 1).unwrap();
-    let plan = Plan {
+    let output = files::path_text(&primary_dir.join("export.mkv")).unwrap();
+    let mut plan = Plan {
         cover_add: None,
         cover_edit: None,
         video_signaling: None,
@@ -317,18 +331,26 @@ pub(super) async fn delegated_metadata_read_hides_native_paths_and_does_not_gran
         added_tracks: Vec::new(),
         execution_limits: None,
         file_times: None,
-        schema_version: 1,
-        required_rights: None,
-        creation_audit: None,
+        schema_version: 2,
+        required_rights: Some({
+            let mut rights =
+                nw_domain::plans::RequiredRights::native(identity.clone(), output.clone());
+            rights.source_read.object = Some(primary_object);
+            rights
+        }),
+        creation_audit: Some(nw_domain::plans::CreationAudit {
+            principal: owner.principal.clone(),
+            policy_revision: 0,
+        }),
         id: "private-plan".into(),
         creator: owner.principal.clone(),
-        hash: "synthetic-not-executable".into(),
+        hash: String::new(),
         source: asset,
-        output: files::path_text(&primary_dir.join("export.mkv")).unwrap(),
+        output,
         ffmpeg: component.clone(),
         ffprobe: component,
         resolution: CleanResolution {
-            action: CleanAction::CopyUnchanged,
+            action: CleanAction::Remux,
             streams: vec![stream],
             outcomes: vec![StreamOutcome {
                 source_index: 0,
@@ -337,7 +359,10 @@ pub(super) async fn delegated_metadata_read_hides_native_paths_and_does_not_gran
             }],
             reasons: vec!["PRIVATE-SOURCE-REASON".into()],
             warnings: vec!["PRIVATE-SOURCE-WARNING".into()],
-            preservation: Preservation::default(),
+            preservation: Preservation {
+                chapters: false,
+                ..Preservation::default()
+            },
             metadata_patch: None,
             chapter_import: None,
         },
@@ -346,6 +371,7 @@ pub(super) async fn delegated_metadata_read_hides_native_paths_and_does_not_gran
         expires_at: "2".into(),
         verification_scope: "Synthetic metadata view".into(),
     };
+    plan.hash = nw_domain::plans::digest(&plan).unwrap();
     let job = Job {
         native_nvidia_closure: None,
         remux_progress: None,
@@ -474,12 +500,13 @@ pub(super) async fn delegated_metadata_read_hides_native_paths_and_does_not_gran
         if own_source {
             stored_plan.source.creator = reader.principal.clone();
         }
+        stored_plan.hash = nw_domain::plans::digest(&stored_plan).unwrap();
         service
             .store
             .put("plan/private-plan", &stored_plan)
             .unwrap();
         let mut stored_job = job.clone();
-        stored_job.plan = stored_plan;
+        stored_job.plan = stored_plan.clone();
         service
             .store
             .put(&format!("job/{}", job.id), &stored_job)
@@ -500,7 +527,7 @@ pub(super) async fn delegated_metadata_read_hides_native_paths_and_does_not_gran
         let direct = direct.result.unwrap();
         let nested = nested.result.unwrap();
         assert_eq!(nested["plan"], direct);
-        assert_eq!(direct["hash"], plan.hash);
+        assert_eq!(direct["hash"], stored_plan.hash);
         assert_eq!(direct["effective_actions"], json!(["read"]));
         if read_source_root && own_source {
             assert_eq!(direct["source"]["id"], plan.source.id);
@@ -752,40 +779,4 @@ pub(super) async fn staging_and_proof_namespaces_are_not_general_media_paths() {
             .path(&owner, &root.path().join("ordinary-output.mkv"), true)
             .is_ok()
     );
-}
-
-pub(super) async fn broad_owner_authority_cannot_publish_media_into_component_namespaces() {
-    let root = tempfile::tempdir().unwrap();
-    let programs = root.path().join("programs");
-    std::fs::create_dir(&programs).unwrap();
-    let a = programs.join("ffmpeg");
-    let b = programs.join("ffprobe");
-    std::fs::write(&a, b"unexecuted path-policy fixture").unwrap();
-    std::fs::write(&b, b"unexecuted path-policy fixture").unwrap();
-    let service = Service::open(root.path().join("data"), Some((a, b)))
-        .await
-        .unwrap();
-    assert_eq!(
-        service
-            .path(
-                &service.owner(),
-                &programs.join("untrusted-output.mkv"),
-                true
-            )
-            .unwrap_err()
-            .code,
-        "PATH_DENIED"
-    );
-    assert!(
-        service
-            .path(
-                &service.owner(),
-                &std::fs::canonicalize(root.path().join("data/exports"))
-                    .unwrap()
-                    .join("allowed.mkv"),
-                true
-            )
-            .is_ok()
-    );
-    assert!(!programs.join("untrusted-output.mkv").exists());
 }
