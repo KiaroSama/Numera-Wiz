@@ -55,20 +55,20 @@ with an accepted key cause `IDEMPOTENCY_CONFLICT`.
 For routine agent work, always specify the configured operating profile:
 
 ```text
-numera-wiz --data-dir DATA --access-profile operator commands list
-numera-wiz --data-dir DATA --access-profile operator commands schema streams.clean
-numera-wiz --data-dir DATA --access-profile operator media probe INPUT
-numera-wiz --data-dir DATA --access-profile operator access replay-scope create --json
-numera-wiz --data-dir DATA --access-profile operator assets register INPUT --replay-scope SCOPE --idempotency-key register-1
-numera-wiz --data-dir DATA --access-profile operator streams report --asset ASSET --intent-file INTENT.json
-numera-wiz --data-dir DATA --access-profile operator streams clean --asset ASSET --out NEW_OUTPUT --intent-file INTENT.json
-numera-wiz --data-dir DATA --access-profile operator plans inspect PLAN
-numera-wiz --data-dir DATA --access-profile operator jobs submit --plan PLAN --plan-hash HASH --replay-scope SCOPE --idempotency-key submit-1
-numera-wiz --data-dir DATA --access-profile operator jobs inspect JOB
-numera-wiz --data-dir DATA --access-profile operator jobs wait JOB --timeout-seconds 1800
-numera-wiz --data-dir DATA --access-profile operator artifacts manifest --artifact-id ARTIFACT
-numera-wiz --data-dir DATA --access-profile operator artifacts save --artifact-id ARTIFACT --expected-sha256 SHA --out ABSOLUTE_NEW_FILE
-numera-wiz --data-dir DATA --access-profile operator jobs cancel JOB --replay-scope SCOPE --idempotency-key cancel-1
+Numera-Wiz-cli --data-dir DATA --access-profile operator commands list
+Numera-Wiz-cli --data-dir DATA --access-profile operator commands schema streams.clean
+Numera-Wiz-cli --data-dir DATA --access-profile operator media probe INPUT
+Numera-Wiz-cli --data-dir DATA --access-profile operator access replay-scope create --json
+Numera-Wiz-cli --data-dir DATA --access-profile operator assets register INPUT --replay-scope SCOPE --idempotency-key register-1
+Numera-Wiz-cli --data-dir DATA --access-profile operator streams report --asset ASSET --intent-file INTENT.json
+Numera-Wiz-cli --data-dir DATA --access-profile operator streams clean --asset ASSET --out NEW_OUTPUT --intent-file INTENT.json
+Numera-Wiz-cli --data-dir DATA --access-profile operator plans inspect PLAN
+Numera-Wiz-cli --data-dir DATA --access-profile operator jobs submit --plan PLAN --plan-hash HASH --replay-scope SCOPE --idempotency-key submit-1
+Numera-Wiz-cli --data-dir DATA --access-profile operator jobs inspect JOB
+Numera-Wiz-cli --data-dir DATA --access-profile operator jobs wait JOB --timeout-seconds 1800
+Numera-Wiz-cli --data-dir DATA --access-profile operator artifacts manifest --artifact-id ARTIFACT
+Numera-Wiz-cli --data-dir DATA --access-profile operator artifacts save --artifact-id ARTIFACT --expected-sha256 SHA --out ABSOLUTE_NEW_FILE
+Numera-Wiz-cli --data-dir DATA --access-profile operator jobs cancel JOB --replay-scope SCOPE --idempotency-key cancel-1
 ```
 
 These are individual argument-vector examples, not a shell script. Quote native

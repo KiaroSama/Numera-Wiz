@@ -91,7 +91,7 @@ impl Bridge {
         }
     }
 }
-fn tool(name: &str) -> Option<Tool> {
+pub(crate) fn tool(name: &str) -> Option<Tool> {
     if !ACTIVE_COMMANDS.contains(&name) {
         return None;
     }

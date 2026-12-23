@@ -4,6 +4,19 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
+
+[lib]
+name = "numera_wiz"
+path = "src/lib.rs"
+
+[[bin]]
+name = "Numera-Wiz"
+path = "src/main.rs"
+
+[[bin]]
+name = "Numera-Wiz-cli"
+path = "src/bin/cli.rs"
+
 [lints]
 workspace = true
 [features]

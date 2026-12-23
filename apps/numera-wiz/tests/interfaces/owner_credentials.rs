@@ -8,7 +8,7 @@ pub(super) async fn native_owner_credential_files(
     tokio::time::timeout(std::time::Duration::from_secs(40), async {
         use serde_json::json;
         use sha2::{Digest, Sha256};
-        let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_numera-wiz"));
+        let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_Numera-Wiz"));
         command
             .arg("--data-dir")
             .arg(root)
@@ -183,7 +183,7 @@ pub(super) async fn native_owner_mcp_query(
     params: serde_json::Value,
 ) -> serde_json::Value {
     tokio::time::timeout(std::time::Duration::from_secs(40), async {
-        let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_numera-wiz"));
+        let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_Numera-Wiz"));
         command
             .arg("--data-dir")
             .arg(root)
@@ -235,7 +235,7 @@ pub(super) async fn reject_ambiguous_owner_bridge() {
     ] {
         let temporary = tempfile::tempdir().unwrap();
         let root = temporary.path().join("must-not-bootstrap");
-        let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_numera-wiz"));
+        let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_Numera-Wiz"));
         command
             .arg("--data-dir")
             .arg(&root)

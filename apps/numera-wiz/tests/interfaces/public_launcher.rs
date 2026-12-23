@@ -14,7 +14,7 @@ use std::{
 use tokio::process::{Child, Command};
 
 fn launcher(root: &Path, port: u16, delivery: &Path) -> Command {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_numera-wiz"));
+    let mut command = Command::new(env!("CARGO_BIN_EXE_Numera-Wiz"));
     command
         .arg("--data-dir")
         .arg(root)
@@ -358,7 +358,7 @@ pub(super) async fn exercise() {
     second_closed.expect("Second public launcher cleanup failed");
     wait_for_idle_owner_unlock(root).await;
     observation["owner_drained_within_35_seconds"] = json!(true);
-    let executable = Path::new(env!("CARGO_BIN_EXE_numera-wiz"));
+    let executable = Path::new(env!("CARGO_BIN_EXE_Numera-Wiz"));
     let identity =
         nw_platform::files::identity(executable, &tokio_util::sync::CancellationToken::new())
             .expect("Launcher fixture executable identity was unavailable");

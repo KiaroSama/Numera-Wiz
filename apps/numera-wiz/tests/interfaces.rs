@@ -45,7 +45,7 @@ fn cli_stdout_is_canonical_json_and_index_zero_survives() {
     let request_path =
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/clean-resolve.json");
     let data = tempfile::tempdir().unwrap();
-    let packaged = data.path().join("Numera Wiz.app/Contents/MacOS/numera-wiz");
+    let packaged = data.path().join("Numera Wiz.app/Contents/MacOS/Numera-Wiz");
     let home = data.path().join("User فضای آزمایش");
     assert_eq!(
         install_root::default_data_directory(&packaged, true, || Some(home.clone())).unwrap(),
@@ -57,7 +57,7 @@ fn cli_stdout_is_canonical_json_and_index_zero_survives() {
             .code,
         "DATA_ROOT_UNAVAILABLE"
     );
-    let standalone = data.path().join("numera-wiz");
+    let standalone = data.path().join("Numera-Wiz");
     assert_eq!(
         install_root::default_data_directory(&standalone, true, || {
             panic!("Standalone root needs no home lookup")
@@ -75,7 +75,7 @@ fn cli_stdout_is_canonical_json_and_index_zero_survives() {
     let setup_root = data.path().join("Agent state مسیر");
     let setup_components = data.path().join("Media components پوشه");
     let configure = |client: &str| {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_numera-wiz"));
+        let mut command = Command::new(env!("CARGO_BIN_EXE_Numera-Wiz"));
         command
             .arg("--data-dir")
             .arg(&setup_root)
@@ -147,7 +147,7 @@ fn cli_stdout_is_canonical_json_and_index_zero_survives() {
     assert_eq!(std::fs::read_to_string(path).unwrap(), existing);
     assert!(!setup_root.exists());
     let _logs = retain_owner_logs(data.path(), "cli");
-    let output = Command::new(env!("CARGO_BIN_EXE_numera-wiz"))
+    let output = Command::new(env!("CARGO_BIN_EXE_Numera-Wiz"))
         .arg("--data-dir")
         .arg(data.path())
         .args(["request", "--file"])
@@ -171,7 +171,7 @@ fn cli_stdout_is_canonical_json_and_index_zero_survives() {
         vec![0, 1, 3]
     );
     assert!(String::from_utf8_lossy(&output.stderr).contains("[INFO]"));
-    let doctor = Command::new(env!("CARGO_BIN_EXE_numera-wiz"))
+    let doctor = Command::new(env!("CARGO_BIN_EXE_Numera-Wiz"))
         .arg("--data-dir")
         .arg(data.path())
         .arg("doctor")
@@ -189,7 +189,7 @@ fn cli_stdout_is_canonical_json_and_index_zero_survives() {
 #[tokio::test]
 async fn official_stdio_discovery_is_clean_and_does_not_inherit_owner() {
     let _case = OWNER_CASE.lock().await;
-    let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_numera-wiz"));
+    let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_Numera-Wiz"));
     let data = tempfile::tempdir().unwrap();
     let _logs = retain_owner_logs(data.path(), "discovery");
     command.arg("--data-dir").arg(data.path()).arg("bridge");
@@ -312,7 +312,7 @@ async fn official_stdio_reconnects_after_idle_without_changing_its_principal() {
         let data = tempfile::tempdir().unwrap();
         initialize_legacy_owner_fixture(data.path());
         let _logs = retain_owner_logs(data.path(), "reattach");
-        let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_numera-wiz"));
+        let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_Numera-Wiz"));
         command.arg("--data-dir").arg(data.path()).arg("bridge");
         let client = ().serve(TokioChildProcess::new(command).unwrap()).await.unwrap();
         macro_rules! scope {
@@ -357,7 +357,7 @@ async fn official_stdio_reconnects_after_idle_without_changing_its_principal() {
         assert_eq!(denied["structuredContent"]["ok"], false);
         assert_eq!(denied["structuredContent"]["request_id"], "original-bridge-principal-guard");
         assert_eq!(denied["structuredContent"]["error"]["code"], "PRINCIPAL_CHANGED");
-        let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_numera-wiz"));
+        let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_Numera-Wiz"));
         command.arg("--data-dir").arg(data.path()).arg("bridge");
         let fresh = ().serve(TokioChildProcess::new(command).unwrap()).await.unwrap();
         let selected = scope!(fresh);
@@ -383,7 +383,7 @@ async fn concurrent_native_frontends_boot_one_owner_for_the_same_root() {
             children.spawn(async move {
                 tokio::time::timeout(
                     std::time::Duration::from_secs(45),
-                    tokio::process::Command::new(env!("CARGO_BIN_EXE_numera-wiz"))
+                    tokio::process::Command::new(env!("CARGO_BIN_EXE_Numera-Wiz"))
                         .arg("--data-dir")
                         .arg(root)
                         .arg("commands")

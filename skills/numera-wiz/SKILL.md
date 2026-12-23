@@ -1,18 +1,27 @@
 ---
 name: numera-wiz
-description: Pure Rust + FFmpeg media editor and utility suite with Studio UI, FFmWiz F01-F15 workflows, MuxCls stream cleanup, NLE timeline and effects, CLI, and MCP bridge (stdio and Streamable HTTP on port 1578).
+description: Pure Rust + FFmpeg media editor and utility suite with 100% parity across Numera-Wiz (Desktop GUI + Web WASM), Numera-Wiz-cli (dedicated agent CLI), and MCP bridge (stdio and Streamable HTTP on port 1578).
 license: GPL-3.0-or-later
-compatibility: Requires a Numera Wiz v1.0.0 executable on the same machine. MCP use requires a client that can launch local stdio servers or connect to the loopback Streamable HTTP bridge on port 1578.
+compatibility: Requires Numera-Wiz or Numera-Wiz-cli v1.0.0 on the same machine. MCP use requires a client that can launch local stdio servers or connect to the loopback Streamable HTTP bridge on port 1578.
 metadata:
   version: "1.0.0"
 ---
 
 # Numera Wiz
 
-Use the installed Numera Wiz v1.0.0 executable. The Studio UI (desktop and
-browser WASM), the CLI, and MCP (`bridge` over stdio or loopback Streamable
-HTTP on port `1578`) share the same Pure Rust command registry and owner checks.
-FFmpeg and ffprobe handle supported media operations.
+Use the installed Numera Wiz v1.0.0 executable. Prefer **`Numera-Wiz-cli`**
+(`Numera-Wiz-cli.exe` on Windows) for headless agent CLI commands and MCP
+connections; it never opens a GUI window and prints help when called with no
+subcommand. The main **`Numera-Wiz`** binary (`Numera-Wiz.exe` on Windows)
+provides the Desktop Studio GUI, embedded offline Web WASM UI
+(`Numera-Wiz serve`), and the identical CLI and MCP command set.
+
+All four surfaces — Desktop GUI, Web WASM, `Numera-Wiz-cli`, and MCP (`bridge`
+over stdio or loopback Streamable HTTP on port `1578`) — stay permanently at
+100% parity through the shared `ACTIVE_COMMANDS` registry (see
+[ADR-0001](../../docs/adr/0001-surface-parity-gui-web-cli-mcp.md)). Every
+GUI/Web feature is reachable via both `Numera-Wiz-cli` and MCP. FFmpeg and
+ffprobe handle supported media operations.
 
 For platform-targeted editing recipes (probe -> dry-run plan -> review
 effective FFmpeg command -> execute -> verify output) and export templates, pair
@@ -47,36 +56,62 @@ this skill with `numera-wiz-ffmpeg`.
   split, move, enable/disable/toggle, through-edit joins, subsequence copy,
   marker and gap navigation, source/timeline frame preview, RGB and solid-alpha
   Curves, Minimax morphology, and mixed FFV1/PCM renders.
-- **CLI & MCP bridge:** Identical registry over `numera-wiz` CLI, MCP stdio
-  (`numera-wiz --access-profile agent bridge --transport stdio`), and loopback
-  Streamable HTTP (`http://127.0.0.1:1578/mcp` with a file-delivered bearer
-  token; no SSE endpoint or public bind).
+- **CLI & MCP bridge:** Identical registry over `Numera-Wiz-cli` (and
+  `Numera-Wiz`), MCP stdio
+  (`Numera-Wiz-cli --access-profile agent bridge --transport stdio`), and
+  loopback Streamable HTTP (`http://127.0.0.1:1578/mcp` with a file-delivered
+  bearer token; no SSE endpoint or public bind).
 
 Always inspect the live registry (`commands.list` / `commands.schema`) for the
 installed binary and active profile before calling any operation.
+
+## Direct CLI Quick Reference for Agents (`Numera-Wiz-cli`)
+
+Every GUI and Web WASM feature is exposed directly by `Numera-Wiz-cli`
+(`Numera-Wiz-cli.exe` on Windows) and identically by MCP. Pass `--data-dir
+"/absolute/numera-data"` and `--access-profile PROFILE` (default `agent` for
+discovery; named operator profile for media work). Add `--help` to any command
+group for exact flags.
+
+| Task | Direct CLI command |
+| --- | --- |
+| Environment check | `Numera-Wiz-cli doctor` |
+| Generate MCP config | `Numera-Wiz-cli agents setup --client claude|codex|cursor|generic` |
+| Discovery | `Numera-Wiz-cli commands list`, `Numera-Wiz-cli commands schema <id>` |
+| Probe media | `Numera-Wiz-cli media probe <input>` |
+| Analyze media | `Numera-Wiz-cli media analyze-volume|analyze-loudness|analyze-stream|analyze-scenes ...` |
+| Dry-run job plan | `Numera-Wiz-cli jobs plan --asset <id> --file <spec.json>` |
+| Submit & wait | `Numera-Wiz-cli jobs submit --plan <id> --plan-hash <sha> --replay-scope <scope> --idempotency-key <key>`, `Numera-Wiz-cli jobs wait <job_id>` |
+| Save verified output | `Numera-Wiz-cli artifacts save --artifact-id <id> --expected-sha256 <sha> --out <new_path>` |
+| Stream cleanup | `Numera-Wiz-cli streams clean --asset <id> --out <new_path> --intent-file <intent.json>` |
+| NLE timeline | `Numera-Wiz-cli projects ...`, `sequences ...`, `timeline ...`, `clips ...`, `tracks ...`, `markers ...` |
+| Canonical JSON | `Numera-Wiz-cli request --file <request.json>` (or stdin, up to 1 MiB) |
+
+Use `Numera-Wiz-cli --access-profile agent bridge --transport stdio` when
+connecting an MCP client. Run `Numera-Wiz-cli` with no arguments to print help.
 
 ## First session
 
 For an MCP client, check that the `numera-wiz` server is connected. Start with
 `commands.list` and inspect the schema for the command you need. The bundled
-server uses the discovery-only `agent` profile.
+server launches `Numera-Wiz-cli` with the discovery-only `agent` profile.
 
-If the user prefers the CLI, launch it with the same data directory and access
-profile the client uses. For a discovery-only check:
+If the user prefers the direct CLI, launch `Numera-Wiz-cli` with the same data
+directory and access profile the client uses. For a discovery-only check:
 
 ```text
-numera-wiz --version
-numera-wiz --data-dir "/absolute/numera-data" --access-profile agent commands list
-numera-wiz --data-dir "/absolute/numera-data" --access-profile agent commands schema media.probe
+Numera-Wiz-cli --version
+Numera-Wiz-cli --data-dir "/absolute/numera-data" --access-profile agent commands list
+Numera-Wiz-cli --data-dir "/absolute/numera-data" --access-profile agent commands schema media.probe
 ```
 
-On Windows use `numera-wiz.exe` and the user's actual state directory. If the
-client cannot resolve the executable in its PATH, see [Access setup](references/access.md)
-for generating a config with an absolute path. For optional loopback HTTP on
-port `1578`:
+On Windows use `Numera-Wiz-cli.exe` and the user's actual state directory. If
+the client cannot resolve the executable in its PATH, see
+[Access setup](references/access.md) for generating a config with an absolute
+path. For optional loopback HTTP on port `1578`:
 
 ```text
-numera-wiz --data-dir DATA --access-profile operator bridge --transport http --port 1578 --token-file NEW_PROTECTED_TOKEN_FILE
+Numera-Wiz-cli --data-dir DATA --access-profile operator bridge --transport http --port 1578 --token-file NEW_PROTECTED_TOKEN_FILE
 ```
 
 Start with discovery before proposing a media plan.

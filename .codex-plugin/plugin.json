@@ -1,7 +1,7 @@
 {
   "name": "numera-wiz",
   "version": "1.0.0",
-  "description": "Pure Rust + FFmpeg media editor and utility suite with FFmWiz F01-F15 workflows, MuxCls stream cleanup, NLE timeline and effects, CLI, and MCP bridge (stdio and Streamable HTTP on port 1578).",
+  "description": "Pure Rust + FFmpeg media suite with 100% parity across all four surfaces: Numera-Wiz (Desktop GUI + Web WASM), Numera-Wiz-cli (dedicated agent CLI + MCP on stdio and HTTP port 1578), FFmWiz F01-F15, MuxCls cleanup, and NLE editing.",
   "icon": "./assets/branding/numera-wiz.png",
   "author": {
     "name": "KiaroSama",
@@ -23,8 +23,8 @@
   "skills": "./skills/",
   "interface": {
     "displayName": "Numera Wiz",
-    "shortDescription": "Local Rust + FFmpeg media editing",
-    "longDescription": "Inspect local media, run FFmWiz F01-F15 workflows and MuxCls stream cleanup, edit NLE timelines and effects, review export plans, and retrieve verified output over CLI or MCP (stdio and Streamable HTTP on port 1578). Configure an operating profile for media access.",
+    "shortDescription": "Rust + FFmpeg suite (GUI, Web, CLI, MCP)",
+    "longDescription": "Inspect local media, run FFmWiz F01-F15 workflows and MuxCls stream cleanup, edit NLE timelines and effects, review export plans, and retrieve verified output with 100% parity across Numera-Wiz (Desktop GUI + Web WASM), Numera-Wiz-cli (dedicated agent CLI), and MCP (stdio and Streamable HTTP on port 1578). The default agent profile exposes discovery only.",
     "developerName": "KiaroSama",
     "category": "Productivity",
     "websiteURL": "https://github.com/KiaroSama/Numera-Wiz",

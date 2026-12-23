@@ -1,7 +1,7 @@
 {
   "name": "numera-wiz",
   "version": "1.0.0",
-  "description": "Pure Rust + FFmpeg media editor and utility suite with FFmWiz F01-F15 workflows, MuxCls stream cleanup, NLE timeline and effects, CLI, and MCP bridge (stdio and Streamable HTTP on port 1578).",
+  "description": "Pure Rust + FFmpeg media suite with 100% parity across all four surfaces: Numera-Wiz (Desktop GUI + Web WASM), Numera-Wiz-cli (dedicated agent CLI + MCP on stdio and HTTP port 1578), FFmWiz F01-F15, MuxCls cleanup, and NLE editing.",
   "icon": "./assets/branding/numera-wiz.png",
   "author": {
     "name": "KiaroSama",

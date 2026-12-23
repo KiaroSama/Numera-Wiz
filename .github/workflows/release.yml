@@ -20,8 +20,53 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  web:
+    name: Build Web WASM UI
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: '1.100.1'
+          targets: wasm32-unknown-unknown
+
+      - name: Cache Cargo dependencies
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/cache
+            ~/.cargo/registry/index
+            ~/.cargo/git/db
+          key: cargo-release-web-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: |
+            cargo-release-web-${{ runner.os }}-${{ runner.arch }}-
+
+      - name: Build standalone WASM Web UI bundle
+        shell: bash
+        env:
+          NW_SOURCE_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          cargo run --locked -p xtask -- build-web
+          test -f target/web-ui/index.html
+          test -f target/web-ui/manifest.json
+          jq -e --arg sha "$NW_SOURCE_SHA" '.source == $sha' target/web-ui/manifest.json >/dev/null
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: numera-wiz-web-ui
+          path: target/web-ui
+          if-no-files-found: error
+          retention-days: 30
+
   build:
     name: Build release (${{ matrix.platform }})
+    needs: [web]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     strategy:
@@ -121,7 +166,12 @@ jobs:
             $llvm | Out-File $env:GITHUB_PATH -Encoding utf8 -Append
           }
 
-      - name: Build, verify architecture/logo, and stage unsigned package
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: numera-wiz-web-ui
+          path: target/web-ui
+
+      - name: Build, verify architecture/logo, and stage unsigned binaries
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -129,98 +179,82 @@ jobs:
           if ($LASTEXITCODE -ne 0 -or $versionOutput -notcontains "host: $env:NATIVE_TARGET") {
             throw "Rust compiler host does not match $env:NATIVE_TARGET."
           }
-          cargo build --locked --release -p numera-wiz --features desktop --target $env:NATIVE_TARGET
-          if ($LASTEXITCODE -ne 0) { throw 'Locked release build failed.' }
-          $suffix = if ($IsWindows) { '.exe' } else { '' }
-          $binary = Join-Path $env:GITHUB_WORKSPACE "target/$env:NATIVE_TARGET/release/numera-wiz$suffix"
-          $bytes = [IO.File]::ReadAllBytes($binary)
+          $env:NW_EMBED_WEB_DIR = Join-Path $env:GITHUB_WORKSPACE 'target/web-ui'
+          cargo build --locked --release -p numera-wiz --bin Numera-Wiz --features desktop,embedded-web --target $env:NATIVE_TARGET
+          if ($LASTEXITCODE -ne 0) { throw 'Locked release build failed for Numera-Wiz.' }
+          cargo build --locked --release -p numera-wiz --bin Numera-Wiz-cli --target $env:NATIVE_TARGET
+          if ($LASTEXITCODE -ne 0) { throw 'Locked release build failed for Numera-Wiz-cli.' }
+
           $expectedMachine = [Convert]::ToUInt16($env:EXPECTED_MACHINE, 16)
-          if ($IsWindows) {
-            $peOff = [BitConverter]::ToInt32($bytes, 0x3C)
-            $machine = [BitConverter]::ToUInt16($bytes, $peOff + 4)
-            if ($machine -ne $expectedMachine) {
-              throw ("PE machine mismatch: got 0x{0:X4}, expected 0x{1:X4}" -f $machine, $expectedMachine)
-            }
-            $optOff = $peOff + 24
-            $optSize = [BitConverter]::ToUInt16($bytes, $peOff + 20)
-            $numSec = [BitConverter]::ToUInt16($bytes, $peOff + 6)
-            $secOff = $optOff + $optSize
-            $magic = [BitConverter]::ToUInt16($bytes, $optOff)
-            $ddOff = $optOff + $(if ($magic -eq 0x20B) { 112 } else { 96 })
-            $rsrcRva = [BitConverter]::ToUInt32($bytes, $ddOff + 16)
-            $rsrcSz = [BitConverter]::ToUInt32($bytes, $ddOff + 20)
-            if ($rsrcRva -eq 0 -or $rsrcSz -eq 0) { throw 'Missing PE .rsrc directory (logo icon).' }
-            $raw = -1
-            for ($i = 0; $i -lt $numSec; $i++) {
-              $o = $secOff + $i * 40
-              $vsz = [BitConverter]::ToUInt32($bytes, $o + 8)
-              $va = [BitConverter]::ToUInt32($bytes, $o + 12)
-              $rptr = [BitConverter]::ToUInt32($bytes, $o + 20)
-              if ($rsrcRva -ge $va -and $rsrcRva -lt ($va + [Math]::Max($vsz, [BitConverter]::ToUInt32($bytes, $o + 16)))) {
-                $raw = $rptr + ($rsrcRva - $va)
-                break
+          function Assert-Binary([string]$Path, [string]$Label) {
+            $bytes = [IO.File]::ReadAllBytes($Path)
+            if ($IsWindows) {
+              $peOff = [BitConverter]::ToInt32($bytes, 0x3C)
+              $machine = [BitConverter]::ToUInt16($bytes, $peOff + 4)
+              if ($machine -ne $expectedMachine) {
+                throw ("PE machine mismatch for {0}: got 0x{1:X4}, expected 0x{2:X4}" -f $Label, $machine, $expectedMachine)
               }
+              $optOff = $peOff + 24
+              $optSize = [BitConverter]::ToUInt16($bytes, $peOff + 20)
+              $numSec = [BitConverter]::ToUInt16($bytes, $peOff + 6)
+              $secOff = $optOff + $optSize
+              $magic = [BitConverter]::ToUInt16($bytes, $optOff)
+              $ddOff = $optOff + $(if ($magic -eq 0x20B) { 112 } else { 96 })
+              $rsrcRva = [BitConverter]::ToUInt32($bytes, $ddOff + 16)
+              $rsrcSz = [BitConverter]::ToUInt32($bytes, $ddOff + 20)
+              if ($rsrcRva -eq 0 -or $rsrcSz -eq 0) { throw "Missing PE .rsrc directory (logo icon) in $Label." }
+              $raw = -1
+              for ($i = 0; $i -lt $numSec; $i++) {
+                $o = $secOff + $i * 40
+                $vsz = [BitConverter]::ToUInt32($bytes, $o + 8)
+                $va = [BitConverter]::ToUInt32($bytes, $o + 12)
+                $rptr = [BitConverter]::ToUInt32($bytes, $o + 20)
+                if ($rsrcRva -ge $va -and $rsrcRva -lt ($va + [Math]::Max($vsz, [BitConverter]::ToUInt32($bytes, $o + 16)))) {
+                  $raw = $rptr + ($rsrcRva - $va)
+                  break
+                }
+              }
+              if ($raw -lt 0) { throw "Cannot locate PE .rsrc section in $Label." }
+              $cnt = [BitConverter]::ToUInt16($bytes, $raw + 12) + [BitConverter]::ToUInt16($bytes, $raw + 14)
+              $types = @(for ($i = 0; $i -lt $cnt; $i++) { [BitConverter]::ToUInt32($bytes, $raw + 16 + $i * 8) })
+              if (($types -notcontains 3) -or ($types -notcontains 14)) {
+                throw "Missing RT_ICON(3) or RT_GROUP_ICON(14) in PE resources for ${Label}: $($types -join ',')"
+              }
+              Write-Host "Verified $Label PE machine 0x$($machine.ToString('X4')) and embedded icon resources."
+            } else {
+              if ($bytes[0] -ne 0x7F -or $bytes[1] -ne 0x45 -or $bytes[2] -ne 0x4C -or $bytes[3] -ne 0x46) {
+                throw "$Label is not an ELF binary."
+              }
+              $machine = [BitConverter]::ToUInt16($bytes, 18)
+              if ($machine -ne $expectedMachine) {
+                throw ("ELF e_machine mismatch for {0}: got 0x{1:X2}, expected 0x{2:X2}" -f $Label, $machine, $expectedMachine)
+              }
+              Write-Host "Verified $Label ELF e_machine 0x$($machine.ToString('X2'))."
             }
-            if ($raw -lt 0) { throw 'Cannot locate PE .rsrc section.' }
-            $cnt = [BitConverter]::ToUInt16($bytes, $raw + 12) + [BitConverter]::ToUInt16($bytes, $raw + 14)
-            $types = @(for ($i = 0; $i -lt $cnt; $i++) { [BitConverter]::ToUInt32($bytes, $raw + 16 + $i * 8) })
-            if (($types -notcontains 3) -or ($types -notcontains 14)) {
-              throw "Missing RT_ICON(3) or RT_GROUP_ICON(14) in PE resources: $($types -join ',')"
+            $help = (& $Path --help) -join "`n"
+            if ($LASTEXITCODE -ne 0 -or $help -notmatch '(?m)^Usage:') {
+              throw "$Label --help smoke check failed for $env:NATIVE_TARGET."
             }
-            Write-Host "Verified Windows PE machine 0x$($machine.ToString('X4')) and embedded icon resources."
-          } else {
-            if ($bytes[0] -ne 0x7F -or $bytes[1] -ne 0x45 -or $bytes[2] -ne 0x4C -or $bytes[3] -ne 0x46) {
-              throw 'Output is not an ELF binary.'
-            }
-            $machine = [BitConverter]::ToUInt16($bytes, 18)
-            if ($machine -ne $expectedMachine) {
-              throw ("ELF e_machine mismatch: got 0x{0:X2}, expected 0x{1:X2}" -f $machine, $expectedMachine)
-            }
+          }
+
+          if (-not $IsWindows) {
             foreach ($asset in @('assets/branding/numera-wiz-256.png', 'assets/branding/numera-wiz.desktop')) {
               if (-not (Test-Path -LiteralPath $asset -PathType Leaf)) { throw "Missing Linux asset: $asset" }
             }
-            Write-Host "Verified Linux ELF e_machine 0x$($machine.ToString('X2')) and branding assets."
           }
-          $help = (& $binary --help) -join "`n"
-          if ($LASTEXITCODE -ne 0 -or $help -notmatch '(?m)^Usage:') {
-            throw "numera-wiz --help smoke check failed for $env:NATIVE_TARGET."
-          }
+          $suffix = if ($IsWindows) { '.exe' } else { '' }
           $null = New-Item -ItemType Directory -Force 'unsigned/bin'
-          Copy-Item -LiteralPath $binary -Destination "unsigned/bin/numera-wiz$suffix"
-          $version = (Select-String -Path 'Cargo.toml' -Pattern '^version\s*=\s*"([^"]+)"' | Select-Object -First 1).Matches[0].Groups[1].Value
-          $tag = if ($env:RELEASE_TAG) { $env:RELEASE_TAG } else { "v$version" }
-          $stage = Join-Path $env:RUNNER_TEMP "stage-$env:PLATFORM"
-          $null = New-Item -ItemType Directory -Force (Join-Path $stage 'bin'), (Join-Path $stage 'assets/branding')
-          Copy-Item -LiteralPath $binary -Destination (Join-Path $stage "bin/numera-wiz$suffix")
-          Copy-Item -LiteralPath 'assets/branding/*' -Destination (Join-Path $stage 'assets/branding') -Recurse
-          foreach ($f in @('README.md', 'LICENSE', 'NOTICE')) {
-            if (Test-Path -LiteralPath $f -PathType Leaf) { Copy-Item -LiteralPath $f -Destination $stage }
+          foreach ($name in @('Numera-Wiz', 'Numera-Wiz-cli')) {
+            $binName = "$name$suffix"
+            $binary = Join-Path $env:GITHUB_WORKSPACE "target/$env:NATIVE_TARGET/release/$binName"
+            Assert-Binary -Path $binary -Label $binName
+            Copy-Item -LiteralPath $binary -Destination "unsigned/bin/$binName"
           }
-          if (Test-Path -LiteralPath 'docs/manuals' -PathType Container) {
-            $null = New-Item -ItemType Directory -Force (Join-Path $stage 'docs')
-            Copy-Item -LiteralPath 'docs/manuals' -Destination (Join-Path $stage 'docs/manuals') -Recurse
-          }
-          if (Test-Path -LiteralPath 'skills' -PathType Container) {
-            Copy-Item -LiteralPath 'skills' -Destination (Join-Path $stage 'skills') -Recurse
-          }
-          $null = New-Item -ItemType Directory -Force 'unsigned/archives'
-          $archive = "unsigned/archives/numera-wiz-$tag-$env:PLATFORM.$env:ARCHIVE_EXT"
-          if ($IsWindows) {
-            Compress-Archive -Path "$stage/*" -DestinationPath $archive -Force
-          } else {
-            & chmod 755 (Join-Path $stage 'bin/numera-wiz')
-            & tar -czf $archive -C $stage .
-            if ($LASTEXITCODE -ne 0) { throw 'Cannot create Linux tar.gz archive.' }
-          }
-          $hash = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant()
-          "$hash  $(Split-Path -Leaf $archive)" | Set-Content -LiteralPath "$archive.sha256" -Encoding ascii -NoNewline
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: numera-wiz-unsigned-${{ matrix.platform }}
-          path: |
-            unsigned/bin/
-            unsigned/archives/
+          path: unsigned/bin/
           if-no-files-found: error
           retention-days: 7
 
@@ -286,7 +320,7 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: numera-wiz-unsigned-${{ matrix.platform }}
-          path: unsigned
+          path: unsigned/bin
 
       - name: Open signing PFX and derive publisher certificate
         shell: bash
@@ -325,7 +359,7 @@ jobs:
             echo "::warning::docs/signing/publisher.json is not present; using certificate extracted from signing PFX."
           fi
 
-      - name: Authenticode-sign and verify Windows executable
+      - name: Authenticode-sign and verify Windows executables
         if: runner.os == 'Windows'
         shell: pwsh
         env:
@@ -355,99 +389,133 @@ jobs:
               }
             }
             $untrustedRoot = [ComponentModel.Win32Exception]::new([int]0x800B0109).Message
-            $binary = 'unsigned/bin/numera-wiz.exe'
-            & $signtool sign /fd SHA256 /s My /sha1 $cert.Thumbprint /tr http://timestamp.digicert.com /td SHA256 $binary *> $null
-            if ($LASTEXITCODE -ne 0) { throw 'Authenticode signing or timestamping failed.' }
-            $sig = Get-AuthenticodeSignature -LiteralPath $binary
-            $valid = $sig.Status -eq 'Valid' -or ($sig.Status -eq 'UnknownError' -and $sig.StatusMessage -ceq $untrustedRoot)
-            if (-not $valid -or $sig.SignerCertificate.Thumbprint -ne $cert.Thumbprint -or -not $sig.TimeStamperCertificate) {
-              throw "Authenticode verification failed ($($sig.Status)): $($sig.StatusMessage)"
-            }
-            $tampered = Join-Path $env:RUNNER_TEMP 'tampered-numera-wiz.exe'
-            Copy-Item -LiteralPath $binary -Destination $tampered
-            try {
-              $stream = [IO.File]::Open($tampered, 'Open', 'ReadWrite')
-              try {
-                $reader = [IO.BinaryReader]::new($stream)
-                $stream.Position = 0x3C
-                $peOff = $reader.ReadUInt32()
-                $stream.Position = $peOff + 20
-                $optSize = $reader.ReadUInt16()
-                $stream.Position = $peOff + 24 + $optSize + 20
-                $offset = $reader.ReadUInt32()
-                $stream.Position = $offset
-                $val = $stream.ReadByte()
-                $stream.Position = $offset
-                $stream.WriteByte([byte]($val -bxor 1))
-              } finally { $stream.Dispose() }
-              if ((Get-AuthenticodeSignature -LiteralPath $tampered).Status -ne 'HashMismatch') {
-                throw 'Authenticode did not reject the one-byte tampered executable.'
+            foreach ($exeName in @('Numera-Wiz.exe', 'Numera-Wiz-cli.exe')) {
+              $binary = "unsigned/bin/$exeName"
+              & $signtool sign /fd SHA256 /s My /sha1 $cert.Thumbprint /tr http://timestamp.digicert.com /td SHA256 $binary *> $null
+              if ($LASTEXITCODE -ne 0) { throw "Authenticode signing or timestamping failed for $exeName." }
+              $sig = Get-AuthenticodeSignature -LiteralPath $binary
+              $valid = $sig.Status -eq 'Valid' -or ($sig.Status -eq 'UnknownError' -and $sig.StatusMessage -ceq $untrustedRoot)
+              if (-not $valid -or $sig.SignerCertificate.Thumbprint -ne $cert.Thumbprint -or -not $sig.TimeStamperCertificate) {
+                throw "Authenticode verification failed for $exeName ($($sig.Status)): $($sig.StatusMessage)"
               }
-            } finally { Remove-Item -LiteralPath $tampered -Force }
+              $tampered = Join-Path $env:RUNNER_TEMP "tampered-$exeName"
+              Copy-Item -LiteralPath $binary -Destination $tampered
+              try {
+                $stream = [IO.File]::Open($tampered, 'Open', 'ReadWrite')
+                try {
+                  $reader = [IO.BinaryReader]::new($stream)
+                  $stream.Position = 0x3C
+                  $peOff = $reader.ReadUInt32()
+                  $stream.Position = $peOff + 20
+                  $optSize = $reader.ReadUInt16()
+                  $stream.Position = $peOff + 24 + $optSize + 20
+                  $offset = $reader.ReadUInt32()
+                  $stream.Position = $offset
+                  $val = $stream.ReadByte()
+                  $stream.Position = $offset
+                  $stream.WriteByte([byte]($val -bxor 1))
+                } finally { $stream.Dispose() }
+                if ((Get-AuthenticodeSignature -LiteralPath $tampered).Status -ne 'HashMismatch') {
+                  throw "Authenticode did not reject the one-byte tampered $exeName."
+                }
+              } finally { Remove-Item -LiteralPath $tampered -Force }
+            }
           } finally {
             if ($cert) { Remove-Item -LiteralPath "Cert:\CurrentUser\My\$($cert.Thumbprint)" -Force -ErrorAction SilentlyContinue }
           }
 
-      - name: Stage signed archive and verify structure
+      - name: Stage signed archives and verify structure
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
           $suffix = if ($IsWindows) { '.exe' } else { '' }
-          $stage = Join-Path $env:RUNNER_TEMP "signed-stage-$env:PLATFORM"
-          $null = New-Item -ItemType Directory -Force (Join-Path $stage 'bin'), (Join-Path $stage 'assets/branding')
-          Copy-Item -LiteralPath "unsigned/bin/numera-wiz$suffix" -Destination (Join-Path $stage "bin/numera-wiz$suffix")
-          Copy-Item -LiteralPath 'assets/branding/*' -Destination (Join-Path $stage 'assets/branding') -Recurse
-          foreach ($f in @('README.md', 'LICENSE', 'NOTICE')) {
-            if (Test-Path -LiteralPath $f -PathType Leaf) { Copy-Item -LiteralPath $f -Destination $stage }
-          }
-          if (Test-Path -LiteralPath 'docs/manuals' -PathType Container) {
-            $null = New-Item -ItemType Directory -Force (Join-Path $stage 'docs')
-            Copy-Item -LiteralPath 'docs/manuals' -Destination (Join-Path $stage 'docs/manuals') -Recurse
-          }
-          if (Test-Path -LiteralPath 'skills' -PathType Container) {
-            Copy-Item -LiteralPath 'skills' -Destination (Join-Path $stage 'skills') -Recurse
-          }
           $null = New-Item -ItemType Directory -Force 'dist'
-          $archive = "dist/numera-wiz-$env:EFFECTIVE_TAG-$env:PLATFORM.$env:ARCHIVE_EXT"
-          if ($IsWindows) {
-            Compress-Archive -Path "$stage/*" -DestinationPath $archive -Force
-            $zip = [IO.Compression.ZipFile]::OpenRead((Resolve-Path -LiteralPath $archive).Path)
-            try { $entries = @($zip.Entries.FullName) } finally { $zip.Dispose() }
-          } else {
-            & chmod 755 (Join-Path $stage 'bin/numera-wiz')
-            & tar -czf $archive -C $stage .
-            if ($LASTEXITCODE -ne 0) { throw 'Cannot create signed Linux tar.gz archive.' }
-            $entries = @(& tar -tzf $archive)
-          }
-          $normalized = @($entries | ForEach-Object { $_.Replace([char]92, [char]47) -replace '^\./', '' })
-          $bins = @($normalized | Where-Object { $_ -match '^bin/' -and $_ -ne 'bin/' })
-          $expectedBin = "bin/numera-wiz$suffix"
-          if ($bins.Count -ne 1 -or $bins[0] -cne $expectedBin) {
-            throw "Archive must contain exactly $expectedBin under bin/."
-          }
-          if ($normalized -notcontains 'assets/branding/numera-wiz-256.png') {
-            throw 'Archive is missing assets/branding/numera-wiz-256.png.'
+
+          function New-VerifiedArchive([string]$Stage, [string]$Archive, [string[]]$ExpectedBins, [bool]$RequireLogo) {
+            if ($IsWindows) {
+              Compress-Archive -Path "$Stage/*" -DestinationPath $Archive -Force
+              $zip = [IO.Compression.ZipFile]::OpenRead((Resolve-Path -LiteralPath $Archive).Path)
+              try { $entries = @($zip.Entries.FullName) } finally { $zip.Dispose() }
+            } else {
+              foreach ($binRel in $ExpectedBins) {
+                & chmod 755 (Join-Path $Stage $binRel)
+              }
+              & tar -czf $Archive -C $Stage .
+              if ($LASTEXITCODE -ne 0) { throw "Cannot create signed Linux tar.gz archive: $Archive" }
+              $entries = @(& tar -tzf $Archive)
+            }
+            $normalized = @($entries | ForEach-Object { $_.Replace([char]92, [char]47) -replace '^\./', '' })
+            $bins = @($normalized | Where-Object { $_ -match '^bin/' -and $_ -ne 'bin/' } | Sort-Object)
+            $expected = @($ExpectedBins | Sort-Object)
+            if ($bins.Count -ne $expected.Count) {
+              throw "Archive $Archive bin/ count mismatch: got [$($bins -join ', ')], expected [$($expected -join ', ')]."
+            }
+            for ($i = 0; $i -lt $expected.Count; $i++) {
+              if ($bins[$i] -cne $expected[$i]) {
+                throw "Archive $Archive bin/ mismatch: got [$($bins -join ', ')], expected [$($expected -join ', ')]."
+              }
+            }
+            if ($RequireLogo -and ($normalized -notcontains 'assets/branding/numera-wiz-256.png')) {
+              throw "Archive $Archive is missing assets/branding/numera-wiz-256.png."
+            }
           }
 
-      - name: Sign archive with detached RSA-SHA256 signature and verify tamper rejection
+          function Copy-CommonDocs([string]$Stage, [bool]$IncludeManuals) {
+            foreach ($f in @('README.md', 'LICENSE', 'NOTICE')) {
+              if (Test-Path -LiteralPath $f -PathType Leaf) { Copy-Item -LiteralPath $f -Destination $Stage }
+            }
+            if ($IncludeManuals -and (Test-Path -LiteralPath 'docs/manuals' -PathType Container)) {
+              $null = New-Item -ItemType Directory -Force (Join-Path $Stage 'docs')
+              Copy-Item -LiteralPath 'docs/manuals' -Destination (Join-Path $Stage 'docs/manuals') -Recurse
+            }
+            if (Test-Path -LiteralPath 'skills' -PathType Container) {
+              Copy-Item -LiteralPath 'skills' -Destination (Join-Path $Stage 'skills') -Recurse
+            }
+          }
+
+          $portableStage = Join-Path $env:RUNNER_TEMP "signed-stage-$env:PLATFORM"
+          $null = New-Item -ItemType Directory -Force (Join-Path $portableStage 'bin'), (Join-Path $portableStage 'assets/branding')
+          Copy-Item -LiteralPath "unsigned/bin/Numera-Wiz$suffix" -Destination (Join-Path $portableStage "bin/Numera-Wiz$suffix")
+          Copy-Item -LiteralPath "unsigned/bin/Numera-Wiz-cli$suffix" -Destination (Join-Path $portableStage "bin/Numera-Wiz-cli$suffix")
+          Copy-Item -LiteralPath 'assets/branding/*' -Destination (Join-Path $portableStage 'assets/branding') -Recurse
+          Copy-CommonDocs -Stage $portableStage -IncludeManuals $true
+          $portableArchive = "dist/Numera-Wiz-$env:EFFECTIVE_TAG-$env:PLATFORM.$env:ARCHIVE_EXT"
+          New-VerifiedArchive -Stage $portableStage -Archive $portableArchive `
+            -ExpectedBins @("bin/Numera-Wiz$suffix", "bin/Numera-Wiz-cli$suffix") -RequireLogo $true
+
+          $cliStage = Join-Path $env:RUNNER_TEMP "signed-cli-stage-$env:PLATFORM"
+          $null = New-Item -ItemType Directory -Force (Join-Path $cliStage 'bin')
+          Copy-Item -LiteralPath "unsigned/bin/Numera-Wiz-cli$suffix" -Destination (Join-Path $cliStage "bin/Numera-Wiz-cli$suffix")
+          Copy-CommonDocs -Stage $cliStage -IncludeManuals $false
+          $cliArchive = "dist/Numera-Wiz-cli-$env:EFFECTIVE_TAG-$env:PLATFORM.$env:ARCHIVE_EXT"
+          New-VerifiedArchive -Stage $cliStage -Archive $cliArchive `
+            -ExpectedBins @("bin/Numera-Wiz-cli$suffix") -RequireLogo $false
+
+      - name: Sign archives with detached RSA-SHA256 signature and verify tamper rejection
         shell: bash
         working-directory: dist
         run: |
           set -euo pipefail
-          archive="numera-wiz-${EFFECTIVE_TAG}-${PLATFORM}.${ARCHIVE_EXT}"
           key="$RUNNER_TEMP/signing-key.pem"
           pub="$RUNNER_TEMP/publisher-key.pem"
-          sha256sum --binary -- "$archive" > "${archive}.sha256"
-          openssl dgst -sha256 -sign "$key" -out "${archive}.sig" "$archive"
-          openssl dgst -sha256 -verify "$pub" -signature "${archive}.sig" "$archive"
-          tampered="$(mktemp)"
-          trap 'rm -f -- "$tampered"' EXIT
-          cp -- "$archive" "$tampered"
-          printf '\001' >> "$tampered"
-          if openssl dgst -sha256 -verify "$pub" -signature "${archive}.sig" "$tampered" >/dev/null 2>&1; then
-            echo "::error::Detached signature accepted a one-byte modified archive."
-            exit 1
-          fi
+          archives=(
+            "Numera-Wiz-${EFFECTIVE_TAG}-${PLATFORM}.${ARCHIVE_EXT}"
+            "Numera-Wiz-cli-${EFFECTIVE_TAG}-${PLATFORM}.${ARCHIVE_EXT}"
+          )
+          for archive in "${archives[@]}"; do
+            sha256sum --binary -- "$archive" > "${archive}.sha256"
+            openssl dgst -sha256 -sign "$key" -out "${archive}.sig" "$archive"
+            openssl dgst -sha256 -verify "$pub" -signature "${archive}.sig" "$archive"
+            tampered="$(mktemp)"
+            cp -- "$archive" "$tampered"
+            printf '\001' >> "$tampered"
+            if openssl dgst -sha256 -verify "$pub" -signature "${archive}.sig" "$tampered" >/dev/null 2>&1; then
+              rm -f -- "$tampered"
+              echo "::error::Detached signature accepted a one-byte modified archive: $archive"
+              exit 1
+            fi
+            rm -f -- "$tampered"
+          done
 
       - name: Remove temporary signing material
         if: always()
@@ -458,15 +526,18 @@ jobs:
         with:
           name: numera-wiz-signed-${{ matrix.platform }}
           path: |
-            dist/numera-wiz-${{ env.EFFECTIVE_TAG }}-${{ matrix.platform }}.${{ matrix.extension }}
-            dist/numera-wiz-${{ env.EFFECTIVE_TAG }}-${{ matrix.platform }}.${{ matrix.extension }}.sha256
-            dist/numera-wiz-${{ env.EFFECTIVE_TAG }}-${{ matrix.platform }}.${{ matrix.extension }}.sig
+            dist/Numera-Wiz-${{ env.EFFECTIVE_TAG }}-${{ matrix.platform }}.${{ matrix.extension }}
+            dist/Numera-Wiz-${{ env.EFFECTIVE_TAG }}-${{ matrix.platform }}.${{ matrix.extension }}.sha256
+            dist/Numera-Wiz-${{ env.EFFECTIVE_TAG }}-${{ matrix.platform }}.${{ matrix.extension }}.sig
+            dist/Numera-Wiz-cli-${{ env.EFFECTIVE_TAG }}-${{ matrix.platform }}.${{ matrix.extension }}
+            dist/Numera-Wiz-cli-${{ env.EFFECTIVE_TAG }}-${{ matrix.platform }}.${{ matrix.extension }}.sha256
+            dist/Numera-Wiz-cli-${{ env.EFFECTIVE_TAG }}-${{ matrix.platform }}.${{ matrix.extension }}.sig
           if-no-files-found: error
           retention-days: 30
 
   publish:
     name: Attest and publish release
-    needs: [sign]
+    needs: [web, sign]
     environment: numera-signing
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -497,7 +568,12 @@ jobs:
           path: dist
           merge-multiple: true
 
-      - name: Verify all four signed archives, write SHA256SUMS, and sign SHA256SUMS
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: numera-wiz-web-ui
+          path: web-stage
+
+      - name: Package web archive, verify all 9 signed archives, write SHA256SUMS, and sign SHA256SUMS
         shell: bash
         env:
           NUMERA_SIGNING_PFX_BASE64: ${{ secrets.NUMERA_SIGNING_PFX_BASE64 }}
@@ -520,12 +596,50 @@ jobs:
             openssl pkcs12 "${pkcs12_cert[@]}" 2>/dev/null || openssl pkcs12 -legacy "${pkcs12_cert[@]}"
             openssl x509 -in dist/publisher-cert.pem -pubkey -noout > dist/publisher-key.pem
           fi
+          web_archive="dist/Numera-Wiz-${EFFECTIVE_TAG}-web.zip"
+          python3 - "$web_archive" <<'PY'
+          import pathlib, sys, zipfile
+          out = pathlib.Path(sys.argv[1])
+          web = pathlib.Path("web-stage")
+          with zipfile.ZipFile(out, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+              for rel in ("index.html", "manifest.json"):
+                  p = web / rel
+                  if not p.is_file():
+                      sys.exit(f"missing web bundle file: {p}")
+                  zf.write(p, rel)
+              assets = web / "assets"
+              if not assets.is_dir():
+                  sys.exit("missing web bundle assets/ directory")
+              for p in sorted(f for f in assets.rglob("*") if f.is_file()):
+                  zf.write(p, p.relative_to(web).as_posix())
+              for doc in ("README.md", "LICENSE", "NOTICE"):
+                  dp = pathlib.Path(doc)
+                  if dp.is_file():
+                      zf.write(dp, doc)
+          PY
           cd dist
+          web_name="Numera-Wiz-${EFFECTIVE_TAG}-web.zip"
+          sha256sum --binary -- "$web_name" > "${web_name}.sha256"
+          openssl dgst -sha256 -sign "$key" -out "${web_name}.sig" "$web_name"
+          openssl dgst -sha256 -verify publisher-key.pem -signature "${web_name}.sig" "$web_name"
+          tampered="$(mktemp)"
+          trap 'rm -f -- "$tampered"' EXIT
+          cp -- "$web_name" "$tampered"
+          printf '\001' >> "$tampered"
+          if openssl dgst -sha256 -verify publisher-key.pem -signature "${web_name}.sig" "$tampered" >/dev/null 2>&1; then
+            echo "::error::Detached signature accepted a one-byte modified web archive."
+            exit 1
+          fi
           archives=(
-            "numera-wiz-${EFFECTIVE_TAG}-windows-x64.zip"
-            "numera-wiz-${EFFECTIVE_TAG}-windows-arm64.zip"
-            "numera-wiz-${EFFECTIVE_TAG}-linux-x64.tar.gz"
-            "numera-wiz-${EFFECTIVE_TAG}-linux-arm64.tar.gz"
+            "Numera-Wiz-${EFFECTIVE_TAG}-windows-x64.zip"
+            "Numera-Wiz-${EFFECTIVE_TAG}-windows-arm64.zip"
+            "Numera-Wiz-${EFFECTIVE_TAG}-linux-x64.tar.gz"
+            "Numera-Wiz-${EFFECTIVE_TAG}-linux-arm64.tar.gz"
+            "Numera-Wiz-cli-${EFFECTIVE_TAG}-windows-x64.zip"
+            "Numera-Wiz-cli-${EFFECTIVE_TAG}-windows-arm64.zip"
+            "Numera-Wiz-cli-${EFFECTIVE_TAG}-linux-x64.tar.gz"
+            "Numera-Wiz-cli-${EFFECTIVE_TAG}-linux-arm64.tar.gz"
+            "$web_name"
           )
           for archive in "${archives[@]}"; do
             sha256sum --binary -- "$archive" | cmp - "${archive}.sha256"
@@ -544,10 +658,15 @@ jobs:
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: |
-            dist/numera-wiz-${{ env.EFFECTIVE_TAG }}-windows-x64.zip
-            dist/numera-wiz-${{ env.EFFECTIVE_TAG }}-windows-arm64.zip
-            dist/numera-wiz-${{ env.EFFECTIVE_TAG }}-linux-x64.tar.gz
-            dist/numera-wiz-${{ env.EFFECTIVE_TAG }}-linux-arm64.tar.gz
+            dist/Numera-Wiz-${{ env.EFFECTIVE_TAG }}-windows-x64.zip
+            dist/Numera-Wiz-${{ env.EFFECTIVE_TAG }}-windows-arm64.zip
+            dist/Numera-Wiz-${{ env.EFFECTIVE_TAG }}-linux-x64.tar.gz
+            dist/Numera-Wiz-${{ env.EFFECTIVE_TAG }}-linux-arm64.tar.gz
+            dist/Numera-Wiz-cli-${{ env.EFFECTIVE_TAG }}-windows-x64.zip
+            dist/Numera-Wiz-cli-${{ env.EFFECTIVE_TAG }}-windows-arm64.zip
+            dist/Numera-Wiz-cli-${{ env.EFFECTIVE_TAG }}-linux-x64.tar.gz
+            dist/Numera-Wiz-cli-${{ env.EFFECTIVE_TAG }}-linux-arm64.tar.gz
+            dist/Numera-Wiz-${{ env.EFFECTIVE_TAG }}-web.zip
             dist/SHA256SUMS
             dist/SHA256SUMS.sig
 
@@ -560,10 +679,15 @@ jobs:
         run: |
           set -euo pipefail
           archives=(
-            "numera-wiz-${EFFECTIVE_TAG}-windows-x64.zip"
-            "numera-wiz-${EFFECTIVE_TAG}-windows-arm64.zip"
-            "numera-wiz-${EFFECTIVE_TAG}-linux-x64.tar.gz"
-            "numera-wiz-${EFFECTIVE_TAG}-linux-arm64.tar.gz"
+            "Numera-Wiz-${EFFECTIVE_TAG}-windows-x64.zip"
+            "Numera-Wiz-${EFFECTIVE_TAG}-windows-arm64.zip"
+            "Numera-Wiz-${EFFECTIVE_TAG}-linux-x64.tar.gz"
+            "Numera-Wiz-${EFFECTIVE_TAG}-linux-arm64.tar.gz"
+            "Numera-Wiz-cli-${EFFECTIVE_TAG}-windows-x64.zip"
+            "Numera-Wiz-cli-${EFFECTIVE_TAG}-windows-arm64.zip"
+            "Numera-Wiz-cli-${EFFECTIVE_TAG}-linux-x64.tar.gz"
+            "Numera-Wiz-cli-${EFFECTIVE_TAG}-linux-arm64.tar.gz"
+            "Numera-Wiz-${EFFECTIVE_TAG}-web.zip"
           )
           assets=(SHA256SUMS SHA256SUMS.sig publisher-cert.pem publisher-key.pem)
           for archive in "${archives[@]}"; do

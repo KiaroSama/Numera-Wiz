@@ -514,7 +514,7 @@ async fn journey() {
     )
     .unwrap();
     let executable = nw_platform::files::identity(
-        Path::new(env!("CARGO_BIN_EXE_numera-wiz")),
+        Path::new(env!("CARGO_BIN_EXE_Numera-Wiz")),
         &CancellationToken::new(),
     )
     .unwrap();

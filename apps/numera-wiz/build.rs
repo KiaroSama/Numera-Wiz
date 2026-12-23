@@ -6,7 +6,9 @@ mod media_build;
 fn main() {
     let target = env::var("TARGET").expect("Cargo target");
     if target.ends_with("-pc-windows-msvc") {
-        println!("cargo:rustc-link-arg-bin=numera-wiz=/STACK:8388608");
+        for bin in ["Numera-Wiz", "Numera-Wiz-cli"] {
+            println!("cargo:rustc-link-arg-bin={bin}=/STACK:8388608");
+        }
         #[cfg(windows)]
         embed_windows_icon(&target);
     }
@@ -106,8 +108,10 @@ fn embed_windows_icon(target: &str) {
         .status()
         .expect("Start Windows resource compiler");
     assert!(status.success(), "Windows icon resource compiler failed");
-    println!(
-        "cargo:rustc-link-arg-bin=numera-wiz={}",
-        out.join("numera-wiz.res").display()
-    );
+    for bin in ["Numera-Wiz", "Numera-Wiz-cli"] {
+        println!(
+            "cargo:rustc-link-arg-bin={bin}={}",
+            out.join("numera-wiz.res").display()
+        );
+    }
 }

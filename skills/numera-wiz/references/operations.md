@@ -184,7 +184,7 @@ committed project, sequence and revision before building the request.
   **Prepare WebVTT**, then **Save WebVTT**. The typed CLI saves the same bytes.
 
   ```text
-  numera-wiz timeline export-captions --project PROJECT --sequence SEQUENCE --revision REVISION --format vtt --out captions.vtt
+  Numera-Wiz-cli timeline export-captions --project PROJECT --sequence SEQUENCE --revision REVISION --format vtt --out captions.vtt
   ```
 
 - **Join through edits in one Undo.** Find eligible cuts with

@@ -2,7 +2,7 @@
   "mcpServers": {
     "numera-wiz": {
       "type": "stdio",
-      "command": "numera-wiz",
+      "command": "Numera-Wiz-cli",
       "args": ["--access-profile", "agent", "bridge", "--transport", "stdio"]
     }
   }

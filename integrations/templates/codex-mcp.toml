@@ -1,5 +1,5 @@
 # Merge this table into the target client's MCP configuration only when requested.
-# Use an absolute executable path if numera-wiz is not on that client's PATH.
+# Use an absolute executable path if Numera-Wiz-cli is not on that client's PATH.
 [mcp_servers.numera-wiz]
-command = "numera-wiz"
+command = "Numera-Wiz-cli"
 args = ["--access-profile", "agent", "bridge", "--transport", "stdio"]

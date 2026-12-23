@@ -239,9 +239,9 @@ fn inner(root: &Path, evidence: &Path) -> Result<Value> {
         _ => bail!("Unsupported compatibility target"),
     };
     let executable = if cfg!(windows) {
-        "numera-wiz.exe"
+        "Numera-Wiz.exe"
     } else {
-        "numera-wiz"
+        "Numera-Wiz"
     };
     let workspace = root.join("target/project-compatibility");
     let previous = configured(
@@ -338,7 +338,7 @@ fn inner(root: &Path, evidence: &Path) -> Result<Value> {
         "Package executable length must be an integer"
     );
     let packaged_path = if cfg!(target_os = "macos") {
-        "Numera Wiz.app/Contents/MacOS/numera-wiz"
+        "Numera Wiz.app/Contents/MacOS/Numera-Wiz"
     } else {
         executable
     };

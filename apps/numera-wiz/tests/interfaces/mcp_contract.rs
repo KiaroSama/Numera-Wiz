@@ -257,7 +257,7 @@ pub(super) async fn project_mcp_wire_pages(
 ) -> Vec<u8> {
     use tokio::io::AsyncWriteExt;
     tokio::time::timeout(std::time::Duration::from_secs(20), async {
-        let mut child = tokio::process::Command::new(env!("CARGO_BIN_EXE_numera-wiz"))
+        let mut child = tokio::process::Command::new(env!("CARGO_BIN_EXE_Numera-Wiz"))
             .arg("--data-dir").arg(root).arg("bridge")
             .stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::null()).kill_on_drop(true).spawn().unwrap();

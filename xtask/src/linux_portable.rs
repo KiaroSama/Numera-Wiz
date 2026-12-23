@@ -180,7 +180,7 @@ fn assemble(root: &Path, work: &Path, app_source: &str) -> Result<()> {
     let delivery = work.join("delivery");
     fs::create_dir(&bundle)?;
     fs::create_dir(&delivery)?;
-    let executable = bundle.join("numera-wiz");
+    let executable = bundle.join("Numera-Wiz");
     fs::copy(binary, &executable)?;
     native_executable(&executable)?;
     fs::rename(profile.join("notices"), bundle.join("notices"))?;

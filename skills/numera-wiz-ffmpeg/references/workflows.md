@@ -1,10 +1,12 @@
 # Native Numera Wiz Workflow Mapping
 
-Map common `kajisho5/ffmpeg-skill` tasks to Pure Rust `numera-wiz` CLI/MCP
-operations. **Zero Python runtime is used.** Always run `commands.list` and
-`commands.schema` on the active binary/profile first: if a command is absent or
-returns `CAPABILITY_UNAVAILABLE`, stop and report that exact gap instead of
-shelling out to raw `ffmpeg` or `ffprobe`.
+Map common `kajisho5/ffmpeg-skill` tasks to Pure Rust `Numera-Wiz-cli` / MCP
+operations (identical to the Desktop GUI and Web WASM surfaces; see
+[ADR-0001](../../../docs/adr/0001-surface-parity-gui-web-cli-mcp.md)). **Zero
+Python runtime is used.** Always run `commands.list` and `commands.schema` on
+the active binary/profile first: if a command is absent or returns
+`CAPABILITY_UNAVAILABLE`, stop and report that exact gap instead of shelling out
+to raw `ffmpeg` or `ffprobe`.
 
 Every mutating workflow follows:
 
@@ -12,7 +14,7 @@ Every mutating workflow follows:
 media.probe -> assets.register -> plan command -> plans.inspect (review argv) -> jobs.submit -> jobs.inspect / artifacts.manifest -> artifacts save
 ```
 
-| Workflow | Native `numera-wiz` operation(s) | Notes & verification |
+| Workflow | Native `Numera-Wiz-cli` / MCP operation(s) | Notes & verification |
 | --- | --- | --- |
 | **Cut (keyframe / copy)** | `media.cut`, `media.split_plan` | Lossless packet copy snaps to original keyframes; verify resulting start/end timestamps with `media.probe` and `media.analyze.stream`. |
 | **Smartcut (frame-accurate cut)** | `media.cut` + `media.encode` / timeline `clips.trim` + `clips.split` | Check live `media.cut` schema for accurate-cut support. When re-encoding only the boundary or full span, verify output duration and `media.analyze.reference` (PSNR/SSIM) where applicable. |

@@ -152,7 +152,7 @@ mod windows {
                 && package["target"] == "x86_64-pc-windows-msvc",
             "Windows package does not match the candidate source or target"
         );
-        let executable = application.join("numera-wiz.exe");
+        let executable = application.join("Numera-Wiz.exe");
         let (bytes, sha256) = hash_file(&executable)?;
         ensure!(
             package["executable"]["bytes"] == bytes

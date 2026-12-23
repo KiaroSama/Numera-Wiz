@@ -12,20 +12,21 @@ Numera Wiz is organized as a single Pure Rust Cargo workspace (`resolver = "3"`,
 | [crates/nw-store](../crates/nw-store) | Durable local state powered by `redb` (`5.0.1`) | Atomic transactions, replay/idempotency records, generations, and migrations |
 | [crates/nw-service](../crates/nw-service) | Local owner service, access enforcement, project revisions, plans, jobs, and batches | Single authoritative execution port used by every surface |
 | [crates/nw-ui](../crates/nw-ui) | Shared `eframe`/`egui` Studio interface compiled for native desktop and WASM | Calls the owner API with typed requests; no direct FFmpeg execution |
-| [apps/numera-wiz](../apps/numera-wiz) | Composition binary for Desktop GUI, Browser server, CLI, and MCP (`stdio`/HTTP) | Thin adapter over `nw-service` and `nw-ui` |
+| [apps/numera-wiz](../apps/numera-wiz) | Composition binaries: `Numera-Wiz` (Desktop GUI + embedded Web WASM + CLI + MCP) and `Numera-Wiz-cli` (headless CLI + MCP) | Thin adapter over `nw-service` and `nw-ui`; verified by `parity_tests.rs` |
 | [xtask](../xtask) | Build, WASM bundling, packaging, research checks, and `security-scan` Gitleaks helper | Repository automation kept in Rust |
 
-## Five-surface parity
+## Permanent four-surface parity
 
-Every user-facing surface invokes the same command descriptors in `nw-domain` and routes through the same local owner in `nw-service`:
+Desktop GUI, Web WASM, `Numera-Wiz-cli`, and MCP **must stay 100% synchronized** ([ADR-0001](adr/0001-surface-parity-gui-web-cli-mcp.md)). Every feature added, changed, or removed on one surface must ship on all four surfaces in the same change.
 
-1. **Desktop GUI:** native `eframe`/`egui` (`glow`) window launched with `numera-wiz`.
-2. **Browser UI:** the same `nw-ui` crate compiled to `wasm32-unknown-unknown` and served from `127.0.0.1:1578` with pairing.
-3. **CLI:** typed subcommands (`media`, `projects`, `clips`, `assets`, `plans`, `jobs`, `batches`, `logs`, `agents`, `access`) plus canonical `request --file` or stdin JSON.
-4. **MCP stdio:** `numera-wiz bridge --transport stdio` using `rmcp` (`3.11.0`) with clean protocol stdout and stderr diagnostics.
-5. **MCP / API HTTP:** loopback `127.0.0.1:1578/mcp` via `axum` (`0.8.9`) requiring exact `Host`/`Origin` checks and an owner-issued scoped bearer token.
+Every surface reads from `ACTIVE_COMMANDS` in `nw-domain` / `nw-service` and routes through the same local owner port. `apps/numera-wiz/src/parity_tests.rs` enforces this alignment in CI.
 
-Because discovery, schemas, access checks, plan hashes, and job records live in the shared core, a command behaves identically whether triggered from a button, terminal script, or MCP client.
+1. **Desktop GUI (`Numera-Wiz`):** native `eframe`/`egui` (`glow`) window launched with `Numera-Wiz`.
+2. **Web WASM (`Numera-Wiz serve` or `Numera-Wiz-v1.0.0-web.zip`):** the same `nw-ui` crate compiled to `wasm32-unknown-unknown` and served from `127.0.0.1:1578` with pairing.
+3. **CLI (`Numera-Wiz-cli` or `Numera-Wiz`):** headless typed subcommands (`media`, `projects`, `sequences`, `clips`, `tracks`, `markers`, `timeline`, `assets`, `streams`, `plans`, `jobs`, `batches`, `logs`, `agents`, `access`, `doctor`) plus canonical `request --file` or stdin JSON. `Numera-Wiz-cli` never opens a GUI window and prints help when called with no subcommand.
+4. **MCP (`stdio` and loopback HTTP port `1578`):** `Numera-Wiz-cli bridge --transport stdio` using `rmcp` (`3.11.0`) with clean protocol stdout and stderr diagnostics, or loopback `127.0.0.1:1578/mcp` via `axum` (`0.8.9`) requiring exact `Host`/`Origin` checks and an owner-issued scoped bearer token.
+
+Because discovery, schemas, access checks, plan hashes, and job records live in the shared core, a command behaves identically whether triggered from a button, web browser, terminal script, or MCP client.
 
 ## Execution model and GPU fallback policy
 

@@ -70,7 +70,7 @@ pub(crate) fn build_portable_executable(root: &Path, profile: &Path) -> Result<s
             "-p",
             "numera-wiz",
             "--bin",
-            "numera-wiz",
+            "Numera-Wiz",
             "--features",
             "desktop,embedded-web,embedded-media",
             "--target-dir",
@@ -83,7 +83,7 @@ pub(crate) fn build_portable_executable(root: &Path, profile: &Path) -> Result<s
         "Build the application with the same-source media component"
     );
     let suffix = std::env::consts::EXE_SUFFIX;
-    Ok(target.join("debug").join(format!("numera-wiz{suffix}")))
+    Ok(target.join("debug").join(format!("Numera-Wiz{suffix}")))
 }
 
 #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
@@ -433,14 +433,14 @@ pub(crate) fn macos_bundle(
     fs::write(
         contents.join("Info.plist"),
         format!(
-            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\"><dict><key>CFBundleExecutable</key><string>numera-wiz</string><key>CFBundleIdentifier</key><string>org.numerawiz.{identifier}</string><key>CFBundleName</key><string>Numera Wiz</string><key>CFBundlePackageType</key><string>APPL</string><key>CFBundleShortVersionString</key><string>{}.{}.{}</string><key>CFBundleVersion</key><string>1</string><key>LSMinimumSystemVersion</key><string>15.0</string><key>NSHighResolutionCapable</key><true/></dict></plist>\n",
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\"><dict><key>CFBundleExecutable</key><string>Numera-Wiz</string><key>CFBundleIdentifier</key><string>org.numerawiz.{identifier}</string><key>CFBundleName</key><string>Numera Wiz</string><key>CFBundlePackageType</key><string>APPL</string><key>CFBundleShortVersionString</key><string>{}.{}.{}</string><key>CFBundleVersion</key><string>1</string><key>LSMinimumSystemVersion</key><string>15.0</string><key>NSHighResolutionCapable</key><true/></dict></plist>\n",
             env!("CARGO_PKG_VERSION_MAJOR"),
             env!("CARGO_PKG_VERSION_MINOR"),
             env!("CARGO_PKG_VERSION_PATCH")
         ),
     )?;
     Ok((
-        contents.join("MacOS/numera-wiz"),
+        contents.join("MacOS/Numera-Wiz"),
         contents.join("Resources"),
     ))
 }
@@ -471,9 +471,9 @@ pub fn development(root: &Path) -> Result<()> {
     fs::create_dir_all(&package)?;
     fs::create_dir_all(&delivery)?;
     let executable = if cfg!(windows) {
-        "numera-wiz.exe"
+        "Numera-Wiz.exe"
     } else {
-        "numera-wiz"
+        "Numera-Wiz"
     };
     let binary = root.join("target/debug").join(executable);
     let binary_identity = digest(&binary)?;
@@ -543,7 +543,7 @@ pub fn development(root: &Path) -> Result<()> {
     fs::write(
         package.join("DEVELOPMENT-ARTIFACT.md"),
         format!(
-            "# Numera Wiz development artifact\n\nSource: {source}\nTarget: {label}\n\nThis is an unsigned, unnotarized development build, not a qualified release.\nThe shared browser WASM and assets are embedded in the executable; the manifest\nis included for inspection. No browser asset download is required.\n\nThe required standard FFmpeg/ffprobe profile, private native dependencies,\noffline fonts, complete third-party notices and corresponding-source closure\nare NOT bundled or qualified. Media work requires an explicitly selected\nadmitted component directory. The Linux CI fixture profile is test-only and\nis distributed separately, not as a standard profile.\n\nThe Cargo inventory is a development inventory, not a complete release SBOM.\nThe source archive contains tracked first-party sources and archived evidence;\nit does not replace dependency corresponding-source obligations.\n\nWindows: extract the ZIP, then start numera-wiz.exe.\nLinux: extract the tar.gz, then run ./numera-wiz from a writable directory.\nmacOS: extract the tar.gz and open Numera Wiz.app. The bundled executable uses\n~/Library/Application Support/Numera Wiz by default for GUI, CLI and MCP. Pass\n--data-dir to select an explicit writable directory. Gatekeeper may require\nmanual approval for this unsigned application. See docs/manuals under the package resources\n(on macOS: Numera Wiz.app/Contents/Resources/docs/manuals).\n\nPackage assembly does not establish offline-first-launch, complete media,\nportable-root, Windows 11, macOS interaction or GPU qualification.\n"
+            "# Numera Wiz development artifact\n\nSource: {source}\nTarget: {label}\n\nThis is an unsigned, unnotarized development build, not a qualified release.\nThe shared browser WASM and assets are embedded in the executable; the manifest\nis included for inspection. No browser asset download is required.\n\nThe required standard FFmpeg/ffprobe profile, private native dependencies,\noffline fonts, complete third-party notices and corresponding-source closure\nare NOT bundled or qualified. Media work requires an explicitly selected\nadmitted component directory. The Linux CI fixture profile is test-only and\nis distributed separately, not as a standard profile.\n\nThe Cargo inventory is a development inventory, not a complete release SBOM.\nThe source archive contains tracked first-party sources and archived evidence;\nit does not replace dependency corresponding-source obligations.\n\nWindows: extract the ZIP, then start Numera-Wiz.exe.\nLinux: extract the tar.gz, then run ./Numera-Wiz from a writable directory.\nmacOS: extract the tar.gz and open Numera Wiz.app. The bundled executable uses\n~/Library/Application Support/Numera Wiz by default for GUI, CLI and MCP. Pass\n--data-dir to select an explicit writable directory. Gatekeeper may require\nmanual approval for this unsigned application. See docs/manuals under the package resources\n(on macOS: Numera Wiz.app/Contents/Resources/docs/manuals).\n\nPackage assembly does not establish offline-first-launch, complete media,\nportable-root, Windows 11, macOS interaction or GPU qualification.\n"
         ),
     )?;
     let mut files = Vec::new();

@@ -1,7 +1,7 @@
 {
   "mcpServers": {
     "numera-wiz": {
-      "command": "numera-wiz",
+      "command": "Numera-Wiz-cli",
       "args": [
         "--access-profile",
         "agent",

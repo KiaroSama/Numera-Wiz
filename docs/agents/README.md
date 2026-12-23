@@ -1,6 +1,8 @@
 # Agent and MCP integrations
 
-The repository root doubles as the Numera Wiz agent plugin. Its shared skill ([skills/numera-wiz/SKILL.md](../../skills/numera-wiz/SKILL.md)) documents command discovery, scoped MCP workflows, and verified output retrieval. Install the Numera Wiz binary first ([docs/INSTALL.md](../INSTALL.md)) so your client can launch the Rust MCP bridge.
+The repository root doubles as the Numera Wiz agent plugin. Its shared skill ([skills/numera-wiz/SKILL.md](../../skills/numera-wiz/SKILL.md)) documents direct **`Numera-Wiz-cli`** commands, command discovery, scoped MCP workflows, and verified output retrieval. Install the Numera Wiz binary first ([docs/INSTALL.md](../INSTALL.md)) so your client can launch `Numera-Wiz-cli` (`Numera-Wiz-cli.exe` on Windows).
+
+All four surfaces — Desktop GUI, Web WASM, `Numera-Wiz-cli`, and MCP — stay permanently at 100% parity through the shared `ACTIVE_COMMANDS` registry ([ADR-0001](../adr/0001-surface-parity-gui-web-cli-mcp.md)). Agents can call `Numera-Wiz-cli` directly in a shell or connect over MCP; both expose every feature available in the desktop and browser editors.
 
 ## Checked-in manifests and configs
 
@@ -17,7 +19,7 @@ The repository root doubles as the Numera Wiz agent plugin. Its shared skill ([s
 | `integrations/templates/` | Standalone MCP configs for clients without plugin installers |
 | `integrations/claude-http/mcp.json` | Loopback HTTP MCP config for Claude Code on port `1578` |
 
-No `npx`, `uvx`, Python, or shell wrapper is needed for `stdio`. Every client launches the compiled `numera-wiz` executable directly (`numera-wiz.exe` on Windows). Portable configs intentionally avoid host-specific `PLUGIN_ROOT`/`PLUGIN_DATA` interpolation and do not bundle a binary inside the plugin cache.
+No `npx`, `uvx`, Python, or shell wrapper is needed for `stdio`. Every client launches the compiled **`Numera-Wiz-cli`** executable directly (`Numera-Wiz-cli.exe` on Windows), which never opens a GUI window and prints help when called with no subcommand. The main `Numera-Wiz` executable accepts the identical CLI and MCP arguments. Portable configs intentionally avoid host-specific `PLUGIN_ROOT`/`PLUGIN_DATA` interpolation and do not bundle a binary inside the plugin cache.
 
 ## Supported harnesses (14)
 
@@ -42,13 +44,13 @@ Do not register both a plugin-provided server and a standalone template in the s
 
 ## Generate a local MCP config
 
-Use the installed executable to emit ready-to-paste client configuration with your absolute binary path and `--data-dir`:
+Use `Numera-Wiz-cli` to emit ready-to-paste client configuration with your absolute binary path and `--data-dir`:
 
 ```sh
-numera-wiz --data-dir /absolute/numera-data agents setup --client claude
-numera-wiz --data-dir /absolute/numera-data agents setup --client codex
-numera-wiz --data-dir /absolute/numera-data agents setup --client cursor
-numera-wiz --data-dir /absolute/numera-data agents setup --client generic
+Numera-Wiz-cli --data-dir /absolute/numera-data agents setup --client claude
+Numera-Wiz-cli --data-dir /absolute/numera-data agents setup --client codex
+Numera-Wiz-cli --data-dir /absolute/numera-data agents setup --client cursor
+Numera-Wiz-cli --data-dir /absolute/numera-data agents setup --client generic
 ```
 
 Pass `--access-profile NAME` to select an operating profile you already created, `--components-dir PATH` for a bare development FFmpeg/ffprobe pair, or `--output PATH` to write a new private file without overwriting existing configs.
@@ -80,7 +82,7 @@ Start a scoped listener with an owner-issued token file stored in a user-only di
 Or run the direct HTTP MCP bridge:
 
 ```sh
-numera-wiz --data-dir /absolute/numera-data --access-profile agent bridge --transport http --port 1578 --token-file /private/token
+Numera-Wiz-cli --data-dir /absolute/numera-data --access-profile agent bridge --transport http --port 1578 --token-file /private/token
 ```
 
 For Claude Code over loopback HTTP, follow the verified PowerShell 7.4+ launcher in [CLAUDE-HTTP.md](CLAUDE-HTTP.md). It reads the bearer token into `NUMERA_WIZ_MCP_TOKEN` for that child process only and rejects permissive file ACLs.
@@ -90,6 +92,6 @@ For Claude Code over loopback HTTP, follow the verified PowerShell 7.4+ launcher
 - **Discovery vs execution:** default `agent` can call `commands.list` and `commands.schema` only (follow `nextCursor` until the last page). Media edits require an owner-created profile with explicit command, object, and filesystem grants.
 - **Durable calls:** retain `command`, `params`, `replay_scope`, and `idempotency_key` across retries so a lost response recovers the same job. See [call envelopes](../../skills/numera-wiz/references/calls.md).
 - **Access & routes:** see [access workflow](../../skills/numera-wiz/references/access.md), [route map](../../skills/numera-wiz/references/operations.md), and [bounded folder intake](../../skills/numera-wiz/references/folders.md).
-- **FFmpeg workflow templates:** load [skills/numera-wiz-ffmpeg/SKILL.md](../../skills/numera-wiz-ffmpeg/SKILL.md) alongside `numera-wiz` for dry-run/verify recipes and 9 delivery templates (`youtube`, `youtube-shorts`, `reels`, `tiktok`, `podcast`, `linkedin`, `x`, `facebook`, `audiogram`) routed to native Pure Rust CLI/MCP commands.
+- **FFmpeg workflow templates:** load [skills/numera-wiz-ffmpeg/SKILL.md](../../skills/numera-wiz-ffmpeg/SKILL.md) alongside `numera-wiz` for dry-run/verify recipes and 9 delivery templates (`youtube`, `youtube-shorts`, `reels`, `tiktok`, `podcast`, `linkedin`, `x`, `facebook`, `audiogram`) routed to native Pure Rust `Numera-Wiz-cli` / MCP commands.
 
 See [docs/manuals/MCP.md](../manuals/MCP.md#stdio) for full transport, binding, revocation, and retry rules.

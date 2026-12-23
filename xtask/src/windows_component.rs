@@ -232,7 +232,7 @@ fn bundle_app(
     let binary = crate::package::build_portable_executable(root, profile)?;
     let delivery = work.join("delivery");
     fs::create_dir(&delivery)?;
-    let executable = delivery.join("numera-wiz.exe");
+    let executable = delivery.join("Numera-Wiz.exe");
     fs::copy(binary, &executable)?;
     #[cfg(target_arch = "aarch64")]
     if package.target == arm64::TARGET {

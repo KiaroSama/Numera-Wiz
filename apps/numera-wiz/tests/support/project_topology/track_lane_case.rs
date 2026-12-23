@@ -600,7 +600,7 @@ pub(super) fn retain(observations: [Value; 3]) {
         .unwrap();
     assert!(ci_attempt > 0);
     let executable = nw_platform::files::identity(
-        Path::new(env!("CARGO_BIN_EXE_numera-wiz")),
+        Path::new(env!("CARGO_BIN_EXE_Numera-Wiz")),
         &CancellationToken::new(),
     )
     .unwrap();

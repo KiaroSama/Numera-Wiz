@@ -10,8 +10,8 @@ explicit owner revision update to grant newly registered folder commands.
 Native CLI example:
 
 ```text
-numera-wiz --data-dir DATA --access-profile operator assets register-folder INPUT_ROOT --recursive --exclude-relative cache --companion-policy inventory --replay-scope SCOPE --idempotency-key folder-1
-numera-wiz --data-dir DATA --access-profile operator assets folder-inspect SNAPSHOT
+Numera-Wiz-cli --data-dir DATA --access-profile operator assets register-folder INPUT_ROOT --recursive --exclude-relative cache --companion-policy inventory --replay-scope SCOPE --idempotency-key folder-1
+Numera-Wiz-cli --data-dir DATA --access-profile operator assets folder-inspect SNAPSHOT
 ```
 
 Use an explicit authorized ordinary native directory. `--recursive` is opt-in.

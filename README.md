@@ -25,7 +25,7 @@
 
 </div>
 
-Numera Wiz edits timelines, inspects streams, cleans tracks, and runs FFmpeg jobs from one local Rust binary. It shares the same command registry and local owner across the desktop window, the browser WASM UI, the CLI, and MCP (`stdio` and loopback HTTP on port `1578`). No Python, Node.js, or PowerShell runtime is required to run the app.
+Numera Wiz edits timelines, inspects streams, cleans tracks, and runs FFmpeg jobs from two synchronized local Rust binaries: **`Numera-Wiz`** (Desktop GUI, embedded offline Web WASM UI, CLI, and MCP) and **`Numera-Wiz-cli`** (dedicated headless CLI and MCP bridge for agents). Desktop GUI, Web WASM, `Numera-Wiz-cli`, and MCP (`stdio` and loopback HTTP on port `1578`) stay permanently at 100% parity through one shared command registry ([ADR-0001](docs/adr/0001-surface-parity-gui-web-cli-mcp.md)). No Python, Node.js, or PowerShell runtime is required to run the app.
 
 ## What it does
 
@@ -33,7 +33,7 @@ Numera Wiz edits timelines, inspects streams, cleans tracks, and runs FFmpeg job
 - **FFmWiz utility baseline (F01 through F15):** media probing, HTML/text/JSON inventory reports, Avid ALE clip logs, packet cuts and joins, track append, audio loudness and volume edits, H.264/HEVC/AV1/VP9 encoding, video retiming, scene detection, subtitle burning, cover art add/extract/replace/remove, and typed FFmWiz config import.
 - **MuxCls stream cleanup in Rust:** exact original-index and per-type position selection for removing audio or subtitle tracks, updating dispositions, editing Matroska and MP4 container/stream tags, reviewing chapters, inspecting RIFF/RF64 cue offsets, and checking video signaling.
 - **Reviewable plans and durable jobs:** every media change builds an immutable plan with a hash before execution. Accepted jobs persist in a local `redb` store and survive client exits.
-- **CLI and MCP automation:** `numera-wiz` exposes the live command registry over CLI and official MCP transports (`stdio` or loopback HTTP on port `1578`). Default `agent` access is discovery-only until the owner grants a scoped profile.
+- **CLI and MCP automation:** `Numera-Wiz-cli` (and `Numera-Wiz`) expose the live command registry over CLI and official MCP transports (`stdio` or loopback HTTP on port `1578`). Default `agent` access is discovery-only until the owner grants a scoped profile.
 - **Multi-harness plugins:** root and client manifests ship with shared usage instructions and templates covering 14 agent harnesses. In Claude Code, run `/plugin install numera-wiz --marketplace KiaroSama/Numera-Wiz`.
 
 ## Requirements
@@ -49,7 +49,7 @@ GPU encoding routes (such as `h264_nvenc`, `hevc_nvenc`, and `av1_nvenc`) requir
 
 ## Studio workspaces
 
-Start `numera-wiz` with no subcommand to open the desktop app, or run `numera-wiz serve --open-browser` for the same interface in a browser. Switch between `Dark`, `Medium`, and `Light` themes from the top bar.
+Start `Numera-Wiz` with no subcommand to open the desktop app, or run `Numera-Wiz serve --open-browser` for the same interface in a browser. Switch between `Dark`, `Medium`, and `Light` themes from the top bar.
 
 | Workspace | What you do there |
 | --- | --- |
@@ -60,43 +60,44 @@ Start `numera-wiz` with no subcommand to open the desktop app, or run `numera-wi
 
 ## Quick start and install
 
-Download the archive for your platform from [GitHub Releases](https://github.com/KiaroSama/Numera-Wiz/releases), verify its checksum and signature, and extract it to a writable directory.
+Download the edition and archive for your platform from [GitHub Releases](https://github.com/KiaroSama/Numera-Wiz/releases), verify its checksum and signature, and extract it to a writable directory.
 
-| Platform | Binary path |
-| --- | --- |
-| Windows x64 / ARM64 | `bin/numera-wiz.exe` (or `numera-wiz.exe` in portable archives) |
-| Linux x64 / ARM64 | `bin/numera-wiz` (or `./numera-wiz` in portable archives) |
+| Release edition | Archive names | Contents |
+| --- | --- | --- |
+| Portable Desktop + Web + CLI + MCP | `Numera-Wiz-v1.0.0-{windows-x64.zip,windows-arm64.zip,linux-x64.tar.gz,linux-arm64.tar.gz}` | Both `bin/Numera-Wiz[.exe]` and `bin/Numera-Wiz-cli[.exe]`, embedded WASM UI, and bundled FFmpeg/ffprobe |
+| Dedicated Agent CLI + MCP | `Numera-Wiz-cli-v1.0.0-{windows-x64.zip,windows-arm64.zip,linux-x64.tar.gz,linux-arm64.tar.gz}` | Headless `Numera-Wiz-cli[.exe]` only (never opens a GUI window; prints help with no subcommand) |
+| Standalone Web WASM | `Numera-Wiz-v1.0.0-web.zip` | Static browser edition compiled from the same `nw-ui` crate |
 
-Full download, single-binary layout, and release verification instructions (SHA-256 checksums, RSA-3072 `.sig`, Windows Authenticode, and GitHub provenance) live in [docs/INSTALL.md](docs/INSTALL.md). For a worked clip export using the bundled sample at [examples/quickstart/clip.mkv](examples/quickstart/clip.mkv), see [docs/manuals/QUICKSTART.md](docs/manuals/QUICKSTART.md).
+Full download, binary layout, and release verification instructions (SHA-256 checksums, RSA-3072 `.sig`, Windows Authenticode, and GitHub provenance) live in [docs/INSTALL.md](docs/INSTALL.md). For a worked clip export using the bundled sample at [examples/quickstart/clip.mkv](examples/quickstart/clip.mkv), see [docs/manuals/QUICKSTART.md](docs/manuals/QUICKSTART.md).
 
 ## CLI and MCP usage
 
-Inspect active commands, schemas, and installed FFmpeg capabilities before submitting work:
+Desktop GUI, Web WASM, `Numera-Wiz-cli`, and MCP share the same `ACTIVE_COMMANDS` registry and stay permanently synchronized ([ADR-0001](docs/adr/0001-surface-parity-gui-web-cli-mcp.md)). Inspect active commands, schemas, and installed FFmpeg capabilities before submitting work:
 
 ```sh
-numera-wiz doctor
-numera-wiz commands list
-numera-wiz commands schema media.encode
-numera-wiz media capabilities inspect
+Numera-Wiz-cli doctor
+Numera-Wiz-cli commands list
+Numera-Wiz-cli commands schema media.encode
+Numera-Wiz-cli media capabilities inspect
 ```
 
 On Windows PowerShell 7:
 
 ```powershell
-& '.\bin\numera-wiz.exe' --data-dir 'C:\Media\NumeraData' commands list
+& '.\bin\Numera-Wiz-cli.exe' --data-dir 'C:\Media\NumeraData' commands list
 ```
 
 Launch the MCP adapter over `stdio` or loopback HTTP on port `1578`:
 
 ```sh
 # Discovery-only stdio MCP (default agent profile)
-numera-wiz --data-dir /absolute/numera-data --access-profile agent bridge --transport stdio
+Numera-Wiz-cli --data-dir /absolute/numera-data --access-profile agent bridge --transport stdio
 
 # Scoped loopback HTTP API and MCP listener
-numera-wiz --data-dir /absolute/numera-data serve --port 1578 --access-profile operator --token-file /private/token
+Numera-Wiz --data-dir /absolute/numera-data serve --port 1578 --access-profile operator --token-file /private/token
 
 # Print a client config fragment (claude, codex, cursor, or generic)
-numera-wiz --data-dir /absolute/numera-data agents setup --client codex
+Numera-Wiz-cli --data-dir /absolute/numera-data agents setup --client codex
 ```
 
 Task-specific manuals:
@@ -123,14 +124,14 @@ The local owner writes bounded JSON Lines under `<data-dir>/logs/`:
 Check active log health with:
 
 ```sh
-numera-wiz --data-dir /absolute/numera-data logs status
+Numera-Wiz-cli --data-dir /absolute/numera-data logs status
 ```
 
 ## Architecture and security
 
 Every surface sends typed requests to the same local owner port, which enforces access profiles, path admission, plan hashes, and bounded FFmpeg/ffprobe subprocess execution. Durable state sits in `redb` inside `--data-dir`. The workspace sets `unsafe_code = "deny"` and `clippy::await_holding_lock = "deny"`.
 
-See [docs/architecture.md](docs/architecture.md) for the crate map and [SECURITY.md](SECURITY.md) for vulnerability reporting, trust boundaries, and secret-scanning details. [CONTRIBUTING.md](CONTRIBUTING.md) covers build and review expectations. Change history is in [CHANGELOG.md](CHANGELOG.md).
+See [docs/architecture.md](docs/architecture.md) for the crate map, [ADR-0001](docs/adr/0001-surface-parity-gui-web-cli-mcp.md) for the permanent four-surface parity rule, and [SECURITY.md](SECURITY.md) for vulnerability reporting, trust boundaries, and secret-scanning details. [CONTRIBUTING.md](CONTRIBUTING.md) covers build and review expectations. Change history is in [CHANGELOG.md](CHANGELOG.md).
 
 ## Author
 

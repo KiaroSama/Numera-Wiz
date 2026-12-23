@@ -385,7 +385,7 @@ impl Reviewed {
                 {
                     "source_case":"F14-D",
                     "scope":"linux_fixture_forced_component_refresh_and_mpeg4_review",
-                    "application_sha256":digest(Path::new(env!("CARGO_BIN_EXE_numera-wiz"))),
+                    "application_sha256":digest(Path::new(env!("CARGO_BIN_EXE_Numera-Wiz"))),
                     "fixture_sha256":self.plan["source_sha256"],
                     "plan_sha256":self.plan["hash"],
                     "compute":self.plan["avc_export"]["compute"]["mode"],

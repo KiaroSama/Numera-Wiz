@@ -97,12 +97,12 @@ pub(super) fn configuration(evidence: &Evidence) -> Result<Configuration> {
         "Package executable length must be an integer"
     );
     let executable = if cfg!(windows) {
-        "numera-wiz.exe"
+        "Numera-Wiz.exe"
     } else {
-        "numera-wiz"
+        "Numera-Wiz"
     };
     let entry = if cfg!(target_os = "macos") {
-        "Numera Wiz.app/Contents/MacOS/numera-wiz"
+        "Numera Wiz.app/Contents/MacOS/Numera-Wiz"
     } else {
         executable
     };

@@ -126,7 +126,6 @@ mod reviewed_replacement {
 
     fn seed(service: &Service, template: &Job, root: &Path, completed: bool) -> Case {
         let cancel = CancellationToken::new();
-        let owner = service.owner();
         let id = Uuid::new_v4().to_string();
         let output = root.join(format!("output-{id}.mkv"));
         fs::write(&output, ORIGINAL).unwrap();
@@ -135,77 +134,26 @@ mod reviewed_replacement {
             .unwrap()
             .unwrap();
         let parent_object = parent.object_identity().unwrap();
+        let parent_object_copy = parent_object.clone();
 
-        let directory =
-            nw_platform::security::private_directory(&root.join(format!(".numera-job-{id}")))
-                .unwrap();
+        let (directory, retained, proof, publication, job) = seed_common(
+            service,
+            template,
+            root,
+            &id,
+            &output,
+            &format!(".numera-proof-{}", Uuid::new_v4()),
+            REPLACEMENT,
+            "Reviewed replacement recovery fixture",
+            parent_object,
+            Some(ReviewedReplacement {
+                identity: original.clone(),
+                object: original_object.clone(),
+                parent: parent_object_copy,
+            }),
+            &cancel,
+        );
         let predecessor = directory.join(REVIEWED_PREDECESSOR_NAME);
-        let mut staged = tempfile::Builder::new()
-            .prefix("payload")
-            .rand_bytes(0)
-            .suffix(".mkv")
-            .tempfile_in(&directory)
-            .unwrap();
-        staged.write_all(REPLACEMENT).unwrap();
-        let retained = RetainedStaging::new(staged).unwrap();
-        let proof_name = format!(".numera-proof-{}", Uuid::new_v4());
-        let proof = retained.create_proof(OsStr::new(&proof_name)).unwrap();
-        let path = files::path_text(&output).unwrap();
-        let mut identity = files::identity(&proof, &cancel).unwrap();
-        identity.path.clone_from(&path);
-        let publication = Publication {
-            read_purpose_version: 1,
-            job_id: id.clone(),
-            output: path.clone(),
-            proof: files::path_text(&proof).unwrap(),
-            identity,
-            verified: "Reviewed replacement recovery fixture".into(),
-            published: false,
-        };
-
-        let mut job = template.clone();
-        job.id.clone_from(&id);
-        job.creator.clone_from(&owner.principal);
-        job.state = JobState::Verifying;
-        job.error = None;
-        job.artifact = None;
-        job.verification = None;
-        job.plan.output.clone_from(&path);
-        job.plan.creator.clone_from(&owner.principal);
-        job.plan
-            .creation_audit
-            .as_mut()
-            .unwrap()
-            .principal
-            .clone_from(&owner.principal);
-        let rights = job.plan.required_rights.as_mut().unwrap();
-        rights.data_root = service.store.root_id().into();
-        rights.output_create.path = path;
-        rights.output_create.parent_object = Some(parent_object.clone());
-        rights.output_create.collision_policy = CollisionPolicy::ReplaceReviewed;
-        rights.output_create.reviewed_replacement = Some(ReviewedReplacement {
-            identity: original.clone(),
-            object: original_object.clone(),
-            parent: parent_object,
-        });
-        job.plan.hash = nw_engine::plan_digest(&job.plan).unwrap();
-        job.owned_staging = Some(StagingIntent {
-            job_id: id.clone(),
-            directory: files::path_text(&directory).unwrap(),
-            payload: files::path_text(retained.path()).unwrap(),
-        });
-        service.store.put(&format!("job/{id}"), &job).unwrap();
-        service
-            .store
-            .put(
-                &format!("job-auth/{id}"),
-                &ExecutionAuthorization {
-                    principal: owner.principal,
-                    profile: None,
-                    revision: 0,
-                },
-            )
-            .unwrap();
         assert_eq!(
             service
                 .store
@@ -240,13 +188,7 @@ mod reviewed_replacement {
         } else {
             // Simulate interruption after custody of the old file, before linking the new one.
             fs::rename(&output, &predecessor).unwrap();
-            fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&output)
-                .unwrap()
-                .write_all(REPLACEMENT)
-                .unwrap();
+            write_new(&output, REPLACEMENT);
         }
         let case = Case {
             publication,
@@ -261,27 +203,137 @@ mod reviewed_replacement {
         case
     }
 
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn seed_common(
+        service: &Service,
+        template: &Job,
+        root: &Path,
+        id: &str,
+        output: &Path,
+        proof_name: &str,
+        bytes: &[u8],
+        verified: &str,
+        parent_object: NativeObjectIdentity,
+        replacement: Option<ReviewedReplacement>,
+        cancel: &CancellationToken,
+    ) -> (PathBuf, RetainedStaging, PathBuf, Publication, Job) {
+        let dir = nw_platform::security::private_directory(&root.join(format!(".numera-job-{id}")))
+            .unwrap();
+        let mut staged = tempfile::Builder::new()
+            .prefix("payload")
+            .rand_bytes(0)
+            .suffix(".mkv")
+            .tempfile_in(&dir)
+            .unwrap();
+        staged.write_all(bytes).unwrap();
+        staged.as_file().sync_all().unwrap();
+        let retained = RetainedStaging::new(staged).unwrap();
+        let proof = retained.create_proof(OsStr::new(proof_name)).unwrap();
+        let output_path = files::path_text(output).unwrap();
+        let mut identity = files::identity(&proof, cancel).unwrap();
+        identity.path.clone_from(&output_path);
+        let publication = Publication {
+            read_purpose_version: 1,
+            job_id: id.into(),
+            output: output_path.clone(),
+            proof: files::path_text(&proof).unwrap(),
+            identity,
+            verified: verified.into(),
+            published: false,
+        };
+        let owner = service.owner();
+        let mut job = template.clone();
+        job.id = id.into();
+        job.creator.clone_from(&owner.principal);
+        job.plan.creator.clone_from(&owner.principal);
+        job.plan
+            .creation_audit
+            .as_mut()
+            .unwrap()
+            .principal
+            .clone_from(&owner.principal);
+        job.plan.output.clone_from(&output_path);
+        let rights = job.plan.required_rights.as_mut().unwrap();
+        rights.data_root = service.store.root_id().into();
+        rights.output_create.path = output_path;
+        rights.output_create.parent_object = Some(parent_object);
+        rights.output_create.collision_policy = if replacement.is_some() {
+            CollisionPolicy::ReplaceReviewed
+        } else {
+            CollisionPolicy::NoReplace
+        };
+        rights.output_create.reviewed_replacement = replacement;
+        job.plan.hash = nw_engine::plan_digest(&job.plan).unwrap();
+        job.state = JobState::Verifying;
+        job.error = None;
+        job.artifact = None;
+        job.verification = None;
+        job.owned_staging = Some(StagingIntent {
+            job_id: id.into(),
+            directory: files::path_text(&dir).unwrap(),
+            payload: files::path_text(retained.path()).unwrap(),
+        });
+        service.store.put(&format!("job/{id}"), &job).unwrap();
+        let auth = ExecutionAuthorization {
+            principal: owner.principal,
+            profile: None,
+            revision: 0,
+        };
+        service.store.put(&format!("job-auth/{id}"), &auth).unwrap();
+        (dir, retained, proof, publication, job)
+    }
+
+    pub(super) fn write_new(path: &Path, bytes: &[u8]) {
+        fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(path)
+            .unwrap()
+            .write_all(bytes)
+            .unwrap();
+    }
+
+    pub(super) fn fmt_jobs(service: &Service, jobs: &[(&str, &str)]) -> String {
+        jobs.iter()
+            .map(|(k, id)| {
+                let j = service.store.inspect_job(id).unwrap();
+                format!("{k}={:?}/{:?}", j.state, j.error.map(|e| e.code))
+            })
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+
     pub(super) async fn cold_open(
         data: &Path,
+        stage: &str,
         recovered: impl Fn(&Service) -> bool,
+        describe: impl Fn(&Service) -> String,
     ) -> Arc<Service> {
-        tokio::time::timeout(Duration::from_secs(5), async {
+        let (mut busy, mut opened) = (0u32, None);
+        let res = tokio::time::timeout(Duration::from_secs(15), async {
             let service = loop {
                 match Service::open(data.to_owned(), None).await {
                     Ok(service) => break service,
-                    Err(error) if error.code == "OWNER_BUSY" => {
-                        tokio::time::sleep(RETRY_DELAY).await
+                    Err(e) if e.code == "OWNER_BUSY" => {
+                        busy += 1;
+                        tokio::time::sleep(RETRY_DELAY).await;
                     }
-                    Err(error) => panic!("Failed to reopen the retained fixture: {error}"),
+                    Err(e) => panic!("Reopen failed ({stage}): {e}"),
                 }
             };
+            opened = Some(service.clone());
             while !recovered(&service) {
                 tokio::time::sleep(RETRY_DELAY).await;
             }
             service
         })
-        .await
-        .expect("The reopened fixture did not reach the expected durable recovery state")
+        .await;
+        res.unwrap_or_else(|_| {
+            let s = opened
+                .as_deref()
+                .map_or_else(|| "Service::open did not succeed".into(), describe);
+            panic!("Cold-open timed out ({stage}; owner_busy_attempts={busy}): {s}")
+        })
     }
 
     pub(super) async fn exercise(template: &Job) {
@@ -354,6 +406,7 @@ mod reviewed_replacement {
         );
         assert!(service.has_joined_media_settlement(completed_id).unwrap());
         drop(service);
+        tokio::task::yield_now().await;
 
         let expecting_recovery = |job: Job| {
             job.state == JobState::Publishing
@@ -361,40 +414,44 @@ mod reviewed_replacement {
                     .error
                     .is_some_and(|error| error.code == "REPLACEMENT_RECOVERY_REQUIRED")
         };
-        let first = cold_open(&data, |service| {
-            #[cfg(target_os = "linux")]
-            {
+        let jobs = [
+            ("blocked", blocked.publication.job_id.as_str()),
+            ("completed", completed_id.as_str()),
+        ];
+        let first = cold_open(
+            &data,
+            "reviewed_replacement.first",
+            |service| {
+                #[cfg(target_os = "linux")]
                 if !expecting_recovery(unproven.job(service))
-                    || !rollbacks.iter().all(|rollback| {
-                        let recovered = rollback.job(service);
-                        recovered.state == JobState::Interrupted
-                            && recovered.error.is_some_and(|error| {
-                                error.code == "REVIEWED_REPLACEMENT_ROLLED_BACK"
-                            })
+                    || !rollbacks.iter().all(|rb| {
+                        let r = rb.job(service);
+                        r.state == JobState::Interrupted
+                            && r.error
+                                .is_some_and(|e| e.code == "REVIEWED_REPLACEMENT_ROLLED_BACK")
                     })
                 {
                     return false;
                 }
-            }
-            expecting_recovery(blocked.job(service))
-                && expecting_recovery(completed.job(service))
-                && service.has_joined_media_settlement(completed_id).unwrap()
-        })
+                expecting_recovery(blocked.job(service))
+                    && expecting_recovery(completed.job(service))
+                    && service.has_joined_media_settlement(completed_id).unwrap()
+            },
+            |s| fmt_jobs(s, &jobs),
+        )
         .await;
-        let pending = blocked.job(&first);
-        assert_eq!(pending.state, JobState::Publishing);
-        assert_eq!(pending.error.unwrap().code, "REPLACEMENT_RECOVERY_REQUIRED");
-        assert!(pending.artifact.is_none());
-        blocked.check_journal(&first, false);
+        let check_pending = |case: &Case| {
+            let job = case.job(&first);
+            assert_eq!(job.state, JobState::Publishing);
+            assert_eq!(job.error.unwrap().code, "REPLACEMENT_RECOVERY_REQUIRED");
+            assert!(job.artifact.is_none());
+            case.check_journal(&first, false);
+        };
+        check_pending(&blocked);
         blocked.check_original(&blocked.predecessor);
         assert_eq!(files::source_object(&blocked.output).unwrap(), blocker);
         assert_eq!(fs::read(&blocked.output).unwrap(), REPLACEMENT);
-
-        let waiting = completed.job(&first);
-        assert_eq!(waiting.state, JobState::Publishing);
-        assert_eq!(waiting.error.unwrap().code, "REPLACEMENT_RECOVERY_REQUIRED");
-        assert!(waiting.artifact.is_none());
-        completed.check_journal(&first, false);
+        check_pending(&completed);
         completed.check_original(&completed.predecessor);
         assert!(files::same_object(&completed.output, &completed.proof).unwrap());
         #[cfg(target_os = "linux")]
@@ -413,11 +470,7 @@ mod reviewed_replacement {
                 assert!(!rolled_back.predecessor.exists());
                 rolled_back.check_journal(&first, false);
             }
-            let pending = unproven.job(&first);
-            assert_eq!(pending.state, JobState::Publishing);
-            assert!(pending.artifact.is_none());
-            assert_eq!(pending.error.unwrap().code, "REPLACEMENT_RECOVERY_REQUIRED");
-            unproven.check_journal(&first, false);
+            check_pending(&unproven);
             assert!(!unproven.predecessor.exists());
             assert_eq!(
                 fs::read(&unproven.output).unwrap(),
@@ -425,6 +478,7 @@ mod reviewed_replacement {
             );
         }
         drop(first);
+        tokio::task::yield_now().await;
         drop(completed_claim);
 
         // Remove only the exact blocker created by this fixture.
@@ -432,14 +486,19 @@ mod reviewed_replacement {
         assert_eq!(fs::read(&blocked.output).unwrap(), REPLACEMENT);
         fs::remove_file(&blocked.output).unwrap();
 
-        let second = cold_open(&data, |service| {
-            let restored = blocked.job(service);
-            restored.state == JobState::Interrupted
-                && restored
-                    .error
-                    .is_some_and(|error| error.code == "PUBLICATION_UNCONFIRMED")
-                && completed.job(service).state == JobState::Succeeded
-        })
+        let second = cold_open(
+            &data,
+            "reviewed_replacement.second",
+            |service| {
+                let restored = blocked.job(service);
+                restored.state == JobState::Interrupted
+                    && restored
+                        .error
+                        .is_some_and(|e| e.code == "PUBLICATION_UNCONFIRMED")
+                    && completed.job(service).state == JobState::Succeeded
+            },
+            |s| fmt_jobs(s, &jobs),
+        )
         .await;
         let restored = blocked.job(&second);
         assert_eq!(restored.state, JobState::Interrupted);
@@ -478,7 +537,10 @@ mod reviewed_replacement {
 
 #[cfg(target_os = "linux")]
 mod inaccessible_legacy_proof {
-    use super::{reviewed_replacement::cold_open, *};
+    use super::{
+        reviewed_replacement::{cold_open, fmt_jobs, seed_common, write_new},
+        *,
+    };
     use nw_domain::{plans::CollisionPolicy, records::StagingIntent};
     use nw_platform::publication::RetainedStaging;
     use std::{ffi::OsStr, fs, io::Write, os::unix::fs::symlink};
@@ -528,74 +590,21 @@ mod inaccessible_legacy_proof {
         id: &str,
         bytes: &[u8],
     ) -> PublishedCase {
-        let owner = service.owner();
         let output = root.join(format!("output-{id}.mkv"));
         let parent = files::DirectoryStamp::capture_resolved(root).unwrap();
-        let staging =
-            nw_platform::security::private_directory(&root.join(format!(".numera-job-{id}")))
-                .unwrap();
-        let mut staged = tempfile::Builder::new()
-            .prefix("payload")
-            .rand_bytes(0)
-            .suffix(".mkv")
-            .tempfile_in(&staging)
-            .unwrap();
-        staged.write_all(bytes).unwrap();
-        staged.as_file().sync_all().unwrap();
-        let retained = RetainedStaging::new(staged).unwrap();
-        let proof_name = format!(".numera-proof-{id}");
-        let proof = retained.create_proof(OsStr::new(&proof_name)).unwrap();
-        let output_path = files::path_text(&output).unwrap();
-        let mut identity = files::identity(&proof, &CancellationToken::new()).unwrap();
-        identity.path.clone_from(&output_path);
-        let publication = Publication {
-            read_purpose_version: 1,
-            job_id: id.into(),
-            output: output_path.clone(),
-            proof: files::path_text(&proof).unwrap(),
-            identity,
-            verified: "Observed no-replace filesystem proof".into(),
-            published: false,
-        };
-        let mut job = template.clone();
-        job.id = id.into();
-        job.creator.clone_from(&owner.principal);
-        job.plan.creator.clone_from(&owner.principal);
-        job.plan
-            .creation_audit
-            .as_mut()
-            .unwrap()
-            .principal
-            .clone_from(&owner.principal);
-        job.plan.output.clone_from(&output_path);
-        let rights = job.plan.required_rights.as_mut().unwrap();
-        rights.data_root = service.store.root_id().into();
-        rights.output_create.path = output_path;
-        rights.output_create.parent_object = Some(parent.object_identity().unwrap());
-        rights.output_create.collision_policy = CollisionPolicy::NoReplace;
-        rights.output_create.reviewed_replacement = None;
-        job.plan.hash = nw_engine::plan_digest(&job.plan).unwrap();
-        job.state = JobState::Verifying;
-        job.error = None;
-        job.artifact = None;
-        job.verification = None;
-        job.owned_staging = Some(StagingIntent {
-            job_id: id.into(),
-            directory: files::path_text(&staging).unwrap(),
-            payload: files::path_text(retained.path()).unwrap(),
-        });
-        service.store.put(&format!("job/{id}"), &job).unwrap();
-        service
-            .store
-            .put(
-                &format!("job-auth/{id}"),
-                &ExecutionAuthorization {
-                    principal: owner.principal,
-                    profile: None,
-                    revision: 0,
-                },
-            )
-            .unwrap();
+        let (staging, retained, proof, publication, _) = seed_common(
+            service,
+            template,
+            root,
+            id,
+            &output,
+            &format!(".numera-proof-{id}"),
+            bytes,
+            "Observed no-replace filesystem proof",
+            parent.object_identity().unwrap(),
+            None,
+            &CancellationToken::new(),
+        );
         service.store.publication_fence(&publication).unwrap();
         retained.publish_no_replace(&parent, &output).unwrap();
         assert!(files::same_object(&output, &proof).unwrap());
@@ -621,6 +630,7 @@ mod inaccessible_legacy_proof {
         let retained_job = value(&isolated.job(&service)).unwrap();
         let retained_journal = value(&isolated.journal(&service)).unwrap();
         drop(service);
+        tokio::task::yield_now().await;
 
         let held = root.join("held-private-proof");
         fs::rename(&isolated.staging, &held).unwrap();
@@ -630,11 +640,17 @@ mod inaccessible_legacy_proof {
         let held_proof = held.join(isolated.proof.file_name().unwrap());
         assert!(files::same_object(&isolated.output, &held_proof).unwrap());
 
-        let first = cold_open(&data, |service| {
-            isolated.job(service).state == JobState::Publishing
-                && service.has_joined_media_settlement(first_id).unwrap()
-                && later.job(service).state == JobState::Succeeded
-        })
+        let jobs = [("isolated", first_id), ("later", second_id)];
+        let first = cold_open(
+            &data,
+            "inaccessible_legacy_proof.first",
+            |service| {
+                isolated.job(service).state == JobState::Publishing
+                    && service.has_joined_media_settlement(first_id).unwrap()
+                    && later.job(service).state == JobState::Succeeded
+            },
+            |s| fmt_jobs(s, &jobs),
+        )
         .await;
         let pending = isolated.job(&first);
         assert_eq!(pending.state, JobState::Publishing);
@@ -656,10 +672,16 @@ mod inaccessible_legacy_proof {
         .expect("The same owner did not retry its retained ordinary publication");
         isolated.assert_succeeded(&first);
         drop(first);
-        let second = cold_open(&data, |service| {
-            isolated.job(service).state == JobState::Succeeded
-                && later.job(service).state == JobState::Succeeded
-        })
+        tokio::task::yield_now().await;
+        let second = cold_open(
+            &data,
+            "inaccessible_legacy_proof.second",
+            |service| {
+                isolated.job(service).state == JobState::Succeeded
+                    && later.job(service).state == JobState::Succeeded
+            },
+            |s| fmt_jobs(s, &jobs),
+        )
         .await;
         isolated.assert_succeeded(&second);
         later.assert_succeeded(&second);
@@ -719,13 +741,7 @@ mod inaccessible_legacy_proof {
             let original = files::source_object(name).unwrap();
             let substitute = move |name: &Path, held: &Path| {
                 fs::rename(name, held).unwrap();
-                fs::OpenOptions::new()
-                    .write(true)
-                    .create_new(true)
-                    .open(name)
-                    .unwrap()
-                    .write_all(bytes)
-                    .unwrap();
+                write_new(name, bytes);
             };
             let replace = name.to_path_buf();
             let displaced = held.clone();

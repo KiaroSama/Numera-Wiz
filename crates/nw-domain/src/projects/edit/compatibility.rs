@@ -118,6 +118,7 @@ pub(super) fn check_affected_closure<R: ProjectRead>(
     let mut queue: VecDeque<_> = patch.changes.iter().map(|c| c.id.clone()).collect();
     queue.push_back(read.header().root_bin_id.clone());
     let mut seen = BTreeSet::new();
+    let mut link_groups = BTreeSet::new();
     while let Some(id) = queue.pop_front() {
         if !seen.insert(id.clone()) {
             continue;
@@ -177,6 +178,7 @@ pub(super) fn check_affected_closure<R: ProjectRead>(
                         required.extend([clip.sequence_id, clip.track_id, clip.source_id]);
                         // A link-group identity is an index key, not a required entity row.
                         if let Some(group) = clip.link_group_id {
+                            link_groups.insert(group.clone());
                             queue.extend(read.dependents(&group, MAX_CLOSURE)?);
                         }
                         clip.locked && !allow_clip_locks
@@ -197,6 +199,9 @@ pub(super) fn check_affected_closure<R: ProjectRead>(
             // Before images can refer to jointly deleted entities, while after images
             // must refer to entities that actually survive or are inserted by this patch.
             for target in required {
+                if link_groups.contains(&target) {
+                    continue;
+                }
                 let exists = if let Some(change) = patch.changes.iter().find(|c| c.id == target) {
                     if after_image {
                         change.after.is_some()
@@ -308,4 +313,196 @@ pub fn validate_patch_clips<R: ProjectRead>(read: &R, patch: &ProjectPatch) -> R
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct MemRead {
+        header: ProjectHeader,
+        entities: BTreeMap<EntityId, String>,
+    }
+
+    impl ProjectRead for MemRead {
+        fn header(&self) -> &ProjectHeader {
+            &self.header
+        }
+        fn raw_entity(&self, id: &EntityId) -> Result<Option<String>> {
+            Ok(self.entities.get(id).cloned())
+        }
+        fn has_dependency_target(&self, id: &EntityId) -> Result<bool> {
+            Ok(self.entities.contains_key(id))
+        }
+        fn dependents(&self, _id: &EntityId, _limit: usize) -> Result<Vec<EntityId>> {
+            Ok(Vec::new())
+        }
+        fn source_clip_ids(&self, _id: &EntityId, _limit: usize) -> Result<Vec<EntityId>> {
+            Ok(Vec::new())
+        }
+        fn intersecting(
+            &self,
+            _s: &EntityId,
+            _t: &EntityId,
+            _a: Rational,
+            _b: Rational,
+            _l: usize,
+        ) -> Result<Vec<EntityEnvelope>> {
+            Ok(Vec::new())
+        }
+        fn following(
+            &self,
+            _s: &EntityId,
+            _t: &EntityId,
+            _f: Rational,
+            _l: usize,
+        ) -> Result<Vec<EntityEnvelope>> {
+            Ok(Vec::new())
+        }
+    }
+
+    #[test]
+    fn link_group_reference_allowed_while_dangling_reference_fails() {
+        let pid = ProjectId("11111111-1111-4111-8111-111111111111".into());
+        let root_id = EntityId("22222222-2222-4222-8222-222222222222".into());
+        let seq_id = EntityId("33333333-3333-4333-8333-333333333333".into());
+        let track_id = EntityId("44444444-4444-4444-8444-444444444444".into());
+        let source_id = EntityId("55555555-5555-4555-8555-555555555555".into());
+        let clip_id = EntityId("66666666-6666-4666-8666-666666666666".into());
+        let group_id = EntityId("77777777-7777-4777-8777-777777777777".into());
+        let dangling_id = EntityId("88888888-8888-4888-8888-888888888888".into());
+        let header = ProjectHeader {
+            envelope_version: 1,
+            schema_major: 1,
+            id: pid.clone(),
+            creator: "test".into(),
+            name: "p".into(),
+            revision: Revision(0),
+            root_bin_id: root_id.clone(),
+            entity_count: 5,
+            sequence_count: 1,
+            history_root: "0".repeat(64),
+            materialized_revision: Revision(0),
+            change_digest: "0".repeat(64),
+            compatibility: "read_write".into(),
+            extensions: BTreeMap::new(),
+        };
+        let one = Rational::new(1, 1).unwrap();
+        let root = EntityEnvelope::new(
+            &pid,
+            root_id.clone(),
+            "bin",
+            None,
+            "Root".into(),
+            &Bin {
+                member_count: 1,
+                locked: false,
+            },
+        )
+        .unwrap();
+        let seq = EntityEnvelope::new(
+            &pid,
+            seq_id.clone(),
+            "sequence",
+            Some(root_id.clone()),
+            "Seq".into(),
+            &Sequence {
+                settings: SequenceSettings {
+                    width: 64,
+                    height: 64,
+                    frame_rate: Rational::new(24, 1).unwrap(),
+                    sample_rate: 48000,
+                    audio_layout: "stereo".into(),
+                    composition: None,
+                },
+                track_count: 1,
+                locked: false,
+            },
+        )
+        .unwrap();
+        let track = EntityEnvelope::new(
+            &pid,
+            track_id.clone(),
+            "track",
+            Some(seq_id.clone()),
+            "V1".into(),
+            &Track {
+                sequence_id: seq_id.clone(),
+                kind: TrackKind::Video,
+                order: 0,
+                grid: Rational::new(1, 24).unwrap(),
+                clip_count: 1,
+                locked: false,
+            },
+        )
+        .unwrap();
+        let source = EntityEnvelope::new(
+            &pid,
+            source_id.clone(),
+            "source_binding",
+            Some(root_id.clone()),
+            "Src".into(),
+            &SourceBinding::SolidColor {
+                rgba: [0.0, 0.0, 0.0, 1.0],
+                duration: one,
+            },
+        )
+        .unwrap();
+        let mut clip = EntityEnvelope::new(
+            &pid,
+            clip_id.clone(),
+            "clip",
+            Some(track_id.clone()),
+            "Clip".into(),
+            &Clip {
+                sequence_id: seq_id,
+                track_id,
+                source_id,
+                occurrence_id: clip_id.clone(),
+                source_range: SourceSpan {
+                    start: Rational::ZERO,
+                    end: one,
+                },
+                sequence_start: Rational::ZERO,
+                duration: one,
+                rate: one,
+                link_group_id: Some(group_id.clone()),
+                locked: false,
+            },
+        )
+        .unwrap();
+        clip.references.push(EntityReference {
+            role: "link".into(),
+            target: group_id,
+        });
+        let mut entities = BTreeMap::new();
+        for e in [root, seq, track, source, clip.clone()] {
+            entities.insert(e.id.clone(), e.bytes().unwrap());
+        }
+        let read = MemRead { header, entities };
+        let ok_patch = ProjectPatch {
+            changes: vec![EntityChange {
+                id: clip_id.clone(),
+                before: Some(clip.bytes().unwrap()),
+                after: Some(clip.bytes().unwrap()),
+            }],
+        };
+        check_compatibility(&read, &ok_patch).unwrap();
+        let mut bad = clip;
+        bad.references.push(EntityReference {
+            role: "link".into(),
+            target: dangling_id,
+        });
+        let err_patch = ProjectPatch {
+            changes: vec![EntityChange {
+                id: clip_id,
+                before: Some(bad.bytes().unwrap()),
+                after: Some(bad.bytes().unwrap()),
+            }],
+        };
+        assert_eq!(
+            check_compatibility(&read, &err_patch).unwrap_err().code,
+            "OBJECT_NOT_FOUND"
+        );
+    }
 }

@@ -88,6 +88,15 @@ jobs:
         shell: bash
         run: cargo check --locked --target wasm32-unknown-unknown -p nw-ui
 
+      - name: Build standalone WASM Web UI bundle
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo run --locked -p xtask -- build-web
+          test -f target/web-ui/index.html
+          test -f target/web-ui/manifest.json
+          jq -e --arg sha "$NW_SOURCE_SHA" '.source == $sha' target/web-ui/manifest.json >/dev/null
+
       - name: Enforce 800-line ceiling, manifest version parity, and UTF-8
         shell: bash
         run: |
@@ -165,6 +174,27 @@ jobs:
               else:
                   errors.append(f"no version field found in {rel}")
 
+          # 4. Surface parity ADR and MCP config command checks
+          adr = root / "docs/adr/0001-surface-parity-gui-web-cli-mcp.md"
+          if not adr.is_file() or not adr.read_text(encoding="utf-8").strip():
+              errors.append(f"missing or empty ADR: {adr}")
+
+          for rel in (".mcp.json", "mcp.json", "mcp_config.json"):
+              mp = root / rel
+              if not mp.is_file():
+                  errors.append(f"missing MCP config: {rel}")
+                  continue
+              try:
+                  data = json.loads(mp.read_text(encoding="utf-8"))
+              except json.JSONDecodeError as exc:
+                  errors.append(f"invalid JSON in {rel}: {exc}")
+                  continue
+              cmd = data.get("mcpServers", {}).get("numera-wiz", {}).get("command")
+              if cmd != "Numera-Wiz-cli":
+                  errors.append(
+                      f'MCP command mismatch in {rel}: expected "Numera-Wiz-cli", got {cmd!r}'
+                  )
+
           if errors:
               for err in errors:
                   print(f"::error::{err}")
@@ -172,7 +202,8 @@ jobs:
 
           print(
               f"Checks passed: <=800 lines, UTF-8 valid, "
-              f"and {checked} plugin/marketplace manifests match v{expected_version}."
+              f"{checked} plugin/marketplace manifests match v{expected_version}, "
+              f"surface parity ADR present, and 3 MCP configs point to Numera-Wiz-cli."
           )
           PY
 

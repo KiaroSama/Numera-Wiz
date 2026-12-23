@@ -114,7 +114,7 @@ impl Review {
         ensure!(
             matches!(output.symlink_metadata(), Err(error) if error.kind() == io::ErrorKind::NotFound)
         );
-        ensure!(package.file_name() == Some(OsStr::new("numera-wiz")));
+        ensure!(package.file_name() == Some(OsStr::new("Numera-Wiz")));
         let package_file = opened(package, Some(0o500))?;
         let package_meta = package_file.metadata()?;
         let runtime = root.join("runtime");

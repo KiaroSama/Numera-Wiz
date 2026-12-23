@@ -67,7 +67,7 @@ async fn mcp_result(
 }
 
 async fn cli_result(root: &Path, args: &[&str]) -> Value {
-    let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_numera-wiz"));
+    let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_Numera-Wiz"));
     command
         .arg("--data-dir")
         .arg(root)
@@ -378,7 +378,7 @@ pub(super) async fn compare_and_retain(
         "attempt":positive_number("GITHUB_RUN_ATTEMPT"),
         "job":env("GITHUB_JOB"),
         "target":target,
-        "application_sha256":file_sha256(Path::new(env!("CARGO_BIN_EXE_numera-wiz"))),
+        "application_sha256":file_sha256(Path::new(env!("CARGO_BIN_EXE_Numera-Wiz"))),
         "harness_sha256":file_sha256(&std::env::current_exe().unwrap()),
         "normalization":"recursively_sort_object_keys_preserve_array_order",
         "profile":"agent",

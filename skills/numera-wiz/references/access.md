@@ -9,9 +9,9 @@ profile with selected read/write roots. The following native-owner commands
 are administration, not ordinary agent media calls:
 
 ```text
-numera-wiz --data-dir DATA access profiles create --name operator --read-root INPUT_ROOT --write-root OUTPUT_ROOT --json
-numera-wiz --data-dir DATA access profiles inspect --name operator --grants-out NEW_GRANTS.json --json
-numera-wiz --data-dir DATA access profiles update --name operator --expected-revision REVISION --grants-file NEW_GRANTS.json --json
+Numera-Wiz-cli --data-dir DATA access profiles create --name operator --read-root INPUT_ROOT --write-root OUTPUT_ROOT --json
+Numera-Wiz-cli --data-dir DATA access profiles inspect --name operator --grants-out NEW_GRANTS.json --json
+Numera-Wiz-cli --data-dir DATA access profiles update --name operator --expected-revision REVISION --grants-file NEW_GRANTS.json --json
 ```
 
 Creating an operating profile captures the current ordinary command set and
@@ -40,7 +40,7 @@ profile selector from CLI commands.
 For an explicitly requested HTTP listener, the owner runs:
 
 ```text
-numera-wiz --data-dir DATA --access-profile operator bridge --transport http --port 1578 --token-file NEW_PROTECTED_TOKEN_FILE
+Numera-Wiz-cli --data-dir DATA --access-profile operator bridge --transport http --port 1578 --token-file NEW_PROTECTED_TOKEN_FILE
 ```
 
 The token file is never overwritten. Configure the client's supported private

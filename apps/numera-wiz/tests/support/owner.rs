@@ -36,7 +36,7 @@ impl Cli {
         (value, output.status.code().unwrap())
     }
     pub fn command(&self) -> tokio::process::Command {
-        let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_numera-wiz"));
+        let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_Numera-Wiz"));
         command
             .arg("--data-dir")
             .arg(&self.data)
