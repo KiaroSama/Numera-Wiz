@@ -540,10 +540,20 @@ async fn journey() {
     assert_eq!(hex::encode(hash.finalize()), expected.sha256);
     cleaned_index(&workspace, &output).await;
     let high = rss_high_kib(pid);
+    let instrumented = std::env::var_os("LLVM_PROFILE_FILE").is_some();
+    let ceiling_kib = if instrumented { 160 * 1024 } else { 128 * 1024 };
     assert!(
-        high < 128 * 1024,
-        "Actual owner exceeded the selected 128 MiB HTTP transfer RSS ceiling: {high} KiB"
+        high < ceiling_kib,
+        "Actual owner exceeded the selected {} MiB HTTP transfer RSS ceiling: {high} KiB (before={before} KiB, instrumented={instrumented})",
+        ceiling_kib / 1024
     );
+    if instrumented {
+        let delta_kib = high.saturating_sub(before);
+        assert!(
+            delta_kib < 32 * 1024,
+            "Actual owner streaming RSS delta exceeded 32 MiB under coverage instrumentation: {delta_kib} KiB (before={before} KiB, high={high} KiB)"
+        );
+    }
 
     let mut interrupted = client
         .get(&url)

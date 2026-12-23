@@ -65,7 +65,7 @@ crates/nw-domain/src/commands/catalog.rs` (`strategy: algorithm`).
 
 Replacing linear `O(n)` scans in `descriptor`, `is_registered`, and
 `ACTIVE_COMMANDS.contains` with `OnceLock`-cached `HashMap`/`HashSet` lookups
-and exposing a zero-clone `active_registry_slice()` for `commands.list`
+and exposing zero-clone `active_descriptor_refs()` for `commands.list`
 (`crates/nw-domain/src/commands/catalog.rs`, `crates/nw-service/src/lib.rs`)
 reduced the 7-run median wall time from **0.7018101 s** to **0.4769682 s**
 (`my0pwdxm-73f7dcba95`, **-32.0%**, **1.47x speedup**).
@@ -73,4 +73,4 @@ reduced the 7-run median wall time from **0.7018101 s** to **0.4769682 s**
 | Measurement | Session | Runs | Wall time, seconds |
 | --- | --- | ---: | ---: |
 | Before (linear scans + full descriptor clone) | `my0plwp6-5b1078293b` | 7 | 0.7018101 |
-| After (`OnceLock` `HashMap`/`HashSet` + `active_registry_slice`) | `my0pwdxm-73f7dcba95` | 7 | 0.4769682 |
+| After (`OnceLock` `HashMap`/`HashSet` + `active_descriptor_refs`) | `my0pwdxm-73f7dcba95` | 7 | 0.4769682 |

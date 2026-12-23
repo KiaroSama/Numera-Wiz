@@ -12,7 +12,7 @@ mod json_wire;
 mod results;
 
 pub use catalog::{
-    ACTIVE_COMMANDS, active_registry, active_registry_slice, descriptor, is_active_command,
+    ACTIVE_COMMANDS, active_descriptor_refs, active_registry, descriptor, is_active_command,
     is_registered, registry, registry_fingerprint,
 };
 pub use json_wire::{decode_json, decode_request};

@@ -47,15 +47,16 @@ fn build_registry() -> Vec<Descriptor> {
         .into_iter()
         .chain(runtime::rows())
         .collect();
-    let seen: std::collections::BTreeSet<String> =
-        rows.iter().map(|entry| entry.id.clone()).collect();
+    let seen: std::collections::HashSet<&str> =
+        rows.iter().map(|entry| entry.id.as_str()).collect();
     let schema = serde_json::json!({
         "type": "object",
         "additionalProperties": true
     });
+    let mut extra = Vec::new();
     for spec in crate::mandate::all_specs() {
         if !seen.contains(spec.id) {
-            rows.push(Descriptor {
+            extra.push(Descriptor {
                 descriptor_schema_version: 2,
                 id: spec.id.into(),
                 version: 1,
@@ -69,6 +70,8 @@ fn build_registry() -> Vec<Descriptor> {
             });
         }
     }
+    drop(seen);
+    rows.extend(extra);
     rows
 }
 
@@ -675,18 +678,18 @@ pub const ACTIVE_COMMANDS: &[&str] = &[
     "ui.workspaces.apply",
     "ui.workspaces.save",
 ];
-pub fn active_registry_slice() -> &'static [Descriptor] {
-    static ACTIVE_DESCRIPTORS: std::sync::OnceLock<Vec<Descriptor>> = std::sync::OnceLock::new();
+pub fn active_descriptor_refs() -> &'static [&'static Descriptor] {
+    static ACTIVE_DESCRIPTORS: std::sync::OnceLock<Vec<&'static Descriptor>> =
+        std::sync::OnceLock::new();
     ACTIVE_DESCRIPTORS.get_or_init(|| {
         registered_descriptors()
             .iter()
             .filter(|descriptor| is_active_command(&descriptor.id))
-            .cloned()
             .collect()
     })
 }
 pub fn active_registry() -> Vec<Descriptor> {
-    active_registry_slice().to_vec()
+    active_descriptor_refs().iter().copied().cloned().collect()
 }
 pub fn registry_fingerprint() -> String {
     static FINGERPRINT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
@@ -694,7 +697,7 @@ pub fn registry_fingerprint() -> String {
         .get_or_init(|| {
             use sha2::{Digest, Sha256};
             let value = canonical_order(
-                serde_json::to_value(active_registry_slice()).expect("registry serializes"),
+                serde_json::to_value(active_descriptor_refs()).expect("registry serializes"),
             );
             hex::encode(Sha256::digest(
                 serde_json::to_vec(&value).expect("registry serializes"),
@@ -708,8 +711,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn indexed_catalog_lookups_and_active_slice_match_manifest() {
-        let active = active_registry_slice();
+    fn indexed_catalog_lookups_and_active_refs_match_manifest() {
+        let active = active_descriptor_refs();
         assert_eq!(active.len(), ACTIVE_COMMANDS.len());
         assert_eq!(active.len(), active_registry().len());
         for &id in ACTIVE_COMMANDS {

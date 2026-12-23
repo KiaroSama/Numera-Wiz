@@ -47,8 +47,9 @@ impl CommandService {
             match request.command.id.as_str() {
                 "commands.list" => {
                     let _: Empty = commands::parse(request.params)?;
-                    let entries: Vec<_> = commands::active_registry_slice()
+                    let entries: Vec<_> = commands::active_descriptor_refs()
                         .iter()
+                        .copied()
                         .map(commands::Descriptor::catalog_entry)
                         .collect();
                     Ok(serde_json::json!({
