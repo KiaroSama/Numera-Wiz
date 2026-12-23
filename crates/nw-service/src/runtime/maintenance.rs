@@ -256,9 +256,22 @@ mod test_cases;
 
 #[cfg(test)]
 mod tests {
-    #[tokio::test]
-    async fn actual_service_admission_receipts_owner_lock_and_selected_generation_survive_restart()
-    {
-        super::test_cases::actual_service_admission_receipts_owner_lock_and_selected_generation_survive_restart().await;
+    #[test]
+    fn actual_service_admission_receipts_owner_lock_and_selected_generation_survive_restart() {
+        std::thread::Builder::new()
+            .name("maintenance-restart".into())
+            .stack_size(16 * 1024 * 1024)
+            .spawn(|| {
+                tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .unwrap()
+                    .block_on(Box::pin(
+                        super::test_cases::actual_service_admission_receipts_owner_lock_and_selected_generation_survive_restart(),
+                    ));
+            })
+            .unwrap()
+            .join()
+            .unwrap();
     }
 }

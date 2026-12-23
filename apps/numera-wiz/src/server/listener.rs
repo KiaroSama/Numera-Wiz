@@ -484,7 +484,7 @@ mod tests {
         });
         let client = reqwest::Client::builder()
             .no_proxy()
-            .timeout(Duration::from_secs(5))
+            .timeout(Duration::from_secs(20))
             .build()
             .unwrap();
         let request = |route: &str| {

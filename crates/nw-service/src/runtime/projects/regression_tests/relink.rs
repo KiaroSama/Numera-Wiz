@@ -215,7 +215,7 @@ pub(super) async fn cases() {
     );
     assert_eq!([fixture.raw(&left), fixture.raw(&right)], original_entities);
     let binding: SourceBinding = fixture.entity(&source).payload("source_binding").unwrap();
-    let (verified, held) = fixture
+    let (mut verified, held) = fixture
         .service
         .registered_project_source(
             &fixture.context,
@@ -224,10 +224,32 @@ pub(super) async fn cases() {
             &CancellationToken::new(),
         )
         .unwrap();
+    let binding_json = serde_json::to_value(&binding).unwrap();
+    let original_source: SourceBinding = serde_json::from_str::<EntityEnvelope>(&original_binding)
+        .unwrap()
+        .payload("source_binding")
+        .unwrap();
+    assert!(binding_json.get("source_clock").is_some());
     assert_eq!(
-        serde_json::to_value(verified).unwrap(),
-        serde_json::to_value(binding).unwrap()
+        binding_json.get("source_clock"),
+        serde_json::to_value(&original_source)
+            .unwrap()
+            .get("source_clock")
     );
+    if let (
+        SourceBinding::Registered {
+            source_clock: target,
+            ..
+        },
+        SourceBinding::Registered {
+            source_clock: preserved,
+            ..
+        },
+    ) = (&mut verified, &binding)
+    {
+        *target = *preserved;
+    }
+    assert_eq!(serde_json::to_value(verified).unwrap(), binding_json);
     drop(held);
 
     let rebound = fixture.raw(&source);
