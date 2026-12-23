@@ -38,7 +38,7 @@ subtle = "2.6"
 http-body = "1"
 bytes = "1"
 base64 = "=0.22.1"
-rfd = { version = "=0.17.2", optional = true }
+rfd = { version = "=0.18.0", optional = true }
 cpal = { version = "=0.18.2", default-features = false, optional = true }
 [dev-dependencies]
 nw-engine.workspace = true
