@@ -405,19 +405,28 @@ jobs:
           set -euo pipefail
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            ffmpeg fonts-dejavu-core libasound2-dev pkg-config libgtk-3-dev libxcb-render0-dev libxcb-shape0-dev \
+            curl xz-utils fonts-dejavu-core libasound2-dev pkg-config libgtk-3-dev libxcb-render0-dev libxcb-shape0-dev \
             libxcb-xfixes0-dev libxkbcommon-dev libwayland-dev libegl1-mesa-dev libgl1-mesa-dev
-          ffmpeg -version
-          ffprobe -version
           components_dir="$RUNNER_TEMP/ffmpeg-components"
-          mkdir -p "$components_dir"
-          cp -L "$(command -v ffmpeg)" "$components_dir/ffmpeg"
-          cp -L "$(command -v ffprobe)" "$components_dir/ffprobe"
+          archive="$RUNNER_TEMP/ffmpeg-8.1.4-linux64-gpl.tar.xz"
+          extract_dir="$RUNNER_TEMP/ffmpeg-extract"
+          mkdir -p "$components_dir" "$extract_dir"
+          curl -fsSL \
+            "https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/autobuild-2026-12-23-12-40/ffmpeg-n8.1.4-43-gfc652537fd-linux64-gpl-8.1.tar.xz" \
+            -o "$archive"
+          echo "4bf1e3efffc0880c40e26901d03e1848bdfd8378771546b2a7502fefcc66ba13  $archive" | sha256sum -c -
+          tar -xJf "$archive" -C "$extract_dir" --strip-components=1
+          cp -L "$extract_dir/bin/ffmpeg" "$components_dir/ffmpeg"
+          cp -L "$extract_dir/bin/ffprobe" "$components_dir/ffprobe"
           chmod 755 "$components_dir/ffmpeg" "$components_dir/ffprobe"
+          rm -rf "$archive" "$extract_dir"
+          echo "$components_dir" >> "$GITHUB_PATH"
           {
             printf 'NW_FIXTURE_COMPONENTS=%s\n' "$components_dir"
             printf 'NW_CAPTION_COMPONENTS=%s\n' "$components_dir"
           } >> "$GITHUB_ENV"
+          "$components_dir/ffmpeg" -version
+          "$components_dir/ffprobe" -version
 
       - name: Prepare schema validator for coverage suite
         shell: bash

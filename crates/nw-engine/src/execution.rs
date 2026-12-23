@@ -6,7 +6,7 @@ use super::{
     avc_export::verified_quality,
     blocking, cover_add, media_join,
     muxing::verify_structure,
-    output_parent_stamp, preservation, progress,
+    output_parent_stamp, preservation,
     publication::{
         VerifiedStaging, prepare_staging, publish, require_replacement_fence, stage_chapter_sidecar,
     },
@@ -376,13 +376,15 @@ impl Engine {
                 staging.disable_cleanup(true);
                 let process = crate::gpu_accel::encode::run_export_with_gpu_fallback(
                     self,
-                    plan,
-                    &args,
-                    deadline,
                     input.file,
-                    staging.as_file(),
-                    &cancel,
-                    &observer,
+                    crate::gpu_accel::encode::ExportFallbackCall {
+                        plan,
+                        cpu_args: &args,
+                        deadline,
+                        staging: staging.as_file(),
+                        cancel: &cancel,
+                        observer: &observer,
+                    },
                 )
                 .await;
                 let settled = ticket.finish(process);
@@ -479,7 +481,7 @@ impl Engine {
                 // registry. Keep the journaled payload until receipt or recovery.
                 retain_inputs(&mut caption, true);
                 staging.disable_cleanup(true);
-                let settled = progress::run_seekable(
+                let settled = crate::progress::run_seekable(
                     invocation,
                     pinned,
                     deadline,

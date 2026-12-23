@@ -109,7 +109,15 @@ pub(super) async fn inspect_capabilities(
     assert_eq!(exit, 0, "{observed}");
     let capabilities = &observed["result"];
     assert_eq!(capabilities["cpu_round_trip"], "exercised");
-    assert_eq!(capabilities["advertised"]["license"], "LGPL-2.1-or-later");
+    assert!(
+        matches!(
+            capabilities["advertised"]["license"].as_str(),
+            Some(
+                "LGPL-2.1-or-later" | "LGPL-3.0-or-later" | "GPL-2.0-or-later" | "GPL-3.0-or-later"
+            )
+        ),
+        "{capabilities}"
+    );
     assert_eq!(capabilities["hardware"], "unknown");
     assert!(capabilities["nvenc"].is_null());
     assert!(

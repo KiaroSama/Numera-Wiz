@@ -363,17 +363,22 @@ pub fn build_gpu_export_override(
     Some((gpu_args, allow_cpu_fallback))
 }
 
+/// Borrowed inputs for executing an export with optional verified GPU acceleration.
+pub(crate) struct ExportFallbackCall<'a> {
+    pub(crate) plan: &'a nw_domain::records::Plan,
+    pub(crate) cpu_args: &'a [String],
+    pub(crate) deadline: nw_domain::execution::DeadlinePolicy,
+    pub(crate) staging: &'a std::fs::File,
+    pub(crate) cancel: &'a tokio_util::sync::CancellationToken,
+    pub(crate) observer: &'a crate::Observer,
+}
+
 /// Run an export using a verified GPU override when eligible, falling back
 /// cleanly to the exact reviewed CPU command on a settled GPU error.
 pub(crate) async fn run_export_with_gpu_fallback(
     engine: &crate::Engine,
-    plan: &nw_domain::records::Plan,
-    cpu_args: &[String],
-    deadline: nw_domain::execution::DeadlinePolicy,
     input: std::fs::File,
-    staging: &std::fs::File,
-    cancel: &tokio_util::sync::CancellationToken,
-    observer: &crate::Observer,
+    call: ExportFallbackCall<'_>,
 ) -> nw_domain::Result<nw_platform::process::RunOutput> {
     let gpu_override = engine
         .active_gpu_for_encode()
@@ -384,18 +389,18 @@ pub(crate) async fn run_export_with_gpu_fallback(
                 &probe.encoders,
                 &status.gpu_filters,
                 &policy,
-                plan,
-                cpu_args,
+                call.plan,
+                call.cpu_args,
             )
         });
     let Some((gpu_args, allow_fallback)) = gpu_override else {
         return crate::progress::run(
             std::path::Path::new(&engine.ffmpeg.path),
-            cpu_args,
-            deadline,
+            call.cpu_args,
+            call.deadline,
             input,
-            cancel.clone(),
-            observer,
+            call.cancel.clone(),
+            call.observer,
         )
         .await;
     };
@@ -403,26 +408,26 @@ pub(crate) async fn run_export_with_gpu_fallback(
     let gpu_res = crate::progress::run(
         std::path::Path::new(&engine.ffmpeg.path),
         &gpu_args,
-        deadline,
+        call.deadline,
         input,
-        cancel.clone(),
-        observer,
+        call.cancel.clone(),
+        call.observer,
     )
     .await;
     match (gpu_res, retry_in) {
         (Ok(ok), _) => Ok(ok),
         (Err(err), Some(mut cpu_in)) if !nw_domain::execution::process_lifetime_uncertain(&err) => {
             let _ = std::io::Seek::rewind(&mut cpu_in);
-            let _ = staging.set_len(0);
-            let _ = std::io::Seek::rewind(&mut &*staging);
+            let _ = call.staging.set_len(0);
+            let _ = std::io::Seek::rewind(&mut &*call.staging);
             tracing::debug!(code = %err.code, "GPU export failed; retrying reviewed CPU args");
             crate::progress::run(
                 std::path::Path::new(&engine.ffmpeg.path),
-                cpu_args,
-                deadline,
+                call.cpu_args,
+                call.deadline,
                 cpu_in,
-                cancel.clone(),
-                observer,
+                call.cancel.clone(),
+                call.observer,
             )
             .await
         }

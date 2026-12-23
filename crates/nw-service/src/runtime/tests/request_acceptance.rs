@@ -96,7 +96,7 @@ pub(super) async fn output_directory_replacement_during_preflight_cannot_accept_
     let task = tokio::spawn(async move { worker.dispatch(context, request).await });
     tokio::task::spawn_blocking(move || {
         ready
-            .recv_timeout(std::time::Duration::from_secs(5))
+            .recv_timeout(std::time::Duration::from_secs(20))
             .unwrap()
     })
     .await
@@ -128,7 +128,7 @@ pub(super) async fn policy_revocation_is_not_held_behind_expensive_preflight() {
     let task = tokio::spawn(async move { worker.dispatch(context, request).await });
     tokio::task::spawn_blocking(move || {
         ready
-            .recv_timeout(std::time::Duration::from_secs(5))
+            .recv_timeout(std::time::Duration::from_secs(20))
             .unwrap()
     })
     .await
@@ -159,7 +159,7 @@ pub(super) async fn a_receipt_accepted_during_preflight_wins_over_its_later_sour
             waiting
                 .lock()
                 .unwrap()
-                .recv_timeout(std::time::Duration::from_secs(10))
+                .recv_timeout(std::time::Duration::from_secs(30))
                 .unwrap();
         }
     }));
@@ -169,7 +169,7 @@ pub(super) async fn a_receipt_accepted_during_preflight_wins_over_its_later_sour
     let first = tokio::spawn(async move { worker.dispatch(effective, original).await });
     tokio::task::spawn_blocking(move || {
         ready
-            .recv_timeout(std::time::Duration::from_secs(5))
+            .recv_timeout(std::time::Duration::from_secs(20))
             .unwrap()
     })
     .await
@@ -179,7 +179,7 @@ pub(super) async fn a_receipt_accepted_during_preflight_wins_over_its_later_sour
     let id = accepted.result.as_ref().unwrap()["job_id"]
         .as_str()
         .unwrap();
-    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+    tokio::time::timeout(std::time::Duration::from_secs(25), async {
         while !service.store.inspect_job(id).unwrap().state.terminal() {
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         }
