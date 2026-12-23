@@ -55,3 +55,22 @@ Native Linux and Windows reference measurements for these targets remain
 pending. They cover longer bins and timelines, cached seek, normal preview,
 the two startup states and active cancellation.
 [Revision 7 resource and performance requirements](research-pack/Numera-Wiz-Implementation-Mandate-EN.md#repeatable-lightweightperformance-measurements)
+
+## Fast Anything command-catalog optimization (local Windows measurement)
+
+A fresh Fast Anything v3 scan (`my0plwp6-5b1078293b`) measured the full
+559-command, 481-effect `numera-wiz` `parity_tests` workload across 7 runs on
+Windows x64 (unoptimized test build), followed by `plan --focus
+crates/nw-domain/src/commands/catalog.rs` (`strategy: algorithm`).
+
+Replacing linear `O(n)` scans in `descriptor`, `is_registered`, and
+`ACTIVE_COMMANDS.contains` with `OnceLock`-cached `HashMap`/`HashSet` lookups
+and exposing a zero-clone `active_registry_slice()` for `commands.list`
+(`crates/nw-domain/src/commands/catalog.rs`, `crates/nw-service/src/lib.rs`)
+reduced the 7-run median wall time from **0.7018101 s** to **0.4769682 s**
+(`my0pwdxm-73f7dcba95`, **-32.0%**, **1.47x speedup**).
+
+| Measurement | Session | Runs | Wall time, seconds |
+| --- | --- | ---: | ---: |
+| Before (linear scans + full descriptor clone) | `my0plwp6-5b1078293b` | 7 | 0.7018101 |
+| After (`OnceLock` `HashMap`/`HashSet` + `active_registry_slice`) | `my0pwdxm-73f7dcba95` | 7 | 0.4769682 |

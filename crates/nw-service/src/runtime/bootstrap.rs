@@ -185,6 +185,7 @@ impl Service {
             .map_err(files::io_error)?;
         let (events, _) = broadcast::channel(128);
         let (dispatcher, receiver) = tokio::sync::mpsc::channel(128);
+        let mandate = Mutex::new(None);
         let service = Arc::new(Self {
             store: Arc::new(store),
             root: selected_root,
@@ -232,6 +233,7 @@ impl Service {
             media_settlements: Mutex::new(VecDeque::new()),
             events,
             presentation_events: Mutex::default(),
+            mandate,
             #[cfg(test)]
             preflight_hook: Mutex::new(None),
             #[cfg(test)]

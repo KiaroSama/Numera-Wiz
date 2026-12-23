@@ -50,50 +50,55 @@ impl Service {
                             .map_err(|error| DomainError::new("WORKER_FAILED", error.to_string()))?
                         })
                     });
-                let execution = nw_engine::with_reviewed_replacement_fence(fencer, async {
-                    match service.engine() {
-                        Ok(engine) => {
-                            if let Some(late) = late.as_ref() {
-                                #[cfg(all(windows, target_arch = "x86_64"))]
-                                {
-                                    service
-                                        .owner_launch_admission()
-                                        .with_nvidia_late_settlement(late.clone())
-                                        .scope(engine.execute_nvidia_observed(
-                                            &job.plan, token, &id, observer,
-                                        ))
-                                        .await
-                                        .map(|_| ())
-                                }
-                                #[cfg(not(all(windows, target_arch = "x86_64")))]
-                                {
-                                    let _ = late;
-                                    Err(nw_domain::avc_export::unavailable_gpu_route())
-                                }
-                            } else {
-                                #[cfg(any(target_os = "linux", windows))]
-                                {
-                                    let (outcome, late) = engine
-                                        .execute_queued_legacy_software(
-                                            &job.plan, token, &id, observer,
+                let execution = nw_engine::with_reviewed_replacement_fence(
+                    fencer,
+                    Box::pin(async {
+                        match service.engine() {
+                            Ok(engine) => {
+                                if let Some(late) = late.as_ref() {
+                                    #[cfg(all(windows, target_arch = "x86_64"))]
+                                    {
+                                        service
+                                            .owner_launch_admission()
+                                            .with_nvidia_late_settlement(late.clone())
+                                            .scope(Box::pin(engine.execute_nvidia_observed(
+                                                &job.plan, token, &id, observer,
+                                            )))
+                                            .await
+                                            .map(|_| ())
+                                    }
+                                    #[cfg(not(all(windows, target_arch = "x86_64")))]
+                                    {
+                                        let _ = late;
+                                        Err(nw_domain::avc_export::unavailable_gpu_route())
+                                    }
+                                } else {
+                                    #[cfg(any(target_os = "linux", windows))]
+                                    {
+                                        let (outcome, late) =
+                                            Box::pin(engine.execute_queued_legacy_software(
+                                                &job.plan, token, &id, observer,
+                                            ))
+                                            .await;
+                                        joined_progress =
+                                            late.map(|proof| (job.plan.hash.clone(), proof));
+                                        outcome
+                                    }
+                                    #[cfg(not(any(target_os = "linux", windows)))]
+                                    {
+                                        Box::pin(
+                                            engine
+                                                .execute_observed(&job.plan, token, &id, observer),
                                         )
-                                        .await;
-                                    joined_progress =
-                                        late.map(|proof| (job.plan.hash.clone(), proof));
-                                    outcome
-                                }
-                                #[cfg(not(any(target_os = "linux", windows)))]
-                                {
-                                    engine
-                                        .execute_observed(&job.plan, token, &id, observer)
                                         .await
                                         .map(|_| ())
+                                    }
                                 }
                             }
+                            Err(error) => Err(error),
                         }
-                        Err(error) => Err(error),
-                    }
-                });
+                    }),
+                );
                 #[cfg(target_os = "linux")]
                 {
                     let rollback_service = self.clone();

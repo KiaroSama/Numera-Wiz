@@ -392,6 +392,13 @@ impl Engine {
         match self.exercise_video(probe, cancel).await {
             Ok(true) => Ok(Observation::Exercised),
             Ok(false) => Ok(Observation::Failed),
+            Err(error)
+                if probe.nvidia_encoder().is_some()
+                    && error.code == "PROCESS_FAILED"
+                    && is_missing_nvidia_driver(&error.message) =>
+            {
+                Ok(Observation::Unavailable)
+            }
             Err(error) if matches!(error.code.as_str(), "PROCESS_FAILED" | "PROCESS_TIMEOUT") => {
                 Ok(Observation::Failed)
             }
@@ -488,5 +495,64 @@ impl Engine {
                 && luma.iter().all(|sample| sample.abs_diff(16) <= tolerance)
                 && chroma.iter().all(|sample| sample.abs_diff(128) <= tolerance)),
         )
+    }
+}
+
+fn is_missing_nvidia_driver(message: &str) -> bool {
+    let lower = message.to_ascii_lowercase();
+    [
+        "cannot load libcuda",
+        "cannot load nvcuda",
+        "cannot load libnvidia-encode",
+        "failed loading libcuda",
+        "failed loading libnvidia-encode",
+        "failed to initialize cuda",
+        "libcuda.so",
+        "libnvidia-encode",
+        "nvcuda.dll",
+        "no nvenc capable devices",
+        "no capable devices found",
+        "driver does not support the required nvenc",
+        "minimum required nvidia driver",
+        "nvenc_err_no_encode_device",
+        "cuda_error_no_device",
+        "cuda is not available",
+        "open device failed",
+    ]
+    .iter()
+    .any(|needle| lower.contains(needle))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_missing_nvidia_driver;
+
+    #[test]
+    fn missing_nvidia_driver_matches_ffmpeg_9_1_messages() {
+        for msg in [
+            "Cannot load libcuda.so.1",
+            "Cannot load libnvidia-encode.so.1",
+            "Failed loading nvcuda.dll",
+            "No NVENC capable devices found",
+            "Driver does not support the required nvenc API version",
+            "Minimum required Nvidia driver is 570.0",
+            "NVENC_ERR_NO_ENCODE_DEVICE",
+            "failed to initialize CUDA runtime",
+            "CUDA_ERROR_NO_DEVICE",
+            "CUDA is not available",
+            "Open device failed",
+        ] {
+            assert!(is_missing_nvidia_driver(msg), "expected match for: {msg}");
+        }
+        for msg in [
+            "Invalid data found when processing input",
+            "Permission denied",
+            "Out of memory during encoding",
+        ] {
+            assert!(
+                !is_missing_nvidia_driver(msg),
+                "unexpected match for: {msg}"
+            );
+        }
     }
 }

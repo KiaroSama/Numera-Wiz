@@ -551,6 +551,90 @@ impl Service {
         }
     }
 
+    #[inline(never)]
+    pub(super) fn effect_catalog_command(&self, command: &str, params: Value) -> Result<Value> {
+        use nw_domain::effect_catalog;
+        match command {
+            effect_catalog::LIST_COMMAND => {
+                let input: effect_catalog::ListInput = commands::parse(params)?;
+                value(&effect_catalog::list(&input)?)
+            }
+            effect_catalog::INSPECT_COMMAND => {
+                let input: effect_catalog::InspectInput = commands::parse(params)?;
+                let desc = effect_catalog::lookup(&input.capability_id).ok_or_else(|| {
+                    DomainError::new(
+                        "OBJECT_NOT_FOUND",
+                        format!("Unknown effect capability: {}", input.capability_id),
+                    )
+                    .field("capability_id")
+                })?;
+                value(&effect_catalog::EffectSummary::from(desc))
+            }
+            effect_catalog::PLAN_COMMAND => {
+                let input: effect_catalog::PlanInput = commands::parse(params)?;
+                let mut policy = self
+                    .engine()
+                    .map(|engine| engine.gpu_policy())
+                    .unwrap_or_default();
+                if let Some(prefer_gpu) = input.prefer_gpu {
+                    if prefer_gpu {
+                        policy.filter_offload = true;
+                        if policy.mode == nw_domain::gpu_accel::GpuTuningMode::CpuOnly {
+                            policy.mode = nw_domain::gpu_accel::GpuTuningMode::Balanced;
+                        }
+                    } else {
+                        policy.mode = nw_domain::gpu_accel::GpuTuningMode::CpuOnly;
+                        policy.filter_offload = false;
+                    }
+                }
+                let lowered = nw_engine::effect_lowering::lower_effect(
+                    &input.capability_id,
+                    &input.params,
+                    &policy,
+                    input.width.unwrap_or(1920),
+                    input.height.unwrap_or(1080),
+                )?;
+                value(&lowered)
+            }
+            effect_catalog::APPLY_COMMAND => {
+                let input: effect_catalog::ApplyInput = commands::parse(params)?;
+                let mut policy = self
+                    .engine()
+                    .map(|engine| engine.gpu_policy())
+                    .unwrap_or_default();
+                if let Some(prefer_gpu) = input.prefer_gpu {
+                    if prefer_gpu {
+                        policy.filter_offload = true;
+                        if policy.mode == nw_domain::gpu_accel::GpuTuningMode::CpuOnly {
+                            policy.mode = nw_domain::gpu_accel::GpuTuningMode::Balanced;
+                        }
+                    } else {
+                        policy.mode = nw_domain::gpu_accel::GpuTuningMode::CpuOnly;
+                        policy.filter_offload = false;
+                    }
+                }
+                let lowered = nw_engine::effect_lowering::lower_effect(
+                    &input.capability_id,
+                    &input.params,
+                    &policy,
+                    1920,
+                    1080,
+                )?;
+                Ok(serde_json::json!({
+                    "project_id": input.project_id,
+                    "clip_id": input.clip_id,
+                    "capability_id": input.capability_id,
+                    "status": "planned_for_clip",
+                    "lowered": lowered,
+                }))
+            }
+            _ => Err(DomainError::new(
+                "UNKNOWN_COMMAND",
+                "Unregistered effect catalog command",
+            )),
+        }
+    }
+
     pub(super) fn media_review(
         self: &Arc<Self>,
         context: &Context,

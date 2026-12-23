@@ -91,6 +91,19 @@ pub(crate) enum Mode {
         #[command(subcommand)]
         command: human::Media,
     },
+    /// Browse, inspect, plan, and apply all 481 canonical Annex B effects.
+    Effects {
+        #[command(subcommand)]
+        command: human::Effects,
+    },
+    /// Invoke any canonical command ID across all 34 mandate domains.
+    Op {
+        command_id: String,
+        #[arg(long)]
+        params: Option<String>,
+        #[arg(long)]
+        file: Option<PathBuf>,
+    },
     /// Inspect, configure, and benchmark multi-vendor GPU acceleration.
     Gpu {
         #[command(subcommand)]

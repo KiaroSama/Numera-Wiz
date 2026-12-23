@@ -148,7 +148,7 @@ pub(super) async fn policy_revocation_is_not_held_behind_expensive_preflight() {
 }
 
 pub(super) async fn a_receipt_accepted_during_preflight_wins_over_its_later_source_failure() {
-    let (root, service, context, request, _output) = preflight_fixture().await;
+    let (root, service, context, request, _output) = Box::pin(preflight_fixture()).await;
     let (started, ready) = std::sync::mpsc::channel();
     let (resume, waiting) = std::sync::mpsc::channel();
     let waiting = Mutex::new(waiting);
@@ -194,12 +194,12 @@ pub(super) async fn a_receipt_accepted_during_preflight_wins_over_its_later_sour
     assert_eq!(accepted.receipt_id, repeated.receipt_id);
     assert_eq!(accepted.result, repeated.result);
     assert_eq!(service.store.list::<Job>("job/", 4096).unwrap().len(), 1);
-    quarantine_refuses_fresh_legacy_preflight().await;
-    quarantine_refuses_fresh_batch_preflight().await;
-    quarantine_refuses_registered_source_launch_on_blocking_worker().await;
-    quarantine_fences_standalone_media_workers().await;
-    review_launches::exercise().await;
-    quarantine_fences_registration_after_initial_acceptance().await;
+    Box::pin(quarantine_refuses_fresh_legacy_preflight()).await;
+    Box::pin(quarantine_refuses_fresh_batch_preflight()).await;
+    Box::pin(quarantine_refuses_registered_source_launch_on_blocking_worker()).await;
+    Box::pin(quarantine_fences_standalone_media_workers()).await;
+    Box::pin(review_launches::exercise()).await;
+    Box::pin(quarantine_fences_registration_after_initial_acceptance()).await;
 }
 
 async fn quarantine_refuses_registered_source_launch_on_blocking_worker() {

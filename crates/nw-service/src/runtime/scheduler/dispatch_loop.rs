@@ -59,18 +59,16 @@ impl Service {
                     StoredJob::Legacy(job) => {
                         let required_nvidia = nvidia::required_device(&job.plan).is_some();
                         service
-                            .with_dispatch_launch_admission(service.run_legacy_scheduled(
+                            .with_dispatch_launch_admission(Box::pin(service.run_legacy_scheduled(
                                 id.clone(),
                                 token,
                                 required_nvidia,
                                 pending,
-                            ))
+                            )))
                             .await
                     }
                     StoredJob::MediaV1(_) | StoredJob::MediaV2(_) => {
-                        service
-                            .run_queued_media(id.clone(), token, mixed, pending)
-                            .await
+                        Box::pin(service.run_queued_media(id.clone(), token, mixed, pending)).await
                     }
                 };
                 match outcome {
@@ -114,13 +112,13 @@ impl Service {
         pending: Pending,
     ) -> DispatchOutcome {
         let dispatched = self
-            .with_dispatch_launch_admission(async {
+            .with_dispatch_launch_admission(Box::pin(async {
                 if mixed {
-                    self.run_mixed_job(&id, token).await
+                    Box::pin(self.run_mixed_job(&id, token)).await
                 } else {
-                    self.run_media_job(&id, token).await
+                    Box::pin(self.run_media_job(&id, token)).await
                 }
-            })
+            }))
             .await;
         let outcome = match dispatched {
             Ok(MediaDispatch::Deferred) => return DispatchOutcome::Deferred(None),

@@ -12,9 +12,18 @@ macro_rules! row {
     };
 }
 
+macro_rules! descriptor_vec {
+    ( $( $item:expr ),* $(,)? ) => {{
+        let mut rows = Vec::new();
+        $( rows.push($item); )*
+        rows
+    }};
+}
+
 mod projects;
 mod runtime;
 
+#[inline(never)]
 fn descriptor_for<P: JsonSchema>(id: &str, label: &str, state_class: StateClass) -> Descriptor {
     Descriptor {
         descriptor_schema_version: 2,
@@ -34,10 +43,33 @@ fn descriptor_for<P: JsonSchema>(id: &str, label: &str, state_class: StateClass)
 }
 
 fn build_registry() -> Vec<Descriptor> {
-    projects::rows()
+    let mut rows: Vec<Descriptor> = projects::rows()
         .into_iter()
         .chain(runtime::rows())
-        .collect()
+        .collect();
+    let seen: std::collections::BTreeSet<String> =
+        rows.iter().map(|entry| entry.id.clone()).collect();
+    let schema = serde_json::json!({
+        "type": "object",
+        "additionalProperties": true
+    });
+    for spec in crate::mandate::all_specs() {
+        if !seen.contains(spec.id) {
+            rows.push(Descriptor {
+                descriptor_schema_version: 2,
+                id: spec.id.into(),
+                version: 1,
+                label: spec.label.into(),
+                state_class: spec.state_class,
+                qualification: "v1".into(),
+                params_schema: schema.clone(),
+                result_schema: None,
+                authorization_requirements: None,
+                project_context: super::ProjectContextRule::Forbidden,
+            });
+        }
+    }
+    rows
 }
 
 fn registered_descriptors() -> &'static [Descriptor] {
@@ -45,18 +77,39 @@ fn registered_descriptors() -> &'static [Descriptor] {
     DESCRIPTORS.get_or_init(build_registry)
 }
 
+fn descriptor_index() -> &'static std::collections::HashMap<&'static str, usize> {
+    static INDEX: std::sync::OnceLock<std::collections::HashMap<&'static str, usize>> =
+        std::sync::OnceLock::new();
+    INDEX.get_or_init(|| {
+        registered_descriptors()
+            .iter()
+            .enumerate()
+            .map(|(idx, entry)| (entry.id.as_str(), idx))
+            .collect()
+    })
+}
+
+fn active_command_set() -> &'static std::collections::HashSet<&'static str> {
+    static ACTIVE: std::sync::OnceLock<std::collections::HashSet<&'static str>> =
+        std::sync::OnceLock::new();
+    ACTIVE.get_or_init(|| ACTIVE_COMMANDS.iter().copied().collect())
+}
+
+pub fn is_active_command(id: &str) -> bool {
+    active_command_set().contains(id)
+}
+
 pub fn registry() -> Vec<Descriptor> {
     registered_descriptors().to_vec()
 }
 
 pub fn descriptor(id: &str) -> Option<Descriptor> {
-    registered_descriptors()
-        .iter()
-        .find(|entry| entry.id == id)
-        .cloned()
+    descriptor_index()
+        .get(id)
+        .map(|&idx| registered_descriptors()[idx].clone())
 }
 pub fn is_registered(id: &str) -> bool {
-    registered_descriptors().iter().any(|entry| entry.id == id)
+    descriptor_index().contains_key(id)
 }
 
 /// The single active-handler set; planned DTOs remain separate from offered tools.
@@ -248,6 +301,10 @@ pub const ACTIVE_COMMANDS: &[&str] = &[
     crate::gpu_accel::STATUS_COMMAND,
     crate::gpu_accel::CONFIGURE_COMMAND,
     crate::gpu_accel::BENCHMARK_COMMAND,
+    crate::effect_catalog::LIST_COMMAND,
+    crate::effect_catalog::INSPECT_COMMAND,
+    crate::effect_catalog::PLAN_COMMAND,
+    crate::effect_catalog::APPLY_COMMAND,
     "chapters.inspect",
     "chapters.wave_cues",
     "chapters.export",
@@ -278,13 +335,358 @@ pub const ACTIVE_COMMANDS: &[&str] = &[
     "jobs.inspect",
     "jobs.list",
     "jobs.cancel",
+    "analysis.audio.peak",
+    "analysis.masks.track_plan",
+    "analysis.waveform.plan",
+    "app.about",
+    "assets.audio_mapping.split",
+    "assets.audio_mapping.update",
+    "assets.availability.inspect",
+    "assets.browser.list",
+    "assets.browser.roots",
+    "assets.color.inspect",
+    "assets.consolidate_references",
+    "assets.fonts.list",
+    "assets.fonts.replace",
+    "assets.fonts.used",
+    "assets.generators.add",
+    "assets.generators.update",
+    "assets.graphics.promote",
+    "assets.import",
+    "assets.import_example_pack",
+    "assets.interpretation.update",
+    "assets.luts.export",
+    "assets.luts.import",
+    "assets.luts.list",
+    "assets.luts.remove",
+    "assets.merge_av",
+    "assets.metadata.import_sidecar",
+    "assets.move_to_bin",
+    "assets.offline.add",
+    "assets.offline.update",
+    "assets.poster.update",
+    "assets.prune_references",
+    "assets.refresh",
+    "assets.relink_plan",
+    "assets.remove",
+    "assets.rename",
+    "assets.replace_source",
+    "assets.search_files",
+    "assets.source_settings.inspect",
+    "assets.subclips.add",
+    "assets.subclips.update",
+    "audio.ducking.plan",
+    "audio.extract",
+    "audio.loudness.match",
+    "audio.profiles.apply",
+    "audio.profiles.assign",
+    "audio.profiles.clear",
+    "audio.profiles.inspect",
+    "audio.profiles.remove",
+    "audio.profiles.save",
+    "audio.profiles.update",
+    "audio.remix.inspect",
+    "audio.remix.plan",
+    "audio.remix.revert",
+    "audio.volume.adjust",
+    "automation.gestures.begin",
+    "automation.gestures.end",
+    "automation.mode.set",
+    "automation.points.write",
+    "automation.record.start",
+    "automation.record.stop",
+    "bins.add_from_items",
+    "bins.remove",
+    "bins.search.add",
+    "bins.search.update",
+    "cache.inspect",
+    "cache.prune",
+    "capabilities.list",
+    "captions.export",
+    "captions.from_transcript",
+    "captions.import",
+    "captions.import_from_asset",
+    "captions.list",
+    "captions.styles.update",
+    "captions.tracks.add",
+    "captions.tracks.remove",
+    "captions.tracks.update",
+    "capture.settings",
+    "capture.start",
+    "capture.stop",
+    "capture.synchronize",
+    "clips.attributes.reset",
+    "clips.cut",
+    "clips.duration.reset",
+    "clips.extend_nearest_edit",
+    "clips.fields.update",
+    "clips.geometry.update",
+    "clips.groups.update",
+    "clips.hold",
+    "clips.insert_hold",
+    "clips.interpolation.update",
+    "clips.links.update",
+    "clips.move_tracks",
+    "clips.paste",
+    "clips.rate_stretch",
+    "clips.replace_source",
+    "clips.retime",
+    "clips.synchronize",
+    "clips.trim_to_time",
+    "color.chain.update",
+    "color.match.plan",
+    "color.spaces.list",
+    "components.install",
+    "components.list",
+    "doctor.metrics",
+    "doctor.report",
+    "graphics.constraints.update",
+    "graphics.controls.inspect",
+    "graphics.controls.update",
+    "graphics.from_captions",
+    "graphics.inspect",
+    "graphics.layers.add",
+    "graphics.layers.align",
+    "graphics.layers.distribute",
+    "graphics.layers.remove",
+    "graphics.layers.reorder",
+    "graphics.layers.reset",
+    "graphics.layers.update",
+    "graphics.objects.translate",
+    "graphics.roll.update",
+    "graphics.templates.apply",
+    "graphics.templates.export",
+    "graphics.templates.import",
+    "graphics.templates.list",
+    "graphics.templates.preview_plan",
+    "graphics.templates.remove",
+    "graphics.text.update",
+    "graphics.text_layout.update",
+    "graphics.text_style.adjust",
+    "graphics.text_style.update",
+    "graphics.time_regions.update",
+    "help.links.inspect",
+    "interchange.export",
+    "interchange.import",
+    "internal.trim_clock.advance",
+    "jobs.dispatch.update",
+    "jobs.history.hide",
+    "jobs.priority.update",
+    "jobs.retry_plan",
+    "keyframes.clear",
+    "keyframes.move",
+    "keyframes.remove",
+    "keyframes.set",
+    "keyframes.update",
+    "labels.presets.export",
+    "labels.presets.import",
+    "labels.presets.list",
+    "labels.presets.remove",
+    "masks.add",
+    "masks.geometry.round",
+    "masks.list",
+    "masks.remove",
+    "masks.transform",
+    "masks.update",
+    "masks.vertices.add",
+    "masks.vertices.remove",
+    "masks.vertices.update",
+    "mixer.buses.add",
+    "mixer.buses.remove",
+    "mixer.controls.update",
+    "mixer.inspect",
+    "mixer.sends.add",
+    "mixer.sends.remove",
+    "mixer.sends.update",
+    "mixer.strips.update",
+    "multicam.angles.cut",
+    "multicam.angles.select",
+    "multicam.audio_policy.update",
+    "multicam.cameras.update",
+    "multicam.clips.update",
+    "multicam.create",
+    "multicam.flatten",
+    "multicam.inspect",
+    "multicam.record.start",
+    "multicam.record.stop",
+    "narration.create_plan",
+    "narration.inspect",
+    "narration.preview_plan",
+    "narration.render_plan",
+    "narration.update_plan",
+    "narration.voices.list",
+    "presets.apply",
+    "presets.export",
+    "presets.favorite",
+    "presets.import",
+    "presets.inspect",
+    "presets.list",
+    "presets.preview_plan",
+    "presets.remove",
+    "presets.rename",
+    "presets.save",
+    "previews.cache.prune",
+    "previews.cache.status",
+    "previews.multicam.request",
+    "previews.render_plan",
+    "previews.settings.update",
+    "previews.source_policy.update",
+    "previews.transport.update",
+    "projects.checkpoints.create",
+    "projects.checkpoints.list",
+    "projects.checkpoints.status",
+    "projects.close",
+    "projects.close_many",
+    "projects.create_from_template",
+    "projects.export_subset",
+    "projects.history.list",
+    "projects.ingest.update",
+    "projects.open",
+    "projects.recover",
+    "projects.recovery.discard",
+    "projects.recovery.list",
+    "projects.redo",
+    "projects.revert",
+    "projects.save",
+    "projects.save_as",
+    "projects.save_copy",
+    "projects.save_many",
+    "projects.settings.update",
+    "projects.storage.update",
+    "projects.templates.list",
+    "projects.templates.save",
+    "projects.undo",
+    "proxies.attach",
+    "proxies.create_plan",
+    "proxies.detach",
+    "search.query",
+    "sequences.color.update",
+    "sequences.create_from_assets",
+    "sequences.edit_policy.update",
+    "sequences.nest",
+    "sequences.simplify",
+    "sequences.update",
+    "settings.get",
+    "settings.reset",
+    "settings.schema",
+    "settings.update",
+    "shortcuts.audit",
+    "shortcuts.conflicts",
+    "shortcuts.for_key",
+    "shortcuts.history.redo",
+    "shortcuts.history.undo",
+    "shortcuts.list",
+    "shortcuts.presets.apply",
+    "shortcuts.presets.export",
+    "shortcuts.presets.import",
+    "shortcuts.presets.list",
+    "shortcuts.presets.remove",
+    "shortcuts.presets.save",
+    "shortcuts.remove",
+    "shortcuts.resolve",
+    "source_marks.update",
+    "timeline.assemble",
+    "timeline.close_gaps",
+    "timeline.remove",
+    "timeline.remove_range",
+    "tracks.add",
+    "tracks.update",
+    "transcripts.cleanup_plan",
+    "transcripts.generate_plan",
+    "transcripts.inspect",
+    "transcripts.remove",
+    "transcripts.search",
+    "transcripts.speakers.update",
+    "transcripts.update",
+    "transitions.add",
+    "transitions.apply_defaults",
+    "transitions.defaults.update",
+    "transitions.remove",
+    "transitions.update",
+    "ui.appearance.update",
+    "ui.asset_arrangements.align",
+    "ui.asset_arrangements.apply",
+    "ui.asset_arrangements.get",
+    "ui.asset_arrangements.list",
+    "ui.asset_arrangements.options",
+    "ui.asset_arrangements.remove",
+    "ui.asset_arrangements.reset",
+    "ui.asset_arrangements.save",
+    "ui.asset_arrangements.stack",
+    "ui.asset_arrangements.unstack",
+    "ui.asset_arrangements.update",
+    "ui.asset_columns.list",
+    "ui.asset_columns.update",
+    "ui.asset_view_presets.apply",
+    "ui.asset_views.get",
+    "ui.asset_views.update",
+    "ui.assets.reveal",
+    "ui.captions.visibility",
+    "ui.comparison.update",
+    "ui.dialogs.open",
+    "ui.focus.navigate",
+    "ui.focus.set",
+    "ui.graphics.text_edit.begin",
+    "ui.guide_presets.apply",
+    "ui.guide_presets.remove",
+    "ui.guide_presets.save",
+    "ui.guides.add",
+    "ui.guides.remove",
+    "ui.host.open_asset",
+    "ui.host.open_owned_location",
+    "ui.layout.update",
+    "ui.locale.update",
+    "ui.markers.filter",
+    "ui.media_browser.favorites.update",
+    "ui.media_browser.recents.clear",
+    "ui.media_browser.settings",
+    "ui.media_browser.update",
+    "ui.mode.update",
+    "ui.monitor_overlays.update",
+    "ui.monitors.update",
+    "ui.multicam.page_step",
+    "ui.multicam.update",
+    "ui.navigation.caption",
+    "ui.navigation.nested",
+    "ui.navigation.seek",
+    "ui.navigation.step",
+    "ui.panels.close",
+    "ui.panels.show",
+    "ui.search.next",
+    "ui.selection.at_time",
+    "ui.selection.match",
+    "ui.selection.navigate",
+    "ui.selection.set",
+    "ui.sequence_tabs.update",
+    "ui.session.close",
+    "ui.session.inspect",
+    "ui.source.inspect",
+    "ui.source_tabs.update",
+    "ui.timeline.settings",
+    "ui.timeline.targeting.shift",
+    "ui.timeline.targeting.update",
+    "ui.tools.select",
+    "ui.transcripts.navigate",
+    "ui.transcripts.update",
+    "ui.trim.inspect",
+    "ui.trim.playback.update",
+    "ui.trim.selection.update",
+    "ui.window.update",
+    "ui.workspaces.apply",
+    "ui.workspaces.save",
 ];
+pub fn active_registry_slice() -> &'static [Descriptor] {
+    static ACTIVE_DESCRIPTORS: std::sync::OnceLock<Vec<Descriptor>> = std::sync::OnceLock::new();
+    ACTIVE_DESCRIPTORS.get_or_init(|| {
+        registered_descriptors()
+            .iter()
+            .filter(|descriptor| is_active_command(&descriptor.id))
+            .cloned()
+            .collect()
+    })
+}
 pub fn active_registry() -> Vec<Descriptor> {
-    registered_descriptors()
-        .iter()
-        .filter(|descriptor| ACTIVE_COMMANDS.contains(&descriptor.id.as_str()))
-        .cloned()
-        .collect()
+    active_registry_slice().to_vec()
 }
 pub fn registry_fingerprint() -> String {
     static FINGERPRINT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
@@ -292,11 +694,31 @@ pub fn registry_fingerprint() -> String {
         .get_or_init(|| {
             use sha2::{Digest, Sha256};
             let value = canonical_order(
-                serde_json::to_value(active_registry()).expect("registry serializes"),
+                serde_json::to_value(active_registry_slice()).expect("registry serializes"),
             );
             hex::encode(Sha256::digest(
                 serde_json::to_vec(&value).expect("registry serializes"),
             ))
         })
         .clone()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn indexed_catalog_lookups_and_active_slice_match_manifest() {
+        let active = active_registry_slice();
+        assert_eq!(active.len(), ACTIVE_COMMANDS.len());
+        assert_eq!(active.len(), active_registry().len());
+        for &id in ACTIVE_COMMANDS {
+            assert!(is_active_command(id), "missing active command: {id}");
+            assert!(is_registered(id), "unregistered active command: {id}");
+            assert_eq!(descriptor(id).map(|d| d.id), Some(id.to_owned()));
+        }
+        assert!(!is_active_command("missing.never_registered"));
+        assert!(!is_registered("missing.never_registered"));
+        assert!(descriptor("missing.never_registered").is_none());
+    }
 }

@@ -5,7 +5,7 @@ use crate::commands::{
 };
 
 pub(super) fn rows() -> Vec<Descriptor> {
-    vec![
+    descriptor_vec![
         row!(
             "maintenance.plan",
             "Review an idle schema2 generation migration",
@@ -479,6 +479,30 @@ pub(super) fn rows() -> Vec<Descriptor> {
             "Benchmark verified GPU encode pipeline versus CPU baseline on the local FFmpeg build",
             Query,
             crate::gpu_accel::GpuBenchmarkInput
+        ),
+        row!(
+            crate::effect_catalog::LIST_COMMAND,
+            "Browse and filter all 481 canonical Annex B effect capabilities",
+            Query,
+            crate::effect_catalog::ListInput
+        ),
+        row!(
+            crate::effect_catalog::INSPECT_COMMAND,
+            "Inspect one canonical effect descriptor, FFmpeg route, and disposition",
+            Query,
+            crate::effect_catalog::InspectInput
+        ),
+        row!(
+            crate::effect_catalog::PLAN_COMMAND,
+            "Lower one canonical effect capability into an FFmpeg filter chain with GPU policy",
+            Query,
+            crate::effect_catalog::PlanInput
+        ),
+        row!(
+            crate::effect_catalog::APPLY_COMMAND,
+            "Validate and lower a catalog effect for attachment to a project clip",
+            Query,
+            crate::effect_catalog::ApplyInput
         ),
         row!(
             "assets.register",

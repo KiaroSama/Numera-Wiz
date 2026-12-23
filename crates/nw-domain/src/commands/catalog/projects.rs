@@ -3,7 +3,7 @@ use super::Descriptor;
 use crate::commands::Empty;
 
 pub(super) fn rows() -> Vec<Descriptor> {
-    vec![
+    descriptor_vec![
         row!(
             "projects.list",
             "List readable project headers in ascending ID order",

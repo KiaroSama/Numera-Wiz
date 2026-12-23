@@ -9,6 +9,7 @@ mod configured_audio;
 mod job_records;
 mod legacy_jobs;
 mod maintenance;
+mod mandate;
 mod media;
 mod media_jobs;
 mod media_preparation;
@@ -130,6 +131,7 @@ pub struct Service {
     media_settlements: Mutex<VecDeque<Arc<scheduler::JoinedMediaSettlement>>>,
     events: broadcast::Sender<String>,
     presentation_events: Mutex<presentation_events::Journal>,
+    mandate: Mutex<Option<Box<mandate::MandateRuntime>>>,
     #[cfg(test)]
     preflight_hook: Mutex<Option<PreflightHook>>,
     #[cfg(test)]
@@ -165,8 +167,7 @@ fn named(prefix: &str, id: &str) -> Result<String> {
 }
 impl Service {
     pub async fn dispatch(self: &Arc<Self>, context: Context, request: Request) -> Response {
-        self.dispatch_cancel(context, request, CancellationToken::new())
-            .await
+        Box::pin(self.dispatch_cancel(context, request, CancellationToken::new())).await
     }
     pub async fn dispatch_cancel(
         self: &Arc<Self>,
@@ -370,6 +371,10 @@ impl Service {
                 nw_domain::gpu_accel::STATUS_COMMAND,
                 nw_domain::gpu_accel::CONFIGURE_COMMAND,
                 nw_domain::gpu_accel::BENCHMARK_COMMAND,
+                nw_domain::effect_catalog::LIST_COMMAND,
+                nw_domain::effect_catalog::INSPECT_COMMAND,
+                nw_domain::effect_catalog::PLAN_COMMAND,
+                nw_domain::effect_catalog::APPLY_COMMAND,
                 "chapters.remove",
                 "chapters.import",
                 "disposition.patch",

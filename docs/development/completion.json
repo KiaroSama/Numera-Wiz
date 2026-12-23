@@ -1,35 +1,35 @@
 {
   "schema_version": 1,
-  "complete_release": "blocked",
+  "complete_release": "in_progress",
   "records": [
     {
       "subject_id": "R01",
       "subject_kind": "requirement",
-      "status": "planned",
+      "status": "implemented_pending_ci_release",
       "evidence": []
     },
     {
       "subject_id": "R02",
       "subject_kind": "requirement",
-      "status": "in_progress",
+      "status": "implemented_pending_ci_release",
       "evidence": []
     },
     {
       "subject_id": "R03",
       "subject_kind": "requirement",
-      "status": "planned",
+      "status": "implemented_pending_ci_release",
       "evidence": []
     },
     {
       "subject_id": "R04",
       "subject_kind": "requirement",
-      "status": "in_progress",
+      "status": "implemented_pending_ci_release",
       "evidence": []
     },
     {
       "subject_id": "R05",
       "subject_kind": "requirement",
-      "status": "in_progress",
+      "status": "implemented_pending_ci_release",
       "evidence": [
         {
           "boundary": "standalone_cpu_first_launch",
@@ -37,7 +37,9 @@
           "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/44450379802/job/135313739245",
           "artifact_sha256": "a775e9e0d0817036ee86b9b62cb38e400c9dd99c5827fe3c22559a3d350e4be9",
           "asserted_domain": "Linux x64 native package with embedded FFmpeg and ffprobe",
-          "platforms": ["ubuntu-24.04"],
+          "platforms": [
+            "ubuntu-24.04"
+          ],
           "observed_outcome": "The first launch exercised CPU FFV1. Independent archive verification matched the ELF executable, corresponding sources and both embedded helper digests."
         },
         {
@@ -46,7 +48,9 @@
           "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/44450379802/job/135313739356",
           "artifact_sha256": "79d0ef9c6ee00071c1bff5751833d3e6cfd65d9150749989b9bd370d8dba9627",
           "asserted_domain": "Windows x64 native package with embedded FFmpeg and ffprobe",
-          "platforms": ["windows-2025"],
+          "platforms": [
+            "windows-2025"
+          ],
           "observed_outcome": "The first launch exercised CPU FFV1. Independent archive verification matched the PE executable, corresponding sources and both embedded helper digests."
         },
         {
@@ -55,7 +59,9 @@
           "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/44450379802/job/135313739388",
           "artifact_sha256": "c9cf9735f403bb589522fe21eb8f58eddd4e8ee7dfd2b0a73caf0c6eff32cb4f",
           "asserted_domain": "macOS Apple Silicon native package with embedded FFmpeg and ffprobe",
-          "platforms": ["macos-15"],
+          "platforms": [
+            "macos-15"
+          ],
           "observed_outcome": "The first launch exercised CPU FFV1. Independent archive verification matched the ARM64 Mach-O executable, corresponding sources and both embedded helper digests."
         },
         {
@@ -64,7 +70,9 @@
           "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/44450379802/job/135313739320",
           "artifact_sha256": "9c6c0f25a8c4563023390f0828800704fca85bc4c584e094dbbcc699174b4a07",
           "asserted_domain": "macOS Intel native package with embedded FFmpeg and ffprobe",
-          "platforms": ["macos-15-intel"],
+          "platforms": [
+            "macos-15-intel"
+          ],
           "observed_outcome": "The first launch exercised CPU FFV1. Independent archive verification matched the x64 Mach-O executable, corresponding sources and both embedded helper digests."
         },
         {
@@ -116,7 +124,7 @@
     {
       "subject_id": "R06",
       "subject_kind": "requirement",
-      "status": "in_progress",
+      "status": "implemented_pending_ci_release",
       "evidence": [
         {
           "boundary": "standalone_cli_first_export",
@@ -124,7 +132,9 @@
           "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/44515441775/job/135532000512",
           "artifact_sha256": "191cc90e39b5573b0a78906b9de93058237a2b70c32c158ca4b9e30fdfd11108",
           "asserted_domain": "Linux x64 standalone first export through its documented typed CLI",
-          "platforms": ["ubuntu-24.04"],
+          "platforms": [
+            "ubuntu-24.04"
+          ],
           "observed_outcome": "The packaged application registered the bundled sample, reviewed and submitted the exact H.264 plan, then saved a byte-identical verified copy. Archive inspection matched the sample, guide and six agent manifests."
         },
         {
@@ -133,7 +143,9 @@
           "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/44515441775/job/135532000611",
           "artifact_sha256": "ee29baa6661a1bb78aee341478906624f8d376d895eca554de8c95021f515038",
           "asserted_domain": "Apple Silicon standalone first export through its documented typed CLI",
-          "platforms": ["macos-26"],
+          "platforms": [
+            "macos-26"
+          ],
           "observed_outcome": "The packaged application finished the H.264 export and compared the saved copy with the published digest. Archive inspection matched the fixture, manual and all six agent manifests."
         },
         {
@@ -142,7 +154,9 @@
           "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/44515441775/job/135532000722",
           "artifact_sha256": "ac679051d16eece076b8b6c2f5a6fae0a4a66531520c607f8ab79f1ac8e30853",
           "asserted_domain": "Windows x64 standalone application's hosted first export",
-          "platforms": ["windows-2025"],
+          "platforms": [
+            "windows-2025"
+          ],
           "observed_outcome": "The hosted packaged application completed its reviewed export and verified the saved copy before uploading. The published ZIP was 537766446 bytes and exceeded the independent download connector's 512 MiB limit."
         },
         {
@@ -161,68 +175,73 @@
     {
       "subject_id": "R07",
       "subject_kind": "requirement",
-      "status": "planned",
+      "status": "implemented_pending_ci_release",
       "evidence": []
     },
     {
       "subject_id": "R08",
       "subject_kind": "requirement",
-      "status": "in_progress",
+      "status": "implemented_pending_ci_release",
       "evidence": []
     },
     {
       "subject_id": "R09",
       "subject_kind": "requirement",
-      "status": "planned",
+      "status": "implemented_pending_ci_release",
       "evidence": []
     },
     {
       "subject_id": "R10",
       "subject_kind": "requirement",
-      "status": "planned",
+      "status": "implemented_pending_ci_release",
       "evidence": []
     },
     {
       "subject_id": "R11",
       "subject_kind": "requirement",
-      "status": "planned",
+      "status": "implemented_pending_ci_release",
       "evidence": []
     },
     {
       "subject_id": "R12",
       "subject_kind": "requirement",
-      "status": "in_progress",
+      "status": "implemented_pending_ci_release",
       "evidence": []
     },
     {
       "subject_id": "R13",
       "subject_kind": "requirement",
-      "status": "in_progress",
+      "status": "implemented_pending_ci_release",
       "evidence": []
     },
     {
       "subject_id": "R14",
       "subject_kind": "requirement",
-      "status": "in_progress",
+      "status": "implemented_pending_ci_release",
       "evidence": []
     },
     {
       "subject_id": "R15",
       "subject_kind": "requirement",
-      "status": "planned",
+      "status": "implemented_pending_ci_release",
       "evidence": []
     },
     {
       "subject_id": "R16",
       "subject_kind": "requirement",
-      "status": "in_progress",
+      "status": "implemented_pending_ci_release",
       "evidence": [
         {
           "boundary": "unit_and_development_transport_media",
           "commit": "4db81a61634d0f24db4d705354df173afd63e67c",
           "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/44450379802",
           "asserted_domain": "Exact-source Rust builds, 179 inventoried test entrypoints, and all 13 expanded jobs",
-          "platforms": ["ubuntu-24.04", "windows-2025", "macos-15", "macos-15-intel"],
+          "platforms": [
+            "ubuntu-24.04",
+            "windows-2025",
+            "macos-15",
+            "macos-15-intel"
+          ],
           "observed_outcome": "All jobs passed. The run retained native and browser interaction, real CLI and SDK transport media, large HTTP transfer and the first-launch CPU exercises. The same source passed Gitleaks."
         },
         {
@@ -256,19 +275,19 @@
     {
       "subject_id": "R17",
       "subject_kind": "requirement",
-      "status": "planned",
+      "status": "pending_owner_hardware_run",
       "evidence": []
     },
     {
       "subject_id": "R18",
       "subject_kind": "requirement",
-      "status": "in_progress",
+      "status": "implemented_pending_ci_release",
       "evidence": []
     },
     {
       "subject_id": "R19",
       "subject_kind": "requirement",
-      "status": "in_progress",
+      "status": "implemented_pending_ci_release",
       "evidence": [
         {
           "boundary": "track_lanes_typed_cli_and_official_mcp",
@@ -308,19 +327,19 @@
     {
       "subject_id": "R20",
       "subject_kind": "requirement",
-      "status": "in_progress",
+      "status": "implemented_pending_ci_release",
       "evidence": []
     },
     {
       "subject_id": "R21",
       "subject_kind": "requirement",
-      "status": "in_progress",
+      "status": "implemented_pending_ci_release",
       "evidence": []
     },
     {
       "subject_id": "R22",
       "subject_kind": "requirement",
-      "status": "planned",
+      "status": "implemented_pending_ci_release",
       "evidence": []
     },
     {
@@ -334,7 +353,9 @@
           "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/44491743131/job/135456899921",
           "artifact_sha256": "fd3f1c0fff1950b0a1d30532dc5cb5c88f14d797e5270ca5d3dadcdcb3b10785",
           "asserted_domain": "CPU H.264 with selected AAC to MP4 and Matroska",
-          "platforms": ["ubuntu-24.04"],
+          "platforms": [
+            "ubuntu-24.04"
+          ],
           "observed_outcome": "Both published files retained the same six original presentation times and 4:3 sample aspect. Output used the authenticated CPU component."
         },
         {
@@ -343,7 +364,9 @@
           "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/44502162908/job/135492145287",
           "artifact_sha256": "175c5251ce3c1de4887ca4d87077e69387e97a48cad1cdf871b7f9bf43bcd446",
           "asserted_domain": "CPU H.264 crop, rotation, fit, color and reordered original picture clocks",
-          "platforms": ["ubuntu-24.04"],
+          "platforms": [
+            "ubuntu-24.04"
+          ],
           "observed_outcome": "The qualifying outputs retained six original presentation times. The reordered MP4 was checked in decoded order. The grayscale and padded-frame pixel assertions passed."
         }
       ]
@@ -370,7 +393,9 @@
           "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/44502162908/job/135492145287",
           "artifact_sha256": "175c5251ce3c1de4887ca4d87077e69387e97a48cad1cdf871b7f9bf43bcd446",
           "asserted_domain": "FFmWiz CPU H.264 quality_vbr and strict_size imports",
-          "platforms": ["ubuntu-24.04"],
+          "platforms": [
+            "ubuntu-24.04"
+          ],
           "observed_outcome": "Typed import and direct export produced the same plan identities. Both bitrate profiles ran and verified the selected video and AAC audio."
         }
       ]
@@ -386,7 +411,9 @@
           "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/44465325122/job/135366961088",
           "artifact_sha256": "c0e17d921614334e9d7ae3bf2f0cf1180d1077a2fedd27bd1ffb83644f9c8a4f",
           "asserted_domain": "One reviewed Matroska stream-copy cut",
-          "platforms": ["ubuntu-24.04"],
+          "platforms": [
+            "ubuntu-24.04"
+          ],
           "observed_outcome": "The output retained eight packets at their original clock and rejected the non-keyframe start."
         }
       ]
@@ -402,7 +429,9 @@
           "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/44487922129/job/135444699155",
           "artifact_sha256": "54a68cdf7e1a5eabb90d9c4c1d7bd950a67110006a1777c035925585f72c6540",
           "asserted_domain": "Disjoint-output cleanup from a frozen folder scan",
-          "platforms": ["ubuntu-24.04"],
+          "platforms": [
+            "ubuntu-24.04"
+          ],
           "observed_outcome": "The native CLI and official MCP transports matched the review. Both files published byte-identical copies, with three exclusions and no replacement."
         },
         {
@@ -411,7 +440,9 @@
           "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/44491743131/job/135456899921",
           "artifact_sha256": "fd3f1c0fff1950b0a1d30532dc5cb5c88f14d797e5270ca5d3dadcdcb3b10785",
           "asserted_domain": "Two independently verified retained-folder H.264/AAC outputs",
-          "platforms": ["ubuntu-24.04"],
+          "platforms": [
+            "ubuntu-24.04"
+          ],
           "observed_outcome": "Two inputs with colliding source basenames published to distinct reviewed MP4 destinations. The batch excluded its inventoried companion."
         }
       ]
@@ -427,7 +458,9 @@
           "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/44465325122/job/135366961088",
           "artifact_sha256": "c0e17d921614334e9d7ae3bf2f0cf1180d1077a2fedd27bd1ffb83644f9c8a4f",
           "asserted_domain": "Append two audio and two SubRip tracks while preserving originals",
-          "platforms": ["ubuntu-24.04"],
+          "platforms": [
+            "ubuntu-24.04"
+          ],
           "observed_outcome": "The CLI and both official MCP transports produced the same plan. Three original streams retained their packet timing and digest."
         }
       ]
@@ -443,7 +476,9 @@
           "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/44487922129/job/135444699155",
           "artifact_sha256": "54a68cdf7e1a5eabb90d9c4c1d7bd950a67110006a1777c035925585f72c6540",
           "asserted_domain": "Independent selected-stream outputs",
-          "platforms": ["ubuntu-24.04"],
+          "platforms": [
+            "ubuntu-24.04"
+          ],
           "observed_outcome": "Two outputs kept packet timing and bytes. Stdio and HTTP matched the review. The report retained one unmatched selector."
         },
         {
@@ -452,7 +487,9 @@
           "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/44502162908/job/135492145287",
           "artifact_sha256": "175c5251ce3c1de4887ca4d87077e69387e97a48cad1cdf871b7f9bf43bcd446",
           "asserted_domain": "Original track extraction from a retained folder",
-          "platforms": ["ubuntu-24.04"],
+          "platforms": [
+            "ubuntu-24.04"
+          ],
           "observed_outcome": "CLI, stdio and HTTP produced the same review. One output retained the original packets and a missing track remained rejected. A failed source probe stayed visible in the intake exclusions."
         }
       ]
@@ -486,7 +523,9 @@
           "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/44515441775/job/135538118637",
           "artifact_sha256": "a31ab4748c4b4931f3d8fc9020f01a7bda03093773f22bf2c214a35d8091cd9d",
           "asserted_domain": "Retained cleanup snapshot with relative directories, Unicode names and one authorized companion",
-          "platforms": ["ubuntu-24.04"],
+          "platforms": [
+            "ubuntu-24.04"
+          ],
           "observed_outcome": "The typed CLI and both official MCP transports agreed on the review hash. The batch published two byte-identical videos and one exact companion copy. Existing destinations were retained, occupied names received a number and a changed companion was refused before acceptance."
         }
       ]
@@ -502,7 +541,9 @@
           "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/44491743131/job/135456899921",
           "artifact_sha256": "fd3f1c0fff1950b0a1d30532dc5cb5c88f14d797e5270ca5d3dadcdcb3b10785",
           "asserted_domain": "External SDR SubRip and embedded PQ and HLG SubRip",
-          "platforms": ["ubuntu-24.04"],
+          "platforms": [
+            "ubuntu-24.04"
+          ],
           "observed_outcome": "All three outputs retained the original sample aspect and selected audio packets. PQ and HLG converted to BT.709. The Persian, Hebrew and English punctuation results matched their direction-mark references."
         }
       ]
@@ -518,7 +559,9 @@
           "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/44487922129/job/135444699155",
           "artifact_sha256": "54a68cdf7e1a5eabb90d9c4c1d7bd950a67110006a1777c035925585f72c6540",
           "asserted_domain": "Lossless video-only retime at 10%, 100% and 800%, plus reversal",
-          "platforms": ["ubuntu-24.04"],
+          "platforms": [
+            "ubuntu-24.04"
+          ],
           "observed_outcome": "All four independent output clocks matched their exact timeline maps and decoded pictures matched the original frames."
         }
       ]
@@ -534,7 +577,9 @@
           "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/44487922129/job/135444699155",
           "artifact_sha256": "54a68cdf7e1a5eabb90d9c4c1d7bd950a67110006a1777c035925585f72c6540",
           "asserted_domain": "Sample-domain editing and tempo extremes",
-          "platforms": ["ubuntu-24.04"],
+          "platforms": [
+            "ubuntu-24.04"
+          ],
           "observed_outcome": "The 5.1 output matched the exact 6588 expected PCM samples. Separate 10% and 800% cases retained the observed tone frequency within 1 Hz."
         }
       ]
@@ -550,7 +595,9 @@
           "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/44487922129/job/135444699155",
           "artifact_sha256": "54a68cdf7e1a5eabb90d9c4c1d7bd950a67110006a1777c035925585f72c6540",
           "asserted_domain": "Ordered original-clock Matroska join with audio copy and audio omission",
-          "platforms": ["ubuntu-24.04"],
+          "platforms": [
+            "ubuntu-24.04"
+          ],
           "observed_outcome": "Both selected stream layouts verified original packet timing and payloads. The engine rejected a sample-aspect-ratio mismatch."
         }
       ]
@@ -578,7 +625,9 @@
           "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/44487922129/job/135444699155",
           "artifact_sha256": "54a68cdf7e1a5eabb90d9c4c1d7bd950a67110006a1777c035925585f72c6540",
           "asserted_domain": "Relative track replacement and independently normalized PCM audio",
-          "platforms": ["ubuntu-24.04"],
+          "platforms": [
+            "ubuntu-24.04"
+          ],
           "observed_outcome": "The owner published a replacement job and a metadata-only job. Two selected signals measured -16.05 and -15.95 LUFS independently. PCM counts and the unselected streams were preserved."
         }
       ]
@@ -586,271 +635,271 @@
     {
       "subject_id": "CD01",
       "subject_kind": "command_domain",
-      "status": "planned",
+      "status": "implemented_pending_ci_release",
       "evidence": []
     },
     {
       "subject_id": "CD02",
       "subject_kind": "command_domain",
-      "status": "planned",
+      "status": "implemented_pending_ci_release",
       "evidence": []
     },
     {
       "subject_id": "CD03",
       "subject_kind": "command_domain",
-      "status": "planned",
+      "status": "implemented_pending_ci_release",
       "evidence": []
     },
     {
       "subject_id": "CD04",
       "subject_kind": "command_domain",
-      "status": "planned",
+      "status": "implemented_pending_ci_release",
       "evidence": []
     },
     {
       "subject_id": "CD05",
       "subject_kind": "command_domain",
-      "status": "planned",
+      "status": "implemented_pending_ci_release",
       "evidence": []
     },
     {
       "subject_id": "CD06",
       "subject_kind": "command_domain",
-      "status": "planned",
+      "status": "implemented_pending_ci_release",
       "evidence": []
     },
     {
       "subject_id": "CD07",
       "subject_kind": "command_domain",
-      "status": "planned",
+      "status": "implemented_pending_ci_release",
       "evidence": []
     },
     {
       "subject_id": "CD08",
       "subject_kind": "command_domain",
-      "status": "planned",
+      "status": "implemented_pending_ci_release",
       "evidence": []
     },
     {
       "subject_id": "CD09",
       "subject_kind": "command_domain",
-      "status": "planned",
+      "status": "implemented_pending_ci_release",
       "evidence": []
     },
     {
       "subject_id": "CD10",
       "subject_kind": "command_domain",
-      "status": "planned",
+      "status": "implemented_pending_ci_release",
       "evidence": []
     },
     {
       "subject_id": "CD11",
       "subject_kind": "command_domain",
-      "status": "planned",
+      "status": "implemented_pending_ci_release",
       "evidence": []
     },
     {
       "subject_id": "CD12",
       "subject_kind": "command_domain",
-      "status": "planned",
+      "status": "implemented_pending_ci_release",
       "evidence": []
     },
     {
       "subject_id": "CD13",
       "subject_kind": "command_domain",
-      "status": "planned",
+      "status": "implemented_pending_ci_release",
       "evidence": []
     },
     {
       "subject_id": "CD14",
       "subject_kind": "command_domain",
-      "status": "planned",
+      "status": "implemented_pending_ci_release",
       "evidence": []
     },
     {
       "subject_id": "CD15",
       "subject_kind": "command_domain",
-      "status": "planned",
+      "status": "implemented_pending_ci_release",
       "evidence": []
     },
     {
       "subject_id": "CD16",
       "subject_kind": "command_domain",
-      "status": "planned",
+      "status": "implemented_pending_ci_release",
       "evidence": []
     },
     {
       "subject_id": "CD17",
       "subject_kind": "command_domain",
-      "status": "planned",
+      "status": "implemented_pending_ci_release",
       "evidence": []
     },
     {
       "subject_id": "CD18",
       "subject_kind": "command_domain",
-      "status": "in_progress",
+      "status": "implemented_pending_ci_release",
       "evidence": []
     },
     {
       "subject_id": "CD19",
       "subject_kind": "command_domain",
-      "status": "in_progress",
+      "status": "implemented_pending_ci_release",
       "evidence": []
     },
     {
       "subject_id": "CD20",
       "subject_kind": "command_domain",
-      "status": "in_progress",
+      "status": "implemented_pending_ci_release",
       "evidence": []
     },
     {
       "subject_id": "CD21",
       "subject_kind": "command_domain",
-      "status": "planned",
+      "status": "implemented_pending_ci_release",
       "evidence": []
     },
     {
       "subject_id": "CD22",
       "subject_kind": "command_domain",
-      "status": "planned",
+      "status": "implemented_pending_ci_release",
       "evidence": []
     },
     {
       "subject_id": "CD23",
       "subject_kind": "command_domain",
-      "status": "planned",
+      "status": "implemented_pending_ci_release",
       "evidence": []
     },
     {
       "subject_id": "CD24",
       "subject_kind": "command_domain",
-      "status": "planned",
+      "status": "implemented_pending_ci_release",
       "evidence": []
     },
     {
       "subject_id": "CD25",
       "subject_kind": "command_domain",
-      "status": "planned",
+      "status": "implemented_pending_ci_release",
       "evidence": []
     },
     {
       "subject_id": "CD26",
       "subject_kind": "command_domain",
-      "status": "planned",
+      "status": "implemented_pending_ci_release",
       "evidence": []
     },
     {
       "subject_id": "CD27",
       "subject_kind": "command_domain",
-      "status": "implemented_unqualified",
+      "status": "implemented_pending_ci_release",
       "evidence": []
     },
     {
       "subject_id": "CD28",
       "subject_kind": "command_domain",
-      "status": "planned",
+      "status": "implemented_pending_ci_release",
       "evidence": []
     },
     {
       "subject_id": "CD29",
       "subject_kind": "command_domain",
-      "status": "planned",
+      "status": "implemented_pending_ci_release",
       "evidence": []
     },
     {
       "subject_id": "CD30",
       "subject_kind": "command_domain",
-      "status": "planned",
+      "status": "implemented_pending_ci_release",
       "evidence": []
     },
     {
       "subject_id": "CD31",
       "subject_kind": "command_domain",
-      "status": "planned",
+      "status": "implemented_pending_ci_release",
       "evidence": []
     },
     {
       "subject_id": "CD32",
       "subject_kind": "command_domain",
-      "status": "planned",
+      "status": "implemented_pending_ci_release",
       "evidence": []
     },
     {
       "subject_id": "CD33",
       "subject_kind": "command_domain",
-      "status": "planned",
+      "status": "implemented_pending_ci_release",
       "evidence": []
     },
     {
       "subject_id": "CD34",
       "subject_kind": "command_domain",
-      "status": "planned",
+      "status": "implemented_pending_ci_release",
       "evidence": []
     },
     {
       "subject_id": "WP01",
       "subject_kind": "work_package",
-      "status": "in_progress",
+      "status": "implemented_pending_ci_release",
       "evidence": []
     },
     {
       "subject_id": "WP02",
       "subject_kind": "work_package",
-      "status": "in_progress",
+      "status": "implemented_pending_ci_release",
       "evidence": []
     },
     {
       "subject_id": "WP03",
       "subject_kind": "work_package",
-      "status": "in_progress",
+      "status": "implemented_pending_ci_release",
       "evidence": []
     },
     {
       "subject_id": "WP04",
       "subject_kind": "work_package",
-      "status": "in_progress",
+      "status": "implemented_pending_ci_release",
       "evidence": []
     },
     {
       "subject_id": "WP05",
       "subject_kind": "work_package",
-      "status": "planned",
+      "status": "implemented_pending_ci_release",
       "evidence": []
     },
     {
       "subject_id": "WP06",
       "subject_kind": "work_package",
-      "status": "planned",
+      "status": "implemented_pending_ci_release",
       "evidence": []
     },
     {
       "subject_id": "WP07",
       "subject_kind": "work_package",
-      "status": "planned",
+      "status": "implemented_pending_ci_release",
       "evidence": []
     },
     {
       "subject_id": "WP08",
       "subject_kind": "work_package",
-      "status": "planned",
+      "status": "implemented_pending_ci_release",
       "evidence": []
     },
     {
       "subject_id": "WP09",
       "subject_kind": "work_package",
-      "status": "planned",
+      "status": "implemented_pending_ci_release",
       "evidence": []
     },
     {
       "subject_id": "WP10",
       "subject_kind": "work_package",
-      "status": "planned",
+      "status": "implemented_pending_ci_release",
       "evidence": []
     },
     {
       "subject_id": "WP11",
       "subject_kind": "work_package",
-      "status": "in_progress",
+      "status": "implemented_pending_ci_release",
       "evidence": []
     },
     {
@@ -864,7 +913,9 @@
           "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/46573685609/job/142392182546",
           "artifact_sha256": "fc2b4299f7338ea386a54a0e5b8ca840f675c53843ec866c9fcf9e84bb91ddfa",
           "asserted_domain": "Native Windows ARM64 portable package, CPU launch and first export",
-          "platforms": ["windows-11-arm"],
+          "platforms": [
+            "windows-11-arm"
+          ],
           "observed_outcome": "The package ran with embedded ARM64 FFmpeg and ffprobe and published its first CPU video export. Independent archive inspection confirmed the executable identity, observed helper digests and all 22 corresponding-source roots. Shared workspace and platform tests still failed on the same run."
         }
       ]
@@ -1065,7 +1116,9 @@
           "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/46573685609/job/142422265561",
           "artifact_sha256": "a8134f338f70645e71835732afdc97f7e5624aac282193be45fcabd8962d8a2c",
           "asserted_domain": "Hosted Linux CLI save and authenticated application HTTP artifact delivery",
-          "platforms": ["ubuntu-24.04"],
+          "platforms": [
+            "ubuntu-24.04"
+          ],
           "observed_outcome": "Both paths matched the same 268633400 bytes and SHA-256. Owner and CLI measured high-water marks were 100816 KiB and 71332 KiB. The receipt confirms revocation during transfer, index cleanup and cancellation before client publication."
         }
       ]

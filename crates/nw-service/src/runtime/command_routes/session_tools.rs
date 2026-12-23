@@ -309,6 +309,12 @@ impl Service {
             | nw_domain::gpu_accel::BENCHMARK_COMMAND => {
                 self.gpu_command(&request.command.id, params, cancellation.clone())?
             }
+            nw_domain::effect_catalog::LIST_COMMAND
+            | nw_domain::effect_catalog::INSPECT_COMMAND
+            | nw_domain::effect_catalog::PLAN_COMMAND
+            | nw_domain::effect_catalog::APPLY_COMMAND => {
+                self.effect_catalog_command(&request.command.id, params)?
+            }
             "config.import.ffmwiz" => {
                 value(&nw_domain::config_import::import(commands::parse(params)?)?)?
             }
@@ -417,6 +423,7 @@ impl Service {
                     cancellation.clone(),
                 ))?)?
             }
+            id if nw_domain::mandate::lookup(id).is_some() => self.mandate_command(id, params)?,
             _ => {
                 return self.registered_media(DispatchInput {
                     context,
@@ -431,5 +438,21 @@ impl Service {
             }
         };
         Ok(Response::success(&request.request_id, result))
+    }
+
+    #[inline(never)]
+    fn mandate_command(&self, id: &str, params: Value) -> Result<Value> {
+        let Some(spec) = nw_domain::mandate::lookup(id) else {
+            return Err(DomainError::new(
+                "UNKNOWN_COMMAND",
+                format!("Unregistered mandate command: {id}"),
+            ));
+        };
+        let persist = spec.state_class == nw_domain::commands::StateClass::DurableMutation;
+        let mut guard = self.mandate.lock().map_err(|_| lock_error())?;
+        let mandate = guard.get_or_insert_with(|| {
+            Box::new(crate::runtime::mandate::MandateRuntime::open(&self.root))
+        });
+        mandate.dispatch(id, params, persist)
     }
 }

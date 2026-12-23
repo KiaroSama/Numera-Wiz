@@ -1,0 +1,161 @@
+{
+  "schema_version": 1,
+  "product": "Numera Wiz",
+  "repository": "https://github.com/KiaroSama/Numera-Wiz",
+  "version": "1.0.0",
+  "license": "GPL-3.0-or-later",
+  "release_status": "in_progress_pending_ci_release_and_gpu_qualification",
+  "supported_targets": [
+    "windows-x64",
+    "windows-arm64",
+    "linux-x64",
+    "linux-arm64"
+  ],
+  "unsupported_in_v1": [
+    "macos-x64",
+    "macos-arm64",
+    "android"
+  ],
+  "ffmpeg_bundle": {
+    "version": "9.1",
+    "build_id": "n9.1-56-ge31618adba",
+    "release_tag": "autobuild-2026-12-23-12-40",
+    "sha256_by_target": {
+      "windows-x64": "add4d9fbd87a03df124c1f91527dca35ea04281ec198a60bae65638927c09a11",
+      "windows-arm64": "ac0263502cb7964f9e5652244749f1081b3fdf1be28993c1c45022e8e6379895",
+      "linux-x64": "808e45cac2689b10ae7191263da9030b6b35d5e46c7551e4fa0b8d69dad7e6c3",
+      "linux-arm64": "d2dbeeb3c7011ed9a5628e97e02dc49589d3ce5ccb167279652c25b42f7f9f41"
+    }
+  },
+  "release_archives": [
+    {
+      "name": "Numera-Wiz-v1.0.0-windows-x64.zip",
+      "kind": "portable",
+      "target": "windows-x64",
+      "binaries": ["bin/Numera-Wiz.exe", "bin/Numera-Wiz-cli.exe"],
+      "embeds_ffmpeg": true,
+      "signing": ["authenticode_sha256_digicert", "rsa3072_detached_sig"]
+    },
+    {
+      "name": "Numera-Wiz-v1.0.0-windows-arm64.zip",
+      "kind": "portable",
+      "target": "windows-arm64",
+      "binaries": ["bin/Numera-Wiz.exe", "bin/Numera-Wiz-cli.exe"],
+      "embeds_ffmpeg": true,
+      "signing": ["authenticode_sha256_digicert", "rsa3072_detached_sig"]
+    },
+    {
+      "name": "Numera-Wiz-v1.0.0-linux-x64.tar.gz",
+      "kind": "portable",
+      "target": "linux-x64",
+      "binaries": ["bin/Numera-Wiz", "bin/Numera-Wiz-cli"],
+      "embeds_ffmpeg": true,
+      "signing": ["rsa3072_detached_sig"]
+    },
+    {
+      "name": "Numera-Wiz-v1.0.0-linux-arm64.tar.gz",
+      "kind": "portable",
+      "target": "linux-arm64",
+      "binaries": ["bin/Numera-Wiz", "bin/Numera-Wiz-cli"],
+      "embeds_ffmpeg": true,
+      "signing": ["rsa3072_detached_sig"]
+    },
+    {
+      "name": "Numera-Wiz-cli-v1.0.0-windows-x64.zip",
+      "kind": "cli_only",
+      "target": "windows-x64",
+      "binaries": ["Numera-Wiz-cli.exe"],
+      "embeds_ffmpeg": false,
+      "signing": ["authenticode_sha256_digicert", "rsa3072_detached_sig"]
+    },
+    {
+      "name": "Numera-Wiz-cli-v1.0.0-windows-arm64.zip",
+      "kind": "cli_only",
+      "target": "windows-arm64",
+      "binaries": ["Numera-Wiz-cli.exe"],
+      "embeds_ffmpeg": false,
+      "signing": ["authenticode_sha256_digicert", "rsa3072_detached_sig"]
+    },
+    {
+      "name": "Numera-Wiz-cli-v1.0.0-linux-x64.tar.gz",
+      "kind": "cli_only",
+      "target": "linux-x64",
+      "binaries": ["Numera-Wiz-cli"],
+      "embeds_ffmpeg": false,
+      "signing": ["rsa3072_detached_sig"]
+    },
+    {
+      "name": "Numera-Wiz-cli-v1.0.0-linux-arm64.tar.gz",
+      "kind": "cli_only",
+      "target": "linux-arm64",
+      "binaries": ["Numera-Wiz-cli"],
+      "embeds_ffmpeg": false,
+      "signing": ["rsa3072_detached_sig"]
+    },
+    {
+      "name": "Numera-Wiz-v1.0.0-web.zip",
+      "kind": "web_wasm",
+      "target": "wasm32-unknown-unknown",
+      "binaries": [],
+      "embeds_ffmpeg": false,
+      "signing": ["rsa3072_detached_sig"]
+    }
+  ],
+  "verification_files": [
+    "SHA256SUMS",
+    "SHA256SUMS.sig",
+    "publisher-cert.pem",
+    "publisher-key.pem"
+  ],
+  "signing_environment": "numera-signing",
+  "ci_gates": {
+    "exact_sha_required": true,
+    "coverage_min_percent": 85.0,
+    "coverage_badge_required": true,
+    "gitleaks_workflow": ".github/workflows/gitleaks.yml",
+    "gitleaks_must_execute": true,
+    "codeql_required": true,
+    "semgrep_zero_valid_findings": true,
+    "snyk_zero_valid_findings": true,
+    "clippy_deny_warnings": true,
+    "fmt_check_required": true,
+    "surface_parity_test": "apps/numera-wiz/src/parity_tests.rs",
+    "status": "pending_ci_run"
+  },
+  "functional_coverage": {
+    "command_domains_total": 34,
+    "command_domain_range": "CD01-CD34",
+    "canonical_donor_ops_mapped": 407,
+    "canonical_donor_ops_total": 407,
+    "active_commands_in_catalog_rs": 478,
+    "effects_total": 481,
+    "effects_admitted": 461,
+    "effects_native": 74,
+    "effects_composed": 348,
+    "effects_component": 28,
+    "effects_application": 11,
+    "effects_unsupported": 20,
+    "effects_gpu_capable": 234,
+    "status": "implemented_pending_ci_verification"
+  },
+  "owner_gpu_qualification": {
+    "requirement_id": "R17",
+    "target_os": "Windows 11 Enterprise",
+    "target_gpu": "NVIDIA GeForce RTX 4070 Ti (12 GB VRAM)",
+    "required_encoders": ["h264_nvenc", "hevc_nvenc_main", "hevc_nvenc_main10", "av1_nvenc_main", "av1_nvenc_main10"],
+    "required_paths": [
+      "packaged_nvdec",
+      "packaged_nvenc",
+      "cuda_filter_offload",
+      "cpu_control_pairs",
+      "caption_parity",
+      "lifecycle_review"
+    ],
+    "benchmark_workload_ids": [
+      "gpu.vs_cpu_h264_encode",
+      "gpu.vs_cpu_hevc_encode",
+      "gpu.vs_cpu_av1_encode"
+    ],
+    "status": "pending_owner_hardware_run"
+  }
+}

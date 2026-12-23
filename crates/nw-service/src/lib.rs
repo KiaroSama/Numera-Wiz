@@ -47,8 +47,7 @@ impl CommandService {
             match request.command.id.as_str() {
                 "commands.list" => {
                     let _: Empty = commands::parse(request.params)?;
-                    let registry = commands::active_registry();
-                    let entries: Vec<_> = registry
+                    let entries: Vec<_> = commands::active_registry_slice()
                         .iter()
                         .map(commands::Descriptor::catalog_entry)
                         .collect();
@@ -62,7 +61,7 @@ impl CommandService {
                 }
                 "commands.schema" => {
                     let params: IdInput = commands::parse(request.params)?;
-                    if !ACTIVE_COMMANDS.contains(&params.id.as_str()) {
+                    if !commands::is_active_command(&params.id) {
                         return Err(DomainError::new(
                             "CAPABILITY_UNAVAILABLE",
                             "Command is not implemented by this development dispatch",

@@ -1,0 +1,166 @@
+{
+  "schema_version": 1,
+  "status": "frozen_definitions_pending_ci_measurement",
+  "notes": "Frozen workload specifications for Numera Wiz v1.0.0. No measured latency, memory, or FPS values are recorded here; populate measurements only from real Cloud CI or R17 owner-hardware receipts.",
+  "ffmpeg_pin": {
+    "version": "9.1",
+    "build_id": "n9.1-56-ge31618adba",
+    "release_tag": "autobuild-2026-12-23-12-40"
+  },
+  "workloads": [
+    {
+      "id": "startup.cold_cli_help",
+      "category": "startup",
+      "surface": "Numera-Wiz-cli",
+      "description": "Cold process launch printing CLI help with no subcommand and no GUI initialization.",
+      "command": ["Numera-Wiz-cli"],
+      "repetitions": 5,
+      "warmup_runs": 1,
+      "metrics": ["wall_time_ms", "peak_rss_mib", "exit_code"]
+    },
+    {
+      "id": "startup.cold_doctor_probe",
+      "category": "startup",
+      "surface": "Numera-Wiz-cli",
+      "description": "Startup with local --data-dir and component fingerprint check for bundled FFmpeg/ffprobe 9.1.",
+      "command": ["Numera-Wiz-cli", "--data-dir", "${DATA_DIR}", "doctor"],
+      "repetitions": 3,
+      "warmup_runs": 1,
+      "metrics": ["wall_time_ms", "peak_rss_mib", "ffmpeg_fingerprint_ms"]
+    },
+    {
+      "id": "registry.commands_list",
+      "category": "command_registry",
+      "surface": "cli_and_mcp",
+      "description": "Dispatch canonical commands.list request and verify response stays within MAX_RESULT_BYTES (256 KiB).",
+      "request_command": "commands.list",
+      "params": {},
+      "repetitions": 10,
+      "warmup_runs": 2,
+      "metrics": ["wall_time_ms", "response_bytes", "command_count"]
+    },
+    {
+      "id": "effects.catalog_lookup_481",
+      "category": "effect_catalog",
+      "surface": "cli_and_mcp",
+      "description": "O(1) lookup, bounded pagination (limit=50), domain filtering, and GPU-capable filtering across all 481 canonical Annex B capabilities.",
+      "request_command": "effects.catalog.list",
+      "params": {
+        "limit": 50,
+        "offset": 0,
+        "gpu_only": false,
+        "runnable_only": false
+      },
+      "subcases": [
+        { "name": "default_page", "params": { "limit": 50, "offset": 0 } },
+        { "name": "gpu_only_page", "params": { "limit": 100, "gpu_only": true } },
+        { "name": "unsupported_filter", "params": { "disposition": "unsupported" } },
+        { "name": "search_brightness", "params": { "search": "brightness" } }
+      ],
+      "expected_counts": {
+        "total": 481,
+        "admitted": 461,
+        "native": 74,
+        "composed": 348,
+        "component": 28,
+        "application": 11,
+        "unsupported": 20,
+        "gpu_capable": 234
+      },
+      "repetitions": 10,
+      "warmup_runs": 2,
+      "metrics": ["wall_time_ms", "response_bytes"]
+    },
+    {
+      "id": "media.cpu_remux_muxcls",
+      "category": "media_cpu",
+      "surface": "engine",
+      "description": "FFmpeg 9.1 stream-copy remux and MuxCls streams.clean execution with streamhash v2 verification.",
+      "request_command": "streams.clean",
+      "ffmpeg_mode": "cpu_copy",
+      "verification": ["streamhash_v2_sha256", "container_integrity", "stream_count"],
+      "repetitions": 3,
+      "warmup_runs": 1,
+      "metrics": ["wall_time_ms", "peak_rss_mib", "output_bytes", "scratch_peak_mib"]
+    },
+    {
+      "id": "media.cpu_subtitle_burn",
+      "category": "media_cpu",
+      "surface": "engine",
+      "description": "FFmpeg 9.1 CPU subtitle burn-in filtergraph with escaped paths and caption parity check.",
+      "ffmpeg_mode": "cpu_encode",
+      "fixture": "1280x720_30fps_10s_with_srt",
+      "verification": ["output_sha256", "duration_match", "visual_subtitle_present"],
+      "repetitions": 3,
+      "warmup_runs": 1,
+      "metrics": ["wall_time_ms", "fps", "peak_rss_mib", "output_bytes"]
+    },
+    {
+      "id": "media.cpu_loudness_normalize",
+      "category": "audio_cpu",
+      "surface": "engine",
+      "description": "Two-pass linear PCM FFmpeg loudnorm targeting I=-16, TP=-1.5, LRA=11.",
+      "ffmpeg_mode": "cpu_audio",
+      "loudnorm_target": {
+        "integrated_lufs": -16.0,
+        "true_peak_dbtp": -1.5,
+        "lra_lu": 11.0
+      },
+      "verification": ["measured_lufs_within_tolerance", "true_peak_within_limit", "sample_rate_preserved"],
+      "repetitions": 3,
+      "warmup_runs": 1,
+      "metrics": ["pass1_wall_time_ms", "pass2_wall_time_ms", "peak_rss_mib"]
+    },
+    {
+      "id": "gpu.vs_cpu_h264_encode",
+      "category": "gpu_benchmark",
+      "surface": "cli_and_mcp",
+      "description": "Bounded GPU vs. CPU H.264 encode benchmark via gpu.benchmark (lavfi testsrc2, 60 frames, 30s timeout).",
+      "request_command": "gpu.benchmark",
+      "params": {
+        "codec": "h264",
+        "frames": 60,
+        "resolution": "1920x1080"
+      },
+      "backends": ["cpu_fallback", "cuda", "vulkan", "amf", "qsv", "vaapi"],
+      "qualification_host_slot": "R17_windows11_rtx4070ti_12gb",
+      "repetitions": 3,
+      "warmup_runs": 1,
+      "metrics": ["cpu_fps", "gpu_fps", "speedup_ratio", "fallback_reason"]
+    },
+    {
+      "id": "gpu.vs_cpu_hevc_encode",
+      "category": "gpu_benchmark",
+      "surface": "cli_and_mcp",
+      "description": "Bounded GPU vs. CPU HEVC encode benchmark (Main 8-bit and Main10 profiles) via gpu.benchmark.",
+      "request_command": "gpu.benchmark",
+      "params": {
+        "codec": "hevc",
+        "frames": 60,
+        "resolution": "1920x1080"
+      },
+      "backends": ["cpu_fallback", "cuda", "vulkan", "amf", "qsv", "vaapi"],
+      "qualification_host_slot": "R17_windows11_rtx4070ti_12gb",
+      "repetitions": 3,
+      "warmup_runs": 1,
+      "metrics": ["cpu_fps", "gpu_fps", "speedup_ratio", "fallback_reason"]
+    },
+    {
+      "id": "gpu.vs_cpu_av1_encode",
+      "category": "gpu_benchmark",
+      "surface": "cli_and_mcp",
+      "description": "Bounded GPU vs. CPU AV1 encode benchmark (Main 8-bit and Main10 profiles) via gpu.benchmark.",
+      "request_command": "gpu.benchmark",
+      "params": {
+        "codec": "av1",
+        "frames": 60,
+        "resolution": "1920x1080"
+      },
+      "backends": ["cpu_fallback", "cuda", "vulkan", "amf", "qsv", "vaapi"],
+      "qualification_host_slot": "R17_windows11_rtx4070ti_12gb",
+      "repetitions": 3,
+      "warmup_runs": 1,
+      "metrics": ["cpu_fps", "gpu_fps", "speedup_ratio", "fallback_reason"]
+    }
+  ]
+}

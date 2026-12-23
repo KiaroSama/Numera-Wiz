@@ -629,12 +629,32 @@ pub fn prepare(command: Command) -> Result<Request> {
             identity.apply(&mut request)?;
             request
         }
+        Command::Effects(command) => command.prepare()?,
         Command::Gpu(command) => command.prepare()?,
         Command::Maintenance(command) => command.prepare()?,
         Command::Logs(Logs::Status) => query("logs.status", json!({})),
         Command::Discovery(None | Some(Discovery::List)) => query("commands.list", json!({})),
         Command::Discovery(Some(Discovery::Schema { id })) => {
             query("commands.schema", json!({"id":id}))
+        }
+        Command::Op {
+            command_id,
+            params,
+            file,
+        } => {
+            let payload = match (params, file) {
+                (Some(_), Some(_)) => {
+                    return Err(DomainError::new(
+                        "VALIDATION_ERROR",
+                        "Specify either --params or --file, not both",
+                    )
+                    .into());
+                }
+                (Some(raw), None) => commands::decode_json(raw.as_bytes())?,
+                (None, Some(path)) => document(&path)?,
+                (None, None) => json!({}),
+            };
+            query(&command_id, payload)
         }
     };
     // Validate the same strict envelope and aggregate request budget before transport.

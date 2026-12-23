@@ -12,7 +12,8 @@ mod json_wire;
 mod results;
 
 pub use catalog::{
-    ACTIVE_COMMANDS, active_registry, descriptor, is_registered, registry, registry_fingerprint,
+    ACTIVE_COMMANDS, active_registry, active_registry_slice, descriptor, is_active_command,
+    is_registered, registry, registry_fingerprint,
 };
 pub use json_wire::{decode_json, decode_request};
 
@@ -224,7 +225,7 @@ impl Response {
         }
     }
 }
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum StateClass {
     Query,

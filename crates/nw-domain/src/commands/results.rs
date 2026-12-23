@@ -2,6 +2,7 @@
 use schemars::schema_for;
 use serde_json::Value;
 
+#[inline(never)]
 pub(super) fn result_schema(id: &str) -> Option<Value> {
     use crate::projects::contracts::{self, EditResult};
     match id {
@@ -154,6 +155,13 @@ pub(super) fn result_schema(id: &str) -> Option<Value> {
         ),
         crate::gpu_accel::BENCHMARK_COMMAND => Some(
             serde_json::to_value(schema_for!(crate::gpu_accel::GpuBenchmarkReport))
+                .expect("schema"),
+        ),
+        crate::effect_catalog::LIST_COMMAND => Some(
+            serde_json::to_value(schema_for!(crate::effect_catalog::ListResult)).expect("schema"),
+        ),
+        crate::effect_catalog::INSPECT_COMMAND => Some(
+            serde_json::to_value(schema_for!(crate::effect_catalog::EffectSummary))
                 .expect("schema"),
         ),
         "chapters.inspect" => {

@@ -114,9 +114,12 @@ impl ProbePolicy {
         Ok(())
     }
 }
+mod effects_options;
+pub use effects_options::Effects;
 mod gpu_options;
 pub use gpu_options::Gpu;
 pub enum Command {
+    Effects(Effects),
     Gpu(Gpu),
     Projects(Projects),
     Bins(Bins),
@@ -143,6 +146,11 @@ pub enum Command {
     Logs(Logs),
     Maintenance(Maintenance),
     Discovery(Option<Discovery>),
+    Op {
+        command_id: String,
+        params: Option<String>,
+        file: Option<PathBuf>,
+    },
 }
 fn native_path(path: &Path) -> Result<String> {
     Ok(nw_platform::files::path_text(&std::path::absolute(path)?)?)

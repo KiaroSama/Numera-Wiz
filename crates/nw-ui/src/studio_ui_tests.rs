@@ -352,3 +352,59 @@ fn renders_gpu_panel_in_active_and_fallback_states() {
         render_frame(&ctx, &mut app);
     }
 }
+
+#[test]
+fn effects_workspace_renders_quick_tools_and_full_481_catalog() {
+    use super::effects_panel::{CatalogSection, CatalogViewState};
+    use nw_domain::effect_catalog::{self, EffectDisposition, EffectDomain};
+
+    let (ctx, _port, mut app) = boot_app();
+    app.effects_ui.open = true;
+    render_frame(&ctx, &mut app);
+
+    let state_id = egui::Id::unique("nw_effect_catalog_state");
+    let unsupported_id = effect_catalog::catalog()
+        .iter()
+        .find(|e| e.disposition == EffectDisposition::Unsupported)
+        .expect("at least one unsupported effect")
+        .capability_id
+        .to_owned();
+
+    // Full catalog with admitted effect selected
+    ctx.data_mut(|d| {
+        d.insert_temp(
+            state_id,
+            CatalogViewState {
+                section: CatalogSection::FullCatalog,
+                search: "blur".into(),
+                domain: Some(EffectDomain::Video),
+                gpu_only: true,
+                runnable_only: true,
+                page: 0,
+                selected_id: Some("nw.video.blur.bilateral".into()),
+            },
+        );
+    });
+    for kind in ThemeKind::ALL {
+        app.theme_kind = kind;
+        theme::apply_theme(&ctx, kind);
+        render_frame(&ctx, &mut app);
+    }
+
+    // Full catalog with unsupported effect selected and no search filter
+    ctx.data_mut(|d| {
+        d.insert_temp(
+            state_id,
+            CatalogViewState {
+                section: CatalogSection::FullCatalog,
+                search: String::new(),
+                domain: None,
+                gpu_only: false,
+                runnable_only: false,
+                page: 0,
+                selected_id: Some(unsupported_id),
+            },
+        );
+    });
+    render_frame(&ctx, &mut app);
+}

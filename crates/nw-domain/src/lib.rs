@@ -12,6 +12,7 @@ pub mod cover_add;
 pub mod cover_edit;
 pub mod cover_extract;
 pub mod dispositions;
+pub mod effect_catalog;
 pub mod events;
 pub mod execution;
 pub mod gpu_accel;
@@ -174,6 +175,7 @@ pub mod reports;
 pub mod download;
 
 pub mod maintenance;
+pub mod mandate;
 
 pub mod projects;
 
