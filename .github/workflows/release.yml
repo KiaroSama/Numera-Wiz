@@ -220,7 +220,12 @@ jobs:
               if (($types -notcontains 3) -or ($types -notcontains 14)) {
                 throw "Missing RT_ICON(3) or RT_GROUP_ICON(14) in PE resources for ${Label}: $($types -join ',')"
               }
-              Write-Host "Verified $Label PE machine 0x$($machine.ToString('X4')) and embedded icon resources."
+              $subsystem = [BitConverter]::ToUInt16($bytes, $optOff + 68)
+              $expectedSubsystem = if ($Label -eq 'Numera-Wiz.exe') { 2 } else { 3 }
+              if ($subsystem -ne $expectedSubsystem) {
+                throw "PE subsystem mismatch for ${Label}: got $subsystem, expected $expectedSubsystem."
+              }
+              Write-Host "Verified $Label PE machine 0x$($machine.ToString('X4')), subsystem $subsystem, and embedded icon resources."
             } else {
               if ($bytes[0] -ne 0x7F -or $bytes[1] -ne 0x45 -or $bytes[2] -ne 0x4C -or $bytes[3] -ne 0x46) {
                 throw "$Label is not an ELF binary."
@@ -231,9 +236,30 @@ jobs:
               }
               Write-Host "Verified $Label ELF e_machine 0x$($machine.ToString('X2'))."
             }
-            $help = (& $Path --help) -join "`n"
-            if ($LASTEXITCODE -ne 0 -or $help -notmatch '(?m)^Usage:') {
-              throw "$Label --help smoke check failed for $env:NATIVE_TARGET."
+            if ($IsWindows -and $Label -eq 'Numera-Wiz.exe') {
+              $psi = [System.Diagnostics.ProcessStartInfo]::new($Path, '--help')
+              $psi.UseShellExecute = $false
+              $psi.RedirectStandardOutput = $true
+              $psi.RedirectStandardError = $true
+              $psi.CreateNoWindow = $true
+              $proc = [System.Diagnostics.Process]::Start($psi)
+              $stdoutTask = $proc.StandardOutput.ReadToEndAsync()
+              $stderrTask = $proc.StandardError.ReadToEndAsync()
+              if (-not $proc.WaitForExit(15000)) {
+                $proc.Kill($true)
+                throw "$Label --help smoke check timed out for $env:NATIVE_TARGET."
+              }
+              $stdout = $stdoutTask.GetAwaiter().GetResult()
+              $stderr = $stderrTask.GetAwaiter().GetResult()
+              if ($proc.ExitCode -ne 0) {
+                throw "$Label --help smoke check exited $($proc.ExitCode) for ${env:NATIVE_TARGET}: $stderr"
+              }
+              Write-Host "Verified $Label --help exited 0 (GUI subsystem; stdout $($stdout.Length) bytes)."
+            } else {
+              $help = (& $Path --help) -join "`n"
+              if ($LASTEXITCODE -ne 0 -or $help -notmatch '(?m)^Usage:') {
+                throw "$Label --help smoke check failed for $env:NATIVE_TARGET."
+              }
             }
           }
 
