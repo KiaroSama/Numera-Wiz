@@ -377,6 +377,18 @@ mod root_test_cases;
 mod studio_ui_tests;
 
 #[cfg(test)]
+mod projects_render_tests;
+
+#[cfg(test)]
+mod projects_widgets_tests;
+
+#[cfg(test)]
+mod studio_panels_tests;
+
+#[cfg(test)]
+mod studio_overlays_tests;
+
+#[cfg(test)]
 mod tests {
     #[test]
     fn delayed_suggestion_preserves_the_current_selection_and_manual_output() {

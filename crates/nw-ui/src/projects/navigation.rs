@@ -226,6 +226,10 @@ impl WizApp {
             && !self.projects.stale
             && self.projects.group.is_some()
     }
+    #[cfg(test)]
+    pub(crate) fn has_project_group(&self) -> bool {
+        self.projects.group.is_some()
+    }
     #[cfg(any(target_arch = "wasm32", test))]
     pub(crate) fn obsolete_program_response(&self, action: Action) -> bool {
         matches!(

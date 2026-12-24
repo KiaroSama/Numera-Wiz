@@ -283,6 +283,7 @@ impl WizApp {
         let mut selected_track = None;
         egui::ScrollArea::vertical()
             .id_salt("project-track-page")
+            .max_height(200.0)
             .show(ui, |ui| {
                 for track in &group.tracks.items {
                     if ui

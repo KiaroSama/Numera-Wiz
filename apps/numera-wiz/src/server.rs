@@ -538,6 +538,9 @@ async fn serve_browser_until(
 mod test_cases;
 
 #[cfg(test)]
+mod program_preview_tests;
+
+#[cfg(test)]
 mod tests {
     #[tokio::test]
     async fn actual_http_checks_host_origin_bearer_and_profile() {

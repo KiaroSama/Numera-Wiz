@@ -6,6 +6,8 @@
 
 pub mod app_workspace;
 pub mod audio_captions;
+#[cfg(test)]
+mod coverage_tests;
 pub mod editorial_visual;
 
 use crate::{Result, commands::StateClass};

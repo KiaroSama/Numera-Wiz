@@ -344,3 +344,6 @@ mod tests {
         assert_eq!(reset, GpuPolicy::default());
     }
 }
+
+#[cfg(test)]
+mod coverage_tests;

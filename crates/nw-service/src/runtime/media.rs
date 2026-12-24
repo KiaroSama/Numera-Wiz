@@ -15,6 +15,8 @@ mod contact_sheet;
 mod cover_extract;
 mod mix_peak;
 pub(super) mod mixed;
+#[cfg(test)]
+mod mixed_coverage_tests;
 pub(super) use browser_segment::BrowserSegmentLease;
 pub(super) use browser_segment::lock_media_mutation;
 #[cfg(test)]

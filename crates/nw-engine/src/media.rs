@@ -13,6 +13,8 @@ pub(super) mod normalized_pair;
 mod picture_effects;
 pub(super) mod preview;
 mod preview_audio;
+#[cfg(test)]
+mod preview_coverage_tests;
 mod retained_program;
 mod scene_analysis;
 mod signal_scopes;

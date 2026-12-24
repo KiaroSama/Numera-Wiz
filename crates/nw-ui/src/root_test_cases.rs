@@ -45,6 +45,13 @@ impl Port {
         reply(Ok(Response::success(&request.request_id, result)));
         request
     }
+    pub(super) fn complete_with_receipt(&self, result: Value, receipt: &str) -> Request {
+        let (request, reply) = self.pop();
+        let mut response = Response::success(&request.request_id, result);
+        response.receipt_id = Some(receipt.into());
+        reply(Ok(response));
+        request
+    }
 }
 fn asset(id: &str) -> Arc<Asset> {
     Arc::new(Asset {
