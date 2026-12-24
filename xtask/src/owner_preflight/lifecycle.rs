@@ -11,12 +11,7 @@ use nw_domain::{
 };
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use std::{
-    env, fs,
-    fs::File,
-    io::{self, Read},
-    path::Path,
-};
+use std::{env, fs, fs::File, io::Read, path::Path};
 
 const CASE: &str = "application_gpu_concurrency_and_cancel";
 const REPORT: &str = "owner-application-nvenc-lifecycle-observation.json";
@@ -143,7 +138,17 @@ pub(super) fn contender(
     fields(&fixture["encoded"], &["bytes", "sha256"])?;
     let declared = bounded_size(&fixture["encoded"], "bytes", 1, MAX_INPUT)?;
     let mut hasher = Sha256::new();
-    let bytes = io::copy(&mut File::open(path)?.take(MAX_INPUT + 1), &mut hasher)?;
+    let mut reader = File::open(path)?.take(MAX_INPUT + 1);
+    let mut buf = [0u8; 64 * 1024];
+    let mut bytes = 0u64;
+    loop {
+        let n = reader.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+        bytes += n as u64;
+    }
     let fixture_sha = hex::encode(hasher.finalize());
     ensure!(
         bytes == declared && fixture_sha == digest(&fixture["encoded"], "sha256")?,

@@ -356,7 +356,7 @@ pub(super) fn assert_absent(path: &Path) {
 }
 
 fn digest(value: &impl Serialize) -> String {
-    format!("{:x}", Sha256::digest(serde_json::to_vec(value).unwrap()))
+    hex::encode(Sha256::digest(serde_json::to_vec(value).unwrap()))
 }
 
 async fn retire_default(cli: &Cli, controller: &mut tokio::process::Child) {

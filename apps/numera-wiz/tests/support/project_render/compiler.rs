@@ -579,8 +579,8 @@ async fn physical_output(cli: &Cli, plan: &nw_domain::media::MediaPlanV1) {
         "target":std::env::var("NW_SCHEMA_VALIDATOR_TARGET").unwrap(),"plan_hash":plan.hash,
         "tools":plan.payload.tools,"output_sha256":output_identity.sha256,"output_bytes":bytes,
         "video_frames":video_frames.len(),"video_pts":video_pts,"decoded_bgr0_bytes":pixels.len(),
-        "decoded_bgr0_sha256":format!("{:x}", Sha256::digest(&pixels)),"audio_samples":samples,
-        "decoded_pcm_s16le_bytes":pcm.len(),"decoded_pcm_s16le_sha256":format!("{:x}", Sha256::digest(&pcm)),
+        "decoded_bgr0_sha256":hex::encode(Sha256::digest(&pixels)),"audio_samples":samples,
+        "decoded_pcm_s16le_bytes":pcm.len(),"decoded_pcm_s16le_sha256":hex::encode(Sha256::digest(&pcm)),
         "added_elapsed_ms":u64::try_from(added_started.elapsed().as_millis()).unwrap(),
         "coverage":"Hosted finite compiler graph only; no durable media job, receipt or publication"});
     let encoded = serde_json::to_vec_pretty(&evidence).unwrap();

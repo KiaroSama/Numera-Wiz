@@ -48,7 +48,7 @@ impl FileReadback {
             .unwrap();
         assert!(!data.is_empty() && data.len() as u64 <= MAX_COPY_BYTES);
         Self {
-            sha256: format!("{:x}", Sha256::digest(&data)),
+            sha256: hex::encode(Sha256::digest(&data)),
             bytes: data.len(),
         }
     }
@@ -313,7 +313,7 @@ impl CleanupEvidence {
             "run_attempt": run_attempt,
             "job": job,
             "submission_command": "jobs.submit",
-            "copy_receipt_sha256": format!("{:x}", Sha256::digest(&content)),
+            "copy_receipt_sha256": hex::encode(Sha256::digest(&content)),
             "observations": self.replays,
         });
         let mut bytes = serde_json::to_vec_pretty(&report).unwrap();
@@ -331,7 +331,7 @@ impl CleanupEvidence {
                 "schema_version":1,
                 "source":source,"repository":repository,"event":event,
                 "run_id":run_id,"run_attempt":run_attempt,"job":job,
-                "copy_receipt_sha256":format!("{:x}", Sha256::digest(&content)),
+                "copy_receipt_sha256":hex::encode(Sha256::digest(&content)),
                 "observation":ports,
             });
             let mut bytes = serde_json::to_vec_pretty(&member).unwrap();

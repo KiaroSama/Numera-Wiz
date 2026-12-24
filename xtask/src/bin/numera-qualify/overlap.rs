@@ -234,7 +234,17 @@ fn held_fixture(path: &Path, identity: &Value) -> Result<File> {
         "The held NVENC input differs from its admitted regular fixture"
     );
     let mut digest = Sha256::new();
-    let copied = io::copy(&mut (&mut file).take(bytes + 1), &mut digest)?;
+    let mut reader = (&mut file).take(bytes + 1);
+    let mut buf = [0u8; 64 * 1024];
+    let mut copied = 0u64;
+    loop {
+        let n = reader.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        digest.update(&buf[..n]);
+        copied += n as u64;
+    }
     ensure!(
         copied == bytes && hex::encode(digest.finalize()) == sha256,
         "The held NVENC fixture differs from the candidate bytes"

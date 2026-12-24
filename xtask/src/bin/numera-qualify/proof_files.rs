@@ -24,7 +24,16 @@ pub(super) fn hash_file(path: &Path) -> Result<(u64, String)> {
     );
     let mut reader = File::open(path)?.take(2 * 1024 * MIB + 1);
     let mut digest = Sha256::new();
-    let bytes = std::io::copy(&mut reader, &mut digest)?;
+    let mut buf = [0u8; 64 * 1024];
+    let mut bytes = 0u64;
+    loop {
+        let n = std::io::Read::read(&mut reader, &mut buf)?;
+        if n == 0 {
+            break;
+        }
+        digest.update(&buf[..n]);
+        bytes += n as u64;
+    }
     ensure!(
         bytes > 0 && bytes <= 2 * 1024 * MIB,
         "File exceeds the preflight size bound"
