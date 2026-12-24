@@ -40,7 +40,8 @@ impl FrameObserver {
 
 fn frame_summary(image: &ColorImage) -> Option<(u32, u32, [u8; 32])> {
     let [width, height] = image.resolution();
-    if width.checked_mul(height)? != image.pixels.len() {
+    let pixels = image.pixels();
+    if width.checked_mul(height)? != pixels.len() {
         return None;
     }
     let width = u32::try_from(width).ok()?;
@@ -48,10 +49,10 @@ fn frame_summary(image: &ColorImage) -> Option<(u32, u32, [u8; 32])> {
     if !NativeFrameProbe::valid_dimensions(width, height) {
         return None;
     }
-    let first = image.pixels.first()?.to_array();
+    let first = pixels.first()?.to_array();
     let mut varied = false;
     let mut digest = Sha256::new();
-    for pixel in &image.pixels {
+    for pixel in pixels {
         let rgba = pixel.to_array();
         varied |= rgba[..3] != first[..3];
         digest.update(rgba);
