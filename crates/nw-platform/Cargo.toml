@@ -37,7 +37,7 @@ win-custody = { version = "=0.1.6", optional = true }
 win32job = { version = "=2.1.0", optional = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
-libc = "=0.2.191"
+libc = "=0.2.192"
 
 [target.'cfg(any(unix, windows))'.dependencies]
 uuid.workspace = true
