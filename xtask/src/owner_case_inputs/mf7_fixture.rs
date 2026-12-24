@@ -127,7 +127,17 @@ impl Runtime {
                 .context("Invalid runtime byte count")?;
             let file = open_bounded(&self.bin.join(name), expected)?;
             let mut digest = Sha256::new();
-            let actual = std::io::copy(&mut file.take(expected + 1), &mut digest)?;
+            let mut reader = file.take(expected + 1);
+            let mut buf = [0u8; 64 * 1024];
+            let mut actual = 0u64;
+            loop {
+                let n = reader.read(&mut buf)?;
+                if n == 0 {
+                    break;
+                }
+                digest.update(&buf[..n]);
+                actual += n as u64;
+            }
             ensure!(
                 actual == expected && approved["sha256"] == hex::encode(digest.finalize()),
                 "MF7 runtime member byte identity changed"

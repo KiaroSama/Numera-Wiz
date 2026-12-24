@@ -489,10 +489,7 @@ mod unix_stub_tests {
         let source = SourceStamp::capture_resolved(&mkv.canonicalize().unwrap()).unwrap();
         let (rem, cancel) = (|| Ok(Duration::from_secs(5)), CancellationToken::new());
         assert_eq!(
-            block_on(caption_mux::verify_muxed_captions(
-                &ok_eng, &source, &captions, rem, &cancel
-            ))
-            .unwrap(),
+            block_on(ok_eng.verify_muxed_captions(&source, &captions, rem, &cancel)).unwrap(),
             nw_domain::projects::hash(captions.document.as_bytes())
         );
         for (name, file) in [
@@ -506,11 +503,9 @@ mod unix_stub_tests {
             );
             let e = engine(s.clone(), s);
             assert_eq!(
-                block_on(caption_mux::verify_muxed_captions(
-                    &e, &source, &captions, rem, &cancel
-                ))
-                .unwrap_err()
-                .code,
+                block_on(e.verify_muxed_captions(&source, &captions, rem, &cancel))
+                    .unwrap_err()
+                    .code,
                 "INVALID_PLAN"
             );
         }

@@ -325,7 +325,7 @@ fn cursor(root: &Path) -> usize {
 }
 
 fn digest(bytes: &[u8]) -> String {
-    format!("{:x}", Sha256::digest(bytes))
+    hex::encode(Sha256::digest(bytes))
 }
 
 async fn click_at(window: &str, point: (u32, u32)) {
