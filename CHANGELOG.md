@@ -2,6 +2,32 @@
 
 All notable changes to Numera Wiz are documented in this file.
 
+## [1.1.0] - 2026-12-24 (draft)
+
+Planned v1.1.0 release focused on silent Windows launch, FilmCraft-faithful workspace layout, theme transitions, caching performance, CLI ergonomics, and paired browser E2E checks.
+
+### Added
+
+- **Silent Windows GUI launch:** switched Windows release builds of `Numera-Wiz.exe` to the GUI subsystem, added `CREATE_NO_WINDOW` on helper process spawns, and updated the desktop icon asset to 256px while keeping `Numera-Wiz-cli.exe` as a console binary.
+- **FilmCraft 4-quadrant Studio workspace:** embedded SIL-OFL `Inter` and `JetBrains Mono` fonts (with `Vazirmatn` RTL fallback), exact FilmCraft Darkest/Medium/Light tokens, a 9-menu application bar (`File` through `Help`), 9 workspaces with `Shift+1..9` focus shortcuts, a 38px header bar, and a 24px live status bar.
+- **Glimm silver theme sweep:** added a 680ms horizontal metallic sweep animation when switching between Dark/Medium and Light themes, with Reduced Motion bypass.
+- **Command Palette and Quick Export:** added `Ctrl+K` command/effect/workspace search and a header Quick Export popover with GPU presets.
+- **Performance and caching:** added adaptive owner attach backoff, cached immutable `commands.list` payloads, a 64 MiB byte-budgeted LRU `FrameCache`, and cached UI filter index lists.
+
+### Changed
+
+- **CLI `op` ergonomics:** mutating `Numera-Wiz-cli op` calls automatically issue a replay scope and idempotency key when omitted.
+- **Active documentation:** updated current-release archive and version labels in `README.md` and active manuals to `v1.1.0` while leaving historical evidence logs and receipts unchanged.
+
+### Fixed
+
+- **GPU panel layout:** fixed `Extra HW frames` slider and numeric readout clipping in narrow panes.
+- **Paired browser E2E (`ci/browser_e2e.py`):** replaced dynamic dict-lookup binary resolution with explicit `if` branches, asserted unauthenticated `/api/v1/session` rejection (`401`/`403`), added `/internal/pair` browser pairing verification checking `#pair=` stripping and hidden `#boot-status`, and verified non-blank rendered `<canvas>` pixels via stdlib PNG decoding.
+
+### Removed
+
+- Removed unused `xtask/src/macos_component.rs` helper module.
+
 ## v1.0.1 (2026-12-24)
 
 Full `1.md` Rev 7.0 compliance closure across accessibility, media lowering, browser E2E, and hardware qualification.

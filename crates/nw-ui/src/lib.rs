@@ -6,16 +6,20 @@ mod batches;
 mod capabilities;
 mod cleanup;
 pub mod client;
+mod command_palette;
 mod command_workspace;
 mod config_import;
 mod contact_sheet;
 mod cover_add;
 mod cover_extract;
+mod filmcraft_dock;
+mod filmcraft_panels;
 mod folders;
 mod job_controls;
 mod jobs;
 mod media_catalog;
 mod media_join;
+mod menu_bar;
 #[cfg(not(target_arch = "wasm32"))]
 mod native_picture;
 #[cfg(not(target_arch = "wasm32"))]
@@ -29,6 +33,7 @@ mod presentation_events;
 mod preview;
 mod preview_save;
 mod projects;
+mod quick_export;
 mod reference;
 mod requests;
 mod responses;
@@ -36,6 +41,7 @@ mod scenes;
 mod studio_shell;
 mod subtitle_burn;
 mod theme;
+mod theme_sweep;
 mod track_append;
 mod video_retime;
 mod workspace;
@@ -227,6 +233,13 @@ pub struct WizApp {
     command_workspace: command_workspace::CommandWorkspace,
     event_window: presentation_events::EventWindow,
     theme_kind: theme::ThemeKind,
+    cached_tokens: theme::Tokens,
+    theme_sweep: theme_sweep::ThemeSweep,
+    studio_mode: filmcraft_dock::StudioMode,
+    dock: filmcraft_dock::FilmCraftDockState,
+    palette: command_palette::CommandPaletteState,
+    quick_export: quick_export::QuickExportState,
+    about_open: bool,
     studio_tool: studio_shell::MediaToolTab,
     effects_ui: effects_panel::EffectsPanelState,
     logo_texture: Option<egui::TextureHandle>,
@@ -243,13 +256,20 @@ impl WizApp {
     }
     fn with_context(ctx: &egui::Context, client: Arc<dyn CommandClient>, session: String) -> Self {
         theme::install_fonts(ctx);
-        theme::apply_theme(ctx, theme::ThemeKind::Dark);
+        let initial_tokens = theme::apply_theme(ctx, theme::ThemeKind::Dark);
         let mut app = Self {
             client,
             session,
             command_workspace: command_workspace::CommandWorkspace::default(),
             event_window: presentation_events::EventWindow::default(),
             theme_kind: theme::ThemeKind::Dark,
+            cached_tokens: initial_tokens,
+            theme_sweep: theme_sweep::ThemeSweep::default(),
+            studio_mode: filmcraft_dock::StudioMode::Edit,
+            dock: filmcraft_dock::FilmCraftDockState::default(),
+            palette: command_palette::CommandPaletteState::default(),
+            quick_export: quick_export::QuickExportState::default(),
+            about_open: false,
             studio_tool: studio_shell::MediaToolTab::default(),
             effects_ui: effects_panel::EffectsPanelState::default(),
             logo_texture: None,
@@ -393,6 +413,9 @@ mod avc_cleanup_coverage_tests;
 
 #[cfg(test)]
 mod batches_tools_coverage_tests;
+
+#[cfg(test)]
+mod filmcraft_ui_tests;
 
 #[cfg(test)]
 mod tests {

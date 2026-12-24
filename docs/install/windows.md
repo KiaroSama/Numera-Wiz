@@ -6,13 +6,13 @@ Numera Wiz ships as portable archives for 64-bit Windows (`x64` and `ARM64`). No
 
 | Edition | Archive | Contents |
 | --- | --- | --- |
-| Portable Studio (GUI + Web + CLI + MCP) | `Numera-Wiz-v1.0.0-windows-x64.zip`, `Numera-Wiz-v1.0.0-windows-arm64.zip` | `bin/Numera-Wiz.exe`, `bin/Numera-Wiz-cli.exe`, bundled FFmpeg/ffprobe `9.1` (`n9.1-56-ge31618adba`) in `components/` |
-| Dedicated Agent CLI + MCP | `Numera-Wiz-cli-v1.0.0-windows-x64.zip`, `Numera-Wiz-cli-v1.0.0-windows-arm64.zip` | `Numera-Wiz-cli.exe` only (headless, never opens a GUI window, prints help with no subcommand) |
-| Standalone Web WASM | `Numera-Wiz-v1.0.0-web.zip` | Browser UI compiled from the shared `nw-ui` crate |
+| Portable Studio (GUI + Web + CLI + MCP) | `Numera-Wiz-v1.1.0-windows-x64.zip`, `Numera-Wiz-v1.1.0-windows-arm64.zip` | `bin/Numera-Wiz.exe`, `bin/Numera-Wiz-cli.exe`, bundled FFmpeg/ffprobe `9.1` (`n9.1-56-ge31618adba`) in `components/` |
+| Dedicated Agent CLI + MCP | `Numera-Wiz-cli-v1.1.0-windows-x64.zip`, `Numera-Wiz-cli-v1.1.0-windows-arm64.zip` | `Numera-Wiz-cli.exe` only (headless, never opens a GUI window, prints help with no subcommand) |
+| Standalone Web WASM | `Numera-Wiz-v1.1.0-web.zip` | Browser UI compiled from the shared `nw-ui` crate |
 
 All four surfaces (Desktop GUI, Web WASM, `Numera-Wiz-cli.exe`, and MCP) stay synchronized on the same command registry. See [ADR-0001](../adr/0001-surface-parity-gui-web-cli-mcp.md).
 
-macOS targets are not shipped in v1.0.0.
+macOS targets are not shipped in v1.1.0.
 
 ## System requirements
 
@@ -29,7 +29,7 @@ Download the archive for your architecture plus `SHA256SUMS.txt` (or `SHA256SUMS
 Run in PowerShell 7 (`pwsh`):
 
 ```powershell
-$archive = '.\Numera-Wiz-v1.0.0-windows-x64.zip'
+$archive = '.\Numera-Wiz-v1.1.0-windows-x64.zip'
 Get-FileHash -Algorithm SHA256 $archive
 Select-String -Path '.\SHA256SUMS.txt' -SimpleMatch (Split-Path -Leaf $archive)
 ```

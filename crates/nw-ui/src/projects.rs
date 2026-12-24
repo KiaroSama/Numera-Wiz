@@ -343,6 +343,20 @@ impl Drop for NativePictureView {
     }
 }
 
+impl ProjectsUi {
+    pub(super) fn is_project_open(&self) -> bool {
+        self.group.is_some()
+    }
+
+    pub(super) fn active_project_name(&self) -> Option<&str> {
+        self.group.as_ref().and_then(|g| g.summary["name"].as_str())
+    }
+
+    pub(super) fn open_shortcuts_window(&mut self) {
+        self.shortcuts.set_open(true);
+    }
+}
+
 #[derive(Default)]
 pub(super) struct ProjectsUi {
     pub(super) active: bool,

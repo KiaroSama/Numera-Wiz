@@ -116,6 +116,7 @@ fn boot_app() -> (egui::Context, Arc<Port>, WizApp) {
     let ctx = egui::Context::default();
     let port = Arc::new(Port::default());
     let mut app = WizApp::with_context(&ctx, port.clone(), "studio-ui-test".into());
+    app.studio_mode = super::filmcraft_dock::StudioMode::ImportTools;
     port.complete(empty_page("assets", "assets.summary.v1"));
     app.receive(&ctx);
     port.complete(empty_page("jobs", "jobs.summary.v1"));
@@ -136,7 +137,7 @@ fn renders_all_themes_and_empty_tool_tabs_headlessly() {
     let (ctx, _port, mut app) = boot_app();
     for kind in ThemeKind::ALL {
         app.theme_kind = kind;
-        theme::apply_theme(&ctx, kind);
+        app.cached_tokens = theme::apply_theme(&ctx, kind);
         let tokens = app.current_tokens();
         assert_eq!(tokens.kind, kind);
         for tab in MediaToolTab::ALL {

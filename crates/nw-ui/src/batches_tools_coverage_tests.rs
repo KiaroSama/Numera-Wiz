@@ -120,6 +120,7 @@ fn boot(nvdec: bool) -> (egui::Context, Arc<StubClient>, WizApp) {
         ..Default::default()
     });
     let mut app = WizApp::with_context(&ctx, client.clone(), "cov-b2-tools".into());
+    app.studio_mode = super::filmcraft_dock::StudioMode::ImportTools;
     client.complete(empty_page("assets", "assets.summary.v1"));
     app.receive(&ctx);
     client.complete(empty_page("jobs", "jobs.summary.v1"));

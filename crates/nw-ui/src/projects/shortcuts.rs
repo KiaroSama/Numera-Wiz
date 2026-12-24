@@ -20,6 +20,10 @@ pub(crate) struct ProjectShortcuts {
 }
 
 impl ProjectShortcuts {
+    pub(super) fn set_open(&mut self, open: bool) {
+        self.open = open;
+    }
+
     pub(crate) fn accept(
         &mut self,
         result: Value,

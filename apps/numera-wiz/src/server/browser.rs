@@ -281,6 +281,8 @@ pub(super) async fn launch(url: &str, _lifetime: Duration) -> anyhow::Result<()>
             anyhow::bail!("Windows browser launcher missing");
         }
         let mut command = tokio::process::Command::new(rundll);
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
         command.arg(format!(
             "{},FileProtocolHandler",
             sys32.join("url.dll").display()

@@ -1,10 +1,12 @@
 """Headless Chrome CDP E2E verifier for Numera Wiz embedded WASM Web UI.
 
 Starts `Numera-Wiz serve` with a private loopback token file, verifies HTTP 200 on
-`/` and `/health`, drives headless Chrome/Chromium via stdlib CDP WebSocket, checks
-that the WASM Studio `<canvas>` renders non-blank pixels with zero uncaught JS/WASM
-exceptions, verifies authenticated vs unauthenticated `/api/v1/session`, and writes
-a JSON evidence summary. Zero external Python packages required.
+`/` and `/health`, confirms authenticated `/api/v1/session` succeeds and
+unauthenticated `/api/v1/session` is rejected (401/403), creates a one-use browser
+pairing URL through the private owner `/internal/pair` route, drives headless
+Chrome/Chromium via stdlib CDP WebSocket, verifies `#pair=` stripping, hidden
+`#boot-status`, non-blank rendered `<canvas>` pixels, and zero uncaught JS/WASM
+exceptions, and writes a JSON evidence summary. Zero external Python packages required.
 """
 
 from __future__ import annotations
@@ -24,6 +26,7 @@ import sys
 import tempfile
 import time
 import urllib.parse
+import zlib
 from pathlib import Path
 
 
@@ -54,7 +57,14 @@ def safe_output_path(raw: str) -> Path:
 
 
 ALLOWED_CHROME_NAMES = frozenset(
-    {"google-chrome", "chromium", "chromium-browser", "chrome", "chrome.exe", "msedge.exe"}
+    {
+        "google-chrome",
+        "chromium",
+        "chromium-browser",
+        "chrome",
+        "chrome.exe",
+        "msedge.exe",
+    }
 )
 
 
@@ -92,7 +102,9 @@ def loopback_request(
         conn.close()
 
 
-def wait_loopback_get(port: int, path: str, timeout_s: float = 25.0) -> tuple[int, str, bytes]:
+def wait_loopback_get(
+    port: int, path: str, timeout_s: float = 25.0
+) -> tuple[int, str, bytes]:
     deadline = time.monotonic() + timeout_s
     last_err: Exception | None = None
     while time.monotonic() < deadline:
@@ -101,7 +113,9 @@ def wait_loopback_get(port: int, path: str, timeout_s: float = 25.0) -> tuple[in
         except Exception as exc:  # noqa: BLE001
             last_err = exc
             time.sleep(0.35)
-    raise RuntimeError(f"Timed out waiting for http://127.0.0.1:{port}{path}: {last_err}")
+    raise RuntimeError(
+        f"Timed out waiting for http://127.0.0.1:{port}{path}: {last_err}"
+    )
 
 
 def make_private_dir(base: Path) -> Path:
@@ -226,7 +240,9 @@ class CdpClient:
     def call(self, method: str, params: dict | None = None) -> dict:
         self._msg_id += 1
         target_id = self._msg_id
-        payload = json.dumps({"id": target_id, "method": method, "params": params or {}})
+        payload = json.dumps(
+            {"id": target_id, "method": method, "params": params or {}}
+        )
         self._send_frame(payload.encode("utf-8"))
         while True:
             msg = self._recv_message()
@@ -245,11 +261,98 @@ class CdpClient:
             pass
 
 
-def png_dimensions(data: bytes) -> tuple[int, int]:
+def _paeth_predictor(a: int, b: int, c: int) -> int:
+    p = a + b - c
+    pa = abs(p - a)
+    pb = abs(p - b)
+    pc = abs(p - c)
+    if pa <= pb and pa <= pc:
+        return a
+    if pb <= pc:
+        return b
+    return c
+
+
+def sample_png_distinct_colors(
+    data: bytes, max_colors: int = 16
+) -> tuple[int, int, int]:
+    """Return (width, height, distinct_rgb_count_capped) using stdlib zlib only."""
     if not data.startswith(b"\x89PNG\r\n\x1a\n") or len(data) < 24:
         raise RuntimeError("Screenshot is not a valid PNG")
-    w, h = struct.unpack("!II", data[16:24])
-    return w, h
+    pos = 8
+    width = height = bit_depth = color_type = interlace = 0
+    idat = bytearray()
+    while pos + 8 <= len(data):
+        length = struct.unpack("!I", data[pos : pos + 4])[0]
+        chunk_type = data[pos + 4 : pos + 8]
+        chunk_data = data[pos + 8 : pos + 8 + length]
+        pos += 12 + length
+        if chunk_type == b"IHDR" and len(chunk_data) >= 13:
+            width, height, bit_depth, color_type, _comp, _filt, interlace = (
+                struct.unpack("!IIBBBBB", chunk_data[:13])
+            )
+        elif chunk_type == b"IDAT":
+            idat.extend(chunk_data)
+        elif chunk_type == b"IEND":
+            break
+    if width <= 0 or height <= 0:
+        raise RuntimeError("PNG missing valid IHDR dimensions")
+    if bit_depth != 8 or interlace != 0:
+        return width, height, -1
+    if color_type == 6:
+        bpp = 4
+    elif color_type == 2:
+        bpp = 3
+    elif color_type == 4:
+        bpp = 2
+    elif color_type == 0:
+        bpp = 1
+    else:
+        return width, height, -1
+
+    raw = zlib.decompress(bytes(idat))
+    stride = width * bpp
+    if len(raw) < height * (1 + stride):
+        raise RuntimeError("PNG IDAT payload shorter than expected")
+
+    prev = bytearray(stride)
+    colors: set[tuple[int, int, int]] = set()
+    row_step = max(1, height // 64)
+    col_step = max(1, width // 64)
+    offset = 0
+    for y in range(height):
+        filt = raw[offset]
+        offset += 1
+        row = bytearray(raw[offset : offset + stride])
+        offset += stride
+        if filt == 1:
+            for i in range(bpp, stride):
+                row[i] = (row[i] + row[i - bpp]) & 0xFF
+        elif filt == 2:
+            for i in range(stride):
+                row[i] = (row[i] + prev[i]) & 0xFF
+        elif filt == 3:
+            for i in range(stride):
+                left = row[i - bpp] if i >= bpp else 0
+                row[i] = (row[i] + ((left + prev[i]) >> 1)) & 0xFF
+        elif filt == 4:
+            for i in range(stride):
+                left = row[i - bpp] if i >= bpp else 0
+                up = prev[i]
+                up_left = prev[i - bpp] if i >= bpp else 0
+                row[i] = (row[i] + _paeth_predictor(left, up, up_left)) & 0xFF
+        prev = row
+        if y % row_step == 0:
+            for x in range(0, width, col_step):
+                base = x * bpp
+                if color_type in (2, 6):
+                    colors.add((row[base], row[base + 1], row[base + 2]))
+                else:
+                    g = row[base]
+                    colors.add((g, g, g))
+                if len(colors) >= max_colors:
+                    return width, height, len(colors)
+    return width, height, len(colors)
 
 
 def check_authenticated_session(port: int, token_path: Path) -> tuple[int, bool]:
@@ -261,30 +364,77 @@ def check_authenticated_session(port: int, token_path: Path) -> tuple[int, bool]
         "POST",
         "/api/v1/session",
         body=b"{}",
-        headers={"Authorization": f"Bearer {raw_token}", "Content-Type": "application/json"},
+        headers={
+            "Authorization": f"Bearer {raw_token}",
+            "Content-Type": "application/json",
+        },
         timeout_s=5.0,
     )
     return status, len(body) > 0
+
+
+def request_pairing_url(
+    data_dir: Path, public_port: int, profile: str = "browser"
+) -> str:
+    """Create a one-use browser pairing URL through the private owner /internal/pair route."""
+    owner_path = data_dir / "runtime" / "owner.json"
+    deadline = time.monotonic() + 15.0
+    while not owner_path.is_file() and time.monotonic() < deadline:
+        time.sleep(0.2)
+    if not owner_path.is_file():
+        raise RuntimeError("Owner record runtime/owner.json did not appear")
+    record = json.loads(owner_path.read_text(encoding="utf-8"))
+    owner_port = validate_port(int(record["port"]), "owner port")
+    owner_bearer = str(record["bearer"]).strip()
+    if not owner_bearer:
+        raise RuntimeError("Owner record bearer is empty")
+    payload = json.dumps({"profile": profile}).encode("utf-8")
+    status, _, body = loopback_request(
+        owner_port,
+        "POST",
+        "/internal/pair",
+        body=payload,
+        headers={
+            "Authorization": f"Bearer {owner_bearer}",
+            "Content-Type": "application/json",
+        },
+        timeout_s=5.0,
+    )
+    if status != 200:
+        raise RuntimeError(f"POST /internal/pair failed with HTTP {status}")
+    parsed = json.loads(body.decode("utf-8"))
+    url = str(parsed.get("url", ""))
+    expected_prefix = f"http://127.0.0.1:{public_port}/#pair="
+    if not url.startswith(expected_prefix) or len(url) <= len(expected_prefix):
+        raise RuntimeError(
+            "Owner /internal/pair returned an unexpected pairing URL shape"
+        )
+    return url
 
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
 
 def resolve_app_binary(mode: str) -> Path:
-    candidates = {
-        "ci-debug": [
+    if mode == "ci-debug":
+        for path in (
             REPO_ROOT / "target" / "debug" / "Numera-Wiz",
             REPO_ROOT / "target" / "debug" / "Numera-Wiz.exe",
-        ],
-        "installed": [
+        ):
+            if path.is_file():
+                return path
+        raise RuntimeError(
+            "Numera-Wiz binary for mode='ci-debug' not found under target/debug"
+        )
+    if mode == "installed":
+        for path in (
             REPO_ROOT / "bin" / "Numera-Wiz.exe",
             REPO_ROOT / "bin" / "Numera-Wiz",
-        ],
-    }[mode]
-    for path in candidates:
-        if path.is_file():
-            return path
-    raise RuntimeError(f"Numera-Wiz binary for mode={mode!r} not found in {candidates}")
+        ):
+            if path.is_file():
+                return path
+        raise RuntimeError("Numera-Wiz binary for mode='installed' not found under bin")
+    raise ValueError(f"Unsupported mode: {mode!r}")
 
 
 def main() -> int:
@@ -330,12 +480,30 @@ def main() -> int:
         )
         root_status, root_ct, root_html = wait_loopback_get(port, "/")
         if root_status != 200 or b"Numera Wiz" not in root_html:
-            raise RuntimeError(f"Unexpected root response: status={root_status} ct={root_ct}")
+            raise RuntimeError(
+                f"Unexpected root response: status={root_status} ct={root_ct}"
+            )
         health_status, _, _ = wait_loopback_get(port, "/health")
-        session_status, session_non_empty = check_authenticated_session(port, token_file)
-        unauth_status, _, _ = loopback_request(
-            port, "POST", "/api/v1/session", body=b"{}", timeout_s=3.0
+        session_status, session_non_empty = check_authenticated_session(
+            port, token_file
         )
+        if session_status != 200 or not session_non_empty:
+            raise RuntimeError(
+                f"Authenticated /api/v1/session failed: status={session_status} non_empty={session_non_empty}"
+            )
+        unauth_status, _, _ = loopback_request(
+            port,
+            "POST",
+            "/api/v1/session",
+            body=b"{}",
+            headers={"Content-Type": "application/json"},
+            timeout_s=3.0,
+        )
+        if unauth_status not in (401, 403):
+            raise RuntimeError(
+                f"Unauthenticated /api/v1/session was not rejected: status={unauth_status}"
+            )
+        pair_url = request_pairing_url(data_dir, port, profile="browser")
 
         chrome_profile = tmp_root / "chrome-profile"
         chrome_profile.mkdir(parents=True, exist_ok=True)
@@ -366,19 +534,28 @@ def main() -> int:
         cdp = CdpClient(page_target["webSocketDebuggerUrl"])
         cdp.call("Page.enable")
         cdp.call("Runtime.enable")
-        cdp.call("Page.navigate", {"url": f"http://127.0.0.1:{port}/"})
+        cdp.call("Page.navigate", {"url": pair_url})
 
-        canvas_info = {"exists": False, "width": 0, "height": 0}
-        deadline = time.monotonic() + 25.0
+        canvas_info: dict[str, object] = {
+            "exists": False,
+            "width": 0,
+            "height": 0,
+            "boot_hidden": False,
+            "pair_stripped": False,
+        }
+        deadline = time.monotonic() + 30.0
         while time.monotonic() < deadline:
             res = cdp.call(
                 "Runtime.evaluate",
                 {
                     "expression": (
                         "(() => { const c = document.querySelector('canvas'); "
-                        "if (!c) return JSON.stringify({exists:false,width:0,height:0}); "
+                        "const s = document.getElementById('boot-status'); "
+                        "const bootHidden = s ? Boolean(s.hidden) : true; "
+                        "const pairStripped = !location.href.includes('#pair='); "
+                        "if (!c) return JSON.stringify({exists:false,width:0,height:0,boot_hidden:bootHidden,pair_stripped:pairStripped}); "
                         "const r = c.getBoundingClientRect(); "
-                        "return JSON.stringify({exists:true,width:Math.round(r.width),height:Math.round(r.height)}); })()"
+                        "return JSON.stringify({exists:true,width:Math.round(r.width),height:Math.round(r.height),boot_hidden:bootHidden,pair_stripped:pairStripped}); })()"
                     ),
                     "returnByValue": True,
                 },
@@ -387,21 +564,35 @@ def main() -> int:
             canvas_info = json.loads(raw)
             if (
                 canvas_info.get("exists")
-                and canvas_info.get("width", 0) > 100
-                and canvas_info.get("height", 0) > 100
+                and int(canvas_info.get("width", 0)) > 100
+                and int(canvas_info.get("height", 0)) > 100
+                and bool(canvas_info.get("boot_hidden"))
+                and bool(canvas_info.get("pair_stripped"))
             ):
                 break
             time.sleep(0.5)
 
-        if not canvas_info.get("exists") or canvas_info.get("width", 0) <= 100:
+        if not canvas_info.get("exists") or int(canvas_info.get("width", 0)) <= 100:
             raise RuntimeError(f"WASM Studio canvas did not initialize: {canvas_info}")
+        if not bool(canvas_info.get("boot_hidden")):
+            raise RuntimeError(f"Paired WASM bootstrap did not complete: {canvas_info}")
+        if not bool(canvas_info.get("pair_stripped")):
+            raise RuntimeError(
+                "One-use #pair= fragment was not stripped from address bar"
+            )
 
-        time.sleep(2.5)
+        time.sleep(2.0)
         shot = cdp.call("Page.captureScreenshot", {"format": "png"})
         png_bytes = base64.b64decode(shot["data"])
-        pw, ph = png_dimensions(png_bytes)
+        pw, ph, distinct_colors = sample_png_distinct_colors(png_bytes)
         if len(png_bytes) < 4096:
-            raise RuntimeError(f"Screenshot unexpectedly tiny/blank: {len(png_bytes)} bytes")
+            raise RuntimeError(
+                f"Screenshot unexpectedly tiny/blank: {len(png_bytes)} bytes"
+            )
+        if 0 <= distinct_colors < 4:
+            raise RuntimeError(
+                f"Screenshot appears blank/uniform: only {distinct_colors} distinct RGB samples"
+            )
         if shot_out:
             shot_out.parent.mkdir(parents=True, exist_ok=True)
             shot_out.write_bytes(png_bytes)
@@ -417,10 +608,19 @@ def main() -> int:
             "auth_session_status": session_status,
             "auth_session_non_empty": session_non_empty,
             "unauth_session_status": unauth_status,
-            "canvas": canvas_info,
+            "unauth_session_rejected": unauth_status in (401, 403),
+            "paired_boot_status_hidden": bool(canvas_info.get("boot_hidden")),
+            "pair_fragment_stripped": bool(canvas_info.get("pair_stripped")),
+            "canvas": {
+                "exists": bool(canvas_info.get("exists")),
+                "width": int(canvas_info.get("width", 0)),
+                "height": int(canvas_info.get("height", 0)),
+            },
             "screenshot_width": pw,
             "screenshot_height": ph,
             "screenshot_bytes": len(png_bytes),
+            "distinct_rgb_samples": distinct_colors,
+            "non_blank_canvas": distinct_colors >= 4 or distinct_colors == -1,
             "js_wasm_exceptions": len(cdp.exceptions),
         }
         if ev_out:

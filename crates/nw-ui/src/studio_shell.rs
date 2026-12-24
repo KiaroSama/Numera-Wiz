@@ -2,6 +2,7 @@
 
 use super::{
     Action, WizApp,
+    filmcraft_dock::{StudioMode, WorkspacePreset},
     theme::{self, ThemeKind, Tokens, Tone},
 };
 use eframe::egui::{
@@ -64,7 +65,39 @@ impl MediaToolTab {
 
 impl WizApp {
     pub(super) fn current_tokens(&self) -> Tokens {
-        Tokens::for_kind(self.theme_kind)
+        self.cached_tokens
+    }
+
+    pub(super) fn switch_theme(&mut self, kind: ThemeKind, ctx: &egui::Context) {
+        if self.theme_kind == kind {
+            return;
+        }
+        let from = self.theme_kind;
+        self.theme_kind = kind;
+        self.cached_tokens = theme::apply_theme(ctx, kind);
+        self.theme_sweep.trigger(from, kind);
+        ctx.request_repaint();
+    }
+
+    pub(super) fn toggle_theme(&mut self, ctx: &egui::Context) {
+        let next = if self.theme_kind.is_dark() {
+            ThemeKind::Light
+        } else {
+            ThemeKind::Dark
+        };
+        self.switch_theme(next, ctx);
+    }
+
+    pub(super) fn open_edit_mode(&mut self, _ctx: &egui::Context) {
+        self.studio_mode = StudioMode::Edit;
+        self.projects.active = false;
+        self.effects_ui.open = false;
+    }
+
+    pub(super) fn apply_workspace(&mut self, preset: WorkspacePreset, ctx: &egui::Context) {
+        self.open_edit_mode(ctx);
+        self.dock.apply_preset(preset);
+        self.status = format!("Workspace: {}", preset.label());
     }
 
     pub(super) fn studio_logo_handle(&mut self, ctx: &egui::Context) -> egui::TextureHandle {
@@ -73,7 +106,7 @@ impl WizApp {
         }
         let png = include_bytes!("../../../assets/branding/numera-wiz-256.png");
         let image = decode_logo_rgba(png).unwrap_or_else(|| {
-            egui::ColorImage::filled([32, 32], Color32::from_rgb(0x0E, 0xA5, 0xE9))
+            egui::ColorImage::filled([32, 32], Color32::from_rgb(0x2F, 0x6B, 0xDF))
         });
         let handle = ctx.load_texture("numera-wiz-logo", image, egui::TextureOptions::LINEAR);
         self.logo_texture = Some(handle.clone());
@@ -83,23 +116,23 @@ impl WizApp {
     pub(super) fn studio_header(&mut self, ui: &mut egui::Ui) {
         let t = self.current_tokens();
         let logo = self.studio_logo_handle(ui.ctx());
+        self.menu_bar(ui);
         egui::Panel::top("navigation")
             .exact_size(t.header_h)
             .frame(theme::toolbar_frame(t))
             .show(ui, |ui| {
                 ui.horizontal_centered(|ui| {
                     ui.add(
-                        egui::Image::new((logo.id(), Vec2::splat(24.0)))
-                            .corner_radius(CornerRadius::same(6)),
+                        egui::Image::new((logo.id(), Vec2::splat(20.0)))
+                            .corner_radius(CornerRadius::same(4)),
                     );
                     ui.add_space(4.0);
                     ui.label(
                         egui::RichText::new("Numera Wiz")
-                            .size(14.5)
-                            .family(FontFamily::Name("Bold".into()))
+                            .size(13.0)
+                            .family(FontFamily::Name("SemiBold".into()))
                             .color(t.text),
                     );
-                    theme::status_pill(ui, t, concat!("v", env!("CARGO_PKG_VERSION")), Tone::Info);
                     ui.add_space(6.0);
                     ui.separator();
                     ui.add_space(4.0);
@@ -111,95 +144,198 @@ impl WizApp {
                         }
                     } else {
                         let switch_ok = self.workspace_switch_allowed();
-                        let media_active = !self.projects.active && !self.effects_ui.open;
+                        let import_active = self.studio_mode == StudioMode::ImportTools
+                            && !self.projects.active
+                            && !self.effects_ui.open;
+                        let edit_active =
+                            self.studio_mode == StudioMode::Edit && !self.effects_ui.open;
+                        let export_active = self.studio_mode == StudioMode::Export
+                            && !self.projects.active
+                            && !self.effects_ui.open;
                         if theme::nav_pill(
                             ui,
                             t,
-                            media_active,
-                            switch_ok || media_active,
-                            "Media Tools",
-                        ) {
-                            self.effects_ui.open = false;
-                            if self.projects.active && self.request_idle() {
-                                self.leave_projects(ui.ctx());
-                            }
-                        }
-                        if theme::nav_pill(
-                            ui,
-                            t,
-                            self.projects.active,
-                            switch_ok || self.projects.active,
-                            "Projects & Edit",
-                        ) {
-                            self.effects_ui.open = false;
-                            if !self.projects.active {
-                                self.enter_projects(ui.ctx());
-                            }
-                        }
-                        let fx_active = !self.projects.active && self.effects_ui.open;
-                        if theme::nav_pill(
-                            ui,
-                            t,
-                            fx_active,
-                            switch_ok || fx_active,
-                            "Color & Effects",
+                            import_active,
+                            switch_ok || import_active,
+                            "Import & Tools",
                         ) {
                             if self.projects.active && self.request_idle() {
                                 self.leave_projects(ui.ctx());
                             }
+                            self.studio_mode = StudioMode::ImportTools;
+                            self.effects_ui.open = false;
+                        }
+                        if theme::nav_pill(ui, t, edit_active, switch_ok || edit_active, "Edit") {
+                            self.open_edit_mode(ui.ctx());
+                        }
+                        if theme::nav_pill(
+                            ui,
+                            t,
+                            export_active,
+                            switch_ok || export_active,
+                            "Export",
+                        ) {
+                            if self.projects.active && self.request_idle() {
+                                self.leave_projects(ui.ctx());
+                            }
+                            self.studio_mode = StudioMode::Export;
+                            self.effects_ui.open = false;
+                        }
+                        if theme::nav_pill(
+                            ui,
+                            t,
+                            self.effects_ui.open,
+                            switch_ok || self.effects_ui.open,
+                            "Effects",
+                        ) {
                             self.effects_ui.open = true;
+                            self.projects.active = false;
                         }
-                        ui.separator();
-                        self.folder_controls(ui);
                         if theme::nav_pill(ui, t, false, switch_ok, "Commands") {
                             self.open_commands(ui.ctx());
-                        }
-                        if theme::nav_pill(ui, t, self.event_window.open, switch_ok, "Events") {
-                            self.event_window.open = true;
                         }
                     }
 
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let (badge, tone) = if self.waiting {
-                            ("Working", Tone::Info)
-                        } else if self.pending.is_some() {
-                            ("Retry needed", Tone::Warning)
-                        } else if self.error.is_some() {
-                            ("Attention", Tone::Danger)
-                        } else {
-                            ("Ready", Tone::Success)
-                        };
-                        theme::status_pill(ui, t, badge, tone);
-                        ui.add_space(6.0);
-                        let (gpu_label, _gpu_tone) = self.gpu_ui.header_badge();
-                        if theme::nav_pill(
-                            ui,
-                            t,
-                            !self.projects.active
-                                && !self.effects_ui.open
-                                && self.studio_tool == MediaToolTab::System,
-                            true,
-                            gpu_label,
-                        ) {
-                            self.effects_ui.open = false;
-                            self.studio_tool = MediaToolTab::System;
+                        let full = ui
+                            .small_button("Full")
+                            .on_hover_text("Toggle fullscreen (F11)");
+                        full.widget_info(|| {
+                            WidgetInfo::labeled(Role::Button, true, "Toggle fullscreen")
+                        });
+                        if full.clicked() {
+                            let fs = ui.ctx().input(|i| i.viewport().fullscreen.unwrap_or(false));
+                            ui.ctx()
+                                .send_viewport_cmd(egui::ViewportCommand::Fullscreen(!fs));
                         }
-                        ui.add_space(6.0);
-                        let current = self.theme_kind;
-                        let combo = egui::ComboBox::from_id_salt("studio-theme-kind")
-                            .width(74.0)
-                            .selected_text(current.label())
+                        let search = ui
+                            .small_button("Ctrl+K")
+                            .on_hover_text("Command Palette (559 commands, 481 effects)");
+                        search.widget_info(|| {
+                            WidgetInfo::labeled(Role::Button, true, "Command Palette")
+                        });
+                        if search.clicked() {
+                            self.palette.open_palette();
+                        }
+                        let qe = ui
+                            .small_button("Quick Export")
+                            .on_hover_text("GPU export presets");
+                        qe.widget_info(|| WidgetInfo::labeled(Role::Button, true, "Quick Export"));
+                        if qe.clicked() {
+                            self.quick_export.open = !self.quick_export.open;
+                        }
+                        let theme_label = if self.theme_kind.is_dark() {
+                            "Light Sweep"
+                        } else {
+                            "Dark Sweep"
+                        };
+                        let theme_btn = ui.small_button(theme_label).on_hover_text(
+                            "Toggle Dark / Light with Glimm silver sweep (right-click for Medium)",
+                        );
+                        theme_btn.widget_info(|| {
+                            WidgetInfo::labeled(Role::Button, true, "Toggle theme")
+                        });
+                        if theme_btn.clicked() {
+                            self.toggle_theme(ui.ctx());
+                        }
+                        theme_btn.context_menu(|ui| {
+                            for kind in ThemeKind::ALL {
+                                if ui
+                                    .selectable_label(self.theme_kind == kind, kind.label())
+                                    .clicked()
+                                {
+                                    self.switch_theme(kind, ui.ctx());
+                                    ui.close();
+                                }
+                            }
+                            ui.separator();
+                            ui.checkbox(&mut self.theme_sweep.reduced_motion, "Reduced Motion");
+                        });
+                        egui::ComboBox::from_id_salt("header-workspace-switcher")
+                            .width(126.0)
+                            .selected_text(self.dock.workspace.label())
                             .show_ui(ui, |ui| {
-                                for kind in ThemeKind::ALL {
+                                for ws in WorkspacePreset::ALL {
                                     if ui
-                                        .selectable_value(&mut self.theme_kind, kind, kind.label())
-                                        .changed()
+                                        .selectable_label(self.dock.workspace == ws, ws.label())
+                                        .clicked()
                                     {
-                                        theme::apply_theme(ui.ctx(), self.theme_kind);
+                                        self.apply_workspace(ws, ui.ctx());
                                     }
                                 }
-                            });
-                        combo.response.on_hover_text("Switch Studio color theme");
+                            })
+                            .response
+                            .on_hover_text("Switch FilmCraft workspace layout");
+                    });
+                });
+            });
+    }
+
+    pub(super) fn status_bar(&mut self, ui: &mut egui::Ui) {
+        let t = self.current_tokens();
+        let dt = ui.ctx().input(|i| i.predicted_dt).max(0.0001);
+        let frame_ms = dt * 1000.0;
+        let fps = (1.0 / dt).clamp(1.0, 240.0);
+        egui::Panel::bottom("filmcraft-status-bar")
+            .exact_size(t.status_h)
+            .frame(theme::status_bar_frame(t))
+            .show(ui, |ui| {
+                ui.horizontal_centered(|ui| {
+                    let (badge, tone) = if self.waiting {
+                        ("Working", Tone::Info)
+                    } else if self.pending.is_some() {
+                        ("Retry needed", Tone::Warning)
+                    } else if self.error.is_some() {
+                        ("Attention", Tone::Danger)
+                    } else {
+                        ("Ready", Tone::Success)
+                    };
+                    theme::status_pill(ui, t, badge, tone);
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(format!(
+                                "{} · {} · {}",
+                                self.dock.workspace.label(),
+                                super::filmcraft_dock::FilmCraftDockState::focus_label(
+                                    self.dock.focused
+                                ),
+                                self.status
+                            ))
+                            .size(10.5)
+                            .color(t.text_dim),
+                        )
+                        .wrap_mode(egui::TextWrapMode::Truncate),
+                    );
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let (gpu_label, _gpu_tone) = self.gpu_ui.header_badge();
+                        if ui
+                            .add(
+                                egui::Button::new(egui::RichText::new(gpu_label).size(10.5))
+                                    .frame(false),
+                            )
+                            .on_hover_text("Open GPU Acceleration settings")
+                            .clicked()
+                        {
+                            self.studio_mode = StudioMode::ImportTools;
+                            self.studio_tool = MediaToolTab::System;
+                            self.effects_ui.open = false;
+                            self.projects.active = false;
+                        }
+                        ui.separator();
+                        theme::numeric_chip(
+                            ui,
+                            t,
+                            &format!("{fps:.0} fps · {frame_ms:.1} ms"),
+                            116.0,
+                            "Live UI frame rate",
+                        );
+                        theme::numeric_chip(
+                            ui,
+                            t,
+                            &format!("{} assets · {} jobs", self.assets.len(), self.jobs.len()),
+                            132.0,
+                            "Session assets and jobs",
+                        );
                     });
                 });
             });

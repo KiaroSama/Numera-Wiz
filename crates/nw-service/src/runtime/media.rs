@@ -13,7 +13,9 @@ use std::{
 pub(super) mod browser_segment;
 mod contact_sheet;
 mod cover_extract;
+pub(super) mod frame_cache;
 mod mix_peak;
+pub(super) use frame_cache::{FrameCache, FrameCacheStats};
 pub(super) mod mixed;
 #[cfg(test)]
 mod mixed_coverage_tests;

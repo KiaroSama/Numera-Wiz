@@ -18,6 +18,15 @@ use tokio::sync::watch;
 
 pub(super) const OWNER_ATTACH_TIMEOUT: Duration = Duration::from_secs(20);
 const FRESH_OWNER_ATTACH_EXTENSION: Duration = Duration::from_secs(15);
+const ATTACH_POLL_BACKOFF_MS: [u64; 5] = [10, 15, 25, 50, 100];
+
+pub(super) fn next_attach_poll_delay(attempt: usize) -> Duration {
+    let ms = ATTACH_POLL_BACKOFF_MS
+        .get(attempt)
+        .copied()
+        .unwrap_or(ATTACH_POLL_BACKOFF_MS[ATTACH_POLL_BACKOFF_MS.len() - 1]);
+    Duration::from_millis(ms)
+}
 
 pub(super) fn owner_launch_deadline(
     ordinary_deadline: Instant,
@@ -270,6 +279,7 @@ impl NativeClient {
         let mut spawned = false;
         let mut prior_owner_observed = false;
         let (send_failure, startup_failure) = watch::channel(None);
+        let mut poll_attempt: usize = 0;
         loop {
             self.credential.ensure_open()?;
             if Instant::now() >= attachment_deadline {
@@ -412,7 +422,11 @@ impl NativeClient {
                 #[cfg(unix)]
                 command.process_group(0);
                 #[cfg(windows)]
-                command.creation_flags(0x00000008 | 0x00000200);
+                {
+                    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+                    const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+                    command.creation_flags(CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP);
+                }
                 let Some(mut child) = launch_owner_before(ordinary_deadline, || command.spawn())
                     .context("Cannot start the protected owner")?
                 else {
@@ -486,7 +500,9 @@ impl NativeClient {
             if Instant::now() >= attachment_deadline {
                 break;
             }
-            let next_poll = (Instant::now() + Duration::from_millis(100)).min(attachment_deadline);
+            let poll_delay = next_attach_poll_delay(poll_attempt);
+            poll_attempt = poll_attempt.saturating_add(1);
+            let next_poll = (Instant::now() + poll_delay).min(attachment_deadline);
             tokio::time::sleep_until(tokio::time::Instant::from_std(next_poll)).await;
         }
         let failure = *startup_failure.borrow();

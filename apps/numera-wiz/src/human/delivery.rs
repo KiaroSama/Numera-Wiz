@@ -63,6 +63,23 @@ async fn save_inline_response(client: &NativeClient, request: Request, path: &Pa
     crate::print_response_value(response)
 }
 
+fn needs_auto_replay_identity(request: &Request) -> bool {
+    if request.replay_scope.is_some() || request.idempotency_key.is_some() {
+        return false;
+    }
+    commands::descriptor(&request.command.id).is_some_and(|descriptor| {
+        matches!(
+            descriptor.state_class,
+            commands::StateClass::DurableMutation
+        )
+    })
+}
+
+fn apply_auto_replay_identity(request: &mut Request, replay_scope: &str) {
+    request.replay_scope = Some(replay_scope.to_owned());
+    request.idempotency_key = Some(uuid::Uuid::new_v4().to_string());
+}
+
 pub async fn run(client: &NativeClient, command: Command) -> Result<()> {
     if let Command::Jobs(Jobs::Wait {
         id,
@@ -74,10 +91,31 @@ pub async fn run(client: &NativeClient, command: Command) -> Result<()> {
     if let Command::Batches(Batches::Wait { id }) = &command {
         return wait_batch(client, id).await;
     }
+    let is_op = matches!(&command, Command::Op { .. });
     let destination = inline_destination(&command).map(Path::to_path_buf);
     let preview = preview_export::destination(&command).map(Path::to_path_buf);
     match prepare(command) {
-        Ok(request) => {
+        Ok(mut request) => {
+            if is_op && needs_auto_replay_identity(&request) {
+                let scope_response = client
+                    .request(&query("access.replay_scope.create", json!({})))
+                    .await?;
+                if !scope_response.ok {
+                    return crate::print_response_value(scope_response);
+                }
+                let scope = scope_response
+                    .result
+                    .as_ref()
+                    .and_then(|value| value["replay_scope"].as_str())
+                    .ok_or_else(|| {
+                        DomainError::new(
+                            "INVALID_RESPONSE",
+                            "Replay scope creation omitted replay_scope",
+                        )
+                    })?;
+                apply_auto_replay_identity(&mut request, scope);
+                request = commands::decode_request(&serde_json::to_vec(&request)?)?;
+            }
             if let Some(path) = preview {
                 return preview_export::save_response(client, request, &path).await;
             }
@@ -292,5 +330,38 @@ async fn wait_batch(client: &NativeClient, id: &str) -> Result<()> {
                 return Err(error.into());
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn op_auto_replay_identity_targets_only_unscoped_durable_mutations() {
+        let query_req = query("commands.list", json!({}));
+        assert!(!needs_auto_replay_identity(&query_req));
+
+        let mut mutation_req = query("projects.create", json!({"name": "demo"}));
+        let original_id = mutation_req.request_id.clone();
+        assert!(needs_auto_replay_identity(&mutation_req));
+
+        let mut with_scope = mutation_req.clone();
+        with_scope.replay_scope = Some("explicit-scope".into());
+        assert!(!needs_auto_replay_identity(&with_scope));
+
+        let mut with_key = mutation_req.clone();
+        with_key.idempotency_key = Some("explicit-key".into());
+        assert!(!needs_auto_replay_identity(&with_key));
+
+        apply_auto_replay_identity(&mut mutation_req, "fresh-scope");
+        assert_eq!(mutation_req.request_id, original_id);
+        assert_eq!(mutation_req.replay_scope.as_deref(), Some("fresh-scope"));
+        let key = mutation_req
+            .idempotency_key
+            .as_deref()
+            .expect("assigned idempotency key");
+        assert!(uuid::Uuid::parse_str(key).is_ok());
+        assert!(!needs_auto_replay_identity(&mutation_req));
     }
 }

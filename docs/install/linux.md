@@ -2,15 +2,15 @@
 
 Numera Wiz ships portable `.tar.gz` archives for 64-bit Linux (`x64` and `ARM64`). Neither executable needs Python, Node.js, or a wrapper script.
 
-macOS targets are not shipped in v1.0.0.
+macOS targets are not shipped in v1.1.0.
 
 ## Supported editions
 
 | Edition | Archive | Contents |
 | --- | --- | --- |
-| Portable Studio (GUI + Web + CLI + MCP) | `Numera-Wiz-v1.0.0-linux-x64.tar.gz`, `Numera-Wiz-v1.0.0-linux-arm64.tar.gz` | `bin/Numera-Wiz`, `bin/Numera-Wiz-cli`, bundled FFmpeg/ffprobe `9.1` (`n9.1-56-ge31618adba`) in `components/` |
-| Dedicated Agent CLI + MCP | `Numera-Wiz-cli-v1.0.0-linux-x64.tar.gz`, `Numera-Wiz-cli-v1.0.0-linux-arm64.tar.gz` | `Numera-Wiz-cli` only (headless, prints help with no subcommand) |
-| Standalone Web WASM | `Numera-Wiz-v1.0.0-web.zip` | Browser UI compiled from the shared `nw-ui` crate |
+| Portable Studio (GUI + Web + CLI + MCP) | `Numera-Wiz-v1.1.0-linux-x64.tar.gz`, `Numera-Wiz-v1.1.0-linux-arm64.tar.gz` | `bin/Numera-Wiz`, `bin/Numera-Wiz-cli`, bundled FFmpeg/ffprobe `9.1` (`n9.1-56-ge31618adba`) in `components/` |
+| Dedicated Agent CLI + MCP | `Numera-Wiz-cli-v1.1.0-linux-x64.tar.gz`, `Numera-Wiz-cli-v1.1.0-linux-arm64.tar.gz` | `Numera-Wiz-cli` only (headless, prints help with no subcommand) |
+| Standalone Web WASM | `Numera-Wiz-v1.1.0-web.zip` | Browser UI compiled from the shared `nw-ui` crate |
 
 All four surfaces stay synchronized through `ACTIVE_COMMANDS` ([ADR-0001](../adr/0001-surface-parity-gui-web-cli-mcp.md)).
 
@@ -37,8 +37,8 @@ Confirm the printed status ends with `: OK`.
 
 ```sh
 openssl dgst -sha256 -verify publisher-key.pem \
-  -signature Numera-Wiz-v1.0.0-linux-x64.tar.gz.sig \
-  Numera-Wiz-v1.0.0-linux-x64.tar.gz
+  -signature Numera-Wiz-v1.1.0-linux-x64.tar.gz.sig \
+  Numera-Wiz-v1.1.0-linux-x64.tar.gz
 ```
 
 OpenSSL prints `Verified OK` when the signature matches. Public key metadata (`KiaroSama`, RSA-3072 `rsa-pkcs1-sha256`, cert SHA-256 `99ac2331cd293a4e5faef8458e8ed6a750acf02e874136e93e459f4b40b0c963`, thumbprint `32C0EE18386975D78FD42C9D8992DFF11A725B87`) is recorded in [docs/signing/publisher.json](../signing/publisher.json).
@@ -46,14 +46,14 @@ OpenSSL prints `Verified OK` when the signature matches. Public key metadata (`K
 ### 3. Optional GitHub provenance check
 
 ```sh
-gh attestation verify Numera-Wiz-v1.0.0-linux-x64.tar.gz --repo KiaroSama/Numera-Wiz
+gh attestation verify Numera-Wiz-v1.1.0-linux-x64.tar.gz --repo KiaroSama/Numera-Wiz
 ```
 
 ## Extract and set permissions
 
 ```sh
 mkdir -p "$HOME/.local/opt/numera-wiz"
-tar -xzf Numera-Wiz-v1.0.0-linux-x64.tar.gz -C "$HOME/.local/opt/numera-wiz"
+tar -xzf Numera-Wiz-v1.1.0-linux-x64.tar.gz -C "$HOME/.local/opt/numera-wiz"
 chmod +x "$HOME/.local/opt/numera-wiz/bin/Numera-Wiz" \
          "$HOME/.local/opt/numera-wiz/bin/Numera-Wiz-cli" \
          "$HOME/.local/opt/numera-wiz/components/ffmpeg" \
@@ -74,7 +74,7 @@ chmod 700 "$HOME/.local/share/numera-wiz"
 ## Linux x64 vs ARM64 notes
 
 - Pick `linux-x64.tar.gz` on `x86_64` hosts and `linux-arm64.tar.gz` on `aarch64` hosts (servers, ARM workstations, or SBCs).
-- On headless ARM64 or CI servers, install only `Numera-Wiz-cli-v1.0.0-linux-arm64.tar.gz` if you do not need the desktop window.
+- On headless ARM64 or CI servers, install only `Numera-Wiz-cli-v1.1.0-linux-arm64.tar.gz` if you do not need the desktop window.
 - Hardware acceleration availability depends on kernel drivers and installed libraries (such as `/dev/dri/renderD128` for `VAAPI` or NVIDIA drivers for `CUDA`/`NVENC`). Run `gpu status --probe` to see which backends pass live verification.
 
 ## First run

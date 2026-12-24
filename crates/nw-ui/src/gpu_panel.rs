@@ -99,49 +99,66 @@ impl WizApp {
                 }
             }
 
-            ui.horizontal_wrapped(|ui| {
-                let mode_label = ui.label("Tuning mode");
-                egui::ComboBox::from_id_salt("gpu-tuning-mode")
-                    .selected_text(self.gpu_ui.draft.mode.label())
-                    .show_ui(ui, |ui| {
-                        for mode in GpuTuningMode::ALL {
-                            ui.selectable_value(&mut self.gpu_ui.draft.mode, mode, mode.label());
-                        }
-                    })
-                    .response
-                    .labelled_by(mode_label.id);
+            ui.add_space(6.0);
+            egui::Grid::new("gpu-controls-grid")
+                .num_columns(2)
+                .spacing([12.0, 6.0])
+                .show(ui, |ui| {
+                    let mode_label = ui.label("Tuning mode");
+                    egui::ComboBox::from_id_salt("gpu-tuning-mode")
+                        .width(180.0)
+                        .selected_text(self.gpu_ui.draft.mode.label())
+                        .show_ui(ui, |ui| {
+                            for mode in GpuTuningMode::ALL {
+                                ui.selectable_value(
+                                    &mut self.gpu_ui.draft.mode,
+                                    mode,
+                                    mode.label(),
+                                );
+                            }
+                        })
+                        .response
+                        .labelled_by(mode_label.id);
+                    ui.end_row();
 
-                let backend_label = ui.label("Preferred backend");
-                egui::ComboBox::from_id_salt("gpu-preferred-backend")
-                    .selected_text(self.gpu_ui.draft.preferred_backend.label())
-                    .show_ui(ui, |ui| {
-                        for backend in [
-                            GpuBackend::Auto,
-                            GpuBackend::Cuda,
-                            GpuBackend::Vulkan,
-                            GpuBackend::Amf,
-                            GpuBackend::Qsv,
-                            GpuBackend::Vaapi,
-                            GpuBackend::D3d11va,
-                            GpuBackend::CpuFallback,
-                        ] {
-                            ui.selectable_value(
-                                &mut self.gpu_ui.draft.preferred_backend,
-                                backend,
-                                backend.label(),
-                            );
-                        }
-                    })
-                    .response
-                    .labelled_by(backend_label.id);
+                    let backend_label = ui.label("Preferred backend");
+                    egui::ComboBox::from_id_salt("gpu-preferred-backend")
+                        .width(180.0)
+                        .selected_text(self.gpu_ui.draft.preferred_backend.label())
+                        .show_ui(ui, |ui| {
+                            for backend in [
+                                GpuBackend::Auto,
+                                GpuBackend::Cuda,
+                                GpuBackend::Vulkan,
+                                GpuBackend::Amf,
+                                GpuBackend::Qsv,
+                                GpuBackend::Vaapi,
+                                GpuBackend::D3d11va,
+                                GpuBackend::CpuFallback,
+                            ] {
+                                ui.selectable_value(
+                                    &mut self.gpu_ui.draft.preferred_backend,
+                                    backend,
+                                    backend.label(),
+                                );
+                            }
+                        })
+                        .response
+                        .labelled_by(backend_label.id);
+                    ui.end_row();
 
-                let frames_label = ui.label("Extra HW frames");
-                ui.add(egui::Slider::new(
-                    &mut self.gpu_ui.draft.extra_hw_frames,
-                    4..=64,
-                ))
-                .labelled_by(frames_label.id);
-            });
+                    let frames_label = ui.label("Extra HW frames");
+                    let slider_w = (ui.available_width() - 72.0).clamp(72.0, 140.0);
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().slider_width = slider_w;
+                        ui.add(egui::Slider::new(
+                            &mut self.gpu_ui.draft.extra_hw_frames,
+                            4..=64,
+                        ))
+                        .labelled_by(frames_label.id);
+                    });
+                    ui.end_row();
+                });
 
             ui.horizontal_wrapped(|ui| {
                 ui.checkbox(&mut self.gpu_ui.draft.zero_copy, "Zero-Copy VRAM");

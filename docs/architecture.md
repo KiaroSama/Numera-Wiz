@@ -22,7 +22,7 @@ Desktop GUI, Web WASM, `Numera-Wiz-cli`, and MCP **must stay 100% synchronized**
 Every surface reads from `ACTIVE_COMMANDS` in `nw-domain` / `nw-service` and routes through the same local owner port. `apps/numera-wiz/src/parity_tests.rs` enforces this alignment in CI.
 
 1. **Desktop GUI (`Numera-Wiz`):** native `eframe`/`egui` (`glow`) window launched with `Numera-Wiz`.
-2. **Web WASM (`Numera-Wiz serve` or `Numera-Wiz-v1.0.0-web.zip`):** the same `nw-ui` crate compiled to `wasm32-unknown-unknown` and served from `127.0.0.1:1578` with pairing.
+2. **Web WASM (`Numera-Wiz serve` or `Numera-Wiz-v1.1.0-web.zip`):** the same `nw-ui` crate compiled to `wasm32-unknown-unknown` and served from `127.0.0.1:1578` with pairing.
 3. **CLI (`Numera-Wiz-cli` or `Numera-Wiz`):** headless typed subcommands (`media`, `projects`, `sequences`, `clips`, `tracks`, `markers`, `timeline`, `assets`, `streams`, `plans`, `jobs`, `batches`, `logs`, `agents`, `access`, `doctor`) plus canonical `request --file` or stdin JSON. `Numera-Wiz-cli` never opens a GUI window and prints help when called with no subcommand.
 4. **MCP (`stdio` and loopback HTTP port `1578`):** `Numera-Wiz-cli bridge --transport stdio` using `rmcp` (`3.11.0`) with clean protocol stdout and stderr diagnostics, or loopback `127.0.0.1:1578/mcp` via `axum` (`0.8.9`) requiring exact `Host`/`Origin` checks and an owner-issued scoped bearer token.
 

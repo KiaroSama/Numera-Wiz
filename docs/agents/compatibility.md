@@ -1,6 +1,6 @@
 # Agent and MCP compatibility
 
-This document defines the wire limits, protocol versions, error codes, and surface parity guarantees for Numera Wiz v1.0.0.
+This document defines the wire limits, protocol versions, error codes, and surface parity guarantees for Numera Wiz v1.1.0.
 
 ## MCP protocol versions
 
@@ -61,7 +61,7 @@ Every error object carries `{ "code": "...", "message": "...", "field": "..."?, 
 
 Per [ADR-0001](../adr/0001-surface-parity-gui-web-cli-mcp.md):
 
-- Desktop GUI (`Numera-Wiz`), Web WASM (`Numera-Wiz serve` / `Numera-Wiz-v1.0.0-web.zip`), headless CLI (`Numera-Wiz-cli`), and MCP (`bridge` stdio/HTTP) all execute against the exact same `ACTIVE_COMMANDS` registry and owner service.
+- Desktop GUI (`Numera-Wiz`), Web WASM (`Numera-Wiz serve` / `Numera-Wiz-v1.1.0-web.zip`), headless CLI (`Numera-Wiz-cli`), and MCP (`bridge` stdio/HTTP) all execute against the exact same `ACTIVE_COMMANDS` registry and owner service.
 - `apps/numera-wiz/src/parity_tests.rs` checks in CI that:
   - Every `ACTIVE_COMMANDS` entry is unique and has a descriptor.
   - All `407` canonical donor operations are registered.
@@ -72,4 +72,4 @@ Per [ADR-0001](../adr/0001-surface-parity-gui-web-cli-mcp.md):
 
 - Windows x64, Windows ARM64
 - Linux x64, Linux ARM64
-- macOS is not shipped in v1.0.0.
+- macOS is not shipped in v1.1.0.

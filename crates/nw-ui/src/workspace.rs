@@ -281,18 +281,96 @@ impl WizApp {
             ui.disable();
         }
         let t = self.current_tokens();
+        self.cached_tokens = theme::Tokens::for_kind(self.theme_kind);
         self.studio_header(ui);
+        self.status_bar(ui);
         self.present_event_window(ui.ctx());
+        self.present_command_palette(ui.ctx());
+        self.present_quick_export(ui.ctx());
+        self.handle_filmcraft_panel_shortcuts(ui.ctx());
         if self.command_workspace.open {
             self.command_workspace_ui(ui);
+            self.theme_sweep.paint(ui.ctx());
             return;
         }
         if self.projects.active {
             self.project_workspace(ui);
+            self.theme_sweep.paint(ui.ctx());
             return;
         }
         if self.effects_ui.open {
             self.effects_workspace_ui(ui);
+            self.theme_sweep.paint(ui.ctx());
+            return;
+        }
+        if self.studio_mode == crate::filmcraft_dock::StudioMode::Edit {
+            egui::CentralPanel::default()
+                .frame(egui::Frame::NONE.fill(t.app_bg))
+                .show(ui, |ui| self.filmcraft_editor_ui(ui));
+            if !self.folder.open {
+                self.batch_window(ui.ctx());
+            }
+            self.folder_window(ui.ctx());
+            self.theme_sweep.paint(ui.ctx());
+            #[cfg(all(windows, target_arch = "x86_64"))]
+            if self.native_startup_frame.is_some() {
+                self.capture_native_startup_frame(ui.ctx());
+            }
+            return;
+        }
+        if self.studio_mode == crate::filmcraft_dock::StudioMode::Export {
+            let gap = t.gap as i8;
+            egui::Panel::bottom("export-job-queue")
+                .default_size(176.0)
+                .resizable(true)
+                .frame(theme::panel_frame(t, false).outer_margin(egui::Margin::symmetric(gap, gap)))
+                .show(ui, |ui| self.jobs(ui));
+            egui::Panel::right("export-plan-panel")
+                .default_size(340.0)
+                .min_size(260.0)
+                .resizable(true)
+                .frame(
+                    theme::panel_frame(t, self.plan.is_some()).outer_margin(egui::Margin {
+                        left: 0,
+                        right: gap,
+                        top: gap,
+                        bottom: 0,
+                    }),
+                )
+                .show(ui, |ui| self.plan_panel(ui));
+            egui::CentralPanel::default()
+                .frame(theme::panel_frame(t, true).outer_margin(egui::Margin {
+                    left: gap,
+                    right: gap,
+                    top: gap,
+                    bottom: 0,
+                }))
+                .show(ui, |ui| {
+                    egui::ScrollArea::vertical()
+                        .id_salt("export-studio-scroll")
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| {
+                            theme::section_header(
+                                ui,
+                                t,
+                                "Export Studio",
+                                "GPU-accelerated encoding, lossless remuxing, and verified delivery queue.",
+                            );
+                            if self.selected_asset().is_none() {
+                                self.empty_media_card(ui, t);
+                                ui.add_space(8.0);
+                            }
+                            self.gpu_panel(ui);
+                            if let Some(asset) = self.selected_asset() {
+                                self.avc_export_panel(ui, &asset);
+                            }
+                        });
+                });
+            if !self.folder.open {
+                self.batch_window(ui.ctx());
+            }
+            self.folder_window(ui.ctx());
+            self.theme_sweep.paint(ui.ctx());
             return;
         }
         let gap = t.gap as i8;
@@ -490,6 +568,7 @@ impl WizApp {
             // Widgets can acquire text focus during this input pass.
             self.consume_cleanup_shortcuts(ui.ctx(), text_was_focused);
         }
+        self.theme_sweep.paint(ui.ctx());
         #[cfg(all(windows, target_arch = "x86_64"))]
         if self.native_startup_frame.is_some() {
             self.capture_native_startup_frame(ui.ctx());

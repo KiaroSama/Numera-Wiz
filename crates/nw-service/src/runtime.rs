@@ -115,6 +115,7 @@ pub struct Service {
     native_preview_slot: Arc<Semaphore>,
     native_preview_generation: AtomicU64,
     native_preview: Mutex<Option<Arc<media::native_preview::Session>>>,
+    frame_cache: media::FrameCache,
     pending: Arc<AtomicUsize>,
     dispatcher: tokio::sync::mpsc::Sender<String>,
     dispatcher_receiver: Mutex<Option<scheduler::RetainedDispatcher>>,

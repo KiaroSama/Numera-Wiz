@@ -17,6 +17,26 @@ pub enum Principal {
     DiscoveryAgent,
     LocalUser,
 }
+fn cached_commands_list_payload() -> serde_json::Value {
+    static PAYLOAD: std::sync::OnceLock<serde_json::Value> = std::sync::OnceLock::new();
+    PAYLOAD
+        .get_or_init(|| {
+            let entries: Vec<_> = commands::active_descriptor_refs()
+                .iter()
+                .copied()
+                .map(commands::Descriptor::catalog_entry)
+                .collect();
+            serde_json::json!({
+                "commands": entries,
+                "documented_unavailable_effects": DOCUMENTED_UNAVAILABLE_EFFECTS,
+                "registry_fingerprint": commands::registry_fingerprint(),
+                "release": "development_only",
+                "full_release": "blocked"
+            })
+        })
+        .clone()
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct CommandService;
 impl CommandService {
@@ -47,18 +67,7 @@ impl CommandService {
             match request.command.id.as_str() {
                 "commands.list" => {
                     let _: Empty = commands::parse(request.params)?;
-                    let entries: Vec<_> = commands::active_descriptor_refs()
-                        .iter()
-                        .copied()
-                        .map(commands::Descriptor::catalog_entry)
-                        .collect();
-                    Ok(serde_json::json!({
-                        "commands": entries,
-                        "documented_unavailable_effects": DOCUMENTED_UNAVAILABLE_EFFECTS,
-                        "registry_fingerprint": commands::registry_fingerprint(),
-                        "release": "development_only",
-                        "full_release": "blocked"
-                    }))
+                    Ok(cached_commands_list_payload())
                 }
                 "commands.schema" => {
                     let params: IdInput = commands::parse(request.params)?;
@@ -146,5 +155,24 @@ mod tests {
     #[test]
     fn inert_future_operations_are_not_advertised() {
         super::schema_discovery::inert_future_operations_are_not_advertised();
+    }
+
+    #[test]
+    fn cached_commands_list_returns_identical_payload_and_fingerprint() {
+        let first = super::CommandService.dispatch(
+            super::Principal::DiscoveryAgent,
+            super::Request::query("commands.list", serde_json::json!({})),
+        );
+        let second = super::CommandService.dispatch(
+            super::Principal::LocalUser,
+            super::Request::query("commands.list", serde_json::json!({})),
+        );
+        assert!(first.ok && second.ok);
+        assert_eq!(first.result, second.result);
+        let result = first.result.expect("commands.list result");
+        assert_eq!(
+            result["registry_fingerprint"].as_str(),
+            Some(super::commands::registry_fingerprint().as_str())
+        );
     }
 }

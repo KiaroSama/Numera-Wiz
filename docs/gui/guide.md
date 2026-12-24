@@ -25,7 +25,7 @@ Shared visual rules across all three themes:
 
 The header bar provides single-click switching across every workspace:
 
-- **Brand & version pill**: `Numera Wiz` with `v1.0.0`.
+- **Brand & version pill**: `Numera Wiz` with `v1.1.0`.
 - **Media Tools**: quick tools rail, Stream Cleanup, encode/retime, audio, subtitles, covers, probes, and system settings.
 - **Projects & Edit**: NLE project bins, sequences, timeline lanes, source/program monitors, markers, captions, and undo/redo history.
 - **Effects Catalog**: Quick Studio Tools and the full `481`-entry Annex B Effect Catalog browser.

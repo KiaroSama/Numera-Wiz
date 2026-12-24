@@ -1,9 +1,8 @@
 //! Numera Wiz Studio design tokens and accessible UI primitives.
 //!
-//! Inspired by FilmCraft's precision dark workspace ergonomics and tuned to the
-//! Numera Wiz Cobalt Cyan brand palette. Every numeric readout uses tabular
-//! monospace rendering, explicit width bounds, and clipping so numbers never
-//! overflow across panels or DPI scales.
+//! Matched to FilmCraft's exact `craft-libs` (`studio.json` / `pro.json`) palette,
+//! compact sizing (`sizes.json`), and SIL-OFL `Inter` + `JetBrains Mono` typography
+//! with `Vazirmatn` fallback for Persian/Arabic/RTL rendering.
 
 use eframe::egui::{
     self, Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Frame, Margin,
@@ -30,6 +29,10 @@ impl ThemeKind {
         }
     }
 
+    pub fn is_dark(self) -> bool {
+        !matches!(self, Self::Light)
+    }
+
     pub fn egui_theme(self) -> egui::Theme {
         match self {
             Self::Light => egui::Theme::Light,
@@ -49,6 +52,7 @@ pub struct Tokens {
     pub field_bg: Color32,
     pub border: Color32,
     pub border_subtle: Color32,
+    pub control_edge: Color32,
     pub focus: Color32,
     pub accent: Color32,
     pub accent_hover: Color32,
@@ -69,111 +73,129 @@ pub struct Tokens {
     pub info_bg: Color32,
     pub radius_sm: u8,
     pub radius_md: u8,
+    pub panel_radius: u8,
     pub gap: f32,
     pub header_h: f32,
+    pub menu_h: f32,
+    pub status_h: f32,
 }
 
 impl Tokens {
     pub fn for_kind(kind: ThemeKind) -> Self {
         match kind {
+            // Exact FilmCraft Darkest (`craft.studio` -> `apps.filmcraft.dark`).
             ThemeKind::Dark => Self {
                 kind,
-                app_bg: Color32::from_rgb(0x0B, 0x0E, 0x14),
-                header_bg: Color32::from_rgb(0x11, 0x16, 0x1F),
-                panel_bg: Color32::from_rgb(0x14, 0x19, 0x22),
-                card_bg: Color32::from_rgb(0x19, 0x20, 0x2C),
-                elevated_bg: Color32::from_rgb(0x21, 0x2A, 0x38),
-                field_bg: Color32::from_rgb(0x0D, 0x11, 0x18),
-                border: Color32::from_rgb(0x2C, 0x36, 0x47),
-                border_subtle: Color32::from_rgb(0x20, 0x28, 0x36),
-                focus: Color32::from_rgb(0x38, 0xBD, 0xF8),
-                accent: Color32::from_rgb(0x02, 0x84, 0xC7),
-                accent_hover: Color32::from_rgb(0x0E, 0xA5, 0xE9),
-                accent_soft: Color32::from_rgba_unmultiplied(0x0E, 0xA5, 0xE9, 0x28),
+                app_bg: Color32::BLACK,
+                header_bg: Color32::from_rgb(0x1D, 0x1D, 0x1D),
+                panel_bg: Color32::from_rgb(0x1D, 0x1D, 0x1D),
+                card_bg: Color32::from_rgb(0x23, 0x23, 0x26),
+                elevated_bg: Color32::from_rgb(0x2C, 0x2C, 0x2C),
+                field_bg: Color32::from_rgb(0x0E, 0x0E, 0x0E),
+                border: Color32::from_rgb(0x30, 0x30, 0x30),
+                border_subtle: Color32::from_rgb(0x26, 0x26, 0x2A),
+                control_edge: Color32::from_rgb(0x50, 0x50, 0x50),
+                focus: Color32::from_rgb(0x57, 0x94, 0xEC),
+                accent: Color32::from_rgb(0x2F, 0x6B, 0xDF),
+                accent_hover: Color32::from_rgb(0x40, 0x96, 0xF3),
+                accent_soft: Color32::from_rgb(0x20, 0x2B, 0x40),
                 on_accent: Color32::WHITE,
-                text: Color32::from_rgb(0xEC, 0xF1, 0xF7),
-                text_dim: Color32::from_rgb(0xB4, 0xBF, 0xCF),
-                text_faint: Color32::from_rgb(0x88, 0x96, 0xAA),
-                row_alt: Color32::from_rgb(0x17, 0x1D, 0x27),
-                row_selected: Color32::from_rgb(0x1B, 0x32, 0x4D),
-                success: Color32::from_rgb(0x4A, 0xDE, 0x80),
-                success_bg: Color32::from_rgba_unmultiplied(0x16, 0xA3, 0x4A, 0x2E),
-                warning: Color32::from_rgb(0xFB, 0xBF, 0x24),
-                warning_bg: Color32::from_rgba_unmultiplied(0xD9, 0x77, 0x06, 0x2E),
-                danger: Color32::from_rgb(0xF8, 0x71, 0x71),
-                danger_bg: Color32::from_rgba_unmultiplied(0xDC, 0x26, 0x26, 0x30),
-                info: Color32::from_rgb(0x38, 0xBD, 0xF8),
-                info_bg: Color32::from_rgba_unmultiplied(0x02, 0x84, 0xC7, 0x2E),
-                radius_sm: 6,
-                radius_md: 8,
-                gap: 6.0,
-                header_h: 44.0,
+                text: Color32::from_rgb(0xD1, 0xD1, 0xD1),
+                text_dim: Color32::from_rgb(0xD0, 0xD1, 0xD0),
+                text_faint: Color32::from_rgb(0xBB, 0xBB, 0xBB),
+                row_alt: Color32::from_rgb(0x21, 0x21, 0x21),
+                row_selected: Color32::from_rgb(0x33, 0x33, 0x33),
+                success: Color32::from_rgb(0x85, 0xDC, 0x6A),
+                success_bg: Color32::from_rgba_unmultiplied(0x85, 0xDC, 0x6A, 0x28),
+                warning: Color32::from_rgb(0xF0, 0xBE, 0x5A),
+                warning_bg: Color32::from_rgba_unmultiplied(0xF0, 0xBE, 0x5A, 0x28),
+                danger: Color32::from_rgb(0xF0, 0x60, 0x60),
+                danger_bg: Color32::from_rgba_unmultiplied(0xF0, 0x60, 0x60, 0x28),
+                info: Color32::from_rgb(0x57, 0x94, 0xEC),
+                info_bg: Color32::from_rgb(0x20, 0x2B, 0x40),
+                radius_sm: 3,
+                radius_md: 4,
+                panel_radius: 0,
+                gap: 2.0,
+                header_h: 38.0,
+                menu_h: 24.0,
+                status_h: 24.0,
             },
+            // Exact FilmCraft Dark/Medium (`craft.pro` -> `apps.filmcraft.dark`).
             ThemeKind::Medium => Self {
                 kind,
-                app_bg: Color32::from_rgb(0x1C, 0x20, 0x26),
-                header_bg: Color32::from_rgb(0x23, 0x28, 0x30),
-                panel_bg: Color32::from_rgb(0x27, 0x2C, 0x35),
-                card_bg: Color32::from_rgb(0x2E, 0x34, 0x40),
-                elevated_bg: Color32::from_rgb(0x38, 0x40, 0x4E),
-                field_bg: Color32::from_rgb(0x1E, 0x23, 0x2B),
-                border: Color32::from_rgb(0x46, 0x50, 0x61),
-                border_subtle: Color32::from_rgb(0x36, 0x3E, 0x4C),
-                focus: Color32::from_rgb(0x5B, 0xC8, 0xFA),
-                accent: Color32::from_rgb(0x02, 0x84, 0xC7),
-                accent_hover: Color32::from_rgb(0x0E, 0xA5, 0xE9),
-                accent_soft: Color32::from_rgba_unmultiplied(0x38, 0xBD, 0xF8, 0x2C),
+                app_bg: Color32::from_rgb(0x14, 0x14, 0x14),
+                header_bg: Color32::from_rgb(0x32, 0x32, 0x32),
+                panel_bg: Color32::from_rgb(0x32, 0x32, 0x32),
+                card_bg: Color32::from_rgb(0x3A, 0x3A, 0x3D),
+                elevated_bg: Color32::from_rgb(0x40, 0x40, 0x40),
+                field_bg: Color32::from_rgb(0x22, 0x22, 0x22),
+                border: Color32::from_rgb(0x30, 0x30, 0x30),
+                border_subtle: Color32::from_rgb(0x28, 0x28, 0x2A),
+                control_edge: Color32::from_rgb(0x50, 0x50, 0x50),
+                focus: Color32::from_rgb(0x57, 0x94, 0xEC),
+                accent: Color32::from_rgb(0x2F, 0x6B, 0xDF),
+                accent_hover: Color32::from_rgb(0x40, 0x96, 0xF3),
+                accent_soft: Color32::from_rgb(0x31, 0x3C, 0x51),
                 on_accent: Color32::WHITE,
-                text: Color32::from_rgb(0xF1, 0xF5, 0xF9),
-                text_dim: Color32::from_rgb(0xCB, 0xD5, 0xE1),
-                text_faint: Color32::from_rgb(0x9E, 0xAC, 0xBE),
-                row_alt: Color32::from_rgb(0x2B, 0x31, 0x3B),
-                row_selected: Color32::from_rgb(0x20, 0x42, 0x64),
-                success: Color32::from_rgb(0x4A, 0xDE, 0x80),
-                success_bg: Color32::from_rgba_unmultiplied(0x16, 0xA3, 0x4A, 0x32),
-                warning: Color32::from_rgb(0xFB, 0xBF, 0x24),
-                warning_bg: Color32::from_rgba_unmultiplied(0xD9, 0x77, 0x06, 0x32),
-                danger: Color32::from_rgb(0xFC, 0xA5, 0xA5),
-                danger_bg: Color32::from_rgba_unmultiplied(0xDC, 0x26, 0x26, 0x34),
-                info: Color32::from_rgb(0x7D, 0xD3, 0xFC),
-                info_bg: Color32::from_rgba_unmultiplied(0x02, 0x84, 0xC7, 0x32),
-                radius_sm: 6,
-                radius_md: 8,
-                gap: 6.0,
-                header_h: 44.0,
+                text: Color32::from_rgb(0xD1, 0xD1, 0xD1),
+                text_dim: Color32::from_rgb(0xD0, 0xD1, 0xD0),
+                text_faint: Color32::from_rgb(0xBB, 0xBB, 0xBB),
+                row_alt: Color32::from_rgb(0x2C, 0x2C, 0x2C),
+                row_selected: Color32::from_rgb(0x4B, 0x4B, 0x4B),
+                success: Color32::from_rgb(0x85, 0xDC, 0x6A),
+                success_bg: Color32::from_rgba_unmultiplied(0x85, 0xDC, 0x6A, 0x2C),
+                warning: Color32::from_rgb(0xE8, 0xB0, 0x46),
+                warning_bg: Color32::from_rgba_unmultiplied(0xE8, 0xB0, 0x46, 0x2C),
+                danger: Color32::from_rgb(0xEC, 0x5B, 0x62),
+                danger_bg: Color32::from_rgba_unmultiplied(0xEC, 0x5B, 0x62, 0x2C),
+                info: Color32::from_rgb(0x57, 0x94, 0xEC),
+                info_bg: Color32::from_rgb(0x31, 0x3C, 0x51),
+                radius_sm: 3,
+                radius_md: 4,
+                panel_radius: 0,
+                gap: 2.0,
+                header_h: 38.0,
+                menu_h: 24.0,
+                status_h: 24.0,
             },
+            // Exact FilmCraft Light (`craft.pro` -> `apps.filmcraft.light`).
             ThemeKind::Light => Self {
                 kind,
-                app_bg: Color32::from_rgb(0xE8, 0xED, 0xF3),
-                header_bg: Color32::from_rgb(0xF8, 0xFA, 0xFC),
-                panel_bg: Color32::from_rgb(0xF8, 0xFA, 0xFC),
-                card_bg: Color32::WHITE,
-                elevated_bg: Color32::from_rgb(0xEC, 0xF1, 0xF7),
-                field_bg: Color32::from_rgb(0xF1, 0xF5, 0xF9),
-                border: Color32::from_rgb(0xCB, 0xD5, 0xE1),
-                border_subtle: Color32::from_rgb(0xE2, 0xE8, 0xF0),
-                focus: Color32::from_rgb(0x02, 0x84, 0xC7),
-                accent: Color32::from_rgb(0x03, 0x69, 0xA1),
-                accent_hover: Color32::from_rgb(0x02, 0x84, 0xC7),
-                accent_soft: Color32::from_rgba_unmultiplied(0x02, 0x84, 0xC7, 0x1E),
+                app_bg: Color32::from_rgb(0xB4, 0xB4, 0xB4),
+                header_bg: Color32::from_rgb(0xD6, 0xD6, 0xD6),
+                panel_bg: Color32::from_rgb(0xE8, 0xE8, 0xE8),
+                card_bg: Color32::from_rgb(0xF5, 0xF5, 0xF7),
+                elevated_bg: Color32::from_rgb(0xD2, 0xD2, 0xD2),
+                field_bg: Color32::from_rgb(0xFA, 0xFA, 0xFA),
+                border: Color32::from_rgb(0xAA, 0xAA, 0xAA),
+                border_subtle: Color32::from_rgb(0xC8, 0xC8, 0xC8),
+                control_edge: Color32::from_rgb(0x96, 0x96, 0x96),
+                focus: Color32::from_rgb(0x2F, 0x6B, 0xDF),
+                accent: Color32::from_rgb(0x2F, 0x6B, 0xDF),
+                accent_hover: Color32::from_rgb(0x1E, 0x57, 0xC5),
+                accent_soft: Color32::from_rgb(0xC7, 0xD2, 0xE6),
                 on_accent: Color32::WHITE,
-                text: Color32::from_rgb(0x0F, 0x17, 0x2A),
-                text_dim: Color32::from_rgb(0x33, 0x41, 0x55),
-                text_faint: Color32::from_rgb(0x47, 0x55, 0x69),
-                row_alt: Color32::from_rgb(0xF1, 0xF5, 0xF9),
-                row_selected: Color32::from_rgb(0xE0, 0xF2, 0xFE),
-                success: Color32::from_rgb(0x16, 0x65, 0x34),
-                success_bg: Color32::from_rgba_unmultiplied(0x16, 0xA3, 0x4A, 0x20),
-                warning: Color32::from_rgb(0x92, 0x40, 0x0E),
-                warning_bg: Color32::from_rgba_unmultiplied(0xD9, 0x77, 0x06, 0x20),
-                danger: Color32::from_rgb(0x99, 0x1B, 0x1B),
-                danger_bg: Color32::from_rgba_unmultiplied(0xDC, 0x26, 0x26, 0x1E),
-                info: Color32::from_rgb(0x07, 0x59, 0x85),
-                info_bg: Color32::from_rgba_unmultiplied(0x02, 0x84, 0xC7, 0x1E),
-                radius_sm: 6,
-                radius_md: 8,
-                gap: 6.0,
-                header_h: 44.0,
+                text: Color32::from_rgb(0x22, 0x22, 0x22),
+                text_dim: Color32::from_rgb(0x37, 0x37, 0x37),
+                text_faint: Color32::from_rgb(0x46, 0x46, 0x46),
+                row_alt: Color32::from_rgb(0xDE, 0xDE, 0xE0),
+                row_selected: Color32::from_rgb(0xAA, 0xC8, 0xF0),
+                success: Color32::from_rgb(0x2B, 0x6B, 0x1E),
+                success_bg: Color32::from_rgba_unmultiplied(0x2B, 0x6B, 0x1E, 0x22),
+                warning: Color32::from_rgb(0x7A, 0x52, 0x00),
+                warning_bg: Color32::from_rgba_unmultiplied(0x7A, 0x52, 0x00, 0x22),
+                danger: Color32::from_rgb(0xA2, 0x2C, 0x37),
+                danger_bg: Color32::from_rgba_unmultiplied(0xA2, 0x2C, 0x37, 0x22),
+                info: Color32::from_rgb(0x1D, 0x4E, 0xB8),
+                info_bg: Color32::from_rgb(0xC7, 0xD2, 0xE6),
+                radius_sm: 3,
+                radius_md: 4,
+                panel_radius: 0,
+                gap: 2.0,
+                header_h: 38.0,
+                menu_h: 24.0,
+                status_h: 24.0,
             },
         }
     }
@@ -191,6 +213,36 @@ pub enum Tone {
 pub fn install_fonts(ctx: &egui::Context) {
     let mut fonts = FontDefinitions::default();
     fonts.font_data.insert(
+        "Inter-Regular".to_owned(),
+        Arc::new(FontData::from_static(include_bytes!(
+            "../../../assets/fonts/Inter-Regular.ttf"
+        ))),
+    );
+    fonts.font_data.insert(
+        "Inter-Medium".to_owned(),
+        Arc::new(FontData::from_static(include_bytes!(
+            "../../../assets/fonts/Inter-Medium.ttf"
+        ))),
+    );
+    fonts.font_data.insert(
+        "Inter-SemiBold".to_owned(),
+        Arc::new(FontData::from_static(include_bytes!(
+            "../../../assets/fonts/Inter-SemiBold.ttf"
+        ))),
+    );
+    fonts.font_data.insert(
+        "Inter-Bold".to_owned(),
+        Arc::new(FontData::from_static(include_bytes!(
+            "../../../assets/fonts/Inter-Bold.ttf"
+        ))),
+    );
+    fonts.font_data.insert(
+        "JetBrainsMono-Regular".to_owned(),
+        Arc::new(FontData::from_static(include_bytes!(
+            "../../../assets/fonts/JetBrainsMono-Regular.ttf"
+        ))),
+    );
+    fonts.font_data.insert(
         "Vazirmatn-Regular".to_owned(),
         Arc::new(FontData::from_static(include_bytes!(
             "../../../assets/fonts/Vazirmatn-Regular.ttf"
@@ -203,27 +255,47 @@ pub fn install_fonts(ctx: &egui::Context) {
         ))),
     );
     fonts.font_data.insert(
+        "Vazirmatn-SemiBold".to_owned(),
+        Arc::new(FontData::from_static(include_bytes!(
+            "../../../assets/fonts/Vazirmatn-SemiBold.ttf"
+        ))),
+    );
+    fonts.font_data.insert(
         "Vazirmatn-Bold".to_owned(),
         Arc::new(FontData::from_static(include_bytes!(
             "../../../assets/fonts/Vazirmatn-Bold.ttf"
         ))),
     );
+
     let prop = fonts.families.entry(FontFamily::Proportional).or_default();
-    prop.insert(0, "Vazirmatn-Regular".to_owned());
-    fonts
+    prop.insert(0, "Inter-Regular".to_owned());
+    prop.insert(1, "Vazirmatn-Regular".to_owned());
+
+    let medium = fonts
         .families
         .entry(FontFamily::Name("Medium".into()))
-        .or_default()
-        .push("Vazirmatn-Medium".to_owned());
-    fonts
+        .or_default();
+    medium.push("Inter-Medium".to_owned());
+    medium.push("Vazirmatn-Medium".to_owned());
+
+    let semibold = fonts
+        .families
+        .entry(FontFamily::Name("SemiBold".into()))
+        .or_default();
+    semibold.push("Inter-SemiBold".to_owned());
+    semibold.push("Vazirmatn-SemiBold".to_owned());
+
+    let bold = fonts
         .families
         .entry(FontFamily::Name("Bold".into()))
-        .or_default()
-        .push("Vazirmatn-Bold".to_owned());
-    // Keep built-in monospace font primary for crisp tabular digits and timecodes;
-    // append Vazirmatn as fallback so Persian/Unicode titles render cleanly inside readouts.
+        .or_default();
+    bold.push("Inter-Bold".to_owned());
+    bold.push("Vazirmatn-Bold".to_owned());
+
     let mono = fonts.families.entry(FontFamily::Monospace).or_default();
-    mono.push("Vazirmatn-Regular".to_owned());
+    mono.insert(0, "JetBrainsMono-Regular".to_owned());
+    mono.insert(1, "Vazirmatn-Regular".to_owned());
+
     ctx.set_fonts(fonts);
 }
 
@@ -240,7 +312,7 @@ pub fn apply_theme(ctx: &egui::Context, kind: ThemeKind) -> Tokens {
     visuals.window_stroke = Stroke::new(1.0, t.border);
     visuals.window_corner_radius = CornerRadius::same(t.radius_md);
     visuals.selection.bg_fill = t.accent_soft;
-    visuals.selection.stroke = Stroke::new(1.2, t.focus);
+    visuals.selection.stroke = Stroke::new(1.0, t.focus);
     visuals.hyperlink_color = t.focus;
     visuals.override_text_color = Some(t.text);
 
@@ -251,7 +323,7 @@ pub fn apply_theme(ctx: &egui::Context, kind: ThemeKind) -> Tokens {
 
     visuals.widgets.inactive.bg_fill = t.elevated_bg;
     visuals.widgets.inactive.weak_bg_fill = t.elevated_bg;
-    visuals.widgets.inactive.bg_stroke = Stroke::new(1.0, t.border);
+    visuals.widgets.inactive.bg_stroke = Stroke::new(1.0, t.control_edge);
     visuals.widgets.inactive.fg_stroke = Stroke::new(1.0, t.text);
     visuals.widgets.inactive.corner_radius = CornerRadius::same(t.radius_sm);
 
@@ -271,30 +343,30 @@ pub fn apply_theme(ctx: &egui::Context, kind: ThemeKind) -> Tokens {
     ctx.set_visuals_of(kind.egui_theme(), visuals);
 
     ctx.style_mut_of(kind.egui_theme(), |style| {
-        style.spacing.item_spacing = Vec2::new(8.0, 6.0);
-        style.spacing.button_padding = Vec2::new(10.0, 5.0);
-        style.spacing.interact_size = Vec2::new(40.0, 26.0);
-        style.spacing.window_margin = Margin::same(12);
+        style.spacing.item_spacing = Vec2::new(6.0, 4.0);
+        style.spacing.button_padding = Vec2::new(8.0, 3.5);
+        style.spacing.interact_size = Vec2::new(32.0, 24.0);
+        style.spacing.window_margin = Margin::same(10);
         style.spacing.scroll.bar_width = 7.0;
         style.spacing.scroll.bar_inner_margin = 2.0;
         style.text_styles.insert(
             TextStyle::Heading,
-            FontId::new(15.5, FontFamily::Name("Bold".into())),
+            FontId::new(14.0, FontFamily::Name("SemiBold".into())),
         );
         style
             .text_styles
-            .insert(TextStyle::Body, FontId::new(13.0, FontFamily::Proportional));
+            .insert(TextStyle::Body, FontId::new(12.0, FontFamily::Proportional));
         style.text_styles.insert(
             TextStyle::Button,
-            FontId::new(12.5, FontFamily::Name("Medium".into())),
+            FontId::new(11.5, FontFamily::Name("Medium".into())),
         );
         style.text_styles.insert(
             TextStyle::Monospace,
-            FontId::new(12.0, FontFamily::Monospace),
+            FontId::new(11.5, FontFamily::Monospace),
         );
         style.text_styles.insert(
             TextStyle::Small,
-            FontId::new(11.5, FontFamily::Proportional),
+            FontId::new(10.5, FontFamily::Proportional),
         );
     });
     t
@@ -303,12 +375,17 @@ pub fn apply_theme(ctx: &egui::Context, kind: ThemeKind) -> Tokens {
 pub fn panel_frame(t: Tokens, focused: bool) -> Frame {
     Frame::NONE
         .fill(t.panel_bg)
-        .stroke(Stroke::new(
-            1.0,
-            if focused { t.focus } else { t.border_subtle },
-        ))
-        .corner_radius(CornerRadius::same(t.radius_md))
-        .inner_margin(Margin::same(10))
+        .stroke(Stroke::new(1.0, if focused { t.focus } else { t.border }))
+        .corner_radius(CornerRadius::same(t.panel_radius))
+        .inner_margin(Margin::same(8))
+}
+
+pub fn dock_panel_frame(t: Tokens, focused: bool) -> Frame {
+    Frame::NONE
+        .fill(t.panel_bg)
+        .stroke(Stroke::new(1.0, if focused { t.focus } else { t.border }))
+        .corner_radius(CornerRadius::same(t.panel_radius))
+        .inner_margin(Margin::same(0))
 }
 
 pub fn card_frame(t: Tokens) -> Frame {
@@ -316,14 +393,28 @@ pub fn card_frame(t: Tokens) -> Frame {
         .fill(t.card_bg)
         .stroke(Stroke::new(1.0, t.border))
         .corner_radius(CornerRadius::same(t.radius_md))
-        .inner_margin(Margin::symmetric(14, 12))
+        .inner_margin(Margin::symmetric(12, 10))
 }
 
 pub fn toolbar_frame(t: Tokens) -> Frame {
     Frame::NONE
         .fill(t.header_bg)
+        .stroke(Stroke::new(1.0, t.border))
+        .inner_margin(Margin::symmetric(10, 4))
+}
+
+pub fn menu_bar_frame(t: Tokens) -> Frame {
+    Frame::NONE
+        .fill(t.header_bg)
         .stroke(Stroke::new(1.0, t.border_subtle))
-        .inner_margin(Margin::symmetric(12, 6))
+        .inner_margin(Margin::symmetric(8, 2))
+}
+
+pub fn status_bar_frame(t: Tokens) -> Frame {
+    Frame::NONE
+        .fill(t.header_bg)
+        .stroke(Stroke::new(1.0, t.border))
+        .inner_margin(Margin::symmetric(10, 2))
 }
 
 pub fn status_pill(ui: &mut egui::Ui, t: Tokens, label: &str, tone: Tone) -> egui::Response {
@@ -337,11 +428,11 @@ pub fn status_pill(ui: &mut egui::Ui, t: Tokens, label: &str, tone: Tone) -> egu
     let resp = Frame::NONE
         .fill(bg)
         .stroke(Stroke::new(1.0, fg.gamma_multiply(0.35)))
-        .corner_radius(CornerRadius::same(10))
-        .inner_margin(Margin::symmetric(8, 2))
+        .corner_radius(CornerRadius::same(3))
+        .inner_margin(Margin::symmetric(6, 1))
         .show(ui, |ui| {
             ui.add(
-                egui::Label::new(egui::RichText::new(label).size(11.0).color(fg).strong())
+                egui::Label::new(egui::RichText::new(label).size(10.5).color(fg).strong())
                     .wrap_mode(egui::TextWrapMode::Truncate),
             )
         })
@@ -358,14 +449,15 @@ pub fn numeric_chip(
     max_width: f32,
     tooltip: &str,
 ) -> egui::Response {
-    let clamped = max_width.max(36.0);
+    let avail = ui.available_width().max(36.0);
+    let clamped = max_width.min(avail).max(36.0);
     let resp = ui
         .scope(|ui| {
             ui.set_max_width(clamped);
             Frame::NONE
                 .fill(t.field_bg)
                 .stroke(Stroke::new(1.0, t.border_subtle))
-                .corner_radius(CornerRadius::same(4))
+                .corner_radius(CornerRadius::same(3))
                 .inner_margin(Margin::symmetric(6, 2))
                 .show(ui, |ui| {
                     ui.set_max_width((clamped - 12.0).max(20.0));
@@ -373,7 +465,7 @@ pub fn numeric_chip(
                         egui::Label::new(
                             egui::RichText::new(value)
                                 .family(FontFamily::Monospace)
-                                .size(11.5)
+                                .size(11.0)
                                 .color(t.text),
                         )
                         .wrap_mode(egui::TextWrapMode::Truncate),
@@ -389,19 +481,19 @@ pub fn section_header(ui: &mut egui::Ui, t: Tokens, title: &str, subtitle: &str)
     ui.add(
         egui::Label::new(
             egui::RichText::new(title)
-                .size(16.0)
-                .family(FontFamily::Name("Bold".into()))
+                .size(14.5)
+                .family(FontFamily::Name("SemiBold".into()))
                 .color(t.text),
         )
         .wrap_mode(egui::TextWrapMode::Truncate),
     );
     if !subtitle.is_empty() {
         ui.add(
-            egui::Label::new(egui::RichText::new(subtitle).size(12.5).color(t.text_dim))
+            egui::Label::new(egui::RichText::new(subtitle).size(11.5).color(t.text_dim))
                 .wrap_mode(egui::TextWrapMode::Wrap),
         );
     }
-    ui.add_space(6.0);
+    ui.add_space(4.0);
 }
 
 pub fn primary_button(ui: &mut egui::Ui, t: Tokens, enabled: bool, label: &str) -> egui::Response {
@@ -414,7 +506,7 @@ pub fn primary_button(ui: &mut egui::Ui, t: Tokens, enabled: bool, label: &str) 
             if enabled { t.focus } else { t.border_subtle },
         ))
         .corner_radius(CornerRadius::same(t.radius_sm))
-        .min_size(Vec2::new(84.0, 28.0));
+        .min_size(Vec2::new(72.0, 24.0));
     let resp = ui.add_enabled(enabled, btn);
     resp.widget_info(|| WidgetInfo::labeled(Role::Button, enabled, label));
     resp
@@ -438,8 +530,9 @@ pub fn nav_pill(ui: &mut egui::Ui, t: Tokens, active: bool, enabled: bool, label
     } else {
         t.text_faint
     };
+    let w = (label.chars().count() as f32 * 6.8 + 18.0).max(48.0);
     let (rect, resp) = ui.allocate_exact_size(
-        Vec2::new((label.chars().count() as f32 * 7.6 + 22.0).max(58.0), 28.0),
+        Vec2::new(w, 24.0),
         if enabled {
             Sense::click()
         } else {
@@ -458,14 +551,22 @@ pub fn nav_pill(ui: &mut egui::Ui, t: Tokens, active: bool, enabled: bool, label
         stroke,
         egui::StrokeKind::Inside,
     );
+    if active {
+        let bar = egui::Rect::from_min_max(
+            egui::pos2(rect.min.x + 6.0, rect.max.y - 2.0),
+            egui::pos2(rect.max.x - 6.0, rect.max.y),
+        );
+        ui.painter()
+            .rect_filled(bar, CornerRadius::same(1), t.accent);
+    }
     ui.painter().text(
         rect.center(),
         egui::Align2::CENTER_CENTER,
         label,
         FontId::new(
-            12.5,
+            11.5,
             if active {
-                FontFamily::Name("Bold".into())
+                FontFamily::Name("SemiBold".into())
             } else {
                 FontFamily::Name("Medium".into())
             },
@@ -516,12 +617,15 @@ mod tests {
     }
 
     #[test]
-    fn all_themes_provide_distinct_chrome() {
+    fn all_themes_provide_distinct_chrome_and_cards() {
         let dark = Tokens::for_kind(ThemeKind::Dark);
         let medium = Tokens::for_kind(ThemeKind::Medium);
         let light = Tokens::for_kind(ThemeKind::Light);
         assert_ne!(dark.panel_bg, medium.panel_bg);
         assert_ne!(dark.panel_bg, light.panel_bg);
         assert_ne!(medium.panel_bg, light.panel_bg);
+        assert_ne!(dark.panel_bg, dark.card_bg);
+        assert_ne!(light.panel_bg, light.card_bg);
+        assert_eq!(dark.accent, Color32::from_rgb(0x2F, 0x6B, 0xDF));
     }
 }

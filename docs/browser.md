@@ -28,7 +28,7 @@ A busy port returns `PORT_IN_USE` instead of switching ports silently. Pass `--p
 
 ## Standalone web bundle
 
-`Numera-Wiz-v1.0.0-web.zip` packages the same static WASM assets compiled from `nw-ui`. In normal local use, `Numera-Wiz serve` serves the matching assets embedded right inside the binary (`apps/numera-wiz/src/web_assets.rs`) so UI version and backend `registry_fingerprint()` always match.
+`Numera-Wiz-v1.1.0-web.zip` packages the same static WASM assets compiled from `nw-ui`. In normal local use, `Numera-Wiz serve` serves the matching assets embedded right inside the binary (`apps/numera-wiz/src/web_assets.rs`) so UI version and backend `registry_fingerprint()` always match.
 
 ## Pairing and authentication
 

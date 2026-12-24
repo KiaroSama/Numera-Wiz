@@ -80,6 +80,7 @@ pub(super) fn exercise() {
     let ctx = egui::Context::default();
     let port = Arc::new(Port::default());
     let mut app = WizApp::with_context(&ctx, port.clone(), "unit".into());
+    app.studio_mode = super::filmcraft_dock::StudioMode::ImportTools;
     port.complete(json!({"schema_version":1,"project_revision":null,"snapshot_id":"assets","snapshot_expires_at":"30","projection":"assets.summary.v1","items":[],"next_cursor":null,"event_cursor":null,"total_count":0,"count_accuracy":"exact"}));
     app.receive(&ctx);
     port.complete(json!({"schema_version":1,"project_revision":null,"snapshot_id":"jobs","snapshot_expires_at":"30","projection":"jobs.summary.v1","items":[],"next_cursor":null,"event_cursor":null,"total_count":0,"count_accuracy":"exact"}));

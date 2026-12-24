@@ -214,6 +214,7 @@ impl Service {
             native_preview_slot: Arc::new(Semaphore::new(1)),
             native_preview_generation: AtomicU64::new(0),
             native_preview: Mutex::new(None),
+            frame_cache: media::FrameCache::default(),
             pending: Arc::new(AtomicUsize::new(0)),
             dispatcher,
             dispatcher_receiver: Mutex::new(Some(scheduler::RetainedDispatcher {

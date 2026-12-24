@@ -119,6 +119,7 @@ fn boot_app() -> (egui::Context, Arc<Port>, WizApp) {
     let ctx = egui::Context::default();
     let port = Arc::new(Port::default());
     let mut app = WizApp::with_context(&ctx, port.clone(), "studio-overlays-test".into());
+    app.studio_mode = super::filmcraft_dock::StudioMode::ImportTools;
     port.complete(empty_page("assets", "assets.summary.v1"));
     app.receive(&ctx);
     port.complete(empty_page("jobs", "jobs.summary.v1"));

@@ -64,9 +64,9 @@ Download the edition and archive for your platform from [GitHub Releases](https:
 
 | Release edition | Archive names | Contents |
 | --- | --- | --- |
-| Portable Desktop + Web + CLI + MCP | `Numera-Wiz-v1.0.0-{windows-x64.zip,windows-arm64.zip,linux-x64.tar.gz,linux-arm64.tar.gz}` | Both `bin/Numera-Wiz[.exe]` and `bin/Numera-Wiz-cli[.exe]`, embedded WASM UI, and bundled FFmpeg/ffprobe 9.1 |
-| Dedicated Agent CLI + MCP | `Numera-Wiz-cli-v1.0.0-{windows-x64.zip,windows-arm64.zip,linux-x64.tar.gz,linux-arm64.tar.gz}` | Headless `Numera-Wiz-cli[.exe]` only (never opens a GUI window; prints help with no subcommand) |
-| Standalone Web WASM | `Numera-Wiz-v1.0.0-web.zip` | Static browser edition compiled from the same `nw-ui` crate |
+| Portable Desktop + Web + CLI + MCP | `Numera-Wiz-v1.1.0-{windows-x64.zip,windows-arm64.zip,linux-x64.tar.gz,linux-arm64.tar.gz}` | Both `bin/Numera-Wiz[.exe]` and `bin/Numera-Wiz-cli[.exe]`, embedded WASM UI, and bundled FFmpeg/ffprobe 9.1 |
+| Dedicated Agent CLI + MCP | `Numera-Wiz-cli-v1.1.0-{windows-x64.zip,windows-arm64.zip,linux-x64.tar.gz,linux-arm64.tar.gz}` | Headless `Numera-Wiz-cli[.exe]` only (never opens a GUI window; prints help with no subcommand) |
+| Standalone Web WASM | `Numera-Wiz-v1.1.0-web.zip` | Static browser edition compiled from the same `nw-ui` crate |
 
 Full download, binary layout, and release verification instructions (SHA-256 checksums, RSA-3072 `.sig`, Windows Authenticode, and GitHub provenance) live in [docs/INSTALL.md](docs/INSTALL.md). For a worked clip export using the bundled sample at [examples/quickstart/clip.mkv](examples/quickstart/clip.mkv), see [docs/manuals/QUICKSTART.md](docs/manuals/QUICKSTART.md).
 

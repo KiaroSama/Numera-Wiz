@@ -148,6 +148,7 @@ fn boot() -> (egui::Context, Arc<Port>, WizApp) {
     ctx.all_styles_mut(|s| s.animation_time = 0.0);
     let port = Arc::new(Port::default());
     let mut app = WizApp::with_context(&ctx, port.clone(), "cov-b2".into());
+    app.studio_mode = super::filmcraft_dock::StudioMode::ImportTools;
     port.complete(empty_page("assets", "assets.summary.v1"));
     app.receive(&ctx);
     port.complete(empty_page("jobs", "jobs.summary.v1"));
@@ -393,9 +394,18 @@ fn avc_export_drives_nvidia_profiles_av1_qindex_and_verified_mirrors() {
     );
     let shapes = render(&ctx, vec![], |ui| app.avc_export_panel(ui, &av1));
     if let Some(pos) = find(&shapes, "AV1 qindex", false) {
-        type_at(&ctx, pos + egui::vec2(130.0, 0.0), "999", |ui| {
-            app.avc_export_panel(ui, &av1)
-        });
+        let mut target = pos + egui::vec2(130.0, 0.0);
+        type_at(&ctx, target, "999", |ui| app.avc_export_panel(ui, &av1));
+        if find(
+            &render(&ctx, vec![], |ui| app.avc_export_panel(ui, &av1)),
+            "0 through 255",
+            false,
+        )
+        .is_none()
+        {
+            target = pos + egui::vec2(95.0, 0.0);
+            type_at(&ctx, target, "999", |ui| app.avc_export_panel(ui, &av1));
+        }
         assert!(
             find(
                 &render(&ctx, vec![], |ui| app.avc_export_panel(ui, &av1)),
@@ -404,9 +414,7 @@ fn avc_export_drives_nvidia_profiles_av1_qindex_and_verified_mirrors() {
             )
             .is_some()
         );
-        type_at(&ctx, pos + egui::vec2(130.0, 0.0), "120", |ui| {
-            app.avc_export_panel(ui, &av1)
-        });
+        type_at(&ctx, target, "120", |ui| app.avc_export_panel(ui, &av1));
     }
     click_all(
         &ctx,
@@ -587,6 +595,7 @@ fn cleanup_chapters_exchange_save_retime_and_rejections() {
     ctx.all_styles_mut(|s| s.animation_time = 0.0);
     let client = Arc::new(DocClient::default());
     let mut app = WizApp::with_context(&ctx, client.clone(), "chap-b2".into());
+    app.studio_mode = super::filmcraft_dock::StudioMode::ImportTools;
     client.complete(empty_page("assets", "assets.summary.v1"));
     app.receive(&ctx);
     client.complete(empty_page("jobs", "jobs.summary.v1"));

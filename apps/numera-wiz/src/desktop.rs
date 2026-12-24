@@ -72,7 +72,7 @@ pub(super) async fn run(client: NativeClient) -> Result<()> {
             viewport: eframe::egui::ViewportBuilder::default()
                 .with_inner_size([1280.0, 800.0])
                 .with_icon(eframe::icon_data::from_png_bytes(include_bytes!(
-                    "../../../assets/branding/numera-wiz.png"
+                    "../../../assets/branding/numera-wiz-256.png"
                 ))?),
             ..Default::default()
         },

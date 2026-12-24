@@ -9,8 +9,6 @@ mod hygiene;
     any(target_arch = "x86_64", target_arch = "aarch64")
 ))]
 mod linux_portable;
-#[cfg(target_os = "macos")]
-mod macos_component;
 mod owner_case_inputs;
 mod owner_preflight;
 mod package;
@@ -83,8 +81,6 @@ fn run() -> Result<()> {
             any(target_arch = "x86_64", target_arch = "aarch64")
         ))]
         "prepare-browser-preview-components" => linux_portable::prepare_browser_preview(root),
-        #[cfg(target_os = "macos")]
-        "build-standard-macos-profile" => macos_component::build(root),
         #[cfg(all(windows, target_arch = "x86_64"))]
         "build-standard-windows-profile" => windows_component::x64::build(root),
         #[cfg(all(windows, target_arch = "aarch64"))]
@@ -103,8 +99,6 @@ fn run() -> Result<()> {
             println!("xtask build-standard-windows-profile");
             #[cfg(all(windows, target_arch = "aarch64"))]
             println!("xtask build-standard-windows-arm64-profile");
-            #[cfg(target_os = "macos")]
-            println!("xtask build-standard-macos-profile");
             #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
             println!("xtask build-standard-linux-arm64-profile");
             #[cfg(all(
