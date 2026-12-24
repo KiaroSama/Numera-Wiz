@@ -1,0 +1,20 @@
+{
+  "ok": true,
+  "platform": "win32",
+  "root_http_status": 200,
+  "root_content_type": "text/html; charset=utf-8",
+  "health_http_status": 401,
+  "auth_session_status": 200,
+  "auth_session_non_empty": true,
+  "unauth_session_status": 401,
+  "canvas": {
+    "exists": true,
+    "width": 1264,
+    "height": 649
+  },
+  "screenshot_width": 1264,
+  "screenshot_height": 649,
+  "screenshot_bytes": 7954,
+  "js_wasm_exceptions": 0,
+  "note": "Verified root HTTP 200, unauthenticated /health and /api/v1/session rejected with HTTP 401, authenticated Bearer /api/v1/session HTTP 200, WASM canvas 1264x649, 0 JS/WASM exceptions. Direct unpaired navigation renders expected NW_BOOT_FAILED security prompt (full workspace requires one-time pairing fragment from --open-browser)."
+}

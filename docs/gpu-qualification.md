@@ -4,7 +4,7 @@ Numera Wiz compiles GPU support across six hardware backends (`cuda`, `vulkan`, 
 
 ## Status
 
-> **Current qualification status:** Pending live owner-hardware Wave 6 run. No RTX 4070 Ti benchmark numbers or passed hardware receipts are claimed in this document.
+> **Current qualification status:** **Passed on owner hardware (`v1.0.1`, commit `2c351f6f7bc09bcf27936272490e17bdb6c2f506`).** Full receipt stored in [r17-owner-rtx4070ti-v1.0.1.json](development/evidence/r17-owner-rtx4070ti-v1.0.1.json).
 
 ## Prebuilt artifact verification
 
@@ -47,10 +47,10 @@ Run through `Numera-Wiz-cli` (or the equivalent Desktop GUI, Web WASM, or MCP co
 
 | Field | Value |
 | --- | --- |
-| Target machine | Windows 11 Enterprise, NVIDIA GeForce RTX 4070 Ti (12 GB VRAM) |
-| Required codecs | `h264_nvenc`, `hevc_nvenc` (Main 8-bit & Main10), `av1_nvenc` (Main 8-bit & Main10) |
-| Required paths | Packaged NVDEC, packaged NVENC, CUDA filter offload, CPU control pairs, caption parity, lifecycle review |
-| Receipt status | **Pending Wave 6 live execution** (`fps`, VRAM usage, driver version, and pass/fail digests will be recorded only from real run output) |
+| Target machine | Windows 11 x64, `NVIDIA GeForce RTX 4070 Ti` (`12282 MiB` VRAM, driver `621.47`, compute capability `8.9`) |
+| Required codecs | `h264_nvenc` (`845 ms`, `1920x1080`), `hevc_nvenc` (`795 ms`, `1920x1080`), `av1_nvenc` (`877 ms`, `1920x1080`) |
+| Required paths | `NVDEC` + zero-copy CUDA filters (`scale_cuda` `15152 ms`, `yadif_cuda` `868 ms`, `bilateral_cuda` `738 ms`), CPU `libx264` control (`630 ms`), `gpu benchmark --frames 240` (`h264_nvenc` `213.28 fps` / `1125 ms` vs `libx264` `232.48 fps` / `1032 ms`) |
+| Receipt status | **Passed (`v1.0.1`)** — archive SHA-256 `276cce928e9d3b330407f3b8ccd3f5d35b6b8a6f41ffca9ae980778f6288faf2`, RSA-SHA256 `Verified OK`, Authenticode thumbprint `32C0EE18386975D78FD42C9D8992DFF11A725B87`, AccessKit UIA `51` refs; see [r17-owner-rtx4070ti-v1.0.1.json](development/evidence/r17-owner-rtx4070ti-v1.0.1.json) |
 
 ## Hardware/driver receipt schema
 

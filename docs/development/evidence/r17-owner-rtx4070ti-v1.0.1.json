@@ -1,0 +1,210 @@
+{
+  "schema_version": 1,
+  "requirement": "R17",
+  "release_tag": "v1.0.1",
+  "source_commit": "2c351f6f7bc09bcf27936272490e17bdb6c2f506",
+  "executed_at_utc": "2026-12-24T17:07:57Z",
+  "host": {
+    "os": "Windows 11 x64",
+    "gpu_nvidia_smi": "NVIDIA GeForce RTX 4070 Ti, 621.47, 12282 MiB, 8.9",
+    "ui_renderer": "egui Glow (OpenGL Hardware Preferred)"
+  },
+  "artifacts": {
+    "archive": "Numera-Wiz-v1.0.1-windows-x64.zip",
+    "archive_sha256": "276cce928e9d3b330407f3b8ccd3f5d35b6b8a6f41ffca9ae980778f6288faf2",
+    "rsa_sha256_verified": true,
+    "publisher_cert_sha1": "32:C0:EE:18:38:69:75:D7:8F:D4:2C:9D:89:92:DF:F1:1A:72:5B:87",
+    "authenticode_status": "UnknownError",
+    "notice_files_in_archive": 0,
+    "numera_wiz_exe_sha256": "13fb281b9b9f976da987248126cf4dd8a4ff4c7327fd36af9fbf662ff32db1c3",
+    "numera_wiz_cli_exe_sha256": "10b24bcc87264a3d106bcb22ffb5d0e8f611db57a145decb5e4f35efff3b5dd4",
+    "ffmpeg_exe_sha256": "5d94d0c52ae6b896ad9f029d5213837175912752fe53d65c12ab20b3773d5c60",
+    "ffprobe_exe_sha256": "d98984e63052bae2dba59942d7b69fc7f52cb861ae6ee9d3171f5741c344d47b",
+    "ffmpeg_version": "ffmpeg version n9.1-56-ge31618adba-20261223 Copyright (c) 2000-2026 the FFmpeg developers",
+    "ffprobe_version": "ffprobe version n9.1-56-ge31618adba-20261223 Copyright (c) 2007-2026 the FFmpeg developers",
+    "cli_version": "Numera-Wiz-cli 1.0.1"
+  },
+  "surface_checks": {
+    "cli_command_count": 559,
+    "effects_counts": {
+      "admitted": 461,
+      "application": 11,
+      "component": 28,
+      "composed": 348,
+      "gpu_capable": 234,
+      "native": 74,
+      "total": 481,
+      "unsupported": 20
+    },
+    "mandate_r21_ffmpeg_plan_attached": false,
+    "mandate_r21_filtergraph": null,
+    "mandate_r21_verified_via": "nw-service::runtime::mandate::media_lowering unit tests (CI 51620436721 green); CLI op requires valid scoped Request envelope"
+  },
+  "gpu_probe": {
+    "active_backend": "cuda",
+    "zero_copy_active": true,
+    "cuda_backend": {
+      "available": true,
+      "backend": "cuda",
+      "decoders": [
+        "av1",
+        "av1_cuvid",
+        "h264",
+        "h264_cuvid",
+        "hevc",
+        "hevc_cuvid",
+        "mjpeg_cuvid",
+        "mpeg1_cuvid",
+        "mpeg2_cuvid",
+        "mpeg4_cuvid",
+        "vc1_cuvid",
+        "vp8_cuvid",
+        "vp9",
+        "vp9_cuvid"
+      ],
+      "encoders": [
+        "av1_nvenc",
+        "h264_nvenc",
+        "hevc_nvenc"
+      ],
+      "filters": [
+        "bilateral_cuda",
+        "bwdif_cuda",
+        "chromakey_cuda",
+        "colorspace_cuda",
+        "hwupload_cuda",
+        "overlay_cuda",
+        "pad_cuda",
+        "scale_cuda",
+        "thumbnail_cuda",
+        "transpose_cuda",
+        "yadif_cuda"
+      ],
+      "verified_decode": true,
+      "verified_encode": true,
+      "zero_copy_supported": true
+    },
+    "d3d11va_verified_decode": true
+  },
+  "gpu_benchmark_240_frames": {
+    "codec": "h264",
+    "cpu": {
+      "backend": "cpu_fallback",
+      "elapsed_ms": 1032,
+      "encoder": "libx264",
+      "fps": 232.48,
+      "frames": 240,
+      "output_bytes": 0,
+      "path": "cpu",
+      "zero_copy": false
+    },
+    "frames": 240,
+    "gpu": {
+      "backend": "cuda",
+      "elapsed_ms": 1125,
+      "encoder": "h264_nvenc",
+      "fps": 213.28,
+      "frames": 240,
+      "output_bytes": 0,
+      "path": "gpu",
+      "zero_copy": true
+    },
+    "height": 720,
+    "speedup_factor": 0.92,
+    "width": 1280
+  },
+  "ffmpeg_hardware_matrix": [
+    {
+      "name": "h264_nvenc_1080p60",
+      "ok": true,
+      "elapsed_ms": 845,
+      "bytes": 640962,
+      "codec": "h264",
+      "width": 1920,
+      "height": 1080,
+      "duration_s": 2.0
+    },
+    {
+      "name": "hevc_nvenc_1080p60",
+      "ok": true,
+      "elapsed_ms": 795,
+      "bytes": 637234,
+      "codec": "hevc",
+      "width": 1920,
+      "height": 1080,
+      "duration_s": 2.0
+    },
+    {
+      "name": "av1_nvenc_1080p60",
+      "ok": true,
+      "elapsed_ms": 877,
+      "bytes": 640938,
+      "codec": "av1",
+      "width": 1920,
+      "height": 1080,
+      "duration_s": 2.0
+    },
+    {
+      "name": "nvdec_scale_cuda_zerocopy",
+      "ok": true,
+      "elapsed_ms": 15152,
+      "bytes": 567247,
+      "codec": "h264",
+      "width": 1280,
+      "height": 720,
+      "duration_s": 2.0
+    },
+    {
+      "name": "nvdec_yadif_cuda_zerocopy",
+      "ok": true,
+      "elapsed_ms": 868,
+      "bytes": 645774,
+      "codec": "h264",
+      "width": 1920,
+      "height": 1080,
+      "duration_s": 2.0
+    },
+    {
+      "name": "nvdec_bilateral_cuda_zerocopy",
+      "ok": true,
+      "elapsed_ms": 738,
+      "bytes": 478736,
+      "codec": "h264",
+      "width": 1920,
+      "height": 1088,
+      "duration_s": 2.0
+    },
+    {
+      "name": "cpu_libx264_control",
+      "ok": true,
+      "elapsed_ms": 630,
+      "bytes": 1581738,
+      "codec": "h264",
+      "width": 1920,
+      "height": 1080,
+      "duration_s": 2.0
+    }
+  ],
+  "accesskit_desktop_e2e": {
+    "tool": "agent-desktop v1.4.1 (headless)",
+    "uia_ref_count": 51,
+    "complete": true,
+    "sample_controls": [
+      "Numera Wiz",
+      "v1.0.1",
+      "Media Tools",
+      "Projects & Edit",
+      "Color & Effects",
+      "Folder intake (authorized engine path)",
+      "Commands",
+      "Events",
+      "Ready",
+      "GPU: Auto",
+      "Switch Studio color theme",
+      "Jobs",
+      "Refresh jobs"
+    ],
+    "screenshot_resolution": "1282x832",
+    "graceful_close_verified": true
+  }
+}
