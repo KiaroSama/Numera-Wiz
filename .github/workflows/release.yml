@@ -509,7 +509,7 @@ jobs:
           Remove-Item -LiteralPath $ffArchive, $ffExtract -Recurse -Force
           Copy-Item -LiteralPath "unsigned/bin/Numera-Wiz$suffix" -Destination (Join-Path $portableStage "bin/Numera-Wiz$suffix")
           Copy-Item -LiteralPath "unsigned/bin/Numera-Wiz-cli$suffix" -Destination (Join-Path $portableStage "bin/Numera-Wiz-cli$suffix")
-          Copy-Item -LiteralPath 'assets/branding/*' -Destination (Join-Path $portableStage 'assets/branding') -Recurse
+          Get-ChildItem -LiteralPath 'assets/branding' -Force | Copy-Item -Destination (Join-Path $portableStage 'assets/branding') -Recurse -Force
           Copy-CommonDocs -Stage $portableStage -IncludeManuals $true
           $portableArchive = "dist/Numera-Wiz-$env:EFFECTIVE_TAG-$env:PLATFORM.$env:ARCHIVE_EXT"
           New-VerifiedArchive -Stage $portableStage -Archive $portableArchive `
