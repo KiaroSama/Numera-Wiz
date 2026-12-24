@@ -2,9 +2,19 @@
 
 All notable changes to Numera Wiz are documented in this file.
 
-## [1.1.0] - 2026-12-24 (draft)
+## [1.1.1] - 2026-12-24
 
-Planned v1.1.0 release focused on silent Windows launch, FilmCraft-faithful workspace layout, theme transitions, caching performance, CLI ergonomics, and paired browser E2E checks.
+Accessibility and status-bar polish patch following live `agent-desktop` and Chrome E2E review of `v1.1.0`.
+
+### Fixed
+
+- **FilmCraft dock tab accessibility and clicks:** replaced custom `allocate_exact_size` tab strips with flat FilmCraft-styled `egui::Button` widgets, explicit quadrant `id_salt` values, and `request_repaint()` so both pointer and Windows UIA / AccessKit clicks reliably switch `Source`, `Effect Controls`, `Audio Clip Mixer`, `Metadata`, `Program`, `Video Scopes`, `Color Grading`, `Reference`, and bottom-left tabs.
+- **Command Palette row accessibility:** replaced non-button clickable row wrappers with accessible `Role::Button` `egui::Button` rows using `LayoutJob` formatting so UIA / AccessKit clicks close the palette and activate the selected command, effect, or workspace.
+- **Status bar FPS readout:** widened the bottom-right frame-rate chip from `116px` to `142px` so `60 fps · 16.7 ms` renders without truncation.
+
+## [1.1.0] - 2026-12-24
+
+Silent Windows launch, FilmCraft-faithful workspace layout, theme transitions, caching performance, CLI ergonomics, and paired browser E2E checks.
 
 ### Added
 

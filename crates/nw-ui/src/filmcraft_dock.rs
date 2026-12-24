@@ -8,8 +8,7 @@ use super::{
     theme::{self, Tokens},
 };
 use eframe::egui::{
-    self, Color32, CornerRadius, FontFamily, FontId, Key, Margin, Role, Sense, Stroke, Vec2,
-    WidgetInfo,
+    self, Color32, CornerRadius, FontFamily, FontId, Key, Margin, RichText, Stroke, Vec2,
 };
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -383,44 +382,42 @@ fn tab_strip<T: Copy + PartialEq>(
                     let is_active = *selected == tab;
                     let label = title(tab);
                     let w = (label.chars().count() as f32 * 6.5 + 16.0).max(46.0);
-                    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 26.0), Sense::click());
                     let bg = if is_active {
                         t.panel_bg
-                    } else if resp.hovered() {
-                        t.elevated_bg
                     } else {
                         Color32::TRANSPARENT
                     };
-                    ui.painter().rect_filled(rect, CornerRadius::ZERO, bg);
-                    if is_active {
-                        let line_color = if focused { t.accent } else { t.control_edge };
-                        ui.painter().rect_filled(
-                            egui::Rect::from_min_max(
-                                egui::pos2(rect.min.x, rect.min.y),
-                                egui::pos2(rect.max.x, rect.min.y + 2.0),
-                            ),
-                            CornerRadius::ZERO,
-                            line_color,
-                        );
-                    }
-                    ui.painter().text(
-                        rect.center(),
-                        egui::Align2::CENTER_CENTER,
-                        label,
-                        FontId::new(
+                    let text = RichText::new(label)
+                        .font(FontId::new(
                             11.5,
                             if is_active {
                                 FontFamily::Name("SemiBold".into())
                             } else {
                                 FontFamily::Name("Medium".into())
                             },
-                        ),
-                        if is_active { t.text } else { t.text_faint },
-                    );
-                    resp.widget_info(|| WidgetInfo::labeled(Role::Tab, true, label));
+                        ))
+                        .color(if is_active { t.text } else { t.text_faint });
+                    let btn = egui::Button::new(text)
+                        .fill(bg)
+                        .stroke(Stroke::NONE)
+                        .corner_radius(CornerRadius::ZERO)
+                        .selected(is_active);
+                    let resp = ui.add_sized(Vec2::new(w, 26.0), btn);
+                    if is_active {
+                        let line_color = if focused { t.accent } else { t.control_edge };
+                        ui.painter().rect_filled(
+                            egui::Rect::from_min_max(
+                                egui::pos2(resp.rect.min.x, resp.rect.min.y),
+                                egui::pos2(resp.rect.max.x, resp.rect.min.y + 2.0),
+                            ),
+                            CornerRadius::ZERO,
+                            line_color,
+                        );
+                    }
                     if resp.clicked() {
                         *selected = tab;
                         clicked_any = true;
+                        ui.ctx().request_repaint();
                     }
                 }
             });
@@ -505,7 +502,11 @@ impl WizApp {
         let tm_focused = self.dock.focused == FocusZone::Timeline;
 
         // Top-Left: Source / Effect Controls / Audio Clip Mixer / Metadata
-        let mut tl_ui = ui.new_child(egui::UiBuilder::new().max_rect(top_left_rect));
+        let mut tl_ui = ui.new_child(
+            egui::UiBuilder::new()
+                .id_salt("fc-quad-top-left")
+                .max_rect(top_left_rect),
+        );
         theme::dock_panel_frame(t, tl_focused).show(&mut tl_ui, |ui| {
             ui.set_min_size(top_left_rect.size());
             if tab_strip(
@@ -522,7 +523,11 @@ impl WizApp {
         });
 
         // Top-Right: Program / Video Scopes / Color Grading / Reference
-        let mut tr_ui = ui.new_child(egui::UiBuilder::new().max_rect(top_right_rect));
+        let mut tr_ui = ui.new_child(
+            egui::UiBuilder::new()
+                .id_salt("fc-quad-top-right")
+                .max_rect(top_right_rect),
+        );
         theme::dock_panel_frame(t, tr_focused).show(&mut tr_ui, |ui| {
             ui.set_min_size(top_right_rect.size());
             if tab_strip(
@@ -539,7 +544,11 @@ impl WizApp {
         });
 
         // Bottom-Left: Project / Media Browser / Effects / Markers / History / Info / Media Tools
-        let mut bl_ui = ui.new_child(egui::UiBuilder::new().max_rect(bot_left_rect));
+        let mut bl_ui = ui.new_child(
+            egui::UiBuilder::new()
+                .id_salt("fc-quad-bot-left")
+                .max_rect(bot_left_rect),
+        );
         theme::dock_panel_frame(t, bl_focused).show(&mut bl_ui, |ui| {
             ui.set_min_size(bot_left_rect.size());
             if tab_strip(
@@ -556,7 +565,11 @@ impl WizApp {
         });
 
         // Bottom-Right: Tool Strip + Multi-Track Timeline + Audio Meters
-        let mut br_ui = ui.new_child(egui::UiBuilder::new().max_rect(bot_right_rect));
+        let mut br_ui = ui.new_child(
+            egui::UiBuilder::new()
+                .id_salt("fc-quad-timeline")
+                .max_rect(bot_right_rect),
+        );
         theme::dock_panel_frame(t, tm_focused).show(&mut br_ui, |ui| {
             ui.set_min_size(bot_right_rect.size());
             self.render_timeline_zone(ui, t);

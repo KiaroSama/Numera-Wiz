@@ -2542,7 +2542,7 @@ dependencies = [
 
 [[package]]
 name = "numera-wiz"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "anyhow",
  "arboard",
@@ -2580,7 +2580,7 @@ dependencies = [
 
 [[package]]
 name = "nw-domain"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "base64",
  "hex",
@@ -2594,7 +2594,7 @@ dependencies = [
 
 [[package]]
 name = "nw-engine"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "hex",
  "nw-domain",
@@ -2612,7 +2612,7 @@ dependencies = [
 
 [[package]]
 name = "nw-platform"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "chrono",
  "fs2",
@@ -2636,7 +2636,7 @@ dependencies = [
 
 [[package]]
 name = "nw-service"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "base64",
  "craft-aaf",
@@ -2659,7 +2659,7 @@ dependencies = [
 
 [[package]]
 name = "nw-store"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "base64",
  "fs2",
@@ -2679,7 +2679,7 @@ dependencies = [
 
 [[package]]
 name = "nw-ui"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "base64",
  "eframe",
@@ -5475,7 +5475,7 @@ checksum = "e450f9b2ed1dff33c94c12589a87338689467b9c4f5d8a5710bd09a847d2c8a7"
 
 [[package]]
 name = "xtask"
-version = "1.1.0"
+version = "1.1.1"
 dependencies = [
  "anyhow",
  "base64",

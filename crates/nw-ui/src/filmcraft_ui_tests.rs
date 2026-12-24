@@ -232,3 +232,96 @@ fn filmcraft_panel_tabs_and_gpu_panel_render_without_overflow_at_narrow_width() 
         run_frame(&ctx, 1440.0, 900.0, vec![], &mut app);
     }
 }
+
+fn find_text_in_shape(shape: &egui::epaint::Shape, label: &str) -> Option<Pos2> {
+    match shape {
+        egui::epaint::Shape::Text(text) if text.galley.text().contains(label) => {
+            Some(text.pos + text.galley.size() * 0.5)
+        }
+        egui::epaint::Shape::Vec(shapes) => {
+            shapes.iter().find_map(|s| find_text_in_shape(s, label))
+        }
+        _ => None,
+    }
+}
+
+fn click_text_pos(ctx: &egui::Context, app: &mut WizApp, label: &str) -> Option<Pos2> {
+    let mut out = ctx.run_ui(input(1280.0, 800.0, vec![]), |ui| app.draw_ui(ui));
+    let hit = out
+        .shapes
+        .iter()
+        .find_map(|s| find_text_in_shape(&s.shape, label));
+    out.textures_delta.clear();
+    hit
+}
+
+fn pointer_click(ctx: &egui::Context, app: &mut WizApp, pos: Pos2) {
+    let down = vec![
+        Event::PointerMoved(pos),
+        Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: Modifiers::NONE,
+        },
+    ];
+    run_frame(ctx, 1280.0, 800.0, down, app);
+    let up = vec![Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed: false,
+        modifiers: Modifiers::NONE,
+    }];
+    run_frame(ctx, 1280.0, 800.0, up, app);
+}
+
+#[test]
+fn clicking_dock_tabs_and_palette_rows_switches_state_cleanly() {
+    let (ctx, mut app) = new_app();
+    run_frame(&ctx, 1280.0, 800.0, vec![], &mut app);
+
+    for (label, expected) in [
+        ("Video Scopes", TopRightTab::Scopes),
+        ("Color Grading", TopRightTab::Color),
+    ] {
+        let pos = click_text_pos(&ctx, &mut app, label).expect("top-right tab label");
+        pointer_click(&ctx, &mut app, pos);
+        assert_eq!(app.dock.top_right, expected);
+    }
+
+    let eff_pos = click_text_pos(&ctx, &mut app, "Effects").expect("bottom-left Effects label");
+    let mut found_bl = false;
+    let out = ctx.run_ui(input(1280.0, 800.0, vec![]), |ui| app.draw_ui(ui));
+    let bl_pos = out.shapes.iter().find_map(|s| {
+        if let egui::epaint::Shape::Text(text) = &s.shape
+            && text.galley.text() == "Effects"
+            && text.pos.y > 300.0
+        {
+            Some(text.pos + text.galley.size() * 0.5)
+        } else {
+            None
+        }
+    });
+    let mut out = out;
+    out.textures_delta.clear();
+    if let Some(pos) = bl_pos {
+        pointer_click(&ctx, &mut app, pos);
+        found_bl = app.dock.bottom_left == BottomLeftTab::Effects;
+    } else {
+        pointer_click(&ctx, &mut app, eff_pos);
+    }
+    assert!(found_bl, "bottom-left Effects tab must switch on click");
+
+    let acm_pos = click_text_pos(&ctx, &mut app, "Audio Clip Mixer").expect("ACM tab label");
+    pointer_click(&ctx, &mut app, acm_pos);
+    assert_eq!(app.dock.top_left, TopLeftTab::AudioClipMixer);
+
+    app.palette.open_palette();
+    run_frame(&ctx, 1280.0, 800.0, vec![], &mut app);
+    run_frame(&ctx, 1280.0, 800.0, vec![], &mut app);
+    let ws_pos =
+        click_text_pos(&ctx, &mut app, "Workspace: Color").expect("Workspace: Color palette row");
+    pointer_click(&ctx, &mut app, ws_pos);
+    assert!(!app.palette.open, "palette must close after row click");
+    assert_eq!(app.dock.workspace, WorkspacePreset::Color);
+}

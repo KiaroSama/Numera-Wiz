@@ -4,9 +4,11 @@
 use super::{
     Action, WizApp,
     filmcraft_dock::{BottomLeftTab, StudioMode, WorkspacePreset},
-    theme::{self, Tone},
 };
-use eframe::egui::{self, CornerRadius, FontFamily, Key, Margin, RichText, Stroke};
+use eframe::egui::{
+    self, CornerRadius, FontFamily, FontId, Key, Margin, RichText, Role, Stroke, TextFormat,
+    WidgetInfo, text::LayoutJob,
+};
 use nw_domain::{commands, effect_catalog};
 use serde_json::json;
 use std::sync::OnceLock;
@@ -223,47 +225,62 @@ impl WizApp {
                                     } else {
                                         egui::Color32::TRANSPARENT
                                     };
-                                    let resp = egui::Frame::NONE
+                                    let badge_color = match item.badge {
+                                        "Workspace" => t.accent,
+                                        "Effect" => t.success,
+                                        "GPU" => t.warning,
+                                        _ => t.text_faint,
+                                    };
+                                    let mut job = LayoutJob::default();
+                                    job.append(
+                                        &format!("[{}]  ", item.badge),
+                                        0.0,
+                                        TextFormat {
+                                            font_id: FontId::new(
+                                                10.5,
+                                                FontFamily::Name("SemiBold".into()),
+                                            ),
+                                            color: badge_color,
+                                            ..Default::default()
+                                        },
+                                    );
+                                    job.append(
+                                        &format!("{}\n", item.title),
+                                        0.0,
+                                        TextFormat {
+                                            font_id: FontId::new(
+                                                12.0,
+                                                FontFamily::Name("Medium".into()),
+                                            ),
+                                            color: t.text,
+                                            ..Default::default()
+                                        },
+                                    );
+                                    job.append(
+                                        &item.subtitle,
+                                        0.0,
+                                        TextFormat {
+                                            font_id: FontId::new(10.5, FontFamily::Proportional),
+                                            color: t.text_faint,
+                                            ..Default::default()
+                                        },
+                                    );
+                                    let row_btn = egui::Button::new(job)
                                         .fill(fill)
+                                        .stroke(Stroke::NONE)
                                         .corner_radius(CornerRadius::same(3))
-                                        .inner_margin(Margin::symmetric(8, 4))
-                                        .show(ui, |ui| {
-                                            ui.horizontal(|ui| {
-                                                let tone = match item.badge {
-                                                    "Workspace" => Tone::Info,
-                                                    "Effect" => Tone::Success,
-                                                    "GPU" => Tone::Warning,
-                                                    _ => Tone::Neutral,
-                                                };
-                                                theme::status_pill(ui, t, item.badge, tone);
-                                                ui.vertical(|ui| {
-                                                    ui.label(
-                                                        RichText::new(&item.title)
-                                                            .size(12.0)
-                                                            .family(FontFamily::Name(
-                                                                "Medium".into(),
-                                                            ))
-                                                            .color(t.text),
-                                                    );
-                                                    ui.add(
-                                                        egui::Label::new(
-                                                            RichText::new(&item.subtitle)
-                                                                .size(10.5)
-                                                                .color(t.text_faint),
-                                                        )
-                                                        .wrap_mode(egui::TextWrapMode::Truncate),
-                                                    );
-                                                });
-                                            });
-                                        })
-                                        .response
-                                        .interact(egui::Sense::click());
+                                        .min_size(egui::vec2(ui.available_width(), 38.0));
+                                    let resp = ui.add(row_btn);
+                                    resp.widget_info(|| {
+                                        WidgetInfo::labeled(Role::Button, true, &item.title)
+                                    });
                                     if resp.hovered() {
                                         self.palette.selected = row;
                                     }
                                     if resp.clicked() {
                                         chosen_idx = Some(item_idx);
                                         activate = true;
+                                        ui.ctx().request_repaint();
                                     }
                                 }
                                 if self.palette.cached_hits.is_empty() {

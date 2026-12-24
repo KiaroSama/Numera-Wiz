@@ -326,7 +326,7 @@ impl WizApp {
                             ui,
                             t,
                             &format!("{fps:.0} fps · {frame_ms:.1} ms"),
-                            116.0,
+                            142.0,
                             "Live UI frame rate",
                         );
                         theme::numeric_chip(
