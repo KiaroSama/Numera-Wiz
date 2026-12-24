@@ -399,6 +399,7 @@ fn mandate_visual_ops_execute_on_real_ffmpeg() {
             "yuv420p".into(),
             "-preset".into(),
             "ultrafast".into(),
+            "-an".into(),
             mask_out.to_string_lossy().into_owned(),
         ],
         "mask_composite",
