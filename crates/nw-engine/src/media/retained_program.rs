@@ -114,14 +114,14 @@ impl Engine {
     }
 }
 
-fn invalid_profile() -> DomainError {
+pub(super) fn invalid_profile() -> DomainError {
     DomainError::new(
         "INVALID_PROGRAM_PREVIEW",
         "The verified program does not contain the admitted AVC picture and AAC sound",
     )
 }
 
-fn validate_profile(bytes: &[u8], profile: NativePreviewProfile) -> Result<()> {
+pub(super) fn validate_profile(bytes: &[u8], profile: NativePreviewProfile) -> Result<()> {
     let value: Value = serde_json::from_slice(bytes).map_err(|_| invalid_profile())?;
     let rows = value["streams"].as_array().ok_or_else(invalid_profile)?;
     let [picture, sound] = rows.as_slice() else {
@@ -144,7 +144,7 @@ fn validate_profile(bytes: &[u8], profile: NativePreviewProfile) -> Result<()> {
     Ok(())
 }
 
-fn decode_args(profile: NativePreviewProfile, samples: u64) -> Vec<String> {
+pub(super) fn decode_args(profile: NativePreviewProfile, samples: u64) -> Vec<String> {
     let max_pixels = if profile.width * profile.height > 131_072 {
         "1048576"
     } else {

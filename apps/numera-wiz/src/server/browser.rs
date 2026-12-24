@@ -11,6 +11,22 @@ pub(super) struct Pairing {
     expires: Instant,
     listener_stop: CancellationToken,
 }
+#[cfg(test)]
+impl Pairing {
+    pub(super) fn test_new(
+        profile: String,
+        origin: String,
+        expires: Instant,
+        listener_stop: CancellationToken,
+    ) -> Self {
+        Self {
+            profile,
+            origin,
+            expires,
+            listener_stop,
+        }
+    }
+}
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Exchange {

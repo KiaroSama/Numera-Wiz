@@ -7,6 +7,8 @@ mod contact_sheet;
 mod cover_extract;
 mod crop_matte;
 mod dip_to_black;
+#[cfg(test)]
+mod engine_gap_coverage_tests;
 pub(super) mod execution;
 pub(super) mod mixed_ffmpeg;
 pub(super) mod normalized_pair;

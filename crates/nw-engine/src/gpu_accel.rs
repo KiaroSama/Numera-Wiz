@@ -346,4 +346,6 @@ mod tests {
 }
 
 #[cfg(test)]
+mod benchmark_coverage_tests;
+#[cfg(test)]
 mod coverage_tests;

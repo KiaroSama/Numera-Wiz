@@ -768,3 +768,7 @@ impl Service {
         Ok(())
     }
 }
+
+#[cfg(test)]
+#[path = "mixed_deep_coverage_tests.rs"]
+mod deep_coverage_tests;

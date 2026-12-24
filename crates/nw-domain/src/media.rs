@@ -22,7 +22,9 @@ pub use mixed_graph::{
     AudioSpan, MixedGraph, OriginalWindow, VideoLayers, VideoSpan, compile_mixed_graph,
     compile_mixed_picture, compile_mixed_still, video_layers,
 };
-pub use mixed_plan::{MediaPlanV2, MixedReview, MixedTools, RenderContractV2};
+pub use mixed_plan::{
+    MediaPlanV2, MixedKind, MixedOutput, MixedReview, MixedTools, RenderContractV2,
+};
 pub use mixed_source::{
     BoundSource, asset_relative_source_time, bind_mixed_source, declared_relative_stream_window,
     registered_source_clock,

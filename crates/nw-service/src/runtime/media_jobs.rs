@@ -693,3 +693,7 @@ impl Service {
         .map_err(defer_publication_recovery)
     }
 }
+
+#[cfg(test)]
+#[path = "media_jobs_segment_folders_tests.rs"]
+mod media_jobs_segment_folders_tests;

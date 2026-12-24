@@ -16,3 +16,7 @@ pub(super) struct DispatchInput<'a> {
     pub(super) runtime: tokio::runtime::Handle,
     pub(super) params: Value,
 }
+
+#[cfg(test)]
+#[path = "command_routes/routes_coverage_tests.rs"]
+mod routes_coverage_tests;

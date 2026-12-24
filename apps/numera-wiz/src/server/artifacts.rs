@@ -1,5 +1,5 @@
 //! Authenticated attachment delivery with one bounded read in flight.
-mod retained_segment;
+pub(super) mod retained_segment;
 use super::*;
 use axum::extract::Path;
 use nw_domain::{DomainError, artifacts::ARTIFACT_CHUNK_BYTES};
@@ -95,7 +95,7 @@ struct ArtifactBody {
     finished: bool,
     _cancel: CancelOnDrop,
 }
-fn body_error(error: DomainError) -> axum::Error {
+pub(super) fn body_error(error: DomainError) -> axum::Error {
     // Transport errors contain safe codes, never paths or credentials.
     axum::Error::new(std::io::Error::other(error.code))
 }
@@ -248,7 +248,7 @@ fn range(header: Option<&str>, total: u64) -> nw_domain::Result<(u64, u64)> {
     }
     Ok((start, end))
 }
-fn unsatisfiable_range(total: u64) -> Response {
+pub(super) fn unsatisfiable_range(total: u64) -> Response {
     (
         StatusCode::RANGE_NOT_SATISFIABLE,
         [

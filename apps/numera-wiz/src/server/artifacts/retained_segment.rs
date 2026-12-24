@@ -145,7 +145,7 @@ fn worker_failed() -> DomainError {
     DomainError::new("WORKER_FAILED", "Preview delivery failed")
 }
 
-pub(super) async fn response(
+pub(in crate::server) async fn response(
     owner: Arc<Owner>,
     authority: DownloadAuthority,
     id: String,

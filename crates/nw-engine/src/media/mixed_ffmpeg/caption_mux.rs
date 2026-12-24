@@ -6,7 +6,7 @@ use nw_domain::{
     records::MediaProbe,
 };
 
-pub(super) fn stage(
+pub(in crate::media) fn stage(
     workspace: &DirectoryStamp,
     captions: &MuxedCaptions,
     args: &mut Vec<String>,
@@ -36,7 +36,7 @@ pub(super) fn stage(
     Ok(file)
 }
 
-pub(super) fn map(args: &mut Vec<String>, input: usize, captions: &MuxedCaptions) {
+pub(in crate::media) fn map(args: &mut Vec<String>, input: usize, captions: &MuxedCaptions) {
     args.extend([
         "-map".into(),
         format!("{input}:s:0"),
@@ -49,7 +49,10 @@ pub(super) fn map(args: &mut Vec<String>, input: usize, captions: &MuxedCaptions
     ]);
 }
 
-pub(super) fn verify_declaration(probe: &MediaProbe, captions: &MuxedCaptions) -> Result<()> {
+pub(in crate::media) fn verify_declaration(
+    probe: &MediaProbe,
+    captions: &MuxedCaptions,
+) -> Result<()> {
     let stream = probe
         .streams
         .get(2)
@@ -101,7 +104,7 @@ impl Engine {
         Ok(tools)
     }
 
-    pub(super) async fn verify_muxed_captions(
+    pub(in crate::media) async fn verify_muxed_captions(
         &self,
         source: &SourceStamp,
         captions: &MuxedCaptions,

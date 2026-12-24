@@ -479,3 +479,7 @@ mod native_client {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "relay_coverage_tests.rs"]
+mod relay_coverage_tests;

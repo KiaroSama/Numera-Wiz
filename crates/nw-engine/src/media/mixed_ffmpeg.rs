@@ -1,5 +1,5 @@
 //! Closed FFmpeg composition for reviewed picture and mixed PCM windows.
-mod caption_mux;
+pub(super) mod caption_mux;
 mod compiler_graph;
 mod frame_export;
 mod gif_export;

@@ -28,7 +28,7 @@ use std::{
     task::{Context as TaskContext, Poll},
 };
 
-enum ProgramPart {
+pub(super) enum ProgramPart {
     Data(Bytes),
     End,
 }
@@ -38,7 +38,7 @@ type PartFuture = Pin<
     Box<dyn Future<Output = (BrowserProgramTransfer, nw_domain::Result<AuthorizedPart>)> + Send>,
 >;
 
-async fn transport_grant(
+pub(super) async fn transport_grant(
     authority: DownloadAuthority,
 ) -> nw_domain::Result<Option<ArtifactFrameGrant>> {
     tokio::task::spawn_blocking(move || authority.frame_grant())
@@ -78,7 +78,7 @@ fn pending_part(
     })
 }
 
-fn frame_under_authority(
+pub(super) fn frame_under_authority(
     authority: &DownloadAuthority,
     part: ProgramPart,
 ) -> nw_domain::Result<Option<Frame<Bytes>>> {
@@ -89,7 +89,7 @@ fn frame_under_authority(
     })
 }
 
-async fn check_authority(authority: DownloadAuthority) -> nw_domain::Result<()> {
+pub(super) async fn check_authority(authority: DownloadAuthority) -> nw_domain::Result<()> {
     tokio::task::spawn_blocking(move || authority.check())
         .await
         .map_err(|_| DomainError::new("WORKER_FAILED", "Program authority worker failed"))?
@@ -133,7 +133,7 @@ impl Drop for TestMonitorFreeze<'_> {
     }
 }
 
-struct ProgramBody {
+pub(super) struct ProgramBody {
     initialization: Option<Bytes>,
     transfer: Option<BrowserProgramTransfer>,
     next: Option<PartFuture>,
@@ -143,6 +143,26 @@ struct ProgramBody {
 }
 
 impl ProgramBody {
+    #[cfg(test)]
+    pub(super) fn for_test(authority: DownloadAuthority, ended: bool) -> Self {
+        Self {
+            initialization: None,
+            transfer: None,
+            next: None,
+            authority,
+            monitor: None,
+            ended,
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn fail_for_test(
+        &mut self,
+        error: DomainError,
+    ) -> Poll<Option<Result<Frame<Bytes>, axum::Error>>> {
+        self.fail(error)
+    }
+
     fn fail(&mut self, error: DomainError) -> Poll<Option<Result<Frame<Bytes>, axum::Error>>> {
         self.ended = true;
         self.initialization = None;
@@ -332,7 +352,7 @@ pub(super) async fn open(
     }
 }
 
-fn monitor_binding(authority: &DownloadAuthority) -> [u8; 32] {
+pub(super) fn monitor_binding(authority: &DownloadAuthority) -> [u8; 32] {
     let mut hash = Sha256::new();
     hash.update(b"NumeraWiz.ProgramMonitor.v1\0");
     for field in [&authority.origin, &authority.token] {

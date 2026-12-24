@@ -18,7 +18,7 @@ use tokio_util::sync::CancellationToken;
 
 const BENCHMARK_TIMEOUT: Duration = Duration::from_secs(30);
 
-fn map_codec(codec: GpuBenchmarkCodec) -> VideoCodec {
+pub(super) fn map_codec(codec: GpuBenchmarkCodec) -> VideoCodec {
     match codec {
         GpuBenchmarkCodec::H264 => VideoCodec::H264,
         GpuBenchmarkCodec::Hevc => VideoCodec::Hevc,
@@ -26,7 +26,7 @@ fn map_codec(codec: GpuBenchmarkCodec) -> VideoCodec {
     }
 }
 
-fn fps_for(frames: u16, elapsed: Duration) -> f64 {
+pub(super) fn fps_for(frames: u16, elapsed: Duration) -> f64 {
     let secs = elapsed.as_secs_f64();
     if secs > 0.0 {
         ((f64::from(frames) / secs) * 100.0).round() / 100.0
@@ -56,7 +56,7 @@ async fn run_timed_encode(
     Ok((output.stdout.len() as u64, elapsed))
 }
 
-fn base_source_args(width: u16, height: u16, frames: u16) -> Vec<String> {
+pub(super) fn base_source_args(width: u16, height: u16, frames: u16) -> Vec<String> {
     vec![
         "-hide_banner".into(),
         "-nostdin".into(),

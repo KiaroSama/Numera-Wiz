@@ -454,3 +454,7 @@ pub(super) mod tests;
 #[cfg(test)]
 #[path = "projects/regression_tests.rs"]
 pub(super) mod regression_tests;
+
+#[cfg(test)]
+#[path = "projects/projects_coverage_tests.rs"]
+mod projects_coverage_tests;

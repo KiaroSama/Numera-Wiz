@@ -4,8 +4,12 @@ mod edit;
 pub(super) mod effects;
 mod markers;
 mod program_preview;
+#[cfg(test)]
+mod program_preview_coverage_tests;
 mod timeline_input;
 mod transitions;
+#[cfg(test)]
+mod ui_tail_coverage_tests;
 use super::forms::ExactForm;
 use super::*;
 
