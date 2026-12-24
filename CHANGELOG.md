@@ -2,6 +2,21 @@
 
 All notable changes to Numera Wiz are documented in this file.
 
+## v1.0.1 (2026-12-24)
+
+Full `1.md` Rev 7.0 compliance closure across accessibility, media lowering, browser E2E, and hardware qualification.
+
+### Added
+
+- **Native AccessKit UIA bridge:** enabled `eframe` `"accesskit"` feature on desktop targets (`nw-ui`, `numera-wiz`) so Windows UI Automation exposes Studio controls alongside labels.
+- **Mandate FFmpeg 9.1 lowering (`R21`):** wired `nw_engine::mandate_media::{audio_mix, visual_ops}` into `MandateRuntime::dispatch` to attach structured `ffmpeg_plan` (`filtergraph` + `argv_preview`) payloads to media-producing mandate commands (`crates/nw-service/src/runtime/mandate/media_lowering.rs`).
+- **Real FFmpeg 9.1 E2E suite:** added `crates/nw-engine/tests/mandate_ffmpeg_e2e.rs` verifying `mandate_media`, all 6 Annex B effect families (plus `CAPABILITY_UNAVAILABLE` rejections), and `MuxCls` multi-track MKV cleanup with `ffprobe` across all 4 CI OS targets.
+- **Headless Chrome browser E2E (`R13`, `R14`, `C02`):** added stdlib CDP script `ci/browser_e2e.py` and the `browser-e2e` job in `.github/workflows/ci.yml` testing embedded WASM Studio canvas rendering, zero JS/WASM exceptions, and authenticated vs unauthenticated loopback API behavior.
+
+### Notes
+
+- Per explicit owner decision, portable releases retain the signed ZIP layout (`bin/Numera-Wiz.exe` + `bin/Numera-Wiz-cli.exe` + `components/{ffmpeg.exe,ffprobe.exe}`) rather than a single self-extracting EXE.
+
 ## v1.0.0 (2026-12-23)
 
 First public v1.0.0 baseline for Numera Wiz as a Pure Rust and FFmpeg media editor and utility suite.

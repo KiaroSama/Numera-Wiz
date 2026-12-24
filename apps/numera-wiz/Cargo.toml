@@ -31,7 +31,7 @@ nw-platform.workspace = true
 nw-store.workspace = true
 nw-service.workspace = true
 nw-ui = { workspace = true, optional = true }
-eframe = { workspace = true, optional = true }
+eframe = { workspace = true, features = ["accesskit"], optional = true }
 serde.workspace = true
 serde_json.workspace = true
 schemars.workspace = true

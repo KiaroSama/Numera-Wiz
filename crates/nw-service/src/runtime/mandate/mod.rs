@@ -2,6 +2,7 @@
 pub mod app_workspace;
 pub mod audio_captions;
 pub mod editorial_visual;
+mod media_lowering;
 
 use nw_domain::{
     DomainError, Result,
@@ -60,14 +61,20 @@ impl MandateRuntime {
                 Ok(result)
             }
             MandateSlice::AudioCaptions => {
-                let result = audio_captions::dispatch(&mut self.audio, command_id, &params)?;
+                let mut result = audio_captions::dispatch(&mut self.audio, command_id, &params)?;
+                if let Value::Object(ref mut map) = result {
+                    media_lowering::attach_ffmpeg_plan(command_id, &params, map);
+                }
                 if persist {
                     let _ = audio_captions::save_state_atomic(&self.audio_path, &self.audio);
                 }
                 Ok(result)
             }
             MandateSlice::EditorialVisual => {
-                let result = editorial_visual::dispatch(&mut self.visual, command_id, &params)?;
+                let mut result = editorial_visual::dispatch(&mut self.visual, command_id, &params)?;
+                if let Value::Object(ref mut map) = result {
+                    media_lowering::attach_ffmpeg_plan(command_id, &params, map);
+                }
                 if persist {
                     let _ = editorial_visual::save_state(&self.visual_path, &self.visual);
                 }

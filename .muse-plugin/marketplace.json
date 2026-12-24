@@ -1,6 +1,6 @@
 {
   "name": "numera-wiz-local",
-  "description": "Numera Wiz v1.0.0 catalog: Numera-Wiz (Desktop + Web WASM), Numera-Wiz-cli (agent CLI + MCP), FFmWiz F01-F15, MuxCls cleanup, and FFmpeg workflows with 100% four-surface parity.",
+  "description": "Numera Wiz v1.0.1 catalog: Numera-Wiz (Desktop + Web WASM), Numera-Wiz-cli (agent CLI + MCP), FFmWiz F01-F15, MuxCls cleanup, and FFmpeg workflows with 100% four-surface parity.",
   "owner": {
     "name": "KiaroSama",
     "email": "Kiaro.Sama.Dev@gmail.com",
@@ -9,7 +9,7 @@
   "plugins": [
     {
       "name": "numera-wiz",
-      "version": "1.0.0",
+      "version": "1.0.1",
       "description": "Pure Rust + FFmpeg media suite with 100% parity across all four surfaces: Numera-Wiz (Desktop GUI + Web WASM), Numera-Wiz-cli (dedicated agent CLI + MCP on stdio and HTTP port 1578), FFmWiz F01-F15, MuxCls cleanup, and NLE editing.",
       "license": "GPL-3.0-or-later",
       "homepage": "https://github.com/KiaroSama/Numera-Wiz",
