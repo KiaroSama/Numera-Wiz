@@ -710,3 +710,7 @@ fn parse_ts(raw: &str) -> Result<u64> {
         .map_err(|_| validation_err("timestamp", raw))?;
     Ok(h * 3_600_000 + m * 60_000 + s * 1_000 + ms)
 }
+
+#[cfg(test)]
+#[path = "captions_ops_coverage_tests.rs"]
+mod captions_ops_coverage_tests;

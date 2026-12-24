@@ -10,6 +10,9 @@ use serde_json::{Value, json};
 use std::sync::{Arc, Mutex};
 
 #[cfg(test)]
+#[path = "command_workspace_coverage_tests.rs"]
+mod command_workspace_coverage_tests;
+#[cfg(test)]
 mod controller_tests;
 
 struct CommandRow {

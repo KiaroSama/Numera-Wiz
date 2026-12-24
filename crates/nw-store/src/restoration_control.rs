@@ -657,3 +657,7 @@ fn validate_changed_business(
     }
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "restoration_control_coverage_tests.rs"]
+mod restoration_control_coverage_tests;

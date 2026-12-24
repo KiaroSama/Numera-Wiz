@@ -175,6 +175,9 @@ fn query(id: &str, params: Value) -> Request {
     request
 }
 #[cfg(test)]
+#[path = "human/preparation_mcp_coverage_tests.rs"]
+mod preparation_mcp_coverage_tests;
+#[cfg(test)]
 #[path = "human/scene_notes_checks.rs"]
 mod scene_notes_checks;
 #[cfg(test)]
