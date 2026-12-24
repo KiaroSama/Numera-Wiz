@@ -457,6 +457,8 @@ fn check_clock(table: &impl ReadableTable<&'static str, &'static [u8]>, now: u64
 }
 
 #[cfg(test)]
+mod restoration_legacy_tests;
+#[cfg(test)]
 mod test_cases;
 
 #[cfg(test)]

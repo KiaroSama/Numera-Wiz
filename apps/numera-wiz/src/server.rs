@@ -541,6 +541,9 @@ mod test_cases;
 mod program_preview_tests;
 
 #[cfg(test)]
+mod server_cli_coverage_tests;
+
+#[cfg(test)]
 mod tests {
     #[tokio::test]
     async fn actual_http_checks_host_origin_bearer_and_profile() {

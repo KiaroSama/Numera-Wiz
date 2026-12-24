@@ -432,6 +432,9 @@ impl Drop for Pending {
 }
 
 #[cfg(test)]
+mod runtime_coverage_tests;
+
+#[cfg(test)]
 mod tests {
     mod authorization;
     mod credentials;

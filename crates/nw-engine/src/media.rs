@@ -15,6 +15,8 @@ pub(super) mod preview;
 mod preview_audio;
 #[cfg(test)]
 mod preview_coverage_tests;
+#[cfg(test)]
+mod retained_preview_coverage_tests;
 mod retained_program;
 mod scene_analysis;
 mod signal_scopes;

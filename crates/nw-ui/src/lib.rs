@@ -389,6 +389,12 @@ mod studio_panels_tests;
 mod studio_overlays_tests;
 
 #[cfg(test)]
+mod avc_cleanup_coverage_tests;
+
+#[cfg(test)]
+mod batches_tools_coverage_tests;
+
+#[cfg(test)]
 mod tests {
     #[test]
     fn delayed_suggestion_preserves_the_current_selection_and_manual_output() {

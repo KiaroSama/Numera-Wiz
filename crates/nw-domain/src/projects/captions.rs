@@ -520,3 +520,7 @@ pub fn parse_srt(language: &str, document: &str) -> Result<CaptionTrack> {
     track.document()?;
     Ok(track)
 }
+
+#[cfg(test)]
+#[path = "captions_coverage_tests.rs"]
+mod captions_coverage_tests;

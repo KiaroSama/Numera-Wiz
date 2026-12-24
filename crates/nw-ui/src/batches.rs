@@ -59,7 +59,7 @@ pub(super) struct BatchUi {
     history: Vec<BatchSummary>,
     cursor: Option<String>,
     snapshot: Option<String>,
-    last_poll: Instant,
+    pub(super) last_poll: Instant,
 }
 impl Default for BatchUi {
     fn default() -> Self {

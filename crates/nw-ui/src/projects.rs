@@ -9,7 +9,11 @@ mod clip_neighbors;
 mod clip_rename;
 mod clip_selection;
 mod clipboard;
+#[cfg(test)]
+mod editing_panels_tests;
 mod export;
+#[cfg(test)]
+mod feature_panels_tests;
 mod forms;
 mod frame_export;
 mod frame_match;
