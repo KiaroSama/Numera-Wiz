@@ -9,7 +9,7 @@ workspace = true
 [lib]
 crate-type = ["rlib", "cdylib"]
 [dependencies]
-base64 = "=0.22.1"
+base64 = "=0.23.1"
 png = "=0.18.1"
 nw-domain.workspace = true
 eframe.workspace = true
