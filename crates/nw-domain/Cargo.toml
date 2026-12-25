@@ -14,4 +14,4 @@ schemars.workspace = true
 thiserror.workspace = true
 sha2.workspace = true
 hex.workspace = true
-quick-xml = "=0.42.0"
+quick-xml = "=0.43.0"
