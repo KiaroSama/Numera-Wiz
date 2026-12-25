@@ -32,4 +32,4 @@ tokio.workspace = true
 tokio-util.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
-rustix = { version = "=1.1.6", features = ["fs", "process"] }
+rustix = { version = "=1.1.7", features = ["fs", "process"] }
