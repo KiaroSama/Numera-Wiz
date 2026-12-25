@@ -1,0 +1,116 @@
+{
+  "schema_version": 1,
+  "requirement": "R17",
+  "release_tag": "v1.1.1",
+  "source_commit": "c82c4340b96ad2b460ec8d9bad9d9a3c772da509",
+  "executed_at_utc": "2026-12-25T00:39:40Z",
+  "host": {
+    "os": "Windows 11 x64",
+    "gpu_nvidia_smi": "NVIDIA GeForce RTX 4070 Ti, 621.47, 12282 MiB, 8.9",
+    "ui_renderer": "egui Glow (OpenGL Hardware Preferred)"
+  },
+  "artifacts": {
+    "archive": "Numera-Wiz-v1.1.1-windows-x64.zip",
+    "archive_sha256": "04c7415aa2dfdceee3575f3e3ef6e524cc73f353a201fc140a0952e9fd436127",
+    "rsa_sha256_verified": true,
+    "publisher_cert_sha1": "32:C0:EE:18:38:69:75:D7:8F:D4:2C:9D:89:92:DF:F1:1A:72:5B:87",
+    "authenticode_status": "UnknownError",
+    "authenticode_timestamped": true,
+    "notice_files_in_archive": 0,
+    "numera_wiz_exe_sha256": "aef074b612c3fec8fdcd221348dcab1674ba86b520ce951a50936e43cb035d70",
+    "numera_wiz_exe_pe_machine": "0x8664",
+    "numera_wiz_exe_pe_subsystem": 2,
+    "numera_wiz_cli_exe_sha256": "a2843076f146b1389936ba8f255610f43cea682979e74d5130407255d3dcab56",
+    "numera_wiz_cli_exe_pe_machine": "0x8664",
+    "numera_wiz_cli_exe_pe_subsystem": 3,
+    "ffmpeg_exe_sha256": "5d94d0c52ae6b896ad9f029d5213837175912752fe53d65c12ab20b3773d5c60",
+    "ffprobe_exe_sha256": "d98984e63052bae2dba59942d7b69fc7f52cb861ae6ee9d3171f5741c344d47b",
+    "ffmpeg_version": "ffmpeg version n9.1-56-ge31618adba-20261223 Copyright (c) 2000-2026 the FFmpeg developers",
+    "ffprobe_version": "ffprobe version n9.1-56-ge31618adba-20261223 Copyright (c) 2007-2026 the FFmpeg developers",
+    "cli_version": "Numera-Wiz-cli 1.1.1"
+  },
+  "surface_checks": {
+    "cli_command_count": 559,
+    "mcp_native_owner_tool_count": 559,
+    "effects_page_size": 50,
+    "effects_total": 481,
+    "op_auto_scope_verified": true,
+    "op_auto_scope_command": "projects.create",
+    "cli_latency_ms": {
+      "version_cold": 557,
+      "version_warm": 33,
+      "doctor": 963,
+      "commands": 174,
+      "effects_list": 137
+    }
+  },
+  "gpu_probe": {
+    "active_backend": "cuda",
+    "zero_copy_active": true,
+    "cuda_encoders": [
+      "av1_nvenc",
+      "h264_nvenc",
+      "hevc_nvenc"
+    ],
+    "cuda_filters": [
+      "bilateral_cuda",
+      "bwdif_cuda",
+      "chromakey_cuda",
+      "colorspace_cuda",
+      "hwupload_cuda",
+      "overlay_cuda",
+      "pad_cuda",
+      "scale_cuda",
+      "thumbnail_cuda",
+      "transpose_cuda",
+      "yadif_cuda"
+    ]
+  },
+  "gpu_benchmark_60_frames": {
+    "codec": "h264",
+    "frames": 60,
+    "cpu_elapsed_ms": 229,
+    "cpu_fps": 261.79,
+    "gpu_elapsed_ms": 675,
+    "gpu_fps": 88.84,
+    "speedup_factor": 0.34,
+    "note": "NVENC session setup dominates on short 60-frame 720p synthetic clips."
+  },
+  "ffmpeg_nvenc_matrix_1080p60_2s": [
+    {
+      "name": "h264_nvenc",
+      "ok": true,
+      "elapsed_ms": 1085,
+      "bytes": 161522
+    },
+    {
+      "name": "hevc_nvenc",
+      "ok": true,
+      "elapsed_ms": 1125,
+      "bytes": 164357
+    },
+    {
+      "name": "av1_nvenc",
+      "ok": true,
+      "elapsed_ms": 1034,
+      "bytes": 80167
+    }
+  ],
+  "accesskit_desktop_e2e": {
+    "tool": "agent-desktop v1.4.1 (headless)",
+    "console_windows_before": 29,
+    "console_windows_after": 27,
+    "new_console_windows_spawned": 0,
+    "startup_status": "Editing · Timeline · Ready",
+    "startup_fps_chip": "60 fps · 16.7 ms",
+    "tabs_clicked_ok": [
+      "switch:Video Scopes",
+      "switch:Media Browser",
+      "switch:Color Grading",
+      "switch:Audio Clip Mixer"
+    ],
+    "command_palette_workspace_switch": "Color · Program / Scopes · Workspace: Color",
+    "graceful_close_verified": true,
+    "screenshot_note": "OpenGL PrintWindow returned a 9234-byte blank frame during the v1.1.1 headless run while AccessKit state transitions succeeded live; paired Chrome WASM capture (browser-e2e-v1.1.1.json) and v1.1.0 native captures verified full FilmCraft visual rendering."
+  }
+}

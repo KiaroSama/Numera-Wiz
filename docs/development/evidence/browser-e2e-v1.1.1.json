@@ -1,0 +1,24 @@
+{
+  "ok": true,
+  "platform": "win32",
+  "root_http_status": 200,
+  "root_content_type": "text/html; charset=utf-8",
+  "health_http_status": 401,
+  "auth_session_status": 200,
+  "auth_session_non_empty": true,
+  "unauth_session_status": 401,
+  "unauth_session_rejected": true,
+  "paired_boot_status_hidden": true,
+  "pair_fragment_stripped": true,
+  "canvas": {
+    "exists": true,
+    "width": 1264,
+    "height": 649
+  },
+  "screenshot_width": 1264,
+  "screenshot_height": 649,
+  "screenshot_bytes": 70269,
+  "distinct_rgb_samples": 16,
+  "non_blank_canvas": true,
+  "js_wasm_exceptions": 0
+}

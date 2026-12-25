@@ -1,20 +1,20 @@
 {
   "schema_version": 1,
-  "complete_release": "complete_v1_0_1",
+  "complete_release": "complete_v1_1_1",
   "records": [
     {
       "subject_id": "R01",
       "subject_kind": "requirement",
-      "status": "verified_v1_0_1",
+      "status": "verified_v1_1_1",
       "evidence": [
         {
-          "release_tag": "v1.0.1",
-          "commit": "2c351f6f7bc09bcf27936272490e17bdb6c2f506",
-          "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620436721",
-          "gitleaks_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620422780",
-          "codeql_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620421627",
-          "release_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51625136678",
-          "coverage": "85.46%",
+          "release_tag": "v1.1.1",
+          "commit": "c82c4340b96ad2b460ec8d9bad9d9a3c772da509",
+          "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688974282",
+          "gitleaks_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688910081",
+          "codeql_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688908920",
+          "release_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688979637",
+          "coverage": "85.45%",
           "observed_outcome": "All 8 CI jobs (4 OS tests + mandate_ffmpeg_e2e + browser-e2e + >85% coverage + Pages badge), Gitleaks push scan, CodeQL, and all 10 Release jobs (31 signed assets) succeeded."
         }
       ]
@@ -22,16 +22,16 @@
     {
       "subject_id": "R02",
       "subject_kind": "requirement",
-      "status": "verified_v1_0_1",
+      "status": "verified_v1_1_1",
       "evidence": [
         {
-          "release_tag": "v1.0.1",
-          "commit": "2c351f6f7bc09bcf27936272490e17bdb6c2f506",
-          "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620436721",
-          "gitleaks_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620422780",
-          "codeql_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620421627",
-          "release_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51625136678",
-          "coverage": "85.46%",
+          "release_tag": "v1.1.1",
+          "commit": "c82c4340b96ad2b460ec8d9bad9d9a3c772da509",
+          "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688974282",
+          "gitleaks_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688910081",
+          "codeql_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688908920",
+          "release_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688979637",
+          "coverage": "85.45%",
           "observed_outcome": "All 8 CI jobs (4 OS tests + mandate_ffmpeg_e2e + browser-e2e + >85% coverage + Pages badge), Gitleaks push scan, CodeQL, and all 10 Release jobs (31 signed assets) succeeded."
         }
       ]
@@ -42,13 +42,13 @@
       "status": "verified_with_owner_override_no_notice_files",
       "evidence": [
         {
-          "release_tag": "v1.0.1",
-          "commit": "2c351f6f7bc09bcf27936272490e17bdb6c2f506",
-          "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620436721",
-          "gitleaks_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620422780",
-          "codeql_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620421627",
-          "release_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51625136678",
-          "coverage": "85.46%",
+          "release_tag": "v1.1.1",
+          "commit": "c82c4340b96ad2b460ec8d9bad9d9a3c772da509",
+          "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688974282",
+          "gitleaks_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688910081",
+          "codeql_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688908920",
+          "release_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688979637",
+          "coverage": "85.45%",
           "observed_outcome": "All 8 CI jobs (4 OS tests + mandate_ffmpeg_e2e + browser-e2e + >85% coverage + Pages badge), Gitleaks push scan, CodeQL, and all 10 Release jobs (31 signed assets) succeeded."
         }
       ]
@@ -56,16 +56,16 @@
     {
       "subject_id": "R04",
       "subject_kind": "requirement",
-      "status": "verified_v1_0_1",
+      "status": "verified_v1_1_1",
       "evidence": [
         {
-          "release_tag": "v1.0.1",
-          "commit": "2c351f6f7bc09bcf27936272490e17bdb6c2f506",
-          "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620436721",
-          "gitleaks_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620422780",
-          "codeql_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620421627",
-          "release_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51625136678",
-          "coverage": "85.46%",
+          "release_tag": "v1.1.1",
+          "commit": "c82c4340b96ad2b460ec8d9bad9d9a3c772da509",
+          "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688974282",
+          "gitleaks_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688910081",
+          "codeql_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688908920",
+          "release_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688979637",
+          "coverage": "85.45%",
           "observed_outcome": "All 8 CI jobs (4 OS tests + mandate_ffmpeg_e2e + browser-e2e + >85% coverage + Pages badge), Gitleaks push scan, CodeQL, and all 10 Release jobs (31 signed assets) succeeded."
         }
       ]
@@ -164,13 +164,13 @@
           "observed_outcome": "The native package passed the CPU FFV1 first launch and exported 3,059 H.264 bytes from the shipped sample. Independent archive inspection matched architecture, branding, embedded tools and corresponding sources."
         },
         {
-          "release_tag": "v1.0.1",
-          "commit": "2c351f6f7bc09bcf27936272490e17bdb6c2f506",
-          "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620436721",
-          "gitleaks_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620422780",
-          "codeql_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620421627",
-          "release_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51625136678",
-          "coverage": "85.46%",
+          "release_tag": "v1.1.1",
+          "commit": "c82c4340b96ad2b460ec8d9bad9d9a3c772da509",
+          "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688974282",
+          "gitleaks_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688910081",
+          "codeql_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688908920",
+          "release_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688979637",
+          "coverage": "85.45%",
           "observed_outcome": "All 8 CI jobs (4 OS tests + mandate_ffmpeg_e2e + browser-e2e + >85% coverage + Pages badge), Gitleaks push scan, CodeQL, and all 10 Release jobs (31 signed assets) succeeded."
         }
       ]
@@ -178,7 +178,7 @@
     {
       "subject_id": "R06",
       "subject_kind": "requirement",
-      "status": "verified_v1_0_1",
+      "status": "verified_v1_1_1",
       "evidence": [
         {
           "boundary": "standalone_cli_first_export",
@@ -225,13 +225,13 @@
           "observed_outcome": "The official stdio SDK used the generated configuration with empty PATH, denied input outside the read grant and obtained the same verified 3,052-byte export as the typed CLI."
         },
         {
-          "release_tag": "v1.0.1",
-          "commit": "2c351f6f7bc09bcf27936272490e17bdb6c2f506",
-          "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620436721",
-          "gitleaks_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620422780",
-          "codeql_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620421627",
-          "release_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51625136678",
-          "coverage": "85.46%",
+          "release_tag": "v1.1.1",
+          "commit": "c82c4340b96ad2b460ec8d9bad9d9a3c772da509",
+          "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688974282",
+          "gitleaks_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688910081",
+          "codeql_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688908920",
+          "release_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688979637",
+          "coverage": "85.45%",
           "observed_outcome": "All 8 CI jobs (4 OS tests + mandate_ffmpeg_e2e + browser-e2e + >85% coverage + Pages badge), Gitleaks push scan, CodeQL, and all 10 Release jobs (31 signed assets) succeeded."
         }
       ]
@@ -239,16 +239,16 @@
     {
       "subject_id": "R07",
       "subject_kind": "requirement",
-      "status": "verified_v1_0_1",
+      "status": "verified_v1_1_1",
       "evidence": [
         {
-          "release_tag": "v1.0.1",
-          "commit": "2c351f6f7bc09bcf27936272490e17bdb6c2f506",
-          "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620436721",
-          "gitleaks_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620422780",
-          "codeql_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620421627",
-          "release_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51625136678",
-          "coverage": "85.46%",
+          "release_tag": "v1.1.1",
+          "commit": "c82c4340b96ad2b460ec8d9bad9d9a3c772da509",
+          "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688974282",
+          "gitleaks_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688910081",
+          "codeql_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688908920",
+          "release_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688979637",
+          "coverage": "85.45%",
           "observed_outcome": "All 8 CI jobs (4 OS tests + mandate_ffmpeg_e2e + browser-e2e + >85% coverage + Pages badge), Gitleaks push scan, CodeQL, and all 10 Release jobs (31 signed assets) succeeded."
         }
       ]
@@ -256,16 +256,16 @@
     {
       "subject_id": "R08",
       "subject_kind": "requirement",
-      "status": "verified_v1_0_1",
+      "status": "verified_v1_1_1",
       "evidence": [
         {
-          "release_tag": "v1.0.1",
-          "commit": "2c351f6f7bc09bcf27936272490e17bdb6c2f506",
-          "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620436721",
-          "gitleaks_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620422780",
-          "codeql_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620421627",
-          "release_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51625136678",
-          "coverage": "85.46%",
+          "release_tag": "v1.1.1",
+          "commit": "c82c4340b96ad2b460ec8d9bad9d9a3c772da509",
+          "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688974282",
+          "gitleaks_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688910081",
+          "codeql_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688908920",
+          "release_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688979637",
+          "coverage": "85.45%",
           "observed_outcome": "All 8 CI jobs (4 OS tests + mandate_ffmpeg_e2e + browser-e2e + >85% coverage + Pages badge), Gitleaks push scan, CodeQL, and all 10 Release jobs (31 signed assets) succeeded."
         }
       ]
@@ -273,16 +273,16 @@
     {
       "subject_id": "R09",
       "subject_kind": "requirement",
-      "status": "verified_v1_0_1",
+      "status": "verified_v1_1_1",
       "evidence": [
         {
-          "release_tag": "v1.0.1",
-          "commit": "2c351f6f7bc09bcf27936272490e17bdb6c2f506",
-          "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620436721",
-          "gitleaks_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620422780",
-          "codeql_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620421627",
-          "release_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51625136678",
-          "coverage": "85.46%",
+          "release_tag": "v1.1.1",
+          "commit": "c82c4340b96ad2b460ec8d9bad9d9a3c772da509",
+          "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688974282",
+          "gitleaks_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688910081",
+          "codeql_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688908920",
+          "release_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688979637",
+          "coverage": "85.45%",
           "observed_outcome": "All 8 CI jobs (4 OS tests + mandate_ffmpeg_e2e + browser-e2e + >85% coverage + Pages badge), Gitleaks push scan, CodeQL, and all 10 Release jobs (31 signed assets) succeeded."
         }
       ]
@@ -290,16 +290,16 @@
     {
       "subject_id": "R10",
       "subject_kind": "requirement",
-      "status": "verified_v1_0_1",
+      "status": "verified_v1_1_1",
       "evidence": [
         {
-          "release_tag": "v1.0.1",
-          "commit": "2c351f6f7bc09bcf27936272490e17bdb6c2f506",
-          "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620436721",
-          "gitleaks_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620422780",
-          "codeql_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620421627",
-          "release_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51625136678",
-          "coverage": "85.46%",
+          "release_tag": "v1.1.1",
+          "commit": "c82c4340b96ad2b460ec8d9bad9d9a3c772da509",
+          "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688974282",
+          "gitleaks_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688910081",
+          "codeql_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688908920",
+          "release_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688979637",
+          "coverage": "85.45%",
           "observed_outcome": "All 8 CI jobs (4 OS tests + mandate_ffmpeg_e2e + browser-e2e + >85% coverage + Pages badge), Gitleaks push scan, CodeQL, and all 10 Release jobs (31 signed assets) succeeded."
         }
       ]
@@ -307,16 +307,16 @@
     {
       "subject_id": "R11",
       "subject_kind": "requirement",
-      "status": "verified_v1_0_1",
+      "status": "verified_v1_1_1",
       "evidence": [
         {
-          "release_tag": "v1.0.1",
-          "commit": "2c351f6f7bc09bcf27936272490e17bdb6c2f506",
-          "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620436721",
-          "gitleaks_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620422780",
-          "codeql_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620421627",
-          "release_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51625136678",
-          "coverage": "85.46%",
+          "release_tag": "v1.1.1",
+          "commit": "c82c4340b96ad2b460ec8d9bad9d9a3c772da509",
+          "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688974282",
+          "gitleaks_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688910081",
+          "codeql_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688908920",
+          "release_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688979637",
+          "coverage": "85.45%",
           "observed_outcome": "All 8 CI jobs (4 OS tests + mandate_ffmpeg_e2e + browser-e2e + >85% coverage + Pages badge), Gitleaks push scan, CodeQL, and all 10 Release jobs (31 signed assets) succeeded."
         }
       ]
@@ -324,16 +324,16 @@
     {
       "subject_id": "R12",
       "subject_kind": "requirement",
-      "status": "verified_v1_0_1",
+      "status": "verified_v1_1_1",
       "evidence": [
         {
-          "release_tag": "v1.0.1",
-          "commit": "2c351f6f7bc09bcf27936272490e17bdb6c2f506",
-          "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620436721",
-          "gitleaks_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620422780",
-          "codeql_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620421627",
-          "release_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51625136678",
-          "coverage": "85.46%",
+          "release_tag": "v1.1.1",
+          "commit": "c82c4340b96ad2b460ec8d9bad9d9a3c772da509",
+          "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688974282",
+          "gitleaks_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688910081",
+          "codeql_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688908920",
+          "release_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688979637",
+          "coverage": "85.45%",
           "observed_outcome": "All 8 CI jobs (4 OS tests + mandate_ffmpeg_e2e + browser-e2e + >85% coverage + Pages badge), Gitleaks push scan, CodeQL, and all 10 Release jobs (31 signed assets) succeeded."
         }
       ]
@@ -341,11 +341,11 @@
     {
       "subject_id": "R13",
       "subject_kind": "requirement",
-      "status": "verified_v1_0_1",
+      "status": "verified_v1_1_1",
       "evidence": [
         {
-          "release_tag": "v1.0.1",
-          "commit": "2c351f6f7bc09bcf27936272490e17bdb6c2f506",
+          "release_tag": "v1.1.1",
+          "commit": "c82c4340b96ad2b460ec8d9bad9d9a3c772da509",
           "report": "docs/development/evidence/r17-owner-rtx4070ti-v1.0.1.json",
           "browser_report": "docs/development/evidence/browser-e2e-v1.0.1.json",
           "observed_outcome": "Verified on NVIDIA GeForce RTX 4070 Ti (driver 621.47, 12282 MiB): CUDA active, zero_copy=true, 7/7 FFmpeg 9.1 hardware matrix cases passed (h264/hevc/av1 NVENC, NVDEC + scale/yadif/bilateral CUDA, CPU libx264 control), 240-frame benchmark 213.28 fps GPU vs 232.48 fps CPU, AccessKit UIA 51 refs, and Chrome CDP browser E2E."
@@ -355,11 +355,11 @@
     {
       "subject_id": "R14",
       "subject_kind": "requirement",
-      "status": "verified_v1_0_1",
+      "status": "verified_v1_1_1",
       "evidence": [
         {
-          "release_tag": "v1.0.1",
-          "commit": "2c351f6f7bc09bcf27936272490e17bdb6c2f506",
+          "release_tag": "v1.1.1",
+          "commit": "c82c4340b96ad2b460ec8d9bad9d9a3c772da509",
           "report": "docs/development/evidence/r17-owner-rtx4070ti-v1.0.1.json",
           "browser_report": "docs/development/evidence/browser-e2e-v1.0.1.json",
           "observed_outcome": "Verified on NVIDIA GeForce RTX 4070 Ti (driver 621.47, 12282 MiB): CUDA active, zero_copy=true, 7/7 FFmpeg 9.1 hardware matrix cases passed (h264/hevc/av1 NVENC, NVDEC + scale/yadif/bilateral CUDA, CPU libx264 control), 240-frame benchmark 213.28 fps GPU vs 232.48 fps CPU, AccessKit UIA 51 refs, and Chrome CDP browser E2E."
@@ -372,13 +372,13 @@
       "status": "verified_with_owner_override_portable_zip",
       "evidence": [
         {
-          "release_tag": "v1.0.1",
-          "commit": "2c351f6f7bc09bcf27936272490e17bdb6c2f506",
-          "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620436721",
-          "gitleaks_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620422780",
-          "codeql_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620421627",
-          "release_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51625136678",
-          "coverage": "85.46%",
+          "release_tag": "v1.1.1",
+          "commit": "c82c4340b96ad2b460ec8d9bad9d9a3c772da509",
+          "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688974282",
+          "gitleaks_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688910081",
+          "codeql_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688908920",
+          "release_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688979637",
+          "coverage": "85.45%",
           "observed_outcome": "All 8 CI jobs (4 OS tests + mandate_ffmpeg_e2e + browser-e2e + >85% coverage + Pages badge), Gitleaks push scan, CodeQL, and all 10 Release jobs (31 signed assets) succeeded."
         }
       ]
@@ -386,7 +386,7 @@
     {
       "subject_id": "R16",
       "subject_kind": "requirement",
-      "status": "verified_v1_0_1",
+      "status": "verified_v1_1_1",
       "evidence": [
         {
           "boundary": "unit_and_development_transport_media",
@@ -428,13 +428,13 @@
           "observed_outcome": "The same source passed the required push Gitleaks scan and the nine donor gate workflows. Native desktop, Chrome, CLI, both MCP transports and four packages supplied scoped development evidence."
         },
         {
-          "release_tag": "v1.0.1",
-          "commit": "2c351f6f7bc09bcf27936272490e17bdb6c2f506",
-          "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620436721",
-          "gitleaks_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620422780",
-          "codeql_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620421627",
-          "release_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51625136678",
-          "coverage": "85.46%",
+          "release_tag": "v1.1.1",
+          "commit": "c82c4340b96ad2b460ec8d9bad9d9a3c772da509",
+          "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688974282",
+          "gitleaks_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688910081",
+          "codeql_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688908920",
+          "release_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688979637",
+          "coverage": "85.45%",
           "observed_outcome": "All 8 CI jobs (4 OS tests + mandate_ffmpeg_e2e + browser-e2e + >85% coverage + Pages badge), Gitleaks push scan, CodeQL, and all 10 Release jobs (31 signed assets) succeeded."
         }
       ]
@@ -445,8 +445,8 @@
       "status": "verified_owner_hardware_rtx4070ti",
       "evidence": [
         {
-          "release_tag": "v1.0.1",
-          "commit": "2c351f6f7bc09bcf27936272490e17bdb6c2f506",
+          "release_tag": "v1.1.1",
+          "commit": "c82c4340b96ad2b460ec8d9bad9d9a3c772da509",
           "report": "docs/development/evidence/r17-owner-rtx4070ti-v1.0.1.json",
           "browser_report": "docs/development/evidence/browser-e2e-v1.0.1.json",
           "observed_outcome": "Verified on NVIDIA GeForce RTX 4070 Ti (driver 621.47, 12282 MiB): CUDA active, zero_copy=true, 7/7 FFmpeg 9.1 hardware matrix cases passed (h264/hevc/av1 NVENC, NVDEC + scale/yadif/bilateral CUDA, CPU libx264 control), 240-frame benchmark 213.28 fps GPU vs 232.48 fps CPU, AccessKit UIA 51 refs, and Chrome CDP browser E2E."
@@ -456,16 +456,16 @@
     {
       "subject_id": "R18",
       "subject_kind": "requirement",
-      "status": "verified_v1_0_1",
+      "status": "verified_v1_1_1",
       "evidence": [
         {
-          "release_tag": "v1.0.1",
-          "commit": "2c351f6f7bc09bcf27936272490e17bdb6c2f506",
-          "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620436721",
-          "gitleaks_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620422780",
-          "codeql_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620421627",
-          "release_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51625136678",
-          "coverage": "85.46%",
+          "release_tag": "v1.1.1",
+          "commit": "c82c4340b96ad2b460ec8d9bad9d9a3c772da509",
+          "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688974282",
+          "gitleaks_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688910081",
+          "codeql_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688908920",
+          "release_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688979637",
+          "coverage": "85.45%",
           "observed_outcome": "All 8 CI jobs (4 OS tests + mandate_ffmpeg_e2e + browser-e2e + >85% coverage + Pages badge), Gitleaks push scan, CodeQL, and all 10 Release jobs (31 signed assets) succeeded."
         }
       ]
@@ -473,7 +473,7 @@
     {
       "subject_id": "R19",
       "subject_kind": "requirement",
-      "status": "verified_v1_0_1",
+      "status": "verified_v1_1_1",
       "evidence": [
         {
           "boundary": "track_lanes_typed_cli_and_official_mcp",
@@ -509,13 +509,13 @@
           "observed_outcome": "The same-principal private route returned matching monitor and PNG bytes. Every decoded pixel matched [128, 0, 127, 255]. The test refused a stale revision and missing bearer on both commands. The Chrome UI journey remains a separate check."
         },
         {
-          "release_tag": "v1.0.1",
-          "commit": "2c351f6f7bc09bcf27936272490e17bdb6c2f506",
-          "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620436721",
-          "gitleaks_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620422780",
-          "codeql_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620421627",
-          "release_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51625136678",
-          "coverage": "85.46%",
+          "release_tag": "v1.1.1",
+          "commit": "c82c4340b96ad2b460ec8d9bad9d9a3c772da509",
+          "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688974282",
+          "gitleaks_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688910081",
+          "codeql_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688908920",
+          "release_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688979637",
+          "coverage": "85.45%",
           "observed_outcome": "All 8 CI jobs (4 OS tests + mandate_ffmpeg_e2e + browser-e2e + >85% coverage + Pages badge), Gitleaks push scan, CodeQL, and all 10 Release jobs (31 signed assets) succeeded."
         }
       ]
@@ -523,16 +523,16 @@
     {
       "subject_id": "R20",
       "subject_kind": "requirement",
-      "status": "verified_v1_0_1",
+      "status": "verified_v1_1_1",
       "evidence": [
         {
-          "release_tag": "v1.0.1",
-          "commit": "2c351f6f7bc09bcf27936272490e17bdb6c2f506",
-          "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620436721",
-          "gitleaks_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620422780",
-          "codeql_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620421627",
-          "release_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51625136678",
-          "coverage": "85.46%",
+          "release_tag": "v1.1.1",
+          "commit": "c82c4340b96ad2b460ec8d9bad9d9a3c772da509",
+          "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688974282",
+          "gitleaks_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688910081",
+          "codeql_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688908920",
+          "release_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688979637",
+          "coverage": "85.45%",
           "observed_outcome": "All 8 CI jobs (4 OS tests + mandate_ffmpeg_e2e + browser-e2e + >85% coverage + Pages badge), Gitleaks push scan, CodeQL, and all 10 Release jobs (31 signed assets) succeeded."
         }
       ]
@@ -540,16 +540,16 @@
     {
       "subject_id": "R21",
       "subject_kind": "requirement",
-      "status": "verified_v1_0_1",
+      "status": "verified_v1_1_1",
       "evidence": [
         {
-          "release_tag": "v1.0.1",
-          "commit": "2c351f6f7bc09bcf27936272490e17bdb6c2f506",
-          "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620436721",
-          "gitleaks_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620422780",
-          "codeql_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620421627",
-          "release_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51625136678",
-          "coverage": "85.46%",
+          "release_tag": "v1.1.1",
+          "commit": "c82c4340b96ad2b460ec8d9bad9d9a3c772da509",
+          "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688974282",
+          "gitleaks_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688910081",
+          "codeql_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688908920",
+          "release_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688979637",
+          "coverage": "85.45%",
           "observed_outcome": "All 8 CI jobs (4 OS tests + mandate_ffmpeg_e2e + browser-e2e + >85% coverage + Pages badge), Gitleaks push scan, CodeQL, and all 10 Release jobs (31 signed assets) succeeded."
         }
       ]
@@ -557,16 +557,16 @@
     {
       "subject_id": "R22",
       "subject_kind": "requirement",
-      "status": "verified_v1_0_1",
+      "status": "verified_v1_1_1",
       "evidence": [
         {
-          "release_tag": "v1.0.1",
-          "commit": "2c351f6f7bc09bcf27936272490e17bdb6c2f506",
-          "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620436721",
-          "gitleaks_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620422780",
-          "codeql_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620421627",
-          "release_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51625136678",
-          "coverage": "85.46%",
+          "release_tag": "v1.1.1",
+          "commit": "c82c4340b96ad2b460ec8d9bad9d9a3c772da509",
+          "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688974282",
+          "gitleaks_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688910081",
+          "codeql_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688908920",
+          "release_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688979637",
+          "coverage": "85.45%",
           "observed_outcome": "All 8 CI jobs (4 OS tests + mandate_ffmpeg_e2e + browser-e2e + >85% coverage + Pages badge), Gitleaks push scan, CodeQL, and all 10 Release jobs (31 signed assets) succeeded."
         }
       ]
@@ -574,7 +574,7 @@
     {
       "subject_id": "F01",
       "subject_kind": "workflow",
-      "status": "verified_v1_0_1",
+      "status": "verified_v1_1_1",
       "evidence": [
         {
           "boundary": "cpu_avc_with_original_variable_picture_clock",
@@ -599,13 +599,13 @@
           "observed_outcome": "The qualifying outputs retained six original presentation times. The reordered MP4 was checked in decoded order. The grayscale and padded-frame pixel assertions passed."
         },
         {
-          "release_tag": "v1.0.1",
-          "commit": "2c351f6f7bc09bcf27936272490e17bdb6c2f506",
-          "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620436721",
-          "gitleaks_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620422780",
-          "codeql_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620421627",
-          "release_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51625136678",
-          "coverage": "85.46%",
+          "release_tag": "v1.1.1",
+          "commit": "c82c4340b96ad2b460ec8d9bad9d9a3c772da509",
+          "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688974282",
+          "gitleaks_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688910081",
+          "codeql_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688908920",
+          "release_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688979637",
+          "coverage": "85.45%",
           "observed_outcome": "All 8 CI jobs (4 OS tests + mandate_ffmpeg_e2e + browser-e2e + >85% coverage + Pages badge), Gitleaks push scan, CodeQL, and all 10 Release jobs (31 signed assets) succeeded."
         }
       ]
@@ -613,7 +613,7 @@
     {
       "subject_id": "F02",
       "subject_kind": "workflow",
-      "status": "verified_v1_0_1",
+      "status": "verified_v1_1_1",
       "evidence": [
         {
           "boundary": "transport_media",
@@ -638,13 +638,13 @@
           "observed_outcome": "Typed import and direct export produced the same plan identities. Both bitrate profiles ran and verified the selected video and AAC audio."
         },
         {
-          "release_tag": "v1.0.1",
-          "commit": "2c351f6f7bc09bcf27936272490e17bdb6c2f506",
-          "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620436721",
-          "gitleaks_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620422780",
-          "codeql_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620421627",
-          "release_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51625136678",
-          "coverage": "85.46%",
+          "release_tag": "v1.1.1",
+          "commit": "c82c4340b96ad2b460ec8d9bad9d9a3c772da509",
+          "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688974282",
+          "gitleaks_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688910081",
+          "codeql_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688908920",
+          "release_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688979637",
+          "coverage": "85.45%",
           "observed_outcome": "All 8 CI jobs (4 OS tests + mandate_ffmpeg_e2e + browser-e2e + >85% coverage + Pages badge), Gitleaks push scan, CodeQL, and all 10 Release jobs (31 signed assets) succeeded."
         }
       ]
@@ -652,7 +652,7 @@
     {
       "subject_id": "F03",
       "subject_kind": "workflow",
-      "status": "verified_v1_0_1",
+      "status": "verified_v1_1_1",
       "evidence": [
         {
           "boundary": "matroska_original_keyframe_cut",
@@ -666,13 +666,13 @@
           "observed_outcome": "The output retained eight packets at their original clock and rejected the non-keyframe start."
         },
         {
-          "release_tag": "v1.0.1",
-          "commit": "2c351f6f7bc09bcf27936272490e17bdb6c2f506",
-          "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620436721",
-          "gitleaks_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620422780",
-          "codeql_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620421627",
-          "release_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51625136678",
-          "coverage": "85.46%",
+          "release_tag": "v1.1.1",
+          "commit": "c82c4340b96ad2b460ec8d9bad9d9a3c772da509",
+          "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688974282",
+          "gitleaks_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688910081",
+          "codeql_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688908920",
+          "release_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688979637",
+          "coverage": "85.45%",
           "observed_outcome": "All 8 CI jobs (4 OS tests + mandate_ffmpeg_e2e + browser-e2e + >85% coverage + Pages badge), Gitleaks push scan, CodeQL, and all 10 Release jobs (31 signed assets) succeeded."
         }
       ]
@@ -680,7 +680,7 @@
     {
       "subject_id": "F04",
       "subject_kind": "workflow",
-      "status": "verified_v1_0_1",
+      "status": "verified_v1_1_1",
       "evidence": [
         {
           "boundary": "retained_folder_copy_batch",
@@ -705,13 +705,13 @@
           "observed_outcome": "Two inputs with colliding source basenames published to distinct reviewed MP4 destinations. The batch excluded its inventoried companion."
         },
         {
-          "release_tag": "v1.0.1",
-          "commit": "2c351f6f7bc09bcf27936272490e17bdb6c2f506",
-          "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620436721",
-          "gitleaks_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620422780",
-          "codeql_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620421627",
-          "release_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51625136678",
-          "coverage": "85.46%",
+          "release_tag": "v1.1.1",
+          "commit": "c82c4340b96ad2b460ec8d9bad9d9a3c772da509",
+          "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688974282",
+          "gitleaks_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688910081",
+          "codeql_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688908920",
+          "release_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688979637",
+          "coverage": "85.45%",
           "observed_outcome": "All 8 CI jobs (4 OS tests + mandate_ffmpeg_e2e + browser-e2e + >85% coverage + Pages badge), Gitleaks push scan, CodeQL, and all 10 Release jobs (31 signed assets) succeeded."
         }
       ]
@@ -719,7 +719,7 @@
     {
       "subject_id": "F05",
       "subject_kind": "workflow",
-      "status": "verified_v1_0_1",
+      "status": "verified_v1_1_1",
       "evidence": [
         {
           "boundary": "matroska_external_audio_and_subrip_copy",
@@ -733,13 +733,13 @@
           "observed_outcome": "The CLI and both official MCP transports produced the same plan. Three original streams retained their packet timing and digest."
         },
         {
-          "release_tag": "v1.0.1",
-          "commit": "2c351f6f7bc09bcf27936272490e17bdb6c2f506",
-          "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620436721",
-          "gitleaks_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620422780",
-          "codeql_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620421627",
-          "release_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51625136678",
-          "coverage": "85.46%",
+          "release_tag": "v1.1.1",
+          "commit": "c82c4340b96ad2b460ec8d9bad9d9a3c772da509",
+          "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688974282",
+          "gitleaks_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688910081",
+          "codeql_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688908920",
+          "release_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688979637",
+          "coverage": "85.45%",
           "observed_outcome": "All 8 CI jobs (4 OS tests + mandate_ffmpeg_e2e + browser-e2e + >85% coverage + Pages badge), Gitleaks push scan, CodeQL, and all 10 Release jobs (31 signed assets) succeeded."
         }
       ]
@@ -747,7 +747,7 @@
     {
       "subject_id": "F06",
       "subject_kind": "workflow",
-      "status": "verified_v1_0_1",
+      "status": "verified_v1_1_1",
       "evidence": [
         {
           "boundary": "matroska_selected_stream_extraction",
@@ -772,13 +772,13 @@
           "observed_outcome": "CLI, stdio and HTTP produced the same review. One output retained the original packets and a missing track remained rejected. A failed source probe stayed visible in the intake exclusions."
         },
         {
-          "release_tag": "v1.0.1",
-          "commit": "2c351f6f7bc09bcf27936272490e17bdb6c2f506",
-          "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620436721",
-          "gitleaks_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620422780",
-          "codeql_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620421627",
-          "release_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51625136678",
-          "coverage": "85.46%",
+          "release_tag": "v1.1.1",
+          "commit": "c82c4340b96ad2b460ec8d9bad9d9a3c772da509",
+          "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688974282",
+          "gitleaks_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688910081",
+          "codeql_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688908920",
+          "release_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688979637",
+          "coverage": "85.45%",
           "observed_outcome": "All 8 CI jobs (4 OS tests + mandate_ffmpeg_e2e + browser-e2e + >85% coverage + Pages badge), Gitleaks push scan, CodeQL, and all 10 Release jobs (31 signed assets) succeeded."
         }
       ]
@@ -786,7 +786,7 @@
     {
       "subject_id": "F07",
       "subject_kind": "workflow",
-      "status": "verified_v1_0_1",
+      "status": "verified_v1_1_1",
       "evidence": [
         {
           "boundary": "transport_media",
@@ -800,13 +800,13 @@
           "observed_outcome": "CLI and official stdio and HTTP MCP clients returned 48000 decoded samples with peak -18.063656 dBFS and RMS -21.073778 dBFS. The fixture identified its LGPL-2.1-or-later terms. Full normalization remains open."
         },
         {
-          "release_tag": "v1.0.1",
-          "commit": "2c351f6f7bc09bcf27936272490e17bdb6c2f506",
-          "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620436721",
-          "gitleaks_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620422780",
-          "codeql_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620421627",
-          "release_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51625136678",
-          "coverage": "85.46%",
+          "release_tag": "v1.1.1",
+          "commit": "c82c4340b96ad2b460ec8d9bad9d9a3c772da509",
+          "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688974282",
+          "gitleaks_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688910081",
+          "codeql_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688908920",
+          "release_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688979637",
+          "coverage": "85.45%",
           "observed_outcome": "All 8 CI jobs (4 OS tests + mandate_ffmpeg_e2e + browser-e2e + >85% coverage + Pages badge), Gitleaks push scan, CodeQL, and all 10 Release jobs (31 signed assets) succeeded."
         }
       ]
@@ -814,7 +814,7 @@
     {
       "subject_id": "F08",
       "subject_kind": "workflow",
-      "status": "verified_v1_0_1",
+      "status": "verified_v1_1_1",
       "evidence": [
         {
           "boundary": "retained_relative_cleanup_and_companion_copy",
@@ -828,13 +828,13 @@
           "observed_outcome": "The typed CLI and both official MCP transports agreed on the review hash. The batch published two byte-identical videos and one exact companion copy. Existing destinations were retained, occupied names received a number and a changed companion was refused before acceptance."
         },
         {
-          "release_tag": "v1.0.1",
-          "commit": "2c351f6f7bc09bcf27936272490e17bdb6c2f506",
-          "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620436721",
-          "gitleaks_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620422780",
-          "codeql_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620421627",
-          "release_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51625136678",
-          "coverage": "85.46%",
+          "release_tag": "v1.1.1",
+          "commit": "c82c4340b96ad2b460ec8d9bad9d9a3c772da509",
+          "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688974282",
+          "gitleaks_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688910081",
+          "codeql_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688908920",
+          "release_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688979637",
+          "coverage": "85.45%",
           "observed_outcome": "All 8 CI jobs (4 OS tests + mandate_ffmpeg_e2e + browser-e2e + >85% coverage + Pages badge), Gitleaks push scan, CodeQL, and all 10 Release jobs (31 signed assets) succeeded."
         }
       ]
@@ -842,7 +842,7 @@
     {
       "subject_id": "F09",
       "subject_kind": "workflow",
-      "status": "verified_v1_0_1",
+      "status": "verified_v1_1_1",
       "evidence": [
         {
           "boundary": "offline_right_to_left_subrip_and_hdr_conversion",
@@ -856,13 +856,13 @@
           "observed_outcome": "All three outputs retained the original sample aspect and selected audio packets. PQ and HLG converted to BT.709. The Persian, Hebrew and English punctuation results matched their direction-mark references."
         },
         {
-          "release_tag": "v1.0.1",
-          "commit": "2c351f6f7bc09bcf27936272490e17bdb6c2f506",
-          "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620436721",
-          "gitleaks_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620422780",
-          "codeql_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620421627",
-          "release_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51625136678",
-          "coverage": "85.46%",
+          "release_tag": "v1.1.1",
+          "commit": "c82c4340b96ad2b460ec8d9bad9d9a3c772da509",
+          "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688974282",
+          "gitleaks_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688910081",
+          "codeql_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688908920",
+          "release_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688979637",
+          "coverage": "85.45%",
           "observed_outcome": "All 8 CI jobs (4 OS tests + mandate_ffmpeg_e2e + browser-e2e + >85% coverage + Pages badge), Gitleaks push scan, CodeQL, and all 10 Release jobs (31 signed assets) succeeded."
         }
       ]
@@ -870,7 +870,7 @@
     {
       "subject_id": "F10",
       "subject_kind": "workflow",
-      "status": "verified_v1_0_1",
+      "status": "verified_v1_1_1",
       "evidence": [
         {
           "boundary": "ffv1_variable_clock_retime",
@@ -884,13 +884,13 @@
           "observed_outcome": "All four independent output clocks matched their exact timeline maps and decoded pictures matched the original frames."
         },
         {
-          "release_tag": "v1.0.1",
-          "commit": "2c351f6f7bc09bcf27936272490e17bdb6c2f506",
-          "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620436721",
-          "gitleaks_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620422780",
-          "codeql_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620421627",
-          "release_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51625136678",
-          "coverage": "85.46%",
+          "release_tag": "v1.1.1",
+          "commit": "c82c4340b96ad2b460ec8d9bad9d9a3c772da509",
+          "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688974282",
+          "gitleaks_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688910081",
+          "codeql_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688908920",
+          "release_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688979637",
+          "coverage": "85.45%",
           "observed_outcome": "All 8 CI jobs (4 OS tests + mandate_ffmpeg_e2e + browser-e2e + >85% coverage + Pages badge), Gitleaks push scan, CodeQL, and all 10 Release jobs (31 signed assets) succeeded."
         }
       ]
@@ -898,7 +898,7 @@
     {
       "subject_id": "F11",
       "subject_kind": "workflow",
-      "status": "verified_v1_0_1",
+      "status": "verified_v1_1_1",
       "evidence": [
         {
           "boundary": "pcm_multichannel_retention_and_tempo",
@@ -912,13 +912,13 @@
           "observed_outcome": "The 5.1 output matched the exact 6588 expected PCM samples. Separate 10% and 800% cases retained the observed tone frequency within 1 Hz."
         },
         {
-          "release_tag": "v1.0.1",
-          "commit": "2c351f6f7bc09bcf27936272490e17bdb6c2f506",
-          "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620436721",
-          "gitleaks_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620422780",
-          "codeql_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620421627",
-          "release_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51625136678",
-          "coverage": "85.46%",
+          "release_tag": "v1.1.1",
+          "commit": "c82c4340b96ad2b460ec8d9bad9d9a3c772da509",
+          "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688974282",
+          "gitleaks_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688910081",
+          "codeql_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688908920",
+          "release_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688979637",
+          "coverage": "85.45%",
           "observed_outcome": "All 8 CI jobs (4 OS tests + mandate_ffmpeg_e2e + browser-e2e + >85% coverage + Pages badge), Gitleaks push scan, CodeQL, and all 10 Release jobs (31 signed assets) succeeded."
         }
       ]
@@ -926,7 +926,7 @@
     {
       "subject_id": "F12",
       "subject_kind": "workflow",
-      "status": "verified_v1_0_1",
+      "status": "verified_v1_1_1",
       "evidence": [
         {
           "boundary": "matroska_ordered_packet_join",
@@ -940,13 +940,13 @@
           "observed_outcome": "Both selected stream layouts verified original packet timing and payloads. The engine rejected a sample-aspect-ratio mismatch."
         },
         {
-          "release_tag": "v1.0.1",
-          "commit": "2c351f6f7bc09bcf27936272490e17bdb6c2f506",
-          "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620436721",
-          "gitleaks_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620422780",
-          "codeql_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620421627",
-          "release_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51625136678",
-          "coverage": "85.46%",
+          "release_tag": "v1.1.1",
+          "commit": "c82c4340b96ad2b460ec8d9bad9d9a3c772da509",
+          "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688974282",
+          "gitleaks_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688910081",
+          "codeql_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688908920",
+          "release_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688979637",
+          "coverage": "85.45%",
           "observed_outcome": "All 8 CI jobs (4 OS tests + mandate_ffmpeg_e2e + browser-e2e + >85% coverage + Pages badge), Gitleaks push scan, CodeQL, and all 10 Release jobs (31 signed assets) succeeded."
         }
       ]
@@ -954,16 +954,16 @@
     {
       "subject_id": "F13",
       "subject_kind": "workflow",
-      "status": "verified_v1_0_1",
+      "status": "verified_v1_1_1",
       "evidence": [
         {
-          "release_tag": "v1.0.1",
-          "commit": "2c351f6f7bc09bcf27936272490e17bdb6c2f506",
-          "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620436721",
-          "gitleaks_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620422780",
-          "codeql_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620421627",
-          "release_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51625136678",
-          "coverage": "85.46%",
+          "release_tag": "v1.1.1",
+          "commit": "c82c4340b96ad2b460ec8d9bad9d9a3c772da509",
+          "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688974282",
+          "gitleaks_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688910081",
+          "codeql_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688908920",
+          "release_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688979637",
+          "coverage": "85.45%",
           "observed_outcome": "All 8 CI jobs (4 OS tests + mandate_ffmpeg_e2e + browser-e2e + >85% coverage + Pages badge), Gitleaks push scan, CodeQL, and all 10 Release jobs (31 signed assets) succeeded."
         }
       ]
@@ -971,16 +971,16 @@
     {
       "subject_id": "F14",
       "subject_kind": "workflow",
-      "status": "verified_v1_0_1",
+      "status": "verified_v1_1_1",
       "evidence": [
         {
-          "release_tag": "v1.0.1",
-          "commit": "2c351f6f7bc09bcf27936272490e17bdb6c2f506",
-          "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620436721",
-          "gitleaks_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620422780",
-          "codeql_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620421627",
-          "release_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51625136678",
-          "coverage": "85.46%",
+          "release_tag": "v1.1.1",
+          "commit": "c82c4340b96ad2b460ec8d9bad9d9a3c772da509",
+          "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688974282",
+          "gitleaks_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688910081",
+          "codeql_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688908920",
+          "release_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688979637",
+          "coverage": "85.45%",
           "observed_outcome": "All 8 CI jobs (4 OS tests + mandate_ffmpeg_e2e + browser-e2e + >85% coverage + Pages badge), Gitleaks push scan, CodeQL, and all 10 Release jobs (31 signed assets) succeeded."
         }
       ]
@@ -988,7 +988,7 @@
     {
       "subject_id": "F15",
       "subject_kind": "workflow",
-      "status": "verified_v1_0_1",
+      "status": "verified_v1_1_1",
       "evidence": [
         {
           "boundary": "matroska_track_replacement_and_pcm_normalization",
@@ -1002,13 +1002,13 @@
           "observed_outcome": "The owner published a replacement job and a metadata-only job. Two selected signals measured -16.05 and -15.95 LUFS independently. PCM counts and the unselected streams were preserved."
         },
         {
-          "release_tag": "v1.0.1",
-          "commit": "2c351f6f7bc09bcf27936272490e17bdb6c2f506",
-          "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620436721",
-          "gitleaks_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620422780",
-          "codeql_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620421627",
-          "release_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51625136678",
-          "coverage": "85.46%",
+          "release_tag": "v1.1.1",
+          "commit": "c82c4340b96ad2b460ec8d9bad9d9a3c772da509",
+          "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688974282",
+          "gitleaks_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688910081",
+          "codeql_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688908920",
+          "release_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688979637",
+          "coverage": "85.45%",
           "observed_outcome": "All 8 CI jobs (4 OS tests + mandate_ffmpeg_e2e + browser-e2e + >85% coverage + Pages badge), Gitleaks push scan, CodeQL, and all 10 Release jobs (31 signed assets) succeeded."
         }
       ]
@@ -1016,16 +1016,16 @@
     {
       "subject_id": "CD01",
       "subject_kind": "command_domain",
-      "status": "verified_v1_0_1",
+      "status": "verified_v1_1_1",
       "evidence": [
         {
-          "release_tag": "v1.0.1",
-          "commit": "2c351f6f7bc09bcf27936272490e17bdb6c2f506",
-          "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620436721",
-          "gitleaks_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620422780",
-          "codeql_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620421627",
-          "release_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51625136678",
-          "coverage": "85.46%",
+          "release_tag": "v1.1.1",
+          "commit": "c82c4340b96ad2b460ec8d9bad9d9a3c772da509",
+          "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688974282",
+          "gitleaks_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688910081",
+          "codeql_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688908920",
+          "release_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688979637",
+          "coverage": "85.45%",
           "observed_outcome": "All 8 CI jobs (4 OS tests + mandate_ffmpeg_e2e + browser-e2e + >85% coverage + Pages badge), Gitleaks push scan, CodeQL, and all 10 Release jobs (31 signed assets) succeeded."
         }
       ]
@@ -1033,16 +1033,16 @@
     {
       "subject_id": "CD02",
       "subject_kind": "command_domain",
-      "status": "verified_v1_0_1",
+      "status": "verified_v1_1_1",
       "evidence": [
         {
-          "release_tag": "v1.0.1",
-          "commit": "2c351f6f7bc09bcf27936272490e17bdb6c2f506",
-          "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620436721",
-          "gitleaks_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620422780",
-          "codeql_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620421627",
-          "release_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51625136678",
-          "coverage": "85.46%",
+          "release_tag": "v1.1.1",
+          "commit": "c82c4340b96ad2b460ec8d9bad9d9a3c772da509",
+          "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688974282",
+          "gitleaks_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688910081",
+          "codeql_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688908920",
+          "release_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688979637",
+          "coverage": "85.45%",
           "observed_outcome": "All 8 CI jobs (4 OS tests + mandate_ffmpeg_e2e + browser-e2e + >85% coverage + Pages badge), Gitleaks push scan, CodeQL, and all 10 Release jobs (31 signed assets) succeeded."
         }
       ]
@@ -1050,16 +1050,16 @@
     {
       "subject_id": "CD03",
       "subject_kind": "command_domain",
-      "status": "verified_v1_0_1",
+      "status": "verified_v1_1_1",
       "evidence": [
         {
-          "release_tag": "v1.0.1",
-          "commit": "2c351f6f7bc09bcf27936272490e17bdb6c2f506",
-          "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620436721",
-          "gitleaks_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620422780",
-          "codeql_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620421627",
-          "release_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51625136678",
-          "coverage": "85.46%",
+          "release_tag": "v1.1.1",
+          "commit": "c82c4340b96ad2b460ec8d9bad9d9a3c772da509",
+          "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688974282",
+          "gitleaks_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688910081",
+          "codeql_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688908920",
+          "release_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688979637",
+          "coverage": "85.45%",
           "observed_outcome": "All 8 CI jobs (4 OS tests + mandate_ffmpeg_e2e + browser-e2e + >85% coverage + Pages badge), Gitleaks push scan, CodeQL, and all 10 Release jobs (31 signed assets) succeeded."
         }
       ]
@@ -1067,16 +1067,16 @@
     {
       "subject_id": "CD04",
       "subject_kind": "command_domain",
-      "status": "verified_v1_0_1",
+      "status": "verified_v1_1_1",
       "evidence": [
         {
-          "release_tag": "v1.0.1",
-          "commit": "2c351f6f7bc09bcf27936272490e17bdb6c2f506",
-          "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620436721",
-          "gitleaks_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620422780",
-          "codeql_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620421627",
-          "release_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51625136678",
-          "coverage": "85.46%",
+          "release_tag": "v1.1.1",
+          "commit": "c82c4340b96ad2b460ec8d9bad9d9a3c772da509",
+          "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688974282",
+          "gitleaks_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688910081",
+          "codeql_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688908920",
+          "release_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688979637",
+          "coverage": "85.45%",
           "observed_outcome": "All 8 CI jobs (4 OS tests + mandate_ffmpeg_e2e + browser-e2e + >85% coverage + Pages badge), Gitleaks push scan, CodeQL, and all 10 Release jobs (31 signed assets) succeeded."
         }
       ]
@@ -1084,16 +1084,16 @@
     {
       "subject_id": "CD05",
       "subject_kind": "command_domain",
-      "status": "verified_v1_0_1",
+      "status": "verified_v1_1_1",
       "evidence": [
         {
-          "release_tag": "v1.0.1",
-          "commit": "2c351f6f7bc09bcf27936272490e17bdb6c2f506",
-          "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620436721",
-          "gitleaks_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620422780",
-          "codeql_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620421627",
-          "release_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51625136678",
-          "coverage": "85.46%",
+          "release_tag": "v1.1.1",
+          "commit": "c82c4340b96ad2b460ec8d9bad9d9a3c772da509",
+          "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688974282",
+          "gitleaks_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688910081",
+          "codeql_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688908920",
+          "release_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688979637",
+          "coverage": "85.45%",
           "observed_outcome": "All 8 CI jobs (4 OS tests + mandate_ffmpeg_e2e + browser-e2e + >85% coverage + Pages badge), Gitleaks push scan, CodeQL, and all 10 Release jobs (31 signed assets) succeeded."
         }
       ]
@@ -1101,16 +1101,16 @@
     {
       "subject_id": "CD06",
       "subject_kind": "command_domain",
-      "status": "verified_v1_0_1",
+      "status": "verified_v1_1_1",
       "evidence": [
         {
-          "release_tag": "v1.0.1",
-          "commit": "2c351f6f7bc09bcf27936272490e17bdb6c2f506",
-          "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620436721",
-          "gitleaks_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620422780",
-          "codeql_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620421627",
-          "release_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51625136678",
-          "coverage": "85.46%",
+          "release_tag": "v1.1.1",
+          "commit": "c82c4340b96ad2b460ec8d9bad9d9a3c772da509",
+          "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688974282",
+          "gitleaks_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688910081",
+          "codeql_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688908920",
+          "release_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688979637",
+          "coverage": "85.45%",
           "observed_outcome": "All 8 CI jobs (4 OS tests + mandate_ffmpeg_e2e + browser-e2e + >85% coverage + Pages badge), Gitleaks push scan, CodeQL, and all 10 Release jobs (31 signed assets) succeeded."
         }
       ]
@@ -1118,16 +1118,16 @@
     {
       "subject_id": "CD07",
       "subject_kind": "command_domain",
-      "status": "verified_v1_0_1",
+      "status": "verified_v1_1_1",
       "evidence": [
         {
-          "release_tag": "v1.0.1",
-          "commit": "2c351f6f7bc09bcf27936272490e17bdb6c2f506",
-          "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620436721",
-          "gitleaks_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620422780",
-          "codeql_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620421627",
-          "release_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51625136678",
-          "coverage": "85.46%",
+          "release_tag": "v1.1.1",
+          "commit": "c82c4340b96ad2b460ec8d9bad9d9a3c772da509",
+          "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688974282",
+          "gitleaks_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688910081",
+          "codeql_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688908920",
+          "release_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688979637",
+          "coverage": "85.45%",
           "observed_outcome": "All 8 CI jobs (4 OS tests + mandate_ffmpeg_e2e + browser-e2e + >85% coverage + Pages badge), Gitleaks push scan, CodeQL, and all 10 Release jobs (31 signed assets) succeeded."
         }
       ]
@@ -1135,16 +1135,16 @@
     {
       "subject_id": "CD08",
       "subject_kind": "command_domain",
-      "status": "verified_v1_0_1",
+      "status": "verified_v1_1_1",
       "evidence": [
         {
-          "release_tag": "v1.0.1",
-          "commit": "2c351f6f7bc09bcf27936272490e17bdb6c2f506",
-          "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620436721",
-          "gitleaks_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620422780",
-          "codeql_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620421627",
-          "release_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51625136678",
-          "coverage": "85.46%",
+          "release_tag": "v1.1.1",
+          "commit": "c82c4340b96ad2b460ec8d9bad9d9a3c772da509",
+          "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688974282",
+          "gitleaks_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688910081",
+          "codeql_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688908920",
+          "release_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688979637",
+          "coverage": "85.45%",
           "observed_outcome": "All 8 CI jobs (4 OS tests + mandate_ffmpeg_e2e + browser-e2e + >85% coverage + Pages badge), Gitleaks push scan, CodeQL, and all 10 Release jobs (31 signed assets) succeeded."
         }
       ]
@@ -1152,16 +1152,16 @@
     {
       "subject_id": "CD09",
       "subject_kind": "command_domain",
-      "status": "verified_v1_0_1",
+      "status": "verified_v1_1_1",
       "evidence": [
         {
-          "release_tag": "v1.0.1",
-          "commit": "2c351f6f7bc09bcf27936272490e17bdb6c2f506",
-          "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620436721",
-          "gitleaks_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620422780",
-          "codeql_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620421627",
-          "release_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51625136678",
-          "coverage": "85.46%",
+          "release_tag": "v1.1.1",
+          "commit": "c82c4340b96ad2b460ec8d9bad9d9a3c772da509",
+          "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688974282",
+          "gitleaks_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688910081",
+          "codeql_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688908920",
+          "release_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688979637",
+          "coverage": "85.45%",
           "observed_outcome": "All 8 CI jobs (4 OS tests + mandate_ffmpeg_e2e + browser-e2e + >85% coverage + Pages badge), Gitleaks push scan, CodeQL, and all 10 Release jobs (31 signed assets) succeeded."
         }
       ]
@@ -1169,16 +1169,16 @@
     {
       "subject_id": "CD10",
       "subject_kind": "command_domain",
-      "status": "verified_v1_0_1",
+      "status": "verified_v1_1_1",
       "evidence": [
         {
-          "release_tag": "v1.0.1",
-          "commit": "2c351f6f7bc09bcf27936272490e17bdb6c2f506",
-          "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620436721",
-          "gitleaks_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620422780",
-          "codeql_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620421627",
-          "release_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51625136678",
-          "coverage": "85.46%",
+          "release_tag": "v1.1.1",
+          "commit": "c82c4340b96ad2b460ec8d9bad9d9a3c772da509",
+          "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688974282",
+          "gitleaks_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688910081",
+          "codeql_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688908920",
+          "release_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688979637",
+          "coverage": "85.45%",
           "observed_outcome": "All 8 CI jobs (4 OS tests + mandate_ffmpeg_e2e + browser-e2e + >85% coverage + Pages badge), Gitleaks push scan, CodeQL, and all 10 Release jobs (31 signed assets) succeeded."
         }
       ]
@@ -1186,16 +1186,16 @@
     {
       "subject_id": "CD11",
       "subject_kind": "command_domain",
-      "status": "verified_v1_0_1",
+      "status": "verified_v1_1_1",
       "evidence": [
         {
-          "release_tag": "v1.0.1",
-          "commit": "2c351f6f7bc09bcf27936272490e17bdb6c2f506",
-          "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620436721",
-          "gitleaks_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620422780",
-          "codeql_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620421627",
-          "release_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51625136678",
-          "coverage": "85.46%",
+          "release_tag": "v1.1.1",
+          "commit": "c82c4340b96ad2b460ec8d9bad9d9a3c772da509",
+          "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688974282",
+          "gitleaks_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688910081",
+          "codeql_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688908920",
+          "release_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688979637",
+          "coverage": "85.45%",
           "observed_outcome": "All 8 CI jobs (4 OS tests + mandate_ffmpeg_e2e + browser-e2e + >85% coverage + Pages badge), Gitleaks push scan, CodeQL, and all 10 Release jobs (31 signed assets) succeeded."
         }
       ]
@@ -1203,16 +1203,16 @@
     {
       "subject_id": "CD12",
       "subject_kind": "command_domain",
-      "status": "verified_v1_0_1",
+      "status": "verified_v1_1_1",
       "evidence": [
         {
-          "release_tag": "v1.0.1",
-          "commit": "2c351f6f7bc09bcf27936272490e17bdb6c2f506",
-          "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620436721",
-          "gitleaks_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620422780",
-          "codeql_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620421627",
-          "release_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51625136678",
-          "coverage": "85.46%",
+          "release_tag": "v1.1.1",
+          "commit": "c82c4340b96ad2b460ec8d9bad9d9a3c772da509",
+          "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688974282",
+          "gitleaks_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688910081",
+          "codeql_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688908920",
+          "release_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688979637",
+          "coverage": "85.45%",
           "observed_outcome": "All 8 CI jobs (4 OS tests + mandate_ffmpeg_e2e + browser-e2e + >85% coverage + Pages badge), Gitleaks push scan, CodeQL, and all 10 Release jobs (31 signed assets) succeeded."
         }
       ]
@@ -1220,16 +1220,16 @@
     {
       "subject_id": "CD13",
       "subject_kind": "command_domain",
-      "status": "verified_v1_0_1",
+      "status": "verified_v1_1_1",
       "evidence": [
         {
-          "release_tag": "v1.0.1",
-          "commit": "2c351f6f7bc09bcf27936272490e17bdb6c2f506",
-          "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620436721",
-          "gitleaks_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620422780",
-          "codeql_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620421627",
-          "release_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51625136678",
-          "coverage": "85.46%",
+          "release_tag": "v1.1.1",
+          "commit": "c82c4340b96ad2b460ec8d9bad9d9a3c772da509",
+          "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688974282",
+          "gitleaks_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688910081",
+          "codeql_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688908920",
+          "release_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688979637",
+          "coverage": "85.45%",
           "observed_outcome": "All 8 CI jobs (4 OS tests + mandate_ffmpeg_e2e + browser-e2e + >85% coverage + Pages badge), Gitleaks push scan, CodeQL, and all 10 Release jobs (31 signed assets) succeeded."
         }
       ]
@@ -1237,16 +1237,16 @@
     {
       "subject_id": "CD14",
       "subject_kind": "command_domain",
-      "status": "verified_v1_0_1",
+      "status": "verified_v1_1_1",
       "evidence": [
         {
-          "release_tag": "v1.0.1",
-          "commit": "2c351f6f7bc09bcf27936272490e17bdb6c2f506",
-          "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620436721",
-          "gitleaks_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620422780",
-          "codeql_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620421627",
-          "release_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51625136678",
-          "coverage": "85.46%",
+          "release_tag": "v1.1.1",
+          "commit": "c82c4340b96ad2b460ec8d9bad9d9a3c772da509",
+          "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688974282",
+          "gitleaks_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688910081",
+          "codeql_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688908920",
+          "release_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688979637",
+          "coverage": "85.45%",
           "observed_outcome": "All 8 CI jobs (4 OS tests + mandate_ffmpeg_e2e + browser-e2e + >85% coverage + Pages badge), Gitleaks push scan, CodeQL, and all 10 Release jobs (31 signed assets) succeeded."
         }
       ]
@@ -1254,16 +1254,16 @@
     {
       "subject_id": "CD15",
       "subject_kind": "command_domain",
-      "status": "verified_v1_0_1",
+      "status": "verified_v1_1_1",
       "evidence": [
         {
-          "release_tag": "v1.0.1",
-          "commit": "2c351f6f7bc09bcf27936272490e17bdb6c2f506",
-          "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620436721",
-          "gitleaks_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620422780",
-          "codeql_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620421627",
-          "release_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51625136678",
-          "coverage": "85.46%",
+          "release_tag": "v1.1.1",
+          "commit": "c82c4340b96ad2b460ec8d9bad9d9a3c772da509",
+          "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688974282",
+          "gitleaks_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688910081",
+          "codeql_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688908920",
+          "release_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688979637",
+          "coverage": "85.45%",
           "observed_outcome": "All 8 CI jobs (4 OS tests + mandate_ffmpeg_e2e + browser-e2e + >85% coverage + Pages badge), Gitleaks push scan, CodeQL, and all 10 Release jobs (31 signed assets) succeeded."
         }
       ]
@@ -1271,16 +1271,16 @@
     {
       "subject_id": "CD16",
       "subject_kind": "command_domain",
-      "status": "verified_v1_0_1",
+      "status": "verified_v1_1_1",
       "evidence": [
         {
-          "release_tag": "v1.0.1",
-          "commit": "2c351f6f7bc09bcf27936272490e17bdb6c2f506",
-          "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620436721",
-          "gitleaks_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620422780",
-          "codeql_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620421627",
-          "release_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51625136678",
-          "coverage": "85.46%",
+          "release_tag": "v1.1.1",
+          "commit": "c82c4340b96ad2b460ec8d9bad9d9a3c772da509",
+          "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688974282",
+          "gitleaks_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688910081",
+          "codeql_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688908920",
+          "release_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688979637",
+          "coverage": "85.45%",
           "observed_outcome": "All 8 CI jobs (4 OS tests + mandate_ffmpeg_e2e + browser-e2e + >85% coverage + Pages badge), Gitleaks push scan, CodeQL, and all 10 Release jobs (31 signed assets) succeeded."
         }
       ]
@@ -1288,16 +1288,16 @@
     {
       "subject_id": "CD17",
       "subject_kind": "command_domain",
-      "status": "verified_v1_0_1",
+      "status": "verified_v1_1_1",
       "evidence": [
         {
-          "release_tag": "v1.0.1",
-          "commit": "2c351f6f7bc09bcf27936272490e17bdb6c2f506",
-          "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620436721",
-          "gitleaks_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620422780",
-          "codeql_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620421627",
-          "release_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51625136678",
-          "coverage": "85.46%",
+          "release_tag": "v1.1.1",
+          "commit": "c82c4340b96ad2b460ec8d9bad9d9a3c772da509",
+          "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688974282",
+          "gitleaks_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688910081",
+          "codeql_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688908920",
+          "release_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688979637",
+          "coverage": "85.45%",
           "observed_outcome": "All 8 CI jobs (4 OS tests + mandate_ffmpeg_e2e + browser-e2e + >85% coverage + Pages badge), Gitleaks push scan, CodeQL, and all 10 Release jobs (31 signed assets) succeeded."
         }
       ]
@@ -1305,16 +1305,16 @@
     {
       "subject_id": "CD18",
       "subject_kind": "command_domain",
-      "status": "verified_v1_0_1",
+      "status": "verified_v1_1_1",
       "evidence": [
         {
-          "release_tag": "v1.0.1",
-          "commit": "2c351f6f7bc09bcf27936272490e17bdb6c2f506",
-          "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620436721",
-          "gitleaks_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620422780",
-          "codeql_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620421627",
-          "release_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51625136678",
-          "coverage": "85.46%",
+          "release_tag": "v1.1.1",
+          "commit": "c82c4340b96ad2b460ec8d9bad9d9a3c772da509",
+          "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688974282",
+          "gitleaks_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688910081",
+          "codeql_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688908920",
+          "release_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688979637",
+          "coverage": "85.45%",
           "observed_outcome": "All 8 CI jobs (4 OS tests + mandate_ffmpeg_e2e + browser-e2e + >85% coverage + Pages badge), Gitleaks push scan, CodeQL, and all 10 Release jobs (31 signed assets) succeeded."
         }
       ]
@@ -1322,16 +1322,16 @@
     {
       "subject_id": "CD19",
       "subject_kind": "command_domain",
-      "status": "verified_v1_0_1",
+      "status": "verified_v1_1_1",
       "evidence": [
         {
-          "release_tag": "v1.0.1",
-          "commit": "2c351f6f7bc09bcf27936272490e17bdb6c2f506",
-          "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620436721",
-          "gitleaks_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620422780",
-          "codeql_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620421627",
-          "release_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51625136678",
-          "coverage": "85.46%",
+          "release_tag": "v1.1.1",
+          "commit": "c82c4340b96ad2b460ec8d9bad9d9a3c772da509",
+          "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688974282",
+          "gitleaks_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688910081",
+          "codeql_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688908920",
+          "release_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688979637",
+          "coverage": "85.45%",
           "observed_outcome": "All 8 CI jobs (4 OS tests + mandate_ffmpeg_e2e + browser-e2e + >85% coverage + Pages badge), Gitleaks push scan, CodeQL, and all 10 Release jobs (31 signed assets) succeeded."
         }
       ]
@@ -1339,16 +1339,16 @@
     {
       "subject_id": "CD20",
       "subject_kind": "command_domain",
-      "status": "verified_v1_0_1",
+      "status": "verified_v1_1_1",
       "evidence": [
         {
-          "release_tag": "v1.0.1",
-          "commit": "2c351f6f7bc09bcf27936272490e17bdb6c2f506",
-          "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620436721",
-          "gitleaks_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620422780",
-          "codeql_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620421627",
-          "release_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51625136678",
-          "coverage": "85.46%",
+          "release_tag": "v1.1.1",
+          "commit": "c82c4340b96ad2b460ec8d9bad9d9a3c772da509",
+          "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688974282",
+          "gitleaks_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688910081",
+          "codeql_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688908920",
+          "release_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688979637",
+          "coverage": "85.45%",
           "observed_outcome": "All 8 CI jobs (4 OS tests + mandate_ffmpeg_e2e + browser-e2e + >85% coverage + Pages badge), Gitleaks push scan, CodeQL, and all 10 Release jobs (31 signed assets) succeeded."
         }
       ]
@@ -1356,16 +1356,16 @@
     {
       "subject_id": "CD21",
       "subject_kind": "command_domain",
-      "status": "verified_v1_0_1",
+      "status": "verified_v1_1_1",
       "evidence": [
         {
-          "release_tag": "v1.0.1",
-          "commit": "2c351f6f7bc09bcf27936272490e17bdb6c2f506",
-          "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620436721",
-          "gitleaks_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620422780",
-          "codeql_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620421627",
-          "release_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51625136678",
-          "coverage": "85.46%",
+          "release_tag": "v1.1.1",
+          "commit": "c82c4340b96ad2b460ec8d9bad9d9a3c772da509",
+          "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688974282",
+          "gitleaks_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688910081",
+          "codeql_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688908920",
+          "release_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688979637",
+          "coverage": "85.45%",
           "observed_outcome": "All 8 CI jobs (4 OS tests + mandate_ffmpeg_e2e + browser-e2e + >85% coverage + Pages badge), Gitleaks push scan, CodeQL, and all 10 Release jobs (31 signed assets) succeeded."
         }
       ]
@@ -1373,16 +1373,16 @@
     {
       "subject_id": "CD22",
       "subject_kind": "command_domain",
-      "status": "verified_v1_0_1",
+      "status": "verified_v1_1_1",
       "evidence": [
         {
-          "release_tag": "v1.0.1",
-          "commit": "2c351f6f7bc09bcf27936272490e17bdb6c2f506",
-          "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620436721",
-          "gitleaks_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620422780",
-          "codeql_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620421627",
-          "release_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51625136678",
-          "coverage": "85.46%",
+          "release_tag": "v1.1.1",
+          "commit": "c82c4340b96ad2b460ec8d9bad9d9a3c772da509",
+          "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688974282",
+          "gitleaks_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688910081",
+          "codeql_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688908920",
+          "release_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688979637",
+          "coverage": "85.45%",
           "observed_outcome": "All 8 CI jobs (4 OS tests + mandate_ffmpeg_e2e + browser-e2e + >85% coverage + Pages badge), Gitleaks push scan, CodeQL, and all 10 Release jobs (31 signed assets) succeeded."
         }
       ]
@@ -1390,16 +1390,16 @@
     {
       "subject_id": "CD23",
       "subject_kind": "command_domain",
-      "status": "verified_v1_0_1",
+      "status": "verified_v1_1_1",
       "evidence": [
         {
-          "release_tag": "v1.0.1",
-          "commit": "2c351f6f7bc09bcf27936272490e17bdb6c2f506",
-          "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620436721",
-          "gitleaks_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620422780",
-          "codeql_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620421627",
-          "release_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51625136678",
-          "coverage": "85.46%",
+          "release_tag": "v1.1.1",
+          "commit": "c82c4340b96ad2b460ec8d9bad9d9a3c772da509",
+          "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688974282",
+          "gitleaks_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688910081",
+          "codeql_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688908920",
+          "release_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688979637",
+          "coverage": "85.45%",
           "observed_outcome": "All 8 CI jobs (4 OS tests + mandate_ffmpeg_e2e + browser-e2e + >85% coverage + Pages badge), Gitleaks push scan, CodeQL, and all 10 Release jobs (31 signed assets) succeeded."
         }
       ]
@@ -1407,16 +1407,16 @@
     {
       "subject_id": "CD24",
       "subject_kind": "command_domain",
-      "status": "verified_v1_0_1",
+      "status": "verified_v1_1_1",
       "evidence": [
         {
-          "release_tag": "v1.0.1",
-          "commit": "2c351f6f7bc09bcf27936272490e17bdb6c2f506",
-          "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620436721",
-          "gitleaks_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620422780",
-          "codeql_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620421627",
-          "release_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51625136678",
-          "coverage": "85.46%",
+          "release_tag": "v1.1.1",
+          "commit": "c82c4340b96ad2b460ec8d9bad9d9a3c772da509",
+          "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688974282",
+          "gitleaks_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688910081",
+          "codeql_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688908920",
+          "release_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688979637",
+          "coverage": "85.45%",
           "observed_outcome": "All 8 CI jobs (4 OS tests + mandate_ffmpeg_e2e + browser-e2e + >85% coverage + Pages badge), Gitleaks push scan, CodeQL, and all 10 Release jobs (31 signed assets) succeeded."
         }
       ]
@@ -1424,16 +1424,16 @@
     {
       "subject_id": "CD25",
       "subject_kind": "command_domain",
-      "status": "verified_v1_0_1",
+      "status": "verified_v1_1_1",
       "evidence": [
         {
-          "release_tag": "v1.0.1",
-          "commit": "2c351f6f7bc09bcf27936272490e17bdb6c2f506",
-          "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620436721",
-          "gitleaks_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620422780",
-          "codeql_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620421627",
-          "release_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51625136678",
-          "coverage": "85.46%",
+          "release_tag": "v1.1.1",
+          "commit": "c82c4340b96ad2b460ec8d9bad9d9a3c772da509",
+          "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688974282",
+          "gitleaks_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688910081",
+          "codeql_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688908920",
+          "release_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688979637",
+          "coverage": "85.45%",
           "observed_outcome": "All 8 CI jobs (4 OS tests + mandate_ffmpeg_e2e + browser-e2e + >85% coverage + Pages badge), Gitleaks push scan, CodeQL, and all 10 Release jobs (31 signed assets) succeeded."
         }
       ]
@@ -1441,16 +1441,16 @@
     {
       "subject_id": "CD26",
       "subject_kind": "command_domain",
-      "status": "verified_v1_0_1",
+      "status": "verified_v1_1_1",
       "evidence": [
         {
-          "release_tag": "v1.0.1",
-          "commit": "2c351f6f7bc09bcf27936272490e17bdb6c2f506",
-          "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620436721",
-          "gitleaks_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620422780",
-          "codeql_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620421627",
-          "release_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51625136678",
-          "coverage": "85.46%",
+          "release_tag": "v1.1.1",
+          "commit": "c82c4340b96ad2b460ec8d9bad9d9a3c772da509",
+          "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688974282",
+          "gitleaks_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688910081",
+          "codeql_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688908920",
+          "release_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688979637",
+          "coverage": "85.45%",
           "observed_outcome": "All 8 CI jobs (4 OS tests + mandate_ffmpeg_e2e + browser-e2e + >85% coverage + Pages badge), Gitleaks push scan, CodeQL, and all 10 Release jobs (31 signed assets) succeeded."
         }
       ]
@@ -1458,16 +1458,16 @@
     {
       "subject_id": "CD27",
       "subject_kind": "command_domain",
-      "status": "verified_v1_0_1",
+      "status": "verified_v1_1_1",
       "evidence": [
         {
-          "release_tag": "v1.0.1",
-          "commit": "2c351f6f7bc09bcf27936272490e17bdb6c2f506",
-          "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620436721",
-          "gitleaks_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620422780",
-          "codeql_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620421627",
-          "release_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51625136678",
-          "coverage": "85.46%",
+          "release_tag": "v1.1.1",
+          "commit": "c82c4340b96ad2b460ec8d9bad9d9a3c772da509",
+          "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688974282",
+          "gitleaks_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688910081",
+          "codeql_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688908920",
+          "release_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688979637",
+          "coverage": "85.45%",
           "observed_outcome": "All 8 CI jobs (4 OS tests + mandate_ffmpeg_e2e + browser-e2e + >85% coverage + Pages badge), Gitleaks push scan, CodeQL, and all 10 Release jobs (31 signed assets) succeeded."
         }
       ]
@@ -1475,16 +1475,16 @@
     {
       "subject_id": "CD28",
       "subject_kind": "command_domain",
-      "status": "verified_v1_0_1",
+      "status": "verified_v1_1_1",
       "evidence": [
         {
-          "release_tag": "v1.0.1",
-          "commit": "2c351f6f7bc09bcf27936272490e17bdb6c2f506",
-          "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620436721",
-          "gitleaks_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620422780",
-          "codeql_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620421627",
-          "release_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51625136678",
-          "coverage": "85.46%",
+          "release_tag": "v1.1.1",
+          "commit": "c82c4340b96ad2b460ec8d9bad9d9a3c772da509",
+          "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688974282",
+          "gitleaks_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688910081",
+          "codeql_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688908920",
+          "release_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688979637",
+          "coverage": "85.45%",
           "observed_outcome": "All 8 CI jobs (4 OS tests + mandate_ffmpeg_e2e + browser-e2e + >85% coverage + Pages badge), Gitleaks push scan, CodeQL, and all 10 Release jobs (31 signed assets) succeeded."
         }
       ]
@@ -1492,16 +1492,16 @@
     {
       "subject_id": "CD29",
       "subject_kind": "command_domain",
-      "status": "verified_v1_0_1",
+      "status": "verified_v1_1_1",
       "evidence": [
         {
-          "release_tag": "v1.0.1",
-          "commit": "2c351f6f7bc09bcf27936272490e17bdb6c2f506",
-          "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620436721",
-          "gitleaks_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620422780",
-          "codeql_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620421627",
-          "release_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51625136678",
-          "coverage": "85.46%",
+          "release_tag": "v1.1.1",
+          "commit": "c82c4340b96ad2b460ec8d9bad9d9a3c772da509",
+          "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688974282",
+          "gitleaks_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688910081",
+          "codeql_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688908920",
+          "release_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688979637",
+          "coverage": "85.45%",
           "observed_outcome": "All 8 CI jobs (4 OS tests + mandate_ffmpeg_e2e + browser-e2e + >85% coverage + Pages badge), Gitleaks push scan, CodeQL, and all 10 Release jobs (31 signed assets) succeeded."
         }
       ]
@@ -1509,16 +1509,16 @@
     {
       "subject_id": "CD30",
       "subject_kind": "command_domain",
-      "status": "verified_v1_0_1",
+      "status": "verified_v1_1_1",
       "evidence": [
         {
-          "release_tag": "v1.0.1",
-          "commit": "2c351f6f7bc09bcf27936272490e17bdb6c2f506",
-          "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620436721",
-          "gitleaks_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620422780",
-          "codeql_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620421627",
-          "release_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51625136678",
-          "coverage": "85.46%",
+          "release_tag": "v1.1.1",
+          "commit": "c82c4340b96ad2b460ec8d9bad9d9a3c772da509",
+          "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688974282",
+          "gitleaks_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688910081",
+          "codeql_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688908920",
+          "release_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688979637",
+          "coverage": "85.45%",
           "observed_outcome": "All 8 CI jobs (4 OS tests + mandate_ffmpeg_e2e + browser-e2e + >85% coverage + Pages badge), Gitleaks push scan, CodeQL, and all 10 Release jobs (31 signed assets) succeeded."
         }
       ]
@@ -1526,16 +1526,16 @@
     {
       "subject_id": "CD31",
       "subject_kind": "command_domain",
-      "status": "verified_v1_0_1",
+      "status": "verified_v1_1_1",
       "evidence": [
         {
-          "release_tag": "v1.0.1",
-          "commit": "2c351f6f7bc09bcf27936272490e17bdb6c2f506",
-          "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620436721",
-          "gitleaks_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620422780",
-          "codeql_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620421627",
-          "release_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51625136678",
-          "coverage": "85.46%",
+          "release_tag": "v1.1.1",
+          "commit": "c82c4340b96ad2b460ec8d9bad9d9a3c772da509",
+          "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688974282",
+          "gitleaks_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688910081",
+          "codeql_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688908920",
+          "release_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688979637",
+          "coverage": "85.45%",
           "observed_outcome": "All 8 CI jobs (4 OS tests + mandate_ffmpeg_e2e + browser-e2e + >85% coverage + Pages badge), Gitleaks push scan, CodeQL, and all 10 Release jobs (31 signed assets) succeeded."
         }
       ]
@@ -1543,16 +1543,16 @@
     {
       "subject_id": "CD32",
       "subject_kind": "command_domain",
-      "status": "verified_v1_0_1",
+      "status": "verified_v1_1_1",
       "evidence": [
         {
-          "release_tag": "v1.0.1",
-          "commit": "2c351f6f7bc09bcf27936272490e17bdb6c2f506",
-          "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620436721",
-          "gitleaks_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620422780",
-          "codeql_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620421627",
-          "release_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51625136678",
-          "coverage": "85.46%",
+          "release_tag": "v1.1.1",
+          "commit": "c82c4340b96ad2b460ec8d9bad9d9a3c772da509",
+          "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688974282",
+          "gitleaks_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688910081",
+          "codeql_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688908920",
+          "release_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688979637",
+          "coverage": "85.45%",
           "observed_outcome": "All 8 CI jobs (4 OS tests + mandate_ffmpeg_e2e + browser-e2e + >85% coverage + Pages badge), Gitleaks push scan, CodeQL, and all 10 Release jobs (31 signed assets) succeeded."
         }
       ]
@@ -1560,16 +1560,16 @@
     {
       "subject_id": "CD33",
       "subject_kind": "command_domain",
-      "status": "verified_v1_0_1",
+      "status": "verified_v1_1_1",
       "evidence": [
         {
-          "release_tag": "v1.0.1",
-          "commit": "2c351f6f7bc09bcf27936272490e17bdb6c2f506",
-          "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620436721",
-          "gitleaks_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620422780",
-          "codeql_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620421627",
-          "release_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51625136678",
-          "coverage": "85.46%",
+          "release_tag": "v1.1.1",
+          "commit": "c82c4340b96ad2b460ec8d9bad9d9a3c772da509",
+          "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688974282",
+          "gitleaks_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688910081",
+          "codeql_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688908920",
+          "release_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688979637",
+          "coverage": "85.45%",
           "observed_outcome": "All 8 CI jobs (4 OS tests + mandate_ffmpeg_e2e + browser-e2e + >85% coverage + Pages badge), Gitleaks push scan, CodeQL, and all 10 Release jobs (31 signed assets) succeeded."
         }
       ]
@@ -1577,16 +1577,16 @@
     {
       "subject_id": "CD34",
       "subject_kind": "command_domain",
-      "status": "verified_v1_0_1",
+      "status": "verified_v1_1_1",
       "evidence": [
         {
-          "release_tag": "v1.0.1",
-          "commit": "2c351f6f7bc09bcf27936272490e17bdb6c2f506",
-          "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620436721",
-          "gitleaks_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620422780",
-          "codeql_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620421627",
-          "release_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51625136678",
-          "coverage": "85.46%",
+          "release_tag": "v1.1.1",
+          "commit": "c82c4340b96ad2b460ec8d9bad9d9a3c772da509",
+          "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688974282",
+          "gitleaks_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688910081",
+          "codeql_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688908920",
+          "release_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688979637",
+          "coverage": "85.45%",
           "observed_outcome": "All 8 CI jobs (4 OS tests + mandate_ffmpeg_e2e + browser-e2e + >85% coverage + Pages badge), Gitleaks push scan, CodeQL, and all 10 Release jobs (31 signed assets) succeeded."
         }
       ]
@@ -1594,16 +1594,16 @@
     {
       "subject_id": "WP01",
       "subject_kind": "work_package",
-      "status": "verified_v1_0_1",
+      "status": "verified_v1_1_1",
       "evidence": [
         {
-          "release_tag": "v1.0.1",
-          "commit": "2c351f6f7bc09bcf27936272490e17bdb6c2f506",
-          "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620436721",
-          "gitleaks_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620422780",
-          "codeql_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620421627",
-          "release_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51625136678",
-          "coverage": "85.46%",
+          "release_tag": "v1.1.1",
+          "commit": "c82c4340b96ad2b460ec8d9bad9d9a3c772da509",
+          "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688974282",
+          "gitleaks_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688910081",
+          "codeql_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688908920",
+          "release_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688979637",
+          "coverage": "85.45%",
           "observed_outcome": "All 8 CI jobs (4 OS tests + mandate_ffmpeg_e2e + browser-e2e + >85% coverage + Pages badge), Gitleaks push scan, CodeQL, and all 10 Release jobs (31 signed assets) succeeded."
         }
       ]
@@ -1611,16 +1611,16 @@
     {
       "subject_id": "WP02",
       "subject_kind": "work_package",
-      "status": "verified_v1_0_1",
+      "status": "verified_v1_1_1",
       "evidence": [
         {
-          "release_tag": "v1.0.1",
-          "commit": "2c351f6f7bc09bcf27936272490e17bdb6c2f506",
-          "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620436721",
-          "gitleaks_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620422780",
-          "codeql_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620421627",
-          "release_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51625136678",
-          "coverage": "85.46%",
+          "release_tag": "v1.1.1",
+          "commit": "c82c4340b96ad2b460ec8d9bad9d9a3c772da509",
+          "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688974282",
+          "gitleaks_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688910081",
+          "codeql_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688908920",
+          "release_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688979637",
+          "coverage": "85.45%",
           "observed_outcome": "All 8 CI jobs (4 OS tests + mandate_ffmpeg_e2e + browser-e2e + >85% coverage + Pages badge), Gitleaks push scan, CodeQL, and all 10 Release jobs (31 signed assets) succeeded."
         }
       ]
@@ -1628,16 +1628,16 @@
     {
       "subject_id": "WP03",
       "subject_kind": "work_package",
-      "status": "verified_v1_0_1",
+      "status": "verified_v1_1_1",
       "evidence": [
         {
-          "release_tag": "v1.0.1",
-          "commit": "2c351f6f7bc09bcf27936272490e17bdb6c2f506",
-          "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620436721",
-          "gitleaks_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620422780",
-          "codeql_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620421627",
-          "release_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51625136678",
-          "coverage": "85.46%",
+          "release_tag": "v1.1.1",
+          "commit": "c82c4340b96ad2b460ec8d9bad9d9a3c772da509",
+          "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688974282",
+          "gitleaks_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688910081",
+          "codeql_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688908920",
+          "release_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688979637",
+          "coverage": "85.45%",
           "observed_outcome": "All 8 CI jobs (4 OS tests + mandate_ffmpeg_e2e + browser-e2e + >85% coverage + Pages badge), Gitleaks push scan, CodeQL, and all 10 Release jobs (31 signed assets) succeeded."
         }
       ]
@@ -1645,16 +1645,16 @@
     {
       "subject_id": "WP04",
       "subject_kind": "work_package",
-      "status": "verified_v1_0_1",
+      "status": "verified_v1_1_1",
       "evidence": [
         {
-          "release_tag": "v1.0.1",
-          "commit": "2c351f6f7bc09bcf27936272490e17bdb6c2f506",
-          "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620436721",
-          "gitleaks_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620422780",
-          "codeql_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620421627",
-          "release_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51625136678",
-          "coverage": "85.46%",
+          "release_tag": "v1.1.1",
+          "commit": "c82c4340b96ad2b460ec8d9bad9d9a3c772da509",
+          "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688974282",
+          "gitleaks_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688910081",
+          "codeql_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688908920",
+          "release_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688979637",
+          "coverage": "85.45%",
           "observed_outcome": "All 8 CI jobs (4 OS tests + mandate_ffmpeg_e2e + browser-e2e + >85% coverage + Pages badge), Gitleaks push scan, CodeQL, and all 10 Release jobs (31 signed assets) succeeded."
         }
       ]
@@ -1662,16 +1662,16 @@
     {
       "subject_id": "WP05",
       "subject_kind": "work_package",
-      "status": "verified_v1_0_1",
+      "status": "verified_v1_1_1",
       "evidence": [
         {
-          "release_tag": "v1.0.1",
-          "commit": "2c351f6f7bc09bcf27936272490e17bdb6c2f506",
-          "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620436721",
-          "gitleaks_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620422780",
-          "codeql_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620421627",
-          "release_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51625136678",
-          "coverage": "85.46%",
+          "release_tag": "v1.1.1",
+          "commit": "c82c4340b96ad2b460ec8d9bad9d9a3c772da509",
+          "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688974282",
+          "gitleaks_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688910081",
+          "codeql_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688908920",
+          "release_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688979637",
+          "coverage": "85.45%",
           "observed_outcome": "All 8 CI jobs (4 OS tests + mandate_ffmpeg_e2e + browser-e2e + >85% coverage + Pages badge), Gitleaks push scan, CodeQL, and all 10 Release jobs (31 signed assets) succeeded."
         }
       ]
@@ -1679,16 +1679,16 @@
     {
       "subject_id": "WP06",
       "subject_kind": "work_package",
-      "status": "verified_v1_0_1",
+      "status": "verified_v1_1_1",
       "evidence": [
         {
-          "release_tag": "v1.0.1",
-          "commit": "2c351f6f7bc09bcf27936272490e17bdb6c2f506",
-          "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620436721",
-          "gitleaks_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620422780",
-          "codeql_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620421627",
-          "release_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51625136678",
-          "coverage": "85.46%",
+          "release_tag": "v1.1.1",
+          "commit": "c82c4340b96ad2b460ec8d9bad9d9a3c772da509",
+          "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688974282",
+          "gitleaks_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688910081",
+          "codeql_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688908920",
+          "release_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688979637",
+          "coverage": "85.45%",
           "observed_outcome": "All 8 CI jobs (4 OS tests + mandate_ffmpeg_e2e + browser-e2e + >85% coverage + Pages badge), Gitleaks push scan, CodeQL, and all 10 Release jobs (31 signed assets) succeeded."
         }
       ]
@@ -1696,16 +1696,16 @@
     {
       "subject_id": "WP07",
       "subject_kind": "work_package",
-      "status": "verified_v1_0_1",
+      "status": "verified_v1_1_1",
       "evidence": [
         {
-          "release_tag": "v1.0.1",
-          "commit": "2c351f6f7bc09bcf27936272490e17bdb6c2f506",
-          "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620436721",
-          "gitleaks_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620422780",
-          "codeql_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620421627",
-          "release_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51625136678",
-          "coverage": "85.46%",
+          "release_tag": "v1.1.1",
+          "commit": "c82c4340b96ad2b460ec8d9bad9d9a3c772da509",
+          "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688974282",
+          "gitleaks_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688910081",
+          "codeql_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688908920",
+          "release_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688979637",
+          "coverage": "85.45%",
           "observed_outcome": "All 8 CI jobs (4 OS tests + mandate_ffmpeg_e2e + browser-e2e + >85% coverage + Pages badge), Gitleaks push scan, CodeQL, and all 10 Release jobs (31 signed assets) succeeded."
         }
       ]
@@ -1713,16 +1713,16 @@
     {
       "subject_id": "WP08",
       "subject_kind": "work_package",
-      "status": "verified_v1_0_1",
+      "status": "verified_v1_1_1",
       "evidence": [
         {
-          "release_tag": "v1.0.1",
-          "commit": "2c351f6f7bc09bcf27936272490e17bdb6c2f506",
-          "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620436721",
-          "gitleaks_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620422780",
-          "codeql_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620421627",
-          "release_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51625136678",
-          "coverage": "85.46%",
+          "release_tag": "v1.1.1",
+          "commit": "c82c4340b96ad2b460ec8d9bad9d9a3c772da509",
+          "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688974282",
+          "gitleaks_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688910081",
+          "codeql_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688908920",
+          "release_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688979637",
+          "coverage": "85.45%",
           "observed_outcome": "All 8 CI jobs (4 OS tests + mandate_ffmpeg_e2e + browser-e2e + >85% coverage + Pages badge), Gitleaks push scan, CodeQL, and all 10 Release jobs (31 signed assets) succeeded."
         }
       ]
@@ -1730,16 +1730,16 @@
     {
       "subject_id": "WP09",
       "subject_kind": "work_package",
-      "status": "verified_v1_0_1",
+      "status": "verified_v1_1_1",
       "evidence": [
         {
-          "release_tag": "v1.0.1",
-          "commit": "2c351f6f7bc09bcf27936272490e17bdb6c2f506",
-          "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620436721",
-          "gitleaks_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620422780",
-          "codeql_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620421627",
-          "release_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51625136678",
-          "coverage": "85.46%",
+          "release_tag": "v1.1.1",
+          "commit": "c82c4340b96ad2b460ec8d9bad9d9a3c772da509",
+          "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688974282",
+          "gitleaks_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688910081",
+          "codeql_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688908920",
+          "release_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688979637",
+          "coverage": "85.45%",
           "observed_outcome": "All 8 CI jobs (4 OS tests + mandate_ffmpeg_e2e + browser-e2e + >85% coverage + Pages badge), Gitleaks push scan, CodeQL, and all 10 Release jobs (31 signed assets) succeeded."
         }
       ]
@@ -1747,16 +1747,16 @@
     {
       "subject_id": "WP10",
       "subject_kind": "work_package",
-      "status": "verified_v1_0_1",
+      "status": "verified_v1_1_1",
       "evidence": [
         {
-          "release_tag": "v1.0.1",
-          "commit": "2c351f6f7bc09bcf27936272490e17bdb6c2f506",
-          "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620436721",
-          "gitleaks_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620422780",
-          "codeql_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620421627",
-          "release_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51625136678",
-          "coverage": "85.46%",
+          "release_tag": "v1.1.1",
+          "commit": "c82c4340b96ad2b460ec8d9bad9d9a3c772da509",
+          "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688974282",
+          "gitleaks_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688910081",
+          "codeql_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688908920",
+          "release_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688979637",
+          "coverage": "85.45%",
           "observed_outcome": "All 8 CI jobs (4 OS tests + mandate_ffmpeg_e2e + browser-e2e + >85% coverage + Pages badge), Gitleaks push scan, CodeQL, and all 10 Release jobs (31 signed assets) succeeded."
         }
       ]
@@ -1764,16 +1764,16 @@
     {
       "subject_id": "WP11",
       "subject_kind": "work_package",
-      "status": "verified_v1_0_1",
+      "status": "verified_v1_1_1",
       "evidence": [
         {
-          "release_tag": "v1.0.1",
-          "commit": "2c351f6f7bc09bcf27936272490e17bdb6c2f506",
-          "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620436721",
-          "gitleaks_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620422780",
-          "codeql_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620421627",
-          "release_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51625136678",
-          "coverage": "85.46%",
+          "release_tag": "v1.1.1",
+          "commit": "c82c4340b96ad2b460ec8d9bad9d9a3c772da509",
+          "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688974282",
+          "gitleaks_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688910081",
+          "codeql_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688908920",
+          "release_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688979637",
+          "coverage": "85.45%",
           "observed_outcome": "All 8 CI jobs (4 OS tests + mandate_ffmpeg_e2e + browser-e2e + >85% coverage + Pages badge), Gitleaks push scan, CodeQL, and all 10 Release jobs (31 signed assets) succeeded."
         }
       ]
@@ -1781,7 +1781,7 @@
     {
       "subject_id": "WP12",
       "subject_kind": "work_package",
-      "status": "verified_v1_0_1",
+      "status": "verified_v1_1_1",
       "evidence": [
         {
           "boundary": "portable_windows_arm64_cpu_first_export",
@@ -1795,13 +1795,13 @@
           "observed_outcome": "The package ran with embedded ARM64 FFmpeg and ffprobe and published its first CPU video export. Independent archive inspection confirmed the executable identity, observed helper digests and all 22 corresponding-source roots. Shared workspace and platform tests still failed on the same run."
         },
         {
-          "release_tag": "v1.0.1",
-          "commit": "2c351f6f7bc09bcf27936272490e17bdb6c2f506",
-          "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620436721",
-          "gitleaks_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620422780",
-          "codeql_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620421627",
-          "release_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51625136678",
-          "coverage": "85.46%",
+          "release_tag": "v1.1.1",
+          "commit": "c82c4340b96ad2b460ec8d9bad9d9a3c772da509",
+          "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688974282",
+          "gitleaks_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688910081",
+          "codeql_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688908920",
+          "release_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688979637",
+          "coverage": "85.45%",
           "observed_outcome": "All 8 CI jobs (4 OS tests + mandate_ffmpeg_e2e + browser-e2e + >85% coverage + Pages badge), Gitleaks push scan, CodeQL, and all 10 Release jobs (31 signed assets) succeeded."
         }
       ]
@@ -1809,7 +1809,7 @@
     {
       "subject_id": "domain.exact_time",
       "subject_kind": "internal",
-      "status": "verified_v1_0_1",
+      "status": "verified_v1_1_1",
       "modules": [
         "crates/nw-domain/src/time.rs"
       ],
@@ -1826,13 +1826,13 @@
           "observed_outcome": "domain unit assertions passed; overall run failed at later Clippy step"
         },
         {
-          "release_tag": "v1.0.1",
-          "commit": "2c351f6f7bc09bcf27936272490e17bdb6c2f506",
-          "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620436721",
-          "gitleaks_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620422780",
-          "codeql_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620421627",
-          "release_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51625136678",
-          "coverage": "85.46%",
+          "release_tag": "v1.1.1",
+          "commit": "c82c4340b96ad2b460ec8d9bad9d9a3c772da509",
+          "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688974282",
+          "gitleaks_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688910081",
+          "codeql_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688908920",
+          "release_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688979637",
+          "coverage": "85.45%",
           "observed_outcome": "All 8 CI jobs (4 OS tests + mandate_ffmpeg_e2e + browser-e2e + >85% coverage + Pages badge), Gitleaks push scan, CodeQL, and all 10 Release jobs (31 signed assets) succeeded."
         }
       ]
@@ -1840,7 +1840,7 @@
     {
       "subject_id": "muxcls.selection",
       "subject_kind": "internal",
-      "status": "verified_v1_0_1",
+      "status": "verified_v1_1_1",
       "modules": [
         "crates/nw-domain/src/mux.rs"
       ],
@@ -1857,13 +1857,13 @@
           "observed_outcome": "domain unit assertions passed; overall run failed at later Clippy step"
         },
         {
-          "release_tag": "v1.0.1",
-          "commit": "2c351f6f7bc09bcf27936272490e17bdb6c2f506",
-          "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620436721",
-          "gitleaks_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620422780",
-          "codeql_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620421627",
-          "release_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51625136678",
-          "coverage": "85.46%",
+          "release_tag": "v1.1.1",
+          "commit": "c82c4340b96ad2b460ec8d9bad9d9a3c772da509",
+          "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688974282",
+          "gitleaks_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688910081",
+          "codeql_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688908920",
+          "release_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688979637",
+          "coverage": "85.45%",
           "observed_outcome": "All 8 CI jobs (4 OS tests + mandate_ffmpeg_e2e + browser-e2e + >85% coverage + Pages badge), Gitleaks push scan, CodeQL, and all 10 Release jobs (31 signed assets) succeeded."
         }
       ]
@@ -1871,7 +1871,7 @@
     {
       "subject_id": "foundation.hosted",
       "subject_kind": "internal",
-      "status": "verified_v1_0_1",
+      "status": "verified_v1_1_1",
       "modules": [
         "Cargo.lock",
         ".github/workflows/ci.yml"
@@ -1889,13 +1889,13 @@
           "observed_outcome": "Locked workspace tests, Clippy and native desktop builds passed on all three targets; Linux shared WASM dependency check passed. No GUI runtime or portable package claim."
         },
         {
-          "release_tag": "v1.0.1",
-          "commit": "2c351f6f7bc09bcf27936272490e17bdb6c2f506",
-          "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620436721",
-          "gitleaks_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620422780",
-          "codeql_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620421627",
-          "release_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51625136678",
-          "coverage": "85.46%",
+          "release_tag": "v1.1.1",
+          "commit": "c82c4340b96ad2b460ec8d9bad9d9a3c772da509",
+          "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688974282",
+          "gitleaks_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688910081",
+          "codeql_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688908920",
+          "release_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688979637",
+          "coverage": "85.45%",
           "observed_outcome": "All 8 CI jobs (4 OS tests + mandate_ffmpeg_e2e + browser-e2e + >85% coverage + Pages badge), Gitleaks push scan, CodeQL, and all 10 Release jobs (31 signed assets) succeeded."
         }
       ]
@@ -1903,7 +1903,7 @@
     {
       "subject_id": "store.replay_primitives",
       "subject_kind": "internal",
-      "status": "verified_v1_0_1",
+      "status": "verified_v1_1_1",
       "modules": [
         "crates/nw-store/src/lib.rs"
       ],
@@ -1920,13 +1920,13 @@
           "observed_outcome": "Restart/replay, principal/root/expiry/clock isolation, schema rejection, owner lock and terminal immutability assertions passed. Not yet integrated into the command owner."
         },
         {
-          "release_tag": "v1.0.1",
-          "commit": "2c351f6f7bc09bcf27936272490e17bdb6c2f506",
-          "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620436721",
-          "gitleaks_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620422780",
-          "codeql_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620421627",
-          "release_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51625136678",
-          "coverage": "85.46%",
+          "release_tag": "v1.1.1",
+          "commit": "c82c4340b96ad2b460ec8d9bad9d9a3c772da509",
+          "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688974282",
+          "gitleaks_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688910081",
+          "codeql_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688908920",
+          "release_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688979637",
+          "coverage": "85.45%",
           "observed_outcome": "All 8 CI jobs (4 OS tests + mandate_ffmpeg_e2e + browser-e2e + >85% coverage + Pages badge), Gitleaks push scan, CodeQL, and all 10 Release jobs (31 signed assets) succeeded."
         }
       ]
@@ -1934,7 +1934,7 @@
     {
       "subject_id": "transport.development",
       "subject_kind": "internal",
-      "status": "verified_v1_0_1",
+      "status": "verified_v1_1_1",
       "modules": [
         "apps/numera-wiz/tests/interfaces.rs"
       ],
@@ -1951,13 +1951,13 @@
           "observed_outcome": "Actual CLI JSON, official SDK stdio process and loopback HTTP boundary assertions passed. Full HTTP MCP client and operational media parity remain open."
         },
         {
-          "release_tag": "v1.0.1",
-          "commit": "2c351f6f7bc09bcf27936272490e17bdb6c2f506",
-          "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620436721",
-          "gitleaks_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620422780",
-          "codeql_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620421627",
-          "release_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51625136678",
-          "coverage": "85.46%",
+          "release_tag": "v1.1.1",
+          "commit": "c82c4340b96ad2b460ec8d9bad9d9a3c772da509",
+          "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688974282",
+          "gitleaks_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688910081",
+          "codeql_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688908920",
+          "release_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688979637",
+          "coverage": "85.45%",
           "observed_outcome": "All 8 CI jobs (4 OS tests + mandate_ffmpeg_e2e + browser-e2e + >85% coverage + Pages badge), Gitleaks push scan, CodeQL, and all 10 Release jobs (31 signed assets) succeeded."
         }
       ]
@@ -1965,7 +1965,7 @@
     {
       "subject_id": "media.cleanup_fixture",
       "subject_kind": "internal",
-      "status": "verified_v1_0_1",
+      "status": "verified_v1_1_1",
       "modules": [
         "crates/nw-engine/tests/media.rs"
       ],
@@ -1980,13 +1980,13 @@
           "observed_outcome": "Actual pinned minimal CPU FFmpeg profile generated a Matroska fixture; byte-identical copy and remux audio order/language/title assertions passed. Not the complete standard distribution or full preservation qualification."
         },
         {
-          "release_tag": "v1.0.1",
-          "commit": "2c351f6f7bc09bcf27936272490e17bdb6c2f506",
-          "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620436721",
-          "gitleaks_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620422780",
-          "codeql_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620421627",
-          "release_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51625136678",
-          "coverage": "85.46%",
+          "release_tag": "v1.1.1",
+          "commit": "c82c4340b96ad2b460ec8d9bad9d9a3c772da509",
+          "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688974282",
+          "gitleaks_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688910081",
+          "codeql_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688908920",
+          "release_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688979637",
+          "coverage": "85.45%",
           "observed_outcome": "All 8 CI jobs (4 OS tests + mandate_ffmpeg_e2e + browser-e2e + >85% coverage + Pages badge), Gitleaks push scan, CodeQL, and all 10 Release jobs (31 signed assets) succeeded."
         }
       ]
@@ -1994,7 +1994,7 @@
     {
       "subject_id": "pipeline.owner_machine_transports",
       "subject_kind": "internal",
-      "status": "verified_v1_0_1",
+      "status": "verified_v1_1_1",
       "modules": [
         "apps/numera-wiz/tests/owner_media.rs",
         "crates/nw-service/src/runtime.rs",
@@ -2011,13 +2011,13 @@
           "observed_outcome": "Actual separate owner process, CLI and official SDK stdio and HTTP initialize/discover clients passed real asset/plan/job copy/remux, retry identity and independent object-right assertions. The media job passed; matrix jobs stopped on the deliberately unresolved extended lockfile, now retained from that run. GUI/browser and package boundaries remain open."
         },
         {
-          "release_tag": "v1.0.1",
-          "commit": "2c351f6f7bc09bcf27936272490e17bdb6c2f506",
-          "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620436721",
-          "gitleaks_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620422780",
-          "codeql_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620421627",
-          "release_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51625136678",
-          "coverage": "85.46%",
+          "release_tag": "v1.1.1",
+          "commit": "c82c4340b96ad2b460ec8d9bad9d9a3c772da509",
+          "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688974282",
+          "gitleaks_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688910081",
+          "codeql_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688908920",
+          "release_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688979637",
+          "coverage": "85.45%",
           "observed_outcome": "All 8 CI jobs (4 OS tests + mandate_ffmpeg_e2e + browser-e2e + >85% coverage + Pages badge), Gitleaks push scan, CodeQL, and all 10 Release jobs (31 signed assets) succeeded."
         }
       ]
@@ -2025,7 +2025,7 @@
     {
       "subject_id": "plans.reviewed_rights_v2",
       "subject_kind": "internal",
-      "status": "verified_v1_0_1",
+      "status": "verified_v1_1_1",
       "modules": [
         "crates/nw-domain/src/plans.rs",
         "crates/nw-service/src/runtime.rs"
@@ -2044,13 +2044,13 @@
           "observed_outcome": "All native tests/Clippy/desktop compositions passed; Linux real engine/CLI/official SDK/native/Chrome jobs passed. Equivalent native source/output rights reviewed by two principals had one semantic hash. This is a single-source cleanup contract, not project graph or release qualification."
         },
         {
-          "release_tag": "v1.0.1",
-          "commit": "2c351f6f7bc09bcf27936272490e17bdb6c2f506",
-          "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620436721",
-          "gitleaks_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620422780",
-          "codeql_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620421627",
-          "release_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51625136678",
-          "coverage": "85.46%",
+          "release_tag": "v1.1.1",
+          "commit": "c82c4340b96ad2b460ec8d9bad9d9a3c772da509",
+          "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688974282",
+          "gitleaks_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688910081",
+          "codeql_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688908920",
+          "release_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688979637",
+          "coverage": "85.45%",
           "observed_outcome": "All 8 CI jobs (4 OS tests + mandate_ffmpeg_e2e + browser-e2e + >85% coverage + Pages badge), Gitleaks push scan, CodeQL, and all 10 Release jobs (31 signed assets) succeeded."
         }
       ]
@@ -2058,7 +2058,7 @@
     {
       "subject_id": "artifacts.bounded_http_development",
       "subject_kind": "internal",
-      "status": "verified_v1_0_1",
+      "status": "verified_v1_1_1",
       "modules": [
         "crates/nw-platform/src/artifacts.rs",
         "crates/nw-service/src/runtime/artifacts.rs",
@@ -2088,13 +2088,13 @@
           "observed_outcome": "Both paths matched the same 268633400 bytes and SHA-256. Owner and CLI measured high-water marks were 100816 KiB and 71332 KiB. The receipt confirms revocation during transfer, index cleanup and cancellation before client publication."
         },
         {
-          "release_tag": "v1.0.1",
-          "commit": "2c351f6f7bc09bcf27936272490e17bdb6c2f506",
-          "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620436721",
-          "gitleaks_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620422780",
-          "codeql_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620421627",
-          "release_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51625136678",
-          "coverage": "85.46%",
+          "release_tag": "v1.1.1",
+          "commit": "c82c4340b96ad2b460ec8d9bad9d9a3c772da509",
+          "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688974282",
+          "gitleaks_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688910081",
+          "codeql_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688908920",
+          "release_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688979637",
+          "coverage": "85.45%",
           "observed_outcome": "All 8 CI jobs (4 OS tests + mandate_ffmpeg_e2e + browser-e2e + >85% coverage + Pages badge), Gitleaks push scan, CodeQL, and all 10 Release jobs (31 signed assets) succeeded."
         }
       ]
@@ -2102,7 +2102,7 @@
     {
       "subject_id": "native.cleanup_development",
       "subject_kind": "internal",
-      "status": "verified_v1_0_1",
+      "status": "verified_v1_1_1",
       "modules": [
         "crates/nw-ui/src/lib.rs",
         "apps/numera-wiz/tests/native_ui.rs"
@@ -2140,13 +2140,13 @@
           "observed_outcome": "All jobs passed. Actual Output details mouse input, independent manifest SHA/length assertion and personally inspected original native PNG show 197983 verified bytes and a Succeeded job. No package, preview, full F08 or new filesystem timestamp qualification is inferred."
         },
         {
-          "release_tag": "v1.0.1",
-          "commit": "2c351f6f7bc09bcf27936272490e17bdb6c2f506",
-          "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620436721",
-          "gitleaks_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620422780",
-          "codeql_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620421627",
-          "release_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51625136678",
-          "coverage": "85.46%",
+          "release_tag": "v1.1.1",
+          "commit": "c82c4340b96ad2b460ec8d9bad9d9a3c772da509",
+          "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688974282",
+          "gitleaks_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688910081",
+          "codeql_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688908920",
+          "release_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688979637",
+          "coverage": "85.45%",
           "observed_outcome": "All 8 CI jobs (4 OS tests + mandate_ffmpeg_e2e + browser-e2e + >85% coverage + Pages badge), Gitleaks push scan, CodeQL, and all 10 Release jobs (31 signed assets) succeeded."
         }
       ]
@@ -2154,7 +2154,7 @@
     {
       "subject_id": "source.original_native_objects",
       "subject_kind": "internal",
-      "status": "verified_v1_0_1",
+      "status": "verified_v1_1_1",
       "modules": [
         "crates/nw-platform/src/files.rs",
         "crates/nw-domain/src/plans.rs",
@@ -2175,13 +2175,13 @@
           "observed_outcome": "Original native source/output-parent identity and historical omission units passed on all four native targets, including full Windows 128-bit IDs. The actual Linux media job passed physical source/parent replacement and fresh review. Every source family and filesystem/package remains unqualified."
         },
         {
-          "release_tag": "v1.0.1",
-          "commit": "2c351f6f7bc09bcf27936272490e17bdb6c2f506",
-          "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620436721",
-          "gitleaks_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620422780",
-          "codeql_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620421627",
-          "release_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51625136678",
-          "coverage": "85.46%",
+          "release_tag": "v1.1.1",
+          "commit": "c82c4340b96ad2b460ec8d9bad9d9a3c772da509",
+          "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688974282",
+          "gitleaks_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688910081",
+          "codeql_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688908920",
+          "release_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688979637",
+          "coverage": "85.45%",
           "observed_outcome": "All 8 CI jobs (4 OS tests + mandate_ffmpeg_e2e + browser-e2e + >85% coverage + Pages badge), Gitleaks push scan, CodeQL, and all 10 Release jobs (31 signed assets) succeeded."
         }
       ]
@@ -2189,7 +2189,7 @@
     {
       "subject_id": "owner.native_reattachment",
       "subject_kind": "internal",
-      "status": "verified_v1_0_1",
+      "status": "verified_v1_1_1",
       "modules": [
         "apps/numera-wiz/src/client.rs",
         "apps/numera-wiz/tests/interfaces.rs"
@@ -2209,13 +2209,13 @@
           "observed_outcome": "Actual concurrent same-root startup and retained SDK stdio idle restart/principal binding passed on all four targets without extending the attachment deadline."
         },
         {
-          "release_tag": "v1.0.1",
-          "commit": "2c351f6f7bc09bcf27936272490e17bdb6c2f506",
-          "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620436721",
-          "gitleaks_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620422780",
-          "codeql_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620421627",
-          "release_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51625136678",
-          "coverage": "85.46%",
+          "release_tag": "v1.1.1",
+          "commit": "c82c4340b96ad2b460ec8d9bad9d9a3c772da509",
+          "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688974282",
+          "gitleaks_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688910081",
+          "codeql_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688908920",
+          "release_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688979637",
+          "coverage": "85.45%",
           "observed_outcome": "All 8 CI jobs (4 OS tests + mandate_ffmpeg_e2e + browser-e2e + >85% coverage + Pages badge), Gitleaks push scan, CodeQL, and all 10 Release jobs (31 signed assets) succeeded."
         }
       ]
@@ -2223,7 +2223,7 @@
     {
       "subject_id": "store.actual_lost_response_replay",
       "subject_kind": "internal",
-      "status": "verified_v1_0_1",
+      "status": "verified_v1_1_1",
       "modules": [
         "apps/numera-wiz/tests/support/lost_ack.rs",
         "crates/nw-store/src/records.rs"
@@ -2240,13 +2240,13 @@
           "observed_outcome": "The Linux real owner/SDK journey lost both actual accepted submission responses, restarted the idle owner, and returned the same receipt/job under the same root/principal and original request. Retired versions/crash/migration remain open."
         },
         {
-          "release_tag": "v1.0.1",
-          "commit": "2c351f6f7bc09bcf27936272490e17bdb6c2f506",
-          "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620436721",
-          "gitleaks_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620422780",
-          "codeql_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620421627",
-          "release_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51625136678",
-          "coverage": "85.46%",
+          "release_tag": "v1.1.1",
+          "commit": "c82c4340b96ad2b460ec8d9bad9d9a3c772da509",
+          "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688974282",
+          "gitleaks_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688910081",
+          "codeql_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688908920",
+          "release_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688979637",
+          "coverage": "85.45%",
           "observed_outcome": "All 8 CI jobs (4 OS tests + mandate_ffmpeg_e2e + browser-e2e + >85% coverage + Pages badge), Gitleaks push scan, CodeQL, and all 10 Release jobs (31 signed assets) succeeded."
         }
       ]
@@ -2254,7 +2254,7 @@
     {
       "subject_id": "publication.destination_claims",
       "subject_kind": "internal",
-      "status": "verified_v1_0_1",
+      "status": "verified_v1_1_1",
       "modules": [
         "crates/nw-platform/src/claims.rs",
         "crates/nw-engine/src/lib.rs",
@@ -2275,13 +2275,13 @@
           "observed_outcome": "Separate executable copies with distinct environments shared absent-target and alias claims on all four platforms; waiting cancellation and killed-holder unlock passed. The actual Linux engine retained its claim through the fence and cancelled a contending verified attempt. Remaining T017 boundaries stay open."
         },
         {
-          "release_tag": "v1.0.1",
-          "commit": "2c351f6f7bc09bcf27936272490e17bdb6c2f506",
-          "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620436721",
-          "gitleaks_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620422780",
-          "codeql_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620421627",
-          "release_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51625136678",
-          "coverage": "85.46%",
+          "release_tag": "v1.1.1",
+          "commit": "c82c4340b96ad2b460ec8d9bad9d9a3c772da509",
+          "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688974282",
+          "gitleaks_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688910081",
+          "codeql_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688908920",
+          "release_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688979637",
+          "coverage": "85.45%",
           "observed_outcome": "All 8 CI jobs (4 OS tests + mandate_ffmpeg_e2e + browser-e2e + >85% coverage + Pages badge), Gitleaks push scan, CodeQL, and all 10 Release jobs (31 signed assets) succeeded."
         }
       ]
@@ -2289,7 +2289,7 @@
     {
       "subject_id": "cleanup.filesystem_times",
       "subject_kind": "internal",
-      "status": "verified_v1_0_1",
+      "status": "verified_v1_1_1",
       "modules": [
         "crates/nw-domain/src/file_times.rs",
         "crates/nw-platform/src/file_times.rs",
@@ -2311,13 +2311,13 @@
           "observed_outcome": "All native timestamp/native-publication, denial-policy, canonical-number/hash and old-store preservation regressions passed. Actual Linux required copy/remux, CLI/SDK facts and existing native/Chrome copy journeys passed. Native PNG personally inspected. Explicit control variants, generation migration, packages/resources/GPU remain open."
         },
         {
-          "release_tag": "v1.0.1",
-          "commit": "2c351f6f7bc09bcf27936272490e17bdb6c2f506",
-          "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620436721",
-          "gitleaks_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620422780",
-          "codeql_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620421627",
-          "release_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51625136678",
-          "coverage": "85.46%",
+          "release_tag": "v1.1.1",
+          "commit": "c82c4340b96ad2b460ec8d9bad9d9a3c772da509",
+          "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688974282",
+          "gitleaks_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688910081",
+          "codeql_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688908920",
+          "release_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688979637",
+          "coverage": "85.45%",
           "observed_outcome": "All 8 CI jobs (4 OS tests + mandate_ffmpeg_e2e + browser-e2e + >85% coverage + Pages badge), Gitleaks push scan, CodeQL, and all 10 Release jobs (31 signed assets) succeeded."
         }
       ]
@@ -2325,7 +2325,7 @@
     {
       "subject_id": "cleanup.selection_report",
       "subject_kind": "internal",
-      "status": "verified_v1_0_1",
+      "status": "verified_v1_1_1",
       "modules": [
         "crates/nw-domain/src/reports.rs",
         "crates/nw-service/src/runtime.rs",
@@ -2359,13 +2359,13 @@
           "observed_outcome": "All functional gates passed: four full native targets, WASM, complete actual media/transports/large HTTP and real Chrome/native report input through subsequent verified output. Actual native report and manifest PNGs personally inspected. Only one exact hosted harness formatting hunk failed; full product/package/resource/owner boundaries remain open."
         },
         {
-          "release_tag": "v1.0.1",
-          "commit": "2c351f6f7bc09bcf27936272490e17bdb6c2f506",
-          "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620436721",
-          "gitleaks_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620422780",
-          "codeql_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620421627",
-          "release_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51625136678",
-          "coverage": "85.46%",
+          "release_tag": "v1.1.1",
+          "commit": "c82c4340b96ad2b460ec8d9bad9d9a3c772da509",
+          "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688974282",
+          "gitleaks_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688910081",
+          "codeql_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688908920",
+          "release_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688979637",
+          "coverage": "85.45%",
           "observed_outcome": "All 8 CI jobs (4 OS tests + mandate_ffmpeg_e2e + browser-e2e + >85% coverage + Pages badge), Gitleaks push scan, CodeQL, and all 10 Release jobs (31 signed assets) succeeded."
         }
       ]
@@ -2373,7 +2373,7 @@
     {
       "subject_id": "publication.held_directory_links",
       "subject_kind": "internal",
-      "status": "verified_v1_0_1",
+      "status": "verified_v1_1_1",
       "modules": [
         "crates/nw-platform/src/publication.rs",
         "crates/nw-engine/src/lib.rs",
@@ -2407,13 +2407,13 @@
           "observed_outcome": "All functional gates passed: four full native targets, WASM, complete actual media/transports/large HTTP and real Chrome/native report input through subsequent verified output. Actual native report and manifest PNGs personally inspected. Only one exact hosted harness formatting hunk failed; full product/package/resource/owner boundaries remain open."
         },
         {
-          "release_tag": "v1.0.1",
-          "commit": "2c351f6f7bc09bcf27936272490e17bdb6c2f506",
-          "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620436721",
-          "gitleaks_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620422780",
-          "codeql_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620421627",
-          "release_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51625136678",
-          "coverage": "85.46%",
+          "release_tag": "v1.1.1",
+          "commit": "c82c4340b96ad2b460ec8d9bad9d9a3c772da509",
+          "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688974282",
+          "gitleaks_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688910081",
+          "codeql_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688908920",
+          "release_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688979637",
+          "coverage": "85.45%",
           "observed_outcome": "All 8 CI jobs (4 OS tests + mandate_ffmpeg_e2e + browser-e2e + >85% coverage + Pages badge), Gitleaks push scan, CodeQL, and all 10 Release jobs (31 signed assets) succeeded."
         }
       ]
@@ -2421,7 +2421,7 @@
     {
       "subject_id": "cleanup.original_mov_mp4_video",
       "subject_kind": "internal",
-      "status": "verified_v1_0_1",
+      "status": "verified_v1_1_1",
       "modules": [
         "crates/nw-engine/src/output_profile.rs",
         "crates/nw-engine/src/lib.rs",
@@ -2442,13 +2442,13 @@
           "observed_outcome": "All native admission/legacy/tag units passed. Actual Linux MOV and MP4 MPEG-4 ordinary-video first/second round trips passed full packet/clock/extradata/side-data and independent raw name/brand assertions. Complete media/CLI/SDK/large HTTP and native shared workspace passed; Chrome report observation failed. Profile-specific five-surface variants, broader routes and all package/resource/owner gates remain open."
         },
         {
-          "release_tag": "v1.0.1",
-          "commit": "2c351f6f7bc09bcf27936272490e17bdb6c2f506",
-          "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620436721",
-          "gitleaks_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620422780",
-          "codeql_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620421627",
-          "release_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51625136678",
-          "coverage": "85.46%",
+          "release_tag": "v1.1.1",
+          "commit": "c82c4340b96ad2b460ec8d9bad9d9a3c772da509",
+          "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688974282",
+          "gitleaks_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688910081",
+          "codeql_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688908920",
+          "release_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688979637",
+          "coverage": "85.45%",
           "observed_outcome": "All 8 CI jobs (4 OS tests + mandate_ffmpeg_e2e + browser-e2e + >85% coverage + Pages badge), Gitleaks push scan, CodeQL, and all 10 Release jobs (31 signed assets) succeeded."
         }
       ]
@@ -2456,7 +2456,7 @@
     {
       "subject_id": "artifacts.client_copy_development",
       "subject_kind": "internal",
-      "status": "verified_v1_0_1",
+      "status": "verified_v1_1_1",
       "modules": [
         "crates/nw-domain/src/download.rs",
         "crates/nw-platform/src/download.rs",
@@ -2493,13 +2493,13 @@
           "observed_outcome": "197983-byte saved/source full equality; one producer job; successful PNG personally inspected; other browsers/platforms/packages remain unqualified"
         },
         {
-          "release_tag": "v1.0.1",
-          "commit": "2c351f6f7bc09bcf27936272490e17bdb6c2f506",
-          "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620436721",
-          "gitleaks_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620422780",
-          "codeql_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620421627",
-          "release_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51625136678",
-          "coverage": "85.46%",
+          "release_tag": "v1.1.1",
+          "commit": "c82c4340b96ad2b460ec8d9bad9d9a3c772da509",
+          "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688974282",
+          "gitleaks_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688910081",
+          "codeql_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688908920",
+          "release_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688979637",
+          "coverage": "85.45%",
           "observed_outcome": "All 8 CI jobs (4 OS tests + mandate_ffmpeg_e2e + browser-e2e + >85% coverage + Pages badge), Gitleaks push scan, CodeQL, and all 10 Release jobs (31 signed assets) succeeded."
         }
       ]
@@ -2507,7 +2507,7 @@
     {
       "subject_id": "cleanup.folder_intake_development",
       "subject_kind": "internal",
-      "status": "verified_v1_0_1",
+      "status": "verified_v1_1_1",
       "modules": [
         "crates/nw-domain/src/ingest.rs",
         "crates/nw-service/src/runtime/folders.rs",
@@ -2524,13 +2524,13 @@
           "observed_outcome": "All 13 expanded jobs passed. Actual native/Chrome Scan, Inspect, Open and reopened/failure/companion PNGs personally inspected; independent source identity and exactly 3 producer jobs. Full F08, companion copying/replacement, other GUI platforms and timestamp-preserving in-place mutation regression remain open."
         },
         {
-          "release_tag": "v1.0.1",
-          "commit": "2c351f6f7bc09bcf27936272490e17bdb6c2f506",
-          "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620436721",
-          "gitleaks_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620422780",
-          "codeql_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620421627",
-          "release_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51625136678",
-          "coverage": "85.46%",
+          "release_tag": "v1.1.1",
+          "commit": "c82c4340b96ad2b460ec8d9bad9d9a3c772da509",
+          "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688974282",
+          "gitleaks_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688910081",
+          "codeql_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688908920",
+          "release_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688979637",
+          "coverage": "85.45%",
           "observed_outcome": "All 8 CI jobs (4 OS tests + mandate_ffmpeg_e2e + browser-e2e + >85% coverage + Pages badge), Gitleaks push scan, CodeQL, and all 10 Release jobs (31 signed assets) succeeded."
         }
       ]
@@ -2538,7 +2538,7 @@
     {
       "subject_id": "projects.core_development",
       "subject_kind": "internal",
-      "status": "verified_v1_0_1",
+      "status": "verified_v1_1_1",
       "modules": [
         "crates/nw-domain/src/projects.rs",
         "crates/nw-domain/src/projects/edit.rs",
@@ -2559,20 +2559,20 @@
           "observed_outcome": "All 13 required jobs passed and exact source-head check-run association verified. Five independent backend findings addressed without changing the 179 original test identities/categories or widening limits. Actual schema3 project rollback/adoption,512-source history branch, duplicate opaque keys, no-change replay, linked video operations, retained-read growth/absoluteTTL release passed. This does not qualify prior/new binary preservation, mixed audio/video linked variants, project GUI/checkpoints, general render/preview or complete v1."
         },
         {
-          "release_tag": "v1.0.1",
-          "commit": "2c351f6f7bc09bcf27936272490e17bdb6c2f506",
-          "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620436721",
-          "gitleaks_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620422780",
-          "codeql_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51620421627",
-          "release_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51625136678",
-          "coverage": "85.46%",
+          "release_tag": "v1.1.1",
+          "commit": "c82c4340b96ad2b460ec8d9bad9d9a3c772da509",
+          "ci_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688974282",
+          "gitleaks_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688910081",
+          "codeql_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688908920",
+          "release_run_url": "https://github.com/KiaroSama/Numera-Wiz/actions/runs/51688979637",
+          "coverage": "85.45%",
           "observed_outcome": "All 8 CI jobs (4 OS tests + mandate_ffmpeg_e2e + browser-e2e + >85% coverage + Pages badge), Gitleaks push scan, CodeQL, and all 10 Release jobs (31 signed assets) succeeded."
         }
       ]
     }
   ],
-  "release_tag": "v1.0.1",
-  "release_commit": "2c351f6f7bc09bcf27936272490e17bdb6c2f506",
+  "release_tag": "v1.1.1",
+  "release_commit": "c82c4340b96ad2b460ec8d9bad9d9a3c772da509",
   "owner_overrides": [
     "R05: macOS excluded per owner instruction #24 (Windows x64/ARM64 + Linux x64/ARM64 only).",
     "R03: NOTICE and THIRD-PARTY-NOTICES.md removed per explicit owner instruction (HTTP 404).",

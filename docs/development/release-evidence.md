@@ -532,3 +532,25 @@ fixture links. This artifact cannot be used for promotion.
 Version 7 still requires the full hosted case producer, the extended owner
 qualification cases, curated fixtures and an actual owner hardware run.
 A candidate with missing qualification artifacts cannot be promoted.
+
+## Latest Signed Release Verification (v1.1.1)
+
+Tag `v1.1.1` (`c82c4340b96ad2b460ec8d9bad9d9a3c772da509`) passed CI run
+`51688974282` (`85.45%` Rust line coverage), CodeQL run `51688908920`,
+Gitleaks runs `51688910081` (`main`) and `51688915843` (`v1.1.1`), and Release
+run `51688979637` (31 signed assets, Windows and Linux x64/ARM64 plus Web WASM,
+zero macOS targets, zero `NOTICE` or `THIRD-PARTY-NOTICES.md` files).
+
+Owner Windows x64 verification receipts:
+
+- [r17-owner-rtx4070ti-v1.1.1.json](evidence/r17-owner-rtx4070ti-v1.1.1.json):
+  PE subsystem `2` (GUI, zero new console windows on launch) for
+  `Numera-Wiz.exe`, PE subsystem `3` (CUI) for `Numera-Wiz-cli.exe`,
+  timestamped Authenticode, FFmpeg/ffprobe `9.1`, `559`/`559` CLI and MCP tool
+  parity, automatic `op` replay scope, RTX 4070 Ti CUDA/zero-copy probe and
+  NVENC (`h264`, `hevc`, `av1`) encode checks, and headless `agent-desktop`
+  tab and Command Palette verification.
+- [browser-e2e-v1.1.1.json](evidence/browser-e2e-v1.1.1.json): paired Chrome
+  Web Studio E2E against installed `v1.1.1` (`ok: true`, `1264x649`, `16`
+  distinct RGB samples, `0` JS/WASM exceptions, FilmCraft 4-quadrant UI and
+  unclipped `60 fps · 16.7 ms` status bar confirmed visually).
