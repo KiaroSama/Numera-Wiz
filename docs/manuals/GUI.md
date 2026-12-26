@@ -7,7 +7,7 @@ browser assets and CPU media component.
 ## Open and import
 
 Start the extracted executable without a subcommand. On Linux use
-`./numera-wiz`. On Windows open `numera-wiz.exe` or run it from PowerShell 7.
+`./"Numera Wiz"`. On Windows open `Numera Wiz.exe` or run it from PowerShell 7.
 Use `--data-dir` to choose writable local ext4 or NTFS storage. The portable
 package supplies FFmpeg and ffprobe. A development build can use an explicit
 `--components-dir` with the matching component bundle.

@@ -132,7 +132,7 @@ See [docs/architecture.md](docs/architecture.md), [ADR-0001](docs/adr/0001-surfa
 
 ## License
 
-Copyright KiaroSama. Numera Wiz is licensed under [GPL-3.0-or-later](LICENSE); see [assets/branding/README.md](assets/branding/README.md) for logo provenance.
+Copyright KiaroSama. Numera Wiz is licensed under [GPL-3.0-or-later](LICENSE).
 
 ## Donate
 

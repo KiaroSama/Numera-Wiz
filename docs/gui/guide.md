@@ -1,9 +1,9 @@
 # Desktop Studio GUI guide
 
-`Numera-Wiz` (`Numera-Wiz.exe` on Windows) launches the native Studio desktop window built with `eframe`/`egui` (`0.38.1`) and OpenGL (`glow`). The browser edition renders the exact same `nw-ui` crate over loopback HTTP.
+`Numera Wiz` (`Numera Wiz.exe` on Windows) launches the native Studio desktop window built with `eframe`/`egui` (`0.38.1`) and OpenGL (`glow`). The browser edition renders the exact same `nw-ui` crate over loopback HTTP.
 
 ```powershell
-& 'C:\Apps\Numera-Wiz\bin\Numera-Wiz.exe' --data-dir 'C:\Media\NumeraData'
+& 'C:\Apps\Numera-Wiz\bin\Numera Wiz.exe' --data-dir 'C:\Media\NumeraData'
 ```
 
 ## Visual system and typography

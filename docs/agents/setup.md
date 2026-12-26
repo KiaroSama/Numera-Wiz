@@ -80,7 +80,7 @@ Start the HTTP MCP bridge or full API server:
 & $cli --data-dir $data --access-profile operator bridge --transport http --port 1578 --token-file $token
 
 # Full loopback API + embedded Web UI + HTTP MCP
-& 'C:\Apps\Numera-Wiz\bin\Numera-Wiz.exe' --data-dir $data --access-profile operator serve --port 1578 --token-file $token
+& 'C:\Apps\Numera-Wiz\bin\Numera Wiz.exe' --data-dir $data --access-profile operator serve --port 1578 --token-file $token
 ```
 
 The server rejects requests that omit `Authorization: Bearer <token>`, send a wrong `Host`, or send an unexpected or `null` `Origin`. For Claude Code PowerShell setup, see [CLAUDE-HTTP.md](CLAUDE-HTTP.md).

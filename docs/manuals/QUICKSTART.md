@@ -44,7 +44,7 @@ nw artifacts save --artifact-id "$artifact" --expected-sha256 "$digest" --out "$
 Run these commands from the extracted package directory, such as `G:\Program Files\Numera Wiz`. The example keeps job data in the writable `G:\Program Files\Portable\Scripts` directory. Choose another writable NTFS location if your installation uses a different drive.
 
 ```powershell
-$app = Join-Path $PWD 'numera-wiz.exe'
+$app = Join-Path $PWD 'bin\Numera-Wiz-cli.exe'
 $fixture = Join-Path $PWD 'examples\quickstart\clip.mkv'
 $work = Join-Path 'G:\Program Files\Portable\Scripts' ('Numera Wiz ' + [guid]::NewGuid())
 New-Item -ItemType Directory -Path $work | Out-Null

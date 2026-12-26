@@ -11,7 +11,7 @@ Start the embedded server and open a paired tab automatically:
 Windows PowerShell 7:
 
 ```powershell
-& 'C:\Apps\Numera-Wiz\bin\Numera-Wiz.exe' `
+& 'C:\Apps\Numera-Wiz\bin\Numera Wiz.exe' `
   --data-dir 'C:\Media\NumeraData' `
   serve --port 1578 --open-browser
 ```
@@ -19,7 +19,7 @@ Windows PowerShell 7:
 Linux:
 
 ```sh
-"$HOME/.local/opt/numera-wiz/bin/Numera-Wiz" \
+"$HOME/.local/opt/numera-wiz/bin/Numera Wiz" \
   --data-dir "$HOME/.local/share/numera-wiz" \
   serve --port 1578 --open-browser
 ```

@@ -4,7 +4,7 @@ Numera Wiz ships three synchronized release editions for 64-bit Windows and Linu
 
 | Release edition | Archive names | Binaries / contents |
 | --- | --- | --- |
-| **Portable Desktop + Web + CLI + MCP** | `Numera-Wiz-v1.3.0-{windows-x64.zip,windows-arm64.zip,linux-x64.tar.gz,linux-arm64.tar.gz}` | `bin/Numera-Wiz[.exe]` (Desktop GUI, embedded Web WASM UI, CLI, MCP) and `bin/Numera-Wiz-cli[.exe]` (headless agent CLI + MCP), plus bundled FFmpeg/ffprobe 9.1 in `components/` |
+| **Portable Desktop + Web + CLI + MCP** | `Numera-Wiz-v1.3.0-{windows-x64.zip,windows-arm64.zip,linux-x64.tar.gz,linux-arm64.tar.gz}` | `bin/Numera Wiz[.exe]` (Desktop GUI, embedded Web WASM UI, CLI, MCP) and `bin/Numera-Wiz-cli[.exe]` (headless agent CLI + MCP), no bundled FFmpeg |
 | **Windows Installer & Uninstaller** | `Numera-Wiz-v1.3.0-windows-{x64,arm64}.msi` | Signed WiX v5 MSI installer creating `uninstall.exe`, Control Panel entry, Start Menu shortcuts, and optional `/PURGEDATA` cleanup |
 | **Dedicated Agent CLI + MCP** | `Numera-Wiz-cli-v1.3.0-{windows-x64.zip,windows-arm64.zip,linux-x64.tar.gz,linux-arm64.tar.gz}` | `Numera-Wiz-cli[.exe]` only (never opens a GUI window; prints help with no subcommand) |
 | **Standalone Web WASM** | `Numera-Wiz-v1.3.0-web.zip` | Static browser edition compiled from `nw-ui` |
@@ -22,7 +22,7 @@ Get the release edition and archive that match your OS and CPU architecture from
 | Linux x64 | `linux-x64.tar.gz` | `bin/Numera Wiz` and `bin/Numera-Wiz-cli` | `./Numera-Wiz-cli` |
 | Linux ARM64 | `linux-arm64.tar.gz` | `bin/Numera Wiz` and `bin/Numera-Wiz-cli` | `./Numera-Wiz-cli` |
 
-Standalone portable packages embed their validated FFmpeg 9.1 (`n9.1-56-ge31618adba`), ffprobe 9.1, and browser WASM assets inside `components/` (auto-discovered by both `bin/Numera-Wiz[.exe]` and `bin/Numera-Wiz-cli[.exe]`). Bare development executables require an explicit `--components-dir` containing both `ffmpeg` and `ffprobe` (`ffmpeg.exe` and `ffprobe.exe` on Windows).
+Portable packages and MSI installers do not bundle duplicate FFmpeg binaries. Both `bin/Numera Wiz[.exe]` and `bin/Numera-Wiz-cli[.exe]` discover FFmpeg 9.1 automatically (`PATH`, WinGet, Scoop, Chocolatey, or POSIX dirs, resolving symlinks automatically) or use a custom path saved in **Preferences -> FFmpeg Engine** or passed via `--components-dir`.
 
 ### Filesystem requirement
 
@@ -71,7 +71,7 @@ OpenSSL prints `Verified OK` on a valid match.
 On Windows PowerShell 7, check the extracted executables:
 
 ```powershell
-Get-AuthenticodeSignature '.\bin\Numera-Wiz.exe', '.\bin\Numera-Wiz-cli.exe' | Format-List Path, Status, SignerCertificate, StatusMessage
+Get-AuthenticodeSignature '.\bin\Numera Wiz.exe', '.\bin\Numera-Wiz-cli.exe' | Format-List Path, Status, SignerCertificate, StatusMessage
 ```
 
 For a signed release binary, `Status` must be `Valid`. Unsigned initial/development builds report `NotSigned`; only proceed with them if you intentionally fetched an unsigned pre-release and verified its `SHA256SUMS.txt` entry.
@@ -92,10 +92,10 @@ Confirm the attestation points to the expected `KiaroSama/Numera-Wiz` release co
 
 Run `Numera-Wiz` with no subcommand to open the Studio window:
 
-- Windows PowerShell 7: `& '.\bin\Numera-Wiz.exe' --data-dir 'C:\Media\NumeraData'`
-- Linux: `./bin/Numera-Wiz --data-dir "$HOME/.local/share/numera-wiz"`
+- Windows PowerShell 7: `& '.\bin\Numera Wiz.exe' --data-dir 'C:\Media\NumeraData'`
+- Linux: `./bin/Numera Wiz --data-dir "$HOME/.local/share/numera-wiz"`
 
-On Linux, you can install the desktop launcher by placing `Numera-Wiz` on `PATH` and copying `assets/branding/numera-wiz.desktop` to `~/.local/share/applications/` and `assets/branding/numera-wiz.png` to `~/.local/share/icons/hicolor/256x256/apps/numera-wiz.png`.
+On Linux, you can install the desktop launcher by placing `Numera Wiz` on `PATH` and copying `assets/branding/numera-wiz.desktop` to `~/.local/share/applications/` and `assets/branding/numera-wiz.png` to `~/.local/share/icons/hicolor/256x256/apps/numera-wiz.png`.
 
 ### Browser UI
 

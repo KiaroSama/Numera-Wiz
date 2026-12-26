@@ -790,7 +790,7 @@ The preferred Windows location is `G:\Program Files\Numera Wiz`, with another
 selected drive/path supported. Quote paths with spaces in PowerShell:
 
 ```powershell
-& 'G:\Program Files\Numera Wiz\numera-wiz.exe' --data-dir 'G:\Numera Data' commands
+& 'G:\Program Files\Numera Wiz\bin\Numera-Wiz-cli.exe' --data-dir 'G:\Numera Data' commands
 ```
 
 Full F01-F15, complete MuxCls, editing/preview, package/resource and owner GPU

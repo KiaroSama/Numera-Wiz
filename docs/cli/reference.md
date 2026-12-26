@@ -3,7 +3,7 @@
 Both executables accept the same flags and subcommands:
 
 - `Numera-Wiz-cli` (`Numera-Wiz-cli.exe`): headless CLI and MCP only. Prints help when called with no subcommand and never opens a window.
-- `Numera-Wiz` (`Numera-Wiz.exe`): opens the Desktop Studio GUI when called with no subcommand, or runs CLI/MCP/server modes when given a subcommand.
+- `Numera Wiz` (`Numera Wiz.exe`): opens the Desktop Studio GUI when called with no subcommand, or runs CLI/MCP/server modes when given a subcommand.
 
 All subcommands run against the shared `ACTIVE_COMMANDS` registry (407 canonical donor operations plus existing baseline commands). Run `Numera-Wiz-cli commands list` to inspect the live count and command IDs.
 

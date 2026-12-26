@@ -14,7 +14,7 @@ principal. Incoming tool params cannot select owner authority or another profile
 A conventional client configuration, when that client supports `mcpServers`, is:
 
 ```json
-{"mcpServers":{"numera-wiz":{"command":"G:\\Program Files\\Numera Wiz\\numera-wiz.exe","args":["--data-dir","G:\\Numera Data","bridge","--access-profile","operator"]}}}
+{"mcpServers":{"numera-wiz":{"command":"G:\\Program Files\\Numera Wiz\\bin\\Numera-Wiz-cli.exe","args":["--data-dir","G:\\Numera Data","bridge","--access-profile","operator"]}}}
 ```
 
 The default `agent` is discovery-only, apart from own replay-scope bootstrap. The

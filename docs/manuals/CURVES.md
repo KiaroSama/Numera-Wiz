@@ -55,7 +55,7 @@ finite solid, pass `--alpha` with the same `input:output` form. An update that
 omits `--alpha` clears the previous Alpha map and restores the source alpha.
 Use `--bypass` and one `--enable-key` per canonical hold-key JSON
 object when those settings belong in the new effect. Omit `--index` to keep
-the current stack position. In PowerShell, pipe `.\numera-wiz.exe` output
+the current stack position. In PowerShell, pipe `.\Numera-Wiz-cli.exe` output
 through `ConvertFrom-Json` when waiting for the CLI response.
 
 For a finite solid in a sequence created with `--straight-alpha`, this adds

@@ -1,6 +1,8 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="36 47 1152 1152" width="1024" height="1024" role="img" aria-labelledby="title">
-  <title id="title">Numera Wiz</title>
-  <defs>
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024" role="img" aria-labelledby="title">
+<title id="title">Numera Wiz</title>
+<rect id="background" width="1024" height="1024" rx="224" fill="#A6F3EB"/>
+<g id="symbol" transform="translate(523 512) scale(0.8000000000) translate(-629 -623)">
+<defs>
     <linearGradient id="film" gradientUnits="userSpaceOnUse" x1="305" y1="128" x2="918" y2="1118">
       <stop stop-color="#0083EB"/>
       <stop offset=".22" stop-color="#00B6DF"/>
@@ -48,4 +50,6 @@
   <path id="left-panel" fill="url(#left-edge)" d="M168 1060V238Q168 203 185.5 185.5C226 176 274 240 329 326V998C329 1069 279 1092 193 1111.94Q168 1099 168 1060Z"/>
   <path id="right-panel" fill="url(#right-edge)" d="M742 554V334C742 249 809 187 902 171C972 159 1055 168 1090 128C1084 198 1035 224 1035 298V850C936 795 820 671 742 554Z"/>
   <path id="fold" fill="url(#curl)" d="M742 554V334C742 249 809 187 902 171C972 159 1055 168 1090 128C1056 248 863 258 863 462V706C817 656 777 606.5 742 554Z"/>
+
+</g>
 </svg>
