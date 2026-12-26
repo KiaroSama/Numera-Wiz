@@ -49,6 +49,10 @@ impl WizApp {
         if !self.unsaved_exit_open {
             return;
         }
+        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+            self.unsaved_exit_open = false;
+            return;
+        }
         let t = self.current_tokens();
         let project_name = self.active_project_label();
         let mut keep_open = self.unsaved_exit_open;

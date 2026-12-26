@@ -52,6 +52,10 @@ impl WizApp {
         if !self.donate_open {
             return;
         }
+        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+            self.donate_open = false;
+            return;
+        }
         let t = self.current_tokens();
         let mut open = self.donate_open;
         let mut close_now = false;

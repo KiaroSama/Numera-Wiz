@@ -56,7 +56,28 @@ impl WizApp {
                                 .color(t.text_dim),
                             );
                         } else {
-                            self.empty_media_card(ui, t);
+                            ui.label(
+                                RichText::new("No media loaded")
+                                    .size(t.font_size)
+                                    .family(FontFamily::Name("SemiBold".into()))
+                                    .color(t.text),
+                            );
+                            ui.label(
+                                RichText::new("Drop a file onto the window or choose media to configure export settings.")
+                                    .size((t.font_size - 1.5).max(10.5))
+                                    .color(t.text_dim),
+                            );
+                            ui.add_space(6.0);
+                            if theme::primary_button(
+                                ui,
+                                t,
+                                self.intake_allowed(ui.ctx()),
+                                "Choose media…",
+                            )
+                            .clicked()
+                            {
+                                self.choose_media(ui.ctx());
+                            }
                         }
                         ui.separator();
                         ui.label(

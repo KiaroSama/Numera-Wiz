@@ -46,6 +46,10 @@ impl WizApp {
         if !self.prefs_open {
             return;
         }
+        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+            self.prefs_open = false;
+            return;
+        }
         let t = self.current_tokens();
         let mut open = self.prefs_open;
         let mut close_now = false;
@@ -73,55 +77,63 @@ impl WizApp {
                         .fill(t.header_bg)
                         .inner_margin(Margin::same(10))
                         .show(ui, |ui| {
-                            ui.set_min_width(168.0);
-                            ui.set_max_width(168.0);
-                            ui.set_min_height(460.0);
-                            ui.label(
-                                RichText::new("PREFERENCES")
-                                    .size((t.font_size - 2.5).max(10.0))
-                                    .family(FontFamily::Name("Bold".into()))
-                                    .color(t.text_faint),
-                            );
-                            ui.add_space(6.0);
-                            for sec in PrefSection::ALL {
-                                let active = self.pref_section == sec;
-                                let (rect, resp) = ui.allocate_exact_size(
-                                    Vec2::new(ui.available_width(), 30.0),
-                                    Sense::click(),
+                            ui.vertical(|ui| {
+                                ui.set_width(168.0);
+                                ui.set_min_height(460.0);
+                                ui.label(
+                                    RichText::new("PREFERENCES")
+                                        .size((t.font_size - 2.5).max(10.0))
+                                        .family(FontFamily::Name("Bold".into()))
+                                        .color(t.text_faint),
                                 );
-                                let fill = if active {
-                                    t.accent_soft
-                                } else if resp.hovered() {
-                                    t.row_selected
-                                } else {
-                                    Color32::TRANSPARENT
-                                };
-                                ui.painter().rect_filled(rect, CornerRadius::same(4), fill);
-                                if active {
-                                    let bar = egui::Rect::from_min_size(
-                                        rect.min + egui::vec2(0.0, 5.0),
-                                        Vec2::new(3.0, rect.height() - 10.0),
+                                ui.add_space(6.0);
+                                for sec in PrefSection::ALL {
+                                    let active = self.pref_section == sec;
+                                    let (rect, resp) = ui.allocate_exact_size(
+                                        Vec2::new(168.0, 30.0),
+                                        Sense::click(),
                                     );
-                                    ui.painter().rect_filled(bar, CornerRadius::same(1), t.accent);
+                                    let fill = if active {
+                                        t.accent_soft
+                                    } else if resp.hovered() {
+                                        t.row_selected
+                                    } else {
+                                        Color32::TRANSPARENT
+                                    };
+                                    ui.painter().rect_filled(rect, CornerRadius::same(4), fill);
+                                    if active {
+                                        let bar = egui::Rect::from_min_size(
+                                            rect.min + egui::vec2(0.0, 5.0),
+                                            Vec2::new(3.0, rect.height() - 10.0),
+                                        );
+                                        ui.painter().rect_filled(bar, CornerRadius::same(1), t.accent);
+                                    }
+                                    ui.painter().text(
+                                        egui::pos2(rect.min.x + 12.0, rect.center().y),
+                                        egui::Align2::LEFT_CENTER,
+                                        sec.label(),
+                                        egui::FontId::new(
+                                            t.font_size - 0.5,
+                                            if active {
+                                                FontFamily::Name("SemiBold".into())
+                                            } else {
+                                                FontFamily::Proportional
+                                            },
+                                        ),
+                                        if active { t.focus } else { t.text },
+                                    );
+                                    resp.widget_info(|| {
+                                        egui::WidgetInfo::labeled(
+                                            egui::Role::Button,
+                                            true,
+                                            sec.label(),
+                                        )
+                                    });
+                                    if resp.clicked() {
+                                        self.pref_section = sec;
+                                    }
                                 }
-                                ui.painter().text(
-                                    egui::pos2(rect.min.x + 12.0, rect.center().y),
-                                    egui::Align2::LEFT_CENTER,
-                                    sec.label(),
-                                    egui::FontId::new(
-                                        t.font_size - 0.5,
-                                        if active {
-                                            FontFamily::Name("SemiBold".into())
-                                        } else {
-                                            FontFamily::Proportional
-                                        },
-                                    ),
-                                    if active { t.focus } else { t.text },
-                                );
-                                if resp.clicked() {
-                                    self.pref_section = sec;
-                                }
-                            }
+                            });
                         });
 
                     // Main settings content
@@ -249,7 +261,7 @@ impl WizApp {
                     self.prefs.density,
                 );
                 let active = self.prefs.palette == palette;
-                let (rect, resp) = ui.allocate_exact_size(Vec2::new(88.0, 56.0), Sense::click());
+                let (rect, resp) = ui.allocate_exact_size(Vec2::new(78.0, 54.0), Sense::click());
                 ui.painter().rect(
                     rect,
                     CornerRadius::same(6),
@@ -273,6 +285,13 @@ impl WizApp {
                     egui::FontId::new(11.0, FontFamily::Name("SemiBold".into())),
                     sample.text,
                 );
+                resp.widget_info(|| {
+                    egui::WidgetInfo::labeled(
+                        egui::Role::Button,
+                        true,
+                        format!("Palette: {}", palette.label()),
+                    )
+                });
                 if resp
                     .on_hover_text(format!("Switch to {} palette", palette.label()))
                     .clicked()

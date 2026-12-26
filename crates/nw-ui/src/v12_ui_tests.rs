@@ -156,11 +156,38 @@ fn preferences_modal_renders_every_section_and_donate_dialog_renders() {
         app.pref_section = sec;
         render_with_modifiers(&ctx, &mut app, egui::Modifiers::NONE);
     }
-    app.prefs_open = false;
+    app.prefs_open = true;
+    let esc_input = egui::RawInput {
+        events: vec![egui::Event::Key {
+            key: egui::Key::Escape,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }],
+        ..Default::default()
+    };
+    let mut out = ctx.run_ui(esc_input, |ui| app.draw_ui(ui));
+    out.textures_delta.clear();
+    assert!(!app.prefs_open);
+
     app.donate_open = true;
     render_with_modifiers(&ctx, &mut app, egui::Modifiers::NONE);
     assert!(app.donate_open);
-    app.donate_open = false;
+    let esc_input2 = egui::RawInput {
+        events: vec![egui::Event::Key {
+            key: egui::Key::Escape,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }],
+        ..Default::default()
+    };
+    let mut out2 = ctx.run_ui(esc_input2, |ui| app.draw_ui(ui));
+    out2.textures_delta.clear();
+    assert!(!app.donate_open);
+
     app.about_open = true;
     render_with_modifiers(&ctx, &mut app, egui::Modifiers::NONE);
 }
