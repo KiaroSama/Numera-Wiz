@@ -22,41 +22,82 @@ fn exe_names() -> (&'static str, &'static str) {
     }
 }
 
-/// Probe a directory or executable path to locate matching `(ffmpeg, ffprobe)`.
+fn strip_windows_verbatim(path: PathBuf) -> PathBuf {
+    #[cfg(windows)]
+    {
+        if let Some(s) = path.to_str()
+            && let Some(rest) = s.strip_prefix(r"\\?\")
+            && !rest.starts_with(r"UNC\")
+        {
+            let trimmed = PathBuf::from(rest);
+            if std::fs::symlink_metadata(&trimmed).is_ok() {
+                return trimmed;
+            }
+        }
+    }
+    path
+}
+
+/// Resolve symlinks/reparse points and return the canonical regular file path.
+fn resolve_regular_file(path: &Path) -> Option<PathBuf> {
+    let canon = std::fs::canonicalize(path).ok()?;
+    let clean = strip_windows_verbatim(canon);
+    let meta = std::fs::symlink_metadata(&clean).ok()?;
+    (!meta.file_type().is_symlink() && meta.is_file()).then_some(clean)
+}
+
+/// Return the shared parent directory only when both executables pass `source_path` admission.
+pub fn admitted_components_dir(tools: &DiscoveredTools) -> Option<PathBuf> {
+    let (ff_name, fp_name) = exe_names();
+    let dir = tools.ffmpeg.parent()?;
+    if tools.ffprobe.parent() != Some(dir) {
+        return None;
+    }
+    let ff = dir.join(ff_name);
+    let fp = dir.join(fp_name);
+    if crate::files::source_path(&ff).is_ok() && crate::files::source_path(&fp).is_ok() {
+        Some(dir.to_path_buf())
+    } else {
+        None
+    }
+}
+
+/// Probe a directory or executable path to locate canonical regular `(ffmpeg, ffprobe)`.
 pub fn pair_from_path(candidate: &Path) -> Option<(PathBuf, PathBuf)> {
     let (ff_name, fp_name) = exe_names();
-    if candidate.is_dir() {
+    let raw_pair = if candidate.is_dir() {
         let ff = candidate.join(ff_name);
         let fp = candidate.join(fp_name);
         if ff.is_file() && fp.is_file() {
-            return Some((ff, fp));
+            Some((ff, fp))
+        } else {
+            let bin_ff = candidate.join("bin").join(ff_name);
+            let bin_fp = candidate.join("bin").join(fp_name);
+            (bin_ff.is_file() && bin_fp.is_file()).then_some((bin_ff, bin_fp))
         }
-        let bin_ff = candidate.join("bin").join(ff_name);
-        let bin_fp = candidate.join("bin").join(fp_name);
-        if bin_ff.is_file() && bin_fp.is_file() {
-            return Some((bin_ff, bin_fp));
-        }
-        return None;
-    }
-    if candidate.is_file() {
-        let parent = candidate.parent()?;
-        let name = candidate
-            .file_name()?
-            .to_string_lossy()
-            .to_ascii_lowercase();
-        if name == ff_name || name.starts_with("ffmpeg") {
-            let fp = parent.join(fp_name);
-            if fp.is_file() {
-                return Some((candidate.to_path_buf(), fp));
+    } else if candidate.is_file() {
+        candidate.parent().and_then(|parent| {
+            let name = candidate
+                .file_name()?
+                .to_string_lossy()
+                .to_ascii_lowercase();
+            if name == ff_name || name.starts_with("ffmpeg") {
+                let fp = parent.join(fp_name);
+                fp.is_file().then(|| (candidate.to_path_buf(), fp))
+            } else if name == fp_name || name.starts_with("ffprobe") {
+                let ff = parent.join(ff_name);
+                ff.is_file().then(|| (ff, candidate.to_path_buf()))
+            } else {
+                None
             }
-        } else if name == fp_name || name.starts_with("ffprobe") {
-            let ff = parent.join(ff_name);
-            if ff.is_file() {
-                return Some((ff, candidate.to_path_buf()));
-            }
-        }
-    }
-    None
+        })
+    } else {
+        None
+    }?;
+    Some((
+        resolve_regular_file(&raw_pair.0)?,
+        resolve_regular_file(&raw_pair.1)?,
+    ))
 }
 
 /// Verify an executable pair responds cleanly to `-version` and extract its banner line.
@@ -177,7 +218,7 @@ pub fn discover(
         let ff_path = PathBuf::from(raw_ff);
         let pair = if let Some(raw_fp) = custom_ffprobe.map(str::trim).filter(|s| !s.is_empty()) {
             let fp_path = PathBuf::from(raw_fp);
-            (ff_path.is_file() && fp_path.is_file()).then_some((ff_path, fp_path))
+            resolve_regular_file(&ff_path).zip(resolve_regular_file(&fp_path))
         } else {
             pair_from_path(&ff_path)
         };
@@ -253,12 +294,24 @@ mod tests {
         let fp = dir.path().join(fp_name);
         std::fs::write(&ff, b"stub").unwrap();
         std::fs::write(&fp, b"stub").unwrap();
-        assert_eq!(pair_from_path(dir.path()), Some((ff.clone(), fp.clone())));
-        assert_eq!(pair_from_path(&ff), Some((ff.clone(), fp.clone())));
-        assert_eq!(pair_from_path(&fp), Some((ff.clone(), fp.clone())));
+        let ff_real = resolve_regular_file(&ff).unwrap();
+        let fp_real = resolve_regular_file(&fp).unwrap();
+        assert_eq!(
+            pair_from_path(dir.path()),
+            Some((ff_real.clone(), fp_real.clone()))
+        );
+        assert_eq!(
+            pair_from_path(&ff),
+            Some((ff_real.clone(), fp_real.clone()))
+        );
+        assert_eq!(
+            pair_from_path(&fp),
+            Some((ff_real.clone(), fp_real.clone()))
+        );
         let found = discover(None, Some(&ff.to_string_lossy()), None, None, false).unwrap();
         assert_eq!(found.source, "custom");
-        assert_eq!(found.ffmpeg, ff);
+        assert_eq!(found.ffmpeg, ff_real);
+        assert!(admitted_components_dir(&found).is_some());
 
         let found_explicit_pair = discover(
             None,
@@ -269,7 +322,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(found_explicit_pair.source, "custom");
-        assert_eq!(found_explicit_pair.ffprobe, fp);
+        assert_eq!(found_explicit_pair.ffprobe, fp_real);
 
         let found_dir = discover(Some(dir.path()), None, None, None, false).unwrap();
         assert_eq!(found_dir.source, "components_dir");
@@ -285,7 +338,9 @@ mod tests {
         let fp = bin.join(fp_name);
         std::fs::write(&ff, b"stub").unwrap();
         std::fs::write(&fp, b"stub").unwrap();
-        assert_eq!(pair_from_path(root.path()), Some((ff.clone(), fp.clone())));
+        let ff_real = resolve_regular_file(&ff).unwrap();
+        let fp_real = resolve_regular_file(&fp).unwrap();
+        assert_eq!(pair_from_path(root.path()), Some((ff_real, fp_real)));
 
         let data = tempfile::tempdir().unwrap();
         let comp = data.path().join("components");
@@ -302,5 +357,55 @@ mod tests {
             validate_pair(&empty.path().join(ff_name), &empty.path().join(fp_name)).unwrap_err();
         assert_eq!(err.code, "COMPONENT_UNAVAILABLE");
         assert!(!standard_dirs().is_empty());
+    }
+
+    #[test]
+    fn resolves_symlink_and_admits_regular_components_dir() {
+        let real = tempfile::tempdir().unwrap();
+        let link_parent = tempfile::tempdir().unwrap();
+        let (ff_name, fp_name) = exe_names();
+        let real_ff = real.path().join(ff_name);
+        let real_fp = real.path().join(fp_name);
+        std::fs::write(&real_ff, b"stub").unwrap();
+        std::fs::write(&real_fp, b"stub").unwrap();
+        let link_dir = link_parent.path().join("link-bin");
+
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(real.path(), &link_dir).unwrap();
+        #[cfg(windows)]
+        {
+            let status = Command::new("cmd")
+                .args(["/C", "mklink", "/J"])
+                .arg(&link_dir)
+                .arg(real.path())
+                .status()
+                .unwrap();
+            assert!(status.success(), "mklink /J failed");
+        }
+
+        let found = discover(Some(&link_dir), None, None, None, false).unwrap();
+        assert_eq!(found.ffmpeg, resolve_regular_file(&real_ff).unwrap());
+        assert_eq!(found.ffprobe, resolve_regular_file(&real_fp).unwrap());
+        let admitted = admitted_components_dir(&found).expect("canonical dir must be admitted");
+        assert!(crate::files::source_path(&admitted.join(ff_name)).is_ok());
+        assert!(crate::files::source_path(&admitted.join(fp_name)).is_ok());
+
+        #[cfg(windows)]
+        {
+            if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+                let winget = PathBuf::from(local)
+                    .join("Microsoft")
+                    .join("WinGet")
+                    .join("Links");
+                if winget.join("ffmpeg.exe").exists()
+                    && let Some(winget_tools) = discover(Some(&winget), None, None, None, false)
+                {
+                    let dir = admitted_components_dir(&winget_tools)
+                        .expect("WinGet canonical FFmpeg dir must pass source_path");
+                    assert!(crate::files::source_path(&dir.join("ffmpeg.exe")).is_ok());
+                    assert!(crate::files::source_path(&dir.join("ffprobe.exe")).is_ok());
+                }
+            }
+        }
     }
 }

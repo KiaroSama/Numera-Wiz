@@ -111,7 +111,7 @@ fn discover_portable_components_dir(
         .filter(|s| !s.trim().is_empty());
     let found =
         nw_platform::ffmpeg_discovery::discover(None, custom_ff, custom_fp, data_dir, true)?;
-    found.ffmpeg.parent().map(std::path::Path::to_path_buf)
+    nw_platform::ffmpeg_discovery::admitted_components_dir(&found)
 }
 
 async fn run(entry: EntryKind, args: Args) -> Result<()> {
