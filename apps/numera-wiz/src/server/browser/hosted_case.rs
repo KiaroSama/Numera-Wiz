@@ -26,12 +26,33 @@ pub(super) async fn run() {
         driver_path.is_absolute() && driver_path.is_file(),
         "ChromeDriver path must be an absolute existing file"
     );
+    let expected_name = if cfg!(windows) {
+        "chromedriver.exe"
+    } else {
+        "chromedriver"
+    };
+    let canonical = std::fs::canonicalize(&driver_path).expect("canonical ChromeDriver path");
+    let driver_parent = canonical
+        .parent()
+        .expect("ChromeDriver must reside in a parent directory");
+    let resolved = driver_parent.join(expected_name);
+    assert_eq!(
+        canonical, resolved,
+        "Unexpected ChromeDriver executable name; expected {expected_name}"
+    );
+    let driver_dir = std::fs::read_dir(driver_parent)
+        .expect("read ChromeDriver directory")
+        .filter_map(Result::ok)
+        .find(|entry| entry.file_name() == expected_name)
+        .expect("expected ChromeDriver binary not found in directory");
     let selected = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
         .await
         .unwrap();
     let port = selected.local_addr().unwrap().port();
     drop(selected);
-    let mut process = tokio::process::Command::new(driver_path)
+    let mut process = tokio::process::Command::new(expected_name)
+        .current_dir(driver_dir.path().parent().expect("driver directory"))
+        .env("PATH", driver_parent)
         .arg(format!("--port={port}"))
         .arg("--allowed-ips=127.0.0.1")
         .stdin(Stdio::null())

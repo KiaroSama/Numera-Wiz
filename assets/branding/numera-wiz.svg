@@ -1,0 +1,51 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="36 47 1152 1152" width="1024" height="1024" role="img" aria-labelledby="title">
+  <title id="title">Numera Wiz</title>
+  <defs>
+    <linearGradient id="film" gradientUnits="userSpaceOnUse" x1="305" y1="128" x2="918" y2="1118">
+      <stop stop-color="#0083EB"/>
+      <stop offset=".22" stop-color="#00B6DF"/>
+      <stop offset=".51" stop-color="#00BDE9"/>
+      <stop offset=".81" stop-color="#0099E9"/>
+      <stop offset="1" stop-color="#045DEC"/>
+    </linearGradient>
+    <linearGradient id="spine" gradientUnits="userSpaceOnUse" x1="356" y1="439" x2="748" y2="1104">
+      <stop stop-color="#0634AE"/>
+      <stop offset=".46" stop-color="#0084F6"/>
+      <stop offset="1" stop-color="#104BD2"/>
+    </linearGradient>
+    <linearGradient id="left-edge" gradientUnits="userSpaceOnUse" x1="399" y1="281" x2="74" y2="1016">
+      <stop stop-color="#0C38A9"/>
+      <stop offset=".39" stop-color="#019CEC"/>
+      <stop offset="1" stop-color="#1452D8"/>
+    </linearGradient>
+    <linearGradient id="left-inside" x1="0" y1="0" x2=".1" y2="1">
+      <stop stop-color="#062F9B"/>
+      <stop offset=".84" stop-color="#028CF1"/>
+      <stop offset="1" stop-color="#009FEE"/>
+    </linearGradient>
+    <linearGradient id="curl" x1="0" y1="1" x2=".32" y2="0">
+      <stop stop-color="#0834B1"/>
+      <stop offset=".57" stop-color="#008FF2"/>
+      <stop offset="1" stop-color="#00CBE3"/>
+    </linearGradient>
+    <linearGradient id="right-edge" x1="0" y1="1" x2=".25" y2="0">
+      <stop stop-color="#093CCC"/>
+      <stop offset=".7" stop-color="#088CF4"/>
+      <stop offset="1" stop-color="#2F6BDF"/>
+    </linearGradient>
+  </defs>
+  <path id="filmstrip" fill="url(#film)" fill-rule="evenodd" d="
+    M168 1060V238Q168 168 238 168H409C456 168 494 187 524 231L742 554V334
+    C742 249 809 187 902 171C972 159 1055 168 1090 128
+    C1084 198 1035 224 1035 298V1064Q1035 1118 981 1118H795
+    C737 1118 705 1082 672 1033L446 696V1039Q446 1118 367 1118H226Q168 1118 168 1060Z
+    M369 270L447 248Q462 243.8 471 257L497 296Q506 309 490 313.5L412 335.5Q397 339.7 388 326.5L362 287.5Q353 274.5 369 270Z
+    M449 390L527 368Q542 363.8 551 377L577 416Q586 429 570 433.5L492 455.5Q477 459.7 468 446.5L442 407.5Q433 394.5 449 390Z
+    M529 510L607 488Q622 483.8 631 497L657 536Q666 549 650 553.5L572 575.5Q557 579.7 548 566.5L522 527.5Q513 514.5 529 510Z
+    M724 760C724 742 743 731 759 740L883 812C899 821 899 843 883 852L759 924C743 933 724 922 724 904Z"/>
+  <path id="underfold" fill="url(#spine)" d="M329 326 688 886C771 1015 857 1108 981 1118H795C737 1118 705 1082 672 1033L446 696 329 521.53Z"/>
+  <path id="heel" fill="url(#left-inside)" d="M329 521.53 446 696V1039Q446 1118 367 1118H226Q206.08 1118 193 1111.94L329 904Z"/>
+  <path id="left-panel" fill="url(#left-edge)" d="M168 1060V238Q168 203 185.5 185.5C226 176 274 240 329 326V998C329 1069 279 1092 193 1111.94Q168 1099 168 1060Z"/>
+  <path id="right-panel" fill="url(#right-edge)" d="M742 554V334C742 249 809 187 902 171C972 159 1055 168 1090 128C1084 198 1035 224 1035 298V850C936 795 820 671 742 554Z"/>
+  <path id="fold" fill="url(#curl)" d="M742 554V334C742 249 809 187 902 171C972 159 1055 168 1090 128C1056 248 863 258 863 462V706C817 656 777 606.5 742 554Z"/>
+</svg>

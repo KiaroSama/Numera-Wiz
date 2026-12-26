@@ -2,6 +2,34 @@
 
 All notable changes to Numera Wiz are documented in this file.
 
+## [1.2.0] - 2026-12-26
+
+FilmCraft-aligned UI overhaul, Preferences with 6 Studio palettes and font scaling, 34 FFmpeg 9.1 import format families, 11 FFmpeg 9.1 engine fixes, tighter branding assets, Windows Inno Setup installer/uninstaller, and performance cleanup.
+
+### Added
+
+- **Studio Preferences (`Ctrl+,`, `ui.preferences.get` / `ui.preferences.set`):** 6 color palettes (`Obsidian`, `Graphite`, `Charcoal`, `Slate`, `Warm Ash`, `Daylight`), 6 accent swatches, adjustable font size (`11–20 px`, default `13.5 px`), UI density modes, reduced-motion toggle, frame cache and GPU probe controls, and persisted preferences synced across GUI, Web WASM, CLI, and MCP.
+- **Broad FFmpeg 9.1 format registry (`media.formats.list`):** 34 self-contained video, audio, still-image, and subtitle format families listed in Preferences and categorized file dialogs, with strict rejection of playlist/external-reference inputs (`.m3u`, `.m3u8`, `.ffconcat`, `.mpd`).
+- **Vector timeline & transport icons:** DPI-independent icons for all 10 timeline tools with live `Alt`-key `+`/`-` indicator on the Zoom tool, floating cursor zoom badge, rich tooltips, and crisp transport controls.
+- **3-column Export Studio:** source/format summary, encoding/GPU controls, and live FFmpeg CLI command preview with Copy button.
+- **Help -> Donate & GitHub link:** copyable wallet addresses matching the repository Donate section and clickable link to `https://github.com/KiaroSama/Numera-Wiz`.
+- **Unsaved changes exit guard:** intercepts window close and `File -> Exit` when edits are pending with `Save and close`, `Discard changes`, and `Cancel` actions.
+- **Windows Inno Setup 6 installer & uninstaller:** signed `windows-x64` and `windows-arm64` setup executables installing `unins000.exe` inside the install folder, Control Panel Uninstall registration, and optional `/PURGEDATA` cleanup.
+- **Native Windows DWM titlebar sync:** synchronizes dark mode, caption color, and caption text immediately on every palette switch.
+
+### Changed
+
+- **Cleaner top bar & maximized startup:** window opens maximized by default, removes the duplicate logo/title banner from the header, and enlarges the tight-cropped transparent app icon across Windows taskbar and branding assets.
+- **Timeline & CTI responsiveness:** separate ruler scrub ID, pentagon CTI cap, plain wheel vs `Shift+Wheel` horizontal pan vs `Ctrl/Alt+Wheel` cursor-anchored zoom, and Hand tool 2D pan.
+- **Performance & accessibility:** stopped per-frame token recomputation, reused preview GPU textures via `TextureHandle::set`, virtualized `Commands` explorer (now 2-column split pane) and `Ctrl+K` palette with `show_rows`, raised status bar height so pills never clip, and gave every top menu distinct `Menu: <name>` AccessKit labels and painted hover/focus states.
+- **Dependencies:** bumped `quick-xml` (`0.43.0`), `rmcp` (`3.17.0`), `rustix` (`1.1.7`), `schemars` (`1.2.3`), `sha2` (`0.11.3`), `serde` (`1.0.230`), `serde_json` (`1.0.157`), and pinned `taiki-e/install-action` (`v2.91.6`).
+
+### Fixed
+
+- **11 FFmpeg 9.1 filter & encoder bugs:** `colorspace_cuda` option syntax, `procamp_vaapi` brightness scaling and gamma guard, `hdr_compand` Hable tonemap, `invert_channels` RGB negate, `drawvg=script=`, Windows `drawtext` font path, explicit `[0:a]` pad on audio visualizers, `twirl` rotate expression, and QSV `-look_ahead` guard for `h264_qsv` only.
+- **Workspace switching:** `open_edit_mode()` now clears `command_workspace.open` so switching out of `Commands` works cleanly.
+- **Security hardening:** canonicalized subprocess/chromedriver paths and rejected parent-traversal root paths flagged by static analysis.
+
 ## [1.1.1] - 2026-12-24
 
 Accessibility and status-bar polish patch following live `agent-desktop` and Chrome E2E review of `v1.1.0`.

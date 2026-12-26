@@ -22,7 +22,7 @@ path = "src/bin/cli.rs"
 workspace = true
 [features]
 default = []
-desktop = ["dep:nw-ui", "dep:nw-engine", "dep:eframe", "dep:rfd", "dep:cpal"]
+desktop = ["dep:nw-ui", "dep:nw-engine", "dep:eframe", "dep:rfd", "dep:cpal", "dep:raw-window-handle"]
 embedded-web = []
 embedded-media = []
 [dependencies]
@@ -54,6 +54,7 @@ bytes = "1"
 base64 = "=0.23.1"
 rfd = { version = "=0.18.0", optional = true }
 cpal = { version = "=0.18.2", default-features = false, optional = true }
+raw-window-handle = { version = "0.6", optional = true }
 [dev-dependencies]
 nw-engine.workspace = true
 redb.workspace = true
@@ -62,7 +63,7 @@ reqwest.workspace = true
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 arboard = { version = "=3.7.0", default-features = false }
-rustix = { version = "=1.1.6", features = ["event", "fs", "process"] }
+rustix = { version = "=1.1.7", features = ["event", "fs", "process"] }
 
 [build-dependencies]
 sha2.workspace = true

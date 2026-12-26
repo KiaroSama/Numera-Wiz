@@ -69,7 +69,22 @@ fn exercise(ready: &Path, release: &Path, extended: bool) -> std::io::Result<()>
     }
     std::io::stdout().flush()?;
     // The descendant deliberately retains none of this session's pipe handles.
-    let child = Command::new(std::env::current_exe()?)
+    let fixture_bin = if cfg!(windows) {
+        "nw-process-fixture.exe"
+    } else {
+        "nw-process-fixture"
+    };
+    let current = std::fs::canonicalize(std::env::current_exe()?)?;
+    let fixture_dir = current
+        .parent()
+        .ok_or_else(|| std::io::Error::other("fixture has no parent directory"))?;
+    let expected = fixture_dir.join(fixture_bin);
+    if current != expected {
+        return Err(std::io::Error::other("unexpected fixture executable name"));
+    }
+    let child = Command::new(fixture_bin)
+        .current_dir(fixture_dir)
+        .env("PATH", fixture_dir)
         .arg("sleep")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -132,7 +147,22 @@ fn direct_leader(
     } else {
         "direct-progress-descendant"
     };
-    let descendant = Command::new(std::env::current_exe()?)
+    let fixture_bin = if cfg!(windows) {
+        "nw-process-fixture.exe"
+    } else {
+        "nw-process-fixture"
+    };
+    let current = std::fs::canonicalize(std::env::current_exe()?)?;
+    let fixture_dir = current
+        .parent()
+        .ok_or_else(|| std::io::Error::other("fixture has no parent directory"))?;
+    let expected = fixture_dir.join(fixture_bin);
+    if current != expected {
+        return Err(std::io::Error::other("unexpected fixture executable name"));
+    }
+    let descendant = Command::new(fixture_bin)
+        .current_dir(fixture_dir)
+        .env("PATH", fixture_dir)
         .args([mode, descendant_release])
         .stdin(Stdio::null())
         .stdout(Stdio::null())

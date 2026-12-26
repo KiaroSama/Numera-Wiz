@@ -1,35 +1,106 @@
 //! FilmCraft-faithful 9-menu application bar (`File` through `Help`).
 //!
-//! Every entry routes straight to existing Numera Wiz actions, workspaces, panels,
-//! or shortcuts without duplicating domain logic.
+//! Every entry paints crisp hover/focus states, carries a unique AccessKit label
+//! (`Menu: File`, `Menu: Edit`, ...), and routes straight to real Numera Wiz actions.
 
 use super::{
     Action, WizApp,
+    donate_dialog::REPO_URL,
     filmcraft_dock::{StudioMode, WorkspacePreset},
     studio_shell::MediaToolTab,
-    theme::{self, ThemeKind},
+    theme,
 };
-use eframe::egui::{self, CornerRadius, Margin, RichText, Stroke};
-use nw_domain::gpu_accel::STATUS_COMMAND;
+use eframe::egui::{
+    self, Color32, CornerRadius, FontFamily, FontId, Margin, RichText, Role, Sense, Stroke, Vec2,
+    WidgetInfo,
+};
+use nw_domain::{gpu_accel::STATUS_COMMAND, preferences::StudioPalette};
 use serde_json::json;
 
 pub fn menu_item(ui: &mut egui::Ui, enabled: bool, label: &str, shortcut: &str) -> bool {
-    let t_text = ui.visuals().text_color();
-    let t_dim = ui.visuals().weak_text_color();
-    let btn = egui::Button::new(RichText::new(label).size(11.5).color(if enabled {
-        t_text
+    let w = ui.available_width().max(228.0);
+    let h = 24.0;
+    let (rect, resp) = ui.allocate_exact_size(
+        Vec2::new(w, h),
+        if enabled {
+            Sense::click()
+        } else {
+            Sense::hover()
+        },
+    );
+    let visuals = ui.visuals();
+    let hovered = enabled && (resp.hovered() || resp.has_focus());
+    if hovered {
+        ui.painter()
+            .rect_filled(rect, CornerRadius::same(3), visuals.selection.bg_fill);
+        ui.painter().rect_stroke(
+            rect,
+            CornerRadius::same(3),
+            Stroke::new(1.0, visuals.selection.stroke.color.gamma_multiply(0.65)),
+            egui::StrokeKind::Inside,
+        );
+    }
+    let text_col = if enabled {
+        visuals.text_color()
     } else {
-        t_dim
-    }))
-    .shortcut_text(RichText::new(shortcut).size(10.5).color(t_dim))
-    .frame(false)
-    .min_size(egui::vec2(210.0, 22.0));
-    let resp = ui.add_enabled(enabled, btn);
-    if enabled && resp.clicked() {
+        visuals.weak_text_color()
+    };
+    ui.painter().text(
+        egui::pos2(rect.min.x + 10.0, rect.center().y),
+        egui::Align2::LEFT_CENTER,
+        label,
+        FontId::new(12.0, FontFamily::Proportional),
+        text_col,
+    );
+    if !shortcut.is_empty() {
+        ui.painter().text(
+            egui::pos2(rect.max.x - 10.0, rect.center().y),
+            egui::Align2::RIGHT_CENTER,
+            shortcut,
+            FontId::new(10.5, FontFamily::Monospace),
+            visuals.weak_text_color(),
+        );
+    }
+    resp.widget_info(|| WidgetInfo::labeled(Role::Button, enabled, label));
+    if hovered && resp.clicked() {
         ui.close();
         return true;
     }
     false
+}
+
+fn menu_root_button(
+    ui: &mut egui::Ui,
+    t: theme::Tokens,
+    label: &str,
+    add_contents: impl FnOnce(&mut egui::Ui),
+) {
+    let font_id = FontId::new(
+        (t.font_size - 1.0).max(11.5),
+        FontFamily::Name("Medium".into()),
+    );
+    let galley = ui
+        .painter()
+        .layout_no_wrap(label.to_owned(), font_id, t.text);
+    let btn = egui::containers::menu::MenuButton::new(
+        RichText::new(label)
+            .size((t.font_size - 1.0).max(11.5))
+            .family(FontFamily::Name("Medium".into()))
+            .color(t.text),
+    );
+    let (resp, _) = btn.ui(ui, |ui| {
+        ui.set_min_width(240.0);
+        egui::Frame::NONE
+            .fill(t.card_bg)
+            .stroke(Stroke::new(1.0, t.border))
+            .corner_radius(CornerRadius::same(t.radius_sm))
+            .inner_margin(Margin::same(4))
+            .show(ui, |ui| {
+                add_contents(ui);
+            });
+    });
+    resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, format!("Menu: {label}")));
+    let _ = galley;
 }
 
 impl WizApp {
@@ -38,16 +109,24 @@ impl WizApp {
         let switch_ok = self.workspace_switch_allowed();
         let idle = self.request_idle();
         let project_open = self.projects.is_project_open();
+        let intake_ok = self.intake_allowed(ui.ctx());
 
         egui::Panel::top("filmcraft-menu-bar")
             .exact_size(t.menu_h)
             .frame(theme::menu_bar_frame(t))
             .show(ui, |ui| {
                 egui::MenuBar::new().ui(ui, |ui| {
-                    ui.spacing_mut().button_padding = egui::vec2(7.0, 2.0);
-                    ui.spacing_mut().item_spacing = egui::vec2(2.0, 2.0);
+                    let s = ui.style_mut();
+                    s.spacing.button_padding = egui::vec2(8.0, 2.5);
+                    s.spacing.item_spacing = egui::vec2(2.0, 2.0);
+                    s.visuals.widgets.inactive.weak_bg_fill = Color32::TRANSPARENT;
+                    s.visuals.widgets.inactive.bg_stroke = Stroke::NONE;
+                    s.visuals.widgets.hovered.weak_bg_fill = t.row_selected;
+                    s.visuals.widgets.hovered.bg_stroke = Stroke::new(1.0, t.border);
+                    s.visuals.widgets.open.weak_bg_fill = t.accent_soft;
+                    s.visuals.widgets.open.bg_stroke = Stroke::new(1.0, t.focus);
 
-                    ui.menu_button(RichText::new("File").size(11.5), |ui| {
+                    menu_root_button(ui, t, "File", |ui| {
                         if menu_item(ui, switch_ok, "New Project…", "Ctrl+Alt+N") {
                             self.open_edit_mode(ui.ctx());
                             self.dock
@@ -59,19 +138,16 @@ impl WizApp {
                                 .focus_bottom_left(super::filmcraft_dock::BottomLeftTab::Project);
                         }
                         ui.separator();
-                        if menu_item(ui, self.intake_allowed(ui.ctx()), "Import Media…", "Ctrl+I")
-                        {
+                        if menu_item(ui, intake_ok, "Import Media…", "Ctrl+I") {
                             self.choose_media(ui.ctx());
                         }
                         if menu_item(ui, switch_ok, "Import FFmWiz Config…", "") {
-                            self.studio_mode = StudioMode::ImportTools;
-                            self.studio_tool = MediaToolTab::System;
-                            self.effects_ui.open = false;
-                            self.projects.active = false;
+                            self.open_import_tab(MediaToolTab::System);
                         }
                         ui.separator();
                         if menu_item(ui, switch_ok, "Export Media…", "Ctrl+M") {
                             self.studio_mode = StudioMode::Export;
+                            self.command_workspace.open = false;
                             self.effects_ui.open = false;
                             self.projects.active = false;
                         }
@@ -79,24 +155,18 @@ impl WizApp {
                             self.quick_export.open = true;
                         }
                         if menu_item(ui, switch_ok, "Interchange (OTIO / FCP / AAF / OMF)…", "") {
-                            self.studio_mode = StudioMode::ImportTools;
-                            self.studio_tool = MediaToolTab::ProbeAndReports;
-                            self.effects_ui.open = false;
-                            self.projects.active = false;
+                            self.open_import_tab(MediaToolTab::ProbeAndReports);
                         }
                         if menu_item(ui, switch_ok, "Stream Cleanup (MuxCls)…", "") {
-                            self.studio_mode = StudioMode::ImportTools;
-                            self.studio_tool = MediaToolTab::StreamCleanup;
-                            self.effects_ui.open = false;
-                            self.projects.active = false;
+                            self.open_import_tab(MediaToolTab::StreamCleanup);
                         }
                         ui.separator();
                         if menu_item(ui, true, "Exit", "Alt+F4") {
-                            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+                            self.request_exit(ui.ctx());
                         }
                     });
 
-                    ui.menu_button(RichText::new("Edit").size(11.5), |ui| {
+                    menu_root_button(ui, t, "Edit", |ui| {
                         let can_undo = project_open && idle;
                         if menu_item(ui, can_undo, "Undo", "Ctrl+Z") {
                             self.status = "Undo sent from timeline history controls.".into();
@@ -120,11 +190,11 @@ impl WizApp {
                             self.open_edit_mode(ui.ctx());
                             self.projects.open_shortcuts_window();
                         }
-                        if menu_item(ui, switch_ok, "GPU & Engine Preferences…", "") {
-                            self.studio_mode = StudioMode::ImportTools;
-                            self.studio_tool = MediaToolTab::System;
-                            self.effects_ui.open = false;
-                            self.projects.active = false;
+                        if menu_item(ui, true, "Preferences…", "Ctrl+,") {
+                            self.prefs_open = true;
+                        }
+                        if menu_item(ui, switch_ok, "GPU & Engine Status…", "") {
+                            self.open_import_tab(MediaToolTab::System);
                             self.query(
                                 STATUS_COMMAND,
                                 json!({"probe": true}),
@@ -134,24 +204,15 @@ impl WizApp {
                         }
                     });
 
-                    ui.menu_button(RichText::new("Clip").size(11.5), |ui| {
+                    menu_root_button(ui, t, "Clip", |ui| {
                         if menu_item(ui, switch_ok, "Speed / Duration & Retime…", "Ctrl+R") {
-                            self.studio_mode = StudioMode::ImportTools;
-                            self.studio_tool = MediaToolTab::VideoAndEncode;
-                            self.effects_ui.open = false;
-                            self.projects.active = false;
+                            self.open_import_tab(MediaToolTab::VideoAndEncode);
                         }
                         if menu_item(ui, switch_ok, "Packet Cut & Stream Join…", "") {
-                            self.studio_mode = StudioMode::ImportTools;
-                            self.studio_tool = MediaToolTab::CutAndJoin;
-                            self.effects_ui.open = false;
-                            self.projects.active = false;
+                            self.open_import_tab(MediaToolTab::CutAndJoin);
                         }
                         if menu_item(ui, switch_ok, "Audio Gain & LUFS Normalize…", "G") {
-                            self.studio_mode = StudioMode::ImportTools;
-                            self.studio_tool = MediaToolTab::Audio;
-                            self.effects_ui.open = false;
-                            self.projects.active = false;
+                            self.open_import_tab(MediaToolTab::Audio);
                         }
                         ui.separator();
                         if menu_item(ui, true, "Apply Effect / Transition…", "Ctrl+D") {
@@ -166,19 +227,17 @@ impl WizApp {
                         }
                     });
 
-                    ui.menu_button(RichText::new("Sequence").size(11.5), |ui| {
+                    menu_root_button(ui, t, "Sequence", |ui| {
                         if menu_item(ui, true, "Focus Timeline", "Shift+3") {
                             self.open_edit_mode(ui.ctx());
                             self.dock.focused = super::filmcraft_dock::FocusZone::Timeline;
                         }
                         if menu_item(ui, true, "Scene Change Detection…", "") {
-                            self.studio_mode = StudioMode::ImportTools;
-                            self.studio_tool = MediaToolTab::VideoAndEncode;
-                            self.effects_ui.open = false;
-                            self.projects.active = false;
+                            self.open_import_tab(MediaToolTab::VideoAndEncode);
                         }
                         if menu_item(ui, true, "Render / Export Sequence…", "Ctrl+M") {
                             self.studio_mode = StudioMode::Export;
+                            self.command_workspace.open = false;
                             self.effects_ui.open = false;
                             self.projects.active = false;
                         }
@@ -195,7 +254,7 @@ impl WizApp {
                         }
                     });
 
-                    ui.menu_button(RichText::new("Markers").size(11.5), |ui| {
+                    menu_root_button(ui, t, "Markers", |ui| {
                         if menu_item(ui, true, "Open Markers Panel", "") {
                             self.open_edit_mode(ui.ctx());
                             self.dock
@@ -213,27 +272,21 @@ impl WizApp {
                         }
                     });
 
-                    ui.menu_button(RichText::new("Graphics").size(11.5), |ui| {
-                        if menu_item(ui, switch_ok, "Burn Hard Subtitles (FFmWiz F09)…", "") {
-                            self.studio_mode = StudioMode::ImportTools;
-                            self.studio_tool = MediaToolTab::SubtitlesAndCovers;
-                            self.effects_ui.open = false;
-                            self.projects.active = false;
+                    menu_root_button(ui, t, "Graphics", |ui| {
+                        if menu_item(ui, switch_ok, "Burn Hard Subtitles…", "") {
+                            self.open_import_tab(MediaToolTab::SubtitlesAndCovers);
                         }
                         if menu_item(ui, switch_ok, "Cover Art & Contact Sheet…", "") {
-                            self.studio_mode = StudioMode::ImportTools;
-                            self.studio_tool = MediaToolTab::SubtitlesAndCovers;
-                            self.effects_ui.open = false;
-                            self.projects.active = false;
+                            self.open_import_tab(MediaToolTab::SubtitlesAndCovers);
                         }
                         if menu_item(ui, true, "Captions & Graphics Workspace", "") {
                             self.apply_workspace(WorkspacePreset::CaptionsAndGraphics, ui.ctx());
                         }
                     });
 
-                    ui.menu_button(RichText::new("View").size(11.5), |ui| {
+                    menu_root_button(ui, t, "View", |ui| {
                         if menu_item(ui, true, "Zoom In Timeline", "=") {
-                            self.dock.timeline_zoom = (self.dock.timeline_zoom * 1.25).min(4.0);
+                            self.dock.timeline_zoom = (self.dock.timeline_zoom * 1.25).min(8.0);
                         }
                         if menu_item(ui, true, "Zoom Out Timeline", "-") {
                             self.dock.timeline_zoom = (self.dock.timeline_zoom * 0.8).max(0.25);
@@ -246,25 +299,34 @@ impl WizApp {
                         ui.checkbox(&mut self.dock.snap_enabled, "Snap in Timeline");
                         ui.separator();
                         ui.menu_button("Appearance", |ui| {
-                            for kind in ThemeKind::ALL {
-                                let label = match kind {
-                                    ThemeKind::Dark => "Dark (FilmCraft Darkest)",
-                                    ThemeKind::Medium => "Medium (FilmCraft Pro)",
-                                    ThemeKind::Light => "Light (FilmCraft Light)",
-                                };
+                            for palette in StudioPalette::ALL {
                                 if ui
-                                    .selectable_label(self.theme_kind == kind, label)
+                                    .selectable_label(
+                                        self.prefs.palette == palette,
+                                        palette.label(),
+                                    )
                                     .clicked()
                                 {
-                                    self.switch_theme(kind, ui.ctx());
+                                    self.prefs.palette = palette;
+                                    self.apply_preferences(ui.ctx());
                                     ui.close();
                                 }
                             }
                             ui.separator();
-                            ui.checkbox(
-                                &mut self.theme_sweep.reduced_motion,
-                                "Reduced Motion (skip silver sweep)",
-                            );
+                            if ui
+                                .checkbox(
+                                    &mut self.prefs.reduced_motion,
+                                    "Reduce motion animations",
+                                )
+                                .changed()
+                            {
+                                self.apply_preferences(ui.ctx());
+                            }
+                            if ui.button("Open Appearance Preferences…").clicked() {
+                                self.pref_section = super::preferences::PrefSection::Appearance;
+                                self.prefs_open = true;
+                                ui.close();
+                            }
                         });
                         ui.separator();
                         if menu_item(ui, true, "Toggle Fullscreen", "F11") {
@@ -274,7 +336,7 @@ impl WizApp {
                         }
                     });
 
-                    ui.menu_button(RichText::new("Window").size(11.5), |ui| {
+                    menu_root_button(ui, t, "Window", |ui| {
                         ui.menu_button("Workspaces", |ui| {
                             for ws in WorkspacePreset::ALL {
                                 if ui
@@ -336,16 +398,14 @@ impl WizApp {
                         }
                         ui.separator();
                         if menu_item(ui, true, "Media Tools (FFmWiz / MuxCls)", "") {
-                            self.studio_mode = StudioMode::ImportTools;
-                            self.effects_ui.open = false;
-                            self.projects.active = false;
+                            self.open_import_tab(self.studio_tool);
                         }
                         if menu_item(ui, true, "Events Log", "") {
                             self.event_window.open = true;
                         }
                     });
 
-                    ui.menu_button(RichText::new("Help").size(11.5), |ui| {
+                    menu_root_button(ui, t, "Help", |ui| {
                         if menu_item(ui, true, "Command Palette…", "Ctrl+K") {
                             self.palette.open_palette();
                         }
@@ -354,16 +414,20 @@ impl WizApp {
                             self.projects.open_shortcuts_window();
                         }
                         if menu_item(ui, idle, "Probe GPU & FFmpeg 9.1", "") {
-                            self.studio_mode = StudioMode::ImportTools;
-                            self.studio_tool = MediaToolTab::System;
-                            self.effects_ui.open = false;
-                            self.projects.active = false;
+                            self.open_import_tab(MediaToolTab::System);
                             self.query(
                                 STATUS_COMMAND,
                                 json!({"probe": true}),
                                 Action::GpuStatus,
                                 ui.ctx(),
                             );
+                        }
+                        ui.separator();
+                        if menu_item(ui, true, "GitHub Repository (KiaroSama/Numera-Wiz)", "") {
+                            ui.ctx().open_url(egui::OpenUrl::new_tab(REPO_URL));
+                        }
+                        if menu_item(ui, true, "Donate / Support Numera Wiz…", "") {
+                            self.donate_open = true;
                         }
                         ui.separator();
                         if menu_item(ui, true, "About Numera Wiz…", "") {
@@ -376,11 +440,20 @@ impl WizApp {
         self.present_about_dialog(ui.ctx(), t);
     }
 
+    fn open_import_tab(&mut self, tab: MediaToolTab) {
+        self.studio_mode = StudioMode::ImportTools;
+        self.studio_tool = tab;
+        self.command_workspace.open = false;
+        self.effects_ui.open = false;
+        self.projects.active = false;
+    }
+
     fn present_about_dialog(&mut self, ctx: &egui::Context, t: theme::Tokens) {
         if !self.about_open {
             return;
         }
         let mut open = self.about_open;
+        let mut open_donate = false;
         egui::Window::new("About Numera Wiz")
             .open(&mut open)
             .collapsible(false)
@@ -396,30 +469,49 @@ impl WizApp {
             .show(ctx, |ui| {
                 ui.label(
                     RichText::new(concat!("Numera Wiz v", env!("CARGO_PKG_VERSION")))
-                        .size(16.0)
-                        .family(egui::FontFamily::Name("SemiBold".into()))
+                        .size(t.font_size + 3.0)
+                        .family(FontFamily::Name("SemiBold".into()))
                         .color(t.text),
                 );
                 ui.add_space(4.0);
                 ui.label(
                     RichText::new(
-                        "FilmCraft-inspired FFmpeg 9.1 media studio with full CLI & MCP parity (559 commands, 481 effects).",
+                        "FilmCraft-inspired FFmpeg 9.1 media studio with full CLI & MCP parity.",
                     )
-                    .size(12.0)
+                    .size(t.font_size - 0.5)
                     .color(t.text_dim),
                 );
                 ui.add_space(8.0);
+                ui.hyperlink_to(
+                    RichText::new(REPO_URL)
+                        .size(t.font_size - 1.0)
+                        .color(t.focus),
+                    REPO_URL,
+                );
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    if ui.button("Support / Donate…").clicked() {
+                        open_donate = true;
+                    }
+                });
+                ui.add_space(8.0);
                 ui.label(
                     RichText::new("License: GPL-3.0-or-later · Author: KiaroSama")
-                        .size(11.0)
+                        .size((t.font_size - 1.5).max(10.5))
                         .color(t.text_faint),
                 );
                 ui.label(
-                    RichText::new("Fonts: Inter & JetBrains Mono (SIL OFL) · Vazirmatn RTL fallback")
-                        .size(11.0)
-                        .color(t.text_faint),
+                    RichText::new(
+                        "Fonts: Inter & JetBrains Mono (SIL OFL) · Vazirmatn RTL fallback",
+                    )
+                    .size((t.font_size - 1.5).max(10.5))
+                    .color(t.text_faint),
                 );
             });
         self.about_open = open;
+        if open_donate {
+            self.about_open = false;
+            self.donate_open = true;
+        }
     }
 }

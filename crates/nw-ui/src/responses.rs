@@ -482,6 +482,16 @@ impl WizApp {
                         serde_json::from_value(result).map_err(|error| error.to_string())?;
                     self.gpu_ui.benchmark = Some(report);
                 }
+                Action::PreferencesGet => {
+                    let mut prefs: nw_domain::preferences::StudioPreferences =
+                        serde_json::from_value(result).map_err(|error| error.to_string())?;
+                    prefs.clamp();
+                    self.prefs = prefs;
+                    self.apply_preferences_visuals_only(ctx);
+                }
+                Action::PreferencesSet => {
+                    self.status = "Preferences saved".into();
+                }
                 Action::ImportConfig(generation) => {
                     if generation == self.config_import.generation {
                         self.config_import.report = Some(result);

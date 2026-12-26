@@ -216,6 +216,27 @@ impl eframe::App for WizApp {
         #[cfg(all(windows, target_arch = "x86_64"))]
         let initial_native_asset_request = self.initial_native_asset_request_pending();
         self.receive(ctx);
+        if self.request_idle() {
+            if self.prefs_save_pending {
+                self.prefs_save_pending = false;
+                if let Ok(params) = serde_json::to_value(&self.prefs) {
+                    self.mutate(
+                        nw_domain::preferences::SET_COMMAND,
+                        params,
+                        Action::PreferencesSet,
+                        ctx,
+                    );
+                }
+            } else if !self.prefs_loaded && self.assets_snapshot.is_some() {
+                self.prefs_loaded = true;
+                self.query(
+                    nw_domain::preferences::GET_COMMAND,
+                    json!({}),
+                    Action::PreferencesGet,
+                    ctx,
+                );
+            }
+        }
         #[cfg(all(windows, target_arch = "x86_64"))]
         if initial_native_asset_request
             && self
@@ -281,12 +302,21 @@ impl WizApp {
             ui.disable();
         }
         let t = self.current_tokens();
-        self.cached_tokens = theme::Tokens::for_kind(self.theme_kind);
         self.studio_header(ui);
         self.status_bar(ui);
         self.present_event_window(ui.ctx());
         self.present_command_palette(ui.ctx());
         self.present_quick_export(ui.ctx());
+        if ui
+            .ctx()
+            .input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Comma))
+        {
+            self.prefs_open = !self.prefs_open;
+        }
+        self.present_preferences_dialog(ui.ctx());
+        self.present_donate_dialog(ui.ctx());
+        self.intercept_unsaved_close(ui.ctx());
+        self.present_unsaved_exit_dialog(ui.ctx());
         self.handle_filmcraft_panel_shortcuts(ui.ctx());
         if self.command_workspace.open {
             self.command_workspace_ui(ui);
@@ -319,53 +349,7 @@ impl WizApp {
             return;
         }
         if self.studio_mode == crate::filmcraft_dock::StudioMode::Export {
-            let gap = t.gap as i8;
-            egui::Panel::bottom("export-job-queue")
-                .default_size(176.0)
-                .resizable(true)
-                .frame(theme::panel_frame(t, false).outer_margin(egui::Margin::symmetric(gap, gap)))
-                .show(ui, |ui| self.jobs(ui));
-            egui::Panel::right("export-plan-panel")
-                .default_size(340.0)
-                .min_size(260.0)
-                .resizable(true)
-                .frame(
-                    theme::panel_frame(t, self.plan.is_some()).outer_margin(egui::Margin {
-                        left: 0,
-                        right: gap,
-                        top: gap,
-                        bottom: 0,
-                    }),
-                )
-                .show(ui, |ui| self.plan_panel(ui));
-            egui::CentralPanel::default()
-                .frame(theme::panel_frame(t, true).outer_margin(egui::Margin {
-                    left: gap,
-                    right: gap,
-                    top: gap,
-                    bottom: 0,
-                }))
-                .show(ui, |ui| {
-                    egui::ScrollArea::vertical()
-                        .id_salt("export-studio-scroll")
-                        .auto_shrink([false, false])
-                        .show(ui, |ui| {
-                            theme::section_header(
-                                ui,
-                                t,
-                                "Export Studio",
-                                "GPU-accelerated encoding, lossless remuxing, and verified delivery queue.",
-                            );
-                            if self.selected_asset().is_none() {
-                                self.empty_media_card(ui, t);
-                                ui.add_space(8.0);
-                            }
-                            self.gpu_panel(ui);
-                            if let Some(asset) = self.selected_asset() {
-                                self.avc_export_panel(ui, &asset);
-                            }
-                        });
-                });
+            self.export_studio_ui(ui);
             if !self.folder.open {
                 self.batch_window(ui.ctx());
             }

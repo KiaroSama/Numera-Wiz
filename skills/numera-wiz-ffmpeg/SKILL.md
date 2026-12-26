@@ -2,9 +2,9 @@
 name: numera-wiz-ffmpeg
 description: Plan and run local FFmpeg video and audio workflows (cut, smartcut, join, reframe, speedramp, loudness/LUFS, silence, captions/burn-in, cover art, contact sheets, HDR-to-SDR, stream cleanup, and platform delivery templates) through native Pure Rust Numera-Wiz-cli or MCP commands with zero Python runtime required.
 license: MIT AND GPL-3.0-or-later
-compatibility: Requires Numera-Wiz-cli or Numera-Wiz v1.0.0 with admitted FFmpeg/ffprobe components. Uses zero Python scripts or cloud calls.
+compatibility: Requires Numera-Wiz-cli or Numera-Wiz v1.2.0 with admitted FFmpeg/ffprobe components. Uses zero Python scripts or cloud calls.
 metadata:
-  version: "1.0.0"
+  version: "1.2.0"
   upstream-recipe-source: "kajisho5/ffmpeg-skill (MIT)"
 ---
 

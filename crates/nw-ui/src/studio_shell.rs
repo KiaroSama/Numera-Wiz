@@ -68,19 +68,57 @@ impl WizApp {
         self.cached_tokens
     }
 
-    pub(super) fn switch_theme(&mut self, kind: ThemeKind, ctx: &egui::Context) {
-        if self.theme_kind == kind {
-            return;
+    pub(super) fn apply_preferences_visuals_only(&mut self, ctx: &egui::Context) {
+        self.prefs.clamp();
+        let prev_kind = self.theme_kind;
+        let tokens = theme::apply_preferences(ctx, &self.prefs);
+        self.theme_kind = tokens.kind;
+        self.cached_tokens = tokens;
+        self.theme_sweep.reduced_motion = self.prefs.reduced_motion || !self.prefs.glimm_sweep;
+        ctx.send_viewport_cmd(egui::ViewportCommand::SetTheme(
+            if self.prefs.palette.is_dark() {
+                egui::SystemTheme::Dark
+            } else {
+                egui::SystemTheme::Light
+            },
+        ));
+        if let Some(cb) = &self.titlebar_cb {
+            cb(
+                self.prefs.palette.is_dark(),
+                [
+                    tokens.header_bg.r(),
+                    tokens.header_bg.g(),
+                    tokens.header_bg.b(),
+                ],
+                [tokens.text.r(), tokens.text.g(), tokens.text.b()],
+            );
         }
-        let from = self.theme_kind;
-        self.theme_kind = kind;
-        self.cached_tokens = theme::apply_theme(ctx, kind);
-        self.theme_sweep.trigger(from, kind);
+        if prev_kind != tokens.kind {
+            self.theme_sweep.trigger(prev_kind, tokens.kind);
+        }
         ctx.request_repaint();
     }
 
+    pub(super) fn apply_preferences(&mut self, ctx: &egui::Context) {
+        self.apply_preferences_visuals_only(ctx);
+        self.prefs_save_pending = true;
+    }
+
+    pub(super) fn switch_theme(&mut self, kind: ThemeKind, ctx: &egui::Context) {
+        let palette = match kind {
+            ThemeKind::Dark => nw_domain::preferences::StudioPalette::Obsidian,
+            ThemeKind::Medium => nw_domain::preferences::StudioPalette::Graphite,
+            ThemeKind::Light => nw_domain::preferences::StudioPalette::Daylight,
+        };
+        if self.prefs.palette == palette && self.theme_kind == kind {
+            return;
+        }
+        self.prefs.palette = palette;
+        self.apply_preferences(ctx);
+    }
+
     pub(super) fn toggle_theme(&mut self, ctx: &egui::Context) {
-        let next = if self.theme_kind.is_dark() {
+        let next = if self.prefs.palette.is_dark() {
             ThemeKind::Light
         } else {
             ThemeKind::Dark
@@ -90,6 +128,7 @@ impl WizApp {
 
     pub(super) fn open_edit_mode(&mut self, _ctx: &egui::Context) {
         self.studio_mode = StudioMode::Edit;
+        self.command_workspace.open = false;
         self.projects.active = false;
         self.effects_ui.open = false;
     }
@@ -115,28 +154,13 @@ impl WizApp {
 
     pub(super) fn studio_header(&mut self, ui: &mut egui::Ui) {
         let t = self.current_tokens();
-        let logo = self.studio_logo_handle(ui.ctx());
+        let _ = self.studio_logo_handle(ui.ctx());
         self.menu_bar(ui);
         egui::Panel::top("navigation")
             .exact_size(t.header_h)
             .frame(theme::toolbar_frame(t))
             .show(ui, |ui| {
                 ui.horizontal_centered(|ui| {
-                    ui.add(
-                        egui::Image::new((logo.id(), Vec2::splat(20.0)))
-                            .corner_radius(CornerRadius::same(4)),
-                    );
-                    ui.add_space(4.0);
-                    ui.label(
-                        egui::RichText::new("Numera Wiz")
-                            .size(13.0)
-                            .family(FontFamily::Name("SemiBold".into()))
-                            .color(t.text),
-                    );
-                    ui.add_space(6.0);
-                    ui.separator();
-                    ui.add_space(4.0);
-
                     if self.command_workspace.open {
                         theme::nav_pill(ui, t, true, false, "Commands");
                         if theme::nav_pill(ui, t, false, self.can_close_commands(), "Return") {
@@ -224,13 +248,20 @@ impl WizApp {
                         if qe.clicked() {
                             self.quick_export.open = !self.quick_export.open;
                         }
-                        let theme_label = if self.theme_kind.is_dark() {
-                            "Light Sweep"
+                        let prefs_btn = ui
+                            .small_button("Preferences")
+                            .on_hover_text("Studio Preferences — themes, palettes, font size, formats (Ctrl+,)");
+                        prefs_btn.widget_info(|| WidgetInfo::labeled(Role::Button, true, "Preferences"));
+                        if prefs_btn.clicked() {
+                            self.prefs_open = !self.prefs_open;
+                        }
+                        let theme_label = if self.prefs.palette.is_dark() {
+                            "Light"
                         } else {
-                            "Dark Sweep"
+                            "Dark"
                         };
                         let theme_btn = ui.small_button(theme_label).on_hover_text(
-                            "Toggle Dark / Light with Glimm silver sweep (right-click for Medium)",
+                            "Switch between dark and light palette (right-click for all 6 palettes)",
                         );
                         theme_btn.widget_info(|| {
                             WidgetInfo::labeled(Role::Button, true, "Toggle theme")
@@ -239,17 +270,21 @@ impl WizApp {
                             self.toggle_theme(ui.ctx());
                         }
                         theme_btn.context_menu(|ui| {
-                            for kind in ThemeKind::ALL {
+                            for p in nw_domain::preferences::StudioPalette::ALL {
                                 if ui
-                                    .selectable_label(self.theme_kind == kind, kind.label())
+                                    .selectable_label(self.prefs.palette == p, p.label())
                                     .clicked()
                                 {
-                                    self.switch_theme(kind, ui.ctx());
+                                    self.prefs.palette = p;
+                                    self.apply_preferences(ui.ctx());
                                     ui.close();
                                 }
                             }
                             ui.separator();
-                            ui.checkbox(&mut self.theme_sweep.reduced_motion, "Reduced Motion");
+                            if ui.button("More Preferences…").clicked() {
+                                self.prefs_open = true;
+                                ui.close();
+                            }
                         });
                         egui::ComboBox::from_id_salt("header-workspace-switcher")
                             .width(126.0)
@@ -291,6 +326,9 @@ impl WizApp {
                         ("Ready", Tone::Success)
                     };
                     theme::status_pill(ui, t, badge, tone);
+                    if self.has_unsaved_changes() {
+                        theme::status_pill(ui, t, "● Unsaved", Tone::Warning);
+                    }
                     ui.add(
                         egui::Label::new(
                             egui::RichText::new(format!(
@@ -301,7 +339,7 @@ impl WizApp {
                                 ),
                                 self.status
                             ))
-                            .size(10.5)
+                            .size((t.font_size - 2.0).max(11.0))
                             .color(t.text_dim),
                         )
                         .wrap_mode(egui::TextWrapMode::Truncate),

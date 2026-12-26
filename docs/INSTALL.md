@@ -4,9 +4,10 @@ Numera Wiz ships three synchronized release editions for 64-bit Windows and Linu
 
 | Release edition | Archive names | Binaries / contents |
 | --- | --- | --- |
-| **Portable Desktop + Web + CLI + MCP** | `Numera-Wiz-v1.1.0-{windows-x64.zip,windows-arm64.zip,linux-x64.tar.gz,linux-arm64.tar.gz}` | `bin/Numera-Wiz[.exe]` (Desktop GUI, embedded Web WASM UI, CLI, MCP) and `bin/Numera-Wiz-cli[.exe]` (headless agent CLI + MCP), plus bundled FFmpeg/ffprobe 9.1 in `components/` |
-| **Dedicated Agent CLI + MCP** | `Numera-Wiz-cli-v1.1.0-{windows-x64.zip,windows-arm64.zip,linux-x64.tar.gz,linux-arm64.tar.gz}` | `Numera-Wiz-cli[.exe]` only (never opens a GUI window; prints help with no subcommand) |
-| **Standalone Web WASM** | `Numera-Wiz-v1.1.0-web.zip` | Static browser edition compiled from `nw-ui` |
+| **Portable Desktop + Web + CLI + MCP** | `Numera-Wiz-v1.2.0-{windows-x64.zip,windows-arm64.zip,linux-x64.tar.gz,linux-arm64.tar.gz}` | `bin/Numera-Wiz[.exe]` (Desktop GUI, embedded Web WASM UI, CLI, MCP) and `bin/Numera-Wiz-cli[.exe]` (headless agent CLI + MCP), plus bundled FFmpeg/ffprobe 9.1 in `components/` |
+| **Windows Installer & Uninstaller** | `Numera-Wiz-v1.2.0-windows-{x64,arm64}-setup.exe` | Signed Inno Setup 6 installer creating `unins000.exe`, Control Panel entry, Start Menu shortcuts, and optional `/PURGEDATA` cleanup |
+| **Dedicated Agent CLI + MCP** | `Numera-Wiz-cli-v1.2.0-{windows-x64.zip,windows-arm64.zip,linux-x64.tar.gz,linux-arm64.tar.gz}` | `Numera-Wiz-cli[.exe]` only (never opens a GUI window; prints help with no subcommand) |
+| **Standalone Web WASM** | `Numera-Wiz-v1.2.0-web.zip` | Static browser edition compiled from `nw-ui` |
 
 All four surfaces stay permanently at 100% parity ([ADR-0001](adr/0001-surface-parity-gui-web-cli-mcp.md)). No Python, Node.js, or PowerShell runtime is required to run either binary or the MCP bridge.
 
@@ -47,8 +48,8 @@ sha256sum -c SHA256SUMS.txt --ignore-missing
 Windows PowerShell 7:
 
 ```powershell
-Get-FileHash -Algorithm SHA256 '.\Numera-Wiz-v1.1.0-windows-x64.zip'
-Select-String -Path '.\SHA256SUMS.txt' -SimpleMatch 'Numera-Wiz-v1.1.0-windows-x64.zip'
+Get-FileHash -Algorithm SHA256 '.\Numera-Wiz-v1.2.0-windows-x64.zip'
+Select-String -Path '.\SHA256SUMS.txt' -SimpleMatch 'Numera-Wiz-v1.2.0-windows-x64.zip'
 ```
 
 Confirm the printed hash matches the corresponding line in `SHA256SUMS.txt`.
@@ -59,8 +60,8 @@ When the release provides a public key (`publisher-rsa3072.pem`) and detached `.
 
 ```sh
 openssl dgst -sha256 -verify publisher-rsa3072.pem \
-  -signature Numera-Wiz-v1.1.0-linux-x64.tar.gz.sig \
-  Numera-Wiz-v1.1.0-linux-x64.tar.gz
+  -signature Numera-Wiz-v1.2.0-linux-x64.tar.gz.sig \
+  Numera-Wiz-v1.2.0-linux-x64.tar.gz
 ```
 
 OpenSSL prints `Verified OK` on a valid match.
@@ -80,7 +81,7 @@ For a signed release binary, `Status` must be `Valid`. Unsigned initial/developm
 If the GitHub CLI (`gh`) is installed, verify the workflow attestation:
 
 ```sh
-gh attestation verify Numera-Wiz-v1.1.0-linux-x64.tar.gz --repo KiaroSama/Numera-Wiz
+gh attestation verify Numera-Wiz-v1.2.0-linux-x64.tar.gz --repo KiaroSama/Numera-Wiz
 ```
 
 Confirm the attestation points to the expected `KiaroSama/Numera-Wiz` release commit and tag.

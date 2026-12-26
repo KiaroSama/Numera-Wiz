@@ -337,12 +337,6 @@ mod reviewed_replacement {
     }
 
     pub(super) async fn exercise(template: &Job) {
-        #[cfg(windows)]
-        let temporary = tempfile::tempdir_in(PathBuf::from(
-            std::env::var_os("USERPROFILE").expect("Hosted Windows user profile"),
-        ))
-        .unwrap();
-        #[cfg(target_os = "linux")]
         let temporary = tempfile::tempdir().unwrap();
         let root = fs::canonicalize(temporary.path()).unwrap();
         let data = root.join("data");

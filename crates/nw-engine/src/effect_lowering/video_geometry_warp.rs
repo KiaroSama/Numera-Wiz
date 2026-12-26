@@ -84,9 +84,13 @@ pub(super) fn lower(
                 -std::f64::consts::TAU,
                 std::f64::consts::TAU,
             );
+            notes.push(
+                "FFmpeg rotate does not expose pixel X/Y/W/H; lowered via bounded radial time twist."
+                    .to_owned(),
+            );
             format!(
-                "rotate='{s}*(1-hypot(X-W/2,Y-H/2)/hypot(W/2,H/2))':fillcolor=black@0",
-                s = fmt_num(strength)
+                "rotate='{}*sin(2*PI*t/4)':fillcolor=black@0",
+                fmt_num(strength)
             )
         }
         "nw.video.geometry.wave" | "nw.video.geometry.turbulence" => {

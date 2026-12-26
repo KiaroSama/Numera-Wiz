@@ -10,7 +10,7 @@
       "name": "numera-wiz",
       "source": "./",
       "description": "Pure Rust + FFmpeg media suite with 100% parity across all four surfaces: Numera-Wiz (Desktop GUI + Web WASM), Numera-Wiz-cli (dedicated agent CLI + MCP on stdio and HTTP port 1578), FFmWiz F01-F15, MuxCls cleanup, and NLE editing.",
-      "version": "1.1.1",
+      "version": "1.2.0",
       "license": "GPL-3.0-or-later",
       "homepage": "https://github.com/KiaroSama/Numera-Wiz",
       "repository": "https://github.com/KiaroSama/Numera-Wiz"

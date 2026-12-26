@@ -74,8 +74,12 @@ impl WizApp {
         self.source_preview.stream = Some(stream);
         self.source_preview.frame = frame;
         self.source_preview.native_nvdec = native_nvdec;
-        self.source_preview.texture =
-            Some(ctx.load_texture("source-frame-preview", image, egui::TextureOptions::LINEAR));
+        if let Some(handle) = &mut self.source_preview.texture {
+            handle.set(image, egui::TextureOptions::LINEAR);
+        } else {
+            self.source_preview.texture =
+                Some(ctx.load_texture("source-frame-preview", image, egui::TextureOptions::LINEAR));
+        }
         self.source_preview.reveal_frame = true;
         Ok(())
     }
@@ -337,8 +341,12 @@ impl WizApp {
             self.source_preview.frame,
         )?;
         self.source_preview.native_nvdec = native_nvdec;
-        self.source_preview.texture =
-            Some(ctx.load_texture("source-frame-preview", image, egui::TextureOptions::LINEAR));
+        if let Some(handle) = &mut self.source_preview.texture {
+            handle.set(image, egui::TextureOptions::LINEAR);
+        } else {
+            self.source_preview.texture =
+                Some(ctx.load_texture("source-frame-preview", image, egui::TextureOptions::LINEAR));
+        }
         Ok(())
     }
 

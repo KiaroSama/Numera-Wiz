@@ -90,7 +90,7 @@ fn new_app() -> (egui::Context, WizApp) {
 fn default_startup_opens_filmcraft_editor_and_renders_all_nine_workspaces() {
     let (ctx, mut app) = new_app();
     assert_eq!(app.studio_mode, StudioMode::Edit);
-    assert_eq!(app.theme_kind, ThemeKind::Dark);
+    assert_eq!(app.theme_kind, ThemeKind::Medium);
     assert_eq!(app.dock.workspace, WorkspacePreset::Editing);
 
     for ws in WorkspacePreset::ALL {
@@ -180,7 +180,7 @@ fn theme_sweep_animates_across_dark_medium_light_and_stops_on_reduced_motion() {
     assert_eq!(app.theme_sweep.direction(), Some(1.0));
     run_frame(&ctx, 1280.0, 720.0, vec![], &mut app);
 
-    app.theme_sweep.reduced_motion = true;
+    app.prefs.reduced_motion = true;
     app.switch_theme(ThemeKind::Dark, &ctx);
     assert!(!app.theme_sweep.is_active());
     run_frame(&ctx, 1024.0, 720.0, vec![], &mut app);

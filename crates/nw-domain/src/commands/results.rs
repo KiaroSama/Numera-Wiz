@@ -157,6 +157,13 @@ pub(super) fn result_schema(id: &str) -> Option<Value> {
             serde_json::to_value(schema_for!(crate::gpu_accel::GpuBenchmarkReport))
                 .expect("schema"),
         ),
+        crate::formats::LIST_COMMAND => Some(
+            serde_json::to_value(schema_for!(crate::formats::FormatsListOutput)).expect("schema"),
+        ),
+        crate::preferences::GET_COMMAND | crate::preferences::SET_COMMAND => Some(
+            serde_json::to_value(schema_for!(crate::preferences::StudioPreferences))
+                .expect("schema"),
+        ),
         crate::effect_catalog::LIST_COMMAND => Some(
             serde_json::to_value(schema_for!(crate::effect_catalog::ListResult)).expect("schema"),
         ),

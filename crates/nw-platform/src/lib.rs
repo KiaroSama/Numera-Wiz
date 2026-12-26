@@ -48,3 +48,4 @@ pub mod download;
 
 pub mod generation_restoration;
 pub mod project_lease;
+pub mod windows_titlebar;

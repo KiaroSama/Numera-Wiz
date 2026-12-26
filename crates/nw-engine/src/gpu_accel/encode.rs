@@ -149,7 +149,8 @@ pub fn gpu_encode_args(
                 ]
                 .map(str::to_owned),
             );
-            if !low_latency && !max_speed {
+            // FFmpeg 9.1 only exposes `-look_ahead` on `h264_qsv` (HEVC/AV1 use `look_ahead_depth` with extbrc).
+            if !low_latency && !max_speed && encoder == "h264_qsv" {
                 args.extend(["-look_ahead", "1"].map(str::to_owned));
             }
             if let Some(br) = bitrate {

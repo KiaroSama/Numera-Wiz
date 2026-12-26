@@ -34,7 +34,7 @@ Numera Wiz edits timelines, inspects streams, cleans tracks, and runs FFmpeg job
 - **MuxCls stream cleanup in Rust:** exact original-index and per-type position selection for removing audio or subtitle tracks, updating dispositions, editing Matroska and MP4 container/stream tags, reviewing chapters, inspecting RIFF/RF64 cue offsets, and checking video signaling.
 - **Reviewable plans and durable jobs:** every media change builds an immutable plan with a hash before execution. Accepted jobs persist in a local `redb` store and survive client exits.
 - **CLI and MCP automation:** `Numera-Wiz-cli` (and `Numera-Wiz`) expose the live command registry over CLI and official MCP transports (`stdio` or loopback HTTP on port `1578`). Default `agent` access is discovery-only until the owner grants a scoped profile.
-- **Multi-harness plugins:** root and client manifests ship with shared usage instructions and templates covering 14 agent harnesses. In Claude Code, run `/plugin install numera-wiz --marketplace KiaroSama/Numera-Wiz`.
+- **Multi-harness plugins:** 15 manifests (14 JSON + Hermes YAML) ship with shared usage instructions and templates covering 14 agent harnesses. In Claude Code, run `/plugin install numera-wiz --marketplace KiaroSama/Numera-Wiz`.
 
 ## Requirements
 
@@ -49,7 +49,7 @@ GPU encoding routes (such as `h264_nvenc`, `hevc_nvenc`, and `av1_nvenc`) requir
 
 ## Studio workspaces
 
-Start `Numera-Wiz` with no subcommand to open the desktop app, or run `Numera-Wiz serve --open-browser` for the same interface in a browser. Switch between `Dark`, `Medium`, and `Light` themes from the top bar.
+Start `Numera-Wiz` with no subcommand to open the desktop app maximized, or run `Numera-Wiz serve --open-browser` for the same interface in a browser. Open **Preferences** (`Ctrl+,`) to pick from 6 studio palettes (`Obsidian`, `Graphite`, `Charcoal`, `Slate`, `Warm Ash`, `Daylight`), 6 accent swatches, adjustable font size (`11–20 px`), and UI density. All 34 supported FFmpeg 9.1 import format families are listed in **Preferences → Media & Import** and categorized file dialogs.
 
 | Workspace | What you do there |
 | --- | --- |
@@ -64,9 +64,10 @@ Download the edition and archive for your platform from [GitHub Releases](https:
 
 | Release edition | Archive names | Contents |
 | --- | --- | --- |
-| Portable Desktop + Web + CLI + MCP | `Numera-Wiz-v1.1.1-{windows-x64.zip,windows-arm64.zip,linux-x64.tar.gz,linux-arm64.tar.gz}` | Both `bin/Numera-Wiz[.exe]` and `bin/Numera-Wiz-cli[.exe]`, embedded WASM UI, and bundled FFmpeg/ffprobe 9.1 |
-| Dedicated Agent CLI + MCP | `Numera-Wiz-cli-v1.1.1-{windows-x64.zip,windows-arm64.zip,linux-x64.tar.gz,linux-arm64.tar.gz}` | Headless `Numera-Wiz-cli[.exe]` only (never opens a GUI window; prints help with no subcommand) |
-| Standalone Web WASM | `Numera-Wiz-v1.1.1-web.zip` | Static browser edition compiled from the same `nw-ui` crate |
+| Portable Desktop + Web + CLI + MCP | `Numera-Wiz-v1.2.0-{windows-x64.zip,windows-arm64.zip,linux-x64.tar.gz,linux-arm64.tar.gz}` | Both `bin/Numera-Wiz[.exe]` and `bin/Numera-Wiz-cli[.exe]`, embedded WASM UI, and bundled FFmpeg/ffprobe 9.1 |
+| Windows Installer & Uninstaller | `Numera-Wiz-v1.2.0-windows-{x64,arm64}-setup.exe` | Signed Inno Setup 6 installer with `unins000.exe`, Control Panel entry, and optional `/PURGEDATA` cleanup |
+| Dedicated Agent CLI + MCP | `Numera-Wiz-cli-v1.2.0-{windows-x64.zip,windows-arm64.zip,linux-x64.tar.gz,linux-arm64.tar.gz}` | Headless `Numera-Wiz-cli[.exe]` only (never opens a GUI window; prints help with no subcommand) |
+| Standalone Web WASM | `Numera-Wiz-v1.2.0-web.zip` | Static browser edition compiled from the same `nw-ui` crate |
 
 Full download, binary layout, and release verification instructions (SHA-256 checksums, RSA-3072 `.sig`, Windows Authenticode, and GitHub provenance) live in [docs/INSTALL.md](docs/INSTALL.md). For a worked clip export using the bundled sample at [examples/quickstart/clip.mkv](examples/quickstart/clip.mkv), see [docs/manuals/QUICKSTART.md](docs/manuals/QUICKSTART.md).
 

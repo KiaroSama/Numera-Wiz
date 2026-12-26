@@ -46,6 +46,10 @@ pub(super) struct MetadataForm {
 }
 
 impl MetadataForm {
+    pub(super) fn has_pending_edits(&self) -> bool {
+        !self.edits.is_empty()
+    }
+
     fn patch(&self) -> Result<MetadataPatch, String> {
         let mut patch = MetadataPatch {
             target: self

@@ -309,6 +309,25 @@ impl Service {
             | nw_domain::gpu_accel::BENCHMARK_COMMAND => {
                 self.gpu_command(&request.command.id, params, cancellation.clone())?
             }
+            nw_domain::formats::LIST_COMMAND => {
+                let input: nw_domain::formats::FormatsListInput = commands::parse(params)?;
+                value(&nw_domain::formats::list_formats(input.category))?
+            }
+            nw_domain::preferences::GET_COMMAND => {
+                let _: nw_domain::preferences::PreferencesGetInput = commands::parse(params)?;
+                let prefs = self.preferences.lock().map_err(|_| lock_error())?.clone();
+                value(&prefs)?
+            }
+            nw_domain::preferences::SET_COMMAND => {
+                let input: nw_domain::preferences::PreferencesSetInput = commands::parse(params)?;
+                let updated = {
+                    let mut prefs = self.preferences.lock().map_err(|_| lock_error())?;
+                    input.apply_to(&mut prefs);
+                    prefs.clone()
+                };
+                crate::runtime::bootstrap::save_preferences(&self.root, &updated);
+                value(&updated)?
+            }
             nw_domain::effect_catalog::LIST_COMMAND
             | nw_domain::effect_catalog::INSPECT_COMMAND
             | nw_domain::effect_catalog::PLAN_COMMAND

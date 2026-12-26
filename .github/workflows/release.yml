@@ -548,6 +548,9 @@ jobs:
           $cliArchive = "dist/Numera-Wiz-cli-$env:EFFECTIVE_TAG-$env:PLATFORM.$env:ARCHIVE_EXT"
           New-VerifiedArchive -Stage $cliStage -Archive $cliArchive `
             -ExpectedBins @("bin/Numera-Wiz-cli$suffix") -RequireLogo $false
+          if ($IsWindows) {
+            & pwsh -NoProfile -File ci/build-windows-installer.ps1 -Tag $env:EFFECTIVE_TAG -Platform $env:PLATFORM -StageDir $portableStage -OutDir dist
+          }
 
       - name: Sign archives with detached RSA-SHA256 signature and verify tamper rejection
         shell: bash
@@ -560,6 +563,7 @@ jobs:
             "Numera-Wiz-${EFFECTIVE_TAG}-${PLATFORM}.${ARCHIVE_EXT}"
             "Numera-Wiz-cli-${EFFECTIVE_TAG}-${PLATFORM}.${ARCHIVE_EXT}"
           )
+          if [[ "$PLATFORM" == windows-* ]]; then archives+=("Numera-Wiz-${EFFECTIVE_TAG}-${PLATFORM}-setup.exe"); fi
           for archive in "${archives[@]}"; do
             sha256sum --binary -- "$archive" > "${archive}.sha256"
             openssl dgst -sha256 -sign "$key" -out "${archive}.sig" "$archive"
@@ -590,6 +594,14 @@ jobs:
             dist/Numera-Wiz-cli-${{ env.EFFECTIVE_TAG }}-${{ matrix.platform }}.${{ matrix.extension }}
             dist/Numera-Wiz-cli-${{ env.EFFECTIVE_TAG }}-${{ matrix.platform }}.${{ matrix.extension }}.sha256
             dist/Numera-Wiz-cli-${{ env.EFFECTIVE_TAG }}-${{ matrix.platform }}.${{ matrix.extension }}.sig
+          if-no-files-found: error
+          retention-days: 30
+
+      - if: runner.os == 'Windows'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: numera-wiz-signed-installer-${{ matrix.platform }}
+          path: dist/Numera-Wiz-${{ env.EFFECTIVE_TAG }}-${{ matrix.platform }}-setup.exe*
           if-no-files-found: error
           retention-days: 30
 
@@ -631,7 +643,7 @@ jobs:
           name: numera-wiz-web-ui
           path: web-stage
 
-      - name: Package web archive, verify all 9 signed archives, write SHA256SUMS, and sign SHA256SUMS
+      - name: Package web archive, verify all 11 signed deliverables, write and sign SHA256SUMS
         shell: bash
         env:
           NUMERA_SIGNING_PFX_BASE64: ${{ secrets.NUMERA_SIGNING_PFX_BASE64 }}
@@ -691,6 +703,8 @@ jobs:
           archives=(
             "Numera-Wiz-${EFFECTIVE_TAG}-windows-x64.zip"
             "Numera-Wiz-${EFFECTIVE_TAG}-windows-arm64.zip"
+            "Numera-Wiz-${EFFECTIVE_TAG}-windows-x64-setup.exe"
+            "Numera-Wiz-${EFFECTIVE_TAG}-windows-arm64-setup.exe"
             "Numera-Wiz-${EFFECTIVE_TAG}-linux-x64.tar.gz"
             "Numera-Wiz-${EFFECTIVE_TAG}-linux-arm64.tar.gz"
             "Numera-Wiz-cli-${EFFECTIVE_TAG}-windows-x64.zip"
@@ -718,6 +732,8 @@ jobs:
           subject-path: |
             dist/Numera-Wiz-${{ env.EFFECTIVE_TAG }}-windows-x64.zip
             dist/Numera-Wiz-${{ env.EFFECTIVE_TAG }}-windows-arm64.zip
+            dist/Numera-Wiz-${{ env.EFFECTIVE_TAG }}-windows-x64-setup.exe
+            dist/Numera-Wiz-${{ env.EFFECTIVE_TAG }}-windows-arm64-setup.exe
             dist/Numera-Wiz-${{ env.EFFECTIVE_TAG }}-linux-x64.tar.gz
             dist/Numera-Wiz-${{ env.EFFECTIVE_TAG }}-linux-arm64.tar.gz
             dist/Numera-Wiz-cli-${{ env.EFFECTIVE_TAG }}-windows-x64.zip
@@ -739,6 +755,8 @@ jobs:
           archives=(
             "Numera-Wiz-${EFFECTIVE_TAG}-windows-x64.zip"
             "Numera-Wiz-${EFFECTIVE_TAG}-windows-arm64.zip"
+            "Numera-Wiz-${EFFECTIVE_TAG}-windows-x64-setup.exe"
+            "Numera-Wiz-${EFFECTIVE_TAG}-windows-arm64-setup.exe"
             "Numera-Wiz-${EFFECTIVE_TAG}-linux-x64.tar.gz"
             "Numera-Wiz-${EFFECTIVE_TAG}-linux-arm64.tar.gz"
             "Numera-Wiz-cli-${EFFECTIVE_TAG}-windows-x64.zip"

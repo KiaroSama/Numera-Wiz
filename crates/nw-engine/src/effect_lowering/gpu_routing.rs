@@ -295,7 +295,15 @@ fn upgrade_extended_filter(
                 return Some(format!("pad_cuda={rest}"));
             }
             if chain.starts_with("colorspace=") && has_filter(available, "colorspace_cuda") {
-                return Some(chain.replacen("colorspace=", "colorspace_cuda=", 1));
+                // `colorspace_cuda` in FFmpeg 9.1 only accepts `range=tv|mpeg|pc|jpeg`.
+                let rest = chain.strip_prefix("colorspace=").unwrap_or("");
+                let only_range = rest
+                    .split(':')
+                    .all(|kv| kv.is_empty() || kv.starts_with("range="));
+                if only_range && !rest.is_empty() {
+                    return Some(format!("colorspace_cuda={rest}"));
+                }
+                return None;
             }
             None
         }
@@ -321,8 +329,10 @@ fn upgrade_extended_filter(
             None
         }
         GpuBackend::Vaapi => {
-            if chain.starts_with("eq=") && has_filter(available, "procamp_vaapi") {
-                return Some(chain.replacen("eq=", "procamp_vaapi=", 1));
+            if let Some(rest) = chain.strip_prefix("eq=")
+                && has_filter(available, "procamp_vaapi")
+            {
+                return upgrade_eq_to_procamp_vaapi(rest);
             }
             if chain.starts_with("hqdn3d") && has_filter(available, "denoise_vaapi") {
                 return Some("denoise_vaapi=denoise=16".to_owned());
@@ -369,4 +379,28 @@ fn upgrade_extended_filter(
         }
         GpuBackend::Auto | GpuBackend::CpuFallback => None,
     }
+}
+
+/// Convert CPU `eq=` options to `procamp_vaapi=` with proper brightness rescaling
+/// (`eq` uses `-1.0..1.0`, `procamp_vaapi` uses `-100.0..100.0`). Returns `None`
+/// when unsupported options such as `gamma` are present so CPU fallback handles them accurately.
+fn upgrade_eq_to_procamp_vaapi(rest: &str) -> Option<String> {
+    let mut out = Vec::new();
+    for pair in rest.split(':') {
+        if pair.is_empty() {
+            continue;
+        }
+        let (key, val) = pair.split_once('=')?;
+        let parsed: f64 = val.parse().ok()?;
+        match key {
+            "brightness" => out.push(format!(
+                "brightness={:.2}",
+                (parsed * 100.0).clamp(-100.0, 100.0)
+            )),
+            "contrast" => out.push(format!("contrast={:.3}", parsed.clamp(0.0, 10.0))),
+            "saturation" => out.push(format!("saturation={:.3}", parsed.clamp(0.0, 10.0))),
+            _ => return None,
+        }
+    }
+    (!out.is_empty()).then(|| format!("procamp_vaapi={}", out.join(":")))
 }

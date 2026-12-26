@@ -12,7 +12,11 @@ use std::{
 };
 use tokio_util::sync::CancellationToken;
 
+mod classify;
 pub(super) mod mp4_cover;
+use classify::classify;
+pub use classify::frozen_demuxer;
+pub(crate) use classify::still_codec;
 
 const PNG_SIGNATURE: &[u8] = b"\x89PNG\r\n\x1a\n";
 const MAX_STILL_BYTES: u64 = 32 * 1024 * 1024;
@@ -106,7 +110,7 @@ pub fn from_file(mut file: File, cancel: &tokio_util::sync::CancellationToken) -
         ));
     }
     file.seek(SeekFrom::Start(0)).map_err(io_error)?;
-    let mut prefix = [0u8; 64];
+    let mut prefix = [0u8; 256];
     let mut length = 0;
     while length < prefix.len() {
         let count = file.read(&mut prefix[length..]).map_err(io_error)?;
@@ -487,78 +491,6 @@ fn mov_boxes(
         start = next;
     }
     Ok(())
-}
-
-fn classify(bytes: &[u8]) -> Result<&'static str> {
-    if bytes.starts_with(PNG_SIGNATURE) {
-        return Ok("png_pipe");
-    }
-    if bytes.starts_with(&[0xff, 0xd8, 0xff]) {
-        return Ok("jpeg_pipe");
-    }
-    if bytes.starts_with(&[0x1a, 0x45, 0xdf, 0xa3]) {
-        return Ok("matroska");
-    }
-    if bytes.starts_with(b"fLaC") {
-        return Ok("flac");
-    }
-    if bytes.starts_with(b"OggS") {
-        return Ok("ogg");
-    }
-    if bytes.len() >= 12 && matches!(&bytes[..4], b"RIFF" | b"RF64") {
-        match &bytes[8..12] {
-            b"WAVE" => return Ok("wav"),
-            b"AVI " if bytes.starts_with(b"RIFF") => return Ok("avi"),
-            _ => {}
-        }
-    }
-    if bytes.len() >= 8
-        && matches!(
-            &bytes[4..8],
-            b"ftyp" | b"moov" | b"mdat" | b"wide" | b"free" | b"skip"
-        )
-    {
-        return Ok("mov");
-    }
-    if bytes.starts_with(b"ID3")
-        || (bytes.len() >= 2 && bytes[0] == 0xff && bytes[1] & 0xe6 == 0xe2)
-    {
-        return Ok("mp3");
-    }
-    if subrip_prefix(bytes) {
-        return Ok("srt");
-    }
-    Err(DomainError::new(
-        "INPUT_ROUTE_REQUIRED",
-        "No ordinary self-contained file route matches this content; reference manifests and sequences require an explicit resolver",
-    ))
-}
-
-pub fn frozen_demuxer(format: &str) -> Result<&'static str> {
-    match format {
-        "matroska,webm" | "matroska" | "webm" => Ok("matroska"),
-        "mov,mp4,m4a,3gp,3g2,mj2" | "mov" => Ok("mov"),
-        "avi" => Ok("avi"),
-        "wav" => Ok("wav"),
-        "flac" => Ok("flac"),
-        "mp3" => Ok("mp3"),
-        "ogg" => Ok("ogg"),
-        "srt" => Ok("srt"),
-        "png_pipe" => Ok("png_pipe"),
-        "jpeg_pipe" => Ok("jpeg_pipe"),
-        _ => Err(DomainError::new(
-            "INPUT_ROUTE_REQUIRED",
-            "The frozen probe has no admitted ordinary demuxer",
-        )),
-    }
-}
-
-pub(super) fn still_codec(demuxer: &str) -> Option<&'static str> {
-    match demuxer {
-        "png_pipe" => Some("png"),
-        "jpeg_pipe" => Some("mjpeg"),
-        _ => None,
-    }
 }
 
 impl Input {

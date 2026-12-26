@@ -8,6 +8,7 @@ use eframe::egui::{
     self, Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Frame, Margin,
     Role, Sense, Stroke, TextStyle, Vec2, WidgetInfo,
 };
+use nw_domain::preferences::{AccentSwatch, StudioPalette, StudioPreferences, UiDensity};
 use std::sync::Arc;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -19,15 +20,8 @@ pub enum ThemeKind {
 }
 
 impl ThemeKind {
+    #[cfg(test)]
     pub const ALL: [Self; 3] = [Self::Dark, Self::Medium, Self::Light];
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Dark => "Dark",
-            Self::Medium => "Medium",
-            Self::Light => "Light",
-        }
-    }
 
     pub fn is_dark(self) -> bool {
         !matches!(self, Self::Light)
@@ -44,6 +38,10 @@ impl ThemeKind {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Tokens {
     pub kind: ThemeKind,
+    pub palette: StudioPalette,
+    pub accent_swatch: AccentSwatch,
+    pub font_size: f32,
+    pub density: UiDensity,
     pub app_bg: Color32,
     pub header_bg: Color32,
     pub panel_bg: Color32,
@@ -80,123 +78,230 @@ pub struct Tokens {
     pub status_h: f32,
 }
 
+fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
+    let f = |x: u8, y: u8| {
+        ((x as f32) * (1.0 - t) + (y as f32) * t)
+            .round()
+            .clamp(0.0, 255.0) as u8
+    };
+    Color32::from_rgb(f(a.r(), b.r()), f(a.g(), b.g()), f(a.b(), b.b()))
+}
+
 impl Tokens {
     pub fn for_kind(kind: ThemeKind) -> Self {
-        match kind {
-            // Exact FilmCraft Darkest (`craft.studio` -> `apps.filmcraft.dark`).
-            ThemeKind::Dark => Self {
-                kind,
-                app_bg: Color32::BLACK,
-                header_bg: Color32::from_rgb(0x1D, 0x1D, 0x1D),
-                panel_bg: Color32::from_rgb(0x1D, 0x1D, 0x1D),
-                card_bg: Color32::from_rgb(0x23, 0x23, 0x26),
-                elevated_bg: Color32::from_rgb(0x2C, 0x2C, 0x2C),
-                field_bg: Color32::from_rgb(0x0E, 0x0E, 0x0E),
-                border: Color32::from_rgb(0x30, 0x30, 0x30),
-                border_subtle: Color32::from_rgb(0x26, 0x26, 0x2A),
-                control_edge: Color32::from_rgb(0x50, 0x50, 0x50),
-                focus: Color32::from_rgb(0x57, 0x94, 0xEC),
-                accent: Color32::from_rgb(0x2F, 0x6B, 0xDF),
-                accent_hover: Color32::from_rgb(0x40, 0x96, 0xF3),
-                accent_soft: Color32::from_rgb(0x20, 0x2B, 0x40),
-                on_accent: Color32::WHITE,
-                text: Color32::from_rgb(0xD1, 0xD1, 0xD1),
-                text_dim: Color32::from_rgb(0xD0, 0xD1, 0xD0),
-                text_faint: Color32::from_rgb(0xBB, 0xBB, 0xBB),
-                row_alt: Color32::from_rgb(0x21, 0x21, 0x21),
-                row_selected: Color32::from_rgb(0x33, 0x33, 0x33),
-                success: Color32::from_rgb(0x85, 0xDC, 0x6A),
-                success_bg: Color32::from_rgba_unmultiplied(0x85, 0xDC, 0x6A, 0x28),
-                warning: Color32::from_rgb(0xF0, 0xBE, 0x5A),
-                warning_bg: Color32::from_rgba_unmultiplied(0xF0, 0xBE, 0x5A, 0x28),
-                danger: Color32::from_rgb(0xF0, 0x60, 0x60),
-                danger_bg: Color32::from_rgba_unmultiplied(0xF0, 0x60, 0x60, 0x28),
-                info: Color32::from_rgb(0x57, 0x94, 0xEC),
-                info_bg: Color32::from_rgb(0x20, 0x2B, 0x40),
-                radius_sm: 3,
-                radius_md: 4,
-                panel_radius: 0,
-                gap: 2.0,
-                header_h: 38.0,
-                menu_h: 24.0,
-                status_h: 24.0,
-            },
-            // Exact FilmCraft Dark/Medium (`craft.pro` -> `apps.filmcraft.dark`).
-            ThemeKind::Medium => Self {
-                kind,
-                app_bg: Color32::from_rgb(0x14, 0x14, 0x14),
-                header_bg: Color32::from_rgb(0x32, 0x32, 0x32),
-                panel_bg: Color32::from_rgb(0x32, 0x32, 0x32),
-                card_bg: Color32::from_rgb(0x3A, 0x3A, 0x3D),
-                elevated_bg: Color32::from_rgb(0x40, 0x40, 0x40),
-                field_bg: Color32::from_rgb(0x22, 0x22, 0x22),
-                border: Color32::from_rgb(0x30, 0x30, 0x30),
-                border_subtle: Color32::from_rgb(0x28, 0x28, 0x2A),
-                control_edge: Color32::from_rgb(0x50, 0x50, 0x50),
-                focus: Color32::from_rgb(0x57, 0x94, 0xEC),
-                accent: Color32::from_rgb(0x2F, 0x6B, 0xDF),
-                accent_hover: Color32::from_rgb(0x40, 0x96, 0xF3),
-                accent_soft: Color32::from_rgb(0x31, 0x3C, 0x51),
-                on_accent: Color32::WHITE,
-                text: Color32::from_rgb(0xD1, 0xD1, 0xD1),
-                text_dim: Color32::from_rgb(0xD0, 0xD1, 0xD0),
-                text_faint: Color32::from_rgb(0xBB, 0xBB, 0xBB),
-                row_alt: Color32::from_rgb(0x2C, 0x2C, 0x2C),
-                row_selected: Color32::from_rgb(0x4B, 0x4B, 0x4B),
-                success: Color32::from_rgb(0x85, 0xDC, 0x6A),
-                success_bg: Color32::from_rgba_unmultiplied(0x85, 0xDC, 0x6A, 0x2C),
-                warning: Color32::from_rgb(0xE8, 0xB0, 0x46),
-                warning_bg: Color32::from_rgba_unmultiplied(0xE8, 0xB0, 0x46, 0x2C),
-                danger: Color32::from_rgb(0xEC, 0x5B, 0x62),
-                danger_bg: Color32::from_rgba_unmultiplied(0xEC, 0x5B, 0x62, 0x2C),
-                info: Color32::from_rgb(0x57, 0x94, 0xEC),
-                info_bg: Color32::from_rgb(0x31, 0x3C, 0x51),
-                radius_sm: 3,
-                radius_md: 4,
-                panel_radius: 0,
-                gap: 2.0,
-                header_h: 38.0,
-                menu_h: 24.0,
-                status_h: 24.0,
-            },
-            // Exact FilmCraft Light (`craft.pro` -> `apps.filmcraft.light`).
-            ThemeKind::Light => Self {
-                kind,
-                app_bg: Color32::from_rgb(0xB4, 0xB4, 0xB4),
-                header_bg: Color32::from_rgb(0xD6, 0xD6, 0xD6),
-                panel_bg: Color32::from_rgb(0xE8, 0xE8, 0xE8),
-                card_bg: Color32::from_rgb(0xF5, 0xF5, 0xF7),
-                elevated_bg: Color32::from_rgb(0xD2, 0xD2, 0xD2),
-                field_bg: Color32::from_rgb(0xFA, 0xFA, 0xFA),
-                border: Color32::from_rgb(0xAA, 0xAA, 0xAA),
-                border_subtle: Color32::from_rgb(0xC8, 0xC8, 0xC8),
-                control_edge: Color32::from_rgb(0x96, 0x96, 0x96),
-                focus: Color32::from_rgb(0x2F, 0x6B, 0xDF),
-                accent: Color32::from_rgb(0x2F, 0x6B, 0xDF),
-                accent_hover: Color32::from_rgb(0x1E, 0x57, 0xC5),
-                accent_soft: Color32::from_rgb(0xC7, 0xD2, 0xE6),
-                on_accent: Color32::WHITE,
-                text: Color32::from_rgb(0x22, 0x22, 0x22),
-                text_dim: Color32::from_rgb(0x37, 0x37, 0x37),
-                text_faint: Color32::from_rgb(0x46, 0x46, 0x46),
-                row_alt: Color32::from_rgb(0xDE, 0xDE, 0xE0),
-                row_selected: Color32::from_rgb(0xAA, 0xC8, 0xF0),
-                success: Color32::from_rgb(0x2B, 0x6B, 0x1E),
-                success_bg: Color32::from_rgba_unmultiplied(0x2B, 0x6B, 0x1E, 0x22),
-                warning: Color32::from_rgb(0x7A, 0x52, 0x00),
-                warning_bg: Color32::from_rgba_unmultiplied(0x7A, 0x52, 0x00, 0x22),
-                danger: Color32::from_rgb(0xA2, 0x2C, 0x37),
-                danger_bg: Color32::from_rgba_unmultiplied(0xA2, 0x2C, 0x37, 0x22),
-                info: Color32::from_rgb(0x1D, 0x4E, 0xB8),
-                info_bg: Color32::from_rgb(0xC7, 0xD2, 0xE6),
-                radius_sm: 3,
-                radius_md: 4,
-                panel_radius: 0,
-                gap: 2.0,
-                header_h: 38.0,
-                menu_h: 24.0,
-                status_h: 24.0,
-            },
+        let palette = match kind {
+            ThemeKind::Dark => StudioPalette::Obsidian,
+            ThemeKind::Medium => StudioPalette::Graphite,
+            ThemeKind::Light => StudioPalette::Daylight,
+        };
+        Self::for_palette(palette, AccentSwatch::CobaltBlue, 13.0, UiDensity::Standard)
+    }
+
+    pub fn for_palette(
+        palette: StudioPalette,
+        accent_swatch: AccentSwatch,
+        font_size: f32,
+        density: UiDensity,
+    ) -> Self {
+        let fs = font_size.clamp(11.0, 20.0);
+        let d = density.scale();
+        let kind = match palette {
+            StudioPalette::Obsidian => ThemeKind::Dark,
+            StudioPalette::Graphite | StudioPalette::Charcoal | StudioPalette::Slate => {
+                ThemeKind::Medium
+            }
+            StudioPalette::WarmAsh | StudioPalette::Daylight => ThemeKind::Light,
+        };
+        let is_dark = palette.is_dark();
+        let [ar, ag, ab] = accent_swatch.rgb();
+        let accent = Color32::from_rgb(ar, ag, ab);
+        let accent_hover = if is_dark {
+            mix(accent, Color32::WHITE, 0.24)
+        } else {
+            mix(accent, Color32::BLACK, 0.16)
+        };
+        let focus = if is_dark {
+            mix(accent, Color32::WHITE, 0.28)
+        } else {
+            accent
+        };
+        let base_header = (38.0 * d).max(fs + 24.0).round();
+        let base_menu = (26.0 * d).max(fs + 13.0).round();
+        let base_status = (28.0 * d).max(fs + 15.0).round();
+
+        let (
+            app_bg,
+            header_bg,
+            panel_bg,
+            card_bg,
+            elevated_bg,
+            field_bg,
+            border,
+            border_subtle,
+            control_edge,
+            text,
+            text_dim,
+            text_faint,
+            row_alt,
+            row_selected,
+        ) = match palette {
+            // Obsidian — deep FilmCraft darkest studio black.
+            StudioPalette::Obsidian => (
+                Color32::from_rgb(0x0B, 0x0C, 0x0E),
+                Color32::from_rgb(0x16, 0x17, 0x1A),
+                Color32::from_rgb(0x1B, 0x1C, 0x20),
+                Color32::from_rgb(0x22, 0x23, 0x28),
+                Color32::from_rgb(0x2B, 0x2D, 0x33),
+                Color32::from_rgb(0x10, 0x11, 0x14),
+                Color32::from_rgb(0x30, 0x32, 0x39),
+                Color32::from_rgb(0x24, 0x26, 0x2C),
+                Color32::from_rgb(0x4E, 0x52, 0x5E),
+                Color32::from_rgb(0xE8, 0xEA, 0xEF),
+                Color32::from_rgb(0xC6, 0xCB, 0xD4),
+                Color32::from_rgb(0x9E, 0xA5, 0xB2),
+                Color32::from_rgb(0x1F, 0x20, 0x25),
+                Color32::from_rgb(0x32, 0x35, 0x3F),
+            ),
+            // Graphite — balanced Adobe/Photoshop/FilmCraft pro dark gray (default).
+            StudioPalette::Graphite => (
+                Color32::from_rgb(0x16, 0x16, 0x18),
+                Color32::from_rgb(0x24, 0x24, 0x27),
+                Color32::from_rgb(0x2B, 0x2B, 0x2F),
+                Color32::from_rgb(0x33, 0x33, 0x38),
+                Color32::from_rgb(0x3D, 0x3D, 0x43),
+                Color32::from_rgb(0x1B, 0x1B, 0x1E),
+                Color32::from_rgb(0x42, 0x42, 0x48),
+                Color32::from_rgb(0x34, 0x34, 0x3A),
+                Color32::from_rgb(0x5B, 0x5B, 0x64),
+                Color32::from_rgb(0xEA, 0xEA, 0xED),
+                Color32::from_rgb(0xCB, 0xCB, 0xD2),
+                Color32::from_rgb(0xA3, 0xA3, 0xAD),
+                Color32::from_rgb(0x27, 0x27, 0x2B),
+                Color32::from_rgb(0x45, 0x45, 0x4D),
+            ),
+            // Charcoal — Photoshop Medium Gray studio neutral.
+            StudioPalette::Charcoal => (
+                Color32::from_rgb(0x26, 0x26, 0x26),
+                Color32::from_rgb(0x35, 0x35, 0x35),
+                Color32::from_rgb(0x3E, 0x3E, 0x3E),
+                Color32::from_rgb(0x47, 0x47, 0x47),
+                Color32::from_rgb(0x52, 0x52, 0x52),
+                Color32::from_rgb(0x2B, 0x2B, 0x2B),
+                Color32::from_rgb(0x58, 0x58, 0x58),
+                Color32::from_rgb(0x48, 0x48, 0x48),
+                Color32::from_rgb(0x70, 0x70, 0x70),
+                Color32::from_rgb(0xF0, 0xF0, 0xF0),
+                Color32::from_rgb(0xD4, 0xD4, 0xD4),
+                Color32::from_rgb(0xB4, 0xB4, 0xB4),
+                Color32::from_rgb(0x38, 0x38, 0x38),
+                Color32::from_rgb(0x5B, 0x5B, 0x5B),
+            ),
+            // Slate — cool blue-tinted colorist suite.
+            StudioPalette::Slate => (
+                Color32::from_rgb(0x10, 0x15, 0x1E),
+                Color32::from_rgb(0x1A, 0x22, 0x30),
+                Color32::from_rgb(0x20, 0x2A, 0x3B),
+                Color32::from_rgb(0x26, 0x32, 0x46),
+                Color32::from_rgb(0x2F, 0x3D, 0x55),
+                Color32::from_rgb(0x13, 0x1A, 0x26),
+                Color32::from_rgb(0x38, 0x47, 0x61),
+                Color32::from_rgb(0x2A, 0x36, 0x4D),
+                Color32::from_rgb(0x55, 0x69, 0x8C),
+                Color32::from_rgb(0xE6, 0xEE, 0xFA),
+                Color32::from_rgb(0xC2, 0xCF, 0xE3),
+                Color32::from_rgb(0x98, 0xAA, 0xC6),
+                Color32::from_rgb(0x1D, 0x26, 0x36),
+                Color32::from_rgb(0x38, 0x4A, 0x68),
+            ),
+            // Warm Ash — soft Photoshop light-gray neutral (easy on eyes).
+            StudioPalette::WarmAsh => (
+                Color32::from_rgb(0xC8, 0xC4, 0xBC),
+                Color32::from_rgb(0xDD, 0xDA, 0xD3),
+                Color32::from_rgb(0xE8, 0xE5, 0xDF),
+                Color32::from_rgb(0xF2, 0xF0, 0xEC),
+                Color32::from_rgb(0xD8, 0xD4, 0xCC),
+                Color32::from_rgb(0xF8, 0xF7, 0xF4),
+                Color32::from_rgb(0xB4, 0xAF, 0xA6),
+                Color32::from_rgb(0xCB, 0xC7, 0xBF),
+                Color32::from_rgb(0x98, 0x92, 0x88),
+                Color32::from_rgb(0x1E, 0x1D, 0x1B),
+                Color32::from_rgb(0x38, 0x35, 0x31),
+                Color32::from_rgb(0x55, 0x51, 0x4A),
+                Color32::from_rgb(0xDF, 0xDC, 0xD5),
+                mix(Color32::from_rgb(0xE8, 0xE5, 0xDF), accent, 0.22),
+            ),
+            // Daylight — crisp light workspace.
+            StudioPalette::Daylight => (
+                Color32::from_rgb(0xC4, 0xC9, 0xD1),
+                Color32::from_rgb(0xDD, 0xE1, 0xE6),
+                Color32::from_rgb(0xED, 0xEF, 0xF2),
+                Color32::from_rgb(0xF8, 0xF9, 0xFB),
+                Color32::from_rgb(0xDA, 0xDE, 0xE4),
+                Color32::from_rgb(0xFF, 0xFF, 0xFF),
+                Color32::from_rgb(0xB0, 0xB7, 0xC2),
+                Color32::from_rgb(0xCE, 0xD3, 0xDB),
+                Color32::from_rgb(0x92, 0x9B, 0xA8),
+                Color32::from_rgb(0x18, 0x1B, 0x20),
+                Color32::from_rgb(0x33, 0x38, 0x42),
+                Color32::from_rgb(0x4E, 0x55, 0x63),
+                Color32::from_rgb(0xE3, 0xE6, 0xEC),
+                mix(Color32::from_rgb(0xED, 0xEF, 0xF2), accent, 0.22),
+            ),
+        };
+        let accent_soft = mix(panel_bg, accent, if is_dark { 0.24 } else { 0.16 });
+        let (success, warning, danger) = if is_dark {
+            (
+                Color32::from_rgb(0x74, 0xD9, 0x6E),
+                Color32::from_rgb(0xF2, 0xBC, 0x57),
+                Color32::from_rgb(0xF2, 0x64, 0x6A),
+            )
+        } else {
+            (
+                Color32::from_rgb(0x1E, 0x73, 0x2E),
+                Color32::from_rgb(0x8F, 0x58, 0x00),
+                Color32::from_rgb(0xB0, 0x26, 0x30),
+            )
+        };
+        Self {
+            kind,
+            palette,
+            accent_swatch,
+            font_size: fs,
+            density,
+            app_bg,
+            header_bg,
+            panel_bg,
+            card_bg,
+            elevated_bg,
+            field_bg,
+            border,
+            border_subtle,
+            control_edge,
+            focus,
+            accent,
+            accent_hover,
+            accent_soft,
+            on_accent: Color32::WHITE,
+            text,
+            text_dim,
+            text_faint,
+            row_alt,
+            row_selected,
+            success,
+            success_bg: success.gamma_multiply(0.18),
+            warning,
+            warning_bg: warning.gamma_multiply(0.18),
+            danger,
+            danger_bg: danger.gamma_multiply(0.18),
+            info: focus,
+            info_bg: accent_soft,
+            radius_sm: 3,
+            radius_md: 5,
+            panel_radius: 0,
+            gap: 2.0,
+            header_h: base_header,
+            menu_h: base_menu,
+            status_h: base_status,
         }
     }
 }
@@ -299,8 +404,19 @@ pub fn install_fonts(ctx: &egui::Context) {
     ctx.set_fonts(fonts);
 }
 
+#[cfg(test)]
 pub fn apply_theme(ctx: &egui::Context, kind: ThemeKind) -> Tokens {
     let t = Tokens::for_kind(kind);
+    apply_tokens(ctx, t)
+}
+
+pub fn apply_preferences(ctx: &egui::Context, prefs: &StudioPreferences) -> Tokens {
+    let t = Tokens::for_palette(prefs.palette, prefs.accent, prefs.font_size, prefs.density);
+    apply_tokens(ctx, t)
+}
+
+fn apply_tokens(ctx: &egui::Context, t: Tokens) -> Tokens {
+    let kind = t.kind;
     let mut visuals = match kind {
         ThemeKind::Light => egui::Visuals::light(),
         ThemeKind::Dark | ThemeKind::Medium => egui::Visuals::dark(),
@@ -311,6 +427,13 @@ pub fn apply_theme(ctx: &egui::Context, kind: ThemeKind) -> Tokens {
     visuals.faint_bg_color = t.row_alt;
     visuals.window_stroke = Stroke::new(1.0, t.border);
     visuals.window_corner_radius = CornerRadius::same(t.radius_md);
+    visuals.menu_corner_radius = CornerRadius::same(t.radius_sm);
+    visuals.popup_shadow = egui::epaint::Shadow {
+        offset: [0, 6],
+        blur: 18,
+        spread: 0,
+        color: Color32::from_black_alpha(if kind == ThemeKind::Light { 45 } else { 145 }),
+    };
     visuals.selection.bg_fill = t.accent_soft;
     visuals.selection.stroke = Stroke::new(1.0, t.focus);
     visuals.hyperlink_color = t.focus;
@@ -342,31 +465,33 @@ pub fn apply_theme(ctx: &egui::Context, kind: ThemeKind) -> Tokens {
     ctx.set_theme(kind.egui_theme());
     ctx.set_visuals_of(kind.egui_theme(), visuals);
 
+    let fs = t.font_size;
+    let d = t.density.scale();
     ctx.style_mut_of(kind.egui_theme(), |style| {
-        style.spacing.item_spacing = Vec2::new(6.0, 4.0);
-        style.spacing.button_padding = Vec2::new(8.0, 3.5);
-        style.spacing.interact_size = Vec2::new(32.0, 24.0);
+        style.spacing.item_spacing = Vec2::new((6.0 * d).round(), (4.0 * d).round());
+        style.spacing.button_padding = Vec2::new((8.0 * d).round(), (3.5 * d).round());
+        style.spacing.interact_size = Vec2::new(32.0, (24.0 * d).max(fs + 10.0));
         style.spacing.window_margin = Margin::same(10);
         style.spacing.scroll.bar_width = 7.0;
         style.spacing.scroll.bar_inner_margin = 2.0;
         style.text_styles.insert(
             TextStyle::Heading,
-            FontId::new(14.0, FontFamily::Name("SemiBold".into())),
+            FontId::new(fs + 2.5, FontFamily::Name("SemiBold".into())),
         );
         style
             .text_styles
-            .insert(TextStyle::Body, FontId::new(12.0, FontFamily::Proportional));
+            .insert(TextStyle::Body, FontId::new(fs, FontFamily::Proportional));
         style.text_styles.insert(
             TextStyle::Button,
-            FontId::new(11.5, FontFamily::Name("Medium".into())),
+            FontId::new((fs - 0.5).max(10.5), FontFamily::Name("Medium".into())),
         );
         style.text_styles.insert(
             TextStyle::Monospace,
-            FontId::new(11.5, FontFamily::Monospace),
+            FontId::new((fs - 0.5).max(10.5), FontFamily::Monospace),
         );
         style.text_styles.insert(
             TextStyle::Small,
-            FontId::new(10.5, FontFamily::Proportional),
+            FontId::new((fs - 1.5).max(10.0), FontFamily::Proportional),
         );
     });
     t
@@ -530,9 +655,21 @@ pub fn nav_pill(ui: &mut egui::Ui, t: Tokens, active: bool, enabled: bool, label
     } else {
         t.text_faint
     };
-    let w = (label.chars().count() as f32 * 6.8 + 18.0).max(48.0);
+    let font_id = FontId::new(
+        (t.font_size - 0.5).max(11.5),
+        if active {
+            FontFamily::Name("SemiBold".into())
+        } else {
+            FontFamily::Name("Medium".into())
+        },
+    );
+    let galley = ui
+        .painter()
+        .layout_no_wrap(label.to_owned(), font_id.clone(), fg);
+    let w = (galley.size().x + 20.0).max(48.0);
+    let h = (t.header_h - 10.0).max(24.0);
     let (rect, resp) = ui.allocate_exact_size(
-        Vec2::new(w, 24.0),
+        Vec2::new(w, h),
         if enabled {
             Sense::click()
         } else {
@@ -559,21 +696,15 @@ pub fn nav_pill(ui: &mut egui::Ui, t: Tokens, active: bool, enabled: bool, label
         ui.painter()
             .rect_filled(bar, CornerRadius::same(1), t.accent);
     }
-    ui.painter().text(
-        rect.center(),
-        egui::Align2::CENTER_CENTER,
-        label,
-        FontId::new(
-            11.5,
-            if active {
-                FontFamily::Name("SemiBold".into())
-            } else {
-                FontFamily::Name("Medium".into())
-            },
+    ui.painter().galley(
+        egui::pos2(
+            rect.center().x - galley.size().x * 0.5,
+            rect.center().y - galley.size().y * 0.5,
         ),
+        galley,
         fg,
     );
-    resp.widget_info(|| WidgetInfo::labeled(Role::Button, enabled, label));
+    resp.widget_info(|| WidgetInfo::labeled(Role::Button, enabled, format!("Mode: {label}")));
     enabled && resp.clicked()
 }
 
@@ -617,7 +748,7 @@ mod tests {
     }
 
     #[test]
-    fn all_themes_provide_distinct_chrome_and_cards() {
+    fn all_themes_and_palettes_provide_distinct_chrome_and_cards() {
         let dark = Tokens::for_kind(ThemeKind::Dark);
         let medium = Tokens::for_kind(ThemeKind::Medium);
         let light = Tokens::for_kind(ThemeKind::Light);
@@ -626,6 +757,11 @@ mod tests {
         assert_ne!(medium.panel_bg, light.panel_bg);
         assert_ne!(dark.panel_bg, dark.card_bg);
         assert_ne!(light.panel_bg, light.card_bg);
-        assert_eq!(dark.accent, Color32::from_rgb(0x2F, 0x6B, 0xDF));
+        let mut seen = std::collections::HashSet::new();
+        for p in StudioPalette::ALL {
+            let t = Tokens::for_palette(p, AccentSwatch::CyanRibbon, 14.0, UiDensity::Standard);
+            assert!(seen.insert(t.panel_bg));
+            assert!(t.status_h >= 28.0);
+        }
     }
 }

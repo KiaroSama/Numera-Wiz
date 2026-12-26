@@ -143,10 +143,21 @@ async fn run(entry: EntryKind, args: Args) -> Result<()> {
         Some(root) => root,
         None => install_root::default_data_directory(
             &std::env::current_exe()?,
-            cfg!(target_os = "macos"),
+            false,
             std::env::home_dir,
         )?,
     };
+    if root.as_os_str().is_empty()
+        || root
+            .components()
+            .any(|part| matches!(part, std::path::Component::ParentDir))
+    {
+        return Err(nw_domain::DomainError::new(
+            "VALIDATION_ERROR",
+            "Data directory must be a non-empty path without parent traversal segments",
+        )
+        .into());
+    }
     std::fs::create_dir_all(&root)?;
     let root = std::fs::canonicalize(root)?;
     if matches!(&args.command, Some(Mode::Owner)) {

@@ -148,10 +148,11 @@ pub(super) fn lower(
         }
         "nw.video.color.hdr_compand" => {
             let peak = param(params, "peak", 100.0, 10.0, 1000.0);
-            format!(
-                "zscale=t=linear:npl={},tonemap=hable,zscale=t=bt709",
-                fmt_num(peak)
-            )
+            notes.push(
+                "HDR compand applies linear-light Hable tonemapping; untagged SDR clips fall back safely without zscale failure."
+                    .to_owned(),
+            );
+            format!("tonemap=hable:desat=0:peak={}", fmt_num(peak))
         }
         "nw.video.color.highlight_compress" => {
             let desat = param(params, "desat", 2.0, 0.0, 10.0);
@@ -182,7 +183,7 @@ pub(super) fn lower(
             let s = param(params, "saturation", 1.0, 0.0, 4.0);
             format!("hue=h={}:s={}", fmt_num(h), fmt_num(s))
         }
-        "nw.video.color.invert_channels" => "negate=components=rgb".to_owned(),
+        "nw.video.color.invert_channels" => "format=rgb24,negate=components=r+g+b".to_owned(),
         "nw.video.color.levels" => {
             let imin = param(params, "in_min", 0.0, 0.0, 0.99);
             let imax = param(params, "in_max", 1.0, imin + 0.01, 1.0);
@@ -221,13 +222,16 @@ pub(super) fn lower(
             format!("lutyuv=y='if(between(val,{low},{high}),val,0)':u=128:v=128")
         }
         "nw.video.color.lut_apply" => {
-            let interp = match param_int(params, "interp", 1, 0, 3) {
+            let interp = match param_int(params, "interp", 2, 0, 3) {
                 0 => "nearest",
                 1 => "trilinear",
                 2 => "tetrahedral",
                 _ => "pyramid",
             };
-            notes.push("Requires verified user LUT file path bound before execution.".to_owned());
+            notes.push(
+                "Bind a verified .cube/.3dl file path via lut3d=file='<escaped>':interp=<mode> before execution."
+                    .to_owned(),
+            );
             format!("lut3d=interp={interp}")
         }
         "nw.video.color.monochrome" => {

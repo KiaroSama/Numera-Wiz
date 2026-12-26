@@ -2,14 +2,14 @@
 name: numera-wiz
 description: Pure Rust + FFmpeg media editor and utility suite with 100% parity across Numera-Wiz (Desktop GUI + Web WASM), Numera-Wiz-cli (dedicated agent CLI), and MCP bridge (stdio and Streamable HTTP on port 1578).
 license: GPL-3.0-or-later
-compatibility: Requires Numera-Wiz or Numera-Wiz-cli v1.0.0 on the same machine. MCP use requires a client that can launch local stdio servers or connect to the loopback Streamable HTTP bridge on port 1578.
+compatibility: Requires Numera-Wiz or Numera-Wiz-cli v1.2.0 on the same machine. MCP use requires a client that can launch local stdio servers or connect to the loopback Streamable HTTP bridge on port 1578.
 metadata:
-  version: "1.0.0"
+  version: "1.2.0"
 ---
 
 # Numera Wiz
 
-Use the installed Numera Wiz v1.0.0 executable. Prefer **`Numera-Wiz-cli`**
+Use the installed Numera Wiz v1.2.0 executable. Prefer **`Numera-Wiz-cli`**
 (`Numera-Wiz-cli.exe` on Windows) for headless agent CLI commands and MCP
 connections; it never opens a GUI window and prints help when called with no
 subcommand. The main **`Numera-Wiz`** binary (`Numera-Wiz.exe` on Windows)
@@ -27,12 +27,10 @@ For platform-targeted editing recipes (probe -> dry-run plan -> review
 effective FFmpeg command -> execute -> verify output) and export templates, pair
 this skill with `numera-wiz-ffmpeg`.
 
-## What v1.0.0 provides
+## What v1.2.0 provides
 
-- **Studio UI:** Tokenized `egui/eframe` workspace (Dark, Medium, Light themes,
-  Cobalt Cyan accent, bundled `Vazirmatn` + monospace tabular readouts,
-  AccessKit semantics) with five workspace views: **Media Tools**, **Projects &
-  Edit**, **Color & Effects**, **Export & Queue**, and **Commands**.
+- **Studio UI:** Tokenized `egui/eframe` workspace with Preferences (`Ctrl+,`), 6 palettes (`Obsidian`, `Graphite`, `Charcoal`, `Slate`, `Warm Ash`, `Daylight`), 6 accent swatches, adjustable font size (`11–20 px`), vector timeline icons with live `Alt` zoom indicator, 3-column Export Studio, Help -> Donate wallet dialog, unsaved-exit guard, and AccessKit semantics.
+- **Format & preferences commands:** `media.formats.list` (34 FFmpeg 9.1 self-contained families), `ui.preferences.get`, and `ui.preferences.set` synchronized across GUI, Web WASM, CLI, and MCP.
 - **FFmWiz F01–F15 workflow families:**
   - `F01` Interactive encode & subordinate outputs (`media.encode`, `timeline.render`, `timeline.gif`, `timeline.boomerang`, `timeline.thumbnail`)
   - `F02` Configuration execution (`config.import.ffmwiz`, `jobs.plan`, `jobs.submit`)

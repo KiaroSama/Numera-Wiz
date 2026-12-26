@@ -209,19 +209,39 @@ impl CommandWorkspace {
     }
 
     fn command_picker(&mut self, ui: &mut egui::Ui) -> Option<String> {
-        ui.add(egui::TextEdit::singleline(&mut self.filter).hint_text("Filter commands"));
+        ui.add(
+            egui::TextEdit::singleline(&mut self.filter)
+                .hint_text("Filter commands…")
+                .desired_width(f32::INFINITY),
+        );
         let filter = self.filter.trim().to_ascii_lowercase();
+        let matching: Vec<usize> = self
+            .catalog
+            .iter()
+            .enumerate()
+            .filter(|(_, row)| {
+                filter.is_empty()
+                    || row.id.to_ascii_lowercase().contains(&filter)
+                    || row.label.to_ascii_lowercase().contains(&filter)
+            })
+            .map(|(i, _)| i)
+            .collect();
+        ui.label(
+            egui::RichText::new(format!(
+                "{} of {} commands",
+                matching.len(),
+                self.catalog.len()
+            ))
+            .small()
+            .weak(),
+        );
         let mut chosen = None;
         egui::ScrollArea::vertical()
             .id_salt("command-catalog")
-            .max_height(200.0)
-            .show(ui, |ui| {
-                for row in &self.catalog {
-                    if !row.id.contains(&filter)
-                        && !row.label.to_ascii_lowercase().contains(&filter)
-                    {
-                        continue;
-                    }
+            .auto_shrink([false, false])
+            .show_rows(ui, 24.0, matching.len(), |ui, row_range| {
+                for idx in row_range {
+                    let row = &self.catalog[matching[idx]];
                     let selected = self.selected.as_deref() == Some(row.id.as_str());
                     if ui
                         .selectable_label(selected, format!("{} ({})", row.label, row.id))
@@ -399,71 +419,116 @@ impl WizApp {
     }
 
     pub(super) fn command_workspace_ui(&mut self, ui: &mut egui::Ui) {
-        egui::CentralPanel::default().show(ui, |ui| {
-            egui::ScrollArea::vertical()
-                .id_salt("command-workspace")
-                .show(ui, |ui| {
-                    if let Some(error) = &self.error {
-                        ui.colored_label(ui.visuals().error_fg_color, error);
-                    }
-                    if self.waiting || self.command_workspace.saving() {
-                        ui.spinner();
-                    } else if self.pending.is_some() {
-                        if ui.button("Retry captured request").clicked() {
-                            self.retry_pending(ui.ctx());
+        let t = self.current_tokens();
+        let gap = t.gap as i8;
+        egui::Panel::left("commands-explorer-list")
+            .default_size(340.0)
+            .min_size(250.0)
+            .resizable(true)
+            .frame(
+                crate::theme::panel_frame(t, false).outer_margin(egui::Margin {
+                    left: gap,
+                    right: 0,
+                    top: gap,
+                    bottom: gap,
+                }),
+            )
+            .show(ui, |ui| {
+                ui.heading("Commands");
+                ui.label(
+                    egui::RichText::new(
+                        "Inspect schemas and send typed requests to the local owner.",
+                    )
+                    .size((t.font_size - 1.5).max(10.5))
+                    .color(t.text_dim),
+                );
+                ui.add_space(4.0);
+                if self.waiting || self.command_workspace.saving() {
+                    ui.spinner();
+                } else if let Some(id) = self.command_workspace.command_picker(ui) {
+                    self.select_command(id, ui.ctx());
+                }
+            });
+        egui::CentralPanel::default()
+            .frame(crate::theme::panel_frame(t, true).outer_margin(egui::Margin::same(gap)))
+            .show(ui, |ui| {
+                egui::ScrollArea::vertical()
+                    .id_salt("command-workspace")
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        if let Some(error) = &self.error {
+                            ui.colored_label(ui.visuals().error_fg_color, error);
                         }
-                    } else if let Some(review) = &self.command_workspace.review {
-                        ui.strong("Canonical request");
-                        text_panel(ui, "command-review", &review.text);
-                        let submit = if credential_issuance(&review.request.command.id) {
-                            "Choose private credential file…"
-                        } else {
-                            "Send reviewed request"
-                        };
-                        ui.horizontal(|ui| {
-                            if ui.button(submit).clicked() {
-                                self.submit_command(ui.ctx());
+                        if self.waiting || self.command_workspace.saving() {
+                            ui.spinner();
+                        } else if self.pending.is_some() {
+                            if ui.button("Retry captured request").clicked() {
+                                self.retry_pending(ui.ctx());
                             }
-                            if ui.button("Back to parameters").clicked() {
-                                self.command_workspace.review = None;
-                            }
-                        });
-                    } else {
-                        if let Some(id) = self.command_workspace.command_picker(ui) {
-                            self.select_command(id, ui.ctx());
-                        }
-                        if self.request_idle()
-                            && self.command_workspace.editor(ui)
-                            && let Err(error) = self.review_command()
-                        {
-                            self.error = Some(error);
-                        }
-                    }
-                    if !self.command_workspace.result.is_empty() {
-                        ui.separator();
-                        ui.strong("Result");
-                        ui.horizontal(|ui| {
-                            if ui.button("Copy result JSON").clicked() {
-                                ui.ctx().copy_text(self.command_workspace.result.clone());
-                            }
-                            if self.command_workspace.document.is_some()
-                                && ui
-                                    .add_enabled(
-                                        !self.command_workspace.saving(),
-                                        egui::Button::new("Save verified file…"),
-                                    )
-                                    .clicked()
+                        } else if let Some(review) = &self.command_workspace.review {
+                            ui.strong("Canonical request");
+                            text_panel(ui, "command-review", &review.text);
+                            let submit = if credential_issuance(&review.request.command.id) {
+                                "Choose private credential file…"
+                            } else {
+                                "Send reviewed request"
+                            };
+                            ui.horizontal(|ui| {
+                                if ui.button(submit).clicked() {
+                                    self.submit_command(ui.ctx());
+                                }
+                                if ui.button("Back to parameters").clicked() {
+                                    self.command_workspace.review = None;
+                                }
+                            });
+                        } else if self.command_workspace.descriptor.is_some() {
+                            if self.request_idle()
+                                && self.command_workspace.editor(ui)
+                                && let Err(error) = self.review_command()
                             {
-                                self.save_command_document(ui.ctx());
+                                self.error = Some(error);
                             }
-                        });
-                        if let Some(notice) = &self.command_workspace.document_notice {
-                            ui.label(notice);
+                        } else {
+                            crate::theme::card_frame(t).show(ui, |ui| {
+                                ui.label(
+                                    egui::RichText::new("Select a command on the left")
+                                        .size(t.font_size + 1.0)
+                                        .color(t.text),
+                                );
+                                ui.label(
+                                    egui::RichText::new(
+                                        "Filter the catalog to inspect JSON schemas, test owner operations, and save verified documents.",
+                                    )
+                                    .size(t.font_size - 1.0)
+                                    .color(t.text_dim),
+                                );
+                            });
                         }
-                        text_panel(ui, "command-result", &self.command_workspace.result);
-                    }
-                });
-        });
+                        if !self.command_workspace.result.is_empty() {
+                            ui.separator();
+                            ui.strong("Result");
+                            ui.horizontal(|ui| {
+                                if ui.button("Copy result JSON").clicked() {
+                                    ui.ctx().copy_text(self.command_workspace.result.clone());
+                                }
+                                if self.command_workspace.document.is_some()
+                                    && ui
+                                        .add_enabled(
+                                            !self.command_workspace.saving(),
+                                            egui::Button::new("Save verified file…"),
+                                        )
+                                        .clicked()
+                                {
+                                    self.save_command_document(ui.ctx());
+                                }
+                            });
+                            if let Some(notice) = &self.command_workspace.document_notice {
+                                ui.label(notice);
+                            }
+                            text_panel(ui, "command-result", &self.command_workspace.result);
+                        }
+                    });
+            });
     }
 }
 

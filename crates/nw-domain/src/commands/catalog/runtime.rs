@@ -678,5 +678,23 @@ pub(super) fn rows() -> Vec<Descriptor> {
             DurableMutation,
             IdInput
         ),
+        row!(
+            crate::formats::LIST_COMMAND,
+            "List supported FFmpeg 9.1 import and export formats",
+            Query,
+            crate::formats::FormatsListInput
+        ),
+        row!(
+            crate::preferences::GET_COMMAND,
+            "Read current Studio appearance and workflow preferences",
+            Query,
+            crate::preferences::PreferencesGetInput
+        ),
+        row!(
+            crate::preferences::SET_COMMAND,
+            "Update Studio appearance, palette, accent, font size, or behavior preferences",
+            Query,
+            crate::preferences::PreferencesSetInput
+        ),
     ]
 }

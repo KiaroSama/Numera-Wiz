@@ -105,26 +105,32 @@ pub(super) fn lower(
         "nw.video.stylize.scatter" => "noise=alls=20:allf=u".to_owned(),
         "nw.video.texture.weave" => "drawgrid=width=8:height=8:thickness=1:color=white@0.25".to_owned(),
         "nw.video.paint.stroke" | "nw.video.paint.vector" | "nw.video.paint.write_on" => {
-            notes.push("Vector paint overlay uses Cairo/drawvg path rasterization when paths are bound.".to_owned());
-            "drawvg=source='rect 0 0 16 16 fill'".to_owned()
+            notes.push("Vector paint overlay uses FFmpeg 9.1 drawvg script syntax.".to_owned());
+            "drawvg=script='M 0 0 L 16 0 L 16 16 L 0 16 Z'".to_owned()
         }
 
-        // Text & Graphics
+        // Text & Graphics (explicit fontfile avoids Windows fontconfig lookup failure)
         "nw.video.text.burnin" | "nw.video.text.clip_name" | "nw.graphic.text_layer" => {
             let size = param_int(params, "font_size", 32, 8, 256);
-            "drawtext=text='Numera Wiz':fontsize=".to_owned()
-                + &size.to_string()
-                + ":fontcolor=white:x=(w-text_w)/2:y=h-th-32"
+            let font_opt = default_drawtext_font_opt(notes);
+            format!(
+                "drawtext={font_opt}text='Numera Wiz':fontsize={size}:fontcolor=white:x=(w-text_w)/2:y=h-th-32"
+            )
         }
         "nw.video.text.timecode" => {
-            "drawtext=text='%{pts\\:hms}':fontsize=28:fontcolor=white:box=1:boxcolor=black@0.5:x=24:y=24".to_owned()
+            let font_opt = default_drawtext_font_opt(notes);
+            format!(
+                "drawtext={font_opt}text='%{{pts\\:hms}}':fontsize=28:fontcolor=white:box=1:boxcolor=black@0.5:x=24:y=24"
+            )
         }
         "nw.video.text.number_overlay" => {
-            "drawtext=text='%{frame_num}':fontsize=28:fontcolor=white:x=24:y=24".to_owned()
+            let font_opt = default_drawtext_font_opt(notes);
+            format!("drawtext={font_opt}text='%{{frame_num}}':fontsize=28:fontcolor=white:x=24:y=24")
         }
         "nw.video.text.path" => {
             notes.push("Path text requires drawvg/Cairo glyph layout bounds.".to_owned());
-            "drawtext=text='Numera Wiz':fontsize=28:fontcolor=white:x=24:y=h/2".to_owned()
+            let font_opt = default_drawtext_font_opt(notes);
+            format!("drawtext={font_opt}text='Numera Wiz':fontsize=28:fontcolor=white:x=24:y=h/2")
         }
         "nw.graphic.shape_layer" => {
             let color = param_color_hex(params, "color", [64, 160, 255]);
@@ -143,14 +149,25 @@ pub(super) fn lower(
         | "nw.video.auxiliary.id_visualize" => "extractplanes=y".to_owned(),
         "nw.video.stereo.compose" => "stereo3d=sbsl:arcd".to_owned(),
 
-        // Audio Visualizations
+        // Audio Visualizations (explicit [0:a] pad avoids FFmpeg 9.1 filter_complex binding errors)
         "nw.video.visualize.audio_spectrum" => {
-            format!("showspectrum=s={width}x{height}:mode=combined:color=intensity")
+            format!("[0:a]showspectrum=s={width}x{height}:mode=combined:color=intensity")
         }
         "nw.video.visualize.audio_waveform" => {
-            format!("showwaves=s={width}x{height}:mode=line:colors=0x38BDF8")
+            format!("[0:a]showwaves=s={width}x{height}:mode=line:colors=0x38BDF8")
         }
 
         _ => "null".to_owned(),
+    }
+}
+
+fn default_drawtext_font_opt(notes: &mut Vec<String>) -> &'static str {
+    if cfg!(windows) {
+        notes.push(
+            "Using explicit Windows fontfile for drawtext to avoid missing fontconfig.".to_owned(),
+        );
+        "fontfile='C\\:/Windows/Fonts/segoeui.ttf':"
+    } else {
+        ""
     }
 }

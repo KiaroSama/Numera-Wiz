@@ -408,7 +408,11 @@ impl NativeClient {
                 self.credential.ensure_open()?;
                 #[cfg(windows)]
                 nw_platform::process::prevent_stdio_inheritance()?;
-                let mut command = tokio::process::Command::new(std::env::current_exe()?);
+                let current_exe = std::env::current_exe()?.canonicalize()?;
+                if !current_exe.is_absolute() || !current_exe.is_file() {
+                    anyhow::bail!("Refusing to spawn non-file owner executable");
+                }
+                let mut command = tokio::process::Command::new(current_exe);
                 command.arg("--data-dir").arg(&self.root);
                 if let Some(components) = &self.components {
                     command.arg("--components-dir").arg(components);

@@ -213,11 +213,13 @@ impl WizApp {
                         });
                         ui.add_space(6.0);
                         ui.separator();
-                        egui::ScrollArea::vertical()
-                            .max_height(340.0)
-                            .show(ui, |ui| {
-                                for (row, &item_idx) in self.palette.cached_hits.iter().enumerate()
-                                {
+                        egui::ScrollArea::vertical().max_height(340.0).show_rows(
+                            ui,
+                            42.0,
+                            self.palette.cached_hits.len(),
+                            |ui, row_range| {
+                                for row in row_range {
+                                    let item_idx = self.palette.cached_hits[row];
                                     let item = &all[item_idx];
                                     let is_sel = row == self.palette.selected;
                                     let fill = if is_sel {
@@ -292,7 +294,8 @@ impl WizApp {
                                         .color(t.text_faint),
                                     );
                                 }
-                            });
+                            },
+                        );
                     });
             });
 

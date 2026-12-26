@@ -1,5 +1,32 @@
 //! Open the exact owner root and recover its persisted state.
+//! Explicit application startup may bootstrap a genuinely absent MediaV1 root.
 use super::*;
+
+pub(in crate::runtime) fn load_preferences(
+    root: &Path,
+) -> nw_domain::preferences::StudioPreferences {
+    let path = root.join("preferences.json");
+    let Ok(bytes) = std::fs::read(&path) else {
+        return nw_domain::preferences::StudioPreferences::default();
+    };
+    let mut prefs = serde_json::from_slice::<nw_domain::preferences::StudioPreferences>(&bytes)
+        .unwrap_or_default();
+    prefs.clamp();
+    prefs
+}
+
+pub(in crate::runtime) fn save_preferences(
+    root: &Path,
+    prefs: &nw_domain::preferences::StudioPreferences,
+) {
+    let path = root.join("preferences.json");
+    let tmp = root.join("preferences.json.tmp");
+    if let Ok(bytes) = serde_json::to_vec_pretty(prefs)
+        && std::fs::write(&tmp, bytes).is_ok()
+    {
+        let _ = std::fs::rename(&tmp, &path);
+    }
+}
 
 impl Service {
     pub async fn open(root: PathBuf, components: Option<(PathBuf, PathBuf)>) -> Result<Arc<Self>> {
@@ -188,7 +215,7 @@ impl Service {
         let mandate = Mutex::new(None);
         let service = Arc::new(Self {
             store: Arc::new(store),
-            root: selected_root,
+            root: selected_root.clone(),
             application_code_root,
             epoch: Uuid::new_v4().to_string(),
             engine: engine.map_or_else(std::sync::OnceLock::new, std::sync::OnceLock::from),
@@ -215,6 +242,7 @@ impl Service {
             native_preview_generation: AtomicU64::new(0),
             native_preview: Mutex::new(None),
             frame_cache: media::FrameCache::default(),
+            preferences: Mutex::new(load_preferences(&selected_root)),
             pending: Arc::new(AtomicUsize::new(0)),
             dispatcher,
             dispatcher_receiver: Mutex::new(Some(scheduler::RetainedDispatcher {

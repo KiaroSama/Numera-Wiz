@@ -88,6 +88,7 @@ impl WizApp {
             | Action::CommandCredential => self.command_workspace.open,
             Action::Scope => self.deferred.is_some(),
             Action::PresentationEvents => self.event_window.open,
+            Action::PreferencesGet | Action::PreferencesSet => true,
             _ if self.command_workspace.open => false,
             Action::Project(_)
             | Action::ProjectSceneCandidates(_)

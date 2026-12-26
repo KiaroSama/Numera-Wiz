@@ -1,18 +1,19 @@
 # Install Numera Wiz on Windows
 
-Numera Wiz ships as portable archives for 64-bit Windows (`x64` and `ARM64`). No installer, Python, Node.js, or PowerShell runtime is required to run either executable or the MCP bridge.
+Numera Wiz ships signed Inno Setup installers (with `unins000.exe` and Control Panel Uninstall integration) and portable archives for 64-bit Windows (`x64` and `ARM64`). No Python, Node.js, or PowerShell runtime is required to run either executable or the MCP bridge.
 
 ## Supported editions
 
 | Edition | Archive | Contents |
 | --- | --- | --- |
-| Portable Studio (GUI + Web + CLI + MCP) | `Numera-Wiz-v1.1.0-windows-x64.zip`, `Numera-Wiz-v1.1.0-windows-arm64.zip` | `bin/Numera-Wiz.exe`, `bin/Numera-Wiz-cli.exe`, bundled FFmpeg/ffprobe `9.1` (`n9.1-56-ge31618adba`) in `components/` |
-| Dedicated Agent CLI + MCP | `Numera-Wiz-cli-v1.1.0-windows-x64.zip`, `Numera-Wiz-cli-v1.1.0-windows-arm64.zip` | `Numera-Wiz-cli.exe` only (headless, never opens a GUI window, prints help with no subcommand) |
-| Standalone Web WASM | `Numera-Wiz-v1.1.0-web.zip` | Browser UI compiled from the shared `nw-ui` crate |
+| Portable Studio (GUI + Web + CLI + MCP) | `Numera-Wiz-v1.2.0-windows-x64.zip`, `Numera-Wiz-v1.2.0-windows-arm64.zip` | `bin/Numera-Wiz.exe`, `bin/Numera-Wiz-cli.exe`, bundled FFmpeg/ffprobe `9.1` (`n9.1-56-ge31618adba`) in `components/` |
+| Windows Installer & Uninstaller | `Numera-Wiz-v1.2.0-windows-x64-setup.exe`, `Numera-Wiz-v1.2.0-windows-arm64-setup.exe` | Signed Inno Setup 6 installer creating `unins000.exe`, Control Panel entry, Start Menu shortcuts, and optional `/PURGEDATA` cleanup |
+| Dedicated Agent CLI + MCP | `Numera-Wiz-cli-v1.2.0-windows-x64.zip`, `Numera-Wiz-cli-v1.2.0-windows-arm64.zip` | `Numera-Wiz-cli.exe` only (headless, never opens a GUI window, prints help with no subcommand) |
+| Standalone Web WASM | `Numera-Wiz-v1.2.0-web.zip` | Browser UI compiled from the shared `nw-ui` crate |
 
 All four surfaces (Desktop GUI, Web WASM, `Numera-Wiz-cli.exe`, and MCP) stay synchronized on the same command registry. See [ADR-0001](../adr/0001-surface-parity-gui-web-cli-mcp.md).
 
-macOS targets are not shipped in v1.1.0.
+macOS targets are not shipped in v1.2.0.
 
 ## System requirements
 
@@ -29,7 +30,7 @@ Download the archive for your architecture plus `SHA256SUMS.txt` (or `SHA256SUMS
 Run in PowerShell 7 (`pwsh`):
 
 ```powershell
-$archive = '.\Numera-Wiz-v1.1.0-windows-x64.zip'
+$archive = '.\Numera-Wiz-v1.2.0-windows-x64.zip'
 Get-FileHash -Algorithm SHA256 $archive
 Select-String -Path '.\SHA256SUMS.txt' -SimpleMatch (Split-Path -Leaf $archive)
 ```

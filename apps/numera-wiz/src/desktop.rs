@@ -71,16 +71,34 @@ pub(super) async fn run(client: NativeClient) -> Result<()> {
             multisampling: 0,
             viewport: eframe::egui::ViewportBuilder::default()
                 .with_inner_size([1280.0, 800.0])
+                .with_min_inner_size([1024.0, 640.0])
+                .with_maximized(true)
                 .with_icon(eframe::icon_data::from_png_bytes(include_bytes!(
                     "../../../assets/branding/numera-wiz-256.png"
                 ))?),
             ..Default::default()
         },
         Box::new(move |cc| {
-            let workspace = nw_ui::WizApp::new(cc, port, session);
+            let mut workspace = nw_ui::WizApp::new(cc, port, session);
+            #[cfg(windows)]
+            {
+                use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+                if let Ok(handle) = cc.window_handle()
+                    && let RawWindowHandle::Win32(win32) = handle.as_raw()
+                {
+                    let hwnd_raw = win32.hwnd.get();
+                    workspace.set_titlebar_callback(move |is_dark, caption_rgb, text_rgb| {
+                        nw_platform::windows_titlebar::apply_titlebar_colors(
+                            hwnd_raw,
+                            is_dark,
+                            caption_rgb,
+                            text_rgb,
+                        );
+                    });
+                }
+            }
             #[cfg(all(windows, target_arch = "x86_64"))]
             let workspace = if let Some(observer) = startup_frame {
-                let mut workspace = workspace;
                 workspace.observe_native_startup_frame(move |image| observer.record(image));
                 workspace
             } else {
@@ -149,8 +167,20 @@ impl nw_ui::CommandClient for NativeUiClient {
     }
 
     fn choose_media(&self, reply: nw_ui::Reply) {
+        use nw_domain::formats::{FormatCategory, all_extensions, extensions_for};
+        let all = all_extensions();
+        let video = extensions_for(FormatCategory::Video);
+        let audio = extensions_for(FormatCategory::Audio);
+        let image = extensions_for(FormatCategory::Image);
+        let sub = extensions_for(FormatCategory::Subtitle);
         match rfd::FileDialog::new()
-            .set_title("Add media to Numera Wiz")
+            .set_title("Import media to Numera Wiz")
+            .add_filter("All supported media", &all)
+            .add_filter("Video containers", &video)
+            .add_filter("Audio files", &audio)
+            .add_filter("Images", &image)
+            .add_filter("Subtitles", &sub)
+            .add_filter("All files", &["*"])
             .pick_file()
         {
             Some(path) => reply(

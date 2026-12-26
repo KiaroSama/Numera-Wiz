@@ -2,7 +2,8 @@
 
 use super::{
     Action, WizApp,
-    filmcraft_dock::{BottomLeftTab, FocusZone, StudioMode, TimelineTool, TopLeftTab, TopRightTab},
+    filmcraft_dock::{BottomLeftTab, StudioMode, TopLeftTab, TopRightTab},
+    icons::{self, TransportIcon},
     studio_shell::MediaToolTab,
     theme::{self, Tokens, Tone},
 };
@@ -110,12 +111,6 @@ impl WizApp {
         ui.add_space(4.0);
         ui.horizontal_wrapped(|ui| {
             theme::numeric_chip(ui, t, "00:00:00:00", 104.0, "Source playhead timecode");
-            if ui.small_button("Mark In (I)").clicked() {
-                self.status = "Source In point marked.".into();
-            }
-            if ui.small_button("Mark Out (O)").clicked() {
-                self.status = "Source Out point marked.".into();
-            }
             if ui
                 .add_enabled(
                     self.intake_allowed(ui.ctx()),
@@ -124,6 +119,14 @@ impl WizApp {
                 .clicked()
             {
                 self.choose_media(ui.ctx());
+            }
+            if ui.small_button("Mark In (I)").clicked() {
+                self.project_dirty = true;
+                self.status = "Source In point marked.".into();
+            }
+            if ui.small_button("Mark Out (O)").clicked() {
+                self.project_dirty = true;
+                self.status = "Source Out point marked.".into();
             }
         });
     }
@@ -187,26 +190,73 @@ impl WizApp {
         ui.add_space(4.0);
         ui.horizontal_wrapped(|ui| {
             let tc = timecode_from_frame(self.dock.playhead_frame, 30);
-            theme::numeric_chip(ui, t, &tc, 104.0, "Program timecode (30 fps)");
-            if ui
-                .small_button("|<")
-                .on_hover_text("Step back 1 frame")
-                .clicked()
-            {
+            theme::numeric_chip(ui, t, &tc, 108.0, "Program timecode (30 fps)");
+            let mut transport_btn = |icon: TransportIcon, tip: &str, active: bool| -> bool {
+                let (btn_r, resp) = ui.allocate_exact_size(Vec2::new(26.0, 22.0), Sense::click());
+                let fill = if active {
+                    t.accent_soft
+                } else if resp.hovered() {
+                    t.row_selected
+                } else {
+                    t.elevated_bg
+                };
+                let stroke = if active { t.focus } else { t.border_subtle };
+                let fg = if active { t.focus } else { t.text };
+                ui.painter().rect(
+                    btn_r,
+                    CornerRadius::same(3),
+                    fill,
+                    Stroke::new(1.0, stroke),
+                    egui::StrokeKind::Inside,
+                );
+                icons::paint_transport_icon(ui.painter(), btn_r, icon, fg);
+                resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tip));
+                resp.on_hover_text(tip).clicked()
+            };
+            if transport_btn(TransportIcon::First, "Go to start (Home)", false) {
+                self.dock.playhead_frame = 0;
+            }
+            if transport_btn(TransportIcon::StepBack, "Step back 1 frame (Left)", false) {
                 self.dock.playhead_frame = (self.dock.playhead_frame - 1).max(0);
             }
-            let play_lbl = if self.dock.playing { "Pause" } else { "Play" };
-            if ui.small_button(play_lbl).clicked() {
+            let play_icon = if self.dock.playing {
+                TransportIcon::Pause
+            } else {
+                TransportIcon::Play
+            };
+            let play_tip = if self.dock.playing {
+                "Pause playback (Space)"
+            } else {
+                "Play sequence (Space)"
+            };
+            if transport_btn(play_icon, play_tip, self.dock.playing) {
                 self.dock.playing = !self.dock.playing;
             }
-            if ui
-                .small_button(">|")
-                .on_hover_text("Step forward 1 frame")
-                .clicked()
-            {
+            if transport_btn(
+                TransportIcon::StepForward,
+                "Step forward 1 frame (Right)",
+                false,
+            ) {
                 self.dock.playhead_frame += 1;
             }
-            ui.checkbox(&mut self.dock.safe_margins, "Safe");
+            if transport_btn(TransportIcon::Last, "Go to end (End)", false) {
+                self.dock.playhead_frame = 30 * 6;
+            }
+            if transport_btn(TransportIcon::MarkIn, "Mark In (I)", false) {
+                self.project_dirty = true;
+                self.status = format!("Sequence In marked at frame {}.", self.dock.playhead_frame);
+            }
+            if transport_btn(TransportIcon::MarkOut, "Mark Out (O)", false) {
+                self.project_dirty = true;
+                self.status = format!("Sequence Out marked at frame {}.", self.dock.playhead_frame);
+            }
+            if transport_btn(
+                TransportIcon::SafeMargins,
+                "Toggle safe margins overlay",
+                self.dock.safe_margins,
+            ) {
+                self.dock.safe_margins = !self.dock.safe_margins;
+            }
             let (gpu_lbl, tone) = self.gpu_ui.header_badge();
             theme::status_pill(ui, t, gpu_lbl, tone);
         });
@@ -560,227 +610,6 @@ impl WizApp {
                 self.projects.active = false;
                 self.effects_ui.open = false;
             }
-        }
-    }
-
-    pub(super) fn render_timeline_zone(&mut self, ui: &mut egui::Ui, t: Tokens) {
-        // Timeline top toolbar strip.
-        egui::Frame::NONE
-            .fill(t.header_bg)
-            .stroke(Stroke::new(1.0, t.border_subtle))
-            .inner_margin(Margin::symmetric(8, 3))
-            .show(ui, |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(
-                        RichText::new("Timeline · Sequence 01")
-                            .size(11.5)
-                            .family(FontFamily::Name("SemiBold".into()))
-                            .color(t.text),
-                    );
-                    ui.separator();
-                    ui.checkbox(&mut self.dock.snap_enabled, "Snap");
-                    ui.checkbox(&mut self.dock.linked_av, "Link A/V");
-                    ui.separator();
-                    ui.label(RichText::new("Zoom").size(10.5).color(t.text_faint));
-                    ui.add(
-                        egui::Slider::new(&mut self.dock.timeline_zoom, 0.25..=4.0)
-                            .show_value(false),
-                    );
-                    theme::numeric_chip(
-                        ui,
-                        t,
-                        &format!("{:.0}%", self.dock.timeline_zoom * 100.0),
-                        56.0,
-                        "Timeline zoom",
-                    );
-                });
-            });
-
-        let body_rect = ui.available_rect_before_wrap();
-        let tool_w = 34.0;
-        let meter_w = 30.0;
-        let main_w = (body_rect.width() - tool_w - meter_w - 4.0).max(160.0);
-
-        // Vertical FilmCraft Tool Strip.
-        let tool_rect = Rect::from_min_size(body_rect.min, Vec2::new(tool_w, body_rect.height()));
-        let mut tool_ui = ui.new_child(egui::UiBuilder::new().max_rect(tool_rect));
-        egui::Frame::NONE
-            .fill(t.header_bg)
-            .stroke(Stroke::new(1.0, t.border_subtle))
-            .inner_margin(Margin::same(3))
-            .show(&mut tool_ui, |ui| {
-                for tool in TimelineTool::ALL {
-                    let active = self.dock.tool == tool;
-                    let resp = ui.add_sized(
-                        Vec2::new(26.0, 22.0),
-                        egui::Button::new(
-                            RichText::new(tool.glyph()).size(10.5).color(if active {
-                                t.on_accent
-                            } else {
-                                t.text_dim
-                            }),
-                        )
-                        .fill(if active {
-                            t.accent
-                        } else {
-                            Color32::TRANSPARENT
-                        })
-                        .corner_radius(CornerRadius::same(2)),
-                    );
-                    if resp.on_hover_text(tool.label()).clicked() {
-                        self.dock.tool = tool;
-                        self.dock.focused = FocusZone::Timeline;
-                    }
-                }
-            });
-
-        // Multi-Track Ruler + V1/V2/A1/A2 Lanes.
-        let tracks_rect = Rect::from_min_size(
-            pos2(tool_rect.max.x + 2.0, body_rect.min.y),
-            Vec2::new(main_w, body_rect.height()),
-        );
-        let tr_ui = ui.new_child(egui::UiBuilder::new().max_rect(tracks_rect));
-        let p = tr_ui.painter();
-        p.rect_filled(tracks_rect, CornerRadius::ZERO, t.field_bg);
-        let header_w = 96.0;
-        let ruler_h = 22.0;
-        p.rect_filled(
-            Rect::from_min_size(tracks_rect.min, Vec2::new(tracks_rect.width(), ruler_h)),
-            CornerRadius::ZERO,
-            t.header_bg,
-        );
-        for sec in 0..=16 {
-            let x = tracks_rect.min.x + header_w + (sec as f32) * 44.0 * self.dock.timeline_zoom;
-            if x > tracks_rect.max.x - 4.0 {
-                break;
-            }
-            p.line_segment(
-                [
-                    pos2(x, tracks_rect.min.y + 12.0),
-                    pos2(x, tracks_rect.min.y + ruler_h),
-                ],
-                Stroke::new(1.0, t.control_edge),
-            );
-            p.text(
-                pos2(x + 3.0, tracks_rect.min.y + 10.0),
-                egui::Align2::LEFT_CENTER,
-                format!("00:{sec:02}"),
-                FontId::new(9.5, FontFamily::Monospace),
-                t.text_faint,
-            );
-        }
-        let lanes = [
-            ("V2", t.row_alt),
-            ("V1", t.panel_bg),
-            ("A1", t.panel_bg),
-            ("A2", t.row_alt),
-        ];
-        let lane_h = ((tracks_rect.height() - ruler_h) / lanes.len() as f32).max(26.0);
-        for (idx, (name, bg)) in lanes.iter().enumerate() {
-            let y = tracks_rect.min.y + ruler_h + idx as f32 * lane_h;
-            let lane_rect = Rect::from_min_size(
-                pos2(tracks_rect.min.x + header_w, y),
-                Vec2::new((tracks_rect.width() - header_w).max(40.0), lane_h),
-            );
-            p.rect_filled(lane_rect, CornerRadius::ZERO, *bg);
-            p.rect_stroke(
-                lane_rect,
-                CornerRadius::ZERO,
-                Stroke::new(1.0, t.border_subtle),
-                egui::StrokeKind::Inside,
-            );
-            let hdr_rect =
-                Rect::from_min_size(pos2(tracks_rect.min.x, y), Vec2::new(header_w, lane_h));
-            p.rect_filled(hdr_rect, CornerRadius::ZERO, t.header_bg);
-            p.rect_stroke(
-                hdr_rect,
-                CornerRadius::ZERO,
-                Stroke::new(1.0, t.border_subtle),
-                egui::StrokeKind::Inside,
-            );
-            p.text(
-                pos2(hdr_rect.min.x + 10.0, hdr_rect.center().y),
-                egui::Align2::LEFT_CENTER,
-                *name,
-                FontId::new(11.0, FontFamily::Name("SemiBold".into())),
-                t.text_dim,
-            );
-            if idx == 1 && !self.assets.is_empty() {
-                let clip_w = (220.0 * self.dock.timeline_zoom)
-                    .min(lane_rect.width() - 8.0)
-                    .max(40.0);
-                let clip_rect = Rect::from_min_size(
-                    pos2(lane_rect.min.x + 4.0, lane_rect.min.y + 3.0),
-                    Vec2::new(clip_w, lane_h - 6.0),
-                );
-                p.rect_filled(clip_rect, CornerRadius::same(2), t.accent_soft);
-                p.rect_stroke(
-                    clip_rect,
-                    CornerRadius::same(2),
-                    Stroke::new(1.0, t.accent),
-                    egui::StrokeKind::Inside,
-                );
-                p.text(
-                    pos2(clip_rect.min.x + 6.0, clip_rect.center().y),
-                    egui::Align2::LEFT_CENTER,
-                    &self.assets[0].display_name,
-                    FontId::new(10.5, FontFamily::Proportional),
-                    t.text,
-                );
-            }
-        }
-        // Playhead line + interactive scrub (click or drag across ruler/lanes).
-        let scrub_rect = Rect::from_min_max(
-            pos2(tracks_rect.min.x + header_w, tracks_rect.min.y),
-            tracks_rect.max,
-        );
-        let scrub_resp = ui.interact(
-            scrub_rect,
-            egui::Id::unique("fc-timeline-scrub"),
-            Sense::click_and_drag(),
-        );
-        if (scrub_resp.clicked() || scrub_resp.dragged())
-            && let Some(pos) = scrub_resp.interact_pointer_pos()
-        {
-            let px = (pos.x - (tracks_rect.min.x + header_w)).max(0.0);
-            let secs = px / (44.0 * self.dock.timeline_zoom).max(1.0);
-            self.dock.playhead_frame = (secs * 30.0).round() as i64;
-            self.dock.focused = FocusZone::Timeline;
-        }
-        if self.dock.playing {
-            self.dock.playhead_frame = (self.dock.playhead_frame + 1) % (30 * 16);
-            ui.ctx()
-                .request_repaint_after(std::time::Duration::from_millis(33));
-        }
-        let ph_x = (tracks_rect.min.x
-            + header_w
-            + (self.dock.playhead_frame as f32 / 30.0) * 44.0 * self.dock.timeline_zoom)
-            .clamp(tracks_rect.min.x + header_w, tracks_rect.max.x - 2.0);
-        ui.painter().line_segment(
-            [pos2(ph_x, tracks_rect.min.y), pos2(ph_x, tracks_rect.max.y)],
-            Stroke::new(1.5, t.accent_hover),
-        );
-
-        // Stereo Audio Meters (right edge).
-        let meter_rect = Rect::from_min_size(
-            pos2(tracks_rect.max.x + 2.0, body_rect.min.y),
-            Vec2::new(meter_w, body_rect.height()),
-        );
-        let mp = ui.painter();
-        mp.rect_filled(meter_rect, CornerRadius::ZERO, t.field_bg);
-        mp.rect_stroke(
-            meter_rect,
-            CornerRadius::ZERO,
-            Stroke::new(1.0, t.border_subtle),
-            egui::StrokeKind::Inside,
-        );
-        for ch in 0..2 {
-            let bx = meter_rect.min.x + 6.0 + ch as f32 * 10.0;
-            let bar_bg = Rect::from_min_size(
-                pos2(bx, meter_rect.min.y + 8.0),
-                Vec2::new(6.0, (meter_rect.height() - 16.0).max(20.0)),
-            );
-            mp.rect_filled(bar_bg, CornerRadius::ZERO, t.header_bg);
         }
     }
 }

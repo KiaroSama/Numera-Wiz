@@ -1,6 +1,6 @@
 # Release Engineering and Signing
 
-Releases build exclusively in GitHub Actions (`.github/workflows/release.yml`) from a tagged or pinned commit SHA matching `Cargo.toml` (`version = "1.1.0"`). Signed artifacts publish only from the protected `numera-signing` deployment environment.
+Releases build exclusively in GitHub Actions (`.github/workflows/release.yml`) from a tagged or pinned commit SHA matching `Cargo.toml` (`version = "1.2.0"`). Signed artifacts publish only from the protected `numera-signing` deployment environment.
 
 ## Immutable FFmpeg 9.1 pins
 
@@ -15,23 +15,25 @@ Portable release packages download, SHA-256 verify, and embed FFmpeg and `ffprob
 
 Any hash mismatch aborts the release job before packaging.
 
-## 9-archive release matrix (v1.1.0)
+## 11-deliverable release matrix (v1.2.0)
 
-Version `1.1.0` targets **64-bit Windows and Linux only** plus the standalone browser edition. macOS binaries are **not** built or shipped in `v1.1.0`.
+Version `1.2.0` targets **64-bit Windows and Linux only** plus the standalone browser edition. macOS binaries are **not** built or shipped in `v1.2.0`.
 
-| # | Archive filename | Contents |
+| # | Deliverable filename | Contents |
 | --- | --- | --- |
-| 1 | `Numera-Wiz-v1.1.0-windows-x64.zip` | `bin/Numera-Wiz.exe`, `bin/Numera-Wiz-cli.exe`, bundled FFmpeg/ffprobe 9.1, logo, docs, skills |
-| 2 | `Numera-Wiz-v1.1.0-windows-arm64.zip` | `bin/Numera-Wiz.exe`, `bin/Numera-Wiz-cli.exe`, bundled FFmpeg/ffprobe 9.1, logo, docs, skills |
-| 3 | `Numera-Wiz-v1.1.0-linux-x64.tar.gz` | `bin/Numera-Wiz`, `bin/Numera-Wiz-cli`, bundled FFmpeg/ffprobe 9.1, logo, desktop assets, docs, skills |
-| 4 | `Numera-Wiz-v1.1.0-linux-arm64.tar.gz` | `bin/Numera-Wiz`, `bin/Numera-Wiz-cli`, bundled FFmpeg/ffprobe 9.1, logo, desktop assets, docs, skills |
-| 5 | `Numera-Wiz-cli-v1.1.0-windows-x64.zip` | `Numera-Wiz-cli.exe` only |
-| 6 | `Numera-Wiz-cli-v1.1.0-windows-arm64.zip` | `Numera-Wiz-cli.exe` only |
-| 7 | `Numera-Wiz-cli-v1.1.0-linux-x64.tar.gz` | `Numera-Wiz-cli` only |
-| 8 | `Numera-Wiz-cli-v1.1.0-linux-arm64.tar.gz` | `Numera-Wiz-cli` only |
-| 9 | `Numera-Wiz-v1.1.0-web.zip` | Standalone `wasm32-unknown-unknown` UI bundle built from `nw-ui` |
+| 1 | `Numera-Wiz-v1.2.0-windows-x64.zip` | `bin/Numera-Wiz.exe`, `bin/Numera-Wiz-cli.exe`, bundled FFmpeg/ffprobe 9.1, logo, docs, skills |
+| 2 | `Numera-Wiz-v1.2.0-windows-arm64.zip` | `bin/Numera-Wiz.exe`, `bin/Numera-Wiz-cli.exe`, bundled FFmpeg/ffprobe 9.1, logo, docs, skills |
+| 3 | `Numera-Wiz-v1.2.0-windows-x64-setup.exe` | Signed Inno Setup 6 installer with `unins000.exe`, Control Panel entry, and optional `/PURGEDATA` cleanup |
+| 4 | `Numera-Wiz-v1.2.0-windows-arm64-setup.exe` | Signed Inno Setup 6 installer with `unins000.exe`, Control Panel entry, and optional `/PURGEDATA` cleanup |
+| 5 | `Numera-Wiz-v1.2.0-linux-x64.tar.gz` | `bin/Numera-Wiz`, `bin/Numera-Wiz-cli`, bundled FFmpeg/ffprobe 9.1, logo, desktop assets, docs, skills |
+| 6 | `Numera-Wiz-v1.2.0-linux-arm64.tar.gz` | `bin/Numera-Wiz`, `bin/Numera-Wiz-cli`, bundled FFmpeg/ffprobe 9.1, logo, desktop assets, docs, skills |
+| 7 | `Numera-Wiz-cli-v1.2.0-windows-x64.zip` | `Numera-Wiz-cli.exe` only |
+| 8 | `Numera-Wiz-cli-v1.2.0-windows-arm64.zip` | `Numera-Wiz-cli.exe` only |
+| 9 | `Numera-Wiz-cli-v1.2.0-linux-x64.tar.gz` | `Numera-Wiz-cli` only |
+| 10 | `Numera-Wiz-cli-v1.2.0-linux-arm64.tar.gz` | `Numera-Wiz-cli` only |
+| 11 | `Numera-Wiz-v1.2.0-web.zip` | Standalone `wasm32-unknown-unknown` UI bundle built from `nw-ui` |
 
-Each archive is also accompanied by `<archive>.sha256` and `<archive>.sig`.
+Each deliverable is accompanied by `<file>.sha256` and `<file>.sig`.
 
 ## Code signing and checksums
 
@@ -39,7 +41,7 @@ All signing executes inside the GitHub Actions `numera-signing` environment usin
 
 - **Windows Authenticode:** `signtool.exe` signs both `Numera-Wiz.exe` and `Numera-Wiz-cli.exe` with SHA-256 and DigiCert RFC 3161 timestamping (`http://timestamp.digicert.com`). The workflow verifies the signer thumbprint against `docs/signing/publisher.json` when present.
 - **Detached RSA-3072 archive signatures:** OpenSSL signs every archive (`.sig`) and the aggregate `SHA256SUMS` manifest (`SHA256SUMS.sig`). The workflow runs a negative test flipping one byte of the web archive to confirm signature rejection.
-- **Published verification files:** `SHA256SUMS`, `SHA256SUMS.sig`, `publisher-cert.pem`, and `publisher-key.pem` ship alongside the 9 archives.
+- **Published verification files:** `SHA256SUMS`, `SHA256SUMS.sig`, `publisher-cert.pem`, and `publisher-key.pem` ship alongside the 11 deliverables.
 
 ## Live coverage badge (GitHub Pages)
 
@@ -47,10 +49,10 @@ CI publishes exact measured coverage (enforcing `>85%`) as a Shields.io endpoint
 
 ## Release checklist
 
-1. Confirm `Cargo.toml` version matches the release tag (e.g. `v1.1.0`) and `CHANGELOG.md` is current.
+1. Confirm `Cargo.toml` version matches the release tag (e.g. `v1.2.0`) and `CHANGELOG.md` is current.
 2. Confirm exact-SHA CI is green (`>85%` coverage, `Gitleaks` executed and passing, `CodeQL` green).
 3. Confirm `Semgrep` and `Snyk` scans report zero unfixed valid findings.
-4. Run `.github/workflows/release.yml` and confirm all 9 archives, `.sha256`, `.sig`, `SHA256SUMS`, `SHA256SUMS.sig`, `publisher-cert.pem`, and `publisher-key.pem` uploaded cleanly.
+4. Run `.github/workflows/release.yml` and confirm all 11 deliverables, `.sha256`, `.sig`, `SHA256SUMS`, `SHA256SUMS.sig`, `publisher-cert.pem`, and `publisher-key.pem` uploaded cleanly.
 5. Verify README badges #1, #2, and #3 return HTTP `200` with valid SVG and no `invalid` text.
 6. Confirm stale merged branches are deleted both locally and remotely.
 7. Record owner RTX 4070 Ti qualification receipt status truthfully (see [gpu-qualification.md](gpu-qualification.md)).

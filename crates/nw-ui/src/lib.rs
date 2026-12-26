@@ -12,9 +12,12 @@ mod config_import;
 mod contact_sheet;
 mod cover_add;
 mod cover_extract;
+mod donate_dialog;
+mod export_studio;
 mod filmcraft_dock;
 mod filmcraft_panels;
 mod folders;
+mod icons;
 mod job_controls;
 mod jobs;
 mod media_catalog;
@@ -29,6 +32,7 @@ mod gpu_panel;
 mod normalize;
 mod observations;
 mod packet_cut;
+mod preferences;
 mod presentation_events;
 mod preview;
 mod preview_save;
@@ -42,7 +46,9 @@ mod studio_shell;
 mod subtitle_burn;
 mod theme;
 mod theme_sweep;
+mod timeline_canvas;
 mod track_append;
+mod unsaved_dialog;
 mod video_retime;
 mod workspace;
 pub use client::{CommandClient, DocumentReply, Reply, SaveReply};
@@ -86,6 +92,8 @@ enum Action {
     Capabilities,
     GpuStatus,
     GpuBenchmark,
+    PreferencesGet,
+    PreferencesSet,
     ImportConfig(u64),
     SourcePreview,
     ContactSheet,
@@ -139,6 +147,8 @@ struct Received {
     action: Action,
     response: Result<Response, String>,
 }
+type TitlebarCallback = Arc<dyn Fn(bool, [u8; 3], [u8; 3]) + Send + Sync>;
+
 struct SourceProbe {
     path: String,
     report: String,
@@ -235,6 +245,17 @@ pub struct WizApp {
     theme_kind: theme::ThemeKind,
     cached_tokens: theme::Tokens,
     theme_sweep: theme_sweep::ThemeSweep,
+    prefs: nw_domain::preferences::StudioPreferences,
+    prefs_loaded: bool,
+    prefs_save_pending: bool,
+    prefs_open: bool,
+    pref_section: preferences::PrefSection,
+    donate_open: bool,
+    copied_wallet: Option<usize>,
+    unsaved_exit_open: bool,
+    project_dirty: bool,
+    allow_close_confirmed: bool,
+    titlebar_cb: Option<TitlebarCallback>,
     studio_mode: filmcraft_dock::StudioMode,
     dock: filmcraft_dock::FilmCraftDockState,
     palette: command_palette::CommandPaletteState,
@@ -254,17 +275,43 @@ impl WizApp {
     ) -> Self {
         Self::with_context(&cc.egui_ctx, client, session)
     }
+
+    pub fn set_titlebar_callback(
+        &mut self,
+        cb: impl Fn(bool, [u8; 3], [u8; 3]) + Send + Sync + 'static,
+    ) {
+        let t = self.cached_tokens;
+        cb(
+            t.palette.is_dark(),
+            [t.header_bg.r(), t.header_bg.g(), t.header_bg.b()],
+            [t.text.r(), t.text.g(), t.text.b()],
+        );
+        self.titlebar_cb = Some(Arc::new(cb));
+    }
+
     fn with_context(ctx: &egui::Context, client: Arc<dyn CommandClient>, session: String) -> Self {
         theme::install_fonts(ctx);
-        let initial_tokens = theme::apply_theme(ctx, theme::ThemeKind::Dark);
+        let prefs = nw_domain::preferences::StudioPreferences::default();
+        let initial_tokens = theme::apply_preferences(ctx, &prefs);
         let mut app = Self {
             client,
             session,
             command_workspace: command_workspace::CommandWorkspace::default(),
             event_window: presentation_events::EventWindow::default(),
-            theme_kind: theme::ThemeKind::Dark,
+            theme_kind: initial_tokens.kind,
             cached_tokens: initial_tokens,
             theme_sweep: theme_sweep::ThemeSweep::default(),
+            prefs,
+            prefs_loaded: false,
+            prefs_save_pending: false,
+            prefs_open: false,
+            pref_section: preferences::PrefSection::default(),
+            donate_open: false,
+            copied_wallet: None,
+            unsaved_exit_open: false,
+            project_dirty: false,
+            allow_close_confirmed: false,
+            titlebar_cb: None,
             studio_mode: filmcraft_dock::StudioMode::Edit,
             dock: filmcraft_dock::FilmCraftDockState::default(),
             palette: command_palette::CommandPaletteState::default(),
@@ -416,6 +463,9 @@ mod batches_tools_coverage_tests;
 
 #[cfg(test)]
 mod filmcraft_ui_tests;
+
+#[cfg(test)]
+mod v12_ui_tests;
 
 #[cfg(test)]
 mod tests {
