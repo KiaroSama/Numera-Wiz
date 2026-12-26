@@ -115,14 +115,6 @@ impl CommandPaletteState {
         self.refresh_hits();
     }
 
-    pub(super) fn toggle(&mut self) {
-        if self.open {
-            self.open = false;
-        } else {
-            self.open_palette();
-        }
-    }
-
     fn refresh_hits(&mut self) {
         if self.cached_query == self.query && !self.cached_hits.is_empty() {
             return;
@@ -147,9 +139,6 @@ impl CommandPaletteState {
 
 impl WizApp {
     pub(super) fn present_command_palette(&mut self, ctx: &egui::Context) {
-        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::K)) {
-            self.palette.toggle();
-        }
         if !self.palette.open {
             return;
         }

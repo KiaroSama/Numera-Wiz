@@ -73,13 +73,41 @@ fn v13_commands_mode_and_quick_tools_panel_render_cleanly() {
     let mut app = WizApp::with_context(&ctx, Arc::new(Port::default()), "v13-test".into());
     app.studio_mode = StudioMode::ImportTools;
     app.studio_tool = MediaToolTab::QuickTools;
+    app.donor_tools.quick_result = "-vf fps=15,scale=480:-1".into();
+    app.donor_tools.comp_result = "[0:v][1:v]hstack=inputs=2[v]".into();
+    app.donor_tools.mux_in_dir = r"G:\Media\In".into();
+    app.donor_tools.mux_out_dir = r"G:\Media\Out".into();
+    render(&ctx, &mut app, 1440.0, 900.0);
+
+    app.donor_tools.mux_out_dir = r"G:\Media\In\Nested".into();
     render(&ctx, &mut app, 1440.0, 900.0);
 
     app.guides.add_horizontal_center();
+    app.guides.add_horizontal_center();
     app.guides.add_vertical_center();
+    app.guides.add_vertical_center();
+    assert_eq!(app.guides.horizontal_norm.len(), 2);
+    assert_eq!(app.guides.vertical_norm.len(), 2);
     app.guides.crop_enabled = true;
+    app.prefs.show_rulers = true;
+    app.prefs.snap_to_guides = true;
     app.studio_mode = StudioMode::Edit;
     render(&ctx, &mut app, 1440.0, 900.0);
+    app.guides.clear();
+    assert!(app.guides.horizontal_norm.is_empty());
+
+    app.prefs_open = true;
+    for section in [
+        PrefSection::Appearance,
+        PrefSection::General,
+        PrefSection::PerformanceGpu,
+        PrefSection::Timeline,
+        PrefSection::Engine,
+    ] {
+        app.pref_section = section;
+        render(&ctx, &mut app, 1440.0, 900.0);
+    }
+    app.prefs_open = false;
 
     app.command_workspace.open = true;
     render(&ctx, &mut app, 1440.0, 900.0);

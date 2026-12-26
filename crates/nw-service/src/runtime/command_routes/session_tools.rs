@@ -418,14 +418,43 @@ impl Service {
             }
             nw_domain::donor_tools::FFMPEG_SET_PATH_COMMAND => {
                 let input: nw_domain::donor_tools::FfmpegSetPathInput = commands::parse(params)?;
-                let candidate = std::path::PathBuf::from(input.path.trim());
-                let (ffmpeg, ffprobe) = nw_platform::ffmpeg_discovery::pair_from_path(&candidate)
+                let primary = input
+                    .ffmpeg_path
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .or_else(|| {
+                        input
+                            .path
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                    })
                     .ok_or_else(|| {
-                    DomainError::new(
-                        "COMPONENT_UNAVAILABLE",
-                        "Could not find both ffmpeg and ffprobe at that path.",
+                        DomainError::new(
+                            "VALIDATION_ERROR",
+                            "Provide either `ffmpeg_path` or `path` pointing to FFmpeg.",
+                        )
+                    })?;
+                let (ffmpeg, ffprobe) = if let Some(raw_fp) = input
+                    .ffprobe_path
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    (
+                        std::path::PathBuf::from(primary),
+                        std::path::PathBuf::from(raw_fp),
                     )
-                })?;
+                } else {
+                    nw_platform::ffmpeg_discovery::pair_from_path(std::path::Path::new(primary))
+                        .ok_or_else(|| {
+                            DomainError::new(
+                                "COMPONENT_UNAVAILABLE",
+                                "Could not find both ffmpeg and ffprobe at that path.",
+                            )
+                        })?
+                };
                 let banner = nw_platform::ffmpeg_discovery::validate_pair(&ffmpeg, &ffprobe)?;
                 let updated = {
                     let mut prefs = self.preferences.lock().map_err(|_| lock_error())?;

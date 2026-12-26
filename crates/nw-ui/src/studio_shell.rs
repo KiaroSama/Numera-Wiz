@@ -702,8 +702,9 @@ mod tests {
 
     #[test]
     fn media_tool_tabs_cover_all_workflows() {
-        assert_eq!(MediaToolTab::ALL.len(), 7);
+        assert_eq!(MediaToolTab::ALL.len(), 8);
         assert!(!MediaToolTab::System.requires_asset());
+        assert!(!MediaToolTab::QuickTools.requires_asset());
         assert!(MediaToolTab::StreamCleanup.requires_asset());
     }
 

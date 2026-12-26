@@ -461,6 +461,12 @@ impl WizApp {
                     self.receive_folder_batch_plan(generation, request, result)?;
                 }
                 Action::Inspect => {
+                    if let Some(ver) = result.get("version").and_then(|v| v.as_str()) {
+                        self.ffmpeg_status_text = ver.to_owned();
+                    } else if result.get("available") == Some(&serde_json::Value::Bool(false)) {
+                        self.ffmpeg_status_text =
+                            "FFmpeg not found — configure a custom path below.".into();
+                    }
                     self.inspect =
                         serde_json::to_string_pretty(&result).map_err(|error| error.to_string())?;
                 }

@@ -571,9 +571,14 @@ pub struct SmartNameInput {
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
 pub struct FfmpegStatusInput {}
 
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
 pub struct FfmpegSetPathInput {
-    pub path: String,
+    #[serde(default)]
+    pub path: Option<String>,
+    #[serde(default)]
+    pub ffmpeg_path: Option<String>,
+    #[serde(default)]
+    pub ffprobe_path: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
@@ -623,5 +628,74 @@ mod tests {
                 .unwrap()
                 .contains("overlay=x=W-w-20:y=20")
         );
+
+        let gif = parse_quick_mode("gif=15:480").unwrap();
+        assert_eq!(gif.mode, "gif");
+        assert_eq!(gif.gif_width, 480);
+        assert_eq!(parse_quick_mode("loop=3").unwrap().loop_count, 3);
+        assert_eq!(
+            parse_quick_mode("thumb=2.5").unwrap().thumbnail_seconds,
+            2.5
+        );
+        assert!(parse_quick_mode("gif,boomerang").is_err());
+        assert!(parse_quick_mode("loop=0").is_err());
+        assert!(parse_quick_mode("loop=bad").is_err());
+        assert!(parse_volume("").is_err());
+        assert!(parse_volume("100dB").is_err());
+        assert!(parse_volume("0.001").is_err());
+        assert!(parse_volume("bad%").is_err());
+
+        for (mode, corner) in [
+            ("overlay", "tl"),
+            ("overlay", "bl"),
+            ("overlay", "center"),
+            ("pip", "br"),
+            ("hstack", "br"),
+            ("vstack", "br"),
+            ("xstack", "br"),
+        ] {
+            assert!(build_composite_filter_graph(mode, corner, 12, 0.25, 0.9, false).is_ok());
+        }
+        assert!(build_composite_filter_graph("invalid", "br", 12, 0.25, 1.0, false).is_err());
+
+        assert_eq!(
+            parse_look_summary("180,vflip,sharpen=light").unwrap(),
+            "rotate 180, vflip, sharpen=light"
+        );
+        assert_eq!(
+            parse_look_summary("90ccw,blur=heavy").unwrap(),
+            "rotate 90ccw, blur=heavy"
+        );
+        assert_eq!(parse_look_summary("").unwrap(), "none");
+        assert!(parse_look_summary("sharpen,blur").is_err());
+        assert!(parse_look_summary("mystery").is_err());
+
+        assert_eq!(
+            selection_suffix("all", "", "all", ""),
+            "[All Audio + All Subs]"
+        );
+        assert_eq!(
+            selection_suffix("none", "", "by_index", "2"),
+            "[No Audio + Subs 2]"
+        );
+        assert_eq!(
+            selection_suffix("by_title", "Director", "none", ""),
+            "[Selected Audio + No Subs]"
+        );
+        assert_eq!(sanitize_filename_part("  a<>b/c  ", "out"), "a--b-c");
+        assert_eq!(sanitize_filename_part("<>:", "out"), "out");
+
+        let comp: CompositePlanInput =
+            serde_json::from_value(serde_json::json!({"mode": "pip"})).unwrap();
+        assert_eq!(comp.corner, "br");
+        assert_eq!(comp.margin_px, 24);
+        assert_eq!(comp.scale_ratio, 0.25);
+        assert_eq!(comp.opacity, 1.0);
+        assert!(!comp.audio_mix);
+        let split: SplitPlanInput =
+            serde_json::from_value(serde_json::json!({"duration_s": 10.0})).unwrap();
+        assert!(split.points.is_empty());
+        assert!(split_ranges_from_points(-1.0, &[1.0]).is_empty());
+        assert_eq!(estimate_output_bytes(0.0, 1000.0, 128.0), 0);
     }
 }

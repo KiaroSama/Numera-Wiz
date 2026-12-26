@@ -66,7 +66,8 @@ pub(super) fn canonical_key_from_char(ch: char) -> Option<Key> {
     }
 }
 
-/// Detect whether `target` was pressed on this frame regardless of active OS layout (EN/FA).
+/// Detect whether `target` was pressed on this frame regardless of active OS layout (EN/FA),
+/// consuming the matching event so downstream handlers do not double-trigger it.
 pub(super) fn layout_independent_key_pressed(
     ctx: &egui::Context,
     target: Key,
@@ -75,47 +76,57 @@ pub(super) fn layout_independent_key_pressed(
     if ctx.egui_wants_keyboard_input() && !required_mods.command && !required_mods.ctrl {
         return false;
     }
-    ctx.input(|input| {
-        for ev in &input.events {
-            match ev {
-                Event::Key {
-                    key,
-                    physical_key,
-                    pressed: true,
-                    repeat: false,
-                    modifiers,
-                } => {
-                    let mods_match = modifiers.command == required_mods.command
-                        && modifiers.ctrl == required_mods.ctrl
-                        && modifiers.shift == required_mods.shift
-                        && modifiers.alt == required_mods.alt;
-                    if mods_match && (*physical_key == Some(target) || *key == target) {
-                        return true;
-                    }
-                }
-                Event::Text(text)
-                    if !required_mods.command
-                        && !required_mods.ctrl
-                        && !required_mods.alt
-                        && !required_mods.shift =>
-                {
-                    if let Some(ch) = text.chars().next()
-                        && text.chars().count() == 1
-                        && canonical_key_from_char(ch) == Some(target)
-                    {
-                        return true;
-                    }
-                }
-                _ => {}
+    ctx.input_mut(|input| {
+        let matched = input.events.iter().position(|ev| match ev {
+            Event::Key {
+                key,
+                physical_key,
+                pressed: true,
+                repeat: false,
+                modifiers,
+            } => {
+                modifiers.matches_logically(required_mods)
+                    && (*physical_key == Some(target) || *key == target)
             }
+            Event::Text(text)
+                if !required_mods.command
+                    && !required_mods.ctrl
+                    && !required_mods.alt
+                    && !required_mods.shift =>
+            {
+                text.chars().count() == 1
+                    && text.chars().next().and_then(canonical_key_from_char) == Some(target)
+            }
+            _ => false,
+        });
+        if let Some(idx) = matched {
+            input.events.remove(idx);
+            true
+        } else {
+            false
         }
-        false
     })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn run_check(events: Vec<Event>, target: Key, mods: Modifiers) -> (bool, bool) {
+        let ctx = egui::Context::default();
+        let mut first = false;
+        let mut second = false;
+        let input = egui::RawInput {
+            events,
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(input, |ui| {
+            first = layout_independent_key_pressed(ui.ctx(), target, mods);
+            second = layout_independent_key_pressed(ui.ctx(), target, mods);
+        });
+        out.textures_delta.clear();
+        (first, second)
+    }
 
     #[test]
     fn persian_keyboard_characters_map_to_matching_physical_keys() {
@@ -132,5 +143,72 @@ mod tests {
         assert_eq!(canonical_key_from_char('ئ'), Some(Key::M));
         assert_eq!(canonical_key_from_char('و'), Some(Key::Comma));
         assert_eq!(canonical_key_from_char('ک'), Some(Key::Semicolon));
+        for ch in 'a'..='z' {
+            assert!(canonical_key_from_char(ch).is_some(), "missing latin {ch}");
+        }
+        for fa in [
+            'ض', 'ص', 'ث', 'ق', 'ف', 'غ', 'ع', 'ح', 'ش', 'ی', 'ي', 'ب', 'ل', 'ا', 'آ', 'ك', 'ط',
+            'ژ', 'ذ', 'د',
+        ] {
+            assert!(
+                canonical_key_from_char(fa).is_some(),
+                "missing persian {fa}"
+            );
+        }
+        assert_eq!(canonical_key_from_char(','), Some(Key::Comma));
+        assert_eq!(canonical_key_from_char(';'), Some(Key::Semicolon));
+        assert_eq!(canonical_key_from_char('!'), None);
+    }
+
+    #[test]
+    fn layout_independent_key_pressed_consumes_once_and_matches_ctrl_command() {
+        let cmd_k = Event::Key {
+            key: Key::K,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::COMMAND,
+        };
+        assert_eq!(
+            run_check(vec![cmd_k], Key::K, Modifiers::COMMAND),
+            (true, false)
+        );
+
+        let win_ctrl_k = Event::Key {
+            key: Key::K,
+            physical_key: Some(Key::K),
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers {
+                ctrl: true,
+                command: true,
+                ..Default::default()
+            },
+        };
+        assert_eq!(
+            run_check(vec![win_ctrl_k], Key::K, Modifiers::COMMAND),
+            (true, false)
+        );
+
+        let plain_v = Event::Key {
+            key: Key::V,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        };
+        assert_eq!(
+            run_check(vec![plain_v], Key::V, Modifiers::NONE),
+            (true, false)
+        );
+
+        assert_eq!(
+            run_check(vec![Event::Text("ر".into())], Key::V, Modifiers::NONE),
+            (true, false)
+        );
+        assert_eq!(
+            run_check(vec![Event::Text("ر".into())], Key::V, Modifiers::COMMAND),
+            (false, false)
+        );
     }
 }

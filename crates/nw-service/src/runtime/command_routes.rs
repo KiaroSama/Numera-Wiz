@@ -20,3 +20,7 @@ pub(super) struct DispatchInput<'a> {
 #[cfg(test)]
 #[path = "command_routes/routes_coverage_tests.rs"]
 mod routes_coverage_tests;
+
+#[cfg(test)]
+#[path = "command_routes/v13_routes_tests.rs"]
+mod v13_routes_tests;

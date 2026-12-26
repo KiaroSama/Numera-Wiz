@@ -255,8 +255,52 @@ mod tests {
         std::fs::write(&fp, b"stub").unwrap();
         assert_eq!(pair_from_path(dir.path()), Some((ff.clone(), fp.clone())));
         assert_eq!(pair_from_path(&ff), Some((ff.clone(), fp.clone())));
+        assert_eq!(pair_from_path(&fp), Some((ff.clone(), fp.clone())));
         let found = discover(None, Some(&ff.to_string_lossy()), None, None, false).unwrap();
         assert_eq!(found.source, "custom");
         assert_eq!(found.ffmpeg, ff);
+
+        let found_explicit_pair = discover(
+            None,
+            Some(&ff.to_string_lossy()),
+            Some(&fp.to_string_lossy()),
+            None,
+            false,
+        )
+        .unwrap();
+        assert_eq!(found_explicit_pair.source, "custom");
+        assert_eq!(found_explicit_pair.ffprobe, fp);
+
+        let found_dir = discover(Some(dir.path()), None, None, None, false).unwrap();
+        assert_eq!(found_dir.source, "components_dir");
+    }
+
+    #[test]
+    fn resolves_bin_subdir_data_components_and_validates_missing() {
+        let root = tempfile::tempdir().unwrap();
+        let (ff_name, fp_name) = exe_names();
+        let bin = root.path().join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let ff = bin.join(ff_name);
+        let fp = bin.join(fp_name);
+        std::fs::write(&ff, b"stub").unwrap();
+        std::fs::write(&fp, b"stub").unwrap();
+        assert_eq!(pair_from_path(root.path()), Some((ff.clone(), fp.clone())));
+
+        let data = tempfile::tempdir().unwrap();
+        let comp = data.path().join("components");
+        std::fs::create_dir_all(&comp).unwrap();
+        std::fs::write(comp.join(ff_name), b"stub").unwrap();
+        std::fs::write(comp.join(fp_name), b"stub").unwrap();
+        let found_data = discover(None, None, None, Some(data.path()), false).unwrap();
+        assert_eq!(found_data.source, "data_components");
+
+        let empty = tempfile::tempdir().unwrap();
+        assert_eq!(pair_from_path(empty.path()), None);
+        assert!(discover(None, None, None, Some(empty.path()), false).is_none());
+        let err =
+            validate_pair(&empty.path().join(ff_name), &empty.path().join(fp_name)).unwrap_err();
+        assert_eq!(err.code, "COMPONENT_UNAVAILABLE");
+        assert!(!standard_dirs().is_empty());
     }
 }
