@@ -21,6 +21,6 @@ test = false
 bench = false
 
 [dependencies]
-jsonschema = { version = "=0.61.2", default-features = false, features = ["arbitrary-precision"] }
+jsonschema = { version = "=0.67.0", default-features = false, features = ["arbitrary-precision"] }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = { version = "1.0.157", features = ["arbitrary_precision"] }
