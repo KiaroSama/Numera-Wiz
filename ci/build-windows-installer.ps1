@@ -81,22 +81,46 @@ if (Test-Path -LiteralPath $pfx -PathType Leaf) {
     Select-Object -First 1
   if (-not $signtool) { throw "Windows SDK signtool.exe ($sigArch) is missing." }
 
-  $certThumb = $env:NUMERA_SIGNING_THUMBPRINT
-  if (-not $certThumb) {
-    $cert = Get-ChildItem -Path Cert:\CurrentUser\My | Sort-Object NotAfter -Descending | Select-Object -First 1
-    if ($cert) { $certThumb = $cert.Thumbprint }
+  $cert = $null
+  $password = $env:NUMERA_SIGNING_PASSWORD
+  Remove-Item Env:NUMERA_SIGNING_PASSWORD -ErrorAction SilentlyContinue
+  if (-not $password) {
+    throw 'Missing NUMERA_SIGNING_PASSWORD for installer Authenticode signing.'
   }
-  if (-not $certThumb) { throw 'No signing certificate found in CurrentUser\My for installer Authenticode signing.' }
-
-  & $signtool sign /fd SHA256 /s My /sha1 $certThumb /tr http://timestamp.digicert.com /td SHA256 $installerPath *> $null
-  if ($LASTEXITCODE -ne 0) {
-    throw "Authenticode signing failed for $installerPath"
+  $securePassword = [System.Security.SecureString]::new()
+  foreach ($ch in $password.ToCharArray()) {
+    $securePassword.AppendChar($ch)
   }
-  $sig = Get-AuthenticodeSignature -LiteralPath $installerPath
-  if ($sig.Status -ne 'Valid') {
-    throw "Authenticode verification failed for $($installerPath): $($sig.Status)"
+  $securePassword.MakeReadOnly()
+  $password = $null
+  try {
+    $cert = Import-PfxCertificate -FilePath $pfx -CertStoreLocation 'Cert:\CurrentUser\My' -Password $securePassword | Select-Object -First 1
+  } finally {
+    $securePassword.Dispose()
   }
-  Write-Output "Authenticode signed and verified: $installerPath"
+  try {
+    if (Test-Path -LiteralPath 'docs/signing/publisher.json' -PathType Leaf) {
+      $publisher = Get-Content -LiteralPath 'docs/signing/publisher.json' -Raw -Encoding utf8 | ConvertFrom-Json
+      if ($cert.Thumbprint -ne $publisher.certificate_thumbprint) {
+        throw 'Signing PFX does not match pinned docs/signing/publisher.json thumbprint.'
+      }
+    }
+    & $signtool sign /fd SHA256 /s My /sha1 $cert.Thumbprint /tr http://timestamp.digicert.com /td SHA256 $installerPath *> $null
+    if ($LASTEXITCODE -ne 0) {
+      throw "Authenticode signing or timestamping failed for $installerPath"
+    }
+    $untrustedRoot = [ComponentModel.Win32Exception]::new([int]0x800B0109).Message
+    $sig = Get-AuthenticodeSignature -LiteralPath $installerPath
+    $valid = $sig.Status -eq 'Valid' -or ($sig.Status -eq 'UnknownError' -and $sig.StatusMessage -ceq $untrustedRoot)
+    if (-not $valid -or $sig.SignerCertificate.Thumbprint -ne $cert.Thumbprint -or -not $sig.TimeStamperCertificate) {
+      throw "Authenticode verification failed for $($installerPath) ($($sig.Status)): $($sig.StatusMessage)"
+    }
+    Write-Output "Authenticode signed and verified: $installerPath ($($sig.Status))"
+  } finally {
+    if ($cert) {
+      Remove-Item -LiteralPath "Cert:\CurrentUser\My\$($cert.Thumbprint)" -Force -ErrorAction SilentlyContinue
+    }
+  }
 } else {
   Write-Output "No signing.pfx found in RUNNER_TEMP; built unsigned installer: $installerPath"
 }

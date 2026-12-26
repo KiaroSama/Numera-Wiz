@@ -452,6 +452,8 @@ jobs:
 
       - name: Stage signed archives and verify structure
         shell: pwsh
+        env:
+          NUMERA_SIGNING_PASSWORD: ${{ secrets.NUMERA_SIGNING_PASSWORD }}
         run: |
           $ErrorActionPreference = 'Stop'
           $suffix = if ($IsWindows) { '.exe' } else { '' }
