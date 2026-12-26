@@ -81,7 +81,7 @@ impl WizApp {
                 );
                 ui.add_space(4.0);
                 ui.label(
-                    RichText::new("Send donations only on the network listed for each address.")
+                    RichText::new("If this project helps you, donations are appreciated.")
                         .size(t.font_size - 0.5)
                         .color(t.text_dim),
                 );
@@ -112,23 +112,29 @@ impl WizApp {
                                                 let copied = self.copied_wallet == Some(idx);
                                                 let label =
                                                     if copied { "Copied" } else { "Copy address" };
-                                                let btn = ui.add(
-                                                    egui::Button::new(
-                                                        RichText::new(label)
-                                                            .size(t.font_size - 1.5)
-                                                            .color(if copied {
-                                                                t.on_accent
-                                                            } else {
-                                                                t.text
-                                                            }),
+                                                let btn = ui
+                                                    .add(
+                                                        egui::Button::new(
+                                                            RichText::new(label)
+                                                                .size(t.font_size - 1.5)
+                                                                .color(if copied {
+                                                                    t.on_accent
+                                                                } else {
+                                                                    t.text
+                                                                }),
+                                                        )
+                                                        .fill(if copied {
+                                                            t.success
+                                                        } else {
+                                                            t.elevated_bg
+                                                        })
+                                                        .corner_radius(CornerRadius::same(
+                                                            t.radius_sm,
+                                                        )),
                                                     )
-                                                    .fill(if copied {
-                                                        t.success
-                                                    } else {
-                                                        t.elevated_bg
-                                                    })
-                                                    .corner_radius(CornerRadius::same(t.radius_sm)),
-                                                );
+                                                    .on_hover_cursor(
+                                                        egui::CursorIcon::PointingHand,
+                                                    );
                                                 if btn.clicked() {
                                                     ctx.copy_text((*address).to_owned());
                                                     self.copied_wallet = Some(idx);
@@ -164,6 +170,7 @@ impl WizApp {
                                 .color(t.focus),
                             REPO_URL,
                         )
+                        .on_hover_cursor(egui::CursorIcon::PointingHand)
                         .clicked()
                     {
                         ctx.open_url(egui::OpenUrl::new_tab(REPO_URL));

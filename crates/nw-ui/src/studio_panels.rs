@@ -1,9 +1,9 @@
-//! Panel renderers for the FilmCraft 4-quadrant docked NLE workspace.
+//! Panel renderers for the Numera Wiz 4-quadrant docked NLE workspace.
 
 use super::{
     Action, WizApp,
-    filmcraft_dock::{BottomLeftTab, StudioMode, TopLeftTab, TopRightTab},
     icons::{self, TransportIcon},
+    studio_dock::{BottomLeftTab, StudioMode, TopLeftTab, TopRightTab},
     studio_shell::MediaToolTab,
     theme::{self, Tokens, Tone},
 };
@@ -62,7 +62,7 @@ impl WizApp {
         let pad = egui::Frame::NONE.inner_margin(Margin::same(8));
         pad.show(ui, |ui| {
             egui::ScrollArea::vertical()
-                .id_salt("fc-bottom-left-scroll")
+                .id_salt("nw-bottom-left-scroll")
                 .auto_shrink([false, false])
                 .show(ui, |ui| match self.dock.bottom_left {
                     BottomLeftTab::Project => self.render_project_bin_panel(ui, t),
@@ -100,6 +100,14 @@ impl WizApp {
             &selected_name,
             FontId::new(12.5, FontFamily::Name("Medium".into())),
             t.text_dim,
+        );
+        self.guides.paint_and_interact(
+            ui,
+            rect,
+            t,
+            self.prefs.show_rulers,
+            self.prefs.snap_to_guides,
+            "source-monitor",
         );
         ui.painter().text(
             rect.center() + Vec2::new(0.0, 12.0),
@@ -172,6 +180,14 @@ impl WizApp {
                 egui::StrokeKind::Inside,
             );
         }
+        self.guides.paint_and_interact(
+            ui,
+            frame_rect,
+            t,
+            self.prefs.show_rulers,
+            self.prefs.snap_to_guides,
+            "program-monitor",
+        );
         let proj_title = self.projects.active_project_name().unwrap_or("Sequence 01");
         ui.painter().text(
             frame_rect.center() - Vec2::new(0.0, 8.0),
@@ -279,7 +295,7 @@ impl WizApp {
             }
         });
         ui.add_space(6.0);
-        egui::Grid::new("fc-ec-grid")
+        egui::Grid::new("nw-ec-grid")
             .num_columns(2)
             .spacing([10.0, 4.0])
             .show(ui, |ui| {
@@ -372,7 +388,7 @@ impl WizApp {
         );
         ui.painter()
             .rect_filled(rect, CornerRadius::ZERO, t.field_bg);
-        // Clean graticule grid matching FilmCraft Lumetri Scopes.
+        // Clean graticule grid for Video Scopes.
         for step in 1..=4 {
             let y = rect.min.y + rect.height() * (step as f32 / 5.0);
             ui.painter().line_segment(
@@ -578,7 +594,11 @@ impl WizApp {
         theme::numeric_chip(
             ui,
             t,
-            "FFmpeg 9.1 · 559 cmds · 481 fx",
+            &format!(
+                "FFmpeg 9.1 · {} cmds · {} fx",
+                nw_domain::commands::active_registry().len(),
+                nw_domain::effect_catalog::counts().total
+            ),
             240.0,
             "Engine surface",
         );

@@ -1,4 +1,4 @@
-//! Contract tests proving 100% command parity across GUI, Web, CLI (`Numera-Wiz-cli`), App (`Numera-Wiz`), and MCP.
+//! Contract tests proving 100% command parity across GUI, Web, CLI (`Numera-Wiz-cli`), App (`Numera Wiz`), and MCP.
 use crate::{EntryKind, command_for, mcp};
 use nw_domain::commands::{self, ACTIVE_COMMANDS, Request};
 use nw_service::{CommandService, Principal};

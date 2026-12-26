@@ -1,11 +1,11 @@
-//! Shared CLI argument definitions for both `Numera-Wiz` and `Numera-Wiz-cli`.
+//! Shared CLI argument definitions for both `Numera Wiz` and `Numera-Wiz-cli`.
 use crate::{access, agents_cli, artifacts_cli, config_cli, human};
 use clap::{Parser, Subcommand};
 use std::path::PathBuf;
 
 #[derive(Parser)]
 #[command(
-    name = "Numera-Wiz",
+    name = "Numera Wiz",
     version,
     about = "Numera Wiz — Pure Rust + FFmpeg Studio (Desktop, Web, CLI, MCP)"
 )]
@@ -198,6 +198,17 @@ pub(crate) enum Mode {
         #[arg(long)]
         open_browser: bool,
     },
+    /// Interactive guided media wizard (Quick Outputs, Compositing, Split, Look, Cleanup).
+    Wizard,
+    /// Interactive lossless stream cleanup helper with smart naming and recursion guard.
+    MuxClean {
+        #[arg(long)]
+        input: Option<PathBuf>,
+        #[arg(long)]
+        output: Option<PathBuf>,
+    },
+    /// Inspect detected FFmpeg/ffprobe paths, version, and source tier.
+    FfmpegStatus,
     /// Report current scope without initializing a media GPU or display.
     Doctor,
 }

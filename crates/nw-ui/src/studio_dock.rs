@@ -1,7 +1,7 @@
-//! FilmCraft 4-quadrant docked NLE layout, 9 workspaces, and `Shift+1..9` focus keys.
+//! Numera Wiz 4-quadrant docked NLE layout, 9 workspaces, independent splitters, and `Shift+1..9` focus keys.
 //!
-//! Matches FilmCraft's exact panel roles, 2px `#000000` gutters, `0px` panel corners,
-//! `28px` tab strips with blue focus indicator, and built-in workspace presets.
+//! Uses crisp `2px` gutters, `0px` panel corners, `26px` tab strips with focus indicator,
+//! and independently resizable row/column splitters.
 
 use super::{
     WizApp,
@@ -200,7 +200,7 @@ impl TimelineTool {
     }
 }
 
-pub(super) struct FilmCraftDockState {
+pub(super) struct StudioDockState {
     pub(super) workspace: WorkspacePreset,
     pub(super) focused: FocusZone,
     pub(super) top_left: TopLeftTab,
@@ -214,12 +214,13 @@ pub(super) struct FilmCraftDockState {
     pub(super) playhead_frame: i64,
     pub(super) playing: bool,
     pub(super) top_ratio: f32,
-    pub(super) left_ratio: f32,
+    pub(super) top_col_ratio: f32,
+    pub(super) bottom_col_ratio: f32,
     pub(super) a1_muted: bool,
     pub(super) a1_solo: bool,
 }
 
-impl Default for FilmCraftDockState {
+impl Default for StudioDockState {
     fn default() -> Self {
         Self {
             workspace: WorkspacePreset::Editing,
@@ -235,14 +236,15 @@ impl Default for FilmCraftDockState {
             playhead_frame: 0,
             playing: false,
             top_ratio: 0.56,
-            left_ratio: 0.48,
+            top_col_ratio: 0.46,
+            bottom_col_ratio: 0.34,
             a1_muted: false,
             a1_solo: false,
         }
     }
 }
 
-impl FilmCraftDockState {
+impl StudioDockState {
     pub(super) fn apply_preset(&mut self, preset: WorkspacePreset) {
         self.workspace = preset;
         match preset {
@@ -251,7 +253,8 @@ impl FilmCraftDockState {
                 self.top_right = TopRightTab::Program;
                 self.bottom_left = BottomLeftTab::Project;
                 self.top_ratio = 0.56;
-                self.left_ratio = 0.48;
+                self.top_col_ratio = 0.48;
+                self.bottom_col_ratio = 0.34;
                 self.focused = FocusZone::Timeline;
             }
             WorkspacePreset::Assembly => {
@@ -259,7 +262,8 @@ impl FilmCraftDockState {
                 self.top_right = TopRightTab::Program;
                 self.bottom_left = BottomLeftTab::MediaBrowser;
                 self.top_ratio = 0.48;
-                self.left_ratio = 0.54;
+                self.top_col_ratio = 0.54;
+                self.bottom_col_ratio = 0.38;
                 self.focused = FocusZone::BottomLeft;
             }
             WorkspacePreset::Color => {
@@ -267,7 +271,8 @@ impl FilmCraftDockState {
                 self.top_right = TopRightTab::Scopes;
                 self.bottom_left = BottomLeftTab::Info;
                 self.top_ratio = 0.62;
-                self.left_ratio = 0.40;
+                self.top_col_ratio = 0.40;
+                self.bottom_col_ratio = 0.32;
                 self.focused = FocusZone::TopRight;
             }
             WorkspacePreset::Effects => {
@@ -275,7 +280,8 @@ impl FilmCraftDockState {
                 self.top_right = TopRightTab::Program;
                 self.bottom_left = BottomLeftTab::Effects;
                 self.top_ratio = 0.56;
-                self.left_ratio = 0.42;
+                self.top_col_ratio = 0.42;
+                self.bottom_col_ratio = 0.36;
                 self.focused = FocusZone::BottomLeft;
             }
             WorkspacePreset::Audio => {
@@ -283,7 +289,8 @@ impl FilmCraftDockState {
                 self.top_right = TopRightTab::Program;
                 self.bottom_left = BottomLeftTab::MediaTools;
                 self.top_ratio = 0.54;
-                self.left_ratio = 0.50;
+                self.top_col_ratio = 0.50;
+                self.bottom_col_ratio = 0.35;
                 self.focused = FocusZone::TopLeft;
             }
             WorkspacePreset::CaptionsAndGraphics => {
@@ -291,7 +298,8 @@ impl FilmCraftDockState {
                 self.top_right = TopRightTab::Program;
                 self.bottom_left = BottomLeftTab::MediaTools;
                 self.top_ratio = 0.58;
-                self.left_ratio = 0.38;
+                self.top_col_ratio = 0.38;
+                self.bottom_col_ratio = 0.34;
                 self.focused = FocusZone::TopRight;
             }
             WorkspacePreset::Learning => {
@@ -299,7 +307,8 @@ impl FilmCraftDockState {
                 self.top_right = TopRightTab::Program;
                 self.bottom_left = BottomLeftTab::Info;
                 self.top_ratio = 0.52;
-                self.left_ratio = 0.46;
+                self.top_col_ratio = 0.46;
+                self.bottom_col_ratio = 0.34;
                 self.focused = FocusZone::TopLeft;
             }
             WorkspacePreset::Review => {
@@ -307,7 +316,8 @@ impl FilmCraftDockState {
                 self.top_right = TopRightTab::Reference;
                 self.bottom_left = BottomLeftTab::Markers;
                 self.top_ratio = 0.60;
-                self.left_ratio = 0.42;
+                self.top_col_ratio = 0.42;
+                self.bottom_col_ratio = 0.34;
                 self.focused = FocusZone::BottomLeft;
             }
             WorkspacePreset::AllPanels => {
@@ -315,7 +325,8 @@ impl FilmCraftDockState {
                 self.top_right = TopRightTab::Color;
                 self.bottom_left = BottomLeftTab::Effects;
                 self.top_ratio = 0.54;
-                self.left_ratio = 0.46;
+                self.top_col_ratio = 0.46;
+                self.bottom_col_ratio = 0.36;
                 self.focused = FocusZone::Timeline;
             }
         }
@@ -387,7 +398,9 @@ fn tab_strip<T: Copy + PartialEq>(
                         .stroke(Stroke::NONE)
                         .corner_radius(CornerRadius::ZERO)
                         .selected(is_active);
-                    let resp = ui.add_sized(Vec2::new(w, 26.0), btn);
+                    let resp = ui
+                        .add_sized(Vec2::new(w, 26.0), btn)
+                        .on_hover_cursor(egui::CursorIcon::PointingHand);
                     if is_active {
                         let line_color = if focused { t.accent } else { t.control_edge };
                         ui.painter().rect_filled(
@@ -411,7 +424,7 @@ fn tab_strip<T: Copy + PartialEq>(
 }
 
 impl WizApp {
-    pub(super) fn handle_filmcraft_panel_shortcuts(&mut self, ctx: &egui::Context) {
+    pub(super) fn handle_studio_panel_shortcuts(&mut self, ctx: &egui::Context) {
         if ctx.text_edit_focused() || self.palette.open {
             return;
         }
@@ -451,45 +464,115 @@ impl WizApp {
         }
     }
 
-    pub(super) fn filmcraft_editor_ui(&mut self, ui: &mut egui::Ui) {
+    pub(super) fn studio_editor_ui(&mut self, ui: &mut egui::Ui) {
         let t = self.current_tokens();
-        let gap = t.gap;
+        let splitter = 6.0_f32;
         let rect = ui.available_rect_before_wrap();
         ui.painter().rect_filled(rect, CornerRadius::ZERO, t.app_bg);
 
-        let total_w = (rect.width() - gap * 3.0).max(320.0);
-        let total_h = (rect.height() - gap * 3.0).max(260.0);
-        let top_h = (total_h * self.dock.top_ratio).clamp(150.0, (total_h - 140.0).max(150.0));
-        let bot_h = (total_h - top_h).max(130.0);
-        let left_w = (total_w * self.dock.left_ratio).clamp(240.0, (total_w - 260.0).max(240.0));
-        let right_w = (total_w - left_w).max(260.0);
+        let total_w = (rect.width() - splitter).max(400.0);
+        let total_h = (rect.height() - splitter).max(300.0);
+        let top_h = (total_h * self.dock.top_ratio).clamp(150.0, (total_h - 150.0).max(150.0));
+        let bot_h = (total_h - top_h).max(140.0);
+        let top_left_w =
+            (total_w * self.dock.top_col_ratio).clamp(220.0, (total_w - 220.0).max(220.0));
+        let top_right_w = (total_w - top_left_w).max(220.0);
+        let bot_left_w =
+            (total_w * self.dock.bottom_col_ratio).clamp(220.0, (total_w - 260.0).max(220.0));
+        let bot_right_w = (total_w - bot_left_w).max(260.0);
 
-        let top_left_rect = egui::Rect::from_min_size(
-            egui::pos2(rect.min.x + gap, rect.min.y + gap),
-            Vec2::new(left_w, top_h),
-        );
+        let top_left_rect = egui::Rect::from_min_size(rect.min, Vec2::new(top_left_w, top_h));
         let top_right_rect = egui::Rect::from_min_size(
-            egui::pos2(top_left_rect.max.x + gap, rect.min.y + gap),
-            Vec2::new(right_w, top_h),
+            egui::pos2(top_left_rect.max.x + splitter, rect.min.y),
+            Vec2::new(top_right_w, top_h),
         );
         let bot_left_rect = egui::Rect::from_min_size(
-            egui::pos2(rect.min.x + gap, top_left_rect.max.y + gap),
-            Vec2::new(left_w.min(total_w * 0.40).max(260.0), bot_h),
+            egui::pos2(rect.min.x, top_left_rect.max.y + splitter),
+            Vec2::new(bot_left_w, bot_h),
         );
         let bot_right_rect = egui::Rect::from_min_size(
-            egui::pos2(bot_left_rect.max.x + gap, top_left_rect.max.y + gap),
-            Vec2::new((total_w - bot_left_rect.width()).max(260.0), bot_h),
+            egui::pos2(
+                bot_left_rect.max.x + splitter,
+                top_left_rect.max.y + splitter,
+            ),
+            Vec2::new(bot_right_w, bot_h),
         );
+
+        // Independent draggable horizontal row splitter (top vs bottom)
+        let h_split_rect = egui::Rect::from_min_size(
+            egui::pos2(rect.min.x, top_left_rect.max.y),
+            Vec2::new(rect.width(), splitter),
+        );
+        let h_resp = ui
+            .interact(
+                h_split_rect,
+                egui::Id::unique("nw-split-row"),
+                egui::Sense::click_and_drag(),
+            )
+            .on_hover_cursor(egui::CursorIcon::ResizeVertical);
+        if h_resp.dragged() {
+            self.dock.top_ratio =
+                (self.dock.top_ratio + h_resp.drag_delta().y / total_h).clamp(0.18, 0.82);
+            self.prefs.top_row_ratio = self.dock.top_ratio;
+        }
+
+        // Independent draggable vertical splitter for TOP row (Source vs Program)
+        let vt_split_rect = egui::Rect::from_min_size(
+            egui::pos2(top_left_rect.max.x, rect.min.y),
+            Vec2::new(splitter, top_h),
+        );
+        let vt_resp = ui
+            .interact(
+                vt_split_rect,
+                egui::Id::unique("nw-split-top-col"),
+                egui::Sense::click_and_drag(),
+            )
+            .on_hover_cursor(egui::CursorIcon::ResizeHorizontal);
+        if vt_resp.dragged() {
+            self.dock.top_col_ratio =
+                (self.dock.top_col_ratio + vt_resp.drag_delta().x / total_w).clamp(0.18, 0.82);
+            self.prefs.top_col_ratio = self.dock.top_col_ratio;
+        }
+
+        // Independent draggable vertical splitter for BOTTOM row (Bins vs Timeline)
+        let vb_split_rect = egui::Rect::from_min_size(
+            egui::pos2(bot_left_rect.max.x, bot_left_rect.min.y),
+            Vec2::new(splitter, bot_h),
+        );
+        let vb_resp = ui
+            .interact(
+                vb_split_rect,
+                egui::Id::unique("nw-split-bot-col"),
+                egui::Sense::click_and_drag(),
+            )
+            .on_hover_cursor(egui::CursorIcon::ResizeHorizontal);
+        if vb_resp.dragged() {
+            self.dock.bottom_col_ratio =
+                (self.dock.bottom_col_ratio + vb_resp.drag_delta().x / total_w).clamp(0.18, 0.82);
+            self.prefs.bottom_col_ratio = self.dock.bottom_col_ratio;
+        }
+
+        // Paint splitter tracks so grab zones are visually subtle and clear on hover
+        for (sr, hovered) in [
+            (h_split_rect, h_resp.hovered() || h_resp.dragged()),
+            (vt_split_rect, vt_resp.hovered() || vt_resp.dragged()),
+            (vb_split_rect, vb_resp.hovered() || vb_resp.dragged()),
+        ] {
+            ui.painter().rect_filled(
+                sr,
+                CornerRadius::ZERO,
+                if hovered { t.accent } else { t.app_bg },
+            );
+        }
 
         let tl_focused = self.dock.focused == FocusZone::TopLeft;
         let tr_focused = self.dock.focused == FocusZone::TopRight;
         let bl_focused = self.dock.focused == FocusZone::BottomLeft;
         let tm_focused = self.dock.focused == FocusZone::Timeline;
 
-        // Top-Left: Source / Effect Controls / Audio Clip Mixer / Metadata
         let mut tl_ui = ui.new_child(
             egui::UiBuilder::new()
-                .id_salt("fc-quad-top-left")
+                .id_salt("nw-quad-top-left")
                 .max_rect(top_left_rect),
         );
         theme::dock_panel_frame(t, tl_focused).show(&mut tl_ui, |ui| {
@@ -507,10 +590,9 @@ impl WizApp {
             self.render_top_left_panel(ui, t);
         });
 
-        // Top-Right: Program / Video Scopes / Color Grading / Reference
         let mut tr_ui = ui.new_child(
             egui::UiBuilder::new()
-                .id_salt("fc-quad-top-right")
+                .id_salt("nw-quad-top-right")
                 .max_rect(top_right_rect),
         );
         theme::dock_panel_frame(t, tr_focused).show(&mut tr_ui, |ui| {
@@ -528,10 +610,9 @@ impl WizApp {
             self.render_top_right_panel(ui, t);
         });
 
-        // Bottom-Left: Project / Media Browser / Effects / Markers / History / Info / Media Tools
         let mut bl_ui = ui.new_child(
             egui::UiBuilder::new()
-                .id_salt("fc-quad-bot-left")
+                .id_salt("nw-quad-bot-left")
                 .max_rect(bot_left_rect),
         );
         theme::dock_panel_frame(t, bl_focused).show(&mut bl_ui, |ui| {
@@ -549,10 +630,9 @@ impl WizApp {
             self.render_bottom_left_panel(ui, t);
         });
 
-        // Bottom-Right: Tool Strip + Multi-Track Timeline + Audio Meters
         let mut br_ui = ui.new_child(
             egui::UiBuilder::new()
-                .id_salt("fc-quad-timeline")
+                .id_salt("nw-quad-timeline")
                 .max_rect(bot_right_rect),
         );
         theme::dock_panel_frame(t, tm_focused).show(&mut br_ui, |ui| {
@@ -567,8 +647,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn all_nine_filmcraft_workspaces_switch_cleanly() {
-        let mut dock = FilmCraftDockState::default();
+    fn all_nine_studio_workspaces_switch_cleanly() {
+        let mut dock = StudioDockState::default();
         assert_eq!(WorkspacePreset::ALL.len(), 9);
         for ws in WorkspacePreset::ALL {
             dock.apply_preset(ws);

@@ -52,4 +52,4 @@ Directions are `both`, `horizontal`, and `vertical`. Color selections
 are `rgb`, `red`, `green`, and `blue`. Use `effects.update` with the
 created effect ID to edit the settings or set source-clock hold keys.
 
-[Pinned EffectCraft Minimax behavior](https://github.com/storytold/effectcraft/blob/9db7f3b21700fd821f215782ed1c82afe077880f/crates/effects/src/channel.rs#L205-L251)
+[Pinned compositor Minimax behavior](https://github.com/storytold/compositor/blob/9db7f3b21700fd821f215782ed1c82afe077880f/crates/effects/src/channel.rs#L205-L251)

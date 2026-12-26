@@ -98,7 +98,7 @@ pub(super) fn lower(
         "nw.transition.vr.light_leaks" | "nw.transition.vr.light_rays" => "fadewhite",
         "nw.transition.vr.zoom_twist" => "zoomin",
 
-        // Legacy/EffectCraft video transitions (`nw.video.transition.*`)
+        // Compositor video transitions (`nw.video.transition.*`)
         "nw.video.transition.block_dissolve" => "pixelize",
         "nw.video.transition.card_flip_grid" => "hlslice",
         "nw.video.transition.film_burn" => "fadewhite",

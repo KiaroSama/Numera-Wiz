@@ -1,4 +1,4 @@
-//! EffectCraft-inspired FFmpeg effects catalog and delivery preset browser.
+//! FFmpeg effects catalog and delivery preset browser.
 //!
 //! Every entry routes straight to real Numera Wiz FFmpeg-backed controls;
 //! zero donor rendering or DSP code is included.
@@ -348,7 +348,7 @@ fn render_inspector_card(
         }
         if !d.donor_sources.is_empty() {
             ui.label(
-                egui::RichText::new(format!("Sources: {}", d.donor_sources))
+                egui::RichText::new(format!("Suite: {}", d.donor_sources))
                     .size(11.5)
                     .color(t.text_faint),
             );
@@ -628,31 +628,62 @@ impl WizApp {
             .id_salt("effects-catalog-scroll")
             .auto_shrink([false, false])
             .show(ui, |ui| {
-                let mut shown = 0usize;
-                for entry in CATALOG {
-                    if category != EffectCategory::All && entry.category != category {
-                        continue;
-                    }
-                    if !needle.is_empty()
-                        && !entry.name.to_ascii_lowercase().contains(&needle)
-                        && !entry.ffmpeg_hint.to_ascii_lowercase().contains(&needle)
-                        && !entry.summary.to_ascii_lowercase().contains(&needle)
-                    {
-                        continue;
-                    }
-                    shown += 1;
+                let filtered: Vec<_> = CATALOG
+                    .iter()
+                    .filter(|entry| category == EffectCategory::All || entry.category == category)
+                    .filter(|entry| {
+                        needle.is_empty()
+                            || entry.name.to_ascii_lowercase().contains(&needle)
+                            || entry.ffmpeg_hint.to_ascii_lowercase().contains(&needle)
+                            || entry.summary.to_ascii_lowercase().contains(&needle)
+                    })
+                    .collect();
+                if filtered.is_empty() {
                     theme::card_frame(t).show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            title(ui, t, entry.name, 14.0);
-                            let tone = if entry.category == EffectCategory::DeliveryPresets {
-                                Tone::Success
-                            } else {
-                                Tone::Info
-                            };
-                            theme::status_pill(ui, t, entry.preset_badge, tone);
-                            ui.with_layout(
-                                egui::Layout::right_to_left(egui::Align::Center),
-                                |ui| {
+                        ui.label(
+                            egui::RichText::new("No effects match your filter.").color(t.text_dim),
+                        );
+                        if ui
+                            .button("Clear filter")
+                            .on_hover_cursor(egui::CursorIcon::PointingHand)
+                            .clicked()
+                        {
+                            self.effects_ui.query.clear();
+                            self.effects_ui.category = EffectCategory::All;
+                        }
+                    });
+                } else {
+                    let cols = ((ui.available_width() / 380.0).floor() as usize).clamp(1, 3);
+                    for row in filtered.chunks(cols) {
+                        ui.columns(cols, |columns| {
+                            for (col_idx, entry) in row.iter().enumerate() {
+                                let col_ui = &mut columns[col_idx];
+                                theme::card_frame(t).show(col_ui, |ui| {
+                                    ui.horizontal_wrapped(|ui| {
+                                        title(ui, t, entry.name, 14.0);
+                                        let tone =
+                                            if entry.category == EffectCategory::DeliveryPresets {
+                                                Tone::Success
+                                            } else {
+                                                Tone::Info
+                                            };
+                                        theme::status_pill(ui, t, entry.preset_badge, tone);
+                                    });
+                                    ui.add_space(3.0);
+                                    ui.label(
+                                        egui::RichText::new(entry.summary)
+                                            .size(12.5)
+                                            .color(t.text_dim),
+                                    );
+                                    ui.add_space(4.0);
+                                    theme::numeric_chip(
+                                        ui,
+                                        t,
+                                        entry.ffmpeg_hint,
+                                        320.0,
+                                        "FFmpeg filter/codec route",
+                                    );
+                                    ui.add_space(6.0);
                                     let txt = if entry.open_projects {
                                         "Open Project FX"
                                     } else if has_asset {
@@ -665,36 +696,11 @@ impl WizApp {
                                     if theme::primary_button(ui, t, en, txt).clicked() {
                                         launch = Some((entry.target_tab, entry.open_projects));
                                     }
-                                },
-                            );
+                                });
+                                col_ui.add_space(8.0);
+                            }
                         });
-                        ui.add_space(2.0);
-                        ui.label(
-                            egui::RichText::new(entry.summary)
-                                .size(12.5)
-                                .color(t.text_dim),
-                        );
-                        ui.add_space(3.0);
-                        theme::numeric_chip(
-                            ui,
-                            t,
-                            entry.ffmpeg_hint,
-                            320.0,
-                            "FFmpeg filter/codec route",
-                        );
-                    });
-                    ui.add_space(8.0);
-                }
-                if shown == 0 {
-                    theme::card_frame(t).show(ui, |ui| {
-                        ui.label(
-                            egui::RichText::new("No effects match your filter.").color(t.text_dim),
-                        );
-                        if ui.button("Clear filter").clicked() {
-                            self.effects_ui.query.clear();
-                            self.effects_ui.category = EffectCategory::All;
-                        }
-                    });
+                    }
                 }
             });
         launch

@@ -1,6 +1,6 @@
 # Numera Wiz Studio Design System
 
-Numera Wiz ships a precision, dark-first desktop and WASM UI (`crates/nw-ui/src/theme.rs`) inspired by FilmCraft's multi-track editing ergonomics and tuned to the Numera Wiz Cobalt Cyan brand palette.
+Numera Wiz ships a precision, dark-first desktop and WASM UI (`crates/nw-ui/src/theme.rs`) inspired by studio's multi-track editing ergonomics and tuned to the Numera Wiz Cobalt Cyan brand palette.
 
 ## Color Themes
 

@@ -20,6 +20,16 @@ pub enum GpuFilterOp {
     },
     Deinterlace,
     ToneMap,
+    Denoise {
+        strength: u8,
+    },
+    Overlay {
+        x: u32,
+        y: u32,
+    },
+    Thumbnail {
+        batch: u32,
+    },
     SceneDetect {
         threshold_milli: u32,
     },
@@ -173,6 +183,30 @@ fn lower_op(backend: GpuBackend, available: &[String], op: &GpuFilterOp) -> (boo
                 )
             }
         }
+        GpuFilterOp::Denoise { strength } => match backend {
+            GpuBackend::Cuda if has_filter(available, "bilateral_cuda") => {
+                (true, format!("bilateral_cuda=window_size={strength}"))
+            }
+            GpuBackend::Vulkan if has_filter(available, "nlmeans_vulkan") => {
+                (true, format!("nlmeans_vulkan=s={strength}"))
+            }
+            _ => (false, format!("hqdn3d={strength}")),
+        },
+        GpuFilterOp::Overlay { x, y } => match backend {
+            GpuBackend::Cuda if has_filter(available, "overlay_cuda") => {
+                (true, format!("overlay_cuda=x={x}:y={y}"))
+            }
+            GpuBackend::Vulkan if has_filter(available, "overlay_vulkan") => {
+                (true, format!("overlay_vulkan=x={x}:y={y}"))
+            }
+            _ => (false, format!("overlay=x={x}:y={y}")),
+        },
+        GpuFilterOp::Thumbnail { batch } => match backend {
+            GpuBackend::Cuda if has_filter(available, "thumbnail_cuda") => {
+                (true, format!("thumbnail_cuda=n={batch}"))
+            }
+            _ => (false, format!("thumbnail=n={batch}")),
+        },
         GpuFilterOp::SceneDetect { threshold_milli } => {
             let whole = threshold_milli / 1000;
             let frac = threshold_milli % 1000;

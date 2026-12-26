@@ -2659,11 +2659,11 @@ explicit registered asset bindings. The external fixture and the two metadata
 export templates validate against Apple's published FCPXML 1.10 DTD.
 [Apple FCPXML DTD](https://developer.apple.com/documentation/professional-video-applications/document-type-definition)
 
-Linked AAF and OMF use the interchange libraries pinned by FilmCraft. The owner
+Linked AAF and OMF use the interchange libraries pinned by studio. The owner
 validates registered media before linking it, and FFmpeg retains all media
 processing. The edit reducer implements Slide as a single linked-triplet
 change and retains the middle clip's source window and duration.
-[FilmCraft dependency update](https://github.com/storytold/filmcraft/commit/2c2570f41d69b25332302539b9f294530838ee68) · [craft-libs revision](https://github.com/storytold/craft-libs/tree/dc6adc3fbd9cf39e4a8210f94106a5b0c3e26e17)
+[studio dependency update](https://github.com/storytold/studio/commit/2c2570f41d69b25332302539b9f294530838ee68) · [craft-libs revision](https://github.com/storytold/craft-libs/tree/dc6adc3fbd9cf39e4a8210f94106a5b0c3e26e17)
 
 The latest FFmWiz and MuxCls revisions update their Gitleaks handling. Numera's
 main branch already contains the corresponding Gitlink handling via PR 4.

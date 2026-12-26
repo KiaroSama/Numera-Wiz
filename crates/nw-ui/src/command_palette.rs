@@ -1,9 +1,9 @@
-//! Fast `Ctrl+K` Command Palette searching all 559 canonical commands,
-//! 481 FFmpeg effects, and 9 FilmCraft workspaces with cached match indices.
+//! Fast `Ctrl+K` Command Palette searching all canonical commands,
+//! FFmpeg effects, and Numera Wiz workspaces with cached match indices.
 
 use super::{
     Action, WizApp,
-    filmcraft_dock::{BottomLeftTab, StudioMode, WorkspacePreset},
+    studio_dock::{BottomLeftTab, StudioMode, WorkspacePreset},
 };
 use eframe::egui::{
     self, CornerRadius, FontFamily, FontId, Key, Margin, RichText, Role, Stroke, TextFormat,
@@ -36,7 +36,7 @@ fn palette_index() -> &'static [PaletteItem] {
         for ws in WorkspacePreset::ALL {
             items.push(PaletteItem {
                 title: format!("Workspace: {}", ws.label()),
-                subtitle: "Switch FilmCraft panel arrangement".into(),
+                subtitle: "Switch Numera Wiz panel layout".into(),
                 badge: "Workspace",
                 search_blob: format!("workspace {} layout panel", ws.label().to_ascii_lowercase()),
                 kind: PaletteKind::Workspace(ws),
@@ -176,6 +176,8 @@ impl WizApp {
             .flatten();
 
         let t = self.current_tokens();
+        let cmd_count = commands::active_registry().len();
+        let fx_count = effect_catalog::counts().total;
         let all = palette_index();
         egui::Area::new(egui::Id::unique("nw-command-palette"))
             .order(egui::Order::Foreground)
@@ -197,7 +199,9 @@ impl WizApp {
                                     .color(t.focus),
                             );
                             let edit = egui::TextEdit::singleline(&mut self.palette.query)
-                                .hint_text("Search 559 commands, 481 effects, workspaces…")
+                                .hint_text(format!(
+                                    "Search {cmd_count} commands, {fx_count} effects, workspaces…"
+                                ))
                                 .desired_width((width - 110.0).max(160.0));
                             let resp = ui.add(edit);
                             if self.palette.focus_input {
@@ -272,7 +276,9 @@ impl WizApp {
                                         .stroke(Stroke::NONE)
                                         .corner_radius(CornerRadius::same(3))
                                         .min_size(egui::vec2(ui.available_width(), 38.0));
-                                    let resp = ui.add(row_btn);
+                                    let resp = ui
+                                        .add(row_btn)
+                                        .on_hover_cursor(egui::CursorIcon::PointingHand);
                                     resp.widget_info(|| {
                                         WidgetInfo::labeled(Role::Button, true, &item.title)
                                     });

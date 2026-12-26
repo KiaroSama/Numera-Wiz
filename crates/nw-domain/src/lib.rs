@@ -12,6 +12,7 @@ pub mod cover_add;
 pub mod cover_edit;
 pub mod cover_extract;
 pub mod dispositions;
+pub mod donor_tools;
 pub mod effect_catalog;
 pub mod events;
 pub mod execution;

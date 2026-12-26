@@ -1,14 +1,17 @@
 //! Numera Wiz Studio design tokens and accessible UI primitives.
 //!
-//! Matched to FilmCraft's exact `craft-libs` (`studio.json` / `pro.json`) palette,
-//! compact sizing (`sizes.json`), and SIL-OFL `Inter` + `JetBrains Mono` typography
+//! Provides 14 studio palettes (including custom `#RRGGBB` hex builder), 11 accent
+//! swatches, brightness tuning, and SIL-OFL `Inter` + `JetBrains Mono` typography
 //! with `Vazirmatn` fallback for Persian/Arabic/RTL rendering.
 
+use super::theme_palettes::{CustomPaletteQuad, derive_palette, mix};
 use eframe::egui::{
-    self, Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Frame, Margin,
-    Role, Sense, Stroke, TextStyle, Vec2, WidgetInfo,
+    self, Color32, CornerRadius, CursorIcon, FontData, FontDefinitions, FontFamily, FontId, Frame,
+    Margin, Role, Sense, Stroke, TextStyle, Vec2, WidgetInfo,
 };
-use nw_domain::preferences::{AccentSwatch, StudioPalette, StudioPreferences, UiDensity};
+use nw_domain::preferences::{
+    AccentSwatch, StudioPalette, StudioPreferences, UiDensity, parse_hex_rgb, relative_luminance,
+};
 use std::sync::Arc;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -50,6 +53,7 @@ pub struct Tokens {
     pub field_bg: Color32,
     pub border: Color32,
     pub border_subtle: Color32,
+    pub border_strong: Color32,
     pub control_edge: Color32,
     pub focus: Color32,
     pub accent: Color32,
@@ -78,15 +82,6 @@ pub struct Tokens {
     pub status_h: f32,
 }
 
-fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
-    let f = |x: u8, y: u8| {
-        ((x as f32) * (1.0 - t) + (y as f32) * t)
-            .round()
-            .clamp(0.0, 255.0) as u8
-    };
-    Color32::from_rgb(f(a.r(), b.r()), f(a.g(), b.g()), f(a.b(), b.b()))
-}
-
 impl Tokens {
     pub fn for_kind(kind: ThemeKind) -> Self {
         let palette = match kind {
@@ -94,7 +89,34 @@ impl Tokens {
             ThemeKind::Medium => StudioPalette::Graphite,
             ThemeKind::Light => StudioPalette::Daylight,
         };
-        Self::for_palette(palette, AccentSwatch::CobaltBlue, 13.0, UiDensity::Standard)
+        Self::for_palette(palette, AccentSwatch::CyanRibbon, 14.0, UiDensity::Standard)
+    }
+
+    pub fn for_prefs(prefs: &StudioPreferences) -> Self {
+        let mut t = Self::for_palette_with_custom(
+            prefs.palette,
+            prefs.accent,
+            prefs.font_size,
+            prefs.density,
+            prefs.brightness,
+            if prefs.accent == AccentSwatch::Custom {
+                parse_hex_rgb(&prefs.custom_accent_hex)
+            } else {
+                None
+            },
+            if prefs.palette == StudioPalette::Custom {
+                Some((
+                    parse_hex_rgb(&prefs.custom_bg_hex).unwrap_or([0x1A, 0x1B, 0x1E]),
+                    parse_hex_rgb(&prefs.custom_panel_hex).unwrap_or([0x23, 0x25, 0x29]),
+                    parse_hex_rgb(&prefs.custom_text_hex).unwrap_or([0xEC, 0xEF, 0xF4]),
+                    parse_hex_rgb(&prefs.custom_border_hex).unwrap_or([0x3A, 0x3D, 0x45]),
+                ))
+            } else {
+                None
+            },
+        );
+        t.accent_swatch = prefs.accent;
+        t
     }
 
     pub fn for_palette(
@@ -103,17 +125,38 @@ impl Tokens {
         font_size: f32,
         density: UiDensity,
     ) -> Self {
-        let fs = font_size.clamp(11.0, 20.0);
+        Self::for_palette_with_custom(palette, accent_swatch, font_size, density, 0.0, None, None)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn for_palette_with_custom(
+        palette: StudioPalette,
+        accent_swatch: AccentSwatch,
+        font_size: f32,
+        density: UiDensity,
+        brightness: f32,
+        custom_accent: Option<[u8; 3]>,
+        custom_palette: Option<CustomPaletteQuad>,
+    ) -> Self {
+        let fs = font_size.clamp(11.0, 22.0);
         let d = density.scale();
         let kind = match palette {
-            StudioPalette::Obsidian => ThemeKind::Dark,
-            StudioPalette::Graphite | StudioPalette::Charcoal | StudioPalette::Slate => {
-                ThemeKind::Medium
+            StudioPalette::Obsidian | StudioPalette::Midnight | StudioPalette::HighContrast => {
+                ThemeKind::Dark
             }
             StudioPalette::WarmAsh | StudioPalette::Daylight => ThemeKind::Light,
+            StudioPalette::Custom => {
+                let bg = custom_palette.map(|p| p.0).unwrap_or([0x1A, 0x1B, 0x1E]);
+                if relative_luminance(bg) >= 0.42 {
+                    ThemeKind::Light
+                } else {
+                    ThemeKind::Medium
+                }
+            }
+            _ => ThemeKind::Medium,
         };
-        let is_dark = palette.is_dark();
-        let [ar, ag, ab] = accent_swatch.rgb();
+        let is_dark = kind.is_dark();
+        let [ar, ag, ab] = custom_accent.unwrap_or_else(|| accent_swatch.rgb());
         let accent = Color32::from_rgb(ar, ag, ab);
         let accent_hover = if is_dark {
             mix(accent, Color32::WHITE, 0.24)
@@ -121,134 +164,22 @@ impl Tokens {
             mix(accent, Color32::BLACK, 0.16)
         };
         let focus = if is_dark {
-            mix(accent, Color32::WHITE, 0.28)
+            mix(accent, Color32::WHITE, 0.26)
         } else {
             accent
         };
-        let base_header = (38.0 * d).max(fs + 24.0).round();
-        let base_menu = (26.0 * d).max(fs + 13.0).round();
-        let base_status = (28.0 * d).max(fs + 15.0).round();
-
-        let (
-            app_bg,
-            header_bg,
-            panel_bg,
-            card_bg,
-            elevated_bg,
-            field_bg,
-            border,
-            border_subtle,
-            control_edge,
-            text,
-            text_dim,
-            text_faint,
-            row_alt,
-            row_selected,
-        ) = match palette {
-            // Obsidian — deep FilmCraft darkest studio black.
-            StudioPalette::Obsidian => (
-                Color32::from_rgb(0x0B, 0x0C, 0x0E),
-                Color32::from_rgb(0x16, 0x17, 0x1A),
-                Color32::from_rgb(0x1B, 0x1C, 0x20),
-                Color32::from_rgb(0x22, 0x23, 0x28),
-                Color32::from_rgb(0x2B, 0x2D, 0x33),
-                Color32::from_rgb(0x10, 0x11, 0x14),
-                Color32::from_rgb(0x30, 0x32, 0x39),
-                Color32::from_rgb(0x24, 0x26, 0x2C),
-                Color32::from_rgb(0x4E, 0x52, 0x5E),
-                Color32::from_rgb(0xE8, 0xEA, 0xEF),
-                Color32::from_rgb(0xC6, 0xCB, 0xD4),
-                Color32::from_rgb(0x9E, 0xA5, 0xB2),
-                Color32::from_rgb(0x1F, 0x20, 0x25),
-                Color32::from_rgb(0x32, 0x35, 0x3F),
-            ),
-            // Graphite — balanced Adobe/Photoshop/FilmCraft pro dark gray (default).
-            StudioPalette::Graphite => (
-                Color32::from_rgb(0x16, 0x16, 0x18),
-                Color32::from_rgb(0x24, 0x24, 0x27),
-                Color32::from_rgb(0x2B, 0x2B, 0x2F),
-                Color32::from_rgb(0x33, 0x33, 0x38),
-                Color32::from_rgb(0x3D, 0x3D, 0x43),
-                Color32::from_rgb(0x1B, 0x1B, 0x1E),
-                Color32::from_rgb(0x42, 0x42, 0x48),
-                Color32::from_rgb(0x34, 0x34, 0x3A),
-                Color32::from_rgb(0x5B, 0x5B, 0x64),
-                Color32::from_rgb(0xEA, 0xEA, 0xED),
-                Color32::from_rgb(0xCB, 0xCB, 0xD2),
-                Color32::from_rgb(0xA3, 0xA3, 0xAD),
-                Color32::from_rgb(0x27, 0x27, 0x2B),
-                Color32::from_rgb(0x45, 0x45, 0x4D),
-            ),
-            // Charcoal — Photoshop Medium Gray studio neutral.
-            StudioPalette::Charcoal => (
-                Color32::from_rgb(0x26, 0x26, 0x26),
-                Color32::from_rgb(0x35, 0x35, 0x35),
-                Color32::from_rgb(0x3E, 0x3E, 0x3E),
-                Color32::from_rgb(0x47, 0x47, 0x47),
-                Color32::from_rgb(0x52, 0x52, 0x52),
-                Color32::from_rgb(0x2B, 0x2B, 0x2B),
-                Color32::from_rgb(0x58, 0x58, 0x58),
-                Color32::from_rgb(0x48, 0x48, 0x48),
-                Color32::from_rgb(0x70, 0x70, 0x70),
-                Color32::from_rgb(0xF0, 0xF0, 0xF0),
-                Color32::from_rgb(0xD4, 0xD4, 0xD4),
-                Color32::from_rgb(0xB4, 0xB4, 0xB4),
-                Color32::from_rgb(0x38, 0x38, 0x38),
-                Color32::from_rgb(0x5B, 0x5B, 0x5B),
-            ),
-            // Slate — cool blue-tinted colorist suite.
-            StudioPalette::Slate => (
-                Color32::from_rgb(0x10, 0x15, 0x1E),
-                Color32::from_rgb(0x1A, 0x22, 0x30),
-                Color32::from_rgb(0x20, 0x2A, 0x3B),
-                Color32::from_rgb(0x26, 0x32, 0x46),
-                Color32::from_rgb(0x2F, 0x3D, 0x55),
-                Color32::from_rgb(0x13, 0x1A, 0x26),
-                Color32::from_rgb(0x38, 0x47, 0x61),
-                Color32::from_rgb(0x2A, 0x36, 0x4D),
-                Color32::from_rgb(0x55, 0x69, 0x8C),
-                Color32::from_rgb(0xE6, 0xEE, 0xFA),
-                Color32::from_rgb(0xC2, 0xCF, 0xE3),
-                Color32::from_rgb(0x98, 0xAA, 0xC6),
-                Color32::from_rgb(0x1D, 0x26, 0x36),
-                Color32::from_rgb(0x38, 0x4A, 0x68),
-            ),
-            // Warm Ash — soft Photoshop light-gray neutral (easy on eyes).
-            StudioPalette::WarmAsh => (
-                Color32::from_rgb(0xC8, 0xC4, 0xBC),
-                Color32::from_rgb(0xDD, 0xDA, 0xD3),
-                Color32::from_rgb(0xE8, 0xE5, 0xDF),
-                Color32::from_rgb(0xF2, 0xF0, 0xEC),
-                Color32::from_rgb(0xD8, 0xD4, 0xCC),
-                Color32::from_rgb(0xF8, 0xF7, 0xF4),
-                Color32::from_rgb(0xB4, 0xAF, 0xA6),
-                Color32::from_rgb(0xCB, 0xC7, 0xBF),
-                Color32::from_rgb(0x98, 0x92, 0x88),
-                Color32::from_rgb(0x1E, 0x1D, 0x1B),
-                Color32::from_rgb(0x38, 0x35, 0x31),
-                Color32::from_rgb(0x55, 0x51, 0x4A),
-                Color32::from_rgb(0xDF, 0xDC, 0xD5),
-                mix(Color32::from_rgb(0xE8, 0xE5, 0xDF), accent, 0.22),
-            ),
-            // Daylight — crisp light workspace.
-            StudioPalette::Daylight => (
-                Color32::from_rgb(0xC4, 0xC9, 0xD1),
-                Color32::from_rgb(0xDD, 0xE1, 0xE6),
-                Color32::from_rgb(0xED, 0xEF, 0xF2),
-                Color32::from_rgb(0xF8, 0xF9, 0xFB),
-                Color32::from_rgb(0xDA, 0xDE, 0xE4),
-                Color32::from_rgb(0xFF, 0xFF, 0xFF),
-                Color32::from_rgb(0xB0, 0xB7, 0xC2),
-                Color32::from_rgb(0xCE, 0xD3, 0xDB),
-                Color32::from_rgb(0x92, 0x9B, 0xA8),
-                Color32::from_rgb(0x18, 0x1B, 0x20),
-                Color32::from_rgb(0x33, 0x38, 0x42),
-                Color32::from_rgb(0x4E, 0x55, 0x63),
-                Color32::from_rgb(0xE3, 0xE6, 0xEC),
-                mix(Color32::from_rgb(0xED, 0xEF, 0xF2), accent, 0.22),
-            ),
+        let on_accent = if relative_luminance([ar, ag, ab]) > 0.55 {
+            Color32::from_rgb(0x11, 0x13, 0x18)
+        } else {
+            Color32::WHITE
         };
-        let accent_soft = mix(panel_bg, accent, if is_dark { 0.24 } else { 0.16 });
+        let base_header = (42.0 * d).max(fs + 26.0).round();
+        let base_menu = (30.0 * d).max(fs + 16.0).round();
+        let base_status = (30.0 * d).max(fs + 16.0).round();
+
+        let c = derive_palette(palette, kind, accent, brightness, custom_palette);
+        let border_strong = mix(c.border, c.text, 0.25);
+        let accent_soft = mix(c.panel_bg, accent, if is_dark { 0.24 } else { 0.16 });
         let (success, warning, danger) = if is_dark {
             (
                 Color32::from_rgb(0x74, 0xD9, 0x6E),
@@ -268,25 +199,26 @@ impl Tokens {
             accent_swatch,
             font_size: fs,
             density,
-            app_bg,
-            header_bg,
-            panel_bg,
-            card_bg,
-            elevated_bg,
-            field_bg,
-            border,
-            border_subtle,
-            control_edge,
+            app_bg: c.app_bg,
+            header_bg: c.header_bg,
+            panel_bg: c.panel_bg,
+            card_bg: c.card_bg,
+            elevated_bg: c.elevated_bg,
+            field_bg: c.field_bg,
+            border: c.border,
+            border_subtle: c.border_subtle,
+            border_strong,
+            control_edge: c.control_edge,
             focus,
             accent,
             accent_hover,
             accent_soft,
-            on_accent: Color32::WHITE,
-            text,
-            text_dim,
-            text_faint,
-            row_alt,
-            row_selected,
+            on_accent,
+            text: c.text,
+            text_dim: c.text_dim,
+            text_faint: c.text_faint,
+            row_alt: c.row_alt,
+            row_selected: c.row_selected,
             success,
             success_bg: success.gamma_multiply(0.18),
             warning,
@@ -295,8 +227,8 @@ impl Tokens {
             danger_bg: danger.gamma_multiply(0.18),
             info: focus,
             info_bg: accent_soft,
-            radius_sm: 3,
-            radius_md: 5,
+            radius_sm: 4,
+            radius_md: 6,
             panel_radius: 0,
             gap: 2.0,
             header_h: base_header,
@@ -411,7 +343,7 @@ pub fn apply_theme(ctx: &egui::Context, kind: ThemeKind) -> Tokens {
 }
 
 pub fn apply_preferences(ctx: &egui::Context, prefs: &StudioPreferences) -> Tokens {
-    let t = Tokens::for_palette(prefs.palette, prefs.accent, prefs.font_size, prefs.density);
+    let t = Tokens::for_prefs(prefs);
     apply_tokens(ctx, t)
 }
 
@@ -468,12 +400,13 @@ fn apply_tokens(ctx: &egui::Context, t: Tokens) -> Tokens {
     let fs = t.font_size;
     let d = t.density.scale();
     ctx.style_mut_of(kind.egui_theme(), |style| {
-        style.spacing.item_spacing = Vec2::new((6.0 * d).round(), (4.0 * d).round());
-        style.spacing.button_padding = Vec2::new((8.0 * d).round(), (3.5 * d).round());
-        style.spacing.interact_size = Vec2::new(32.0, (24.0 * d).max(fs + 10.0));
-        style.spacing.window_margin = Margin::same(10);
-        style.spacing.scroll.bar_width = 7.0;
-        style.spacing.scroll.bar_inner_margin = 2.0;
+        style.spacing.item_spacing = Vec2::new((8.0 * d).round(), (6.0 * d).round());
+        style.spacing.button_padding = Vec2::new((12.0 * d).round(), (6.0 * d).round());
+        style.spacing.interact_size = Vec2::new(36.0, (28.0 * d).max(fs + 14.0));
+        style.spacing.window_margin = Margin::same(14);
+        style.spacing.scroll.bar_width = 8.0;
+        style.spacing.scroll.bar_inner_margin = 3.0;
+        style.interaction.selectable_labels = false;
         style.text_styles.insert(
             TextStyle::Heading,
             FontId::new(fs + 2.5, FontFamily::Name("SemiBold".into())),
@@ -633,6 +566,11 @@ pub fn primary_button(ui: &mut egui::Ui, t: Tokens, enabled: bool, label: &str) 
         .corner_radius(CornerRadius::same(t.radius_sm))
         .min_size(Vec2::new(72.0, 24.0));
     let resp = ui.add_enabled(enabled, btn);
+    let resp = if enabled {
+        resp.on_hover_cursor(CursorIcon::PointingHand)
+    } else {
+        resp
+    };
     resp.widget_info(|| WidgetInfo::labeled(Role::Button, enabled, label));
     resp
 }
@@ -704,6 +642,11 @@ pub fn nav_pill(ui: &mut egui::Ui, t: Tokens, active: bool, enabled: bool, label
         galley,
         fg,
     );
+    let resp = if enabled {
+        resp.on_hover_cursor(CursorIcon::PointingHand)
+    } else {
+        resp
+    };
     resp.widget_info(|| WidgetInfo::labeled(Role::Button, enabled, format!("Mode: {label}")));
     enabled && resp.clicked()
 }
@@ -759,8 +702,11 @@ mod tests {
         assert_ne!(light.panel_bg, light.card_bg);
         let mut seen = std::collections::HashSet::new();
         for p in StudioPalette::ALL {
+            if p == StudioPalette::Custom {
+                continue;
+            }
             let t = Tokens::for_palette(p, AccentSwatch::CyanRibbon, 14.0, UiDensity::Standard);
-            assert!(seen.insert(t.panel_bg));
+            assert!(seen.insert(t.panel_bg), "duplicate panel_bg for {p:?}");
             assert!(t.status_h >= 28.0);
         }
     }

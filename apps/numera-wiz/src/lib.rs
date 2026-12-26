@@ -8,6 +8,7 @@ mod config_cli;
 mod desktop;
 mod human;
 mod install_root;
+mod interactive_wizards;
 mod mcp;
 #[cfg(test)]
 mod parity_tests;
@@ -36,7 +37,7 @@ pub(crate) fn command_for(entry: EntryKind) -> clap::Command {
     let command = Args::command();
     match entry {
         EntryKind::App => command
-            .name("Numera-Wiz")
+            .name("Numera Wiz")
             .about("Numera Wiz — Pure Rust + FFmpeg Studio (Desktop, Web, CLI, MCP)"),
         EntryKind::Cli => command.name("Numera-Wiz-cli").about(
             "Numera Wiz CLI & MCP Agent Interface (headless, 100% synced with Studio GUI and Web)",
@@ -94,29 +95,41 @@ pub fn main_entry(entry: EntryKind) -> std::process::ExitCode {
     status
 }
 
-fn discover_portable_components_dir() -> Option<std::path::PathBuf> {
-    let exe = std::env::current_exe().ok()?;
-    let candidate = exe.parent()?.parent()?.join("components");
-    let ffmpeg = if cfg!(windows) {
-        "ffmpeg.exe"
-    } else {
-        "ffmpeg"
-    };
-    let ffprobe = if cfg!(windows) {
-        "ffprobe.exe"
-    } else {
-        "ffprobe"
-    };
-    (candidate.join(ffmpeg).is_file() && candidate.join(ffprobe).is_file()).then_some(candidate)
+fn discover_portable_components_dir(
+    data_dir: Option<&std::path::Path>,
+) -> Option<std::path::PathBuf> {
+    let custom = data_dir
+        .and_then(|d| std::fs::read(d.join("preferences.json")).ok())
+        .and_then(|b| serde_json::from_slice::<nw_domain::preferences::StudioPreferences>(&b).ok());
+    let custom_ff = custom
+        .as_ref()
+        .map(|p| p.ffmpeg_path.as_str())
+        .filter(|s| !s.trim().is_empty());
+    let custom_fp = custom
+        .as_ref()
+        .map(|p| p.ffprobe_path.as_str())
+        .filter(|s| !s.trim().is_empty());
+    let found =
+        nw_platform::ffmpeg_discovery::discover(None, custom_ff, custom_fp, data_dir, true)?;
+    found.ffmpeg.parent().map(std::path::Path::to_path_buf)
 }
 
 async fn run(entry: EntryKind, args: Args) -> Result<()> {
     if entry == EntryKind::Cli && args.command.is_none() {
         return Ok(());
     }
+    if matches!(&args.command, Some(Mode::Wizard)) {
+        return interactive_wizards::run_wizard();
+    }
+    if let Some(Mode::MuxClean { input, output }) = &args.command {
+        return interactive_wizards::run_mux_clean(input.as_deref(), output.as_deref());
+    }
+    if matches!(&args.command, Some(Mode::FfmpegStatus)) {
+        return interactive_wizards::run_ffmpeg_cli_status(args.data_dir.as_deref());
+    }
     let components_dir = args
         .components_dir
-        .or_else(discover_portable_components_dir);
+        .or_else(|| discover_portable_components_dir(args.data_dir.as_deref()));
     if let Some(Mode::Agents { command }) = &args.command {
         return command.run(
             args.data_dir.as_deref(),
@@ -227,7 +240,12 @@ async fn run(entry: EntryKind, args: Args) -> Result<()> {
         NativeClient::new(root, components_dir, profile).await?
     };
     match args.command {
-        Some(Mode::Owner) => unreachable!("owner was dispatched before frontend initialization"),
+        Some(Mode::Owner)
+        | Some(Mode::Wizard)
+        | Some(Mode::MuxClean { .. })
+        | Some(Mode::FfmpegStatus) => {
+            unreachable!("handled before client initialization")
+        }
         Some(Mode::Bridge {
             transport,
             port,
@@ -437,7 +455,12 @@ async fn run(entry: EntryKind, args: Args) -> Result<()> {
                         );
                         Ok(())
                     }
-                    Some(Mode::Agents { .. }) => unreachable!("local setup was already dispatched"),
+                    Some(
+                        Mode::Agents { .. }
+                        | Mode::Wizard
+                        | Mode::MuxClean { .. }
+                        | Mode::FfmpegStatus,
+                    ) => unreachable!("local mode was already dispatched"),
                     None | Some(Mode::Owner | Mode::Bridge { .. } | Mode::Serve { .. }) => {
                         unreachable!(
                             "long-lived modes were dispatched outside one-shot finish"

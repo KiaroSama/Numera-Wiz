@@ -160,14 +160,23 @@ impl WizApp {
                     ui.end_row();
                 });
 
+            ui.add_space(4.0);
             ui.horizontal_wrapped(|ui| {
-                ui.checkbox(&mut self.gpu_ui.draft.zero_copy, "Zero-Copy VRAM");
-                ui.checkbox(&mut self.gpu_ui.draft.playback_hwaccel, "Playback");
-                ui.checkbox(&mut self.gpu_ui.draft.decode_hwaccel, "Decode");
-                ui.checkbox(&mut self.gpu_ui.draft.filter_offload, "GPU Filters");
-                ui.checkbox(&mut self.gpu_ui.draft.encode_hwaccel, "Encode");
-                ui.checkbox(&mut self.gpu_ui.draft.render_hwaccel, "Render");
-                ui.checkbox(&mut self.gpu_ui.draft.allow_cpu_fallback, "CPU Fallback");
+                ui.spacing_mut().item_spacing = egui::vec2(14.0, 6.0);
+                ui.checkbox(&mut self.gpu_ui.draft.zero_copy, "Zero-Copy VRAM")
+                    .on_hover_cursor(egui::CursorIcon::PointingHand);
+                ui.checkbox(&mut self.gpu_ui.draft.playback_hwaccel, "Playback")
+                    .on_hover_cursor(egui::CursorIcon::PointingHand);
+                ui.checkbox(&mut self.gpu_ui.draft.decode_hwaccel, "Decode")
+                    .on_hover_cursor(egui::CursorIcon::PointingHand);
+                ui.checkbox(&mut self.gpu_ui.draft.filter_offload, "GPU Filters")
+                    .on_hover_cursor(egui::CursorIcon::PointingHand);
+                ui.checkbox(&mut self.gpu_ui.draft.encode_hwaccel, "Encode")
+                    .on_hover_cursor(egui::CursorIcon::PointingHand);
+                ui.checkbox(&mut self.gpu_ui.draft.render_hwaccel, "Render")
+                    .on_hover_cursor(egui::CursorIcon::PointingHand);
+                ui.checkbox(&mut self.gpu_ui.draft.allow_cpu_fallback, "CPU Fallback")
+                    .on_hover_cursor(egui::CursorIcon::PointingHand);
             });
 
             ui.add_space(6.0);
@@ -182,6 +191,7 @@ impl WizApp {
                 }
                 if ui
                     .add_enabled(idle, egui::Button::new("Apply GPU Settings"))
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
                     .clicked()
                 {
                     let d = &self.gpu_ui.draft;
@@ -204,6 +214,7 @@ impl WizApp {
                 }
                 if ui
                     .add_enabled(idle, egui::Button::new("Reset Defaults"))
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
                     .clicked()
                 {
                     self.query(
@@ -215,6 +226,7 @@ impl WizApp {
                 }
                 if ui
                     .add_enabled(idle, egui::Button::new("Benchmark GPU vs CPU"))
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
                     .clicked()
                 {
                     self.query(

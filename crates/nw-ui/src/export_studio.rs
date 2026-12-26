@@ -1,4 +1,4 @@
-//! Three-column FilmCraft-inspired Export Studio with live FFmpeg CLI preview.
+//! Three-column Export Studio with live FFmpeg CLI preview.
 use super::{WizApp, theme};
 use eframe::egui::{self, CornerRadius, FontFamily, Margin, RichText, Stroke};
 use nw_domain::formats::{FormatCategory, SUPPORTED_FORMATS};
@@ -103,7 +103,11 @@ impl WizApp {
                             );
                         }
                         ui.add_space(6.0);
-                        if ui.button("Browse Full Format List…").clicked() {
+                        if ui
+                            .button("Browse Full Format List…")
+                            .on_hover_cursor(egui::CursorIcon::PointingHand)
+                            .clicked()
+                        {
                             self.pref_section = super::preferences::PrefSection::MediaImport;
                             self.prefs_open = true;
                         }
@@ -134,7 +138,11 @@ impl WizApp {
                             .color(t.text),
                     );
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.small_button("Copy").clicked() {
+                        if ui
+                            .small_button("Copy")
+                            .on_hover_cursor(egui::CursorIcon::PointingHand)
+                            .clicked()
+                        {
                             ui.ctx().copy_text(preview_cmd.clone());
                             self.status = "Copied FFmpeg command".into();
                         }
@@ -190,6 +198,7 @@ impl WizApp {
     }
 
     fn live_ffmpeg_command_preview(&self) -> String {
+        use nw_domain::gpu_accel::GpuBackend;
         let input = self
             .selected_asset()
             .map(|a| format!("\"{}\"", a.display_name))
@@ -199,6 +208,48 @@ impl WizApp {
         } else {
             format!("\"{}\"", self.output.trim())
         };
-        format!("ffmpeg -hide_banner -i {input} -map 0 -c:v libx264 -crf 20 -c:a copy {output}")
+        let active_backend = self
+            .gpu_ui
+            .status
+            .as_ref()
+            .map(|r| r.active_backend)
+            .unwrap_or(self.gpu_ui.draft.preferred_backend);
+        let decode_prefix = if self.gpu_ui.draft.decode_hwaccel {
+            match active_backend {
+                GpuBackend::Cuda => {
+                    if self.gpu_ui.draft.zero_copy {
+                        "-hwaccel cuda -hwaccel_output_format cuda "
+                    } else {
+                        "-hwaccel cuda "
+                    }
+                }
+                GpuBackend::Vulkan => "-hwaccel vulkan ",
+                GpuBackend::Qsv => "-hwaccel qsv ",
+                GpuBackend::Vaapi => "-hwaccel vaapi ",
+                GpuBackend::D3d11va => "-hwaccel d3d11va ",
+                GpuBackend::Amf => "-hwaccel d3d11va ",
+                GpuBackend::Auto => "-hwaccel auto ",
+                GpuBackend::CpuFallback => "",
+            }
+        } else {
+            ""
+        };
+        let video_codec = if !self.gpu_ui.draft.encode_hwaccel {
+            "-c:v libx264 -crf 20"
+        } else {
+            match active_backend {
+                GpuBackend::Cuda => "-c:v h264_nvenc -cq 20",
+                GpuBackend::Vulkan => "-c:v h264_vulkan -qp 20",
+                GpuBackend::Qsv => "-c:v h264_qsv -global_quality 20",
+                GpuBackend::Vaapi => "-c:v h264_vaapi -qp 20",
+                GpuBackend::Amf => "-c:v h264_amf -qp_i 20 -qp_p 20",
+                GpuBackend::D3d11va => "-c:v h264_d3d12va",
+                GpuBackend::Auto => "-c:v h264_nvenc -cq 20",
+                GpuBackend::CpuFallback => "-c:v libx264 -crf 20",
+            }
+        };
+        format!(
+            "ffmpeg -hide_banner {decode_prefix}-i {input} -map 0 {video_codec} -c:a copy {output}"
+        )
     }
 }

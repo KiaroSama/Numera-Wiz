@@ -87,10 +87,8 @@ impl ThemeSweep {
             egui::Id::unique("numera-theme-sweep"),
         ));
 
-        // Draw receding translucent curtain of the old theme on the unrevealed side.
+        // Draw opaque clipped old-theme surface on the unrevealed side so the silver ribbon sweeps cleanly across it.
         let old_tokens = Tokens::for_kind(sweep.from);
-        let old_curtain_alpha = ((1.0 - factor as f32) * 0.42).clamp(0.0, 0.42);
-        let old_fill = old_tokens.app_bg.gamma_multiply(old_curtain_alpha);
         let curtain_rect = if sweep.from_dark {
             // RTL sweep: new light theme enters from right, old dark recedes on left.
             Rect::from_min_max(rect.min, pos2(rect.max.x - rect.width() * cut, rect.max.y))
@@ -99,7 +97,15 @@ impl ThemeSweep {
             Rect::from_min_max(pos2(rect.min.x + rect.width() * cut, rect.min.y), rect.max)
         };
         if curtain_rect.width() > 1.0 {
-            painter.rect_filled(curtain_rect, egui::CornerRadius::ZERO, old_fill);
+            let clipped = painter.with_clip_rect(curtain_rect);
+            clipped.rect_filled(curtain_rect, egui::CornerRadius::ZERO, old_tokens.panel_bg);
+            let top_band = Rect::from_min_size(rect.min, egui::vec2(rect.width(), 68.0));
+            let bot_band = Rect::from_min_size(
+                pos2(rect.min.x, (rect.max.y - 30.0).max(rect.min.y)),
+                egui::vec2(rect.width(), 30.0),
+            );
+            clipped.rect_filled(top_band, egui::CornerRadius::ZERO, old_tokens.header_bg);
+            clipped.rect_filled(bot_band, egui::CornerRadius::ZERO, old_tokens.header_bg);
         }
 
         // Render Glimm metallic silver ribbon mesh over viewport.

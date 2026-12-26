@@ -1,10 +1,10 @@
 //! Headless coverage tests for Numera Wiz v1.2.0 UI modules, preferences, icons, dialogs, and timeline.
 use super::{
     Action, Asset, AssetSummary, Pending, Received, WizApp,
-    filmcraft_dock::{StudioMode, TimelineTool},
     icons::{self, TransportIcon},
     preferences::PrefSection,
     root_test_cases::Port,
+    studio_dock::{StudioMode, TimelineTool},
     theme,
     timeline_canvas::zoom_around_cursor,
 };

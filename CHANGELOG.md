@@ -2,9 +2,44 @@
 
 All notable changes to Numera Wiz are documented in this file.
 
+## [1.3.0] - 2026-12-26
+
+Major studio overhaul, pure-Rust FFmWiz & MuxCls parity tools, WiX v5 custom-directory `.msi` installer with signed `uninstall.exe`, renamed GUI executable (`Numera Wiz.exe` / `Numera Wiz`), smart FFmpeg discovery without bundled duplicates, user-configurable cache/temp storage off `C:`, 14 palettes + custom hex builder, independent 4-quadrant splitters, monitor guides with magnetic snapping, EN/FA layout-independent shortcuts, and deep-debug fixes (`DD-001`–`DD-025`).
+
+### Added
+
+- **Pure-Rust FFmWiz & MuxCls parity (`donor_tools`, `rust-anything` gated `1941/1941`):** Quick Outputs (GIF/Boomerang/Loop/Thumbnail), PiP/Overlay/HStack/VStack/XStack compositing, multi-part splitting with output size estimator, `1.5`/`150%`/`+6dB` volume parser, picture look summary, smart language-aware remux naming, output-folder recursion safety guard, plus **Quick Tools** GUI tab and interactive `Numera-Wiz-cli wizard` / `Numera-Wiz-cli mux-clean` modes.
+- **Custom-directory WiX v5 `.msi` installer:** signed `windows-x64` and `windows-arm64` MSIs using `WixUI_InstallDir`, Control Panel registration, and signed in-folder `uninstall.exe` invoking `msiexec.exe /x {ProductCode}` (retired Inno Setup `-setup.exe`).
+- **Smart multi-tier FFmpeg discovery & custom path UI/CLI:** auto-detects `PATH`, WinGet, Scoop, Chocolatey, POSIX dirs, or custom saved paths (`ffmpeg.status` / `ffmpeg.set_path`) with zero duplicate bundled FFmpeg inside release archives or MSI.
+- **Custom cache/temp storage paths:** relocate workspace `cache_dir` and `temp_dir` off drive `C:` via Preferences, `NW_CACHE_DIR`/`NW_TEMP_DIR`, `storage-paths.json`, or `storage.paths.{get,set}`.
+- **14 studio palettes, brightness slider, 11 accents & Custom `#RRGGBB` hex builder:** live WCAG contrast check and `14 px` default base font size.
+- **Independent 4-quadrant splitters & monitor guides:** draggable horizontal row and independent top/bottom column splitters, toggleable monitor rulers, draggable H/V guides with `8 px` magnetic snap, and interactive crop overlay on Source and Program monitors.
+- **Layout-independent EN/FA shortcuts:** physical-key and Persian ISIRI 9147 character mapping for single-key tools, playback, markers, `Ctrl+K`, and `Ctrl+,`.
+- **Complete 0-to-100 tutorial:** added [docs/TUTORIAL.md](docs/TUTORIAL.md).
+- **Updated branding:** rebuilt all icon and PNG assets directly from the supplied transparent logo without cropping or distortion.
+
+### Changed
+
+- **GUI binary name:** renamed staged Studio executable to `Numera Wiz.exe` (Windows) and `Numera Wiz` (Linux); dedicated CLI/MCP bridge remains `Numera-Wiz-cli[.exe]`.
+- **Header, menu, and icon polish:** replaced text chrome buttons with minimalist Sun/Moon/Gear/Help icons, crisp horizontal double-edge razor / arrow+`>>` / bracket / 5-finger palm / Alt-aware Zoom tool icons, universal `PointingHand` hover cursors, responsive multi-column Effects cards, accurate GPU-aware live FFmpeg command preview, and updated Donate subtitle (`"If this project helps you, donations are appreciated."`).
+- **Opaque silver theme sweep:** clips the previous theme's solid surface and header/status bands behind the brushed-silver ribbon.
+- **Startup latency:** cached CLI executable identity read with `OnceLock` (eliminates repeated 58.8 MB hashing per command).
+- **Brand cleanup:** removed third-party suite names from active UI, tooltips, source labels, docs, and manifests.
+
+### Fixed
+
+- **`DD-022` (Theme toggle `VALIDATION_ERROR`):** switched `ui.preferences.set` dispatch in `workspace.rs` from `mutate` to `query` so toggling themes no longer triggers red `Attention`.
+- **`DD-002` (Preferences width blowout):** enforced bounded `fixed_size` window and explicit `set_max_width` inside `ScrollArea::vertical()`.
+- **`DD-023` (Overlapping popups):** added `close_transient_overlays()` so opening any modal or popover dismisses sibling overlays cleanly.
+- **`DD-024` (Empty FFmpeg Engine prefs):** wired live status detection, custom path inputs, and verify/apply actions.
+- **`DD-025` (`Mode: Commands` UIA ref orphan):** kept the Studio mode bar visible in `Commands` mode.
+- **`DD-003` (Hardcoded command count):** replaced hardcoded `559` counts with live `commands::active_registry().len()` (`570`).
+- **`Item 41` (CTI covering `00:00`):** separated CTI scrub cap band (`16 px`) above ticks and enforced adaptive `>= 88 px` timecode label stride.
+- **Single-frame `tiff_pipe` intake:** verified `nb_read_packets >= 1` when `nb_read_frames == "1"` and dimensions are valid.
+
 ## [1.2.0] - 2026-12-26
 
-FilmCraft-aligned UI overhaul, Preferences with 6 Studio palettes and font scaling, 34 FFmpeg 9.1 import format families, 11 FFmpeg 9.1 engine fixes, tighter branding assets, Windows Inno Setup installer/uninstaller, and performance cleanup.
+studio-aligned UI overhaul, Preferences with 6 Studio palettes and font scaling, 34 FFmpeg 9.1 import format families, 11 FFmpeg 9.1 engine fixes, tighter branding assets, Windows Inno Setup installer/uninstaller, and performance cleanup.
 
 ### Added
 
@@ -36,18 +71,18 @@ Accessibility and status-bar polish patch following live `agent-desktop` and Chr
 
 ### Fixed
 
-- **FilmCraft dock tab accessibility and clicks:** replaced custom `allocate_exact_size` tab strips with flat FilmCraft-styled `egui::Button` widgets, explicit quadrant `id_salt` values, and `request_repaint()` so both pointer and Windows UIA / AccessKit clicks reliably switch `Source`, `Effect Controls`, `Audio Clip Mixer`, `Metadata`, `Program`, `Video Scopes`, `Color Grading`, `Reference`, and bottom-left tabs.
+- **studio dock tab accessibility and clicks:** replaced custom `allocate_exact_size` tab strips with flat studio-styled `egui::Button` widgets, explicit quadrant `id_salt` values, and `request_repaint()` so both pointer and Windows UIA / AccessKit clicks reliably switch `Source`, `Effect Controls`, `Audio Clip Mixer`, `Metadata`, `Program`, `Video Scopes`, `Color Grading`, `Reference`, and bottom-left tabs.
 - **Command Palette row accessibility:** replaced non-button clickable row wrappers with accessible `Role::Button` `egui::Button` rows using `LayoutJob` formatting so UIA / AccessKit clicks close the palette and activate the selected command, effect, or workspace.
 - **Status bar FPS readout:** widened the bottom-right frame-rate chip from `116px` to `142px` so `60 fps · 16.7 ms` renders without truncation.
 
 ## [1.1.0] - 2026-12-24
 
-Silent Windows launch, FilmCraft-faithful workspace layout, theme transitions, caching performance, CLI ergonomics, and paired browser E2E checks.
+Silent Windows launch, studio-faithful workspace layout, theme transitions, caching performance, CLI ergonomics, and paired browser E2E checks.
 
 ### Added
 
 - **Silent Windows GUI launch:** switched Windows release builds of `Numera-Wiz.exe` to the GUI subsystem, added `CREATE_NO_WINDOW` on helper process spawns, and updated the desktop icon asset to 256px while keeping `Numera-Wiz-cli.exe` as a console binary.
-- **FilmCraft 4-quadrant Studio workspace:** embedded SIL-OFL `Inter` and `JetBrains Mono` fonts (with `Vazirmatn` RTL fallback), exact FilmCraft Darkest/Medium/Light tokens, a 9-menu application bar (`File` through `Help`), 9 workspaces with `Shift+1..9` focus shortcuts, a 38px header bar, and a 24px live status bar.
+- **studio 4-quadrant Studio workspace:** embedded SIL-OFL `Inter` and `JetBrains Mono` fonts (with `Vazirmatn` RTL fallback), exact studio Darkest/Medium/Light tokens, a 9-menu application bar (`File` through `Help`), 9 workspaces with `Shift+1..9` focus shortcuts, a 38px header bar, and a 24px live status bar.
 - **Glimm silver theme sweep:** added a 680ms horizontal metallic sweep animation when switching between Dark/Medium and Light themes, with Reduced Motion bypass.
 - **Command Palette and Quick Export:** added `Ctrl+K` command/effect/workspace search and a header Quick Export popover with GPU presets.
 - **Performance and caching:** added adaptive owner attach backoff, cached immutable `commands.list` payloads, a 64 MiB byte-budgeted LRU `FrameCache`, and cached UI filter index lists.
@@ -88,7 +123,7 @@ First public v1.0.0 baseline for Numera Wiz as a Pure Rust and FFmpeg media edit
 ### Added
 
 - **Pure Rust workspace:** `nw-domain`, `nw-platform`, `nw-engine`, `nw-store`, `nw-service`, `nw-ui`, `apps/numera-wiz`, and `xtask` targeting Rust `1.100.1` (edition `2024`) with `unsafe_code = "deny"` and `clippy::await_holding_lock = "deny"`.
-- **Studio UI (desktop and WASM):** `eframe`/`egui` shell with `Media Tools`, `Projects & Edit`, `Color & Effects`, and `Commands` workspaces plus `Dark`, `Medium`, and `Light` themes modeled around FilmCraft and EffectCraft workflows.
+- **Studio UI (desktop and WASM):** `eframe`/`egui` shell with `Media Tools`, `Projects & Edit`, `Color & Effects`, and `Commands` workspaces plus `Dark`, `Medium`, and `Light` themes modeled around studio and compositor workflows.
 - **Media Tools workspaces:** seven tabs covering `Stream Cleanup`, `Probe & Reports`, `Cut & Join`, `Audio & Loudness`, `Encode & Retime`, `Subtitles & Covers`, and `Engine & Import`.
 - **FFmWiz utility baseline (F01 through F15):** probing, HTML/text/JSON inventory reports, Avid ALE clip logs, packet cuts and joins, track append, audio loudness and volume edits, H.264/HEVC/AV1/VP9 encoding, video retiming, scene detection, subtitle burning, cover art edits, contact sheets, and typed FFmWiz settings import.
 - **MuxCls Rust rewrite:** exact original-index and per-type position track removal, disposition updates, Matroska and MP4 tag edits, chapter review and FFmetadata exchange, RIFF/RF64 cue inspection, and video signaling checks.

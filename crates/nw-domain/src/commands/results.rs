@@ -164,6 +164,9 @@ pub(super) fn result_schema(id: &str) -> Option<Value> {
             serde_json::to_value(schema_for!(crate::preferences::StudioPreferences))
                 .expect("schema"),
         ),
+        crate::donor_tools::QUICK_PLAN_COMMAND => Some(
+            serde_json::to_value(schema_for!(crate::donor_tools::QuickOutputSpec)).expect("schema"),
+        ),
         crate::effect_catalog::LIST_COMMAND => Some(
             serde_json::to_value(schema_for!(crate::effect_catalog::ListResult)).expect("schema"),
         ),

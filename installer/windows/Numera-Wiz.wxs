@@ -1,0 +1,125 @@
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
+     xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui">
+  <Package Name="Numera Wiz"
+           Manufacturer="KiaroSama"
+           Version="$(var.Version)"
+           UpgradeCode="9B7E43A1-4F2C-4F1D-A7C2-89B2D3E1C4A7"
+           ProductCode="$(var.ProductCode)"
+           InstallerVersion="500"
+           Compressed="yes"
+           Scope="perMachine">
+
+    <SummaryInformation Description="Numera Wiz Media Studio ($(var.Arch))"
+                        Manufacturer="KiaroSama" />
+
+    <MajorUpgrade DowngradeErrorMessage="A newer version of Numera Wiz is already installed."
+                  AllowSameVersionUpgrades="yes" />
+
+    <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
+
+    <Icon Id="NumeraWizIcon" SourceFile="$(var.RepoRoot)\assets\branding\numera-wiz.ico" />
+    <Property Id="ARPPRODUCTICON" Value="NumeraWizIcon" />
+    <Property Id="ARPURLINFOABOUT" Value="https://github.com/KiaroSama/Numera-Wiz" />
+    <Property Id="ARPHELPLINK" Value="https://github.com/KiaroSama/Numera-Wiz/issues" />
+    <Property Id="ARPURLUPDATEINFO" Value="https://github.com/KiaroSama/Numera-Wiz/releases" />
+    <Property Id="ARPNOREPAIR" Value="1" />
+
+    <WixVariable Id="WixUILicenseRtf" Value="$(var.RepoRoot)\installer\windows\License.rtf" />
+    <ui:WixUI Id="WixUI_InstallDir" InstallDirectory="INSTALLFOLDER" />
+
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="INSTALLFOLDER" Name="Numera Wiz">
+        <Directory Id="AssetsDir" Name="assets">
+          <Directory Id="BrandingDir" Name="branding" />
+        </Directory>
+        <Directory Id="DocsDir" Name="docs" />
+      </Directory>
+    </StandardDirectory>
+
+    <StandardDirectory Id="ProgramMenuFolder">
+      <Directory Id="ApplicationProgramsFolder" Name="Numera Wiz" />
+    </StandardDirectory>
+
+    <ComponentGroup Id="AppFiles" Directory="INSTALLFOLDER">
+      <Component Id="MainExecutable" Guid="3D2F6A8C-7E4B-4B9D-92A1-64C5E7F8A101">
+        <File Id="NumeraWizExe"
+              Name="Numera Wiz.exe"
+              Source="$(var.StageDir)\Numera Wiz.exe"
+              KeyPath="yes" />
+      </Component>
+      <Component Id="CliExecutable" Guid="3D2F6A8C-7E4B-4B9D-92A1-64C5E7F8A102">
+        <File Id="NumeraWizCliExe"
+              Name="Numera-Wiz-cli.exe"
+              Source="$(var.StageDir)\Numera-Wiz-cli.exe"
+              KeyPath="yes" />
+      </Component>
+      <Component Id="UninstallerExecutable" Guid="3D2F6A8C-7E4B-4B9D-92A1-64C5E7F8A103">
+        <File Id="UninstallExe"
+              Name="uninstall.exe"
+              Source="$(var.StageDir)\uninstall.exe"
+              KeyPath="yes" />
+      </Component>
+      <Component Id="UninstallerMeta" Guid="3D2F6A8C-7E4B-4B9D-92A1-64C5E7F8A104">
+        <File Id="UninstallProductTxt"
+              Name="uninstall-product.txt"
+              Source="$(var.StageDir)\uninstall-product.txt"
+              KeyPath="yes" />
+      </Component>
+      <Component Id="AppDocs" Guid="3D2F6A8C-7E4B-4B9D-92A1-64C5E7F8A105">
+        <File Id="ReadmeMd" Name="README.md" Source="$(var.RepoRoot)\README.md" KeyPath="yes" />
+        <File Id="LicenseFile" Name="LICENSE" Source="$(var.RepoRoot)\LICENSE" />
+      </Component>
+    </ComponentGroup>
+
+    <ComponentGroup Id="BrandingFiles" Directory="BrandingDir">
+      <Component Id="BrandingAssets" Guid="3D2F6A8C-7E4B-4B9D-92A1-64C5E7F8A201">
+        <File Id="BrandIco"
+              Name="numera-wiz.ico"
+              Source="$(var.RepoRoot)\assets\branding\numera-wiz.ico"
+              KeyPath="yes" />
+        <File Id="BrandPng256"
+              Name="numera-wiz-256.png"
+              Source="$(var.RepoRoot)\assets\branding\numera-wiz-256.png" />
+      </Component>
+    </ComponentGroup>
+
+    <ComponentGroup Id="DocsFiles" Directory="DocsDir">
+      <Component Id="TutorialDoc" Guid="3D2F6A8C-7E4B-4B9D-92A1-64C5E7F8A301">
+        <File Id="TutorialMd"
+              Name="TUTORIAL.md"
+              Source="$(var.RepoRoot)\docs\TUTORIAL.md"
+              KeyPath="yes" />
+      </Component>
+    </ComponentGroup>
+
+    <ComponentGroup Id="Shortcuts" Directory="ApplicationProgramsFolder">
+      <Component Id="StartMenuShortcuts" Guid="3D2F6A8C-7E4B-4B9D-92A1-64C5E7F8A401">
+        <Shortcut Id="LaunchShortcut"
+                  Name="Numera Wiz"
+                  Description="Launch Numera Wiz Media Studio"
+                  Target="[INSTALLFOLDER]Numera Wiz.exe"
+                  WorkingDirectory="INSTALLFOLDER"
+                  Icon="NumeraWizIcon" />
+        <Shortcut Id="UninstallShortcut"
+                  Name="Uninstall Numera Wiz"
+                  Description="Uninstall Numera Wiz"
+                  Target="[INSTALLFOLDER]uninstall.exe"
+                  WorkingDirectory="INSTALLFOLDER" />
+        <RemoveFolder Id="RemoveProgramsFolder" On="uninstall" />
+        <RegistryValue Root="HKCU"
+                       Key="Software\KiaroSama\Numera Wiz"
+                       Name="installed"
+                       Type="integer"
+                       Value="1"
+                       KeyPath="yes" />
+      </Component>
+    </ComponentGroup>
+
+    <Feature Id="ProductFeature" Title="Numera Wiz" Level="1">
+      <ComponentGroupRef Id="AppFiles" />
+      <ComponentGroupRef Id="BrandingFiles" />
+      <ComponentGroupRef Id="DocsFiles" />
+      <ComponentGroupRef Id="Shortcuts" />
+    </Feature>
+  </Package>
+</Wix>

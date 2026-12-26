@@ -1,13 +1,11 @@
-//! High-coverage headless UI tests for the v1.1.0 FilmCraft studio shell,
+//! High-coverage headless UI tests for the Numera Wiz studio shell,
 //! 9-menu bar, 4-quadrant dock, 9 workspaces, Command Palette, Quick Export,
 //! Export Studio, Glimm silver theme sweep, Status Bar, and GPU panel bounds.
 
 use super::{
     WizApp,
-    filmcraft_dock::{
-        BottomLeftTab, FocusZone, StudioMode, TopLeftTab, TopRightTab, WorkspacePreset,
-    },
     root_test_cases::Port,
+    studio_dock::{BottomLeftTab, FocusZone, StudioMode, TopLeftTab, TopRightTab, WorkspacePreset},
     theme::{self, ThemeKind},
 };
 use eframe::egui::{self, Event, Key, Modifiers, Pos2, RawInput, Rect, Vec2};
@@ -52,8 +50,8 @@ fn sample_asset() -> Arc<Asset> {
     );
     Arc::new(Asset {
         source_object: None,
-        id: "asset-fc-1".into(),
-        creator: "filmcraft-test".into(),
+        id: "asset-nw-1".into(),
+        creator: "studio-test".into(),
         display_name: "hero-clip.mp4".into(),
         identity: FileIdentity {
             path: "/media/hero-clip.mp4".into(),
@@ -74,7 +72,7 @@ fn sample_asset() -> Arc<Asset> {
             container_duration: None,
             global_tags: BTreeMap::new(),
             chapters: json!([]),
-            verification_scope: "FilmCraft UI fixture".into(),
+            verification_scope: "Studio UI fixture".into(),
         },
     })
 }
@@ -82,12 +80,12 @@ fn sample_asset() -> Arc<Asset> {
 fn new_app() -> (egui::Context, WizApp) {
     let ctx = egui::Context::default();
     let port = Arc::new(Port::default());
-    let app = WizApp::with_context(&ctx, port, "filmcraft-test".into());
+    let app = WizApp::with_context(&ctx, port, "studio-test".into());
     (ctx, app)
 }
 
 #[test]
-fn default_startup_opens_filmcraft_editor_and_renders_all_nine_workspaces() {
+fn default_startup_opens_studio_editor_and_renders_all_nine_workspaces() {
     let (ctx, mut app) = new_app();
     assert_eq!(app.studio_mode, StudioMode::Edit);
     assert_eq!(app.theme_kind, ThemeKind::Medium);
@@ -101,7 +99,7 @@ fn default_startup_opens_filmcraft_editor_and_renders_all_nine_workspaces() {
 }
 
 #[test]
-fn shift_number_shortcuts_focus_filmcraft_panels() {
+fn shift_number_shortcuts_focus_studio_panels() {
     let (ctx, mut app) = new_app();
     let cases = [
         (Key::Num1, FocusZone::BottomLeft),
@@ -162,7 +160,7 @@ fn command_palette_quick_export_about_and_export_studio_render() {
     app.about_open = false;
     app.studio_mode = StudioMode::Export;
     app.asset_detail = Some(sample_asset());
-    app.selected = Some("asset-fc-1".into());
+    app.selected = Some("asset-nw-1".into());
     run_frame(&ctx, 1280.0, 800.0, vec![], &mut app);
 }
 
@@ -187,10 +185,10 @@ fn theme_sweep_animates_across_dark_medium_light_and_stops_on_reduced_motion() {
 }
 
 #[test]
-fn filmcraft_panel_tabs_and_gpu_panel_render_without_overflow_at_narrow_width() {
+fn studio_panel_tabs_and_gpu_panel_render_without_overflow_at_narrow_width() {
     let (ctx, mut app) = new_app();
     app.asset_detail = Some(sample_asset());
-    app.selected = Some("asset-fc-1".into());
+    app.selected = Some("asset-nw-1".into());
 
     for tl in [
         TopLeftTab::Source,

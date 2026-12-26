@@ -8,7 +8,7 @@
 
 ## Visual system and typography
 
-Inspired by FilmCraft and EffectCraft editing layouts, the Studio shell (`crates/nw-ui/src/theme.rs`) ships three selectable themes from the top-right theme selector:
+Inspired by studio and compositor editing layouts, the Studio shell (`crates/nw-ui/src/theme.rs`) ships three selectable themes from the top-right theme selector:
 
 - **Dark** (default): deep slate canvas (`#0B0E14`), panel `#141922`, card `#19202C`.
 - **Medium**: neutral studio gray canvas (`#1C2026`), panel `#272C35`, card `#2E3440`.
@@ -86,7 +86,7 @@ Jobs only execute after you approve the reviewed plan. Identical plans executed 
 
 ## Keyboard shortcuts
 
-See [Keyboard shortcuts](shortcuts.md) for the exact FilmCraft Default bindings, scopes, and browser-reserved alternatives.
+See [Keyboard shortcuts](shortcuts.md) for the exact studio Default bindings, scopes, and browser-reserved alternatives.
 
 ## Related docs
 

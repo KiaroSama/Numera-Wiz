@@ -1,9 +1,8 @@
-//! FilmCraft-faithful timeline canvas with vector tool icons, Alt-aware zoom,
+//! Numera Wiz timeline canvas with vector tool icons, Alt-aware zoom,
 //! smooth CTI playhead scrubbing, 2D pan/zoom input handling, and stereo dB meters.
 use super::{
-    WizApp,
-    filmcraft_dock::{FocusZone, TimelineTool},
-    icons,
+    WizApp, icons,
+    studio_dock::{FocusZone, TimelineTool},
     theme::{self, Tokens},
 };
 use eframe::egui::{
@@ -68,7 +67,7 @@ impl WizApp {
         let ctrl_held = ui.ctx().input(|i| i.modifiers.ctrl || i.modifiers.command);
         let shift_held = ui.ctx().input(|i| i.modifiers.shift);
 
-        let seq_scroll_id = egui::Id::unique("fc-timeline-scroll-x");
+        let seq_scroll_id = egui::Id::unique("nw-timeline-scroll-x");
         let mut scroll_x: f32 = ui.ctx().data(|d| d.get_temp(seq_scroll_id)).unwrap_or(0.0);
 
         // Timeline top control bar.
@@ -153,7 +152,7 @@ impl WizApp {
         let meter_w = 42.0;
         let main_w = (body_rect.width() - tool_w - meter_w - 6.0).max(160.0);
 
-        // Vertical FilmCraft Vector Tool Strip.
+        // Vertical Numera Wiz Vector Tool Strip.
         let tool_rect = Rect::from_min_size(body_rect.min, Vec2::new(tool_w, body_rect.height()));
         let mut tool_ui = ui.new_child(egui::UiBuilder::new().max_rect(tool_rect));
         egui::Frame::NONE
@@ -162,7 +161,7 @@ impl WizApp {
             .inner_margin(Margin::same(3))
             .show(&mut tool_ui, |ui| {
                 egui::ScrollArea::vertical()
-                    .id_salt("fc-tool-strip-scroll")
+                    .id_salt("nw-tool-strip-scroll")
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
                         ui.spacing_mut().item_spacing = Vec2::new(0.0, 2.0);
@@ -170,6 +169,7 @@ impl WizApp {
                             let active = self.dock.tool == tool;
                             let btn_size = Vec2::new(30.0, 25.0);
                             let (rect, resp) = ui.allocate_exact_size(btn_size, Sense::click());
+                            let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
                             let bg = if active {
                                 t.accent
                             } else if resp.hovered() {
@@ -215,7 +215,8 @@ impl WizApp {
         );
         let tr_ui = ui.new_child(egui::UiBuilder::new().max_rect(tracks_rect));
         let header_w = 104.0;
-        let ruler_h = 26.0;
+        let ruler_h = 40.0;
+        let scrub_band_h = 16.0;
         let content_left = tracks_rect.min.x + header_w;
         let content_w = (tracks_rect.width() - header_w).max(40.0);
         let px_per_sec = (48.0 * self.dock.timeline_zoom).max(8.0);
@@ -223,7 +224,7 @@ impl WizApp {
         let p = tr_ui.painter();
         p.rect_filled(tracks_rect, CornerRadius::ZERO, t.field_bg);
 
-        // Ruler background.
+        // Ruler background (top band reserved for CTI cap; bottom band for ticks & labels).
         let ruler_rect = Rect::from_min_size(
             pos2(content_left, tracks_rect.min.y),
             Vec2::new(content_w, ruler_h),
@@ -235,6 +236,13 @@ impl WizApp {
         );
         p.line_segment(
             [
+                pos2(content_left, tracks_rect.min.y + scrub_band_h),
+                pos2(tracks_rect.max.x, tracks_rect.min.y + scrub_band_h),
+            ],
+            Stroke::new(1.0, t.border_subtle),
+        );
+        p.line_segment(
+            [
                 pos2(tracks_rect.min.x, tracks_rect.min.y + ruler_h),
                 pos2(tracks_rect.max.x, tracks_rect.min.y + ruler_h),
             ],
@@ -243,31 +251,32 @@ impl WizApp {
 
         let first_sec = (scroll_x / px_per_sec).floor().max(0.0) as i64;
         let max_vis_sec = ((scroll_x + content_w) / px_per_sec).ceil() as i64 + 1;
-        let step_sec = if px_per_sec < 18.0 {
-            5
-        } else if px_per_sec < 32.0 {
-            2
-        } else {
-            1
-        };
+        // Adaptive stride guarantees >= 88px spacing so timecode labels never collide.
+        let min_label_px = 88.0_f32;
+        let step_sec = [1_i64, 2, 5, 10, 15, 30, 60]
+            .into_iter()
+            .find(|&s| (s as f32) * px_per_sec >= min_label_px)
+            .unwrap_or(60);
         let mut sec = (first_sec / step_sec) * step_sec;
         while sec <= max_vis_sec {
             let x = content_left + (sec as f32) * px_per_sec - scroll_x;
             if x >= content_left - 2.0 && x <= tracks_rect.max.x - 2.0 {
                 p.line_segment(
                     [
-                        pos2(x, tracks_rect.min.y + 14.0),
+                        pos2(x, tracks_rect.min.y + scrub_band_h + 14.0),
                         pos2(x, tracks_rect.min.y + ruler_h),
                     ],
                     Stroke::new(1.0, t.control_edge),
                 );
-                p.text(
-                    pos2(x + 4.0, tracks_rect.min.y + 10.0),
-                    egui::Align2::LEFT_CENTER,
-                    format!("{:02}:{:02}", sec / 60, sec % 60),
-                    FontId::new(10.0, FontFamily::Monospace),
-                    t.text_dim,
-                );
+                if x + 46.0 <= tracks_rect.max.x {
+                    p.text(
+                        pos2(x + 4.0, tracks_rect.min.y + scrub_band_h + 10.0),
+                        egui::Align2::LEFT_CENTER,
+                        format!("{:02}:{:02}", sec / 60, sec % 60),
+                        FontId::new(10.5, FontFamily::Monospace),
+                        t.text_dim,
+                    );
+                }
             }
             sec += step_sec;
         }
@@ -371,7 +380,7 @@ impl WizApp {
         // Separate Ruler CTI Scrub (stable egui::Id::new — fixes drag jitter bug!).
         let ruler_resp = ui.interact(
             ruler_rect,
-            egui::Id::unique("fc-timeline-ruler-scrub"),
+            egui::Id::unique("nw-timeline-ruler-scrub"),
             Sense::click_and_drag(),
         );
         if (ruler_resp.clicked() || ruler_resp.dragged())
@@ -391,7 +400,7 @@ impl WizApp {
         );
         let body_resp = ui.interact(
             lanes_area,
-            egui::Id::unique("fc-timeline-body-interact"),
+            egui::Id::unique("nw-timeline-body-interact"),
             Sense::click_and_drag(),
         );
         if self.dock.tool == TimelineTool::Zoom {
@@ -473,24 +482,24 @@ impl WizApp {
                 .request_repaint_after(std::time::Duration::from_millis(33));
         }
 
-        // CTI Playhead line + FilmCraft pentagon cap.
+        // CTI Playhead line + cap inside dedicated upper scrub band (never covers 00:00!).
         let ph_x = content_left + (self.dock.playhead_frame as f32 / 30.0) * px_per_sec - scroll_x;
         if ph_x >= content_left - 8.0 && ph_x <= tracks_rect.max.x + 8.0 {
             let clamped = ph_x.clamp(content_left, tracks_rect.max.x - 1.0);
             let fp = ui.painter();
             fp.line_segment(
                 [
-                    pos2(clamped, tracks_rect.min.y + 12.0),
+                    pos2(clamped, tracks_rect.min.y + 14.0),
                     pos2(clamped, tracks_rect.max.y),
                 ],
                 Stroke::new(1.75, t.accent_hover),
             );
             let cap = vec![
-                pos2(clamped - 6.0, tracks_rect.min.y + 2.0),
-                pos2(clamped + 6.0, tracks_rect.min.y + 2.0),
-                pos2(clamped + 6.0, tracks_rect.min.y + 11.0),
-                pos2(clamped, tracks_rect.min.y + 17.0),
-                pos2(clamped - 6.0, tracks_rect.min.y + 11.0),
+                pos2(clamped - 6.0, tracks_rect.min.y + 1.0),
+                pos2(clamped + 6.0, tracks_rect.min.y + 1.0),
+                pos2(clamped + 6.0, tracks_rect.min.y + 9.0),
+                pos2(clamped, tracks_rect.min.y + 15.0),
+                pos2(clamped - 6.0, tracks_rect.min.y + 9.0),
             ];
             fp.add(egui::Shape::convex_polygon(
                 cap,

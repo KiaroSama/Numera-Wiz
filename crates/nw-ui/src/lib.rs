@@ -14,8 +14,6 @@ mod cover_add;
 mod cover_extract;
 mod donate_dialog;
 mod export_studio;
-mod filmcraft_dock;
-mod filmcraft_panels;
 mod folders;
 mod icons;
 mod job_controls;
@@ -23,6 +21,7 @@ mod jobs;
 mod media_catalog;
 mod media_join;
 mod menu_bar;
+mod monitor_guides;
 #[cfg(not(target_arch = "wasm32"))]
 mod native_picture;
 #[cfg(not(target_arch = "wasm32"))]
@@ -42,9 +41,14 @@ mod reference;
 mod requests;
 mod responses;
 mod scenes;
+mod shortcuts_input;
+mod studio_dock;
+mod studio_panels;
 mod studio_shell;
+mod studio_tools_panel;
 mod subtitle_burn;
 mod theme;
+mod theme_palettes;
 mod theme_sweep;
 mod timeline_canvas;
 mod track_append;
@@ -259,8 +263,11 @@ pub struct WizApp {
     titlebar_sync_pending: bool,
     last_viewport_dark: Option<bool>,
     titlebar_cb: Option<TitlebarCallback>,
-    studio_mode: filmcraft_dock::StudioMode,
-    dock: filmcraft_dock::FilmCraftDockState,
+    studio_mode: studio_dock::StudioMode,
+    dock: studio_dock::StudioDockState,
+    guides: monitor_guides::MonitorGuidesState,
+    donor_tools: studio_tools_panel::DonorToolsUi,
+    ffmpeg_status_text: String,
     palette: command_palette::CommandPaletteState,
     quick_export: quick_export::QuickExportState,
     about_open: bool,
@@ -317,8 +324,11 @@ impl WizApp {
             titlebar_sync_pending: false,
             last_viewport_dark: None,
             titlebar_cb: None,
-            studio_mode: filmcraft_dock::StudioMode::Edit,
-            dock: filmcraft_dock::FilmCraftDockState::default(),
+            studio_mode: studio_dock::StudioMode::Edit,
+            dock: studio_dock::StudioDockState::default(),
+            guides: monitor_guides::MonitorGuidesState::default(),
+            donor_tools: studio_tools_panel::DonorToolsUi::default(),
+            ffmpeg_status_text: "Not checked yet".into(),
             palette: command_palette::CommandPaletteState::default(),
             quick_export: quick_export::QuickExportState::default(),
             about_open: false,
@@ -467,10 +477,13 @@ mod avc_cleanup_coverage_tests;
 mod batches_tools_coverage_tests;
 
 #[cfg(test)]
-mod filmcraft_ui_tests;
+mod studio_dock_tests;
 
 #[cfg(test)]
 mod v12_ui_tests;
+
+#[cfg(test)]
+mod v13_ui_tests;
 
 #[cfg(test)]
 mod tests {

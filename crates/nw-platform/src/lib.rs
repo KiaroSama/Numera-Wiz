@@ -45,6 +45,8 @@ pub mod file_times;
 pub mod publication;
 
 pub mod download;
+pub mod ffmpeg_discovery;
+pub mod storage_paths;
 
 pub mod generation_restoration;
 pub mod project_lease;

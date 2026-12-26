@@ -2,11 +2,13 @@
 
 use super::{
     Action, WizApp,
-    filmcraft_dock::{StudioMode, WorkspacePreset},
+    icons::{self, ChromeIcon},
+    studio_dock::{StudioMode, WorkspacePreset},
     theme::{self, ThemeKind, Tokens, Tone},
 };
 use eframe::egui::{
-    self, Color32, CornerRadius, FontFamily, FontId, Role, Sense, Stroke, Vec2, WidgetInfo,
+    self, Color32, CornerRadius, CursorIcon, FontFamily, FontId, Role, Sense, Stroke, Vec2,
+    WidgetInfo,
 };
 use serde_json::json;
 
@@ -14,6 +16,7 @@ use serde_json::json;
 pub(super) enum MediaToolTab {
     #[default]
     StreamCleanup,
+    QuickTools,
     ProbeAndReports,
     CutAndJoin,
     Audio,
@@ -23,8 +26,9 @@ pub(super) enum MediaToolTab {
 }
 
 impl MediaToolTab {
-    pub(super) const ALL: [Self; 7] = [
+    pub(super) const ALL: [Self; 8] = [
         Self::StreamCleanup,
+        Self::QuickTools,
         Self::ProbeAndReports,
         Self::CutAndJoin,
         Self::Audio,
@@ -36,6 +40,7 @@ impl MediaToolTab {
     pub(super) fn title(self) -> &'static str {
         match self {
             Self::StreamCleanup => "Stream Cleanup",
+            Self::QuickTools => "Quick Tools",
             Self::ProbeAndReports => "Probe & Reports",
             Self::CutAndJoin => "Cut & Join",
             Self::Audio => "Audio & Loudness",
@@ -47,7 +52,8 @@ impl MediaToolTab {
 
     pub(super) fn summary(self) -> &'static str {
         match self {
-            Self::StreamCleanup => "MuxCls rules, tags, dispositions & chapters",
+            Self::StreamCleanup => "Track rules, tags, dispositions & chapters",
+            Self::QuickTools => "GIF/Boomerang, PiP/Grid, Split, Look & Smart Remux",
             Self::ProbeAndReports => "Inventory, ALE, metrics & stream checks",
             Self::CutAndJoin => "Packet cut, join & track append",
             Self::Audio => "Volume, LUFS loudness & audio edits",
@@ -59,7 +65,10 @@ impl MediaToolTab {
 
     #[cfg(test)]
     pub(super) fn requires_asset(self) -> bool {
-        !matches!(self, Self::System | Self::ProbeAndReports)
+        !matches!(
+            self,
+            Self::System | Self::ProbeAndReports | Self::QuickTools
+        )
     }
 }
 
@@ -172,118 +181,158 @@ impl WizApp {
             .frame(theme::toolbar_frame(t))
             .show(ui, |ui| {
                 ui.horizontal_centered(|ui| {
-                    if self.command_workspace.open {
-                        theme::nav_pill(ui, t, true, false, "Commands");
-                        if theme::nav_pill(ui, t, false, self.can_close_commands(), "Return") {
+                    let switch_ok = self.workspace_switch_allowed();
+                    let cmd_open = self.command_workspace.open;
+                    let import_active = !cmd_open
+                        && self.studio_mode == StudioMode::ImportTools
+                        && !self.projects.active
+                        && !self.effects_ui.open;
+                    let edit_active = !cmd_open
+                        && self.studio_mode == StudioMode::Edit
+                        && !self.effects_ui.open;
+                    let export_active = !cmd_open
+                        && self.studio_mode == StudioMode::Export
+                        && !self.projects.active
+                        && !self.effects_ui.open;
+                    let effects_active = !cmd_open && self.effects_ui.open;
+
+                    if theme::nav_pill(
+                        ui,
+                        t,
+                        import_active,
+                        switch_ok || import_active || cmd_open,
+                        "Import & Tools",
+                    ) {
+                        if cmd_open && self.can_close_commands() {
                             self.close_commands(ui.ctx());
                         }
-                    } else {
-                        let switch_ok = self.workspace_switch_allowed();
-                        let import_active = self.studio_mode == StudioMode::ImportTools
-                            && !self.projects.active
-                            && !self.effects_ui.open;
-                        let edit_active =
-                            self.studio_mode == StudioMode::Edit && !self.effects_ui.open;
-                        let export_active = self.studio_mode == StudioMode::Export
-                            && !self.projects.active
-                            && !self.effects_ui.open;
-                        if theme::nav_pill(
-                            ui,
-                            t,
-                            import_active,
-                            switch_ok || import_active,
-                            "Import & Tools",
-                        ) {
-                            if self.projects.active && self.request_idle() {
-                                self.leave_projects(ui.ctx());
+                        if self.projects.active && self.request_idle() {
+                            self.leave_projects(ui.ctx());
+                        }
+                        self.studio_mode = StudioMode::ImportTools;
+                        self.effects_ui.open = false;
+                    }
+                    if theme::nav_pill(
+                        ui,
+                        t,
+                        edit_active,
+                        switch_ok || edit_active || cmd_open,
+                        "Edit",
+                    ) {
+                        if cmd_open && self.can_close_commands() {
+                            self.close_commands(ui.ctx());
+                        }
+                        self.open_edit_mode(ui.ctx());
+                    }
+                    if theme::nav_pill(
+                        ui,
+                        t,
+                        export_active,
+                        switch_ok || export_active || cmd_open,
+                        "Export",
+                    ) {
+                        if cmd_open && self.can_close_commands() {
+                            self.close_commands(ui.ctx());
+                        }
+                        if self.projects.active && self.request_idle() {
+                            self.leave_projects(ui.ctx());
+                        }
+                        self.studio_mode = StudioMode::Export;
+                        self.effects_ui.open = false;
+                    }
+                    if theme::nav_pill(
+                        ui,
+                        t,
+                        effects_active,
+                        switch_ok || effects_active || cmd_open,
+                        "Effects",
+                    ) {
+                        if cmd_open && self.can_close_commands() {
+                            self.close_commands(ui.ctx());
+                        }
+                        self.effects_ui.open = true;
+                        self.projects.active = false;
+                    }
+                    if theme::nav_pill(ui, t, cmd_open, switch_ok || cmd_open, "Commands") {
+                        if cmd_open {
+                            if self.can_close_commands() {
+                                self.close_commands(ui.ctx());
                             }
-                            self.studio_mode = StudioMode::ImportTools;
-                            self.effects_ui.open = false;
-                        }
-                        if theme::nav_pill(ui, t, edit_active, switch_ok || edit_active, "Edit") {
-                            self.open_edit_mode(ui.ctx());
-                        }
-                        if theme::nav_pill(
-                            ui,
-                            t,
-                            export_active,
-                            switch_ok || export_active,
-                            "Export",
-                        ) {
-                            if self.projects.active && self.request_idle() {
-                                self.leave_projects(ui.ctx());
-                            }
-                            self.studio_mode = StudioMode::Export;
-                            self.effects_ui.open = false;
-                        }
-                        if theme::nav_pill(
-                            ui,
-                            t,
-                            self.effects_ui.open,
-                            switch_ok || self.effects_ui.open,
-                            "Effects",
-                        ) {
-                            self.effects_ui.open = true;
-                            self.projects.active = false;
-                        }
-                        if theme::nav_pill(ui, t, false, switch_ok, "Commands") {
+                        } else {
                             self.open_commands(ui.ctx());
                         }
                     }
 
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let full = ui
-                            .small_button("Full")
-                            .on_hover_text("Toggle fullscreen (F11)");
-                        full.widget_info(|| {
-                            WidgetInfo::labeled(Role::Button, true, "Toggle fullscreen")
-                        });
-                        if full.clicked() {
-                            let fs = ui.ctx().input(|i| i.viewport().fullscreen.unwrap_or(false));
-                            ui.ctx()
-                                .send_viewport_cmd(egui::ViewportCommand::Fullscreen(!fs));
-                        }
-                        let search = ui
-                            .small_button("Ctrl+K")
-                            .on_hover_text("Command Palette (559 commands, 481 effects)");
-                        search.widget_info(|| {
-                            WidgetInfo::labeled(Role::Button, true, "Command Palette")
-                        });
-                        if search.clicked() {
-                            self.palette.open_palette();
-                        }
-                        let qe = ui
-                            .small_button("Quick Export")
-                            .on_hover_text("GPU export presets");
-                        qe.widget_info(|| WidgetInfo::labeled(Role::Button, true, "Quick Export"));
-                        if qe.clicked() {
-                            self.quick_export.open = !self.quick_export.open;
-                        }
-                        let prefs_btn = ui
-                            .small_button("Preferences")
-                            .on_hover_text("Studio Preferences — themes, palettes, font size, formats (Ctrl+,)");
-                        prefs_btn.widget_info(|| WidgetInfo::labeled(Role::Button, true, "Preferences"));
-                        if prefs_btn.clicked() {
-                            self.prefs_open = !self.prefs_open;
-                        }
-                        let theme_label = if self.prefs.palette.is_dark() {
-                            "Light"
-                        } else {
-                            "Dark"
+                        let cmd_count = nw_domain::commands::active_registry().len();
+                        let fx_count = nw_domain::effect_catalog::counts().total;
+
+                        let chrome_btn = |ui: &mut egui::Ui, icon: ChromeIcon, label: &str, tip: &str| {
+                            let (rect, resp) = ui.allocate_exact_size(Vec2::splat(28.0), Sense::click());
+                            let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
+                            let bg = if resp.hovered() {
+                                t.row_selected
+                            } else {
+                                Color32::TRANSPARENT
+                            };
+                            ui.painter().rect(
+                                rect,
+                                CornerRadius::same(t.radius_sm),
+                                bg,
+                                if resp.hovered() {
+                                    Stroke::new(1.0, t.border)
+                                } else {
+                                    Stroke::NONE
+                                },
+                                egui::StrokeKind::Inside,
+                            );
+                            icons::paint_chrome_icon(ui.painter(), rect, icon, t.text);
+                            resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, label));
+                            resp.on_hover_text(tip)
                         };
-                        let theme_btn = ui.small_button(theme_label).on_hover_text(
-                            "Switch between dark and light palette (right-click for all 6 palettes)",
+
+                        if chrome_btn(
+                            ui,
+                            ChromeIcon::Help,
+                            "Help",
+                            "About, Donate & GitHub repository",
+                        )
+                        .clicked()
+                        {
+                            self.close_transient_overlays();
+                            self.about_open = true;
+                        }
+                        if chrome_btn(
+                            ui,
+                            ChromeIcon::Gear,
+                            "Preferences",
+                            "Studio Preferences — palettes, brightness, font size, storage, FFmpeg (Ctrl+,)",
+                        )
+                        .clicked()
+                        {
+                            let next = !self.prefs_open;
+                            self.close_transient_overlays();
+                            self.prefs_open = next;
+                        }
+                        let theme_icon = if self.prefs.palette.is_dark() {
+                            ChromeIcon::Sun
+                        } else {
+                            ChromeIcon::Moon
+                        };
+                        let theme_resp = chrome_btn(
+                            ui,
+                            theme_icon,
+                            "Toggle theme",
+                            "Switch Dark / Light (right-click for all 14 palettes)",
                         );
-                        theme_btn.widget_info(|| {
-                            WidgetInfo::labeled(Role::Button, true, "Toggle theme")
-                        });
-                        if theme_btn.clicked() {
+                        if theme_resp.clicked() {
                             self.toggle_theme(ui.ctx());
                         }
-                        theme_btn.context_menu(|ui| {
+                        theme_resp.context_menu(|ui| {
                             for p in nw_domain::preferences::StudioPalette::ALL {
                                 if ui
                                     .selectable_label(self.prefs.palette == p, p.label())
+                                    .on_hover_cursor(CursorIcon::PointingHand)
                                     .clicked()
                                 {
                                     self.prefs.palette = p;
@@ -292,18 +341,48 @@ impl WizApp {
                                 }
                             }
                             ui.separator();
-                            if ui.button("More Preferences…").clicked() {
+                            if ui
+                                .button("More Preferences…")
+                                .on_hover_cursor(CursorIcon::PointingHand)
+                                .clicked()
+                            {
+                                self.close_transient_overlays();
                                 self.prefs_open = true;
                                 ui.close();
                             }
                         });
+
+                        let qe = ui
+                            .small_button("Quick Export")
+                            .on_hover_cursor(CursorIcon::PointingHand)
+                            .on_hover_text("GPU export presets");
+                        qe.widget_info(|| WidgetInfo::labeled(Role::Button, true, "Quick Export"));
+                        if qe.clicked() {
+                            let next = !self.quick_export.open;
+                            self.close_transient_overlays();
+                            self.quick_export.open = next;
+                        }
+                        let search = ui
+                            .small_button("Ctrl+K")
+                            .on_hover_cursor(CursorIcon::PointingHand)
+                            .on_hover_text(format!(
+                                "Command Palette ({cmd_count} commands, {fx_count} effects)"
+                            ));
+                        search.widget_info(|| {
+                            WidgetInfo::labeled(Role::Button, true, "Command Palette")
+                        });
+                        if search.clicked() {
+                            self.close_transient_overlays();
+                            self.palette.open_palette();
+                        }
                         egui::ComboBox::from_id_salt("header-workspace-switcher")
-                            .width(126.0)
+                            .width(134.0)
                             .selected_text(self.dock.workspace.label())
                             .show_ui(ui, |ui| {
                                 for ws in WorkspacePreset::ALL {
                                     if ui
                                         .selectable_label(self.dock.workspace == ws, ws.label())
+                                        .on_hover_cursor(CursorIcon::PointingHand)
                                         .clicked()
                                     {
                                         self.apply_workspace(ws, ui.ctx());
@@ -311,7 +390,8 @@ impl WizApp {
                                 }
                             })
                             .response
-                            .on_hover_text("Switch FilmCraft workspace layout");
+                            .on_hover_cursor(CursorIcon::PointingHand)
+                            .on_hover_text("Switch Numera Wiz workspace layout");
                     });
                 });
             });
@@ -322,7 +402,7 @@ impl WizApp {
         let dt = ui.ctx().input(|i| i.predicted_dt).max(0.0001);
         let frame_ms = dt * 1000.0;
         let fps = (1.0 / dt).clamp(1.0, 240.0);
-        egui::Panel::bottom("filmcraft-status-bar")
+        egui::Panel::bottom("nw-status-bar")
             .exact_size(t.status_h)
             .frame(theme::status_bar_frame(t))
             .show(ui, |ui| {
@@ -345,9 +425,7 @@ impl WizApp {
                             egui::RichText::new(format!(
                                 "{} · {} · {}",
                                 self.dock.workspace.label(),
-                                super::filmcraft_dock::FilmCraftDockState::focus_label(
-                                    self.dock.focused
-                                ),
+                                super::studio_dock::StudioDockState::focus_label(self.dock.focused),
                                 self.status
                             ))
                             .size((t.font_size - 2.0).max(11.0))

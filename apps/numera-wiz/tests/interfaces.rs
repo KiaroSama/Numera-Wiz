@@ -148,6 +148,7 @@ fn cli_stdout_is_canonical_json_and_index_zero_survives() {
     assert!(!setup_root.exists());
     let _logs = retain_owner_logs(data.path(), "cli");
     let output = Command::new(env!("CARGO_BIN_EXE_Numera-Wiz"))
+        .env("NW_NO_SYSTEM_FFMPEG", "1")
         .arg("--data-dir")
         .arg(data.path())
         .args(["request", "--file"])
@@ -172,6 +173,7 @@ fn cli_stdout_is_canonical_json_and_index_zero_survives() {
     );
     assert!(String::from_utf8_lossy(&output.stderr).contains("[INFO]"));
     let doctor = Command::new(env!("CARGO_BIN_EXE_Numera-Wiz"))
+        .env("NW_NO_SYSTEM_FFMPEG", "1")
         .arg("--data-dir")
         .arg(data.path())
         .arg("doctor")

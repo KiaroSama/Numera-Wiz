@@ -1,4 +1,4 @@
-//! Verified FilmCraft keyboard defaults and browser alternatives.
+//! Verified Studio keyboard defaults and browser alternatives.
 const fn chord(key: Key, command: bool, alt: bool, shift: bool) -> Chord {
     Chord {
         key,
@@ -27,7 +27,7 @@ const fn binding(
 
 use super::{Action::*, Key::*, Scope::*, *};
 
-// FilmCraft Default from the pinned command and shortcut tables, with browser
+// Studio Default from the pinned command and shortcut tables, with browser
 // alternatives where documented.
 pub const DEFAULTS: &[DefaultBinding] = &[
     binding(

@@ -148,13 +148,23 @@ impl Engine {
                 return Err(invalid_still_probe());
             };
             let details = &probe.stream_details[&stream.index];
-            if !result.stderr_tail.is_empty()
+            let is_tiff = input.demuxer == "tiff_pipe";
+            let packets_ok = if is_tiff {
+                details["nb_read_packets"]
+                    .as_str()
+                    .and_then(|s| s.parse::<u64>().ok())
+                    .is_some_and(|n| n >= 1)
+            } else {
+                details["nb_read_packets"] == "1"
+            };
+            let stderr_ok = result.stderr_tail.is_empty() || is_tiff;
+            if !stderr_ok
                 || probe.format != input.demuxer
                 || stream.index != 0
                 || stream.kind != StreamKind::Video
                 || stream.codec != codec
                 || stream.attached_picture()
-                || details["nb_read_packets"] != "1"
+                || !packets_ok
                 || details["nb_read_frames"] != "1"
                 || details["width"].as_u64().unwrap_or(0) == 0
                 || details["height"].as_u64().unwrap_or(0) == 0

@@ -595,13 +595,13 @@ captured track. Left and Right step one frame, or five with Shift.
 Shift+Home and Shift+End seek to the selected clips' first and final frames.
 Apply a smaller range if the viewport has another page. The new position
 appears in **Timeline frame** and the status bar. Choose **Decode timeline
-frame** to display that frame. [FilmCraft Default bindings](https://github.com/storytold/filmcraft/blob/d643a886650bfbf16f24762274054575aa1e8f20/crates/engine/src/shortcut_presets.rs#L158)
+frame** to display that frame. [studio Default bindings](https://github.com/storytold/studio/blob/d643a886650bfbf16f24762274054575aa1e8f20/crates/engine/src/shortcut_presets.rs#L158)
 
 Shift+Semicolon seeks the next gap in the whole sequence. Ctrl/Command+Shift+Semicolon
 seeks the previous one. [Gap navigation](GUI.md#timeline-gap-navigation) has buttons
 for both directions and for the selected track. Use the buttons if the browser or
 operating system uses the key combination.
-[FilmCraft sequence gap bindings](https://github.com/storytold/filmcraft/blob/d643a886650bfbf16f24762274054575aa1e8f20/crates/engine/src/sequence_tools.rs#L78-L91)
+[studio sequence gap bindings](https://github.com/storytold/studio/blob/d643a886650bfbf16f24762274054575aa1e8f20/crates/engine/src/sequence_tools.rs#L78-L91)
 
 `D` selects the clip under the exact time shown in **Timeline frame**.
 Use **Add Edit** or Command/Ctrl+K to split the selected clips that cross
@@ -996,21 +996,21 @@ contrast scales each channel about 127.5. Contrast ranges from 0 to 40000,
 with 10000 preserving the difference from the midpoint. Each step rounds
 half up and clamps to the 8-bit range. Effects apply in the displayed order,
 so changing the order can change the picture. The reference contracts are
-[FilmCraft Brightness & Contrast](https://github.com/storytold/filmcraft/blob/d643a886650bfbf16f24762274054575aa1e8f20/crates/project/src/effect.rs#L344)
-and [EffectCraft Brightness & Contrast](https://github.com/storytold/effectcraft/blob/9db7f3b21700fd821f215782ed1c82afe077880f/crates/effects/src/color_fx.rs#L907).
+[studio Brightness & Contrast](https://github.com/storytold/studio/blob/d643a886650bfbf16f24762274054575aa1e8f20/crates/project/src/effect.rs#L344)
+and [compositor Brightness & Contrast](https://github.com/storytold/compositor/blob/9db7f3b21700fd821f215782ed1c82afe077880f/crates/effects/src/color_fx.rs#L907).
 
 **Add horizontal flip** reflects the picture left to right. **Add vertical
 flip** reflects it top to bottom. Both keep the same frame size and timing.
 In a canonical request use `nw.video.geometry.flip_horizontal` or
 `nw.video.geometry.flip_vertical` as the `capability_id`, with `bypass` and
-optional `enable_keys`. [FilmCraft flip definitions](https://github.com/storytold/filmcraft/blob/d643a886650bfbf16f24762274054575aa1e8f20/crates/project/src/effect.rs#L605-L606)
+optional `enable_keys`. [studio flip definitions](https://github.com/storytold/studio/blob/d643a886650bfbf16f24762274054575aa1e8f20/crates/project/src/effect.rs#L605-L606)
 
 Timeline frame observation, program playback, and mixed export use the same
 channel calculation. Choose mixed media export to retain the picture result.
 Cut-only interchange and the original finite render contract reject a selected
 picture effect they cannot carry.
-The channel models were reviewed in [FilmCraft](https://github.com/storytold/filmcraft/blob/d643a886650bfbf16f24762274054575aa1e8f20/crates/project/src/effect.rs#L511),
-[EffectCraft](https://github.com/storytold/effectcraft/blob/9db7f3b21700fd821f215782ed1c82afe077880f/crates/effects/src/channel.rs#L666),
+The channel models were reviewed in [studio](https://github.com/storytold/studio/blob/d643a886650bfbf16f24762274054575aa1e8f20/crates/project/src/effect.rs#L511),
+[compositor](https://github.com/storytold/compositor/blob/9db7f3b21700fd821f215782ed1c82afe077880f/crates/effects/src/channel.rs#L666),
 and the [FFmpeg LUT implementation](https://github.com/FFmpeg/FFmpeg/blob/n9.0.2/libavfilter/vf_lut.c).
 
 ### Black and white
@@ -1028,8 +1028,8 @@ numera-wiz clips add-monochrome --project PROJECT --expected-revision REVISION -
 
 In the canonical request, use `nw.video.color.monochrome` with
 `method: "luminance_matrix"` and `signal_domain: "srgb8"`. The filter
-uses the luminance-matrix variant from the pinned FilmCraft operator.
-[FilmCraft Black & White](https://github.com/storytold/filmcraft/blob/d643a886650bfbf16f24762274054575aa1e8f20/crates/render/src/gpufx.rs#L207)
+uses the luminance-matrix variant from the pinned studio operator.
+[studio Black & White](https://github.com/storytold/studio/blob/d643a886650bfbf16f24762274054575aa1e8f20/crates/render/src/gpufx.rs#L207)
 
 ### Luma range (Extract)
 
@@ -1048,7 +1048,7 @@ Use `nw.video.color.luma_range_visualizer` with `signal_domain: "srgb8"`
 in `effects.add` or `effects.update`. The `settings` object accepts
 `low_luma`, `high_luma`, `softness_basis_points` from 0 to 10000, and
 `invert`. The effect uses the project's admitted sRGB8 picture route.
-[Pinned FilmCraft Extract](https://github.com/storytold/filmcraft/blob/d643a886650bfbf16f24762274054575aa1e8f20/crates/render/src/gpufx.rs#L736-L749)
+[Pinned studio Extract](https://github.com/storytold/studio/blob/d643a886650bfbf16f24762274054575aa1e8f20/crates/render/src/gpufx.rs#L736-L749)
 
 ### Posterize
 
@@ -1064,7 +1064,7 @@ numera-wiz clips add-posterize --project PROJECT --expected-revision REVISION --
 
 In the canonical request, use `nw.video.color.posterize`, set
 `signal_domain` to `rgb8`, and supply an integer `levels`. The CLI and
-Inspector default to seven levels. [Pinned FilmCraft Posterize operator](https://github.com/storytold/filmcraft/blob/d643a886650bfbf16f24762274054575aa1e8f20/crates/render/src/gpufx.rs#L216)
+Inspector default to seven levels. [Pinned studio Posterize operator](https://github.com/storytold/studio/blob/d643a886650bfbf16f24762274054575aa1e8f20/crates/render/src/gpufx.rs#L216)
 
 ### Gamma correction
 
@@ -1082,7 +1082,7 @@ numera-wiz clips add-gamma --project PROJECT --expected-revision REVISION --clip
 
 In the canonical request, use `nw.video.color.gamma`, set `signal_domain`
 to `rgb8`, and supply an integer `exponent_tenths`. The example sets a
-power of 2.0. [Pinned FilmCraft Gamma Correction operator](https://github.com/storytold/filmcraft/blob/d643a886650bfbf16f24762274054575aa1e8f20/crates/render/src/gpufx.rs#L728)
+power of 2.0. [Pinned studio Gamma Correction operator](https://github.com/storytold/studio/blob/d643a886650bfbf16f24762274054575aa1e8f20/crates/render/src/gpufx.rs#L728)
 
 ### Levels
 
@@ -1103,7 +1103,7 @@ numera-wiz clips add-levels --project PROJECT --expected-revision REVISION --cli
 
 In the canonical request, use `nw.video.color.levels`, set `signal_domain`
 to `rgb8`, and supply the four endpoint codes and `gamma_hundredths` in
-`settings`. [Pinned FilmCraft Levels operator](https://github.com/storytold/filmcraft/blob/d643a886650bfbf16f24762274054575aa1e8f20/crates/render/src/gpufx.rs#L732)
+`settings`. [Pinned studio Levels operator](https://github.com/storytold/studio/blob/d643a886650bfbf16f24762274054575aa1e8f20/crates/render/src/gpufx.rs#L732)
 
 ### Two-color tint
 
@@ -1123,7 +1123,7 @@ numera-wiz clips add-tint --project PROJECT --expected-revision REVISION --clip 
 In the canonical request, use `nw.video.color.two_color_tint` with
 `black_rgb`, `white_rgb`, and `amount_basis_points` in `settings`.
 Each endpoint is an array of three integer sRGB codes in red, green, blue
-order. [Pinned FilmCraft Tint operator](https://github.com/storytold/filmcraft/blob/d643a886650bfbf16f24762274054575aa1e8f20/crates/render/src/gpufx.rs#L658)
+order. [Pinned studio Tint operator](https://github.com/storytold/studio/blob/d643a886650bfbf16f24762274054575aa1e8f20/crates/render/src/gpufx.rs#L658)
 
 ### Channel Mix
 
@@ -1145,7 +1145,7 @@ numera-wiz clips add-channel-mix --project PROJECT --expected-revision REVISION 
 
 In the canonical request, use `nw.video.color.channel_matrix`, set
 `signal_domain` to `rgb8`, and supply the `red`, `green`, and `blue` rows
-and `monochrome` in `settings`. [Pinned FilmCraft Channel Mix operator](https://github.com/storytold/filmcraft/blob/d643a886650bfbf16f24762274054575aa1e8f20/crates/render/src/gpufx.rs#L845)
+and `monochrome` in `settings`. [Pinned studio Channel Mix operator](https://github.com/storytold/studio/blob/d643a886650bfbf16f24762274054575aa1e8f20/crates/render/src/gpufx.rs#L845)
 
 ### Position and right-angle rotation
 
@@ -1168,7 +1168,7 @@ In the canonical request, use `nw.video.geometry.transform` with
 `placement.rotation`, `placement.horizontal_basis_points`, and
 `placement.vertical_basis_points`. The angles are `none`, `clockwise_90`,
 `counterclockwise_90`, and `half_turn`. Set `bypass` and optional
-`enable_keys` as for other clip effects. [Pinned FilmCraft transform definition](https://github.com/storytold/filmcraft/blob/d643a886650bfbf16f24762274054575aa1e8f20/crates/project/src/effect.rs#L609)
+`enable_keys` as for other clip effects. [Pinned studio transform definition](https://github.com/storytold/studio/blob/d643a886650bfbf16f24762274054575aa1e8f20/crates/project/src/effect.rs#L609)
 
 ### Crop with a black matte
 
@@ -1186,7 +1186,7 @@ numera-wiz clips add-crop --project PROJECT --expected-revision REVISION --clip 
 
 In the canonical request, use `nw.video.mask.crop` with `margins`, `bypass`,
 and optional `enable_keys` in the same effects stack. This profile retains
-the canvas and uses a hard matte edge. [Pinned FilmCraft crop definition](https://github.com/storytold/filmcraft/blob/d643a886650bfbf16f24762274054575aa1e8f20/crates/project/src/effect.rs#L593)
+the canvas and uses a hard matte edge. [Pinned studio crop definition](https://github.com/storytold/studio/blob/d643a886650bfbf16f24762274054575aa1e8f20/crates/project/src/effect.rs#L593)
 
 ## Dip to black
 
@@ -1211,7 +1211,7 @@ numera-wiz timeline remove-dip-to-black --project PROJECT --expected-revision RE
 
 The canonical commands are `transitions.add_dip_to_black` and
 `transitions.remove_dip_to_black`. The add command returns
-`created.transition_id`. [Pinned FilmCraft transition definition](https://github.com/storytold/filmcraft/blob/d643a886650bfbf16f24762274054575aa1e8f20/crates/project/src/vtransition.rs#L146)
+`created.transition_id`. [Pinned studio transition definition](https://github.com/storytold/studio/blob/d643a886650bfbf16f24762274054575aa1e8f20/crates/project/src/vtransition.rs#L146)
 
 ## Blur a clip
 
@@ -1586,7 +1586,7 @@ Use `assets relink-review --project ID --revision N --source BINDING
 --candidate-asset ASSET` to save the reviewed JSON. Apply it with `assets
 relink --review PATH --project ID --expected-revision N` and the retained
 mutation identity. MCP exposes `assets.relink.review` and `assets.relink`.
-This workflow uses a named, already registered exact candidate. [Pinned FilmCraft relink workflow](https://github.com/storytold/filmcraft/blob/d643a886650bfbf16f24762274054575aa1e8f20/crates/engine/src/relink.rs)
+This workflow uses a named, already registered exact candidate. [Pinned studio relink workflow](https://github.com/storytold/studio/blob/d643a886650bfbf16f24762274054575aa1e8f20/crates/engine/src/relink.rs)
 
 ### Source timing
 
@@ -1942,7 +1942,7 @@ numera-wiz markers update --project PROJECT --sequence SEQUENCE --marker MARKER 
 ```
 
 MCP uses `markers.update` with the same explicit marker and sequence IDs.
-This operation edits markers on the program timeline. [Pinned FilmCraft marker editor](https://github.com/storytold/filmcraft/blob/d643a886650bfbf16f24762274054575aa1e8f20/crates/engine/src/commands.rs#L2464)
+This operation edits markers on the program timeline. [Pinned studio marker editor](https://github.com/storytold/studio/blob/d643a886650bfbf16f24762274054575aa1e8f20/crates/engine/src/commands.rs#L2464)
 
 ## Bounded reads and history
 

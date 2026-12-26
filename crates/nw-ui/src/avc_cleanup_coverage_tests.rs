@@ -148,7 +148,7 @@ fn boot() -> (egui::Context, Arc<Port>, WizApp) {
     ctx.all_styles_mut(|s| s.animation_time = 0.0);
     let port = Arc::new(Port::default());
     let mut app = WizApp::with_context(&ctx, port.clone(), "cov-b2".into());
-    app.studio_mode = super::filmcraft_dock::StudioMode::ImportTools;
+    app.studio_mode = super::studio_dock::StudioMode::ImportTools;
     port.complete(empty_page("assets", "assets.summary.v1"));
     app.receive(&ctx);
     port.complete(empty_page("jobs", "jobs.summary.v1"));
@@ -595,7 +595,7 @@ fn cleanup_chapters_exchange_save_retime_and_rejections() {
     ctx.all_styles_mut(|s| s.animation_time = 0.0);
     let client = Arc::new(DocClient::default());
     let mut app = WizApp::with_context(&ctx, client.clone(), "chap-b2".into());
-    app.studio_mode = super::filmcraft_dock::StudioMode::ImportTools;
+    app.studio_mode = super::studio_dock::StudioMode::ImportTools;
     client.complete(empty_page("assets", "assets.summary.v1"));
     app.receive(&ctx);
     client.complete(empty_page("jobs", "jobs.summary.v1"));

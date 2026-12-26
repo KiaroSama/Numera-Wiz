@@ -328,6 +328,187 @@ impl Service {
                 crate::runtime::bootstrap::save_preferences(&self.root, &updated);
                 value(&updated)?
             }
+            nw_domain::donor_tools::QUICK_PLAN_COMMAND => {
+                let input: nw_domain::donor_tools::QuickPlanInput = commands::parse(params)?;
+                value(&nw_domain::donor_tools::parse_quick_mode(&input.spec)?)?
+            }
+            nw_domain::donor_tools::COMPOSITE_PLAN_COMMAND => {
+                let input: nw_domain::donor_tools::CompositePlanInput = commands::parse(params)?;
+                let graph = nw_domain::donor_tools::build_composite_filter_graph(
+                    &input.mode,
+                    &input.corner,
+                    input.margin_px,
+                    input.scale_ratio,
+                    input.opacity,
+                    input.audio_mix,
+                )?;
+                value(&serde_json::json!({ "mode": input.mode, "filter_complex": graph }))?
+            }
+            nw_domain::donor_tools::SPLIT_PLAN_COMMAND => {
+                let input: nw_domain::donor_tools::SplitPlanInput = commands::parse(params)?;
+                let ranges = nw_domain::donor_tools::split_ranges_from_points(
+                    input.duration_s,
+                    &input.points,
+                );
+                let estimated_bytes = nw_domain::donor_tools::estimate_output_bytes(
+                    input.duration_s,
+                    input.video_kbps,
+                    input.audio_kbps,
+                );
+                value(&serde_json::json!({
+                    "part_count": ranges.len(),
+                    "ranges": ranges,
+                    "estimated_bytes": estimated_bytes,
+                }))?
+            }
+            nw_domain::donor_tools::SMART_NAME_COMMAND => {
+                let input: nw_domain::donor_tools::SmartNameInput = commands::parse(params)?;
+                let suffix = nw_domain::donor_tools::selection_suffix(
+                    &input.audio_mode,
+                    &input.audio_label,
+                    &input.sub_mode,
+                    &input.sub_label,
+                );
+                let stem = nw_domain::donor_tools::sanitize_filename_part(&input.stem, "output");
+                let ext = input.extension.trim().trim_start_matches('.');
+                let filename = if ext.is_empty() {
+                    format!("{stem} {suffix}")
+                } else {
+                    format!("{stem} {suffix}.{ext}")
+                };
+                let folder_safe = if input.input_root.is_empty() || input.output_root.is_empty() {
+                    true
+                } else {
+                    nw_domain::donor_tools::is_safe_output_folder(
+                        &input.input_root,
+                        &input.output_root,
+                    )
+                };
+                value(&serde_json::json!({
+                    "suffix": suffix,
+                    "filename": filename,
+                    "folder_safe": folder_safe,
+                }))?
+            }
+            nw_domain::donor_tools::FFMPEG_STATUS_COMMAND => {
+                let _: nw_domain::donor_tools::FfmpegStatusInput = commands::parse(params)?;
+                let (custom_ff, custom_fp) = {
+                    let prefs = self.preferences.lock().map_err(|_| lock_error())?;
+                    (prefs.ffmpeg_path.clone(), prefs.ffprobe_path.clone())
+                };
+                let found = nw_platform::ffmpeg_discovery::discover(
+                    None,
+                    (!custom_ff.is_empty()).then_some(custom_ff.as_str()),
+                    (!custom_fp.is_empty()).then_some(custom_fp.as_str()),
+                    Some(&self.root),
+                    true,
+                );
+                let version_line = found.as_ref().and_then(|d| {
+                    nw_platform::ffmpeg_discovery::validate_pair(&d.ffmpeg, &d.ffprobe).ok()
+                });
+                value(&serde_json::json!({
+                    "available": found.is_some() && version_line.is_some(),
+                    "ffmpeg": found.as_ref().map(|d| d.ffmpeg.to_string_lossy().into_owned()),
+                    "ffprobe": found.as_ref().map(|d| d.ffprobe.to_string_lossy().into_owned()),
+                    "source": found.as_ref().map(|d| d.source.clone()),
+                    "version": version_line,
+                    "custom_ffmpeg_path": custom_ff,
+                    "custom_ffprobe_path": custom_fp,
+                }))?
+            }
+            nw_domain::donor_tools::FFMPEG_SET_PATH_COMMAND => {
+                let input: nw_domain::donor_tools::FfmpegSetPathInput = commands::parse(params)?;
+                let candidate = std::path::PathBuf::from(input.path.trim());
+                let (ffmpeg, ffprobe) = nw_platform::ffmpeg_discovery::pair_from_path(&candidate)
+                    .ok_or_else(|| {
+                    DomainError::new(
+                        "COMPONENT_UNAVAILABLE",
+                        "Could not find both ffmpeg and ffprobe at that path.",
+                    )
+                })?;
+                let banner = nw_platform::ffmpeg_discovery::validate_pair(&ffmpeg, &ffprobe)?;
+                let updated = {
+                    let mut prefs = self.preferences.lock().map_err(|_| lock_error())?;
+                    prefs.ffmpeg_path = ffmpeg.to_string_lossy().into_owned();
+                    prefs.ffprobe_path = ffprobe.to_string_lossy().into_owned();
+                    prefs.clone()
+                };
+                crate::runtime::bootstrap::save_preferences(&self.root, &updated);
+                value(&serde_json::json!({
+                    "verified": true,
+                    "ffmpeg": updated.ffmpeg_path,
+                    "ffprobe": updated.ffprobe_path,
+                    "version": banner,
+                    "restart_note": "Restart or refresh engine to bind the updated FFmpeg binary.",
+                }))?
+            }
+            nw_domain::donor_tools::STORAGE_GET_COMMAND => {
+                let _: nw_domain::donor_tools::StorageGetInput = commands::parse(params)?;
+                let (cache_custom, temp_custom) = {
+                    let prefs = self.preferences.lock().map_err(|_| lock_error())?;
+                    (prefs.cache_dir.clone(), prefs.temp_dir.clone())
+                };
+                let paths = nw_platform::storage_paths::StoragePaths::from_root(
+                    &self.root,
+                    (!cache_custom.is_empty()).then_some(cache_custom.as_str()),
+                    (!temp_custom.is_empty()).then_some(temp_custom.as_str()),
+                );
+                value(&serde_json::json!({
+                    "data_dir": paths.data_dir.to_string_lossy(),
+                    "cache_dir": paths.cache_dir.to_string_lossy(),
+                    "temp_dir": paths.temp_dir.to_string_lossy(),
+                    "custom_cache_dir": cache_custom,
+                    "custom_temp_dir": temp_custom,
+                }))?
+            }
+            nw_domain::donor_tools::STORAGE_SET_COMMAND => {
+                let input: nw_domain::donor_tools::StorageSetInput = commands::parse(params)?;
+                let mut verified_cache = None;
+                let mut verified_temp = None;
+                if let Some(ref c) = input.cache_dir
+                    && !c.trim().is_empty()
+                {
+                    verified_cache = Some(
+                        nw_platform::storage_paths::StoragePaths::ensure_writable(
+                            std::path::Path::new(c.trim()),
+                        )?
+                        .to_string_lossy()
+                        .into_owned(),
+                    );
+                }
+                if let Some(ref t) = input.temp_dir
+                    && !t.trim().is_empty()
+                {
+                    verified_temp = Some(
+                        nw_platform::storage_paths::StoragePaths::ensure_writable(
+                            std::path::Path::new(t.trim()),
+                        )?
+                        .to_string_lossy()
+                        .into_owned(),
+                    );
+                }
+                let updated = {
+                    let mut prefs = self.preferences.lock().map_err(|_| lock_error())?;
+                    if let Some(c) = verified_cache {
+                        prefs.cache_dir = c;
+                    } else if input.cache_dir.as_deref() == Some("") {
+                        prefs.cache_dir.clear();
+                    }
+                    if let Some(t) = verified_temp {
+                        prefs.temp_dir = t;
+                    } else if input.temp_dir.as_deref() == Some("") {
+                        prefs.temp_dir.clear();
+                    }
+                    prefs.clone()
+                };
+                crate::runtime::bootstrap::save_preferences(&self.root, &updated);
+                value(&serde_json::json!({
+                    "data_dir": self.root.to_string_lossy(),
+                    "cache_dir": updated.cache_dir,
+                    "temp_dir": updated.temp_dir,
+                    "verified": true,
+                }))?
+            }
             nw_domain::effect_catalog::LIST_COMMAND
             | nw_domain::effect_catalog::INSPECT_COMMAND
             | nw_domain::effect_catalog::PLAN_COMMAND

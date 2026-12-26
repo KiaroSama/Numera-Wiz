@@ -2,7 +2,7 @@
 Type=Application
 Name=Numera Wiz
 Comment=Edit and process media locally
-Exec=numera-wiz
+Exec="Numera Wiz"
 Icon=numera-wiz
 Terminal=false
 Categories=AudioVideo;Video;Audio;

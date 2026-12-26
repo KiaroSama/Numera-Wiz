@@ -13,9 +13,9 @@
 [![Latest tag](https://img.shields.io/github/v/tag/KiaroSama/Numera-Wiz?sort=semver&style=flat-square&color=ea580c&label=tag)](https://github.com/KiaroSama/Numera-Wiz/tags)
 [![Rust 1.100.1](https://img.shields.io/badge/Rust-1.100.1-8b5cf6?style=flat-square)](rust-toolchain.toml)
 [![Platforms: Windows and Linux x64/ARM64](https://img.shields.io/badge/platform-Windows%20x64%2Farm64%20%7C%20Linux%20x64%2Farm64-0891b2?style=flat-square)](.github/workflows/release.yml)
-[![Install: Signed release](https://img.shields.io/badge/install-Signed%20release-4f46e5?style=flat-square)](docs/INSTALL.md)
+[![Install: Signed MSI and portable](https://img.shields.io/badge/install-Signed%20MSI%20%7C%20portable-4f46e5?style=flat-square)](docs/INSTALL.md)
 [![Signing: Authenticode and RSA-3072](https://img.shields.io/badge/signing-Authenticode%20%7C%20RSA--3072-475569?style=flat-square)](docs/INSTALL.md#verify-a-release)
-[![Documentation: guides and design](https://img.shields.io/badge/docs-guides%20%7C%20design-0284c7?style=flat-square)](docs/DESIGN.md)
+[![Tutorial: 0 to 100 guide](https://img.shields.io/badge/tutorial-0%20to%20100%20guide-0284c7?style=flat-square)](docs/TUTORIAL.md)
 [![Repository size](https://img.shields.io/github/repo-size/KiaroSama/Numera-Wiz?style=flat-square&color=ca8a04&label=size)](https://github.com/KiaroSama/Numera-Wiz)
 [![UI: egui and WASM](https://img.shields.io/badge/UI-egui%20%7C%20WASM-0d9488?style=flat-square)](docs/DESIGN.md)
 [![Media engine: FFmpeg 9.1](https://img.shields.io/badge/media-FFmpeg%209.1-15803d?style=flat-square)](#requirements)
@@ -25,16 +25,19 @@
 
 </div>
 
-Numera Wiz edits timelines, inspects streams, cleans tracks, and runs FFmpeg jobs from two synchronized local Rust binaries: **`Numera-Wiz`** (Desktop GUI, embedded offline Web WASM UI, CLI, and MCP) and **`Numera-Wiz-cli`** (dedicated headless CLI and MCP bridge for agents). Desktop GUI, Web WASM, `Numera-Wiz-cli`, and MCP (`stdio` and loopback HTTP on port `1578`) stay permanently at 100% parity through one shared command registry ([ADR-0001](docs/adr/0001-surface-parity-gui-web-cli-mcp.md)). No Python, Node.js, or PowerShell runtime is required to run the app.
+Numera Wiz edits timelines, inspects streams, cleans tracks, and runs FFmpeg jobs from two synchronized local Rust binaries: **`Numera Wiz`** (`Numera Wiz.exe` on Windows) for the Desktop GUI, embedded offline Web WASM UI, CLI, and MCP, and **`Numera-Wiz-cli`** (`Numera-Wiz-cli.exe` on Windows) as the dedicated headless CLI and MCP bridge. Desktop GUI, Web WASM, `Numera-Wiz-cli`, and MCP (`stdio` and loopback HTTP on port `1578`) stay at 100% parity through one shared command registry ([ADR-0001](docs/adr/0001-surface-parity-gui-web-cli-mcp.md)). No Python, Node.js, or PowerShell runtime is needed to run the app.
+
+Read the complete step-by-step guide in [docs/TUTORIAL.md](docs/TUTORIAL.md).
 
 ## What it does
 
-- **Studio media editing and effects:** timeline projects, bins, sequences, markers, undo history, RGB curves, minimax filters, channel arithmetic, luma ranges, and contact sheets modeled around FilmCraft and EffectCraft editing workflows.
-- **FFmWiz utility baseline (F01 through F15):** media probing, HTML/text/JSON inventory reports, Avid ALE clip logs, packet cuts and joins, track append, audio loudness and volume edits, H.264/HEVC/AV1/VP9 encoding, video retiming, scene detection, subtitle burning, cover art add/extract/replace/remove, and typed FFmWiz config import.
-- **MuxCls stream cleanup in Rust:** exact original-index and per-type position selection for removing audio or subtitle tracks, updating dispositions, editing Matroska and MP4 container/stream tags, reviewing chapters, inspecting RIFF/RF64 cue offsets, and checking video signaling.
+- **Studio media editing and effects:** 4-quadrant docked studio with independently resizable splitters, monitor rulers, draggable guides with magnetic snap, interactive crop overlay, timelines, bins, markers, undo history, RGB curves, minimax filters, and contact sheets.
+- **Quick Tools and FFmWiz workflows:** GIF, Boomerang, Loop, and Thumbnail planners, PiP/Overlay/Stack compositing, multi-part splitting with output size estimation, `1.5` / `150%` / `+6dB` volume parsing, picture look presets, probing, HTML/text/JSON reports, ALE logs, packet cuts and joins, loudness edits, H.264/HEVC/AV1/VP9 GPU encoding, subtitle burning, cover art edits, and interactive `Numera-Wiz-cli wizard`.
+- **Stream cleanup and MuxCls parity in Rust:** exact original-index and per-type position selection for removing audio or subtitle tracks, updating dispositions, editing Matroska and MP4 tags, reviewing chapters, smart language-aware naming, recursion safety guards, RIFF/RF64 cue inspection, and interactive `Numera-Wiz-cli mux-clean`.
+- **Smart FFmpeg detection and custom storage:** finds system FFmpeg automatically (`PATH`, WinGet, Scoop, Chocolatey, POSIX dirs) or accepts a custom path in **Preferences -> FFmpeg Engine** without bundling duplicate copies. Move `cache_dir` and `temp_dir` off drive `C:` via Preferences, `NW_CACHE_DIR`/`NW_TEMP_DIR`, or portable `storage-paths.json`.
 - **Reviewable plans and durable jobs:** every media change builds an immutable plan with a hash before execution. Accepted jobs persist in a local `redb` store and survive client exits.
-- **CLI and MCP automation:** `Numera-Wiz-cli` (and `Numera-Wiz`) expose the live command registry over CLI and official MCP transports (`stdio` or loopback HTTP on port `1578`). Default `agent` access is discovery-only until the owner grants a scoped profile.
-- **Multi-harness plugins:** 15 manifests (14 JSON + Hermes YAML) ship with shared usage instructions and templates covering 14 agent harnesses. In Claude Code, run `/plugin install numera-wiz --marketplace KiaroSama/Numera-Wiz`.
+- **CLI and MCP automation:** `Numera-Wiz-cli` exposes the live command registry over CLI and MCP (`stdio` or loopback HTTP on port `1578`). Default `agent` access is discovery-only until the owner grants a scoped profile.
+- **Multi-harness plugins:** 15 synced manifests (14 JSON + Hermes YAML) covering 14 agent harnesses. In Claude Code, run `/plugin install numera-wiz --marketplace KiaroSama/Numera-Wiz`.
 
 ## Requirements
 
@@ -42,44 +45,44 @@ Numera Wiz edits timelines, inspects streams, cleans tracks, and runs FFmpeg job
 | --- | --- |
 | Operating systems | Windows x64, Windows ARM64, Linux x64, Linux ARM64 |
 | State filesystem | NTFS (Windows) or ext4 (Linux) for `--data-dir` |
-| Media engine | Bundled FFmpeg / ffprobe 9.1 (`n9.1-56-ge31618adba`) in portable releases; external FFmpeg 6.1+ / 9.x via `--components-dir` for bare dev builds |
+| Media engine | System FFmpeg / ffprobe 6.1+ / 9.1 (auto-detected) or custom path configured in Preferences / `--components-dir` |
 | Browser UI | Modern Chromium, Firefox, or Safari (served locally on `127.0.0.1:1578`) |
 
-GPU encoding routes (such as `h264_nvenc`, `hevc_nvenc`, and `av1_nvenc`) require a matching physical device and explicit owner capability check. CPU FFmpeg execution remains the default baseline.
+GPU encoding routes (`h264_nvenc`, `hevc_nvenc`, `av1_nvenc`, `vulkan`, `amf`, `qsv`, `vaapi`, `d3d11va`) require a matching physical device and explicit capability check. CPU FFmpeg execution remains available as fallback.
 
 ## Studio workspaces
 
-Start `Numera-Wiz` with no subcommand to open the desktop app maximized, or run `Numera-Wiz serve --open-browser` for the same interface in a browser. Open **Preferences** (`Ctrl+,`) to pick from 6 studio palettes (`Obsidian`, `Graphite`, `Charcoal`, `Slate`, `Warm Ash`, `Daylight`), 6 accent swatches, adjustable font size (`11–20 px`), and UI density. All 34 supported FFmpeg 9.1 import format families are listed in **Preferences → Media & Import** and categorized file dialogs.
+Launch `Numera Wiz` (`Numera Wiz.exe` on Windows) to open the desktop app maximized, or run `Numera-Wiz-cli serve --open-browser` for the same interface in a browser. Open **Preferences** (`Ctrl+,`) to choose from 14 studio palettes (`Obsidian`, `Midnight`, `Graphite`, `Charcoal`, `Slate`, `Nord`, `Tokyo Night`, `Catppuccin`, `Dracula`, `Rosé Pine`, `Warm Ash`, `High Contrast`, `Daylight`, `Custom`), brightness shift, 11 accent swatches + custom `#RRGGBB` hex colors, `14 px` default font size (`11–22 px`), storage paths, guides/snapping, and FFmpeg paths. Single-key shortcuts work identically on English and Persian (`FA`) keyboards.
 
 | Workspace | What you do there |
 | --- | --- |
-| **Media Tools** | Seven tool tabs: `Stream Cleanup`, `Probe & Reports`, `Cut & Join`, `Audio & Loudness`, `Encode & Retime`, `Subtitles & Covers`, and `Engine & Import` |
-| **Projects & Edit** | Bins, sequences, source and program monitors, linked track lanes, trimming, markers, captions, and export plans |
-| **Color & Effects** | RGB curves, alpha remapping, minimax, channel matrix, arithmetic ops, luma range controls, and signal scopes |
-| **Commands** | Direct typed access to the live command registry, schema inspection, and job/batch tracking |
+| **Import & Tools** | Eight tabs: `Stream Cleanup`, `Quick Tools`, `Probe & Reports`, `Cut & Join`, `Audio & Loudness`, `Encode & Retime`, `Subtitles & Covers`, and `Engine & Import` |
+| **Edit** | 4-quadrant docked NLE with independently resizable splitters, 9 workspace presets, monitor rulers/guides/crop overlay, crisp vector tool icons with `Alt`-aware Zoom, and adaptive timeline ruler |
+| **Export** | 3-column Export Studio with GPU settings and live FFmpeg command preview reflecting active encoder and hardware decode flags |
+| **Effects** | Responsive multi-column card browser and full FFmpeg effect catalog |
+| **Commands** | Searchable catalog and JSON schema inspector with persistent mode bar |
 
 ## Quick start and install
 
-Download the edition and archive for your platform from [GitHub Releases](https://github.com/KiaroSama/Numera-Wiz/releases), verify its checksum and signature, and extract it to a writable directory.
+Download the edition and archive for your platform from [GitHub Releases](https://github.com/KiaroSama/Numera-Wiz/releases), verify its checksum and signature, and install or extract it.
 
 | Release edition | Archive names | Contents |
 | --- | --- | --- |
-| Portable Desktop + Web + CLI + MCP | `Numera-Wiz-v1.2.0-{windows-x64.zip,windows-arm64.zip,linux-x64.tar.gz,linux-arm64.tar.gz}` | Both `bin/Numera-Wiz[.exe]` and `bin/Numera-Wiz-cli[.exe]`, embedded WASM UI, and bundled FFmpeg/ffprobe 9.1 |
-| Windows Installer & Uninstaller | `Numera-Wiz-v1.2.0-windows-{x64,arm64}-setup.exe` | Signed Inno Setup 6 installer with `unins000.exe`, Control Panel entry, and optional `/PURGEDATA` cleanup |
-| Dedicated Agent CLI + MCP | `Numera-Wiz-cli-v1.2.0-{windows-x64.zip,windows-arm64.zip,linux-x64.tar.gz,linux-arm64.tar.gz}` | Headless `Numera-Wiz-cli[.exe]` only (never opens a GUI window; prints help with no subcommand) |
-| Standalone Web WASM | `Numera-Wiz-v1.2.0-web.zip` | Static browser edition compiled from the same `nw-ui` crate |
+| Windows MSI Installer | `Numera-Wiz-v1.3.0-windows-{x64,arm64}.msi` | Signed WiX v5 MSI supporting custom install directory, Control Panel entry, and signed in-folder `uninstall.exe` (no bundled FFmpeg) |
+| Portable Desktop + Web + CLI + MCP | `Numera-Wiz-v1.3.0-{windows-x64.zip,windows-arm64.zip,linux-x64.tar.gz,linux-arm64.tar.gz}` | `bin/Numera Wiz[.exe]`, `bin/Numera-Wiz-cli[.exe]`, embedded WASM UI, logo, docs, and skills (no bundled FFmpeg) |
+| Dedicated Agent CLI + MCP | `Numera-Wiz-cli-v1.3.0-{windows-x64.zip,windows-arm64.zip,linux-x64.tar.gz,linux-arm64.tar.gz}` | Headless `Numera-Wiz-cli[.exe]` only |
+| Standalone Web WASM | `Numera-Wiz-v1.3.0-web.zip` | Static browser edition compiled from `nw-ui` |
 
-Full download, binary layout, and release verification instructions (SHA-256 checksums, RSA-3072 `.sig`, Windows Authenticode, and GitHub provenance) live in [docs/INSTALL.md](docs/INSTALL.md). For a worked clip export using the bundled sample at [examples/quickstart/clip.mkv](examples/quickstart/clip.mkv), see [docs/manuals/QUICKSTART.md](docs/manuals/QUICKSTART.md).
+Detailed setup, checksum checks, RSA-3072 `.sig` verification, Authenticode checks, and provenance live in [docs/INSTALL.md](docs/INSTALL.md). For a worked clip export using [examples/quickstart/clip.mkv](examples/quickstart/clip.mkv), see [docs/manuals/QUICKSTART.md](docs/manuals/QUICKSTART.md).
 
 ## CLI and MCP usage
 
-Desktop GUI, Web WASM, `Numera-Wiz-cli`, and MCP share the same `ACTIVE_COMMANDS` registry and stay permanently synchronized ([ADR-0001](docs/adr/0001-surface-parity-gui-web-cli-mcp.md)). Inspect active commands, schemas, and installed FFmpeg capabilities before submitting work:
-
 ```sh
 Numera-Wiz-cli doctor
+Numera-Wiz-cli ffmpeg-status
+Numera-Wiz-cli wizard
+Numera-Wiz-cli mux-clean
 Numera-Wiz-cli commands list
-Numera-Wiz-cli commands schema media.encode
-Numera-Wiz-cli media capabilities inspect
 Numera-Wiz-cli gpu status --probe
 Numera-Wiz-cli gpu configure --mode max-throughput --zero-copy true
 Numera-Wiz-cli gpu benchmark --codec h264 --frames 60
@@ -88,30 +91,22 @@ Numera-Wiz-cli gpu benchmark --codec h264 --frames 60
 On Windows PowerShell 7:
 
 ```powershell
-& '.\bin\Numera-Wiz-cli.exe' --data-dir 'C:\Media\NumeraData' commands list
+& '.\bin\Numera-Wiz-cli.exe' --data-dir 'D:\NumeraWiz\data' commands list
 ```
 
-Launch the MCP adapter over `stdio` or loopback HTTP on port `1578`:
+Launch MCP over `stdio` or loopback HTTP on port `1578`:
 
 ```sh
-# Discovery-only stdio MCP (default agent profile)
 Numera-Wiz-cli --data-dir /absolute/numera-data --access-profile agent bridge --transport stdio
-
-# Scoped loopback HTTP API and MCP listener
-Numera-Wiz --data-dir /absolute/numera-data serve --port 1578 --access-profile operator --token-file /private/token
-
-# Print a client config fragment (claude, codex, cursor, or generic)
 Numera-Wiz-cli --data-dir /absolute/numera-data agents setup --client codex
 ```
 
 Task-specific manuals:
 
-- [GUI](docs/manuals/GUI.md)
-- [CLI](docs/manuals/CLI.md)
-- [MCP](docs/manuals/MCP.md)
-- [Projects & timeline](docs/manuals/PROJECTS.md)
-- [MuxCls cleanup](docs/manuals/MuxCls.md)
-- [RGB curves](docs/manuals/CURVES.md) and [Clip Minimax](docs/manuals/MINIMAX.md)
+- [Complete 0-to-100 Tutorial](docs/TUTORIAL.md)
+- [GUI](docs/manuals/GUI.md) | [CLI](docs/manuals/CLI.md) | [MCP](docs/manuals/MCP.md)
+- [Projects & timeline](docs/manuals/PROJECTS.md) | [MuxCls cleanup](docs/manuals/MuxCls.md)
+- [RGB curves](docs/manuals/CURVES.md) | [Clip Minimax](docs/manuals/MINIMAX.md)
 - [Sequence marker navigation](docs/manuals/SEQUENCE_MARKER_NAVIGATION.md)
 - [Agent and plugin setup](docs/agents/README.md)
 
@@ -119,13 +114,7 @@ Task-specific manuals:
 
 CLI diagnostics go to stderr so stdout stays clean for JSON results and MCP protocol traffic. Every line uses UTC RFC 3339 timestamps and severity tags (`ERROR`, `WARNING`, `INFO`, `DEBUG`).
 
-The local owner writes bounded JSON Lines under `<data-dir>/logs/`:
-
-- Active file: `owner.jsonl`
-- Rotated history: `owner.1.jsonl` through `owner.4.jsonl` (5 files total, 2 MiB max per file, 16 KiB max per record)
-- Automatic redaction replaces sensitive fields (`bearer`, `token`, `password`, `authorization`, `credential`, `replay_scope`, `idempotency_key`, `headers`, `request`, `response`, `params`, `context`, `error`) with `<redacted>`
-
-Check active log health with:
+The local owner writes bounded JSON Lines under `<data-dir>/logs/` (`owner.jsonl` plus rotated `owner.1.jsonl` through `owner.4.jsonl`, 2 MiB max per file, 16 KiB max per record) with automatic secret redaction. Inspect status with:
 
 ```sh
 Numera-Wiz-cli --data-dir /absolute/numera-data logs status
@@ -135,7 +124,7 @@ Numera-Wiz-cli --data-dir /absolute/numera-data logs status
 
 Every surface sends typed requests to the same local owner port, which enforces access profiles, path admission, plan hashes, and bounded FFmpeg/ffprobe subprocess execution. Durable state sits in `redb` inside `--data-dir`. The workspace sets `unsafe_code = "deny"` and `clippy::await_holding_lock = "deny"`.
 
-See [docs/architecture.md](docs/architecture.md) for the crate map, [ADR-0001](docs/adr/0001-surface-parity-gui-web-cli-mcp.md) for the permanent four-surface parity rule, and [SECURITY.md](SECURITY.md) for vulnerability reporting, trust boundaries, and secret-scanning details. [CONTRIBUTING.md](CONTRIBUTING.md) covers build and review expectations. Change history is in [CHANGELOG.md](CHANGELOG.md).
+See [docs/architecture.md](docs/architecture.md), [ADR-0001](docs/adr/0001-surface-parity-gui-web-cli-mcp.md), [SECURITY.md](SECURITY.md), [CONTRIBUTING.md](CONTRIBUTING.md), and [CHANGELOG.md](CHANGELOG.md).
 
 ## Author
 
@@ -147,7 +136,7 @@ Copyright KiaroSama. Numera Wiz is licensed under [GPL-3.0-or-later](LICENSE); s
 
 ## Donate
 
-Send donations only on the network listed for the address.
+If this project helps you, donations are appreciated.
 
 | Currency | Network | Address |
 | --- | --- | --- |

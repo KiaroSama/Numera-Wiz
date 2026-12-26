@@ -2,7 +2,7 @@
 
 use super::{
     Action, WizApp,
-    filmcraft_dock::StudioMode,
+    studio_dock::StudioMode,
     studio_shell::MediaToolTab,
     theme::{self, Tone},
 };

@@ -1,6 +1,6 @@
-# Keyboard shortcuts (FilmCraft Default)
+# Keyboard shortcuts (studio Default)
 
-Numera Wiz ships **36** verified FilmCraft Default shortcuts defined in `crates/nw-domain/src/shortcuts/defaults.rs`. The same bindings, scopes, and browser alternatives apply in both the Desktop Studio GUI and the Web WASM browser edition.
+Numera Wiz ships **36** verified studio Default shortcuts defined in `crates/nw-domain/src/shortcuts/defaults.rs`. The same bindings, scopes, and browser alternatives apply in both the Desktop Studio GUI and the Web WASM browser edition.
 
 On Windows and Linux, `Cmd` maps to `Ctrl`.
 

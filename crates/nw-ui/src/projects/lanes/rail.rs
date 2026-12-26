@@ -1,4 +1,4 @@
-//! FilmCraft-inspired multi-track timeline ruler, headers, and clipped lane rails.
+//! Multi-track timeline ruler, headers, and clipped lane rails.
 use super::*;
 use crate::theme::{self, Tone};
 

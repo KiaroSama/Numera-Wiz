@@ -29,7 +29,9 @@ impl ClientStaging {
             if let Some(file) = open_anonymous(parent)? {
                 return Ok(Self(Some(StageObject::Anonymous(file))));
             }
-            let temp = std::fs::canonicalize(std::env::temp_dir()).map_err(io_error)?;
+            let fallback = std::env::temp_dir();
+            let candidate = crate::storage_paths::resolve_temp_dir(&fallback);
+            let temp = crate::storage_paths::StoragePaths::ensure_writable(&candidate)?;
             let alternate = DirectoryStamp::capture_resolved(&temp)?;
             if let Some(file) = open_anonymous(&alternate)? {
                 return Ok(Self(Some(StageObject::Anonymous(file))));

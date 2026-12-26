@@ -696,5 +696,53 @@ pub(super) fn rows() -> Vec<Descriptor> {
             Query,
             crate::preferences::PreferencesSetInput
         ),
+        row!(
+            crate::donor_tools::QUICK_PLAN_COMMAND,
+            "Build FFmpeg quick-output plan (GIF, boomerang, loop, thumbnail)",
+            Query,
+            crate::donor_tools::QuickPlanInput
+        ),
+        row!(
+            crate::donor_tools::COMPOSITE_PLAN_COMMAND,
+            "Build multi-input overlay, PiP, stack, or 2x2 grid filtergraph plan",
+            Query,
+            crate::donor_tools::CompositePlanInput
+        ),
+        row!(
+            crate::donor_tools::SPLIT_PLAN_COMMAND,
+            "Calculate multi-part split segments and estimated output bytes",
+            Query,
+            crate::donor_tools::SplitPlanInput
+        ),
+        row!(
+            crate::donor_tools::SMART_NAME_COMMAND,
+            "Compute selection-based output filename and recursion safety check",
+            Query,
+            crate::donor_tools::SmartNameInput
+        ),
+        row!(
+            crate::donor_tools::FFMPEG_STATUS_COMMAND,
+            "Inspect detected FFmpeg/ffprobe paths, version, and source tier",
+            Query,
+            crate::donor_tools::FfmpegStatusInput
+        ),
+        row!(
+            crate::donor_tools::FFMPEG_SET_PATH_COMMAND,
+            "Validate and save custom FFmpeg/ffprobe directory or executable path",
+            Query,
+            crate::donor_tools::FfmpegSetPathInput
+        ),
+        row!(
+            crate::donor_tools::STORAGE_GET_COMMAND,
+            "Read configured workspace, cache, and temp directory paths",
+            Query,
+            crate::donor_tools::StorageGetInput
+        ),
+        row!(
+            crate::donor_tools::STORAGE_SET_COMMAND,
+            "Update custom cache and temporary staging directories",
+            Query,
+            crate::donor_tools::StorageSetInput
+        ),
     ]
 }

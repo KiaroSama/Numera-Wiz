@@ -12,6 +12,8 @@ owner-job-census = ["dep:win-custody", "dep:win32job"]
 workspace = true
 [dependencies]
 nw-domain.workspace = true
+serde.workspace = true
+serde_json.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true
 sha2.workspace = true

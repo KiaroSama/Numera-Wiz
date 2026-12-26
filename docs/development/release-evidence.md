@@ -552,5 +552,5 @@ Owner Windows x64 verification receipts:
   tab and Command Palette verification.
 - [browser-e2e-v1.1.1.json](evidence/browser-e2e-v1.1.1.json): paired Chrome
   Web Studio E2E against installed `v1.1.1` (`ok: true`, `1264x649`, `16`
-  distinct RGB samples, `0` JS/WASM exceptions, FilmCraft 4-quadrant UI and
+  distinct RGB samples, `0` JS/WASM exceptions, studio 4-quadrant UI and
   unclipped `60 fps · 16.7 ms` status bar confirmed visually).

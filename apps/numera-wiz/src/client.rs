@@ -430,12 +430,26 @@ impl NativeClient {
         let root = std::fs::canonicalize(root)?;
         let exe = std::env::current_exe()?;
         let identity_started = std::time::Instant::now();
-        let identity = tokio::task::spawn_blocking(move || {
-            nw_platform::files::identity(&exe, &tokio_util::sync::CancellationToken::new())
-        })
-        .await??;
-        tracing::info!(elapsed_ms=identity_started.elapsed().as_millis(), executable_bytes=%identity.bytes, "Executable identity read completed");
-        Self::from_identity(root, components, profile, identity.sha256, lifetime)
+        static EXE_IDENTITY: std::sync::OnceLock<(std::path::PathBuf, String, String)> =
+            std::sync::OnceLock::new();
+        let (bytes, sha256) = if let Some((cached_path, bytes, sha)) = EXE_IDENTITY.get()
+            && *cached_path == exe
+        {
+            (bytes.clone(), sha.clone())
+        } else {
+            let exe_clone = exe.clone();
+            let identity = tokio::task::spawn_blocking(move || {
+                nw_platform::files::identity(
+                    &exe_clone,
+                    &tokio_util::sync::CancellationToken::new(),
+                )
+            })
+            .await??;
+            let _ = EXE_IDENTITY.set((exe, identity.bytes.clone(), identity.sha256.clone()));
+            (identity.bytes, identity.sha256)
+        };
+        tracing::info!(elapsed_ms=identity_started.elapsed().as_millis(), executable_bytes=%bytes, "Executable identity read completed");
+        Self::from_identity(root, components, profile, sha256, lifetime)
     }
     fn from_identity(
         root: PathBuf,

@@ -220,7 +220,7 @@ impl eframe::App for WizApp {
             if self.prefs_save_pending {
                 self.prefs_save_pending = false;
                 if let Ok(params) = serde_json::to_value(&self.prefs) {
-                    self.mutate(
+                    self.query(
                         nw_domain::preferences::SET_COMMAND,
                         params,
                         Action::PreferencesSet,
@@ -272,6 +272,155 @@ impl eframe::App for WizApp {
 }
 
 impl WizApp {
+    pub(super) fn close_transient_overlays(&mut self) {
+        self.palette.open = false;
+        self.quick_export.open = false;
+        self.prefs_open = false;
+        self.donate_open = false;
+        self.about_open = false;
+    }
+
+    pub(super) fn handle_studio_layout_shortcuts(&mut self, ctx: &egui::Context) {
+        use egui::{Key, Modifiers};
+        if crate::shortcuts_input::layout_independent_key_pressed(
+            ctx,
+            Key::Comma,
+            Modifiers::COMMAND,
+        ) {
+            let next = !self.prefs_open;
+            self.close_transient_overlays();
+            self.prefs_open = next;
+            return;
+        }
+        if crate::shortcuts_input::layout_independent_key_pressed(ctx, Key::K, Modifiers::COMMAND) {
+            let next = !self.palette.open;
+            self.close_transient_overlays();
+            if next {
+                self.palette.open_palette();
+            }
+            return;
+        }
+        if ctx.egui_wants_keyboard_input()
+            || self.prefs_open
+            || self.palette.open
+            || self.donate_open
+            || self.about_open
+        {
+            return;
+        }
+        if crate::shortcuts_input::layout_independent_key_pressed(ctx, Key::V, Modifiers::NONE) {
+            self.dock.tool = crate::studio_dock::TimelineTool::Select;
+        } else if crate::shortcuts_input::layout_independent_key_pressed(
+            ctx,
+            Key::A,
+            Modifiers::NONE,
+        ) {
+            self.dock.tool = crate::studio_dock::TimelineTool::TrackSelect;
+        } else if crate::shortcuts_input::layout_independent_key_pressed(
+            ctx,
+            Key::B,
+            Modifiers::NONE,
+        ) {
+            self.dock.tool = crate::studio_dock::TimelineTool::Ripple;
+        } else if crate::shortcuts_input::layout_independent_key_pressed(
+            ctx,
+            Key::N,
+            Modifiers::NONE,
+        ) {
+            self.dock.tool = crate::studio_dock::TimelineTool::Roll;
+        } else if crate::shortcuts_input::layout_independent_key_pressed(
+            ctx,
+            Key::R,
+            Modifiers::NONE,
+        ) {
+            self.dock.tool = crate::studio_dock::TimelineTool::RateStretch;
+        } else if crate::shortcuts_input::layout_independent_key_pressed(
+            ctx,
+            Key::C,
+            Modifiers::NONE,
+        ) {
+            self.dock.tool = crate::studio_dock::TimelineTool::Razor;
+        } else if crate::shortcuts_input::layout_independent_key_pressed(
+            ctx,
+            Key::Y,
+            Modifiers::NONE,
+        ) {
+            self.dock.tool = crate::studio_dock::TimelineTool::Slip;
+        } else if crate::shortcuts_input::layout_independent_key_pressed(
+            ctx,
+            Key::U,
+            Modifiers::NONE,
+        ) {
+            self.dock.tool = crate::studio_dock::TimelineTool::Slide;
+        } else if crate::shortcuts_input::layout_independent_key_pressed(
+            ctx,
+            Key::H,
+            Modifiers::NONE,
+        ) {
+            self.dock.tool = crate::studio_dock::TimelineTool::Hand;
+        } else if crate::shortcuts_input::layout_independent_key_pressed(
+            ctx,
+            Key::Z,
+            Modifiers::NONE,
+        ) {
+            self.dock.tool = crate::studio_dock::TimelineTool::Zoom;
+        } else if crate::shortcuts_input::layout_independent_key_pressed(
+            ctx,
+            Key::S,
+            Modifiers::NONE,
+        ) {
+            self.dock.snap_enabled = !self.dock.snap_enabled;
+            self.status = if self.dock.snap_enabled {
+                "Timeline snap enabled".into()
+            } else {
+                "Timeline snap disabled".into()
+            };
+        } else if crate::shortcuts_input::layout_independent_key_pressed(
+            ctx,
+            Key::K,
+            Modifiers::NONE,
+        ) || crate::shortcuts_input::layout_independent_key_pressed(
+            ctx,
+            Key::Space,
+            Modifiers::NONE,
+        ) {
+            self.dock.playing = !self.dock.playing;
+        } else if crate::shortcuts_input::layout_independent_key_pressed(
+            ctx,
+            Key::J,
+            Modifiers::NONE,
+        ) {
+            self.dock.playhead_frame = (self.dock.playhead_frame - 15).max(0);
+        } else if crate::shortcuts_input::layout_independent_key_pressed(
+            ctx,
+            Key::L,
+            Modifiers::NONE,
+        ) {
+            self.dock.playhead_frame += 15;
+        } else if crate::shortcuts_input::layout_independent_key_pressed(
+            ctx,
+            Key::I,
+            Modifiers::NONE,
+        ) {
+            self.project_dirty = true;
+            self.status = "In point marked".into();
+        } else if crate::shortcuts_input::layout_independent_key_pressed(
+            ctx,
+            Key::O,
+            Modifiers::NONE,
+        ) {
+            self.project_dirty = true;
+            self.status = "Out point marked".into();
+        } else if crate::shortcuts_input::layout_independent_key_pressed(
+            ctx,
+            Key::M,
+            Modifiers::NONE,
+        ) {
+            self.project_dirty = true;
+            self.status = "Marker added at playhead".into();
+        }
+    }
+
     pub(super) fn draw_ui(&mut self, ui: &mut egui::Ui) {
         #[cfg(all(windows, target_arch = "x86_64"))]
         if let Some(frame) = &self.native_startup_frame {
@@ -320,20 +469,15 @@ impl WizApp {
         }
         self.studio_header(ui);
         self.status_bar(ui);
+        self.handle_studio_layout_shortcuts(ui.ctx());
         self.present_event_window(ui.ctx());
         self.present_command_palette(ui.ctx());
         self.present_quick_export(ui.ctx());
-        if ui
-            .ctx()
-            .input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Comma))
-        {
-            self.prefs_open = !self.prefs_open;
-        }
         self.present_preferences_dialog(ui.ctx());
         self.present_donate_dialog(ui.ctx());
         self.intercept_unsaved_close(ui.ctx());
         self.present_unsaved_exit_dialog(ui.ctx());
-        self.handle_filmcraft_panel_shortcuts(ui.ctx());
+        self.handle_studio_panel_shortcuts(ui.ctx());
         if self.command_workspace.open {
             self.command_workspace_ui(ui);
             self.theme_sweep.paint(ui.ctx());
@@ -349,10 +493,10 @@ impl WizApp {
             self.theme_sweep.paint(ui.ctx());
             return;
         }
-        if self.studio_mode == crate::filmcraft_dock::StudioMode::Edit {
+        if self.studio_mode == crate::studio_dock::StudioMode::Edit {
             egui::CentralPanel::default()
                 .frame(egui::Frame::NONE.fill(t.app_bg))
-                .show(ui, |ui| self.filmcraft_editor_ui(ui));
+                .show(ui, |ui| self.studio_editor_ui(ui));
             if !self.folder.open {
                 self.batch_window(ui.ctx());
             }
@@ -364,7 +508,7 @@ impl WizApp {
             }
             return;
         }
-        if self.studio_mode == crate::filmcraft_dock::StudioMode::Export {
+        if self.studio_mode == crate::studio_dock::StudioMode::Export {
             self.export_studio_ui(ui);
             if !self.folder.open {
                 self.batch_window(ui.ctx());
@@ -549,6 +693,9 @@ impl WizApp {
                                 } else {
                                     self.empty_media_card(ui, t);
                                 }
+                            }
+                            studio_shell::MediaToolTab::QuickTools => {
+                                self.render_donor_tools_panel(ui);
                             }
                             studio_shell::MediaToolTab::System => {
                                 self.gpu_panel(ui);

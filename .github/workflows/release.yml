@@ -236,7 +236,7 @@ jobs:
               }
               Write-Host "Verified $Label ELF e_machine 0x$($machine.ToString('X2'))."
             }
-            if ($IsWindows -and $Label -eq 'Numera-Wiz.exe') {
+            if ($IsWindows -and $Label -eq 'Numera Wiz.exe') {
               $psi = [System.Diagnostics.ProcessStartInfo]::new($Path, '--help')
               $psi.UseShellExecute = $false
               $psi.RedirectStandardOutput = $true
@@ -270,11 +270,35 @@ jobs:
           }
           $suffix = if ($IsWindows) { '.exe' } else { '' }
           $null = New-Item -ItemType Directory -Force 'unsigned/bin'
-          foreach ($name in @('Numera-Wiz', 'Numera-Wiz-cli')) {
-            $binName = "$name$suffix"
-            $binary = Join-Path $env:GITHUB_WORKSPACE "target/$env:NATIVE_TARGET/release/$binName"
-            Assert-Binary -Path $binary -Label $binName
-            Copy-Item -LiteralPath $binary -Destination "unsigned/bin/$binName"
+          $guiBuilt = Join-Path $env:GITHUB_WORKSPACE "target/$env:NATIVE_TARGET/release/Numera-Wiz$suffix"
+          $guiStaged = "unsigned/bin/Numera Wiz$suffix"
+          Assert-Binary -Path $guiBuilt -Label "Numera Wiz$suffix"
+          Copy-Item -LiteralPath $guiBuilt -Destination $guiStaged
+          $cliBuilt = Join-Path $env:GITHUB_WORKSPACE "target/$env:NATIVE_TARGET/release/Numera-Wiz-cli$suffix"
+          $cliStaged = "unsigned/bin/Numera-Wiz-cli$suffix"
+          Assert-Binary -Path $cliBuilt -Label "Numera-Wiz-cli$suffix"
+          Copy-Item -LiteralPath $cliBuilt -Destination $cliStaged
+          if ($IsWindows) {
+            $uninstSrc = Join-Path $env:RUNNER_TEMP 'nw_uninstall.rs'
+            $lines = @(
+              '#![' + 'windows_subsystem = "windows"]',
+              'use std::{fs, path::PathBuf, process::{Command, ExitCode}};',
+              'fn main() -> ExitCode {',
+              '    let exe = match std::env::current_exe() { Ok(p) => p, Err(_) => return ExitCode::FAILURE };',
+              '    let dir: PathBuf = match exe.parent() { Some(d) => d.to_path_buf(), None => return ExitCode::FAILURE };',
+              '    let raw = match fs::read_to_string(dir.join("uninstall-product.txt")) { Ok(s) => s, Err(_) => return ExitCode::FAILURE };',
+              '    let code = raw.trim();',
+              '    if !(code.starts_with(''{'') && code.ends_with(''}'') && code.len() == 38) { return ExitCode::FAILURE; }',
+              '    match Command::new("msiexec.exe").args(["/x", code]).status() {',
+              '        Ok(s) if s.success() => ExitCode::SUCCESS,',
+              '        _ => ExitCode::FAILURE,',
+              '    }',
+              '}'
+            )
+            [IO.File]::WriteAllLines($uninstSrc, $lines, [Text.UTF8Encoding]::new($false))
+            & rustc --edition 2024 --target $env:NATIVE_TARGET -C opt-level=s -C strip=debuginfo $uninstSrc -o 'unsigned/bin/uninstall.exe'
+            if ($LASTEXITCODE -ne 0) { throw 'Failed to compile uninstall.exe helper.' }
+            Remove-Item -LiteralPath $uninstSrc -Force -ErrorAction SilentlyContinue
           }
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -415,7 +439,7 @@ jobs:
               }
             }
             $untrustedRoot = [ComponentModel.Win32Exception]::new([int]0x800B0109).Message
-            foreach ($exeName in @('Numera-Wiz.exe', 'Numera-Wiz-cli.exe')) {
+            foreach ($exeName in @('Numera Wiz.exe', 'Numera-Wiz-cli.exe', 'uninstall.exe')) {
               $binary = "unsigned/bin/$exeName"
               & $signtool sign /fd SHA256 /s My /sha1 $cert.Thumbprint /tr http://timestamp.digicert.com /td SHA256 $binary *> $null
               if ($LASTEXITCODE -ne 0) { throw "Authenticode signing or timestamping failed for $exeName." }
@@ -486,18 +510,15 @@ jobs:
             if ($RequireLogo -and ($normalized -notcontains 'assets/branding/numera-wiz-256.png')) {
               throw "Archive $Archive is missing assets/branding/numera-wiz-256.png."
             }
-            if ($RequireLogo) {
-              foreach ($comp in @("components/ffmpeg$suffix", "components/ffprobe$suffix")) {
-                if ($normalized -notcontains $comp) {
-                  throw "Archive $Archive is missing bundled FFmpeg 9.1 component $comp."
-                }
-              }
-            }
           }
 
           function Copy-CommonDocs([string]$Stage, [bool]$IncludeManuals) {
             foreach ($f in @('README.md', 'LICENSE')) {
               if (Test-Path -LiteralPath $f -PathType Leaf) { Copy-Item -LiteralPath $f -Destination $Stage }
+            }
+            if ($IncludeManuals -and (Test-Path -LiteralPath 'docs/TUTORIAL.md' -PathType Leaf)) {
+              $null = New-Item -ItemType Directory -Force (Join-Path $Stage 'docs')
+              Copy-Item -LiteralPath 'docs/TUTORIAL.md' -Destination (Join-Path $Stage 'docs/TUTORIAL.md')
             }
             if ($IncludeManuals -and (Test-Path -LiteralPath 'docs/manuals' -PathType Container)) {
               $null = New-Item -ItemType Directory -Force (Join-Path $Stage 'docs')
@@ -509,39 +530,14 @@ jobs:
           }
 
           $portableStage = Join-Path $env:RUNNER_TEMP "signed-stage-$env:PLATFORM"
-          $null = New-Item -ItemType Directory -Force (Join-Path $portableStage 'bin'), (Join-Path $portableStage 'assets/branding'), (Join-Path $portableStage 'components')
-          $ffMap = @{
-            'windows-x64'   = @('https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/autobuild-2026-12-23-12-40/ffmpeg-n9.1-56-ge31618adba-win64-gpl-9.1.zip', 'add4d9fbd87a03df124c1f91527dca35ea04281ec198a60bae65638927c09a11', 'zip')
-            'windows-arm64' = @('https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/autobuild-2026-12-23-12-40/ffmpeg-n9.1-56-ge31618adba-winarm64-gpl-9.1.zip', 'ac0263502cb7964f9e5652244749f1081b3fdf1be28993c1c45022e8e6379895', 'zip')
-            'linux-x64'     = @('https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/autobuild-2026-12-23-12-40/ffmpeg-n9.1-56-ge31618adba-linux64-gpl-9.1.tar.xz', '808e45cac2689b10ae7191263da9030b6b35d5e46c7551e4fa0b8d69dad7e6c3', 'tar.xz')
-            'linux-arm64'   = @('https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/autobuild-2026-12-23-12-40/ffmpeg-n9.1-56-ge31618adba-linuxarm64-gpl-9.1.tar.xz', 'd2dbeeb3c7011ed9a5628e97e02dc49589d3ce5ccb167279652c25b42f7f9f41', 'tar.xz')
-          }
-          $ffSpec = $ffMap[$env:PLATFORM]
-          if (-not $ffSpec) { throw "No FFmpeg 9.1 bundle configured for $env:PLATFORM" }
-          $ffArchive = Join-Path $env:RUNNER_TEMP "ffmpeg-9.1-$env:PLATFORM.$($ffSpec[2])"
-          $ffExtract = Join-Path $env:RUNNER_TEMP "ffmpeg-extract-$env:PLATFORM"
-          $null = New-Item -ItemType Directory -Force $ffExtract
-          Invoke-WebRequest -Uri $ffSpec[0] -OutFile $ffArchive
-          $ffHash = (Get-FileHash -Path $ffArchive -Algorithm SHA256).Hash.ToLowerInvariant()
-          if ($ffHash -ne $ffSpec[1]) { throw "FFmpeg 9.1 SHA-256 mismatch for ${env:PLATFORM}: $ffHash != $($ffSpec[1])" }
-          if ($ffSpec[2] -eq 'zip') {
-            Expand-Archive -Path $ffArchive -DestinationPath $ffExtract -Force
-          } else {
-            & tar -xJf $ffArchive -C $ffExtract --strip-components=1
-            if ($LASTEXITCODE -ne 0) { throw "Failed to extract FFmpeg 9.1 for $env:PLATFORM" }
-          }
-          $ffBin = if ($ffSpec[2] -eq 'zip') { (Get-ChildItem -Path $ffExtract -Directory | Select-Object -First 1).FullName + '/bin' } else { Join-Path $ffExtract 'bin' }
-          Copy-Item -LiteralPath (Join-Path $ffBin "ffmpeg$suffix") -Destination (Join-Path $portableStage "components/ffmpeg$suffix") -Force
-          Copy-Item -LiteralPath (Join-Path $ffBin "ffprobe$suffix") -Destination (Join-Path $portableStage "components/ffprobe$suffix") -Force
-          if (-not $IsWindows) { & chmod 755 (Join-Path $portableStage 'components/ffmpeg') (Join-Path $portableStage 'components/ffprobe') }
-          Remove-Item -LiteralPath $ffArchive, $ffExtract -Recurse -Force
-          Copy-Item -LiteralPath "unsigned/bin/Numera-Wiz$suffix" -Destination (Join-Path $portableStage "bin/Numera-Wiz$suffix")
+          $null = New-Item -ItemType Directory -Force (Join-Path $portableStage 'bin'), (Join-Path $portableStage 'assets/branding')
+          Copy-Item -LiteralPath "unsigned/bin/Numera Wiz$suffix" -Destination (Join-Path $portableStage "bin/Numera Wiz$suffix")
           Copy-Item -LiteralPath "unsigned/bin/Numera-Wiz-cli$suffix" -Destination (Join-Path $portableStage "bin/Numera-Wiz-cli$suffix")
           Get-ChildItem -LiteralPath 'assets/branding' -Force | Copy-Item -Destination (Join-Path $portableStage 'assets/branding') -Recurse -Force
           Copy-CommonDocs -Stage $portableStage -IncludeManuals $true
           $portableArchive = "dist/Numera-Wiz-$env:EFFECTIVE_TAG-$env:PLATFORM.$env:ARCHIVE_EXT"
           New-VerifiedArchive -Stage $portableStage -Archive $portableArchive `
-            -ExpectedBins @("bin/Numera-Wiz$suffix", "bin/Numera-Wiz-cli$suffix") -RequireLogo $true
+            -ExpectedBins @("bin/Numera Wiz$suffix", "bin/Numera-Wiz-cli$suffix") -RequireLogo $true
 
           $cliStage = Join-Path $env:RUNNER_TEMP "signed-cli-stage-$env:PLATFORM"
           $null = New-Item -ItemType Directory -Force (Join-Path $cliStage 'bin')
@@ -551,7 +547,7 @@ jobs:
           New-VerifiedArchive -Stage $cliStage -Archive $cliArchive `
             -ExpectedBins @("bin/Numera-Wiz-cli$suffix") -RequireLogo $false
           if ($IsWindows) {
-            & pwsh -NoProfile -File ci/build-windows-installer.ps1 -Tag $env:EFFECTIVE_TAG -Platform $env:PLATFORM -StageDir $portableStage -OutDir dist
+            & pwsh -NoProfile -File ci/build-windows-msi.ps1 -Tag $env:EFFECTIVE_TAG -Platform $env:PLATFORM -BinDir 'unsigned/bin' -OutDir 'dist'
           }
 
       - name: Sign archives with detached RSA-SHA256 signature and verify tamper rejection
@@ -565,7 +561,7 @@ jobs:
             "Numera-Wiz-${EFFECTIVE_TAG}-${PLATFORM}.${ARCHIVE_EXT}"
             "Numera-Wiz-cli-${EFFECTIVE_TAG}-${PLATFORM}.${ARCHIVE_EXT}"
           )
-          if [[ "$PLATFORM" == windows-* ]]; then archives+=("Numera-Wiz-${EFFECTIVE_TAG}-${PLATFORM}-setup.exe"); fi
+          if [[ "$PLATFORM" == windows-* ]]; then archives+=("Numera-Wiz-${EFFECTIVE_TAG}-${PLATFORM}.msi"); fi
           for archive in "${archives[@]}"; do
             sha256sum --binary -- "$archive" > "${archive}.sha256"
             openssl dgst -sha256 -sign "$key" -out "${archive}.sig" "$archive"
@@ -603,7 +599,7 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: numera-wiz-signed-installer-${{ matrix.platform }}
-          path: dist/Numera-Wiz-${{ env.EFFECTIVE_TAG }}-${{ matrix.platform }}-setup.exe*
+          path: dist/Numera-Wiz-${{ env.EFFECTIVE_TAG }}-${{ matrix.platform }}.msi*
           if-no-files-found: error
           retention-days: 30
 
@@ -705,8 +701,8 @@ jobs:
           archives=(
             "Numera-Wiz-${EFFECTIVE_TAG}-windows-x64.zip"
             "Numera-Wiz-${EFFECTIVE_TAG}-windows-arm64.zip"
-            "Numera-Wiz-${EFFECTIVE_TAG}-windows-x64-setup.exe"
-            "Numera-Wiz-${EFFECTIVE_TAG}-windows-arm64-setup.exe"
+            "Numera-Wiz-${EFFECTIVE_TAG}-windows-x64.msi"
+            "Numera-Wiz-${EFFECTIVE_TAG}-windows-arm64.msi"
             "Numera-Wiz-${EFFECTIVE_TAG}-linux-x64.tar.gz"
             "Numera-Wiz-${EFFECTIVE_TAG}-linux-arm64.tar.gz"
             "Numera-Wiz-cli-${EFFECTIVE_TAG}-windows-x64.zip"
@@ -734,8 +730,8 @@ jobs:
           subject-path: |
             dist/Numera-Wiz-${{ env.EFFECTIVE_TAG }}-windows-x64.zip
             dist/Numera-Wiz-${{ env.EFFECTIVE_TAG }}-windows-arm64.zip
-            dist/Numera-Wiz-${{ env.EFFECTIVE_TAG }}-windows-x64-setup.exe
-            dist/Numera-Wiz-${{ env.EFFECTIVE_TAG }}-windows-arm64-setup.exe
+            dist/Numera-Wiz-${{ env.EFFECTIVE_TAG }}-windows-x64.msi
+            dist/Numera-Wiz-${{ env.EFFECTIVE_TAG }}-windows-arm64.msi
             dist/Numera-Wiz-${{ env.EFFECTIVE_TAG }}-linux-x64.tar.gz
             dist/Numera-Wiz-${{ env.EFFECTIVE_TAG }}-linux-arm64.tar.gz
             dist/Numera-Wiz-cli-${{ env.EFFECTIVE_TAG }}-windows-x64.zip
@@ -757,8 +753,8 @@ jobs:
           archives=(
             "Numera-Wiz-${EFFECTIVE_TAG}-windows-x64.zip"
             "Numera-Wiz-${EFFECTIVE_TAG}-windows-arm64.zip"
-            "Numera-Wiz-${EFFECTIVE_TAG}-windows-x64-setup.exe"
-            "Numera-Wiz-${EFFECTIVE_TAG}-windows-arm64-setup.exe"
+            "Numera-Wiz-${EFFECTIVE_TAG}-windows-x64.msi"
+            "Numera-Wiz-${EFFECTIVE_TAG}-windows-arm64.msi"
             "Numera-Wiz-${EFFECTIVE_TAG}-linux-x64.tar.gz"
             "Numera-Wiz-${EFFECTIVE_TAG}-linux-arm64.tar.gz"
             "Numera-Wiz-cli-${EFFECTIVE_TAG}-windows-x64.zip"
