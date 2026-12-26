@@ -221,7 +221,7 @@ jobs:
                 throw "Missing RT_ICON(3) or RT_GROUP_ICON(14) in PE resources for ${Label}: $($types -join ',')"
               }
               $subsystem = [BitConverter]::ToUInt16($bytes, $optOff + 68)
-              $expectedSubsystem = if ($Label -eq 'Numera-Wiz.exe') { 2 } else { 3 }
+              $expectedSubsystem = if ($Label -eq 'Numera Wiz.exe') { 2 } else { 3 }
               if ($subsystem -ne $expectedSubsystem) {
                 throw "PE subsystem mismatch for ${Label}: got $subsystem, expected $expectedSubsystem."
               }
