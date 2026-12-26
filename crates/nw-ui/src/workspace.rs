@@ -302,6 +302,22 @@ impl WizApp {
             ui.disable();
         }
         let t = self.current_tokens();
+        if self.titlebar_sync_pending || self.startup_maximize_pending {
+            if ui.ctx().cumulative_pass_nr() >= 2 {
+                if self.titlebar_sync_pending {
+                    self.titlebar_sync_pending = false;
+                    self.sync_native_window_chrome(ui.ctx());
+                }
+                if self.startup_maximize_pending {
+                    self.startup_maximize_pending = false;
+                    ui.ctx()
+                        .send_viewport_cmd(egui::ViewportCommand::Maximized(true));
+                    ui.ctx().request_repaint();
+                }
+            } else {
+                ui.ctx().request_repaint();
+            }
+        }
         self.studio_header(ui);
         self.status_bar(ui);
         self.present_event_window(ui.ctx());

@@ -68,23 +68,20 @@ impl WizApp {
         self.cached_tokens
     }
 
-    pub(super) fn apply_preferences_visuals_only(&mut self, ctx: &egui::Context) {
-        self.prefs.clamp();
-        let prev_kind = self.theme_kind;
-        let tokens = theme::apply_preferences(ctx, &self.prefs);
-        self.theme_kind = tokens.kind;
-        self.cached_tokens = tokens;
-        self.theme_sweep.reduced_motion = self.prefs.reduced_motion || !self.prefs.glimm_sweep;
-        ctx.send_viewport_cmd(egui::ViewportCommand::SetTheme(
-            if self.prefs.palette.is_dark() {
+    pub(super) fn sync_native_window_chrome(&mut self, ctx: &egui::Context) {
+        let is_dark = self.prefs.palette.is_dark();
+        let tokens = self.cached_tokens;
+        if self.last_viewport_dark != Some(is_dark) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::SetTheme(if is_dark {
                 egui::SystemTheme::Dark
             } else {
                 egui::SystemTheme::Light
-            },
-        ));
+            }));
+            self.last_viewport_dark = Some(is_dark);
+        }
         if let Some(cb) = &self.titlebar_cb {
             cb(
-                self.prefs.palette.is_dark(),
+                is_dark,
                 [
                     tokens.header_bg.r(),
                     tokens.header_bg.g(),
@@ -92,6 +89,20 @@ impl WizApp {
                 ],
                 [tokens.text.r(), tokens.text.g(), tokens.text.b()],
             );
+        }
+    }
+
+    pub(super) fn apply_preferences_visuals_only(&mut self, ctx: &egui::Context) {
+        self.prefs.clamp();
+        let prev_kind = self.theme_kind;
+        let tokens = theme::apply_preferences(ctx, &self.prefs);
+        self.theme_kind = tokens.kind;
+        self.cached_tokens = tokens;
+        self.theme_sweep.reduced_motion = self.prefs.reduced_motion || !self.prefs.glimm_sweep;
+        if ctx.cumulative_pass_nr() >= 2 {
+            self.sync_native_window_chrome(ctx);
+        } else {
+            self.titlebar_sync_pending = true;
         }
         if prev_kind != tokens.kind {
             self.theme_sweep.trigger(prev_kind, tokens.kind);

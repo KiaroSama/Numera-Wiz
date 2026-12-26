@@ -255,6 +255,9 @@ pub struct WizApp {
     unsaved_exit_open: bool,
     project_dirty: bool,
     allow_close_confirmed: bool,
+    startup_maximize_pending: bool,
+    titlebar_sync_pending: bool,
+    last_viewport_dark: Option<bool>,
     titlebar_cb: Option<TitlebarCallback>,
     studio_mode: filmcraft_dock::StudioMode,
     dock: filmcraft_dock::FilmCraftDockState,
@@ -276,17 +279,16 @@ impl WizApp {
         Self::with_context(&cc.egui_ctx, client, session)
     }
 
+    pub fn request_startup_maximize(&mut self) {
+        self.startup_maximize_pending = true;
+    }
+
     pub fn set_titlebar_callback(
         &mut self,
         cb: impl Fn(bool, [u8; 3], [u8; 3]) + Send + Sync + 'static,
     ) {
-        let t = self.cached_tokens;
-        cb(
-            t.palette.is_dark(),
-            [t.header_bg.r(), t.header_bg.g(), t.header_bg.b()],
-            [t.text.r(), t.text.g(), t.text.b()],
-        );
         self.titlebar_cb = Some(Arc::new(cb));
+        self.titlebar_sync_pending = true;
     }
 
     fn with_context(ctx: &egui::Context, client: Arc<dyn CommandClient>, session: String) -> Self {
@@ -311,6 +313,9 @@ impl WizApp {
             unsaved_exit_open: false,
             project_dirty: false,
             allow_close_confirmed: false,
+            startup_maximize_pending: false,
+            titlebar_sync_pending: false,
+            last_viewport_dark: None,
             titlebar_cb: None,
             studio_mode: filmcraft_dock::StudioMode::Edit,
             dock: filmcraft_dock::FilmCraftDockState::default(),

@@ -198,11 +198,7 @@ impl WizApp {
                             icons::paint_tool_icon(ui.painter(), rect, tool, fg, alt_held);
                             let tip = tool_tooltip(tool, alt_held);
                             resp.widget_info(|| {
-                                egui::WidgetInfo::labeled(
-                                    egui::Role::Button,
-                                    true,
-                                    format!("{} ({})", tool.label(), tool.glyph()),
-                                )
+                                egui::WidgetInfo::labeled(egui::Role::Button, true, tool.label())
                             });
                             if resp.on_hover_text(tip).clicked() {
                                 self.dock.tool = tool;

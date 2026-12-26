@@ -184,21 +184,6 @@ impl TimelineTool {
         Self::Zoom,
     ];
 
-    pub(super) fn glyph(self) -> &'static str {
-        match self {
-            Self::Select => "V",
-            Self::TrackSelect => "A",
-            Self::Ripple => "B",
-            Self::Roll => "N",
-            Self::RateStretch => "R",
-            Self::Razor => "C",
-            Self::Slip => "Y",
-            Self::Slide => "U",
-            Self::Hand => "H",
-            Self::Zoom => "Z",
-        }
-    }
-
     pub(super) fn label(self) -> &'static str {
         match self {
             Self::Select => "Selection Tool (V)",

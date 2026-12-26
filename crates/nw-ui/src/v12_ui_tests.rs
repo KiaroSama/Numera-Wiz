@@ -104,10 +104,17 @@ fn all_six_palettes_accents_densities_and_titlebar_callback_fire() {
     let (mut app, _port) = sample_app(&ctx);
     let calls = Arc::new(AtomicUsize::new(0));
     let calls_cb = calls.clone();
+    app.request_startup_maximize();
     app.set_titlebar_callback(move |_dark, _cap, _txt| {
         calls_cb.fetch_add(1, Ordering::SeqCst);
     });
-    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+
+    for _ in 0..3 {
+        render_with_modifiers(&ctx, &mut app, egui::Modifiers::NONE);
+    }
+    assert!(calls.load(Ordering::SeqCst) >= 1);
+    assert!(!app.startup_maximize_pending);
 
     for palette in StudioPalette::ALL {
         app.prefs.palette = palette;
@@ -129,7 +136,7 @@ fn all_six_palettes_accents_densities_and_titlebar_callback_fire() {
     app.toggle_theme(&ctx);
     app.toggle_theme(&ctx);
     app.switch_theme(theme::ThemeKind::Light, &ctx);
-    assert!(calls.load(Ordering::SeqCst) >= 15);
+    assert!(calls.load(Ordering::SeqCst) >= 14);
     assert!(app.prefs_save_pending);
 }
 

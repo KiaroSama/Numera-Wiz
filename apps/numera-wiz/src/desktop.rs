@@ -72,7 +72,6 @@ pub(super) async fn run(client: NativeClient) -> Result<()> {
             viewport: eframe::egui::ViewportBuilder::default()
                 .with_inner_size([1280.0, 800.0])
                 .with_min_inner_size([1024.0, 640.0])
-                .with_maximized(true)
                 .with_icon(eframe::icon_data::from_png_bytes(include_bytes!(
                     "../../../assets/branding/numera-wiz-256.png"
                 ))?),
@@ -80,6 +79,7 @@ pub(super) async fn run(client: NativeClient) -> Result<()> {
         },
         Box::new(move |cc| {
             let mut workspace = nw_ui::WizApp::new(cc, port, session);
+            workspace.request_startup_maximize();
             #[cfg(windows)]
             {
                 use raw_window_handle::{HasWindowHandle, RawWindowHandle};

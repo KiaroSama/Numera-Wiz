@@ -1,17 +1,14 @@
 //! Native Windows DWM titlebar theme and color synchronization.
 //!
 //! Synchronizes `DWMWA_USE_IMMERSIVE_DARK_MODE` (20 / Win10 fallback 19),
-//! `DWMWA_CAPTION_COLOR` (35), `DWMWA_TEXT_COLOR` (36), and forces an immediate
-//! non-client frame repaint via `SetWindowPos(..., SWP_FRAMECHANGED)`.
+//! `DWMWA_CAPTION_COLOR` (35), and `DWMWA_TEXT_COLOR` (36) without calling
+//! `SetWindowPos(..., SWP_FRAMECHANGED)` so WGL presentation stays attached.
 
 #[cfg(windows)]
 use windows_sys::Win32::{
     Foundation::HWND,
     Graphics::Dwm::{
         DWMWA_CAPTION_COLOR, DWMWA_TEXT_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE, DwmSetWindowAttribute,
-    },
-    UI::WindowsAndMessaging::{
-        SWP_FRAMECHANGED, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SetWindowPos,
     },
 };
 
@@ -36,7 +33,7 @@ pub fn apply_titlebar_colors(
     let text_color = rgb_to_colorref(text_rgb);
     #[expect(
         unsafe_code,
-        reason = "Audited Win32 DwmSetWindowAttribute and SetWindowPos calls on an application-owned non-null HWND with stack-allocated POD values."
+        reason = "Audited Win32 DwmSetWindowAttribute calls on an application-owned non-null HWND with stack-allocated POD values."
     )]
     unsafe {
         let attr = DWMWA_USE_IMMERSIVE_DARK_MODE as u32;
@@ -65,15 +62,6 @@ pub fn apply_titlebar_colors(
             DWMWA_TEXT_COLOR as u32,
             (&raw const text_color).cast(),
             std::mem::size_of::<u32>() as u32,
-        );
-        let _ = SetWindowPos(
-            hwnd,
-            std::ptr::null_mut(),
-            0,
-            0,
-            0,
-            0,
-            SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED,
         );
     }
 }
