@@ -392,14 +392,20 @@ impl WizApp {
         ui.scope_builder(egui::UiBuilder::new().max_rect(r_prog), |ui| {
             ui.painter()
                 .rect_filled(r_prog, CornerRadius::ZERO, panel_bg(dark));
-            let mut dummy = 0u8;
-            let tab_label = match self.dock.top_right {
-                super::studio_dock::TopRightTab::Scopes => "Video Scopes",
-                super::studio_dock::TopRightTab::Color => "Color Grading",
-                super::studio_dock::TopRightTab::Reference => "Reference",
-                super::studio_dock::TopRightTab::Program => "Program",
-            };
-            panel_tab_bar(ui, t, &[(0u8, tab_label)], &mut dummy, "nw-prog-tabs");
+            let mut active_tr = self.dock.top_right;
+            panel_tab_bar(
+                ui,
+                t,
+                &[
+                    (super::studio_dock::TopRightTab::Program, "Program"),
+                    (super::studio_dock::TopRightTab::Scopes, "Video Scopes"),
+                    (super::studio_dock::TopRightTab::Color, "Color Grading"),
+                    (super::studio_dock::TopRightTab::Reference, "Reference"),
+                ],
+                &mut active_tr,
+                "nw-prog-tabs",
+            );
+            self.dock.top_right = active_tr;
             let body = Rect::from_min_max(
                 pos2(r_prog.min.x, r_prog.min.y + PANEL_HEADER_H),
                 r_prog.max,

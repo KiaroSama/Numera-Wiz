@@ -46,6 +46,7 @@ enum MenuAct {
     FocusHistory,
     FocusScopes,
     FocusColor,
+    OpenEvents,
 }
 
 impl WizApp {
@@ -222,6 +223,9 @@ impl WizApp {
                 if menu_item(ui, switch_ok, "Editor Workspace", "") {
                     act = Some(MenuAct::OpenEdit);
                 }
+                if menu_item(ui, true, "Events Log", "") {
+                    act = Some(MenuAct::OpenEvents);
+                }
             });
             inline_menu_button(ui, t, "Help", mark_open, |ui| {
                 if menu_item(ui, true, "Donate / Support Numera Wiz…", "") {
@@ -238,7 +242,8 @@ impl WizApp {
         });
 
         // V13-BACKLOG-002: dismiss open modals whenever any top menu dropdown opens.
-        if opened_any.get() {
+        // Skip during egui's `everything_is_visible` test passes where closed menus execute.
+        if opened_any.get() && !ctx.memory(|m| m.everything_is_visible()) {
             self.close_transient_overlays();
         }
         let Some(chosen) = act else {
@@ -374,6 +379,7 @@ impl WizApp {
                 self.dock
                     .focus_top_right(super::studio_dock::TopRightTab::Color);
             }
+            MenuAct::OpenEvents => self.event_window.open = true,
         }
     }
 }
