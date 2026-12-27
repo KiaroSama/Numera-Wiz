@@ -2,9 +2,9 @@
 name: numera-wiz-ffmpeg
 description: Plan and run local FFmpeg video and audio workflows (cut, smartcut, join, reframe, speedramp, loudness/LUFS, silence, captions/burn-in, cover art, contact sheets, HDR-to-SDR, stream cleanup, and platform delivery templates) through native Pure Rust Numera-Wiz-cli or MCP commands with zero Python runtime required.
 license: MIT AND GPL-3.0-or-later
-compatibility: Requires Numera-Wiz-cli or Numera-Wiz v1.3.0 with admitted FFmpeg/ffprobe components. Uses zero Python scripts or cloud calls.
+compatibility: Requires Numera-Wiz-cli or Numera Wiz v1.4.0 with admitted FFmpeg/ffprobe components. Uses zero Python scripts or cloud calls.
 metadata:
-  version: "1.3.0"
+  version: "1.4.0"
   upstream-recipe-source: "kajisho5/ffmpeg-skill (MIT)"
 ---
 
@@ -14,9 +14,9 @@ Native Pure Rust workflow skill adapted from MIT-licensed
 [`kajisho5/ffmpeg-skill`](https://github.com/kajisho5/ffmpeg-skill). Every step
 routes through **`Numera-Wiz-cli`** (`Numera-Wiz-cli.exe` on Windows) or the
 MCP bridge (`Numera-Wiz-cli --access-profile agent bridge --transport stdio` or
-loopback Streamable HTTP on port `1578`). The main **`Numera-Wiz`** binary
-provides the identical command set alongside the Desktop GUI and Web WASM UI
-(100% four-surface parity; see
+loopback Streamable HTTP on port `1578`). The main **`Numera Wiz`** binary
+(`Numera Wiz.exe` on Windows) provides the identical command set alongside the
+Desktop GUI and Web WASM UI (100% four-surface parity; see
 [ADR-0001](../../docs/adr/0001-surface-parity-gui-web-cli-mcp.md)). **No
 Python runtime is required**, and never bypass the command registry with
 handwritten raw `ffmpeg`/`ffprobe` calls.

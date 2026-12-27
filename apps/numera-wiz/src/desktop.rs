@@ -59,6 +59,17 @@ pub(super) async fn run(client: NativeClient) -> Result<()> {
             }
         }
     });
+    let headless_qa = std::env::var_os("NUMERA_WIZ_HEADLESS_WINDOW")
+        .is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
+    let viewport = eframe::egui::ViewportBuilder::default()
+        .with_decorations(false)
+        .with_resizable(true)
+        .with_inner_size([1440.0, 900.0])
+        .with_min_inner_size([1024.0, 640.0])
+        .with_active(!headless_qa)
+        .with_icon(eframe::icon_data::from_png_bytes(include_bytes!(
+            "../../../assets/branding/numera-wiz-256.png"
+        ))?);
     let result = eframe::run_native(
         "Numera Wiz",
         eframe::NativeOptions {
@@ -69,17 +80,14 @@ pub(super) async fn run(client: NativeClient) -> Result<()> {
                 ..Default::default()
             },
             multisampling: 0,
-            viewport: eframe::egui::ViewportBuilder::default()
-                .with_inner_size([1280.0, 800.0])
-                .with_min_inner_size([1024.0, 640.0])
-                .with_icon(eframe::icon_data::from_png_bytes(include_bytes!(
-                    "../../../assets/branding/numera-wiz-256.png"
-                ))?),
+            viewport,
             ..Default::default()
         },
         Box::new(move |cc| {
             let mut workspace = nw_ui::WizApp::new(cc, port, session);
-            workspace.request_startup_maximize();
+            if !headless_qa {
+                workspace.request_startup_maximize();
+            }
             #[cfg(windows)]
             {
                 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -87,6 +95,9 @@ pub(super) async fn run(client: NativeClient) -> Result<()> {
                     && let RawWindowHandle::Win32(win32) = handle.as_raw()
                 {
                     let hwnd_raw = win32.hwnd.get();
+                    if headless_qa {
+                        nw_platform::windows_titlebar::send_window_to_bottom_work_area(hwnd_raw);
+                    }
                     workspace.set_titlebar_callback(move |is_dark, caption_rgb, text_rgb| {
                         nw_platform::windows_titlebar::apply_titlebar_colors(
                             hwnd_raw,

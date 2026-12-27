@@ -310,60 +310,102 @@ impl WizApp {
         }
         if crate::shortcuts_input::layout_independent_key_pressed(ctx, Key::V, Modifiers::NONE) {
             self.dock.tool = crate::studio_dock::TimelineTool::Select;
+            self.dock.active_tool = crate::icons_tools::ToolId::Selection;
+            self.status = self.dock.active_tool.hint().into();
+        } else if crate::shortcuts_input::layout_independent_key_pressed(
+            ctx,
+            Key::A,
+            Modifiers::SHIFT,
+        ) {
+            self.dock.tool = crate::studio_dock::TimelineTool::TrackSelect;
+            self.dock.active_tool = crate::icons_tools::ToolId::TrackSelectBackward;
+            self.status = self.dock.active_tool.hint().into();
         } else if crate::shortcuts_input::layout_independent_key_pressed(
             ctx,
             Key::A,
             Modifiers::NONE,
         ) {
             self.dock.tool = crate::studio_dock::TimelineTool::TrackSelect;
+            self.dock.active_tool = crate::icons_tools::ToolId::TrackSelectForward;
+            self.status = self.dock.active_tool.hint().into();
         } else if crate::shortcuts_input::layout_independent_key_pressed(
             ctx,
             Key::B,
             Modifiers::NONE,
         ) {
             self.dock.tool = crate::studio_dock::TimelineTool::Ripple;
+            self.dock.active_tool = crate::icons_tools::ToolId::Ripple;
+            self.status = self.dock.active_tool.hint().into();
         } else if crate::shortcuts_input::layout_independent_key_pressed(
             ctx,
             Key::N,
             Modifiers::NONE,
         ) {
             self.dock.tool = crate::studio_dock::TimelineTool::Roll;
+            self.dock.active_tool = crate::icons_tools::ToolId::Rolling;
+            self.status = self.dock.active_tool.hint().into();
         } else if crate::shortcuts_input::layout_independent_key_pressed(
             ctx,
             Key::R,
             Modifiers::NONE,
         ) {
             self.dock.tool = crate::studio_dock::TimelineTool::RateStretch;
+            self.dock.active_tool = crate::icons_tools::ToolId::RateStretch;
+            self.status = self.dock.active_tool.hint().into();
         } else if crate::shortcuts_input::layout_independent_key_pressed(
             ctx,
             Key::C,
             Modifiers::NONE,
         ) {
             self.dock.tool = crate::studio_dock::TimelineTool::Razor;
+            self.dock.active_tool = crate::icons_tools::ToolId::Razor;
+            self.status = self.dock.active_tool.hint().into();
         } else if crate::shortcuts_input::layout_independent_key_pressed(
             ctx,
             Key::Y,
             Modifiers::NONE,
         ) {
             self.dock.tool = crate::studio_dock::TimelineTool::Slip;
+            self.dock.active_tool = crate::icons_tools::ToolId::Slip;
+            self.status = self.dock.active_tool.hint().into();
         } else if crate::shortcuts_input::layout_independent_key_pressed(
             ctx,
             Key::U,
             Modifiers::NONE,
         ) {
             self.dock.tool = crate::studio_dock::TimelineTool::Slide;
+            self.dock.active_tool = crate::icons_tools::ToolId::Slide;
+            self.status = self.dock.active_tool.hint().into();
+        } else if crate::shortcuts_input::layout_independent_key_pressed(
+            ctx,
+            Key::P,
+            Modifiers::NONE,
+        ) {
+            self.dock.active_tool = crate::icons_tools::ToolId::Pen;
+            self.status = self.dock.active_tool.hint().into();
         } else if crate::shortcuts_input::layout_independent_key_pressed(
             ctx,
             Key::H,
             Modifiers::NONE,
         ) {
             self.dock.tool = crate::studio_dock::TimelineTool::Hand;
+            self.dock.active_tool = crate::icons_tools::ToolId::Hand;
+            self.status = self.dock.active_tool.hint().into();
         } else if crate::shortcuts_input::layout_independent_key_pressed(
             ctx,
             Key::Z,
             Modifiers::NONE,
         ) {
             self.dock.tool = crate::studio_dock::TimelineTool::Zoom;
+            self.dock.active_tool = crate::icons_tools::ToolId::Zoom;
+            self.status = self.dock.active_tool.hint().into();
+        } else if crate::shortcuts_input::layout_independent_key_pressed(
+            ctx,
+            Key::T,
+            Modifiers::NONE,
+        ) {
+            self.dock.active_tool = crate::icons_tools::ToolId::Type;
+            self.status = self.dock.active_tool.hint().into();
         } else if crate::shortcuts_input::layout_independent_key_pressed(
             ctx,
             Key::S,
@@ -467,7 +509,7 @@ impl WizApp {
                 ui.ctx().request_repaint();
             }
         }
-        self.studio_header(ui);
+        self.render_custom_titlebar(ui);
         self.status_bar(ui);
         self.handle_studio_layout_shortcuts(ui.ctx());
         self.present_event_window(ui.ctx());
@@ -475,6 +517,7 @@ impl WizApp {
         self.present_quick_export(ui.ctx());
         self.present_preferences_dialog(ui.ctx());
         self.present_donate_dialog(ui.ctx());
+        self.present_about_dialog(ui.ctx(), t);
         self.intercept_unsaved_close(ui.ctx());
         self.present_unsaved_exit_dialog(ui.ctx());
         self.handle_studio_panel_shortcuts(ui.ctx());
@@ -496,7 +539,7 @@ impl WizApp {
         if self.studio_mode == crate::studio_dock::StudioMode::Edit {
             egui::CentralPanel::default()
                 .frame(egui::Frame::NONE.fill(t.app_bg))
-                .show(ui, |ui| self.studio_editor_ui(ui));
+                .show(ui, |ui| self.render_reference_edit_workspace(ui));
             if !self.folder.open {
                 self.batch_window(ui.ctx());
             }

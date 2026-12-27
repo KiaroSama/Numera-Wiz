@@ -30,7 +30,7 @@ $stage = Join-Path $env:RUNNER_TEMP "msi-stage-$Platform"
 if (Test-Path -LiteralPath $stage) { Remove-Item -LiteralPath $stage -Recurse -Force }
 $null = New-Item -ItemType Directory -Force -Path $stage
 
-foreach ($name in @('Numera Wiz.exe', 'Numera-Wiz-cli.exe', 'uninstall.exe')) {
+foreach ($name in @('Numera Wiz.exe', 'Numera-Wiz-cli.exe', 'Uninstall.exe')) {
   $src = Join-Path $resolvedBin $name
   if (-not (Test-Path -LiteralPath $src -PathType Leaf)) {
     throw "Required signed binary missing for MSI packaging: $src"

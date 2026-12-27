@@ -2,14 +2,37 @@
 
 All notable changes to Numera Wiz are documented in this file.
 
+## [1.4.0] - 2026-12-27
+
+Full Editing workspace redesign matching the studio reference layout, unified 38 px custom integrated title bar, Inter + JetBrains Mono typography with Vazirmatn Persian fallback, 17 grouped vector NLE tools with dynamic `Alt` Zoom, built-in Demo Project (`Ocean_Sunset`, `Aurora_Timelapse`, `City_Night_Drive`, `Desert_Dunes`, `Misty_Forest`, `Neon_Loop`, `Ambient_Score`), Rust `1.101.0`, exact-case `Uninstall.exe`, `V13-BACKLOG-001` & `V13-BACKLOG-002` fixes, and zero-intrusion headless QA support.
+
+### Added
+
+- **Unified 38 px custom integrated title bar (`titlebar.rs`, `titlebar_menus.rs`):** frameless resizable window with drag-to-move, double-click Maximize/Restore, edge resize handles, `Home`, underlined `Import` / `Edit` / `Export` mode tabs, inline `File..Help` menus, centered project title, workspace switcher, theme/prefs/quick-export/progress/search/volume/full-screen icons, and Windows-style caption buttons (`Minimize`, `Maximize/Restore`, `Close` routing through unsaved-changes prompt).
+- **Reference 6-panel Editing workspace (`studio_ref_edit.rs`, `studio_ref_monitors.rs`, `studio_ref_timeline.rs`):** `Source` / `Effect Controls` / `Audio Clip Mixer` / `Metadata`, `Program` monitor with 3-row vector scrub/transport controls, `Properties` / `Essential Graphics` / `Text`, `Project` bin with amber folders and thumbnails, vertical `Tools` rail, `Main Edit` timeline (`V3..V1`, `A1..A3`, `Mix`, cross-dissolve box, waveforms, hatch strips, `[1]` channel tags, colored markers), and `Aud` vertical dB/LUFS peak meter — all with independent draggable splitters and 4 px flat gutters.
+- **Built-in Demo Project & procedural video engine (`demo_video.rs`, `demo_project.rs`, `demo_materialize.rs`):** deterministic 6-scene + 3-graphic renderer displaying `Ocean_Sunset.mp4` at playhead `00:00:04:06` on launch, plus background FFmpeg 9.1 MP4/WAV materialization (`File -> Save Demo Media Files (.mp4)…`).
+- **17 grouped vector NLE tools (`icons_tools.rs`, `icons_chrome.rs`):** 9 rail slots with flyout corner triangles, solid `#265bc1` active highlight, tooltips, dynamic `Alt`-held Zoom `+`/`-`, and crisp vector chrome glyphs replacing all emoji/dingbat fallbacks.
+- **Headless QA window mode (`NUMERA_WIZ_HEADLESS_WINDOW=1`):** launches at the bottom of the Z-order sized to the primary work area without focus theft.
+
+### Changed
+
+- **Rust `1.101.0`:** upgraded toolchain pin, workspace/xtask `rust-version`, CI/release workflows, README badge, and docs from `1.100.1` to `1.101.0`.
+- **Exact-case `Uninstall.exe`:** renamed Windows MSI uninstaller helper from `uninstall.exe` to `Uninstall.exe` across WiX, staging script, release signing workflow, and docs.
+- **Bundled typography:** added SIL OFL-1.1 `Inter` (`Regular`, `Medium`, `SemiBold`, `Bold`, `Italic`) and `JetBrains Mono` alongside `Vazirmatn` fallback, explicitly registering the `Regular` font family.
+
+### Fixed
+
+- **`V13-BACKLOG-001`:** `Preferences -> Media & Import` format chips now wrap cleanly (`ui.horizontal_wrapped`) with spacing.
+- **`V13-BACKLOG-002`:** opening any of the 9 top menus (`File`..`Help`) immediately dismisses open transient modals/overlays.
+
 ## [1.3.0] - 2026-12-26
 
-Major studio overhaul, pure-Rust FFmWiz & MuxCls parity tools, WiX v5 custom-directory `.msi` installer with signed `uninstall.exe`, renamed GUI executable (`Numera Wiz.exe` / `Numera Wiz`), smart FFmpeg discovery without bundled duplicates, user-configurable cache/temp storage off `C:`, 14 palettes + custom hex builder, independent 4-quadrant splitters, monitor guides with magnetic snapping, EN/FA layout-independent shortcuts, and deep-debug fixes (`DD-001`–`DD-025`).
+Major studio overhaul, pure-Rust FFmWiz & MuxCls parity tools, WiX v5 custom-directory `.msi` installer with signed `Uninstall.exe`, renamed GUI executable (`Numera Wiz.exe` / `Numera Wiz`), smart FFmpeg discovery without bundled duplicates, user-configurable cache/temp storage off `C:`, 14 palettes + custom hex builder, independent 4-quadrant splitters, monitor guides with magnetic snapping, EN/FA layout-independent shortcuts, and deep-debug fixes (`DD-001`–`DD-025`).
 
 ### Added
 
 - **Pure-Rust FFmWiz & MuxCls parity (`donor_tools`, `rust-anything` gated `1941/1941`):** Quick Outputs (GIF/Boomerang/Loop/Thumbnail), PiP/Overlay/HStack/VStack/XStack compositing, multi-part splitting with output size estimator, `1.5`/`150%`/`+6dB` volume parser, picture look summary, smart language-aware remux naming, output-folder recursion safety guard, plus **Quick Tools** GUI tab and interactive `Numera-Wiz-cli wizard` / `Numera-Wiz-cli mux-clean` modes.
-- **Custom-directory WiX v5 `.msi` installer:** signed `windows-x64` and `windows-arm64` MSIs using `WixUI_InstallDir`, Control Panel registration, and signed in-folder `uninstall.exe` invoking `msiexec.exe /x {ProductCode}` (retired Inno Setup `-setup.exe`).
+- **Custom-directory WiX v5 `.msi` installer:** signed `windows-x64` and `windows-arm64` MSIs using `WixUI_InstallDir`, Control Panel registration, and signed in-folder `Uninstall.exe` invoking `msiexec.exe /x {ProductCode}` (retired Inno Setup `-setup.exe`).
 - **Smart multi-tier FFmpeg discovery & custom path UI/CLI:** auto-detects `PATH`, WinGet, Scoop, Chocolatey, POSIX dirs, or custom saved paths (`ffmpeg.status` / `ffmpeg.set_path`) with zero duplicate bundled FFmpeg inside release archives or MSI.
 - **Custom cache/temp storage paths:** relocate workspace `cache_dir` and `temp_dir` off drive `C:` via Preferences, `NW_CACHE_DIR`/`NW_TEMP_DIR`, `storage-paths.json`, or `storage.paths.{get,set}`.
 - **14 studio palettes, brightness slider, 11 accents & Custom `#RRGGBB` hex builder:** live WCAG contrast check and `14 px` default base font size.
@@ -122,7 +145,7 @@ First public v1.0.0 baseline for Numera Wiz as a Pure Rust and FFmpeg media edit
 
 ### Added
 
-- **Pure Rust workspace:** `nw-domain`, `nw-platform`, `nw-engine`, `nw-store`, `nw-service`, `nw-ui`, `apps/numera-wiz`, and `xtask` targeting Rust `1.100.1` (edition `2024`) with `unsafe_code = "deny"` and `clippy::await_holding_lock = "deny"`.
+- **Pure Rust workspace:** `nw-domain`, `nw-platform`, `nw-engine`, `nw-store`, `nw-service`, `nw-ui`, `apps/numera-wiz`, and `xtask` targeting Rust `1.101.0` (edition `2024`) with `unsafe_code = "deny"` and `clippy::await_holding_lock = "deny"`.
 - **Studio UI (desktop and WASM):** `eframe`/`egui` shell with `Media Tools`, `Projects & Edit`, `Color & Effects`, and `Commands` workspaces plus `Dark`, `Medium`, and `Light` themes modeled around studio and compositor workflows.
 - **Media Tools workspaces:** seven tabs covering `Stream Cleanup`, `Probe & Reports`, `Cut & Join`, `Audio & Loudness`, `Encode & Retime`, `Subtitles & Covers`, and `Engine & Import`.
 - **FFmWiz utility baseline (F01 through F15):** probing, HTML/text/JSON inventory reports, Avid ALE clip logs, packet cuts and joins, track append, audio loudness and volume edits, H.264/HEVC/AV1/VP9 encoding, video retiming, scene detection, subtitle burning, cover art edits, contact sheets, and typed FFmWiz settings import.

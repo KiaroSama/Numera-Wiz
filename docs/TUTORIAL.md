@@ -6,16 +6,16 @@ This guide walks from installation through timeline editing, Quick Tools, stream
 
 Choose the package for your platform from [GitHub Releases](https://github.com/KiaroSama/Numera-Wiz/releases):
 
-- **Windows Installer (`.msi`):** `Numera-Wiz-v1.3.0-windows-x64.msi` or `Numera-Wiz-v1.3.0-windows-arm64.msi`. Run it to pick any custom folder (even on `D:` or `G:`). It registers in Control Panel under **Programs and Features** and places `uninstall.exe` inside your chosen install folder.
+- **Windows Installer (`.msi`):** `Numera-Wiz-v1.4.0-windows-x64.msi` or `Numera-Wiz-v1.4.0-windows-arm64.msi`. Run it to pick any custom folder (even on `D:` or `G:`). It registers in Control Panel under **Programs and Features** and places `Uninstall.exe` inside your chosen install folder.
   - Silent custom-directory install:
     ```powershell
-    msiexec /i Numera-Wiz-v1.3.0-windows-x64.msi INSTALLFOLDER="D:\Apps\Numera Wiz" /qn
+    msiexec /i Numera-Wiz-v1.4.0-windows-x64.msi INSTALLFOLDER="D:\Apps\Numera Wiz" /qn
     ```
-  - Uninstall from Control Panel, Start Menu, or run `uninstall.exe` inside the install folder.
-- **Portable Desktop + CLI:** extract `Numera-Wiz-v1.3.0-{windows-x64,windows-arm64}.zip` or `linux-{x64,arm64}.tar.gz`. Inside `bin/`:
+  - Uninstall from Control Panel, Start Menu, or run `Uninstall.exe` inside the install folder.
+- **Portable Desktop + CLI:** extract `Numera-Wiz-v1.4.0-{windows-x64,windows-arm64}.zip` or `linux-{x64,arm64}.tar.gz`. Inside `bin/`:
   - Desktop Studio GUI: `Numera Wiz.exe` (Windows) or `Numera Wiz` (Linux)
   - Headless CLI & MCP bridge: `Numera-Wiz-cli.exe` (Windows) or `Numera-Wiz-cli` (Linux)
-- **Standalone Web WASM:** `Numera-Wiz-v1.3.0-web.zip` runs in any modern browser.
+- **Standalone Web WASM:** `Numera-Wiz-v1.4.0-web.zip` runs in any modern browser.
 
 ## 2. Configure FFmpeg (No Forced Bundle)
 
@@ -66,26 +66,34 @@ Open **Preferences -> Appearance** (`Ctrl+,`) or click the Sun/Moon icon in the 
 - **Typography:** default base font size is `14 px` (adjustable `11–22 px`) using `Inter`, `JetBrains Mono`, and `Vazirmatn` for Persian/RTL text.
 - **Motion:** toggle the horizontal silver sweep transition or enable **Reduce motion animations**.
 
-## 5. Navigate Workspaces & Resize Quadrants
+## 5. Custom Title Bar, Built-In Demo Project & Workspaces
 
-Numera Wiz opens maximized with five top-bar modes:
+Numera Wiz opens maximized with a unified 38 px custom title bar combining window chrome, navigation, and menus:
 
-- **Import & Tools:** `Stream Cleanup`, `Quick Tools`, `Probe & Reports`, `Cut & Join`, `Audio & Loudness`, `Encode & Retime`, `Subtitles & Covers`, and `Engine & Import`.
-- **Edit:** 4-quadrant docked NLE studio with 9 layout presets (`Editing`, `Assembly`, `Color`, `Effects`, `Audio`, `Captions and Graphics`, `Learning`, `Review`, `All Panels`).
-- **Export:** 3-column Export Studio with live FFmpeg command preview reflecting active GPU settings.
-- **Effects:** responsive multi-column card browser and full effect catalog.
-- **Commands:** searchable catalog and JSON schema inspector. The mode bar remains visible so you can switch back at any time.
+- **Left:** app icon, **Home**, underlined **Import** / **Edit** / **Export** mode tabs, and inline **File** through **Help** menus (opening any menu closes open dialogs so overlays never clash).
+- **Center:** active project title (`Numera Wiz – Demo Project`).
+- **Right:** quick actions, **EDITING** workspace switcher, and Windows Minimize, Maximize/Restore, and Close caption buttons. Drag empty bar space to move the window, double-click to maximize or restore, or drag any edge when restored to resize.
 
-Drag the horizontal divider between the top and bottom rows, or drag the top and bottom vertical dividers independently to resize each quadrant.
+### Built-In Demo Project
+
+On first launch, **Edit** opens `Numera Wiz – Demo Project` on `Ocean_Sunset.mp4` at `00:00:04:06` (`frame 102`, `24 fps`) with:
+
+- **Project** bin: four amber folders (`Footage` 6, `Audio` 1, `Graphics` 3, `Sequences` 2), thumbnails, search, and List/Icon/Freeform view toggles. Click any footage or graphics item to load it into **Source**.
+- **Tools** rail: 17 grouped NLE tools in 9 slots with flyout triangles (right-click a grouped slot to pick a sibling tool). Hold `Alt` with **Zoom** (`Z`) to switch between `+` and `-`.
+- **Main Edit Timeline:** `V3..V1` video tracks, `A1..A3` audio tracks, `Mix`, colored sequence markers, cross-dissolve transition box, diagonal hatch strips, `[1]` channel tags, audio waveforms, and a live `Aud` dB/LUFS peak meter.
+- **Export real demo media:** open **File -> Save Demo Media Files (.mp4)…** to render the demo scenes and audio bed to real MP4 and WAV files via FFmpeg inside `<cache_dir>/demo-media/`.
+
+Drag any gutter between panels (`Source`, `Program`, `Properties`, `Project`, `Tools`, `Timeline`, `Aud`) to resize panes independently. Switch presets (`Editing`, `Assembly`, `Color`, `Effects`, `Audio`, `Captions and Graphics`, `Learning`, `Review`, `All Panels`) from **Window** or the title bar switcher.
 
 ## 6. Guides, Rulers, Crop Overlay & Timeline
 
 Use **View** in the top menu bar:
 
-- **Show Monitor Rulers:** displays percentage ticks on Source and Program monitors.
-- **New Horizontal Guide / New Vertical Guide / Clear Guides:** draggable cyan guides with `8 px` magnetic snap (toggle in **Preferences -> Timeline & Guides**).
+- **Show Rulers:** displays percentage ticks on Source and Program monitors.
+- **Add Horizontal Guide / Add Vertical Guide / Clear Guides:** draggable cyan guides with `8 px` magnetic snap (toggle **Snap to Guides** in **View** or **Preferences -> Timeline & Guides**).
+- **Toggle Safe Margins:** draws title and action safe frames on the Program monitor.
 - **Interactive Crop Overlay:** drag the bottom-right corner handle; it snaps to guides when snapping is enabled.
-- **Timeline CTI & Ruler:** the playhead cap sits in a dedicated top scrub band above the timecode ticks so `00:00` stays clear. Use `Ctrl+Wheel` or `Alt+Wheel` to zoom around the cursor and `Shift+Wheel` to pan horizontally. Hold `Alt` with the Zoom tool (`Z`) to switch between `+` and `-`.
+- **Timeline CTI & Ruler:** scrub directly along the ruler band above `00:00:00:00`. Use `Alt+Wheel` or click with **Zoom** (`Z`) to zoom around the pointer (`Alt` zooms out). Click a clip with **Razor** (`C`) to split it at that frame.
 
 ## 7. Keyboard Shortcuts (English & Persian)
 
@@ -94,15 +102,17 @@ Single-key shortcuts match physical keys and work identically when your OS keybo
 | Key (EN) | Key (FA) | Action |
 | --- | --- | --- |
 | `V` | `ر` | Selection Tool |
-| `A` | `ش` | Track Select Forward |
+| `A` / `Shift+A` | `ش` / `Shift+ش` | Track Select Forward / Backward |
 | `B` | `ذ` | Ripple Edit |
 | `N` | `د` | Rolling Edit |
 | `R` | `ق` | Rate Stretch |
 | `C` | `ز` | Razor Tool |
 | `Y` | `غ` | Slip Tool |
 | `U` | `ع` | Slide Tool |
+| `P` | `ح` | Pen Tool |
 | `H` | `ا` | Hand Tool |
 | `Z` | `ظ` | Zoom Tool (hold `Alt` to zoom out) |
+| `T` | `ف` | Type Tool |
 | `I` / `O` | `ه` / `خ` | Mark In / Mark Out |
 | `J` / `K` / `L` | `ت` / `ن` / `م` | Shuttle Back / Pause / Forward |
 | `S` | `س` | Toggle Snap |

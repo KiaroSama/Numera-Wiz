@@ -1,19 +1,19 @@
 # Install Numera Wiz on Windows
 
-Numera Wiz ships signed WiX v5 `.msi` installers (supporting custom install directories, an in-folder signed `uninstall.exe`, and Control Panel Uninstall integration) and lightweight portable archives for 64-bit Windows (`x64` and `ARM64`). Neither package bundles duplicate FFmpeg copies — Numera Wiz discovers your installed FFmpeg 9.1 automatically (`PATH`, WinGet, Scoop, Chocolatey) or accepts a custom path in **Preferences -> FFmpeg Engine**. No Python, Node.js, or PowerShell runtime is required to run either executable or the MCP bridge.
+Numera Wiz ships signed WiX v5 `.msi` installers (supporting custom install directories, an in-folder signed `Uninstall.exe`, and Control Panel Uninstall integration) and lightweight portable archives for 64-bit Windows (`x64` and `ARM64`). Neither package bundles duplicate FFmpeg copies — Numera Wiz discovers your installed FFmpeg 9.1 automatically (`PATH`, WinGet, Scoop, Chocolatey) or accepts a custom path in **Preferences -> FFmpeg Engine**. No Python, Node.js, or PowerShell runtime is required to run either executable or the MCP bridge.
 
 ## Supported editions
 
 | Edition | Archive | Contents |
 | --- | --- | --- |
-| Portable Studio (GUI + Web + CLI + MCP) | `Numera-Wiz-v1.3.0-windows-x64.zip`, `Numera-Wiz-v1.3.0-windows-arm64.zip` | `bin/Numera Wiz.exe`, `bin/Numera-Wiz-cli.exe`, embedded WASM UI, logo, docs, and skills (no bundled FFmpeg) |
-| Windows Installer & Uninstaller | `Numera-Wiz-v1.3.0-windows-x64.msi`, `Numera-Wiz-v1.3.0-windows-arm64.msi` | Signed WiX v5 `.msi` (`WixUI_InstallDir`) with custom install directory, Start Menu shortcuts, signed `uninstall.exe`, and Control Panel entry |
-| Dedicated Agent CLI + MCP | `Numera-Wiz-cli-v1.3.0-windows-x64.zip`, `Numera-Wiz-cli-v1.3.0-windows-arm64.zip` | `Numera-Wiz-cli.exe` only (headless, never opens a GUI window, prints help with no subcommand) |
-| Standalone Web WASM | `Numera-Wiz-v1.3.0-web.zip` | Browser UI compiled from the shared `nw-ui` crate |
+| Portable Studio (GUI + Web + CLI + MCP) | `Numera-Wiz-v1.4.0-windows-x64.zip`, `Numera-Wiz-v1.4.0-windows-arm64.zip` | `bin/Numera Wiz.exe`, `bin/Numera-Wiz-cli.exe`, embedded WASM UI, logo, docs, and skills (no bundled FFmpeg) |
+| Windows Installer & Uninstaller | `Numera-Wiz-v1.4.0-windows-x64.msi`, `Numera-Wiz-v1.4.0-windows-arm64.msi` | Signed WiX v5 `.msi` (`WixUI_InstallDir`) with custom install directory, Start Menu shortcuts, signed `Uninstall.exe`, and Control Panel entry |
+| Dedicated Agent CLI + MCP | `Numera-Wiz-cli-v1.4.0-windows-x64.zip`, `Numera-Wiz-cli-v1.4.0-windows-arm64.zip` | `Numera-Wiz-cli.exe` only (headless, never opens a GUI window, prints help with no subcommand) |
+| Standalone Web WASM | `Numera-Wiz-v1.4.0-web.zip` | Browser UI compiled from the shared `nw-ui` crate |
 
 All four surfaces (Desktop GUI, Web WASM, `Numera-Wiz-cli.exe`, and MCP) stay synchronized on the same command registry. See [ADR-0001](../adr/0001-surface-parity-gui-web-cli-mcp.md).
 
-macOS targets are not shipped in v1.3.0.
+macOS targets are not shipped in v1.4.0.
 
 ## System requirements
 
@@ -31,7 +31,7 @@ Download the installer or archive for your architecture plus `SHA256SUMS`, the m
 Run in PowerShell 7 (`pwsh`):
 
 ```powershell
-$archive = '.\Numera-Wiz-v1.3.0-windows-x64.zip'
+$archive = '.\Numera-Wiz-v1.4.0-windows-x64.zip'
 Get-FileHash -Algorithm SHA256 $archive
 Select-String -Path '.\SHA256SUMS' -SimpleMatch (Split-Path -Leaf $archive)
 ```
@@ -55,7 +55,7 @@ Expected output: `Verified OK`. Public verification metadata (publisher `KiaroSa
 Option A — MSI installer (supports custom folder):
 
 ```powershell
-msiexec /i '.\Numera-Wiz-v1.3.0-windows-x64.msi' INSTALLFOLDER="D:\Apps\Numera Wiz"
+msiexec /i '.\Numera-Wiz-v1.4.0-windows-x64.msi' INSTALLFOLDER="D:\Apps\Numera Wiz"
 ```
 
 Option B — Portable zip:
@@ -65,7 +65,7 @@ $dest = 'C:\Apps\Numera-Wiz'
 Expand-Archive -Path $archive -DestinationPath $dest
 ```
 
-To remove an MSI installation, run `uninstall.exe` inside your chosen install folder or uninstall **Numera Wiz** from Windows Settings / Control Panel.
+To remove an MSI installation, run `Uninstall.exe` inside your chosen install folder or uninstall **Numera Wiz** from Windows Settings / Control Panel.
 
 ### 4. Check Windows Authenticode
 

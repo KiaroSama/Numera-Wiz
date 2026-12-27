@@ -11,7 +11,7 @@
 [![Gitleaks](https://img.shields.io/github/actions/workflow/status/KiaroSama/Numera-Wiz/gitleaks.yml?branch=main&event=push&label=Gitleaks&style=flat-square)](https://github.com/KiaroSama/Numera-Wiz/actions/workflows/gitleaks.yml)
 [![License](https://img.shields.io/github/license/KiaroSama/Numera-Wiz?style=flat-square&color=2563eb)](LICENSE)
 [![Latest tag](https://img.shields.io/github/v/tag/KiaroSama/Numera-Wiz?sort=semver&style=flat-square&color=ea580c&label=tag)](https://github.com/KiaroSama/Numera-Wiz/tags)
-[![Rust 1.100.1](https://img.shields.io/badge/Rust-1.100.1-8b5cf6?style=flat-square)](rust-toolchain.toml)
+[![Rust 1.101.0](https://img.shields.io/badge/Rust-1.101.0-8b5cf6?style=flat-square)](rust-toolchain.toml)
 [![Platforms: Windows and Linux x64/ARM64](https://img.shields.io/badge/platform-Windows%20x64%2Farm64%20%7C%20Linux%20x64%2Farm64-0891b2?style=flat-square)](.github/workflows/release.yml)
 [![Install: Signed MSI and portable](https://img.shields.io/badge/install-Signed%20MSI%20%7C%20portable-4f46e5?style=flat-square)](docs/INSTALL.md)
 [![Signing: Authenticode and RSA-3072](https://img.shields.io/badge/signing-Authenticode%20%7C%20RSA--3072-475569?style=flat-square)](docs/INSTALL.md#verify-a-release)
@@ -52,15 +52,15 @@ GPU encoding routes (`h264_nvenc`, `hevc_nvenc`, `av1_nvenc`, `vulkan`, `amf`, `
 
 ## Studio workspaces
 
-Launch `Numera Wiz` (`Numera Wiz.exe` on Windows) to open the desktop app maximized, or run `Numera-Wiz-cli serve --open-browser` for the same interface in a browser. Open **Preferences** (`Ctrl+,`) to choose from 14 studio palettes (`Obsidian`, `Midnight`, `Graphite`, `Charcoal`, `Slate`, `Nord`, `Tokyo Night`, `Catppuccin`, `Dracula`, `Rosé Pine`, `Warm Ash`, `High Contrast`, `Daylight`, `Custom`), brightness shift, 11 accent swatches + custom `#RRGGBB` hex colors, `14 px` default font size (`11–22 px`), storage paths, guides/snapping, and FFmpeg paths. Single-key shortcuts work identically on English and Persian (`FA`) keyboards.
+Launch `Numera Wiz` (`Numera Wiz.exe` on Windows) to open the desktop app with its unified 38 px custom title bar and built-in **Demo Project** (`Ocean_Sunset.mp4`, `Aurora_Timelapse.mp4`, `City_Night_Drive.mp4`, `Desert_Dunes.mp4`, `Misty_Forest.mp4`, `Neon_Loop.mov`, `Ambient_Score.wav`). Run `Numera-Wiz-cli serve --open-browser` for the same interface in a browser. Open **Preferences** (`Ctrl+,`) to choose from 14 studio palettes, brightness shift, 11 accent swatches + custom `#RRGGBB` hex colors, font size, storage paths, guides/snapping, and FFmpeg paths. Single-key shortcuts work identically on English and Persian (`FA`) keyboards.
 
 | Workspace | What you do there |
 | --- | --- |
-| **Import & Tools** | Eight tabs: `Stream Cleanup`, `Quick Tools`, `Probe & Reports`, `Cut & Join`, `Audio & Loudness`, `Encode & Retime`, `Subtitles & Covers`, and `Engine & Import` |
-| **Edit** | 4-quadrant docked NLE with independently resizable splitters, 9 workspace presets, monitor rulers/guides/crop overlay, crisp vector tool icons with `Alt`-aware Zoom, and adaptive timeline ruler |
+| **Import** | Eight tool tabs: `Stream Cleanup`, `Quick Tools`, `Probe & Reports`, `Cut & Join`, `Audio & Loudness`, `Encode & Retime`, `Subtitles & Covers`, and `Engine & Import` |
+| **Edit** | 6-panel docked NLE (`Source`, `Program`, `Properties`, `Project` amber-folder bins, 17-tool vertical rail, `Main Edit` timeline, and `Aud` dB/LUFS meter) with independent splitters and 9 workspace presets |
 | **Export** | 3-column Export Studio with GPU settings and live FFmpeg command preview reflecting active encoder and hardware decode flags |
 | **Effects** | Responsive multi-column card browser and full FFmpeg effect catalog |
-| **Commands** | Searchable catalog and JSON schema inspector with persistent mode bar |
+| **Commands** | Searchable catalog and JSON schema inspector |
 
 ## Quick start and install
 
@@ -68,10 +68,10 @@ Download the edition and archive for your platform from [GitHub Releases](https:
 
 | Release edition | Archive names | Contents |
 | --- | --- | --- |
-| Windows MSI Installer | `Numera-Wiz-v1.3.0-windows-{x64,arm64}.msi` | Signed WiX v5 MSI supporting custom install directory, Control Panel entry, and signed in-folder `uninstall.exe` (no bundled FFmpeg) |
-| Portable Desktop + Web + CLI + MCP | `Numera-Wiz-v1.3.0-{windows-x64.zip,windows-arm64.zip,linux-x64.tar.gz,linux-arm64.tar.gz}` | `bin/Numera Wiz[.exe]`, `bin/Numera-Wiz-cli[.exe]`, embedded WASM UI, logo, docs, and skills (no bundled FFmpeg) |
-| Dedicated Agent CLI + MCP | `Numera-Wiz-cli-v1.3.0-{windows-x64.zip,windows-arm64.zip,linux-x64.tar.gz,linux-arm64.tar.gz}` | Headless `Numera-Wiz-cli[.exe]` only |
-| Standalone Web WASM | `Numera-Wiz-v1.3.0-web.zip` | Static browser edition compiled from `nw-ui` |
+| Windows MSI Installer | `Numera-Wiz-v1.4.0-windows-{x64,arm64}.msi` | Signed WiX v5 MSI supporting custom install directory, Control Panel entry, and signed in-folder `Uninstall.exe` (no bundled FFmpeg) |
+| Portable Desktop + Web + CLI + MCP | `Numera-Wiz-v1.4.0-{windows-x64.zip,windows-arm64.zip,linux-x64.tar.gz,linux-arm64.tar.gz}` | `bin/Numera Wiz[.exe]`, `bin/Numera-Wiz-cli[.exe]`, embedded WASM UI, logo, docs, and skills (no bundled FFmpeg) |
+| Dedicated Agent CLI + MCP | `Numera-Wiz-cli-v1.4.0-{windows-x64.zip,windows-arm64.zip,linux-x64.tar.gz,linux-arm64.tar.gz}` | Headless `Numera-Wiz-cli[.exe]` only |
+| Standalone Web WASM | `Numera-Wiz-v1.4.0-web.zip` | Static browser edition compiled from `nw-ui` |
 
 Detailed setup, checksum checks, RSA-3072 `.sig` verification, Authenticode checks, and provenance live in [docs/INSTALL.md](docs/INSTALL.md). For a worked clip export using [examples/quickstart/clip.mkv](examples/quickstart/clip.mkv), see [docs/manuals/QUICKSTART.md](docs/manuals/QUICKSTART.md).
 

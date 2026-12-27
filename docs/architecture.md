@@ -1,6 +1,6 @@
 # Architecture
 
-Numera Wiz is organized as a single Pure Rust Cargo workspace (`resolver = "3"`, edition `2024`, Rust `1.100.1`). All media decoding, probing, filtering, remuxing, and encoding run in external FFmpeg and ffprobe subprocesses controlled by the Rust engine.
+Numera Wiz is organized as a single Pure Rust Cargo workspace (`resolver = "3"`, edition `2024`, Rust `1.101.0`). All media decoding, probing, filtering, remuxing, and encoding run in external FFmpeg and ffprobe subprocesses controlled by the Rust engine.
 
 ## Workspace crate boundaries
 

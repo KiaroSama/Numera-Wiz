@@ -1,6 +1,6 @@
 # Development Guide
 
-Numera Wiz is a Pure Rust Cargo workspace (`resolver = "3"`, edition `2024`, Rust `1.100.1`) licensed under GPL-3.0-or-later (`LICENSE`). All media processing runs through bundled/pinned FFmpeg `9.1` subprocesses controlled by the Rust engine.
+Numera Wiz is a Pure Rust Cargo workspace (`resolver = "3"`, edition `2024`, Rust `1.101.0`) licensed under GPL-3.0-or-later (`LICENSE`). All media processing runs through bundled/pinned FFmpeg `9.1` subprocesses controlled by the Rust engine.
 
 ## Spec Kit workflow
 

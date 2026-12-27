@@ -1,10 +1,12 @@
 //! DPI-independent vector icons for timeline tools, transport controls, and studio chrome.
+#[cfg(test)]
 use super::studio_dock::TimelineTool;
 use eframe::egui::{Color32, Painter, Pos2, Rect, Stroke, Vec2, pos2};
 use std::f32::consts::TAU;
 
 /// Paint a crisp 18x18-normalized vector icon for any timeline tool.
 /// Matches the clean minimalist tool-rail silhouette with optional disclosure triangles.
+#[cfg(test)]
 pub(super) fn paint_tool_icon(
     p: &Painter,
     rect: Rect,
@@ -194,7 +196,6 @@ pub(super) enum ChromeIcon {
     Sun,
     Moon,
     Gear,
-    Help,
 }
 
 /// Crisp header chrome icons matching the clean minimalist toolbar language.
@@ -239,19 +240,6 @@ pub(super) fn paint_chrome_icon(p: &Painter, rect: Rect, icon: ChromeIcon, color
                 let dir = Vec2::new(a.cos(), a.sin());
                 p.line_segment([c + dir * (s * 0.56), c + dir * (s * 0.92)], stroke);
             }
-        }
-        ChromeIcon::Help => {
-            p.circle_stroke(c, s * 0.88, stroke);
-            p.text(
-                c,
-                eframe::egui::Align2::CENTER_CENTER,
-                "?",
-                eframe::egui::FontId::new(
-                    s * 1.45,
-                    eframe::egui::FontFamily::Name("SemiBold".into()),
-                ),
-                color,
-            );
         }
     }
 }
@@ -342,7 +330,13 @@ pub(super) fn paint_transport_icon(p: &Painter, rect: Rect, icon: TransportIcon,
 }
 
 /// Floating magnifying glass cursor badge painted near the pointer when Zoom tool is active.
-pub(super) fn paint_zoom_cursor_badge(p: &Painter, pointer: Pos2, alt_held: bool, accent: Color32) {
+#[cfg(test)]
+pub(super) fn paint_zoom_cursor_badge(
+    p: &Painter,
+    pointer: eframe::egui::Pos2,
+    alt_held: bool,
+    accent: Color32,
+) {
     let badge = Rect::from_center_size(pointer + Vec2::new(16.0, 16.0), Vec2::splat(24.0));
     p.circle_filled(
         badge.center(),

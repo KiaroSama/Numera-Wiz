@@ -3,13 +3,7 @@
 //! Uses crisp `2px` gutters, `0px` panel corners, `26px` tab strips with focus indicator,
 //! and independently resizable row/column splitters.
 
-use super::{
-    WizApp,
-    theme::{self, Tokens},
-};
-use eframe::egui::{
-    self, Color32, CornerRadius, FontFamily, FontId, Key, Margin, RichText, Stroke, Vec2,
-};
+use eframe::egui::{self, Key};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) enum StudioMode {
@@ -79,24 +73,6 @@ pub(super) enum TopLeftTab {
     Metadata,
 }
 
-impl TopLeftTab {
-    const ALL: [Self; 4] = [
-        Self::Source,
-        Self::EffectControls,
-        Self::AudioClipMixer,
-        Self::Metadata,
-    ];
-
-    fn title(self) -> &'static str {
-        match self {
-            Self::Source => "Source",
-            Self::EffectControls => "Effect Controls",
-            Self::AudioClipMixer => "Audio Clip Mixer",
-            Self::Metadata => "Metadata",
-        }
-    }
-}
-
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) enum TopRightTab {
     #[default]
@@ -104,19 +80,6 @@ pub(super) enum TopRightTab {
     Scopes,
     Color,
     Reference,
-}
-
-impl TopRightTab {
-    const ALL: [Self; 4] = [Self::Program, Self::Scopes, Self::Color, Self::Reference];
-
-    fn title(self) -> &'static str {
-        match self {
-            Self::Program => "Program",
-            Self::Scopes => "Video Scopes",
-            Self::Color => "Color Grading",
-            Self::Reference => "Reference",
-        }
-    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -129,30 +92,6 @@ pub(super) enum BottomLeftTab {
     History,
     Info,
     MediaTools,
-}
-
-impl BottomLeftTab {
-    const ALL: [Self; 7] = [
-        Self::Project,
-        Self::MediaBrowser,
-        Self::Effects,
-        Self::Markers,
-        Self::History,
-        Self::Info,
-        Self::MediaTools,
-    ];
-
-    fn title(self) -> &'static str {
-        match self {
-            Self::Project => "Project",
-            Self::MediaBrowser => "Media Browser",
-            Self::Effects => "Effects",
-            Self::Markers => "Markers",
-            Self::History => "History",
-            Self::Info => "Info",
-            Self::MediaTools => "Media Tools",
-        }
-    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -170,6 +109,7 @@ pub(super) enum TimelineTool {
     Zoom,
 }
 
+#[cfg(test)]
 impl TimelineTool {
     pub(super) const ALL: [Self; 10] = [
         Self::Select,
@@ -183,21 +123,6 @@ impl TimelineTool {
         Self::Hand,
         Self::Zoom,
     ];
-
-    pub(super) fn label(self) -> &'static str {
-        match self {
-            Self::Select => "Selection Tool (V)",
-            Self::TrackSelect => "Track Select Forward (A)",
-            Self::Ripple => "Ripple Edit (B)",
-            Self::Roll => "Rolling Edit (N)",
-            Self::RateStretch => "Rate Stretch (R)",
-            Self::Razor => "Razor Tool (C)",
-            Self::Slip => "Slip Tool (Y)",
-            Self::Slide => "Slide Tool (U)",
-            Self::Hand => "Hand Tool (H)",
-            Self::Zoom => "Zoom Tool (Z)",
-        }
-    }
 }
 
 pub(super) struct StudioDockState {
@@ -207,6 +132,7 @@ pub(super) struct StudioDockState {
     pub(super) top_right: TopRightTab,
     pub(super) bottom_left: BottomLeftTab,
     pub(super) tool: TimelineTool,
+    pub(super) active_tool: super::icons_tools::ToolId,
     pub(super) timeline_zoom: f32,
     pub(super) snap_enabled: bool,
     pub(super) linked_av: bool,
@@ -215,7 +141,13 @@ pub(super) struct StudioDockState {
     pub(super) playing: bool,
     pub(super) top_ratio: f32,
     pub(super) top_col_ratio: f32,
+    pub(super) top_left_ratio: f32,
+    pub(super) top_mid_ratio: f32,
     pub(super) bottom_col_ratio: f32,
+    pub(super) meters_width: f32,
+    pub(super) mark_in: Option<i64>,
+    pub(super) mark_out: Option<i64>,
+    pub(super) markers: Vec<(i64, String)>,
     pub(super) a1_muted: bool,
     pub(super) a1_solo: bool,
 }
@@ -229,15 +161,22 @@ impl Default for StudioDockState {
             top_right: TopRightTab::Program,
             bottom_left: BottomLeftTab::Project,
             tool: TimelineTool::Select,
+            active_tool: super::icons_tools::ToolId::Selection,
             timeline_zoom: 1.0,
             snap_enabled: true,
             linked_av: true,
             safe_margins: false,
-            playhead_frame: 0,
+            playhead_frame: super::demo_project::DEMO_INITIAL_PLAYHEAD_FRAME,
             playing: false,
-            top_ratio: 0.56,
+            top_ratio: 0.54,
             top_col_ratio: 0.46,
-            bottom_col_ratio: 0.34,
+            top_left_ratio: 0.355,
+            top_mid_ratio: 0.365,
+            bottom_col_ratio: 0.285,
+            meters_width: 62.0,
+            mark_in: None,
+            mark_out: None,
+            markers: Vec::new(),
             a1_muted: false,
             a1_solo: false,
         }
@@ -357,73 +296,7 @@ impl StudioDockState {
     }
 }
 
-fn tab_strip<T: Copy + PartialEq>(
-    ui: &mut egui::Ui,
-    t: Tokens,
-    tabs: &[T],
-    selected: &mut T,
-    focused: bool,
-    title: impl Fn(T) -> &'static str,
-) -> bool {
-    let mut clicked_any = false;
-    egui::Frame::NONE
-        .fill(t.header_bg)
-        .stroke(Stroke::new(1.0, t.border_subtle))
-        .inner_margin(Margin::symmetric(4, 0))
-        .show(ui, |ui| {
-            ui.set_min_height(26.0);
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing = Vec2::new(2.0, 0.0);
-                for &tab in tabs {
-                    let is_active = *selected == tab;
-                    let label = title(tab);
-                    let w = (label.chars().count() as f32 * 6.5 + 16.0).max(46.0);
-                    let bg = if is_active {
-                        t.panel_bg
-                    } else {
-                        Color32::TRANSPARENT
-                    };
-                    let text = RichText::new(label)
-                        .font(FontId::new(
-                            11.5,
-                            if is_active {
-                                FontFamily::Name("SemiBold".into())
-                            } else {
-                                FontFamily::Name("Medium".into())
-                            },
-                        ))
-                        .color(if is_active { t.text } else { t.text_faint });
-                    let btn = egui::Button::new(text)
-                        .fill(bg)
-                        .stroke(Stroke::NONE)
-                        .corner_radius(CornerRadius::ZERO)
-                        .selected(is_active);
-                    let resp = ui
-                        .add_sized(Vec2::new(w, 26.0), btn)
-                        .on_hover_cursor(egui::CursorIcon::PointingHand);
-                    if is_active {
-                        let line_color = if focused { t.accent } else { t.control_edge };
-                        ui.painter().rect_filled(
-                            egui::Rect::from_min_max(
-                                egui::pos2(resp.rect.min.x, resp.rect.min.y),
-                                egui::pos2(resp.rect.max.x, resp.rect.min.y + 2.0),
-                            ),
-                            CornerRadius::ZERO,
-                            line_color,
-                        );
-                    }
-                    if resp.clicked() {
-                        *selected = tab;
-                        clicked_any = true;
-                        ui.ctx().request_repaint();
-                    }
-                }
-            });
-        });
-    clicked_any
-}
-
-impl WizApp {
+impl super::WizApp {
     pub(super) fn handle_studio_panel_shortcuts(&mut self, ctx: &egui::Context) {
         if ctx.text_edit_focused() || self.palette.open {
             return;
@@ -462,183 +335,6 @@ impl WizApp {
                 _ => {}
             }
         }
-    }
-
-    pub(super) fn studio_editor_ui(&mut self, ui: &mut egui::Ui) {
-        let t = self.current_tokens();
-        let splitter = 6.0_f32;
-        let rect = ui.available_rect_before_wrap();
-        ui.painter().rect_filled(rect, CornerRadius::ZERO, t.app_bg);
-
-        let total_w = (rect.width() - splitter).max(400.0);
-        let total_h = (rect.height() - splitter).max(300.0);
-        let top_h = (total_h * self.dock.top_ratio).clamp(150.0, (total_h - 150.0).max(150.0));
-        let bot_h = (total_h - top_h).max(140.0);
-        let top_left_w =
-            (total_w * self.dock.top_col_ratio).clamp(220.0, (total_w - 220.0).max(220.0));
-        let top_right_w = (total_w - top_left_w).max(220.0);
-        let bot_left_w =
-            (total_w * self.dock.bottom_col_ratio).clamp(220.0, (total_w - 260.0).max(220.0));
-        let bot_right_w = (total_w - bot_left_w).max(260.0);
-
-        let top_left_rect = egui::Rect::from_min_size(rect.min, Vec2::new(top_left_w, top_h));
-        let top_right_rect = egui::Rect::from_min_size(
-            egui::pos2(top_left_rect.max.x + splitter, rect.min.y),
-            Vec2::new(top_right_w, top_h),
-        );
-        let bot_left_rect = egui::Rect::from_min_size(
-            egui::pos2(rect.min.x, top_left_rect.max.y + splitter),
-            Vec2::new(bot_left_w, bot_h),
-        );
-        let bot_right_rect = egui::Rect::from_min_size(
-            egui::pos2(
-                bot_left_rect.max.x + splitter,
-                top_left_rect.max.y + splitter,
-            ),
-            Vec2::new(bot_right_w, bot_h),
-        );
-
-        // Independent draggable horizontal row splitter (top vs bottom)
-        let h_split_rect = egui::Rect::from_min_size(
-            egui::pos2(rect.min.x, top_left_rect.max.y),
-            Vec2::new(rect.width(), splitter),
-        );
-        let h_resp = ui
-            .interact(
-                h_split_rect,
-                egui::Id::unique("nw-split-row"),
-                egui::Sense::click_and_drag(),
-            )
-            .on_hover_cursor(egui::CursorIcon::ResizeVertical);
-        if h_resp.dragged() {
-            self.dock.top_ratio =
-                (self.dock.top_ratio + h_resp.drag_delta().y / total_h).clamp(0.18, 0.82);
-            self.prefs.top_row_ratio = self.dock.top_ratio;
-        }
-
-        // Independent draggable vertical splitter for TOP row (Source vs Program)
-        let vt_split_rect = egui::Rect::from_min_size(
-            egui::pos2(top_left_rect.max.x, rect.min.y),
-            Vec2::new(splitter, top_h),
-        );
-        let vt_resp = ui
-            .interact(
-                vt_split_rect,
-                egui::Id::unique("nw-split-top-col"),
-                egui::Sense::click_and_drag(),
-            )
-            .on_hover_cursor(egui::CursorIcon::ResizeHorizontal);
-        if vt_resp.dragged() {
-            self.dock.top_col_ratio =
-                (self.dock.top_col_ratio + vt_resp.drag_delta().x / total_w).clamp(0.18, 0.82);
-            self.prefs.top_col_ratio = self.dock.top_col_ratio;
-        }
-
-        // Independent draggable vertical splitter for BOTTOM row (Bins vs Timeline)
-        let vb_split_rect = egui::Rect::from_min_size(
-            egui::pos2(bot_left_rect.max.x, bot_left_rect.min.y),
-            Vec2::new(splitter, bot_h),
-        );
-        let vb_resp = ui
-            .interact(
-                vb_split_rect,
-                egui::Id::unique("nw-split-bot-col"),
-                egui::Sense::click_and_drag(),
-            )
-            .on_hover_cursor(egui::CursorIcon::ResizeHorizontal);
-        if vb_resp.dragged() {
-            self.dock.bottom_col_ratio =
-                (self.dock.bottom_col_ratio + vb_resp.drag_delta().x / total_w).clamp(0.18, 0.82);
-            self.prefs.bottom_col_ratio = self.dock.bottom_col_ratio;
-        }
-
-        // Paint splitter tracks so grab zones are visually subtle and clear on hover
-        for (sr, hovered) in [
-            (h_split_rect, h_resp.hovered() || h_resp.dragged()),
-            (vt_split_rect, vt_resp.hovered() || vt_resp.dragged()),
-            (vb_split_rect, vb_resp.hovered() || vb_resp.dragged()),
-        ] {
-            ui.painter().rect_filled(
-                sr,
-                CornerRadius::ZERO,
-                if hovered { t.accent } else { t.app_bg },
-            );
-        }
-
-        let tl_focused = self.dock.focused == FocusZone::TopLeft;
-        let tr_focused = self.dock.focused == FocusZone::TopRight;
-        let bl_focused = self.dock.focused == FocusZone::BottomLeft;
-        let tm_focused = self.dock.focused == FocusZone::Timeline;
-
-        let mut tl_ui = ui.new_child(
-            egui::UiBuilder::new()
-                .id_salt("nw-quad-top-left")
-                .max_rect(top_left_rect),
-        );
-        theme::dock_panel_frame(t, tl_focused).show(&mut tl_ui, |ui| {
-            ui.set_min_size(top_left_rect.size());
-            if tab_strip(
-                ui,
-                t,
-                &TopLeftTab::ALL,
-                &mut self.dock.top_left,
-                tl_focused,
-                TopLeftTab::title,
-            ) {
-                self.dock.focused = FocusZone::TopLeft;
-            }
-            self.render_top_left_panel(ui, t);
-        });
-
-        let mut tr_ui = ui.new_child(
-            egui::UiBuilder::new()
-                .id_salt("nw-quad-top-right")
-                .max_rect(top_right_rect),
-        );
-        theme::dock_panel_frame(t, tr_focused).show(&mut tr_ui, |ui| {
-            ui.set_min_size(top_right_rect.size());
-            if tab_strip(
-                ui,
-                t,
-                &TopRightTab::ALL,
-                &mut self.dock.top_right,
-                tr_focused,
-                TopRightTab::title,
-            ) {
-                self.dock.focused = FocusZone::TopRight;
-            }
-            self.render_top_right_panel(ui, t);
-        });
-
-        let mut bl_ui = ui.new_child(
-            egui::UiBuilder::new()
-                .id_salt("nw-quad-bot-left")
-                .max_rect(bot_left_rect),
-        );
-        theme::dock_panel_frame(t, bl_focused).show(&mut bl_ui, |ui| {
-            ui.set_min_size(bot_left_rect.size());
-            if tab_strip(
-                ui,
-                t,
-                &BottomLeftTab::ALL,
-                &mut self.dock.bottom_left,
-                bl_focused,
-                BottomLeftTab::title,
-            ) {
-                self.dock.focused = FocusZone::BottomLeft;
-            }
-            self.render_bottom_left_panel(ui, t);
-        });
-
-        let mut br_ui = ui.new_child(
-            egui::UiBuilder::new()
-                .id_salt("nw-quad-timeline")
-                .max_rect(bot_right_rect),
-        );
-        theme::dock_panel_frame(t, tm_focused).show(&mut br_ui, |ui| {
-            ui.set_min_size(bot_right_rect.size());
-            self.render_timeline_zone(ui, t);
-        });
     }
 }
 

@@ -74,3 +74,47 @@ pub fn apply_titlebar_colors(
     _text_rgb: [u8; 3],
 ) {
 }
+
+/// Place the application window at the bottom of the Z-order sized to the primary work area
+/// without stealing focus or activating it (used during zero-intrusion headless QA).
+#[cfg(windows)]
+pub fn send_window_to_bottom_work_area(hwnd_raw: isize) {
+    use windows_sys::Win32::{
+        Foundation::RECT,
+        UI::WindowsAndMessaging::{
+            HWND_BOTTOM, SPI_GETWORKAREA, SWP_NOACTIVATE, SWP_NOOWNERZORDER, SetWindowPos,
+            SystemParametersInfoW,
+        },
+    };
+    if hwnd_raw == 0 {
+        return;
+    }
+    let hwnd = hwnd_raw as HWND;
+    let mut work = RECT {
+        left: 0,
+        top: 0,
+        right: 1280,
+        bottom: 800,
+    };
+    #[expect(
+        unsafe_code,
+        reason = "Audited Win32 SPI_GETWORKAREA + SetWindowPos(HWND_BOTTOM, SWP_NOACTIVATE) on application-owned HWND."
+    )]
+    unsafe {
+        let _ = SystemParametersInfoW(SPI_GETWORKAREA, 0, (&raw mut work).cast(), 0);
+        let w = (work.right - work.left).max(1024);
+        let h = (work.bottom - work.top).max(640);
+        let _ = SetWindowPos(
+            hwnd,
+            HWND_BOTTOM,
+            work.left,
+            work.top,
+            w,
+            h,
+            SWP_NOACTIVATE | SWP_NOOWNERZORDER,
+        );
+    }
+}
+
+#[cfg(not(windows))]
+pub fn send_window_to_bottom_work_area(_hwnd_raw: isize) {}

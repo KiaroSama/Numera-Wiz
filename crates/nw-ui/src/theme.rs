@@ -308,6 +308,13 @@ pub fn install_fonts(ctx: &egui::Context) {
     prop.insert(0, "Inter-Regular".to_owned());
     prop.insert(1, "Vazirmatn-Regular".to_owned());
 
+    let regular = fonts
+        .families
+        .entry(FontFamily::Name("Regular".into()))
+        .or_default();
+    regular.push("Inter-Regular".to_owned());
+    regular.push("Vazirmatn-Regular".to_owned());
+
     let medium = fonts
         .families
         .entry(FontFamily::Name("Medium".into()))
@@ -438,34 +445,12 @@ pub fn panel_frame(t: Tokens, focused: bool) -> Frame {
         .inner_margin(Margin::same(8))
 }
 
-pub fn dock_panel_frame(t: Tokens, focused: bool) -> Frame {
-    Frame::NONE
-        .fill(t.panel_bg)
-        .stroke(Stroke::new(1.0, if focused { t.focus } else { t.border }))
-        .corner_radius(CornerRadius::same(t.panel_radius))
-        .inner_margin(Margin::same(0))
-}
-
 pub fn card_frame(t: Tokens) -> Frame {
     Frame::NONE
         .fill(t.card_bg)
         .stroke(Stroke::new(1.0, t.border))
         .corner_radius(CornerRadius::same(t.radius_md))
         .inner_margin(Margin::symmetric(12, 10))
-}
-
-pub fn toolbar_frame(t: Tokens) -> Frame {
-    Frame::NONE
-        .fill(t.header_bg)
-        .stroke(Stroke::new(1.0, t.border))
-        .inner_margin(Margin::symmetric(10, 4))
-}
-
-pub fn menu_bar_frame(t: Tokens) -> Frame {
-    Frame::NONE
-        .fill(t.header_bg)
-        .stroke(Stroke::new(1.0, t.border_subtle))
-        .inner_margin(Margin::symmetric(8, 2))
 }
 
 pub fn status_bar_frame(t: Tokens) -> Frame {

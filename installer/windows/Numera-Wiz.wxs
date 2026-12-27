@@ -55,8 +55,8 @@
       </Component>
       <Component Id="UninstallerExecutable" Guid="3D2F6A8C-7E4B-4B9D-92A1-64C5E7F8A103">
         <File Id="UninstallExe"
-              Name="uninstall.exe"
-              Source="$(var.StageDir)\uninstall.exe"
+              Name="Uninstall.exe"
+              Source="$(var.StageDir)\Uninstall.exe"
               KeyPath="yes" />
       </Component>
       <Component Id="UninstallerMeta" Guid="3D2F6A8C-7E4B-4B9D-92A1-64C5E7F8A104">
@@ -103,7 +103,7 @@
         <Shortcut Id="UninstallShortcut"
                   Name="Uninstall Numera Wiz"
                   Description="Uninstall Numera Wiz"
-                  Target="[INSTALLFOLDER]uninstall.exe"
+                  Target="[INSTALLFOLDER]Uninstall.exe"
                   WorkingDirectory="INSTALLFOLDER" />
         <RemoveFolder Id="RemoveProgramsFolder" On="uninstall" />
         <RegistryValue Root="HKCU"

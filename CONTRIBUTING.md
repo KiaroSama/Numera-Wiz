@@ -4,7 +4,7 @@ Thanks for helping improve Numera Wiz. First-party code is licensed under [GPL-3
 
 ## Language and structure rules
 
-- **Pure Rust + FFmpeg:** keep first-party executable logic in Rust (`1.100.1`, edition `2024`, pinned in [rust-toolchain.toml](rust-toolchain.toml)) and media processing in FFmpeg/ffprobe.
+- **Pure Rust + FFmpeg:** keep first-party executable logic in Rust (`1.101.0`, edition `2024`, pinned in [rust-toolchain.toml](rust-toolchain.toml)) and media processing in FFmpeg/ffprobe.
 - **Permanent four-surface parity:** Desktop GUI, Web WASM, `Numera-Wiz-cli` (dedicated agent CLI), and MCP must stay 100% synchronized. Every feature added, changed, or removed on one surface must ship on all four surfaces in the same change, backed by `ACTIVE_COMMANDS` and `apps/numera-wiz/src/parity_tests.rs`. See [ADR-0001](docs/adr/0001-surface-parity-gui-web-cli-mcp.md).
 - **Binary names:** keep `Numera Wiz` (`Numera Wiz.exe`) for Desktop GUI + embedded Web WASM + CLI + MCP and `Numera-Wiz-cli` (`Numera-Wiz-cli.exe`) for headless CLI + MCP.
 - **800-line ceiling:** keep every source file at or under 800 lines. Split cohesive modules instead of growing oversized files.

@@ -44,7 +44,10 @@ fn matches_backend_filter(backend: GpuBackend, name: &str) -> bool {
         GpuBackend::Cuda => name.ends_with("_cuda") || name == "hwupload_cuda",
         GpuBackend::Vulkan => name.ends_with("_vulkan") || name == "libplacebo",
         GpuBackend::Amf | GpuBackend::D3d11va => {
-            name.ends_with("_opencl") || name == "libplacebo" || name == "hwdownload"
+            name.ends_with("_opencl")
+                || name == "libplacebo"
+                || name == "hwdownload"
+                || name == "scale_d3d11"
         }
         GpuBackend::Qsv => name.ends_with("_qsv"),
         GpuBackend::Vaapi => name.ends_with("_vaapi"),
@@ -63,7 +66,7 @@ fn collect_gpu_filters(filters: &[String]) -> Vec<String> {
                 || name.ends_with("_opencl")
                 || matches!(
                     name.as_str(),
-                    "libplacebo" | "hwupload" | "hwupload_cuda" | "hwdownload"
+                    "libplacebo" | "hwupload" | "hwupload_cuda" | "hwdownload" | "scale_d3d11"
                 )
         })
         .cloned()

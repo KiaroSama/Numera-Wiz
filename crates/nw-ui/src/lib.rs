@@ -12,10 +12,16 @@ mod config_import;
 mod contact_sheet;
 mod cover_add;
 mod cover_extract;
+#[cfg(not(target_arch = "wasm32"))]
+mod demo_materialize;
+mod demo_project;
+mod demo_video;
 mod donate_dialog;
 mod export_studio;
 mod folders;
 mod icons;
+mod icons_chrome;
+mod icons_tools;
 mod job_controls;
 mod jobs;
 mod media_catalog;
@@ -44,6 +50,10 @@ mod scenes;
 mod shortcuts_input;
 mod studio_dock;
 mod studio_panels;
+mod studio_ref_edit;
+mod studio_ref_monitors;
+mod studio_ref_project;
+mod studio_ref_timeline;
 mod studio_shell;
 mod studio_tools_panel;
 mod subtitle_burn;
@@ -51,6 +61,8 @@ mod theme;
 mod theme_palettes;
 mod theme_sweep;
 mod timeline_canvas;
+mod titlebar;
+mod titlebar_menus;
 mod track_append;
 mod unsaved_dialog;
 mod video_retime;
@@ -265,6 +277,7 @@ pub struct WizApp {
     titlebar_cb: Option<TitlebarCallback>,
     studio_mode: studio_dock::StudioMode,
     dock: studio_dock::StudioDockState,
+    demo: demo_project::DemoProjectState,
     guides: monitor_guides::MonitorGuidesState,
     donor_tools: studio_tools_panel::DonorToolsUi,
     ffmpeg_status_text: String,
@@ -326,6 +339,7 @@ impl WizApp {
             titlebar_cb: None,
             studio_mode: studio_dock::StudioMode::Edit,
             dock: studio_dock::StudioDockState::default(),
+            demo: demo_project::DemoProjectState::default(),
             guides: monitor_guides::MonitorGuidesState::default(),
             donor_tools: studio_tools_panel::DonorToolsUi::default(),
             ffmpeg_status_text: "Not checked yet".into(),
@@ -484,6 +498,9 @@ mod v12_ui_tests;
 
 #[cfg(test)]
 mod v13_ui_tests;
+
+#[cfg(test)]
+mod v14_ui_tests;
 
 #[cfg(test)]
 mod tests {
