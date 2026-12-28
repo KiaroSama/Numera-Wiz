@@ -2,6 +2,16 @@
 
 All notable changes to Numera Wiz are documented in this file.
 
+## [1.5.1] - 2026-12-28
+
+Precision visual polish following the `v1.5.0` `3440×1392` headless OpenGL screenshot audit: restored the gap-centered project title in the custom title bar, supersampled Phosphor SVG icon rasterization `2×` for sharper `1.0×` DPI strokes (hamburger menus and `folder-up`), improved `folder-up` icon legibility, and expanded bottom padding beneath the `Aud` meter `L/R/dB` and `M/S/I/TP` LUFS footer.
+
+### Fixed
+
+- **Centered title bar project name (`titlebar_menus.rs`, `titlebar.rs`):** returned the `"Help"` menu right edge from `inline_menus` instead of the full bar's `ui.min_rect().max.x`, restoring the centered project title and gap-only drag region.
+- **Razor-sharp `1.0×` DPI Phosphor SVGs (`svg_icons.rs`, `studio_ref_edit.rs`, `studio_ref_timeline.rs`, `studio_ref_meter.rs`, `studio_ref_project.rs`):** `2×` supersampled SVG rasterization (`32..=128 px`, 16 px buckets), bumped panel hamburger `UiIcon::List` from `13 px` to `15 px`, and brightened `UiIcon::FolderUp` at `16 px`.
+- **`Aud` meter footer spacing (`studio_ref_meter.rs`):** reserved `90 px` below the meter well (up from `76 px`) with `13.5 px` row spacing so `TP – dBTP` sits cleanly above the bottom pane border.
+
 ## [1.5.0] - 2026-12-28
 
 Pixel-exact studio editing workspace rebuild backed by 63 real MIT/Apache-2.0 Phosphor SVG icons rendered via `resvg` + `tiny-skia`, exact dark/light studio palette hex tokens, exact docking proportions, crisp `1 px` inside pane borders, non-overlapping track headers, clipped timeline ruler and filmstrip clips, `116 px` dB/LUFS `Aud` meter, and slim `24 px` status bar.

@@ -350,8 +350,8 @@ impl WizApp {
 
                     ui.add_space(6.0);
                     ui.spacing_mut().item_spacing.x = 2.0;
-                    self.inline_menus(ui, t, switch_ok, idle, project_open, intake_ok);
-                    let cur_left_end = ui.min_rect().max.x;
+                    let cur_left_end =
+                        self.inline_menus(ui, t, switch_ok, idle, project_open, intake_ok);
                     ctx.data_mut(|d| d.insert_temp(left_edge_id, cur_left_end));
 
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {

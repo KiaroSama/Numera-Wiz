@@ -95,7 +95,7 @@ impl WizApp {
             ui.painter(),
             Rect::from_center_size(
                 pos2(seq_tab_r.max.x + 14.0, strip_r.center().y),
-                Vec2::splat(13.0),
+                Vec2::splat(15.0),
             ),
             UiIcon::List,
             t.text_faint,

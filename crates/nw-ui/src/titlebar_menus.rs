@@ -58,7 +58,7 @@ impl WizApp {
         idle: bool,
         project_open: bool,
         intake_ok: bool,
-    ) {
+    ) -> f32 {
         let s = ui.style_mut();
         s.spacing.button_padding = egui::vec2(8.0, 4.0);
         s.spacing.item_spacing = egui::vec2(4.0, 2.0);
@@ -74,6 +74,7 @@ impl WizApp {
         let mark_open = || opened_any.set(true);
         let ctx = ui.ctx().clone();
 
+        let mut help_max_x = 0.0_f32;
         egui::MenuBar::new().ui(ui, |ui| {
             inline_menu_button(ui, t, "File", mark_open, |ui| {
                 if menu_item(ui, switch_ok, "New Project…", "Ctrl+Alt+N") {
@@ -239,6 +240,7 @@ impl WizApp {
                     act = Some(MenuAct::OpenAbout);
                 }
             });
+            help_max_x = ui.min_rect().max.x;
         });
 
         // V13-BACKLOG-002: dismiss open modals whenever any top menu dropdown opens.
@@ -247,7 +249,7 @@ impl WizApp {
             self.close_transient_overlays();
         }
         let Some(chosen) = act else {
-            return;
+            return help_max_x;
         };
         self.close_transient_overlays();
         match chosen {
@@ -381,5 +383,6 @@ impl WizApp {
             }
             MenuAct::OpenEvents => self.event_window.open = true,
         }
+        help_max_x
     }
 }

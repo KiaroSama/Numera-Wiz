@@ -54,9 +54,9 @@ impl WizApp {
                     paint_svg_icon(
                         ctx,
                         ui.painter(),
-                        up_r.shrink(2.0),
+                        up_r.shrink(1.0),
                         UiIcon::FolderUp,
-                        if up_enabled { t.text_dim } else { t.text_faint },
+                        if up_enabled { t.text } else { t.text_dim },
                     );
                     if up_enabled && up_resp.clicked() {
                         self.demo.current_bin = ProjectBin::Root;

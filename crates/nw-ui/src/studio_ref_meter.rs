@@ -35,7 +35,7 @@ impl WizApp {
         paint_svg_icon(
             &ctx,
             ui.painter(),
-            Rect::from_center_size(strip_r.center(), Vec2::splat(13.0)),
+            Rect::from_center_size(strip_r.center(), Vec2::splat(15.0)),
             UiIcon::List,
             t.text_faint,
         );
@@ -168,7 +168,7 @@ impl WizApp {
             ui.painter(),
             Rect::from_center_size(
                 pos2(strip_r.min.x + 13.0, strip_r.center().y),
-                Vec2::splat(13.0),
+                Vec2::splat(15.0),
             ),
             UiIcon::List,
             t.text_faint,
@@ -183,7 +183,7 @@ impl WizApp {
 
         let meter_well = Rect::from_min_max(
             pos2(full.min.x + 10.0, strip_r.max.y + 8.0),
-            pos2(full.max.x - 10.0, full.max.y - 76.0),
+            pos2(full.max.x - 10.0, full.max.y - 90.0),
         );
         ui.painter()
             .rect_filled(meter_well, CornerRadius::same(2), well_bg(dark));
@@ -243,7 +243,7 @@ impl WizApp {
             );
         }
 
-        let lbl_y = meter_well.max.y + 8.0;
+        let lbl_y = meter_well.max.y + 10.0;
         ui.painter().text(
             pos2(l_bar.center().x, lbl_y),
             egui::Align2::CENTER_CENTER,
@@ -266,7 +266,7 @@ impl WizApp {
             t.text_faint,
         );
 
-        let fy = lbl_y + 14.0;
+        let fy = lbl_y + 16.0;
         for (idx, (tag, val)) in [
             ("M", "– LUFS"),
             ("S", "– LUFS"),
@@ -276,7 +276,7 @@ impl WizApp {
         .iter()
         .enumerate()
         {
-            let row_y = fy + idx as f32 * 12.5;
+            let row_y = fy + idx as f32 * 13.5;
             ui.painter().text(
                 pos2(full.min.x + 10.0, row_y),
                 egui::Align2::LEFT_CENTER,

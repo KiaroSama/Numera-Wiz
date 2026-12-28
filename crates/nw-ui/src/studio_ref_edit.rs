@@ -108,7 +108,7 @@ pub(super) fn panel_tab_bar<T: Copy + PartialEq>(
     paint_svg_icon(
         ui.ctx(),
         ui.painter(),
-        Rect::from_center_size(ham_rect.center(), Vec2::splat(13.0)),
+        Rect::from_center_size(ham_rect.center(), Vec2::splat(15.0)),
         UiIcon::List,
         t.text_faint,
     );

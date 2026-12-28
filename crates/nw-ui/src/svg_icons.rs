@@ -354,8 +354,10 @@ pub(super) fn paint_svg_icon(
 ) {
     let side = rect.width().min(rect.height()).max(1.0);
     let draw_rect = Rect::from_center_size(rect.center(), Vec2::splat(side));
-    let px = (side * ctx.pixels_per_point()).round().clamp(16.0, 128.0) as u32;
-    let bucket = (px.div_ceil(8) * 8).clamp(16, 128);
+    let px = (side * ctx.pixels_per_point() * 2.0)
+        .round()
+        .clamp(32.0, 128.0) as u32;
+    let bucket = (px.div_ceil(16) * 16).clamp(32, 128);
     let cache_id = egui::Id::unique("nw-svg-icon-cache");
 
     let existing = ctx.data(|d| {
