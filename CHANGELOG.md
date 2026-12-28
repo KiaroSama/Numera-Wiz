@@ -2,6 +2,27 @@
 
 All notable changes to Numera Wiz are documented in this file.
 
+## [1.5.0] - 2026-12-28
+
+Pixel-exact studio editing workspace rebuild backed by 63 real MIT/Apache-2.0 Phosphor SVG icons rendered via `resvg` + `tiny-skia`, exact dark/light studio palette hex tokens, exact docking proportions, crisp `1 px` inside pane borders, non-overlapping track headers, clipped timeline ruler and filmstrip clips, `116 px` dB/LUFS `Aud` meter, and slim `24 px` status bar.
+
+### Added
+
+- **Phosphor SVG icon renderer (`crates/nw-ui/src/svg_icons.rs`, `assets/icons/`):** bundled 63 MIT/Apache-2.0 Phosphor SVGs (with `assets/icons/ATTRIBUTION.md`) rasterized once in pure Rust via `resvg = "0.51.0"` (`default-features = false`) + `tiny-skia = "0.12.0"` into cached `TextureHandle` textures tinted at draw time (WASM-clean, zero system-font/fontconfig dependency).
+
+### Changed
+
+- **Exact palette tokens, pane borders, and dock layout (`theme_palettes.rs`, `studio_dock.rs`, `studio_ref_edit.rs`):** applied exact dark (`#000000` gutter, `#1d1d1d` panel, `#242426` header, `#0e0e0e` sunken, `#303030` border, `#2f6bdf` accent, `#4096f3` accent text) and light studio hex tokens, `top_ratio = 0.54`, `top_left_ratio = 0.36`, `top_mid_ratio = 0.36`, `bottom_col_ratio = 0.29`, `TOOLS_WIDTH = 40.0`, `meters_width = 116.0`, `PANEL_HEADER_H = 32.0`, `PANE_GAP = 4.0`, and crisp `1.0 px` `StrokeKind::Inside` pane borders.
+- **Integrated title bar (`titlebar.rs`, `titlebar_menus.rs`):** `14.5 px` mode tabs with `16 px` spacing, spacious `12.5 px` inline menus, gap-centered project title, `EDITING` + `Layout` workspace switcher, removed redundant Gear icon, and Phosphor SVGs for every chrome control.
+- **Source & Program monitors (`studio_ref_monitors.rs`):** `#1d1d1d` Source well, `show_rulers: false` default (`crates/nw-domain/src/preferences.rs`), `82 px` 3-row Program footer with Wrench settings popup, ticks, 4 pentagon flags, ring scrollbar handles, and 13-button Phosphor transport strip + far-right `+`.
+- **Project bin (`studio_ref_project.rs`):** `folder-up` breadcrumb, bordered `#0e0e0e` search box with lens icon, `124×86 px` amber folder cards with zero label overlap, and `28 px` bottom bar with view toggles + `Search`, `FolderOpen`, `FilePlus`, and `Trash` actions.
+- **Tools rail, Timeline, and `Aud` meter (`studio_ref_timeline.rs`):** `40 px` Tools rail with `30×30` slots and `16×16` SVGs, `166 px` non-overlapping track headers (`Nest`, `Magnet`, `Link`, `Marker`, `Wrench` toolbar + lock icon clear of patch badges), clipped ruler with yellow/green render bar, tiled filmstrip thumbnails across video clips, `116 px` `Aud` meter with full `0..-57` dB scale, `L`/`R`/`dB` labels, and right-aligned `M`/`S`/`I`/`TP` LUFS readout.
+- **Slim status bar (`studio_shell.rs`):** `24.0 px` muted tool-hint bar without the idle green `Ready` pill.
+
+### Removed
+
+- Deleted superseded hand-drawn chrome icon module `crates/nw-ui/src/icons_chrome.rs` and unused dead helpers (`status_bar_frame`, `ChromeIcon`, `focus_label`).
+
 ## [1.4.0] - 2026-12-27
 
 Full Editing workspace redesign matching the studio reference layout, unified 38 px custom integrated title bar, Inter + JetBrains Mono typography with Vazirmatn Persian fallback, 17 grouped vector NLE tools with dynamic `Alt` Zoom, built-in Demo Project (`Ocean_Sunset`, `Aurora_Timelapse`, `City_Night_Drive`, `Desert_Dunes`, `Misty_Forest`, `Neon_Loop`, `Ambient_Score`), Rust `1.101.0`, exact-case `Uninstall.exe`, `V13-BACKLOG-001` & `V13-BACKLOG-002` fixes, and zero-intrusion headless QA support.

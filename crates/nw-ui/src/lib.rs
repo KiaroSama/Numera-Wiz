@@ -20,7 +20,6 @@ mod donate_dialog;
 mod export_studio;
 mod folders;
 mod icons;
-mod icons_chrome;
 mod icons_tools;
 mod job_controls;
 mod jobs;
@@ -30,6 +29,7 @@ mod menu_bar;
 mod monitor_guides;
 #[cfg(not(target_arch = "wasm32"))]
 mod native_picture;
+mod svg_icons;
 #[cfg(not(target_arch = "wasm32"))]
 pub use native_picture::{NativePictureFrame, NativePictureMailbox};
 mod effects_panel;
@@ -51,6 +51,7 @@ mod shortcuts_input;
 mod studio_dock;
 mod studio_panels;
 mod studio_ref_edit;
+mod studio_ref_meter;
 mod studio_ref_monitors;
 mod studio_ref_project;
 mod studio_ref_timeline;

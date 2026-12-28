@@ -60,8 +60,8 @@ impl WizApp {
         intake_ok: bool,
     ) {
         let s = ui.style_mut();
-        s.spacing.button_padding = egui::vec2(6.0, 2.5);
-        s.spacing.item_spacing = egui::vec2(1.0, 2.0);
+        s.spacing.button_padding = egui::vec2(8.0, 4.0);
+        s.spacing.item_spacing = egui::vec2(4.0, 2.0);
         s.visuals.widgets.inactive.weak_bg_fill = Color32::TRANSPARENT;
         s.visuals.widgets.inactive.bg_stroke = Stroke::NONE;
         s.visuals.widgets.hovered.weak_bg_fill = t.row_selected;

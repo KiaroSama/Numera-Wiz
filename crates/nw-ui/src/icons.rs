@@ -1,8 +1,9 @@
 //! DPI-independent vector icons for timeline tools, transport controls, and studio chrome.
 #[cfg(test)]
 use super::studio_dock::TimelineTool;
-use eframe::egui::{Color32, Painter, Pos2, Rect, Stroke, Vec2, pos2};
-use std::f32::consts::TAU;
+#[cfg(test)]
+use eframe::egui::Vec2;
+use eframe::egui::{Color32, Painter, Rect, Stroke, pos2};
 
 /// Paint a crisp 18x18-normalized vector icon for any timeline tool.
 /// Matches the clean minimalist tool-rail silhouette with optional disclosure triangles.
@@ -188,59 +189,6 @@ pub(super) fn paint_tool_icon(
             color.gamma_multiply(0.72),
             Stroke::NONE,
         ));
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum ChromeIcon {
-    Sun,
-    Moon,
-    Gear,
-}
-
-/// Crisp header chrome icons matching the clean minimalist toolbar language.
-pub(super) fn paint_chrome_icon(p: &Painter, rect: Rect, icon: ChromeIcon, color: Color32) {
-    let c = rect.center();
-    let s = (rect.width().min(rect.height()) * 0.36).max(5.0);
-    let sw = (s * 0.22).clamp(1.2, 1.8);
-    let stroke = Stroke::new(sw, color);
-    match icon {
-        ChromeIcon::Sun => {
-            p.circle_stroke(c, s * 0.48, stroke);
-            for i in 0..8 {
-                let a = (i as f32 / 8.0) * TAU;
-                let dir = Vec2::new(a.cos(), a.sin());
-                p.line_segment([c + dir * (s * 0.72), c + dir * (s * 1.02)], stroke);
-            }
-        }
-        ChromeIcon::Moon => {
-            let pts: Vec<Pos2> = (0..12)
-                .map(|i| {
-                    let a = -1.2 + (i as f32 / 11.0) * 4.4;
-                    c + Vec2::new(a.cos(), a.sin()) * (s * 0.80)
-                })
-                .collect();
-            p.add(eframe::egui::Shape::line(pts, stroke));
-            let inner: Vec<Pos2> = (0..10)
-                .map(|i| {
-                    let a = -0.9 + (i as f32 / 9.0) * 3.8;
-                    c + Vec2::new(s * 0.30, -s * 0.14) + Vec2::new(a.cos(), a.sin()) * (s * 0.56)
-                })
-                .collect();
-            p.add(eframe::egui::Shape::line(
-                inner,
-                Stroke::new(sw * 0.9, color),
-            ));
-        }
-        ChromeIcon::Gear => {
-            p.circle_stroke(c, s * 0.56, stroke);
-            p.circle_stroke(c, s * 0.22, stroke);
-            for i in 0..8 {
-                let a = (i as f32 / 8.0) * TAU;
-                let dir = Vec2::new(a.cos(), a.sin());
-                p.line_segment([c + dir * (s * 0.56), c + dir * (s * 0.92)], stroke);
-            }
-        }
     }
 }
 

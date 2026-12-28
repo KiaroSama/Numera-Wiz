@@ -1,12 +1,12 @@
 //! Unified 38px custom integrated title bar, resize borders, mode tabs, workspace switcher,
-//! quick actions, and Windows-style caption buttons matching the reference NLE studio chrome.
+//! quick actions, and Windows-style caption buttons using Phosphor SVG icons.
 
 use super::{
     WizApp,
-    icons::{self, ChromeIcon},
-    icons_tools,
     studio_dock::{StudioMode, WorkspacePreset},
+    studio_ref_edit::{ACCENT_FILL, header_bg, pane_border},
     studio_shell::MediaToolTab,
+    svg_icons::{UiIcon, paint_svg_icon},
     theme::Tokens,
 };
 use eframe::egui::{
@@ -26,7 +26,7 @@ pub(super) fn inline_menu_button(
 ) {
     let btn = egui::containers::menu::MenuButton::new(
         egui::RichText::new(label)
-            .size(12.0)
+            .size(12.5)
             .family(FontFamily::Name("Regular".into()))
             .color(t.text),
     );
@@ -56,23 +56,23 @@ fn header_icon_btn(
     t: Tokens,
     label: &str,
     tip: &str,
-    paint: impl FnOnce(&egui::Painter, egui::Rect, Color32),
+    icon: UiIcon,
 ) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(Vec2::splat(size), Sense::click());
     let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
     if active {
         ui.painter()
-            .rect_filled(rect, CornerRadius::same(3), t.accent_soft);
+            .rect_filled(rect, CornerRadius::same(4), t.accent_soft);
     } else if resp.hovered() {
         ui.painter()
-            .rect_filled(rect, CornerRadius::same(3), t.row_selected);
+            .rect_filled(rect, CornerRadius::same(4), t.row_selected);
     }
     let col = if active || resp.hovered() {
         t.text
     } else {
         t.text_dim
     };
-    paint(ui.painter(), rect, col);
+    paint_svg_icon(ui.ctx(), ui.painter(), rect.shrink(5.0), icon, col);
     resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, label));
     resp.on_hover_text(tip)
 }
@@ -150,13 +150,13 @@ fn mode_tab(ui: &mut egui::Ui, t: Tokens, active: bool, enabled: bool, label: &s
         t.text_faint
     };
     let font_id = FontId::new(
-        12.5,
+        14.5,
         FontFamily::Name(if active { "Medium" } else { "Regular" }.into()),
     );
     let galley = ui.painter().layout_no_wrap(label.to_owned(), font_id, fg);
-    let w = (galley.size().x + 12.0).max(40.0);
+    let w = (galley.size().x + 8.0).max(40.0);
     let (rect, resp) = ui.allocate_exact_size(
-        Vec2::new(w, 26.0),
+        Vec2::new(w, 30.0),
         if enabled {
             Sense::click()
         } else {
@@ -170,7 +170,7 @@ fn mode_tab(ui: &mut egui::Ui, t: Tokens, active: bool, enabled: bool, label: &s
     };
     if enabled && resp.hovered() && !active {
         ui.painter()
-            .rect_filled(rect, CornerRadius::same(3), t.row_selected);
+            .rect_filled(rect, CornerRadius::same(4), t.row_selected);
     }
     ui.painter().galley(
         pos2(
@@ -182,11 +182,11 @@ fn mode_tab(ui: &mut egui::Ui, t: Tokens, active: bool, enabled: bool, label: &s
     );
     if active {
         let bar = egui::Rect::from_min_max(
-            pos2(rect.min.x + 4.0, rect.max.y - 2.0),
-            pos2(rect.max.x - 4.0, rect.max.y),
+            pos2(rect.min.x + 2.0, rect.max.y - 2.0),
+            pos2(rect.max.x - 2.0, rect.max.y),
         );
         ui.painter()
-            .rect_filled(bar, CornerRadius::ZERO, Color32::from_rgb(63, 148, 240));
+            .rect_filled(bar, CornerRadius::ZERO, ACCENT_FILL);
     }
     resp.widget_info(|| WidgetInfo::labeled(Role::Button, enabled, format!("Mode: {label}")));
     enabled && resp.clicked()
@@ -230,24 +230,20 @@ impl WizApp {
         let ctx = ui.ctx().clone();
         handle_window_resize_borders(&ctx);
         let t = self.current_tokens();
+        let dark = t.palette.is_dark();
         let switch_ok = self.workspace_switch_allowed();
         let idle = self.request_idle();
         let project_open = self.projects.is_project_open();
         let intake_ok = self.intake_allowed(&ctx);
         let is_max = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
-
-        let bar_bg = if self.prefs.palette.is_dark() {
-            Color32::from_rgb(34, 30, 37)
-        } else {
-            t.header_bg
-        };
+        let bar_bg = header_bg(dark);
 
         egui::Panel::top("nw-custom-titlebar")
             .exact_size(TITLEBAR_HEIGHT)
             .frame(
                 egui::Frame::NONE
                     .fill(bar_bg)
-                    .stroke(Stroke::new(1.0, t.border_subtle))
+                    .stroke(Stroke::new(1.0, pane_border(dark)))
                     .inner_margin(Margin {
                         left: 10,
                         right: 0,
@@ -257,8 +253,21 @@ impl WizApp {
             )
             .show(ui, |ui| {
                 let full_rect = ui.max_rect();
+                // True center inside the gap between left menus and right controls (`TitleCentre::Gap`).
+                let left_edge_id = egui::Id::unique("nw-tb-left-edge");
+                let right_edge_id = egui::Id::unique("nw-tb-right-edge");
+                let left_end = ctx
+                    .data(|d| d.get_temp::<f32>(left_edge_id))
+                    .unwrap_or(full_rect.min.x + 560.0);
+                let right_start = ctx
+                    .data(|d| d.get_temp::<f32>(right_edge_id))
+                    .unwrap_or(full_rect.max.x - 420.0);
+                let drag_rect = egui::Rect::from_min_max(
+                    pos2((left_end + 8.0).min(right_start), full_rect.min.y),
+                    pos2((right_start - 8.0).max(left_end + 8.0), full_rect.max.y),
+                );
                 let drag_resp = ui.interact(
-                    full_rect.shrink2(Vec2::new(220.0, 0.0)),
+                    drag_rect,
                     ui.scope_id().with("nw-titlebar-drag"),
                     Sense::click_and_drag(),
                 );
@@ -268,19 +277,20 @@ impl WizApp {
                 if drag_resp.double_clicked_by(PointerButton::Primary) {
                     ctx.send_viewport_cmd(ViewportCommand::Maximized(!is_max));
                 }
-
                 let title_text = if self.project_dirty {
                     format!("{} •", self.demo.title)
                 } else {
                     self.demo.title.clone()
                 };
-                ui.painter().text(
-                    pos2(full_rect.center().x + 60.0, full_rect.center().y),
-                    egui::Align2::CENTER_CENTER,
-                    title_text,
-                    FontId::new(12.5, FontFamily::Name("Medium".into())),
-                    t.text,
-                );
+                if right_start - left_end > 90.0 {
+                    ui.painter().text(
+                        pos2((left_end + right_start) * 0.5, full_rect.center().y),
+                        egui::Align2::CENTER_CENTER,
+                        title_text,
+                        FontId::new(12.5, FontFamily::Name("Medium".into())),
+                        t.text,
+                    );
+                }
 
                 ui.horizontal_centered(|ui| {
                     ui.spacing_mut().item_spacing.x = 6.0;
@@ -292,29 +302,12 @@ impl WizApp {
                     );
                     if header_icon_btn(
                         ui,
-                        24.0,
+                        26.0,
                         self.demo.home_open,
                         t,
                         "Home",
                         "Toggle project home overview",
-                        |p, r, col| {
-                            let c = r.center();
-                            let st = Stroke::new(1.25, col);
-                            p.line_segment([pos2(c.x - 6.0, c.y), pos2(c.x, c.y - 5.5)], st);
-                            p.line_segment([pos2(c.x, c.y - 5.5), pos2(c.x + 6.0, c.y)], st);
-                            p.line_segment(
-                                [pos2(c.x - 4.5, c.y - 1.0), pos2(c.x - 4.5, c.y + 5.0)],
-                                st,
-                            );
-                            p.line_segment(
-                                [pos2(c.x + 4.5, c.y - 1.0), pos2(c.x + 4.5, c.y + 5.0)],
-                                st,
-                            );
-                            p.line_segment(
-                                [pos2(c.x - 4.5, c.y + 5.0), pos2(c.x + 4.5, c.y + 5.0)],
-                                st,
-                            );
-                        },
+                        UiIcon::House,
                     )
                     .clicked()
                     {
@@ -332,6 +325,7 @@ impl WizApp {
                         && (self.studio_mode == StudioMode::Edit || self.projects.active);
                     let on_export = !cmd_open && !fx_open && self.studio_mode == StudioMode::Export;
 
+                    ui.spacing_mut().item_spacing.x = 16.0;
                     if mode_tab(ui, t, on_import, switch_ok, "Import") {
                         if cmd_open && self.can_close_commands() {
                             self.close_commands(&ctx);
@@ -355,7 +349,10 @@ impl WizApp {
                     }
 
                     ui.add_space(6.0);
+                    ui.spacing_mut().item_spacing.x = 2.0;
                     self.inline_menus(ui, t, switch_ok, idle, project_open, intake_ok);
+                    let cur_left_end = ui.min_rect().max.x;
+                    ctx.data_mut(|d| d.insert_temp(left_edge_id, cur_left_end));
 
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.spacing_mut().item_spacing.x = 2.0;
@@ -376,7 +373,7 @@ impl WizApp {
                             t,
                             "Full screen",
                             "Toggle full screen (F11)",
-                            icons_tools::paint_fullscreen_icon,
+                            UiIcon::ArrowsOutSimple,
                         )
                         .clicked()
                         {
@@ -390,14 +387,10 @@ impl WizApp {
                             t,
                             "Volume",
                             "Toggle master mute",
-                            |p, r, col| {
-                                icons_tools::paint_volume_icon(
-                                    p,
-                                    r,
-                                    col,
-                                    self.dock.a1_muted,
-                                    t.danger,
-                                );
+                            if self.dock.a1_muted {
+                                UiIcon::SpeakerSimpleSlash
+                            } else {
+                                UiIcon::SpeakerSimpleHigh
                             },
                         )
                         .clicked()
@@ -411,15 +404,7 @@ impl WizApp {
                             t,
                             "Search",
                             "Command Palette (Ctrl+K)",
-                            |p, r, col| {
-                                icons_tools::paint_tool_glyph(
-                                    p,
-                                    r.shrink(2.0),
-                                    icons_tools::ToolId::Zoom,
-                                    col,
-                                    false,
-                                )
-                            },
+                            UiIcon::MagnifyingGlass,
                         )
                         .clicked()
                         {
@@ -436,7 +421,7 @@ impl WizApp {
                             t,
                             "Progress",
                             "Open Export queue & job progress",
-                            icons_tools::paint_bell_icon,
+                            UiIcon::Bell,
                         )
                         .clicked()
                         {
@@ -449,7 +434,7 @@ impl WizApp {
                             t,
                             "Quick Export",
                             "Quick Export (Ctrl+Alt+M)",
-                            icons_tools::paint_export_icon,
+                            UiIcon::Export,
                         )
                         .clicked()
                         {
@@ -457,11 +442,7 @@ impl WizApp {
                             self.close_transient_overlays();
                             self.quick_export.open = next;
                         }
-                        let theme_icon = if self.prefs.palette.is_dark() {
-                            ChromeIcon::Moon
-                        } else {
-                            ChromeIcon::Sun
-                        };
+                        let theme_icon = if dark { UiIcon::Moon } else { UiIcon::Sun };
                         let theme_resp = header_icon_btn(
                             ui,
                             26.0,
@@ -469,7 +450,7 @@ impl WizApp {
                             t,
                             "Toggle theme",
                             "Switch Dark / Light theme (right-click for all 14 palettes)",
-                            |p, r, col| icons::paint_chrome_icon(p, r, theme_icon, col),
+                            theme_icon,
                         );
                         if theme_resp.clicked() {
                             self.toggle_theme(&ctx);
@@ -500,28 +481,33 @@ impl WizApp {
                         if header_icon_btn(
                             ui,
                             26.0,
-                            self.prefs_open,
+                            false,
                             t,
-                            "Preferences",
-                            "Studio Preferences (Ctrl+,)",
-                            |p, r, col| icons::paint_chrome_icon(p, r, ChromeIcon::Gear, col),
+                            "Workspaces",
+                            "Switch workspace layout",
+                            UiIcon::Layout,
                         )
                         .clicked()
                         {
-                            let next = !self.prefs_open;
-                            self.close_transient_overlays();
-                            self.prefs_open = next;
+                            let next_idx = (WorkspacePreset::ALL
+                                .iter()
+                                .position(|p| *p == self.dock.workspace)
+                                .unwrap_or(0)
+                                + 1)
+                                % WorkspacePreset::ALL.len();
+                            self.dock.apply_preset(WorkspacePreset::ALL[next_idx]);
+                            self.open_edit_mode(&ctx);
                         }
                         let ws_label = self.dock.workspace.label().to_ascii_uppercase();
                         let ws_btn = egui::Button::new(
                             egui::RichText::new(ws_label)
                                 .size(11.0)
                                 .family(FontFamily::Name("Medium".into()))
-                                .color(t.text),
+                                .color(t.text_dim),
                         )
                         .fill(Color32::TRANSPARENT)
                         .stroke(Stroke::NONE)
-                        .min_size(Vec2::new(62.0, 24.0));
+                        .min_size(Vec2::new(56.0, 24.0));
                         let ws_resp = ui
                             .add(ws_btn)
                             .on_hover_cursor(CursorIcon::PointingHand)
@@ -551,6 +537,8 @@ impl WizApp {
                                 ui.close();
                             }
                         });
+                        let cur_right_start = ws_resp.rect.min.x;
+                        ctx.data_mut(|d| d.insert_temp(right_edge_id, cur_right_start));
                     });
                 });
             });

@@ -179,76 +179,59 @@ impl WizApp {
 
     pub(super) fn status_bar(&mut self, ui: &mut egui::Ui) {
         let t = self.current_tokens();
-        let dt = ui.ctx().input(|i| i.predicted_dt).max(0.0001);
-        let frame_ms = dt * 1000.0;
-        let fps = (1.0 / dt).clamp(1.0, 240.0);
+        let dark = t.palette.is_dark();
         egui::Panel::bottom("nw-status-bar")
-            .exact_size(t.status_h)
-            .frame(theme::status_bar_frame(t))
+            .exact_size(24.0)
+            .frame(
+                egui::Frame::NONE
+                    .fill(super::studio_ref_edit::status_bg(dark))
+                    .stroke(Stroke::new(1.0, super::studio_ref_edit::pane_border(dark)))
+                    .inner_margin(egui::Margin::symmetric(10, 2)),
+            )
             .show(ui, |ui| {
                 ui.horizontal_centered(|ui| {
-                    let (badge, tone) = if self.waiting {
-                        ("Working", Tone::Info)
+                    if self.waiting {
+                        theme::status_pill(ui, t, "Working", Tone::Info);
                     } else if self.pending.is_some() {
-                        ("Retry needed", Tone::Warning)
+                        theme::status_pill(ui, t, "Retry needed", Tone::Warning);
                     } else if self.error.is_some() {
-                        ("Attention", Tone::Danger)
-                    } else {
-                        ("Ready", Tone::Success)
-                    };
-                    theme::status_pill(ui, t, badge, tone);
+                        theme::status_pill(ui, t, "Attention", Tone::Danger);
+                    }
                     if self.has_unsaved_changes() {
                         theme::status_pill(ui, t, "● Unsaved", Tone::Warning);
                     }
                     ui.add(
                         egui::Label::new(
                             egui::RichText::new(if self.status == "Ready" {
-                                "Click to select, or click in empty space and drag to marquee select. Use Shift, Alt, and Ctrl for other options.".to_owned()
+                                self.dock.active_tool.hint().to_owned()
                             } else {
-                                format!(
-                                    "{} · {} · {}",
-                                    self.dock.workspace.label(),
-                                    super::studio_dock::StudioDockState::focus_label(
-                                        self.dock.focused
-                                    ),
-                                    self.status
-                                )
+                                self.status.clone()
                             })
-                            .size((t.font_size - 2.0).max(11.0))
+                            .size(11.5)
                             .color(t.text_dim),
                         )
                         .wrap_mode(egui::TextWrapMode::Truncate),
                     );
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         let (gpu_label, _gpu_tone) = self.gpu_ui.header_badge();
-                        if ui
-                            .add(
-                                egui::Button::new(egui::RichText::new(gpu_label).size(10.5))
+                        if (self.waiting || self.error.is_some())
+                            && ui
+                                .add(
+                                    egui::Button::new(
+                                        egui::RichText::new(gpu_label)
+                                            .size(10.5)
+                                            .color(t.text_faint),
+                                    )
                                     .frame(false),
-                            )
-                            .on_hover_text("Open GPU Acceleration settings")
-                            .clicked()
+                                )
+                                .on_hover_text("Open GPU Acceleration settings")
+                                .clicked()
                         {
                             self.studio_mode = StudioMode::ImportTools;
                             self.studio_tool = MediaToolTab::System;
                             self.effects_ui.open = false;
                             self.projects.active = false;
                         }
-                        ui.separator();
-                        theme::numeric_chip(
-                            ui,
-                            t,
-                            &format!("{fps:.0} fps · {frame_ms:.1} ms"),
-                            142.0,
-                            "Live UI frame rate",
-                        );
-                        theme::numeric_chip(
-                            ui,
-                            t,
-                            &format!("{} assets · {} jobs", self.assets.len(), self.jobs.len()),
-                            132.0,
-                            "Session assets and jobs",
-                        );
                     });
                 });
             });

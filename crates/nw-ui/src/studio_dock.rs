@@ -170,10 +170,10 @@ impl Default for StudioDockState {
             playing: false,
             top_ratio: 0.54,
             top_col_ratio: 0.46,
-            top_left_ratio: 0.355,
-            top_mid_ratio: 0.365,
-            bottom_col_ratio: 0.285,
-            meters_width: 62.0,
+            top_left_ratio: 0.36,
+            top_mid_ratio: 0.36,
+            bottom_col_ratio: 0.29,
+            meters_width: 116.0,
             mark_in: None,
             mark_out: None,
             markers: Vec::new(),
@@ -284,15 +284,6 @@ impl StudioDockState {
     pub(super) fn focus_bottom_left(&mut self, tab: BottomLeftTab) {
         self.bottom_left = tab;
         self.focused = FocusZone::BottomLeft;
-    }
-
-    pub(super) fn focus_label(self_focus: FocusZone) -> &'static str {
-        match self_focus {
-            FocusZone::TopLeft => "Monitor / Controls",
-            FocusZone::TopRight => "Program / Scopes",
-            FocusZone::BottomLeft => "Project / Bins",
-            FocusZone::Timeline => "Timeline",
-        }
     }
 }
 

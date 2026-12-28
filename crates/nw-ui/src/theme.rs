@@ -453,13 +453,6 @@ pub fn card_frame(t: Tokens) -> Frame {
         .inner_margin(Margin::symmetric(12, 10))
 }
 
-pub fn status_bar_frame(t: Tokens) -> Frame {
-    Frame::NONE
-        .fill(t.header_bg)
-        .stroke(Stroke::new(1.0, t.border))
-        .inner_margin(Margin::symmetric(10, 2))
-}
-
 pub fn status_pill(ui: &mut egui::Ui, t: Tokens, label: &str, tone: Tone) -> egui::Response {
     let (fg, bg) = match tone {
         Tone::Neutral => (t.text_dim, t.elevated_bg),

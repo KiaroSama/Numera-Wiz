@@ -9,11 +9,11 @@ use super::{
     demo_video::{
         self, DemoGraphic, DemoScene, demo_audio_peak, render_graphic_image, render_scene_image,
     },
-    icons_chrome,
-    icons_tools::{self, ToolId},
+    icons_tools::ToolId,
     preferences::PrefSection,
     root_test_cases::Port,
     studio_dock::{BottomLeftTab, StudioMode, TopLeftTab, TopRightTab},
+    svg_icons::{self, UiIcon},
     theme::ThemeKind,
 };
 use eframe::egui::{self, Color32, Event, Key, Modifiers, Rect, pos2, vec2};
@@ -163,34 +163,24 @@ fn v14_all_17_tools_chrome_glyphs_and_en_fa_shortcuts_sync() {
         |ui| {
             let p = ui.painter();
             let r = Rect::from_min_size(pos2(8.0, 8.0), vec2(24.0, 24.0));
+            for &icon in &UiIcon::ALL {
+                assert!(
+                    svg_icons::rasterize_svg(icon, 24).is_some(),
+                    "{}",
+                    icon.cache_name()
+                );
+                svg_icons::paint_svg_icon(ui.ctx(), p, r, icon, Color32::WHITE);
+            }
             for group in ToolId::GROUPS {
                 for &tool in group {
                     assert!(!tool.label().is_empty());
                     assert!(!tool.hint().is_empty());
                     let _ = tool.shortcut();
-                    icons_tools::paint_tool_glyph(p, r, tool, Color32::WHITE, false);
-                    icons_tools::paint_tool_glyph(p, r, tool, Color32::WHITE, true);
+                    let _ = svg_icons::tool_svg(tool, false);
+                    let _ = svg_icons::tool_svg(tool, true);
                 }
             }
-            icons_tools::paint_amber_folder(p, r);
-            icons_tools::paint_hamburger(p, r, Color32::GRAY);
-            icons_tools::paint_flyout_triangle(p, r, Color32::WHITE);
-            icons_chrome::paint_bell_icon(p, r, Color32::WHITE);
-            icons_chrome::paint_export_icon(p, r, Color32::WHITE);
-            icons_chrome::paint_fullscreen_icon(p, r, Color32::WHITE);
-            icons_chrome::paint_volume_icon(p, r, Color32::WHITE, false, Color32::RED);
-            icons_chrome::paint_volume_icon(p, r, Color32::WHITE, true, Color32::RED);
-            icons_chrome::paint_lock_icon(p, r, Color32::WHITE);
-            icons_chrome::paint_eye_icon(p, r, Color32::WHITE);
-            icons_chrome::paint_mic_icon(p, r, Color32::WHITE);
-            icons_chrome::paint_magnet_icon(p, r, Color32::WHITE);
-            icons_chrome::paint_link_icon(p, r, Color32::WHITE);
-            icons_chrome::paint_marker_icon(p, r, Color32::WHITE);
-            icons_chrome::paint_loop_icon(p, r, Color32::WHITE);
-            icons_chrome::paint_camera_icon(p, r, Color32::WHITE);
-            for mode in 0u8..3 {
-                icons_chrome::paint_view_mode_icon(p, r, Color32::WHITE, mode);
-            }
+            svg_icons::paint_flyout_triangle(p, r, Color32::WHITE);
         },
     );
     out.textures_delta.clear();

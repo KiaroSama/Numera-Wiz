@@ -241,7 +241,7 @@ impl Default for StudioPreferences {
             glimm_sweep: true,
             reduced_motion: false,
             confirm_unsaved_exit: true,
-            show_rulers: true,
+            show_rulers: false,
             snap_to_guides: true,
             frame_cache_mib: 128,
             auto_gpu_probe: true,

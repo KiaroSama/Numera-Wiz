@@ -91,10 +91,10 @@ pub(super) fn derive_palette(
     };
 
     let mut c = match palette {
-        StudioPalette::Obsidian => from_quad(0x0B0C0E, 0x1B1C20, 0xE8EAEF, 0x303239, true),
+        StudioPalette::Obsidian => from_quad(0x0B0C0E, 0x16171B, 0xE8EAEF, 0x2E3037, true),
         StudioPalette::Midnight => from_quad(0x070A12, 0x111726, 0xE7EEFC, 0x26324A, true),
-        StudioPalette::Graphite => from_quad(0x161618, 0x2B2B2F, 0xEAEAED, 0x424248, true),
-        StudioPalette::Charcoal => from_quad(0x262626, 0x3E3E3E, 0xF0F0F0, 0x585858, true),
+        StudioPalette::Graphite => from_quad(0x000000, 0x1d1d1d, 0xd1d1d1, 0x303030, true),
+        StudioPalette::Charcoal => from_quad(0x1e1e1e, 0x2c2c2c, 0xd8d8d8, 0x454545, true),
         StudioPalette::Slate => from_quad(0x10151E, 0x202A3B, 0xE6EEFA, 0x384761, true),
         StudioPalette::Nord => from_quad(0x242933, 0x2E3440, 0xECEFF4, 0x4C566A, true),
         StudioPalette::TokyoNight => from_quad(0x16161E, 0x1F2335, 0xC0CAF5, 0x3B4261, true),
@@ -103,7 +103,7 @@ pub(super) fn derive_palette(
         StudioPalette::RosePine => from_quad(0x191724, 0x26233A, 0xE0DEF4, 0x403D52, true),
         StudioPalette::WarmAsh => from_quad(0xC8C4BC, 0xE8E5DF, 0x1E1D1B, 0xB4AFA6, false),
         StudioPalette::HighContrast => from_quad(0x000000, 0x0A0A0D, 0xFFFFFF, 0x8A93A6, true),
-        StudioPalette::Daylight => from_quad(0xC4C9D1, 0xEDEFF2, 0x181B20, 0xB0B7C2, false),
+        StudioPalette::Daylight => from_quad(0xb4b4b4, 0xe8e8e8, 0x222222, 0xaaaaaa, false),
         StudioPalette::Custom => {
             let (bg, panel, txt, brd) = custom_palette.unwrap_or((
                 [0x1A, 0x1B, 0x1E],

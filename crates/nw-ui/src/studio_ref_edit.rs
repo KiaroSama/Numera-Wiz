@@ -1,44 +1,81 @@
-//! Exact reference NLE 6-panel docked Editing workspace (`Source` / `Program` / `Properties`,
-//! `Project` / `Tools` / `Timeline` / `Aud` meter) with 4px flat dark gutters, 30px underlined headers,
-//! and independent draggable splitters on every boundary.
+//! Exact reference studio 6-panel docked Editing workspace (`Source` / `Program` / `Properties`,
+//! `Project` / `Tools` / `Timeline` / `Aud` meter) with 4px flat gutters, 1px crisp pane borders,
+//! 32px underlined headers, and independent draggable splitters on every boundary.
 
 use super::{
     WizApp,
     demo_project::{DEMO_FPS, DEMO_SEQ_DURATION_S},
-    icons_tools,
+    svg_icons::{UiIcon, paint_svg_icon},
     theme::Tokens,
 };
 use eframe::egui::{
-    self, Color32, CornerRadius, CursorIcon, FontFamily, FontId, Rect, Role, Sense, Stroke, Vec2,
-    WidgetInfo, pos2,
+    self, Color32, CornerRadius, CursorIcon, FontFamily, FontId, Rect, Role, Sense, Stroke,
+    StrokeKind, Vec2, WidgetInfo, pos2,
 };
 
-pub(super) const PANEL_HEADER_H: f32 = 30.0;
+pub(super) const PANEL_HEADER_H: f32 = 32.0;
 pub(super) const PANE_GAP: f32 = 4.0;
-pub(super) const TOOLS_WIDTH: f32 = 36.0;
+pub(super) const TOOLS_WIDTH: f32 = 40.0;
+
+pub(super) const ACCENT_FILL: Color32 = Color32::from_rgb(0x2f, 0x6b, 0xdf);
+pub(super) const ACCENT_TEXT: Color32 = Color32::from_rgb(0x40, 0x96, 0xf3);
 
 pub(super) fn panel_bg(dark: bool) -> Color32 {
     if dark {
-        Color32::from_rgb(29, 29, 29)
+        Color32::from_rgb(0x1d, 0x1d, 0x1d)
     } else {
-        Color32::from_rgb(245, 245, 247)
+        Color32::from_rgb(0xe8, 0xe8, 0xe8)
+    }
+}
+
+pub(super) fn header_bg(dark: bool) -> Color32 {
+    if dark {
+        Color32::from_rgb(0x24, 0x24, 0x26)
+    } else {
+        Color32::from_rgb(0xd6, 0xd6, 0xd6)
     }
 }
 
 pub(super) fn gutter_bg(dark: bool) -> Color32 {
     if dark {
-        Color32::from_rgb(16, 16, 18)
+        Color32::from_rgb(0x00, 0x00, 0x00)
     } else {
-        Color32::from_rgb(218, 220, 224)
+        Color32::from_rgb(0xb4, 0xb4, 0xb4)
     }
 }
 
 pub(super) fn well_bg(dark: bool) -> Color32 {
     if dark {
-        Color32::from_rgb(19, 19, 21)
+        Color32::from_rgb(0x0e, 0x0e, 0x0e)
     } else {
-        Color32::from_rgb(232, 234, 238)
+        Color32::from_rgb(0xfa, 0xfa, 0xfa)
     }
+}
+
+pub(super) fn pane_border(dark: bool) -> Color32 {
+    if dark {
+        Color32::from_rgb(0x30, 0x30, 0x30)
+    } else {
+        Color32::from_rgb(0xaa, 0xaa, 0xaa)
+    }
+}
+
+pub(super) fn status_bg(dark: bool) -> Color32 {
+    if dark {
+        Color32::from_rgb(0x18, 0x18, 0x1a)
+    } else {
+        Color32::from_rgb(0xd6, 0xd6, 0xd6)
+    }
+}
+
+pub(super) fn paint_pane_frame(painter: &egui::Painter, rect: Rect, dark: bool) {
+    painter.rect_filled(rect, CornerRadius::ZERO, panel_bg(dark));
+    painter.rect_stroke(
+        rect,
+        CornerRadius::ZERO,
+        Stroke::new(1.0, pane_border(dark)),
+        StrokeKind::Inside,
+    );
 }
 
 pub(super) fn panel_tab_bar<T: Copy + PartialEq>(
@@ -49,32 +86,38 @@ pub(super) fn panel_tab_bar<T: Copy + PartialEq>(
     menu_salt: &str,
 ) {
     let dark = t.palette.is_dark();
-    let strip_bg = if dark {
-        Color32::from_rgb(38, 38, 41)
-    } else {
-        t.header_bg
-    };
+    let strip_bg = header_bg(dark);
+    let border_col = pane_border(dark);
     let (rect, _) = ui.allocate_exact_size(
         Vec2::new(ui.available_width().max(10.0), PANEL_HEADER_H),
         Sense::hover(),
     );
     ui.painter().rect_filled(rect, CornerRadius::ZERO, strip_bg);
     ui.painter().line_segment(
-        [pos2(rect.min.x, rect.max.y), pos2(rect.max.x, rect.max.y)],
-        Stroke::new(1.0, Color32::from_rgb(18, 18, 20)),
+        [
+            pos2(rect.min.x + 1.0, rect.max.y - 0.5),
+            pos2(rect.max.x - 1.0, rect.max.y - 0.5),
+        ],
+        Stroke::new(1.0, border_col),
     );
 
     let ham_rect = Rect::from_min_size(
-        pos2(rect.min.x + 2.0, rect.min.y),
+        pos2(rect.min.x + 4.0, rect.min.y),
         Vec2::new(22.0, PANEL_HEADER_H),
     );
-    icons_tools::paint_hamburger(ui.painter(), ham_rect, t.text_faint);
+    paint_svg_icon(
+        ui.ctx(),
+        ui.painter(),
+        Rect::from_center_size(ham_rect.center(), Vec2::splat(13.0)),
+        UiIcon::List,
+        t.text_faint,
+    );
     let _ = ui
         .interact(ham_rect, ui.scope_id().with(menu_salt), Sense::click())
         .on_hover_cursor(CursorIcon::PointingHand)
         .on_hover_text("Panel menu");
 
-    let mut x = ham_rect.max.x + 6.0;
+    let mut x = ham_rect.max.x + 4.0;
     for &(tab_val, label) in tabs {
         if x > rect.max.x - 16.0 {
             break;
@@ -86,7 +129,7 @@ pub(super) fn panel_tab_bar<T: Copy + PartialEq>(
             FontFamily::Name(if is_act { "Medium" } else { "Regular" }.into()),
         );
         let galley = ui.painter().layout_no_wrap(label.to_owned(), font, col);
-        let tab_w = galley.size().x + 14.0;
+        let tab_w = galley.size().x + 16.0;
         let tab_r = Rect::from_min_size(pos2(x, rect.min.y), Vec2::new(tab_w, PANEL_HEADER_H));
         let resp = ui
             .interact(
@@ -98,33 +141,37 @@ pub(super) fn panel_tab_bar<T: Copy + PartialEq>(
         resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, label));
         if is_act {
             ui.painter().rect_filled(
-                tab_r.shrink2(Vec2::new(1.0, 2.0)),
+                tab_r.shrink2(Vec2::new(0.0, 1.0)),
                 CornerRadius::ZERO,
                 if dark {
-                    Color32::from_rgb(53, 53, 58)
+                    Color32::from_rgb(0x33, 0x33, 0x33)
                 } else {
                     t.row_selected
                 },
             );
         } else if resp.hovered() {
             ui.painter().rect_filled(
-                tab_r.shrink2(Vec2::new(1.0, 2.0)),
+                tab_r.shrink2(Vec2::new(0.0, 1.0)),
                 CornerRadius::ZERO,
-                Color32::from_rgba_unmultiplied(255, 255, 255, 10),
+                if dark {
+                    Color32::from_rgb(0x2c, 0x2c, 0x2c)
+                } else {
+                    Color32::from_rgba_unmultiplied(0, 0, 0, 14)
+                },
             );
         }
         ui.painter().galley(
-            pos2(tab_r.min.x + 7.0, tab_r.center().y - galley.size().y * 0.5),
+            pos2(tab_r.min.x + 8.0, tab_r.center().y - galley.size().y * 0.5),
             galley,
             col,
         );
         if is_act {
             ui.painter().line_segment(
                 [
-                    pos2(tab_r.min.x + 3.0, tab_r.max.y - 1.5),
-                    pos2(tab_r.max.x - 3.0, tab_r.max.y - 1.5),
+                    pos2(tab_r.min.x, tab_r.max.y - 1.5),
+                    pos2(tab_r.max.x, tab_r.max.y - 1.5),
                 ],
-                Stroke::new(2.0, Color32::from_rgb(63, 148, 240)),
+                Stroke::new(2.0, ACCENT_FILL),
             );
         }
         if resp.clicked() {
@@ -152,7 +199,7 @@ fn drag_splitter_h(
         .on_hover_cursor(CursorIcon::ResizeVertical);
     if resp.hovered() || resp.dragged() {
         ui.painter()
-            .rect_filled(rect, CornerRadius::ZERO, Color32::from_rgb(63, 148, 240));
+            .rect_filled(rect, CornerRadius::ZERO, ACCENT_TEXT);
     }
     if resp.dragged() && total > 10.0 {
         *ratio = (*ratio + resp.drag_delta().y / total).clamp(min_r, max_r);
@@ -177,7 +224,7 @@ fn drag_splitter_v(
         .on_hover_cursor(CursorIcon::ResizeHorizontal);
     if resp.hovered() || resp.dragged() {
         ui.painter()
-            .rect_filled(rect, CornerRadius::ZERO, Color32::from_rgb(63, 148, 240));
+            .rect_filled(rect, CornerRadius::ZERO, ACCENT_TEXT);
     }
     if resp.dragged() && total > 10.0 {
         *ratio = (*ratio + resp.drag_delta().x / total).clamp(min_r, max_r);
@@ -238,7 +285,6 @@ impl WizApp {
             ctx.request_repaint();
         }
 
-        // Independent horizontal split between Top row and Bottom row.
         let top_h = ((outer.height() - PANE_GAP) * self.dock.top_ratio.clamp(0.30, 0.74)).round();
         let bot_y = outer.min.y + top_h + PANE_GAP;
         let bot_h = (outer.max.y - bot_y).max(160.0);
@@ -257,7 +303,6 @@ impl WizApp {
             0.74,
         );
 
-        // Top row splitters: Source | Program | Properties
         let avail_top_w = (top_rect.width() - PANE_GAP * 2.0).max(300.0);
         let mut left_r = self.dock.top_left_ratio.clamp(0.18, 0.56);
         let mut mid_r = self.dock.top_mid_ratio.clamp(0.20, 0.62);
@@ -303,8 +348,7 @@ impl WizApp {
         self.dock.top_left_ratio = left_r;
         self.dock.top_mid_ratio = mid_r;
 
-        // Bottom row splitters: Project | Tools | Timeline | Aud
-        let meters_w = self.dock.meters_width.clamp(50.0, 110.0);
+        let meters_w = self.dock.meters_width.clamp(80.0, 160.0);
         let flex_bot_w = (outer.width() - PANE_GAP * 3.0 - TOOLS_WIDTH - meters_w).max(240.0);
         let bin_w = (flex_bot_w * self.dock.bottom_col_ratio.clamp(0.16, 0.44)).round();
         let r_bin = Rect::from_min_size(pos2(outer.min.x, bot_y), Vec2::new(bin_w, bot_h));
@@ -344,15 +388,15 @@ impl WizApp {
             .on_hover_cursor(CursorIcon::ResizeHorizontal);
         if aud_resp.hovered() || aud_resp.dragged() {
             ui.painter()
-                .rect_filled(v_bot2, CornerRadius::ZERO, Color32::from_rgb(63, 148, 240));
+                .rect_filled(v_bot2, CornerRadius::ZERO, ACCENT_TEXT);
         }
         if aud_resp.dragged() {
-            self.dock.meters_width = (meters_w - aud_resp.drag_delta().x).clamp(50.0, 110.0);
+            self.dock.meters_width = (meters_w - aud_resp.drag_delta().x).clamp(80.0, 160.0);
         }
 
+        // Top-Left: Source / Effect Controls / Audio Clip Mixer / Metadata
         ui.scope_builder(egui::UiBuilder::new().max_rect(r_tl), |ui| {
-            ui.painter()
-                .rect_filled(r_tl, CornerRadius::ZERO, panel_bg(dark));
+            paint_pane_frame(ui.painter(), r_tl, dark);
             let mut active = match self.dock.top_left {
                 super::studio_dock::TopLeftTab::Source => CenterLeftTab::Source,
                 super::studio_dock::TopLeftTab::EffectControls => CenterLeftTab::EffectControls,
@@ -377,7 +421,10 @@ impl WizApp {
                 CenterLeftTab::AudioClipMixer => super::studio_dock::TopLeftTab::AudioClipMixer,
                 CenterLeftTab::Metadata => super::studio_dock::TopLeftTab::Metadata,
             };
-            let body = Rect::from_min_max(pos2(r_tl.min.x, r_tl.min.y + PANEL_HEADER_H), r_tl.max);
+            let body = Rect::from_min_max(
+                pos2(r_tl.min.x + 1.0, r_tl.min.y + PANEL_HEADER_H),
+                pos2(r_tl.max.x - 1.0, r_tl.max.y - 1.0),
+            );
             ui.scope_builder(egui::UiBuilder::new().max_rect(body), |ui| {
                 match self.dock.top_left {
                     super::studio_dock::TopLeftTab::Source => {
@@ -388,10 +435,9 @@ impl WizApp {
             });
         });
 
-        // Top-Center: Program Monitor
+        // Top-Center: Program / Video Scopes / Color Grading / Reference
         ui.scope_builder(egui::UiBuilder::new().max_rect(r_prog), |ui| {
-            ui.painter()
-                .rect_filled(r_prog, CornerRadius::ZERO, panel_bg(dark));
+            paint_pane_frame(ui.painter(), r_prog, dark);
             let mut active_tr = self.dock.top_right;
             panel_tab_bar(
                 ui,
@@ -407,8 +453,8 @@ impl WizApp {
             );
             self.dock.top_right = active_tr;
             let body = Rect::from_min_max(
-                pos2(r_prog.min.x, r_prog.min.y + PANEL_HEADER_H),
-                r_prog.max,
+                pos2(r_prog.min.x + 1.0, r_prog.min.y + PANEL_HEADER_H),
+                pos2(r_prog.max.x - 1.0, r_prog.max.y - 1.0),
             );
             ui.scope_builder(egui::UiBuilder::new().max_rect(body), |ui| {
                 match self.dock.top_right {
@@ -422,8 +468,7 @@ impl WizApp {
 
         // Top-Right: Properties / Essential Graphics / Text
         ui.scope_builder(egui::UiBuilder::new().max_rect(r_props), |ui| {
-            ui.painter()
-                .rect_filled(r_props, CornerRadius::ZERO, panel_bg(dark));
+            paint_pane_frame(ui.painter(), r_props, dark);
             let props_id = ui.scope_id().with("nw-props-tab");
             let mut active = ui
                 .ctx()
@@ -442,8 +487,8 @@ impl WizApp {
             );
             ui.ctx().data_mut(|d| d.insert_temp(props_id, active));
             let body = Rect::from_min_max(
-                pos2(r_props.min.x, r_props.min.y + PANEL_HEADER_H),
-                r_props.max,
+                pos2(r_props.min.x + 1.0, r_props.min.y + PANEL_HEADER_H),
+                pos2(r_props.max.x - 1.0, r_props.max.y - 1.0),
             );
             ui.scope_builder(egui::UiBuilder::new().max_rect(body), |ui| {
                 self.render_ref_properties_panel(ui, t, active);
@@ -452,8 +497,7 @@ impl WizApp {
 
         // Bottom-Left: Project / Media Browser / Libraries / Info / Effects / Markers / History
         ui.scope_builder(egui::UiBuilder::new().max_rect(r_bin), |ui| {
-            ui.painter()
-                .rect_filled(r_bin, CornerRadius::ZERO, panel_bg(dark));
+            paint_pane_frame(ui.painter(), r_bin, dark);
             let mut active = match self.dock.bottom_left {
                 super::studio_dock::BottomLeftTab::Project => BottomBinTab::Project,
                 super::studio_dock::BottomLeftTab::MediaBrowser => BottomBinTab::MediaBrowser,
@@ -487,8 +531,10 @@ impl WizApp {
                 BottomBinTab::Info => super::studio_dock::BottomLeftTab::Info,
                 BottomBinTab::Libraries => super::studio_dock::BottomLeftTab::MediaTools,
             };
-            let body =
-                Rect::from_min_max(pos2(r_bin.min.x, r_bin.min.y + PANEL_HEADER_H), r_bin.max);
+            let body = Rect::from_min_max(
+                pos2(r_bin.min.x + 1.0, r_bin.min.y + PANEL_HEADER_H),
+                pos2(r_bin.max.x - 1.0, r_bin.max.y - 1.0),
+            );
             ui.scope_builder(egui::UiBuilder::new().max_rect(body), |ui| {
                 match self.dock.bottom_left {
                     super::studio_dock::BottomLeftTab::Project => {
