@@ -5,9 +5,11 @@ use crate::{
     demo_project::DemoProjectState,
     demo_video::{self, DemoScene},
     studio_engine::{
-        ClipProps, ColorGrade, DisplayMode, GeneratedItemKind, GraphicsKind, GraphicsLayer,
-        LabelColor, ScopeMode, ScopesSnapshot, StudioEditState, TimeInterpolation,
-        bins_assets::EXPORT_PRESETS,
+        BlendMode, ClipProps, ColorGrade, DisplayMode, GeneratedItemKind, GraphicsKind,
+        GraphicsLayer, LabelColor, ScopeMode, ScopesSnapshot, StudioEditState, TimeInterpolation,
+        bins_assets::{
+            EXPORT_PRESETS, default_audio_tracks, default_project_items, default_video_tracks,
+        },
         clipboard::AttributeMask,
         graphics_captions::{AlignAxis, CaptionSegment, export_captions_srt, export_captions_vtt},
     },
@@ -105,6 +107,43 @@ fn color_grade_modifies_pixels_and_builds_ffmpeg_filters() {
 
     g.exposure = 0.5;
     assert_ne!(g.hash_key(), h1);
+
+    let mut g2 = ColorGrade {
+        highlights: 25.0,
+        shadows: -20.0,
+        whites: 15.0,
+        blacks: -10.0,
+        vibrance: 30.0,
+        midtones_tint: [0.05, -0.02, 0.03],
+        highlights_tint: [-0.04, 0.02, 0.06],
+        vignette_amount: -1.5,
+        ..ColorGrade::default()
+    };
+    assert!(!g2.is_identity());
+    g2.apply_to_image(&mut img);
+    let f2 = g2.to_ffmpeg_filters();
+    assert!(f2.iter().any(|f| f.starts_with("colorbalance=")));
+    assert!(f2.iter().any(|f| f.starts_with("vignette=")));
+    g2.highlights = 0.0;
+    assert!(g2.hash_key() != 0);
+}
+
+#[test]
+fn history_entries_cursor_blend_modes_and_default_bins() {
+    let mut s = StudioEditState::default();
+    assert!(!s.history.entries().is_empty());
+    assert_eq!(s.history.cursor(), 0);
+    s.add_marker(12, "H1".into(), "N".into(), "Comment", Color32::YELLOW, 0);
+    assert_eq!(s.history.cursor(), 1);
+    assert_eq!(s.history.entries().len(), 2);
+
+    assert!(!BlendMode::ALL.is_empty());
+    for mode in BlendMode::ALL {
+        assert!(!mode.label().is_empty());
+    }
+    assert!(!default_video_tracks().is_empty());
+    assert!(!default_audio_tracks().is_empty());
+    assert!(!default_project_items().is_empty());
 }
 
 #[test]

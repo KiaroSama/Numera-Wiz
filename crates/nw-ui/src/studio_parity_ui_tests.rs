@@ -47,10 +47,11 @@ fn inline_menus_render_all_nine_menus_and_submenus() {
     let (ctx, mut app) = boot();
     let t = theme::Tokens::for_kind(ThemeKind::Dark);
     ctx.memory_mut(|m| m.set_everything_is_visible(true));
-    let _ = ctx.run_ui(raw_input(1600.0, 900.0), |ui| {
+    ctx.run_ui(raw_input(1600.0, 900.0), |ui| {
         let max_x = app.inline_menus(ui, t, true, true, true, true);
         assert!(max_x > 100.0);
-    });
+    })
+    .drop_without_applying_deltas();
     // Also exercise checked/selected branch states
     app.studio.data.selected_ids = vec![1];
     app.demo.selected_clip_id = Some(1);
@@ -71,9 +72,10 @@ fn inline_menus_render_all_nine_menus_and_submenus() {
     app.studio.dynamic_waveforms = true;
     app.studio.multicam_view = true;
     app.project_dirty = true;
-    let _ = ctx.run_ui(raw_input(1600.0, 900.0), |ui| {
+    ctx.run_ui(raw_input(1600.0, 900.0), |ui| {
         let _ = app.inline_menus(ui, t, true, true, true, true);
-    });
+    })
+    .drop_without_applying_deltas();
 }
 
 #[test]
@@ -200,6 +202,17 @@ fn dispatch_menu_actions_cover_core_studio_commands() {
         MenuAct::RippleDelete,
         MenuAct::DeselectAll,
         MenuAct::ClearMarkers,
+        MenuAct::ImportFromMediaBrowser,
+        MenuAct::OpenExport,
+        MenuAct::RequestClose,
+        MenuAct::OpenCommands,
+        MenuAct::LinkMedia,
+        MenuAct::AlignLayer(1),
+        MenuAct::AlignLayer(2),
+        MenuAct::AlignLayer(4),
+        MenuAct::AlignLayer(5),
+        MenuAct::ArrangeLayer(1),
+        MenuAct::ArrangeLayer(3),
         MenuAct::OpenDemoProject,
     ];
     for act in actions {
@@ -212,6 +225,7 @@ fn dispatch_menu_actions_cover_core_studio_commands() {
 fn studio_dialogs_render_all_variants_without_panic() {
     let (ctx, mut app) = boot();
     let t = theme::Tokens::for_kind(ThemeKind::Dark);
+    ctx.memory_mut(|m| m.set_everything_is_visible(true));
     let dialogs = [
         StudioDialog::NewProject {
             name: "Test".into(),
@@ -277,25 +291,42 @@ fn studio_dialogs_render_all_variants_without_panic() {
     ];
     for dlg in dialogs {
         app.active_dialog = Some(dlg);
-        let _ = ctx.run_ui(raw_input(1440.0, 900.0), |ui| {
+        ctx.run_ui(raw_input(1440.0, 900.0), |ui| {
             app.render_studio_dialog(ui.ctx(), t);
-        });
+        })
+        .drop_without_applying_deltas();
     }
+    app.active_dialog = Some(StudioDialog::SystemReport);
+    let mut esc_input = raw_input(1440.0, 900.0);
+    esc_input.events.push(egui::Event::Key {
+        key: egui::Key::Escape,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    });
+    ctx.run_ui(esc_input, |ui| {
+        app.render_studio_dialog(ui.ctx(), t);
+    })
+    .drop_without_applying_deltas();
+    assert!(app.active_dialog.is_none());
 }
 
 #[test]
 fn studio_ext_panels_and_program_overlays_render_cleanly() {
     let (ctx, mut app) = boot();
     let t = theme::Tokens::for_kind(ThemeKind::Dark);
+    ctx.memory_mut(|m| m.set_everything_is_visible(true));
 
     // Unselected states
-    let _ = ctx.run_ui(raw_input(1440.0, 900.0), |ui| {
+    ctx.run_ui(raw_input(1440.0, 900.0), |ui| {
         app.render_ext_color_grading(ui, t);
         app.render_ext_effect_controls(ui, t);
         app.render_ext_properties(ui, t);
         app.render_ext_essential_graphics(ui, t);
         app.render_ext_metadata_info(ui, t);
-    });
+    })
+    .drop_without_applying_deltas();
 
     // Populated clip-selected + graded + layers + captions states
     app.studio.data.selected_ids = vec![1];
@@ -322,15 +353,21 @@ fn studio_ext_panels_and_program_overlays_render_cleanly() {
         text: "Opening caption".into(),
         speaker: "Host".into(),
     });
+    app.studio.export_queue.push((
+        "Main_Edit.mp4".into(),
+        "Match Source - High Bitrate".into(),
+        "Exports".into(),
+    ));
     app.demo.home_open = true;
 
     for mode in ScopeMode::ALL {
         app.studio.scope_mode = mode;
-        let _ = ctx.run_ui(raw_input(1440.0, 900.0), |ui| {
+        ctx.run_ui(raw_input(1440.0, 900.0), |ui| {
             app.render_ext_video_scopes(ui, t);
-        });
+        })
+        .drop_without_applying_deltas();
     }
-    let _ = ctx.run_ui(raw_input(1440.0, 900.0), |ui| {
+    ctx.run_ui(raw_input(1440.0, 900.0), |ui| {
         app.render_ext_color_grading(ui, t);
         app.render_ext_effect_controls(ui, t);
         app.render_ext_properties(ui, t);
@@ -344,7 +381,8 @@ fn studio_ext_panels_and_program_overlays_render_cleanly() {
         app.render_ext_media_browser(ui, t);
         app.render_ext_export_workspace(ui, &ctx, t);
         app.render_ext_home_overlay(ui.ctx(), t);
-    });
+    })
+    .drop_without_applying_deltas();
     for dm in [
         DisplayMode::Composite,
         DisplayMode::Red,
@@ -354,8 +392,9 @@ fn studio_ext_panels_and_program_overlays_render_cleanly() {
     ] {
         app.studio.display_mode = dm;
         app.demo.program_tex = None;
-        let _ = ctx.run_ui(raw_input(1280.0, 720.0), |ui| {
+        ctx.run_ui(raw_input(1280.0, 720.0), |ui| {
             app.render_ref_program_panel(ui, &ctx, t, true);
-        });
+        })
+        .drop_without_applying_deltas();
     }
 }
