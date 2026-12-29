@@ -32,11 +32,13 @@ fn raw_input(width: f32, height: f32) -> egui::RawInput {
 fn boot() -> (egui::Context, WizApp) {
     let ctx = egui::Context::default();
     let port = Arc::new(Port::default());
-    let app = WizApp::with_context(&ctx, port.clone(), "studio-parity-ui-test".into());
+    let mut app = WizApp::with_context(&ctx, port.clone(), "studio-parity-ui-test".into());
     let empty_assets = json!({"schema_version":1,"project_revision":null,"snapshot_id":"a","snapshot_expires_at":"30","projection":"assets.summary.v1","items":[],"next_cursor":null,"event_cursor":null,"total_count":0,"count_accuracy":"exact"});
     let empty_jobs = json!({"schema_version":1,"project_revision":null,"snapshot_id":"j","snapshot_expires_at":"30","projection":"jobs.summary.v1","items":[],"next_cursor":null,"event_cursor":null,"total_count":0,"count_accuracy":"exact"});
     port.complete(empty_assets);
+    app.receive(&ctx);
     port.complete(empty_jobs);
+    app.receive(&ctx);
     (ctx, app)
 }
 
