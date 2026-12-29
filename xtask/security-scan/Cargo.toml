@@ -47,7 +47,7 @@ serde = { version = "=1.0.230", default-features = false, features = ["std"] }
 serde_json = { version = "=1.0.157", features = ["arbitrary_precision"] }
 sha2 = "=0.11.3"
 signal-hook = { version = "=0.4.6", default-features = false }
-tar = { version = "=0.4.46", default-features = false }
+tar = { version = "=0.4.47", default-features = false }
 
 [profile.dev]
 debug = 0
