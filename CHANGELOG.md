@@ -2,6 +2,17 @@
 
 All notable changes to Numera Wiz are documented in this file.
 
+## [1.7.0] - 2026-12-29
+
+### Added
+- **Full 9-menu studio hierarchy:** Rebuilt the top menu bar (`File`, `Edit`, `Clip`, `Sequence`, `Markers`, `Graphics`, `View`, `Window`, `Help`) with nested submenus, live checkmarks, dynamic enabled states, keyboard shortcuts, and real actions replacing earlier placeholder items.
+- **Undo/Redo History & mutable studio engine:** Added a bounded 100-entry snapshot history stack with click-to-jump rewind/fast-forward, 16 studio label colors, clipboard Copy/Paste/Paste Attributes/Remove Attributes, dynamic tracks, generated project items, markers CRUD with CSV export, and SRT/VTT caption export.
+- **Live Color Grading & Video Scopes:** Added the 6-accordion Color Grading panel (`Basic Correction`, `Creative`, `Curves`, `Color Wheels & Match`, `HSL Secondary`, `Vignette`) with gradient sliders that update the Program frame live and lower to FFmpeg filtergraphs (`eq`, `colorbalance`, `vignette`, `unsharp`), paired with lazy BT.709 `Parade (RGB)`, `Waveform`, `Histogram`, and `Vectorscope` scopes.
+- **Interactive studio panels & modal dialogs:** Added functional bodies for `Effect Controls` (split inspector + mini keyframe timeline), `Properties`, `Audio Track Mixer`, `Essential Graphics`, `Text`, `Effects` quick-apply, `Markers`, `History`, `Metadata`, `Info`, `Media Browser`, `Home`, and `Export` (Destinations/Queue, 31 presets, live preview, Summary, plus toggleable `Advanced FFmpeg Studio`), plus `Sequence Settings`, `Clip Speed / Duration`, `Audio Gain`, `Audio Channels`, `Add/Delete Tracks`, `New Project`, `New Sequence`, `Edit Marker`, `Paste/Remove Attributes`, `Find`, `Export Frame`, and visual color-coded `Keyboard Shortcuts`.
+
+### Fixed
+- **Project breadcrumb truncation (`V160-BREADCRUMB-001`):** Truncated the Project panel breadcrumb cleanly with ellipsis so `.nwproj` never clips on narrow panel widths.
+- **Clean menu bar:** Removed the temporary `Mark Unsaved (Test Exit Prompt)` debug item from `File`.
 ## [1.6.0] - 2026-12-29
 
 Switches the Windows desktop renderer to native `wgpu` (DirectX 12 and Vulkan) with discrete GPU driver exports, opens the window immediately while attaching the background engine asynchronously, tightens Editing workspace visual parity, and prevents stale recovery probes or GUI/CLI build-hash conflicts from blocking launches.

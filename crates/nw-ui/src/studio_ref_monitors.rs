@@ -95,15 +95,92 @@ impl WizApp {
         let fw = pad.width().min(pad.height() * 16.0 / 9.0).max(60.0);
         let fh = fw * 9.0 / 16.0;
         let frame_rect = Rect::from_center_size(pad.center(), Vec2::new(fw, fh));
-        let tex = self
-            .demo
-            .ensure_program_texture(ctx, self.dock.playhead_frame);
+        let active_grade = self
+            .studio
+            .primary_selected()
+            .map(|id| self.studio.props_of(id))
+            .filter(|p| p.color_grade_attached)
+            .map(|p| p.grade);
+        let tex = self.demo.ensure_program_texture_graded(
+            ctx,
+            self.dock.playhead_frame,
+            active_grade.as_ref(),
+            self.studio.display_mode,
+        );
         ui.painter().image(
             tex.id(),
             frame_rect,
             Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
             Color32::WHITE,
         );
+        // Live Graphics layers overlay on Program monitor
+        for lyr in &self.studio.data.layers {
+            if !lyr.visible {
+                continue;
+            }
+            let cx = frame_rect.min.x + lyr.x * frame_rect.width();
+            let cy = frame_rect.min.y + lyr.y * frame_rect.height();
+            let lr = Rect::from_center_size(
+                pos2(cx, cy),
+                Vec2::new(lyr.w * frame_rect.width(), lyr.h * frame_rect.height()),
+            );
+            match lyr.kind {
+                crate::studio_engine::GraphicsKind::Rectangle => {
+                    ui.painter()
+                        .rect_filled(lr, CornerRadius::same(4), lyr.bg_color);
+                }
+                crate::studio_engine::GraphicsKind::Ellipse => {
+                    ui.painter().circle_filled(
+                        lr.center(),
+                        lr.width().min(lr.height()) * 0.5,
+                        lyr.bg_color,
+                    );
+                }
+                crate::studio_engine::GraphicsKind::Polygon => {
+                    ui.painter()
+                        .rect_filled(lr, CornerRadius::same(8), lyr.bg_color);
+                }
+                crate::studio_engine::GraphicsKind::Text
+                | crate::studio_engine::GraphicsKind::VerticalText => {
+                    ui.painter().text(
+                        pos2(cx, cy),
+                        egui::Align2::CENTER_CENTER,
+                        &lyr.text,
+                        FontId::proportional(
+                            (lyr.font_size * frame_rect.height() / 360.0).max(10.0),
+                        ),
+                        lyr.color,
+                    );
+                }
+            }
+        }
+        // Live active Captions overlay
+        if self.studio.show_captions {
+            for cap in &self.studio.data.captions {
+                if self.dock.playhead_frame >= cap.start_frame
+                    && self.dock.playhead_frame <= cap.end_frame
+                {
+                    let cy = frame_rect.max.y - frame_rect.height() * 0.12;
+                    let pill = Rect::from_center_size(
+                        pos2(frame_rect.center().x, cy),
+                        Vec2::new(frame_rect.width() * 0.72, 26.0),
+                    );
+                    ui.painter().rect_filled(
+                        pill,
+                        CornerRadius::same(4),
+                        Color32::from_rgba_unmultiplied(0, 0, 0, 190),
+                    );
+                    ui.painter().text(
+                        pill.center(),
+                        egui::Align2::CENTER_CENTER,
+                        &cap.text,
+                        FontId::proportional(13.0),
+                        Color32::WHITE,
+                    );
+                    break;
+                }
+            }
+        }
         self.guides.paint_and_interact(
             ui,
             frame_rect,
@@ -423,63 +500,13 @@ impl WizApp {
         active: CenterRightTab,
     ) {
         let full = ui.available_rect_before_wrap();
-        if active != CenterRightTab::Properties {
-            ui.scope_builder(egui::UiBuilder::new().max_rect(full.shrink(12.0)), |ui| {
-                ui.label(
-                    RichText::new(match active {
-                        CenterRightTab::EssentialGraphics => {
-                            "Essential Graphics — Title & Shape Layers"
-                        }
-                        CenterRightTab::Text => "Text — Captions & Transcript",
-                        CenterRightTab::Properties => "",
-                    })
-                    .size(12.0)
-                    .color(t.text_dim),
-                );
-            });
-            return;
-        }
-        if let Some(clip) = self.demo.selected_clip().copied() {
-            ui.scope_builder(egui::UiBuilder::new().max_rect(full.shrink(12.0)), |ui| {
-                ui.label(
-                    RichText::new(clip.name)
-                        .size(12.5)
-                        .family(FontFamily::Name("SemiBold".into()))
-                        .color(t.text),
-                );
-                ui.add_space(6.0);
-                ui.label(
-                    RichText::new(format!("Start: {:.2} s", clip.start_s))
-                        .size(12.0)
-                        .color(t.text_dim),
-                );
-                ui.label(
-                    RichText::new(format!("Duration: {:.2} s", clip.duration_s))
-                        .size(12.0)
-                        .color(t.text_dim),
-                );
-                ui.label(
-                    RichText::new(format!("Source In: {:.2} s", clip.source_in_s))
-                        .size(12.0)
-                        .color(t.text_dim),
-                );
-                ui.add_space(8.0);
-                if ui
-                    .button("Clear Selection")
-                    .on_hover_cursor(CursorIcon::PointingHand)
-                    .clicked()
-                {
-                    self.demo.selected_clip_id = None;
-                }
-            });
-        } else {
-            ui.painter().text(
-                full.center(),
-                egui::Align2::CENTER_CENTER,
-                "Select a clip to see its properties",
-                FontId::new(12.0, FontFamily::Proportional),
-                t.text_faint,
-            );
-        }
+        ui.scope_builder(
+            egui::UiBuilder::new().max_rect(full.shrink(10.0)),
+            |ui| match active {
+                CenterRightTab::Properties => self.render_ext_properties(ui, t),
+                CenterRightTab::EssentialGraphics => self.render_ext_essential_graphics(ui, t),
+                CenterRightTab::Text => self.render_ext_text_panel(ui, t),
+            },
+        );
     }
 }

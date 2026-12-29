@@ -70,7 +70,10 @@ impl WizApp {
                             self.demo.current_bin.name()
                         )
                     };
-                    ui.label(RichText::new(crumb).size(11.5).color(t.text_dim));
+                    ui.add(
+                        egui::Label::new(RichText::new(crumb).size(11.0).color(t.text_dim))
+                            .truncate(),
+                    );
                 });
                 ui.add_space(3.0);
                 ui.horizontal(|ui| {

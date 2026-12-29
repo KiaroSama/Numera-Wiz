@@ -1,7 +1,7 @@
 //! Panel renderers for the Numera Wiz 4-quadrant docked NLE workspace.
 
 use super::{
-    Action, WizApp,
+    WizApp,
     icons::{self, TransportIcon},
     studio_dock::{BottomLeftTab, StudioMode, TopLeftTab, TopRightTab},
     studio_shell::MediaToolTab,
@@ -9,23 +9,7 @@ use super::{
 };
 use eframe::egui::{
     self, Color32, CornerRadius, FontFamily, FontId, Margin, Rect, RichText, Sense, Stroke, Vec2,
-    pos2,
 };
-use nw_domain::{
-    effect_catalog::{self, EffectSummary},
-    gpu_accel::STATUS_COMMAND,
-};
-use serde_json::json;
-use std::sync::OnceLock;
-
-fn cached_effects() -> &'static [EffectSummary] {
-    static EFFECTS: OnceLock<Vec<EffectSummary>> = OnceLock::new();
-    EFFECTS.get_or_init(|| {
-        effect_catalog::list(&effect_catalog::ListInput::default())
-            .map(|res| res.items)
-            .unwrap_or_default()
-    })
-}
 
 fn timecode_from_frame(frame: i64, fps: i64) -> String {
     let f = frame.max(0);
@@ -42,9 +26,9 @@ impl WizApp {
         let pad = egui::Frame::NONE.inner_margin(Margin::same(8));
         pad.show(ui, |ui| match self.dock.top_left {
             TopLeftTab::Source => self.render_source_monitor(ui, t),
-            TopLeftTab::EffectControls => self.render_effect_controls_compact(ui, t),
-            TopLeftTab::AudioClipMixer => self.render_audio_clip_mixer(ui, t),
-            TopLeftTab::Metadata => self.render_metadata_panel(ui, t),
+            TopLeftTab::EffectControls => self.render_ext_effect_controls(ui, t),
+            TopLeftTab::AudioClipMixer => self.render_ext_audio_mixer(ui, t),
+            TopLeftTab::Metadata => self.render_ext_metadata_info(ui, t),
         });
     }
 
@@ -52,8 +36,8 @@ impl WizApp {
         let pad = egui::Frame::NONE.inner_margin(Margin::same(8));
         pad.show(ui, |ui| match self.dock.top_right {
             TopRightTab::Program => self.render_program_monitor(ui, t),
-            TopRightTab::Scopes => self.render_scopes_panel(ui, t),
-            TopRightTab::Color => self.render_color_grading_panel(ui, t),
+            TopRightTab::Scopes => self.render_ext_video_scopes(ui, t),
+            TopRightTab::Color => self.render_ext_color_grading(ui, t),
             TopRightTab::Reference => self.render_reference_monitor(ui, t),
         });
     }
@@ -66,11 +50,11 @@ impl WizApp {
                 .auto_shrink([false, false])
                 .show(ui, |ui| match self.dock.bottom_left {
                     BottomLeftTab::Project => self.render_project_bin_panel(ui, t),
-                    BottomLeftTab::MediaBrowser => self.render_media_browser_compact(ui, t),
-                    BottomLeftTab::Effects => self.render_effects_quick_browser(ui, t),
-                    BottomLeftTab::Markers => self.render_markers_compact(ui, t),
-                    BottomLeftTab::History => self.render_history_compact(ui, t),
-                    BottomLeftTab::Info => self.render_info_panel(ui, t),
+                    BottomLeftTab::MediaBrowser => self.render_ext_media_browser(ui, t),
+                    BottomLeftTab::Effects => self.render_ext_effects_quick(ui, t),
+                    BottomLeftTab::Markers => self.render_ext_markers(ui, t),
+                    BottomLeftTab::History => self.render_ext_history(ui, t),
+                    BottomLeftTab::Info => self.render_ext_metadata_info(ui, t),
                     BottomLeftTab::MediaTools => self.render_media_tools_launcher(ui, t),
                 });
         });
@@ -278,154 +262,6 @@ impl WizApp {
         });
     }
 
-    fn render_effect_controls_compact(&mut self, ui: &mut egui::Ui, t: Tokens) {
-        ui.label(
-            RichText::new("Motion · Opacity · Time Remapping · Clip FX")
-                .size(11.5)
-                .color(t.text_dim),
-        );
-        ui.add_space(4.0);
-        ui.horizontal_wrapped(|ui| {
-            theme::status_pill(ui, t, "481 FX Ready", Tone::Info);
-            if ui.small_button("Browse Effects (Shift+7)").clicked() {
-                self.dock.focus_bottom_left(BottomLeftTab::Effects);
-            }
-            if ui.small_button("Open Legacy Project FX").clicked() {
-                self.projects.active = true;
-            }
-        });
-        ui.add_space(6.0);
-        egui::Grid::new("nw-ec-grid")
-            .num_columns(2)
-            .spacing([10.0, 4.0])
-            .show(ui, |ui| {
-                ui.label(RichText::new("Position").size(11.0).color(t.text_faint));
-                theme::numeric_chip(ui, t, "960.0  540.0", 140.0, "Frame center");
-                ui.end_row();
-                ui.label(RichText::new("Scale").size(11.0).color(t.text_faint));
-                theme::numeric_chip(ui, t, "100.0 %", 100.0, "Uniform scale");
-                ui.end_row();
-                ui.label(RichText::new("Opacity").size(11.0).color(t.text_faint));
-                theme::numeric_chip(ui, t, "100.0 %", 100.0, "Layer opacity");
-                ui.end_row();
-                ui.label(RichText::new("Blend Mode").size(11.0).color(t.text_faint));
-                theme::numeric_chip(ui, t, "Normal", 100.0, "Compositing mode");
-                ui.end_row();
-            });
-    }
-
-    fn render_audio_clip_mixer(&mut self, ui: &mut egui::Ui, t: Tokens) {
-        ui.label(
-            RichText::new("Audio Clip Mixer · EBU R128 Loudness")
-                .size(11.5)
-                .color(t.text_dim),
-        );
-        ui.add_space(4.0);
-        ui.horizontal_wrapped(|ui| {
-            ui.checkbox(&mut self.dock.a1_muted, "Mute A1");
-            ui.checkbox(&mut self.dock.a1_solo, "Solo A1");
-            if ui.small_button("Open Audio & LUFS Tools").clicked() {
-                self.studio_mode = StudioMode::ImportTools;
-                self.studio_tool = MediaToolTab::Audio;
-                self.projects.active = false;
-                self.effects_ui.open = false;
-            }
-        });
-        ui.add_space(6.0);
-        theme::numeric_chip(
-            ui,
-            t,
-            "Master: -14.0 LUFS target · Peak -1.0 dBTP",
-            280.0,
-            "Loudness target",
-        );
-    }
-
-    fn render_metadata_panel(&mut self, ui: &mut egui::Ui, t: Tokens) {
-        ui.label(
-            RichText::new("Selected Asset Metadata & Signaling")
-                .size(11.5)
-                .color(t.text_dim),
-        );
-        ui.add_space(4.0);
-        if let Some(asset) = self.selected_asset() {
-            ui.label(RichText::new(&asset.display_name).size(12.0).color(t.text));
-            theme::numeric_chip(
-                ui,
-                t,
-                &format!("Size: {} B", asset.identity.bytes),
-                220.0,
-                "Asset byte size",
-            );
-            theme::numeric_chip(
-                ui,
-                t,
-                &format!("Streams: {}", asset.probe.streams.len()),
-                180.0,
-                "Stream count",
-            );
-        } else {
-            ui.label(
-                RichText::new("Select an asset in Project or Media Browser to inspect metadata.")
-                    .size(11.0)
-                    .color(t.text_faint),
-            );
-        }
-    }
-
-    fn render_scopes_panel(&mut self, ui: &mut egui::Ui, t: Tokens) {
-        ui.label(
-            RichText::new("Video Scopes (Waveform · Vectorscope · Histogram)")
-                .size(11.5)
-                .color(t.text_dim),
-        );
-        let (rect, _) = ui.allocate_exact_size(
-            Vec2::new(
-                ui.available_width().max(120.0),
-                (ui.available_height() - 10.0).max(80.0),
-            ),
-            Sense::hover(),
-        );
-        ui.painter()
-            .rect_filled(rect, CornerRadius::ZERO, t.field_bg);
-        // Clean graticule grid for Video Scopes.
-        for step in 1..=4 {
-            let y = rect.min.y + rect.height() * (step as f32 / 5.0);
-            ui.painter().line_segment(
-                [pos2(rect.min.x, y), pos2(rect.max.x, y)],
-                Stroke::new(1.0, t.border_subtle),
-            );
-        }
-        ui.painter().text(
-            rect.center(),
-            egui::Align2::CENTER_CENTER,
-            "FFmpeg scopes ready · Load sequence media to sample IRE",
-            FontId::new(11.0, FontFamily::Monospace),
-            t.text_faint,
-        );
-    }
-
-    fn render_color_grading_panel(&mut self, ui: &mut egui::Ui, t: Tokens) {
-        ui.label(
-            RichText::new("Color Grading · LUTs · Curves · Signaling")
-                .size(11.5)
-                .color(t.text_dim),
-        );
-        ui.add_space(4.0);
-        ui.horizontal_wrapped(|ui| {
-            if ui.small_button("Open Curves & Color FX").clicked() {
-                self.dock.focus_bottom_left(BottomLeftTab::Effects);
-                self.effects_ui.query = "color".into();
-            }
-            if ui.small_button("Color/SAR Signaling").clicked() {
-                self.studio_mode = StudioMode::ImportTools;
-                self.studio_tool = MediaToolTab::StreamCleanup;
-                self.projects.active = false;
-                self.effects_ui.open = false;
-            }
-        });
-    }
-
     fn render_reference_monitor(&mut self, ui: &mut egui::Ui, t: Tokens) {
         ui.label(
             RichText::new("Reference Monitor · Side-by-Side Comparison")
@@ -493,122 +329,6 @@ impl WizApp {
         }
         if let Some(id) = clicked {
             self.selected = Some(id);
-        }
-    }
-
-    fn render_media_browser_compact(&mut self, ui: &mut egui::Ui, t: Tokens) {
-        ui.label(
-            RichText::new("Local Intake & Batch Folders")
-                .size(11.5)
-                .color(t.text_dim),
-        );
-        ui.add_space(4.0);
-        self.folder_controls(ui);
-    }
-
-    fn render_effects_quick_browser(&mut self, ui: &mut egui::Ui, t: Tokens) {
-        let total = effect_catalog::counts().total;
-        ui.horizontal(|ui| {
-            ui.label(
-                RichText::new(format!("Effects ({total})"))
-                    .size(11.5)
-                    .color(t.text_dim),
-            );
-            let w = (ui.available_width() - 12.0).max(100.0);
-            ui.add(
-                egui::TextEdit::singleline(&mut self.effects_ui.query)
-                    .hint_text("Search effects…")
-                    .desired_width(w),
-            );
-        });
-        ui.add_space(4.0);
-        if ui.small_button("Open Full 481 Effect Catalog").clicked() {
-            self.effects_ui.open = true;
-            self.projects.active = false;
-        }
-        ui.add_space(4.0);
-        let needle = self.effects_ui.query.trim().to_ascii_lowercase();
-        let all = cached_effects();
-        let mut shown = 0usize;
-        for fx in all.iter() {
-            if !needle.is_empty()
-                && !fx.label.to_ascii_lowercase().contains(&needle)
-                && !fx.ffmpeg_filters.to_ascii_lowercase().contains(&needle)
-                && !fx.category.to_ascii_lowercase().contains(&needle)
-            {
-                continue;
-            }
-            ui.horizontal(|ui| {
-                theme::status_pill(ui, t, fx.domain.as_str(), Tone::Info);
-                ui.label(RichText::new(&fx.label).size(11.5).color(t.text));
-            });
-            shown += 1;
-            if shown >= 18 {
-                break;
-            }
-        }
-    }
-
-    fn render_markers_compact(&mut self, ui: &mut egui::Ui, t: Tokens) {
-        ui.label(
-            RichText::new("Sequence & Clip Markers")
-                .size(11.5)
-                .color(t.text_dim),
-        );
-        ui.label(
-            RichText::new("Press M to add markers or open Projects Manager to export CSV.")
-                .size(11.0)
-                .color(t.text_faint),
-        );
-    }
-
-    fn render_history_compact(&mut self, ui: &mut egui::Ui, t: Tokens) {
-        ui.label(
-            RichText::new("Edit History & Undo Stack")
-                .size(11.5)
-                .color(t.text_dim),
-        );
-        ui.label(
-            RichText::new(format!(
-                "{} job(s) recorded in current session.",
-                self.jobs.len()
-            ))
-            .size(11.0)
-            .color(t.text_faint),
-        );
-    }
-
-    fn render_info_panel(&mut self, ui: &mut egui::Ui, t: Tokens) {
-        ui.label(
-            RichText::new("System & Engine Info")
-                .size(11.5)
-                .color(t.text_dim),
-        );
-        theme::numeric_chip(
-            ui,
-            t,
-            concat!("Numera Wiz v", env!("CARGO_PKG_VERSION")),
-            220.0,
-            "Application version",
-        );
-        theme::numeric_chip(
-            ui,
-            t,
-            &format!(
-                "FFmpeg 9.1 · {} cmds · {} fx",
-                nw_domain::commands::active_registry().len(),
-                nw_domain::effect_catalog::counts().total
-            ),
-            240.0,
-            "Engine surface",
-        );
-        if ui.small_button("Probe GPUs").clicked() {
-            self.query(
-                STATUS_COMMAND,
-                json!({"probe": true}),
-                Action::GpuStatus,
-                ui.ctx(),
-            );
         }
     }
 

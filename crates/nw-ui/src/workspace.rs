@@ -518,6 +518,8 @@ impl WizApp {
         self.present_preferences_dialog(ui.ctx());
         self.present_donate_dialog(ui.ctx());
         self.present_about_dialog(ui.ctx(), t);
+        self.render_studio_dialog(ui.ctx(), t);
+        self.render_ext_home_overlay(ui.ctx(), t);
         self.intercept_unsaved_close(ui.ctx());
         self.present_unsaved_exit_dialog(ui.ctx());
         self.handle_studio_panel_shortcuts(ui.ctx());
@@ -552,7 +554,32 @@ impl WizApp {
             return;
         }
         if self.studio_mode == crate::studio_dock::StudioMode::Export {
-            self.export_studio_ui(ui);
+            let adv_id = ui.scope_id().with("nw-export-adv-tab");
+            let mut adv = ui
+                .ctx()
+                .data(|d| d.get_temp::<bool>(adv_id))
+                .unwrap_or(false);
+            egui::Panel::top("nw-export-subtabs").show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.selectable_value(&mut adv, false, "Studio Presets");
+                    ui.selectable_value(&mut adv, true, "Advanced FFmpeg Studio");
+                });
+            });
+            ui.ctx().data_mut(|d| d.insert_temp(adv_id, adv));
+            if adv {
+                self.export_studio_ui(ui);
+            } else {
+                egui::CentralPanel::default()
+                    .frame(
+                        egui::Frame::NONE
+                            .fill(t.app_bg)
+                            .inner_margin(egui::Margin::same(10)),
+                    )
+                    .show(ui, |ui| {
+                        let ctx = ui.ctx().clone();
+                        self.render_ext_export_workspace(ui, &ctx, t);
+                    });
+            }
             if !self.folder.open {
                 self.batch_window(ui.ctx());
             }

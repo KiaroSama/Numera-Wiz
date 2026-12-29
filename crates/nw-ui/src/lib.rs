@@ -48,8 +48,15 @@ mod requests;
 mod responses;
 mod scenes;
 mod shortcuts_input;
+mod studio_dialogs;
 mod studio_dock;
+mod studio_engine;
 mod studio_panels;
+mod studio_panels_ext;
+#[cfg(test)]
+mod studio_parity_tests;
+#[cfg(test)]
+mod studio_parity_ui_tests;
 mod studio_ref_edit;
 mod studio_ref_meter;
 mod studio_ref_monitors;
@@ -279,6 +286,8 @@ pub struct WizApp {
     studio_mode: studio_dock::StudioMode,
     dock: studio_dock::StudioDockState,
     demo: demo_project::DemoProjectState,
+    studio: studio_engine::StudioEditState,
+    active_dialog: Option<studio_dialogs::StudioDialog>,
     guides: monitor_guides::MonitorGuidesState,
     donor_tools: studio_tools_panel::DonorToolsUi,
     ffmpeg_status_text: String,
@@ -341,6 +350,8 @@ impl WizApp {
             studio_mode: studio_dock::StudioMode::Edit,
             dock: studio_dock::StudioDockState::default(),
             demo: demo_project::DemoProjectState::default(),
+            studio: studio_engine::StudioEditState::default(),
+            active_dialog: None,
             guides: monitor_guides::MonitorGuidesState::default(),
             donor_tools: studio_tools_panel::DonorToolsUi::default(),
             ffmpeg_status_text: "Not checked yet".into(),

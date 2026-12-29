@@ -305,7 +305,7 @@ pub(super) struct DemoProjectState {
     pub(super) loop_playback: bool,
     pub(super) home_open: bool,
     pub(super) source_tex: Option<(SourceItem, TextureHandle)>,
-    pub(super) program_tex: Option<(DemoScene, i64, u32, TextureHandle)>,
+    pub(super) program_tex: Option<(DemoScene, i64, u32, u64, TextureHandle)>,
     pub(super) thumbs: [Option<TextureHandle>; 6],
     pub(super) graphic_thumbs: [Option<TextureHandle>; 3],
 }
@@ -367,6 +367,21 @@ impl DemoProjectState {
         ctx: &egui::Context,
         playhead_frame: i64,
     ) -> &TextureHandle {
+        self.ensure_program_texture_graded(
+            ctx,
+            playhead_frame,
+            None,
+            super::studio_engine::DisplayMode::Composite,
+        )
+    }
+
+    pub(super) fn ensure_program_texture_graded(
+        &mut self,
+        ctx: &egui::Context,
+        playhead_frame: i64,
+        grade: Option<&super::studio_engine::ColorGrade>,
+        display_mode: super::studio_engine::DisplayMode,
+    ) -> &TextureHandle {
         let time_s = (playhead_frame as f32 / DEMO_FPS as f32).clamp(0.0, DEMO_SEQ_DURATION_S);
         let (scene, local_t) = self.active_scene_at(time_s);
         let width: u32 = match self.program_res {
@@ -374,19 +389,51 @@ impl DemoProjectState {
             "1/4" => 320,
             _ => 480,
         };
-        // Quantize time to 12 fps buckets for ultra-smooth interactive scrubbing & low CPU usage
         let bucket = (local_t * 12.0).round() as i64;
+        let g_key =
+            grade.map(|g| g.hash_key()).unwrap_or(0) ^ ((display_mode as u64).wrapping_mul(0x9e37));
         let needs_render = !matches!(
             &self.program_tex,
-            Some((s, b, w, _)) if *s == scene && *b == bucket && *w == width
+            Some((s, b, w, gk, _)) if *s == scene && *b == bucket && *w == width && *gk == g_key
         );
         if needs_render {
             let h = ((width as usize) * 9 / 16).max(2);
-            let img = demo_video::render_scene_image(scene, width as usize, h, local_t);
+            let mut img = demo_video::render_scene_image(scene, width as usize, h, local_t);
+            if let Some(g) = grade {
+                g.apply_to_image(&mut img);
+            }
+            match display_mode {
+                super::studio_engine::DisplayMode::Red => {
+                    for p in img.pixels_mut() {
+                        p[1] = p[0];
+                        p[2] = p[0];
+                    }
+                }
+                super::studio_engine::DisplayMode::Green => {
+                    for p in img.pixels_mut() {
+                        p[0] = p[1];
+                        p[2] = p[1];
+                    }
+                }
+                super::studio_engine::DisplayMode::Blue => {
+                    for p in img.pixels_mut() {
+                        p[0] = p[2];
+                        p[1] = p[2];
+                    }
+                }
+                super::studio_engine::DisplayMode::Alpha => {
+                    for p in img.pixels_mut() {
+                        p[0] = 255;
+                        p[1] = 255;
+                        p[2] = 255;
+                    }
+                }
+                _ => {}
+            }
             let handle = ctx.load_texture("nw-demo-program", img, TextureOptions::LINEAR);
-            self.program_tex = Some((scene, bucket, width, handle));
+            self.program_tex = Some((scene, bucket, width, g_key, handle));
         }
-        &self.program_tex.as_ref().expect("just loaded").3
+        &self.program_tex.as_ref().expect("just loaded").4
     }
 
     pub(super) fn ensure_scene_thumb(

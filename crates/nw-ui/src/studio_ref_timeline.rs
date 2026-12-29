@@ -673,7 +673,10 @@ impl WizApp {
                                 );
                                 ui.ctx().data_mut(|d| d.insert_temp(scroll_id, sx));
                             }
-                            _ => self.demo.selected_clip_id = Some(clip.id),
+                            _ => {
+                                self.demo.selected_clip_id = Some(clip.id);
+                                self.studio.data.selected_ids = vec![clip.id];
+                            }
                         }
                     }
                 }
